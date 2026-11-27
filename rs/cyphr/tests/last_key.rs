@@ -1,5 +1,5 @@
-//! Node LK: a key that may not sign cannot sign, and a revoked key stays in
-//! the key tree. Acceptance L1, L2, L3 and L5 of FIX-FRAME "LK".
+//! Last key and revocation: a key that may not sign cannot sign, and a
+//! revoked key stays in the key tree.
 //!
 //! nrd: "You can sign something which makes that key invalid, but during
 //! that signature it is valid. After that signature it can no longer be
@@ -9,21 +9,22 @@
 //! leaf and only `key/delete` removes it. A principal's key tree therefore
 //! never empties, and a State Root always exists.
 //!
-//! - L1 `commit_create_and_every_coz_need_an_active_signer` (property), and the four named
-//!   refusals.
-//! - L2 `revoke_keeps_the_leaf_and_delete_removes_it`,
+//! - Finalizer rule: `commit_create_and_every_coz_need_an_active_signer` (property over generated
+//!   commits) and the four named refusals.
+//! - Key tree: `revoke_keeps_the_leaf_and_delete_removes_it`,
 //!   `a_revoked_key_is_removed_by_a_later_delete`,
 //!   `a_revoked_key_signs_nothing_in_the_commit_that_revokes_it`, and the guard
 //!   `a_revoked_key_signs_nothing_after_the_commit`.
-//! - L3 `all_keys_revoked_is_dead_and_keeps_its_state_root` (the lifecycle reader;
+//! - Lifecycle reader: `all_keys_revoked_is_dead_and_keeps_its_state_root`.
 //!   `Principal::pre_revoke_key` is the only route to an all-revoked principal in a test, since a
-//!   commit can no longer revoke the last signer).
-//! - L5 `no_accepted_history_loses_the_state_root` (property) and one refusal per route of
-//!   `verifier/hacker-keyless.md` section 2 (`route_1` to `route_6`).
+//!   commit can no longer revoke the last signer.
+//! - No keyless state: `no_accepted_history_loses_the_state_root` (property) and one refusal per
+//!   route that emptied the key tree (`route_1` to `route_6`).
 //!
-//! Red at ab5b53c6: a key the commit deleted, revoked or replaced still
-//! finalizes it (`resolve_signer` reads the pre-commit set), a revoked key
-//! leaves KT, and both routes empty KT.
+//! Red at the commit these were written on: a key the commit deleted,
+//! revoked or replaced still closes it (`prepare_commit` resolves the
+//! finalizer against the pre-commit set), a revoked key leaves KT, and six
+//! routes empty KT.
 //!
 //! Nothing here reads `active_algs()` after a revoke: whether a revoked
 //! key keeps its hash family active is not this file's to pin.
@@ -207,7 +208,7 @@ async fn refused_for_signer(
     );
 }
 
-// ------------------------------------------------------- the model (L1, L5)
+// ------------------------------------------------------------ the model
 
 /// What a commit has done to the keys, written plainly: `active` is the set
 /// that may sign, `seen` every key ever created.
@@ -365,7 +366,7 @@ fn runtime() -> tokio::runtime::Runtime {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(96))]
 
-    /// L1. For generated commits, every coz, `commit/create` included, is
+    /// For generated commits, every coz, `commit/create` included, is
     /// accepted exactly when its signer is active after the commit's earlier
     /// transactions, and a refused commit leaves the principal untouched.
     #[test]
@@ -382,7 +383,7 @@ proptest! {
         prop_assert!(violations.is_empty(), "{violations:#?}");
     }
 
-    /// L5. After any accepted history the principal still has a Key Root and
+    /// After any accepted history the principal still has a Key Root and
     /// a State Root: no accepted commit takes the last key tree leaf away.
     #[test]
     fn no_accepted_history_loses_the_state_root(
@@ -410,9 +411,9 @@ proptest! {
     }
 }
 
-// ------------------------------------------------- L1: the four refusals
+// ------------------------------------------------- the four refusals
 
-/// L1, refusal 1. A key that replaced itself does not finalize the commit
+/// Refusal 1. A key that replaced itself does not finalize the commit
 /// that replaced it; the key it was replaced by does.
 #[tokio::test]
 async fn a_replaced_key_cannot_finalize_its_replace_the_new_key_can() {
@@ -429,7 +430,7 @@ async fn a_replaced_key_cannot_finalize_its_replace_the_new_key_can() {
     assert!(p.is_key_active(&ks[1].tmb) && !p.is_key_active(&ks[0].tmb));
 }
 
-/// L1, refusal 2. A key that revokes itself does not finalize the commit;
+/// Refusal 2. A key that revokes itself does not finalize the commit;
 /// another active key does.
 #[tokio::test]
 async fn a_self_revoked_key_cannot_finalize_another_key_can() {
@@ -446,7 +447,7 @@ async fn a_self_revoked_key_cannot_finalize_another_key_can() {
     assert!(p.is_key_revoked(&ks[1].tmb));
 }
 
-/// L1, refusal 3. A key that deletes itself does not finalize the commit.
+/// Refusal 3. A key that deletes itself does not finalize the commit.
 #[tokio::test]
 async fn a_self_deleted_key_cannot_finalize() {
     let ks = keys(2);
@@ -462,7 +463,7 @@ async fn a_self_deleted_key_cannot_finalize() {
     .await;
 }
 
-/// L1, refusal 4. B deletes A, B deletes itself, then A finalizes: refused,
+/// Refusal 4. B deletes A, B deletes itself, then A finalizes: refused,
 /// and so is B. The rule is on the signer's state, not on who removed it.
 #[tokio::test]
 async fn b_deletes_a_and_itself_then_neither_can_finalize() {
@@ -474,7 +475,7 @@ async fn b_deletes_a_and_itself_then_neither_can_finalize() {
     }
 }
 
-// ------------------------------------------------------------------- L2
+// ------------------------------------------------------------- key tree
 
 /// The Key Root over `held` keys alone, built the way the protocol builds it
 /// from thumbprints.
@@ -484,7 +485,7 @@ fn root_of(ks: &[&Kp]) -> cyphr::state::KeyRoot {
     KeyTree::build(&leaves, &[keys[0].hash_alg()]).expect("key root")
 }
 
-/// L2. After a revoke the Key Root is the root over held and revoked
+/// After a revoke the Key Root is the root over held and revoked
 /// thumbprints; after a delete it is the root over the held ones alone;
 /// the two differ.
 #[tokio::test]
@@ -515,7 +516,7 @@ async fn revoke_keeps_the_leaf_and_delete_removes_it() {
     assert_ne!(revoked.key_root(), deleted.key_root());
 }
 
-/// L2. Only `key/delete` removes a leaf, so a revoked key is removed by a
+/// Only `key/delete` removes a leaf, so a revoked key is removed by a
 /// later delete (SPEC 6.4: "a subsequent `key/delete` to remove the key").
 #[tokio::test]
 async fn a_revoked_key_is_removed_by_a_later_delete() {
@@ -541,7 +542,7 @@ fn tried_by_b() -> [(&'static str, Step); 4] {
     ]
 }
 
-/// L2. In the commit that revokes it, a revoked key signs nothing further:
+/// In the commit that revokes it, a revoked key signs nothing further:
 /// not a later transaction of any kind, and not the `commit/create`. A
 /// third transaction "can't come through unless there is another key".
 #[tokio::test]
@@ -571,7 +572,7 @@ async fn a_revoked_key_signs_nothing_in_the_commit_that_revokes_it() {
     .await;
 }
 
-/// L2 guard, green at ab5b53c6 and kept so the key tree change cannot lose
+/// Guard, green when written and kept so the key tree change cannot lose
 /// it: once the revoking commit is in, the revoked key, now a leaf of the
 /// key tree, still signs nothing: no transaction, no `commit/create`.
 #[tokio::test]
@@ -607,9 +608,9 @@ async fn a_revoked_key_signs_nothing_after_the_commit() {
     .await;
 }
 
-// ------------------------------------------------------------------- L3
+// -------------------------------------------------------------- lifecycle
 
-/// L3, the lifecycle reader. A principal whose keys are all revoked is Dead
+/// A principal whose keys are all revoked is Dead
 /// ("no key that may sign", SPEC 11.2 table), refuses the lifecycle gate with
 /// `NoActiveKeys`, and still has its Key Root and State Root: a revoked key
 /// is a leaf, so the tree never empties. B revokes itself in a commit; A is
@@ -634,9 +635,9 @@ async fn all_keys_revoked_is_dead_and_keeps_its_state_root() {
     assert!(p.sr().is_some(), "a principal with leaves has a State Root");
 }
 
-// ------------------------------------------------- L5: the keyless routes
+// -------------------------------------------------- the keyless routes
 
-/// Each route of `verifier/hacker-keyless.md` section 2 is refused as an
+/// Each route that once emptied the key tree is refused as an
 /// unsignable commit, and afterwards the principal still has its roots.
 async fn keyless_route_refused(
     p: &mut Principal,
