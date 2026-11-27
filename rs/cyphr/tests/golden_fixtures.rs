@@ -686,6 +686,15 @@ async fn test_golden_key_auth() {
     run_golden_dir("key_auth").await;
 }
 
+/// Last-key vectors (SPEC 6.2, 6.4, 11): every coz of a commit, its
+/// `commit/create` included, is signed by a key active at that point; a
+/// revoked key stays in KT and a delete removes it. Red if a replay accepts a
+/// commit closed by a key the commit retired.
+#[tokio::test]
+async fn test_golden_last_key() {
+    run_golden_dir("last_key").await;
+}
+
 /// Transaction grouping vectors (SPEC 3.7.5, 4, 4.1, 4.6.2): the SPEC 4
 /// example as one two-coz transaction pins its TX (`txs_order`) and TR,
 /// the same pair as two transactions pins another TR, and a transaction

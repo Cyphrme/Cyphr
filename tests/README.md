@@ -153,6 +153,7 @@ absence.
 | `data_action_constraints` | `golden/data_action_constraints/` | Constraints over data actions                        |
 | `structural_constraints`  | `golden/structural_constraints/`  | Structural validation algorithms                     |
 | `key_auth`                | `golden/key_auth/`                | Revoked keys, at genesis and after                   |
+| `last_key`                | `golden/last_key/`                | Finalizer must be active; revoked key stays in KT    |
 | `transaction_grouping`    | `golden/transaction_grouping/`    | Multi-coz transactions: TX, TR, one `typ`            |
 | `merge`                   | `golden/merge/`                   | Two-principal merge and ack                          |
 

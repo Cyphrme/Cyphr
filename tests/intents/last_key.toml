@@ -1,0 +1,195 @@
+# Last key and revocation vectors.
+#
+# A key signs nothing once it is invalid, but a transaction that makes it
+# invalid is signed while it is valid (nrd: "You can sign something which
+# makes that key invalid, but during that signature it is valid. After that
+# signature it can no longer be used."). So every coz of a commit, its
+# closing `commit/create` included, comes from a key active at that point.
+# SPEC 6.2: "Unlike `key/revoke`, `key/delete` removes a key from KT", so a
+# revoked key stays in the key tree and only a delete removes it.
+#
+# Every vector names the key that signs the commit's `commit/create` with
+# `finalizer` on the commit. The generator's own choice (the first coz's
+# signer unless a later transaction retired it) cannot state the refused
+# cases. A refusing vector's last line carries that `commit/create` as
+# signed, so a replay judges it as an admission.
+
+# ============================================================================
+# A replaced key does not finalize; the key that replaced it does
+# ============================================================================
+
+[[test]]
+name      = "replaced_key_finalizing_is_refused"
+principal = ["golden"]
+
+[[test.commit]]
+finalizer = "golden"
+tx = [
+  [
+    { now = 1700000000, signer = "golden", target = "key_a", typ = "cyphr.me/cyphr/key/replace" },
+  ],
+]
+
+[test.expected]
+error = "UnknownKey"
+
+[[test]]
+name      = "replaced_key_new_key_finalizes"
+principal = ["golden"]
+
+[[test.commit]]
+finalizer = "key_a"
+tx = [
+  [
+    { now = 1700000000, signer = "golden", target = "key_a", typ = "cyphr.me/cyphr/key/replace" },
+  ],
+]
+
+[test.expected]
+key_count = 1
+
+# ============================================================================
+# A key that revokes itself does not finalize; another key does
+# ============================================================================
+
+[[test]]
+name      = "self_revoked_key_finalizing_is_refused"
+principal = ["golden", "key_a"]
+
+[[test.commit]]
+finalizer = "key_a"
+tx = [
+  [
+    { now = 1700000000, rvk = 1700000000, signer = "key_a", typ = "cyphr.me/cyphr/key/revoke" },
+  ],
+]
+
+[test.expected]
+error = "KeyRevoked"
+
+[[test]]
+name      = "self_revoked_key_other_key_finalizes"
+principal = ["golden", "key_a"]
+
+[[test.commit]]
+finalizer = "golden"
+tx = [
+  [
+    { now = 1700000000, rvk = 1700000000, signer = "key_a", typ = "cyphr.me/cyphr/key/revoke" },
+  ],
+]
+
+[test.expected]
+deleted = false
+
+# ============================================================================
+# A key that deletes itself does not finalize
+# ============================================================================
+
+[[test]]
+name      = "self_deleted_key_finalizing_is_refused"
+principal = ["golden", "key_a"]
+
+[[test.commit]]
+finalizer = "key_a"
+tx = [
+  [
+    { now = 1700000000, signer = "key_a", target = "key_a", typ = "cyphr.me/cyphr/key/delete" },
+  ],
+]
+
+[test.expected]
+error = "UnknownKey"
+
+# ============================================================================
+# B deletes A, B deletes itself, A finalizes: refused. The rule is on the
+# signer's state, not on who removed it.
+# ============================================================================
+
+[[test]]
+name      = "delete_other_and_self_then_other_finalizing_is_refused"
+principal = ["key_a", "golden"]
+
+[[test.commit]]
+finalizer = "key_a"
+tx = [
+  [
+    { now = 1700000000, signer = "golden", target = "key_a", typ = "cyphr.me/cyphr/key/delete" },
+  ],
+  [
+    { now = 1700000001, signer = "golden", target = "golden", typ = "cyphr.me/cyphr/key/delete" },
+  ],
+]
+
+[test.expected]
+error = "UnknownKey"
+
+# ============================================================================
+# An only key cannot revoke or delete itself in a commit: nothing could
+# finalize it. A last key ends with a naked revoke (SPEC 6.4).
+# ============================================================================
+
+[[test]]
+name      = "only_key_self_revoke_is_refused"
+principal = ["golden"]
+
+[[test.commit]]
+finalizer = "golden"
+tx = [
+  [
+    { now = 1700000000, rvk = 1700000000, signer = "golden", typ = "cyphr.me/cyphr/key/revoke" },
+  ],
+]
+
+[test.expected]
+error = "KeyRevoked"
+
+[[test]]
+name      = "only_key_self_delete_is_refused"
+principal = ["golden"]
+
+[[test.commit]]
+finalizer = "golden"
+tx = [
+  [
+    { now = 1700000000, signer = "golden", target = "golden", typ = "cyphr.me/cyphr/key/delete" },
+  ],
+]
+
+[test.expected]
+error = "UnknownKey"
+
+# ============================================================================
+# The Key Root: a revoke leaves the revoked thumbprint in it, a delete
+# removes it
+# ============================================================================
+
+[[test]]
+name      = "revoked_key_stays_in_key_root"
+principal = ["golden", "key_a"]
+
+[[test.commit]]
+finalizer = "golden"
+tx = [
+  [
+    { now = 1700000000, rvk = 1700000000, signer = "key_a", typ = "cyphr.me/cyphr/key/revoke" },
+  ],
+]
+
+[test.expected]
+deleted = false
+
+[[test]]
+name      = "deleted_key_leaves_key_root"
+principal = ["golden", "key_a"]
+
+[[test.commit]]
+finalizer = "golden"
+tx = [
+  [
+    { now = 1700000000, signer = "golden", target = "key_a", typ = "cyphr.me/cyphr/key/delete" },
+  ],
+]
+
+[test.expected]
+key_count = 1
