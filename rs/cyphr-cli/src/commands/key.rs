@@ -411,9 +411,32 @@ fn commit_key_tx(
     pay_map.sort_keys();
     let pay_vec = serde_json::to_vec(&serde_json::to_value(&pay_map)?)?;
     let (sig_bytes, czd) = super::common::sign_pay(&signer, &pay_vec)?;
+
+    // The commit is closed by a key that is active after its transaction
+    // (SPEC 6.2, 6.4): the signer, unless this transaction retired it, then
+    // the key it introduced, then any other active key held in the keystore.
+    let mut candidates = vec![signer_tmb.to_string()];
+    candidates.extend(new_key.iter().map(|k| k.tmb().to_b64()));
+    candidates.extend(principal.active_keys().map(|k| k.tmb().to_b64()));
+
     let mut scope = principal.begin_commit();
     scope.verify_and_apply(&pay_vec, &sig_bytes, czd, new_key)?;
-    block_on(scope.finalize_with_signer(&signer, now, authority))??;
+    let finalizer = candidates
+        .iter()
+        .filter(|tmb| {
+            coz::base64ct::Base64UrlUnpadded::decode_vec(tmb)
+                .is_ok_and(|b| scope.is_key_active(&coz::Thumbprint::from_bytes(b)))
+        })
+        .find_map(|tmb| keystore.signer(tmb).ok())
+        .ok_or_else(|| {
+            crate::Error::InvalidArgument(
+                "no other active key held here can close this commit, and a key that this commit \
+                 retires signs nothing after it; a last key ends with a naked revoke: use `key \
+                 naked-revoke`"
+                    .into(),
+            )
+        })?;
+    block_on(scope.finalize_with_signer(&finalizer, now, authority))??;
     Ok(())
 }
 
