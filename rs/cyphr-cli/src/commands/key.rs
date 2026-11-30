@@ -425,10 +425,14 @@ fn commit_key_tx(
     // after the transaction (`UnknownKey`, `KeyRevoked`), so it, not this
     // command, judges each candidate; any other refusal is the commit's own.
     let mut finalizer = None;
-    for candidate in candidates
-        .iter()
-        .filter_map(|tmb| keystore.signer(tmb).ok())
-    {
+    for tmb in &candidates {
+        // A key this keystore does not hold cannot close the commit; any
+        // other keystore failure is the command's own.
+        let candidate = match keystore.signer(tmb) {
+            Ok(s) => s,
+            Err(cyphr_keystore::Error::NotFound(_)) => continue,
+            Err(e) => return Err(e.into()),
+        };
         match scope.prepare_commit(&candidate, now, authority) {
             Ok(_) => {
                 finalizer = Some(candidate);
