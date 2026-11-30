@@ -68,6 +68,7 @@ name      = "err_revoked_signer"
 principal = ["alice", "bob"]
 
 [[test.commit]]
+finalizer = "bob"
 tx = [
   [
     { now = 1700000001, rvk = 1700000001, signer = "alice", typ = "cyphr.me/cyphr/key/revoke" },

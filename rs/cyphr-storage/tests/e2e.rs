@@ -6,12 +6,11 @@
 //! Unlike integration tests which use pre-generated golden files, e2e tests
 //! generate fixtures at runtime, testing the full generation pipeline.
 
-use std::fs;
 use std::path::PathBuf;
 
 use cyphr::StateDigest;
 use cyphr_storage::{CommitEntry, Genesis, LoadError, export_commits, load_principal_from_commits};
-use test_fixtures::{Generator, Golden, GoldenKey, Intent, Pool};
+use test_fixtures::{Generator, GoldenKey, Intent, Pool};
 
 // ============================================================================
 // Test Helpers
@@ -26,10 +25,6 @@ fn tests_dir() -> PathBuf {
         .join("tests")
 }
 
-fn golden_dir() -> PathBuf {
-    tests_dir().join("golden")
-}
-
 fn e2e_intents_dir() -> PathBuf {
     tests_dir().join("e2e")
 }
@@ -38,14 +33,6 @@ fn e2e_intents_dir() -> PathBuf {
 fn load_pool() -> Pool {
     let path = tests_dir().join("keys").join("pool.toml");
     Pool::load(&path).expect("failed to load pool.toml")
-}
-
-/// Load a single golden fixture by category and name.
-fn load_fixture(category: &str, name: &str) -> Golden {
-    let path = golden_dir().join(category).join(format!("{}.json", name));
-    let content =
-        fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {:?}: {}", path, e));
-    serde_json::from_str(&content).unwrap_or_else(|e| panic!("failed to parse {:?}: {}", path, e))
 }
 
 /// Load e2e intents from a TOML file.
@@ -663,13 +650,4 @@ async fn e2e_multihash_round_trip() {
 
         eprintln!("  ✓ {} multihash coherence verified", test.name);
     }
-}
-
-// ============================================================================
-// Dead principal (SPEC 3.1, 3.7, 11)
-// ============================================================================
-
-/// One golden commit as the wire bundle `submit_commit` takes.
-fn bundle_of(commit: &CommitEntry) -> cyphr::replay::WireBundle {
-    commit.bundle().expect("golden line")
 }
