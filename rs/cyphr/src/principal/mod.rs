@@ -534,12 +534,7 @@ impl PrincipalCore {
     /// promoted to PR, which is PG).
     pub(crate) fn genesis_pr(&self) -> Result<PrincipalRoot> {
         let algs = self.active_algs();
-        let leaves: Vec<_> = self
-            .auth
-            .keys
-            .values()
-            .map(crate::semantic_tree::key_leaf)
-            .collect();
+        let leaves = self.kt_leaves();
         let (_, _, sr) = crate::semantic_tree::derive_state_roots_with_nonces(
             &leaves,
             self.dr.as_ref(),
@@ -551,6 +546,20 @@ impl PrincipalCore {
         pt.set_sr(&sr, &algs)?;
         pt.set_nonces(&self.nonces.at_level(NonceLevel::Pr), &algs)?;
         pt.pr(&algs)
+    }
+
+    /// The leaves of the key tree: every key held and every key revoked.
+    /// A revoked key stays in KT, marked revoked, and only `key/delete`
+    /// removes a leaf (SPEC 6.2, 6.4), so this is the one place the tree's
+    /// membership is read, apart from "may sign" (`auth.keys`), which is a
+    /// different question.
+    pub(crate) fn kt_leaves(&self) -> Vec<crate::semantic_tree::Leaf<'_>> {
+        self.auth
+            .keys
+            .values()
+            .chain(self.auth.revoked.values())
+            .map(crate::semantic_tree::key_leaf)
+            .collect()
     }
 
     pub(crate) fn active_algs(&self) -> Vec<HashAlg> {

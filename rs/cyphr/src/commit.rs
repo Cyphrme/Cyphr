@@ -651,13 +651,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
 
         // 1. Recompute projected state roots
         let active_algs = self.projected.active_algs();
-        let leaves: Vec<_> = self
-            .projected
-            .auth
-            .keys
-            .values()
-            .map(crate::semantic_tree::key_leaf)
-            .collect();
+        let leaves = self.projected.kt_leaves();
 
         // DR is the `id` its `ds/create` signed (SPEC 4.8.2); a variant it
         // does not carry stays null (12.2).
@@ -750,13 +744,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         // 1. Recompute KT → AR-node → SR-node to get post-mutation SR for Arrow construction. This
         //    reads the projected state.
         let active_algs = self.projected.active_algs();
-        let leaves: Vec<_> = self
-            .projected
-            .auth
-            .keys
-            .values()
-            .map(crate::semantic_tree::key_leaf)
-            .collect();
+        let leaves = self.projected.kt_leaves();
 
         // DR is the `id` its `ds/create` signed (SPEC 4.8.2); a variant it
         // does not carry stays null (12.2).
