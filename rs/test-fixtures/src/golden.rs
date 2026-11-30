@@ -654,6 +654,8 @@ impl<'a> Generator<'a> {
         let mut scope = principal.begin_commit();
         let mut txs = Vec::new();
         let mut first = true;
+        let mut latest_now = i64::MIN;
+        let mut any_refused = false;
         for group in &commit.tx {
             let mut cozies = Vec::new();
             let mut verified = Vec::new();
@@ -664,6 +666,7 @@ impl<'a> Generator<'a> {
                     _ => tx.clone(),
                 };
                 first = false;
+                latest_now = latest_now.max(tx.now);
                 let own_pr =
                     Self::derived_id(&scope, &tx.typ, pre).map_err(|e| Error::Generation {
                         name: test.name.clone(),
@@ -698,10 +701,68 @@ impl<'a> Generator<'a> {
             refused = refused || scope.apply_tx(verified).is_err();
             txs.push(cozies);
             if refused {
+                any_refused = true;
                 break;
             }
         }
+        // A commit that names its closing signer is judged as a submission:
+        // its `commit/create` follows the transactions, signed by that key,
+        // and is refused when the key no longer may sign.
+        if let (Some(finalizer), false) = (&commit.finalizer, any_refused) {
+            txs.push(vec![self.closing_commit_create(
+                &test.name, finalizer, latest_now, &scope,
+            )?]);
+        }
         Ok(txs)
+    }
+
+    /// The `commit/create` of a vector whose commit is refused at its
+    /// closing signer, signed by `finalizer`. `prepare_commit` refuses to
+    /// build one for a key the commit retired, so the coz is built here from
+    /// the signed fields. Its `arrow` is a placeholder in the finalizer's own
+    /// hash family: the commit never forms, as with the state digests of any
+    /// error vector (see `cozies_to_commit_entry`), and a verifier refuses
+    /// the signer before it reads the arrow. `scope` confirms the signer is
+    /// in fact refused, so the vector cannot state a refusal the core does
+    /// not give.
+    fn closing_commit_create(
+        &self,
+        test_name: &str,
+        finalizer: &str,
+        now: i64,
+        scope: &cyphr::CommitScope<'_>,
+    ) -> Result<GoldenCoz, Error> {
+        let key = self.pool_key_to_cyphr_key(finalizer, test_name)?;
+        let placeholder = coz::canonical_hash_for_alg(b"{}", key.alg(), None).ok_or_else(|| {
+            Error::Generation {
+                name: test_name.to_string(),
+                reason: format!("no hash for the algorithm of {finalizer}"),
+            }
+        })?;
+        let close = TxIntent {
+            typ: format!("cyphr.me/{}", cyphr::parsed_coz::typ::COMMIT_CREATE),
+            now,
+            signer: finalizer.to_string(),
+            arrow: Some(format!(
+                "{}:{}",
+                key.hash_alg(),
+                Base64UrlUnpadded::encode_string(placeholder.as_bytes())
+            )),
+            ..Default::default()
+        };
+        let (coz, sig, czd) = self.build_golden_coz(&close, test_name, None)?;
+        if scope
+            .verify(coz.pay.get().as_bytes(), &sig, czd, None)
+            .is_ok()
+        {
+            return Err(Error::Generation {
+                name: test_name.to_string(),
+                reason: format!(
+                    "{finalizer} may sign the closing commit/create; nothing is refused"
+                ),
+            });
+        }
+        Ok(coz)
     }
 
     /// The `id` a coz of kind `typ` names when the intent states none: a
@@ -901,32 +962,23 @@ impl<'a> Generator<'a> {
         Ok((key.alg.clone(), prv_bytes, pub_bytes, tmb_b64, now))
     }
 
-    /// Choose which candidate should sign a commit's terminal `commit/create`
-    /// coz: the commit's first coz signer, unless that signer's key was
-    /// itself retired by a later mutation in the same commit (e.g. a
-    /// `key/replace` or self-revoke of the commit's own first signer) — in
-    /// which case the most-recently-introduced new key (guaranteed active)
-    /// is used instead. Falls back to the first signer if no later key was
-    /// introduced, unchanged from previous behavior.
+    /// Choose which candidate signs a commit's terminal `commit/create`:
+    /// the first one still active after the commit's transactions, since a
+    /// key a transaction retired (a `key/replace`, a revoke, a delete)
+    /// signs nothing after it. Candidates come in the order of preference:
+    /// the commit's first coz signer, the key it introduced last, then its
+    /// other signers. `None` when the commit retired every one of them, so
+    /// the intent must name a `finalizer`.
     fn choose_commit_signer(
         scope: &cyphr::CommitScope<'_>,
-        first_coz_signer: Option<CozSignerInfo>,
-        last_new_key_signer: Option<CozSignerInfo>,
+        candidates: Vec<CozSignerInfo>,
     ) -> Option<CozSignerInfo> {
-        let first_still_active = first_coz_signer
-            .as_ref()
-            .is_some_and(|(_, _, _, tmb_b64, _)| {
-                Base64UrlUnpadded::decode_vec(tmb_b64)
-                    .ok()
-                    .map(coz::Thumbprint::from_bytes)
-                    .is_some_and(|tmb| scope.is_key_active(&tmb))
-            });
-
-        if first_still_active {
-            first_coz_signer
-        } else {
-            last_new_key_signer.or(first_coz_signer)
-        }
+        candidates.into_iter().find(|(_, _, _, tmb_b64, _)| {
+            Base64UrlUnpadded::decode_vec(tmb_b64)
+                .ok()
+                .map(coz::Thumbprint::from_bytes)
+                .is_some_and(|tmb| scope.is_key_active(&tmb))
+        })
     }
 
     /// Sign and apply every transaction of `commit_intent` to a
@@ -950,6 +1002,7 @@ impl<'a> Generator<'a> {
         let mut scope = principal.begin_commit();
         let mut first_coz_signer: Option<CozSignerInfo> = None;
         let mut last_new_key_signer: Option<CozSignerInfo> = None;
+        let mut other_signers: Vec<CozSignerInfo> = Vec::new();
         let mut czds = Vec::new();
         let mut latest_now = i64::MIN;
 
@@ -1025,14 +1078,17 @@ impl<'a> Generator<'a> {
                 czds.push(czd.to_b64());
                 latest_now = latest_now.max(tx_cz.now);
 
+                let info = (
+                    signer.alg.clone(),
+                    prv_bytes,
+                    pub_bytes,
+                    signer_tmb,
+                    tx_cz.now,
+                );
                 if first_coz_signer.is_none() {
-                    first_coz_signer = Some((
-                        signer.alg.clone(),
-                        prv_bytes,
-                        pub_bytes,
-                        signer_tmb,
-                        tx_cz.now,
-                    ));
+                    first_coz_signer = Some(info);
+                } else {
+                    other_signers.push(info);
                 }
             }
             scope.apply_tx(verified).map_err(|e| Error::Generation {
@@ -1041,14 +1097,27 @@ impl<'a> Generator<'a> {
             })?;
         }
 
-        // Finalize the commit scope using the first signer's credentials, unless that
-        // signer's key was itself retired within this commit (see choose_commit_signer).
-        let (alg, prv, pub_k, tmb_str, coz_now) =
-            Self::choose_commit_signer(&scope, first_coz_signer, last_new_key_signer).ok_or_else(
-                || Error::InvalidIntent {
-                    message: format!("test '{}': no cozies applied", test_name),
-                },
-            )?;
+        // The closing signer is the intent's `finalizer`, else the first of
+        // the commit's own signers that is still active (`choose_commit_signer`).
+        let (alg, prv, pub_k, tmb_str, coz_now) = match &commit_intent.finalizer {
+            Some(name) => self.signer_info_for(name, latest_now)?,
+            None => {
+                let candidates = first_coz_signer
+                    .into_iter()
+                    .chain(last_new_key_signer)
+                    .chain(other_signers)
+                    .collect();
+                Self::choose_commit_signer(&scope, candidates).ok_or_else(|| {
+                    Error::InvalidIntent {
+                        message: format!(
+                            "test '{}': no key of the commit is active after it; name the closing \
+                             signer with `finalizer`",
+                            test_name
+                        ),
+                    }
+                })?
+            },
+        };
         let tmb = coz::Thumbprint::from_bytes(Base64UrlUnpadded::decode_vec(&tmb_str).unwrap());
         scope
             .finalize_with_software(
@@ -1198,6 +1267,7 @@ impl<'a> Generator<'a> {
                 .flatten()
                 .map(|c| vec![c.clone()])
                 .collect(),
+            finalizer: commit.finalizer.clone(),
         };
         let mut forked = principal.fork().await.map_err(|e| Error::Generation {
             name: test_name.to_string(),
