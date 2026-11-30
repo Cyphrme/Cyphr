@@ -11,7 +11,7 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::signer::SoftwareSigner;
-use cyphr::{Error, Key, Principal, StateDigest};
+use cyphr::{Error, Key, Principal};
 use serde_json::json;
 
 const T: i64 = 1_700_000_000;
@@ -116,6 +116,25 @@ async fn commit_one(
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
     scope
         .finalize_with_software(&software(signer), now, "cyphr.me")
+        .await
+        .map(|_| ())
+}
+
+/// [`commit_one`] with `closer` signing the `commit/create`: a key the
+/// commit's coz retires (its own revoke or replace) cannot close it, so
+/// another key that is still active does.
+async fn commit_one_closed_by(
+    p: &mut Principal,
+    closer: &Kp,
+    coz_parts: Signed,
+    sidecar: Option<Key>,
+    now: i64,
+) -> cyphr::error::Result<()> {
+    let (pay, sig, czd) = coz_parts;
+    let mut scope = p.begin_commit();
+    scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
+    scope
+        .finalize_with_software(&software(closer), now, "cyphr.me")
         .await
         .map(|_| ())
 }
@@ -427,12 +446,13 @@ async fn revoke_outcome_at(
     clock: Option<cyphr::principal::Clock>,
     pay_for: impl Fn(&Kp) -> serde_json::Value,
 ) -> cyphr::error::Result<()> {
-    let (mut p, _a, b) = two_key_principal().await;
+    let (mut p, a, b) = two_key_principal().await;
     if let Some(clock) = clock {
         p.set_clock(clock);
     }
     let before = snapshot(&p);
-    let r = commit_one(&mut p, &b, sign(&b, pay_for(&b)), None, T + 1).await;
+    // `a` closes the commit: the revoke retires `b`.
+    let r = commit_one_closed_by(&mut p, &a, sign(&b, pay_for(&b)), None, T + 1).await;
     if r.is_err() {
         assert_eq!(before, snapshot(&p), "a rejected revoke changed state");
     }
@@ -1777,6 +1797,7 @@ async fn s2_3_2_no_operation_changes_the_principal_genesis() {
     );
     assert_eq!(before, snapshot(&p));
     let (k3, k4) = (kp(), kp());
+    // Each step is closed by a key still active after it.
     let steps: Vec<(&str, Signed, Option<Key>, &Kp)> = vec![
         (
             "key/create",
@@ -1792,7 +1813,7 @@ async fn s2_3_2_no_operation_changes_the_principal_genesis() {
                        "typ": "cyphr.me/cyphr/key/replace"}),
             ),
             Some(key_of(&k4)),
-            &a,
+            &k4,
         ),
         (
             "key/delete",
@@ -1804,11 +1825,11 @@ async fn s2_3_2_no_operation_changes_the_principal_genesis() {
             "key/revoke",
             sign(&k3, revoke_pay(&k3, T, json!(1))),
             None,
-            &k3,
+            &k4,
         ),
     ];
-    for (label, coz, sidecar, signer) in steps {
-        commit_one(&mut p, signer, coz, sidecar, T)
+    for (label, coz, sidecar, closer) in steps {
+        commit_one_closed_by(&mut p, closer, coz, sidecar, T)
             .await
             .unwrap_or_else(|e| panic!("{label}: {e:?}"));
         assert_eq!(format!("{:?}", p.pg()), pg, "{label} changed the PG");
@@ -1842,9 +1863,9 @@ async fn s7_7_fork_create_does_not_create_a_principal() {
 // SPEC 11.2 (line 1869): a Dead principal accepts nothing
 // ============================================================================
 
-/// Backs SPEC 11.2: "Dead: No transactions or actions possible at all." The
-/// protocol refuses to remove the last key, so Dead is reached only through
-/// `pre_revoke_key` (a naked revoke ahead of any commit). Scenario: the only
+/// Backs SPEC 11.2: "Dead: No transactions or actions possible at all." A
+/// commit cannot revoke or delete the key that closes it, so Dead is reached
+/// only through `pre_revoke_key` (a naked revoke ahead of any commit). Scenario: the only
 /// key is revoked; the principal derives Dead; a `key/create` and a data
 /// action by that key are both rejected and change nothing. Turns red if a
 /// Dead principal still takes a transaction or action. End to end: yes.
@@ -2052,79 +2073,24 @@ proptest! {
 }
 
 // ============================================================================
-// SPEC 3.1 (line 298): a last-key self-revoke is allowed and leaves Dead
+// SPEC 3.1 (line 298): a last key ends with a naked revoke, and then Dead
 // ============================================================================
 
-/// Backs SPEC 3.1 ("Self-revoke results in permanent lockout"), 11 (Dead is
-/// "a consequence of any condition that leaves the principal with no keys")
-/// and 14.1 (services that ignore revokes are out of compliance). Scenario:
-/// the only key of a principal signs a self-`key/revoke`; the revoke is
-/// accepted and the principal is Dead and takes nothing afterwards. Control:
-/// with two keys the same revoke is accepted. Turns red if the only key's
-/// revoke is refused, which leaves the compromised key live for anyone who
-/// copied it. The golden vectors `lifecycle/last_key_revoke_leaves_dead` and
-/// `lifecycle/dead_principal_rejects_commit` pin the same behaviour for
-/// other implementations. End to end: yes.
+/// Backs SPEC 3.1 ("Self-revoke results in permanent lockout"), 6.4 and 11
+/// (Dead is "a consequence of any condition that leaves the principal with no
+/// keys"). A commit's `commit/create` is signed by a key active after the
+/// commit's transactions, so an only key cannot revoke itself in a commit:
+/// the last key ends with a naked revoke (`pre_revoke_key` here, ahead of any
+/// commit). Scenario: the only key's in-commit self-revoke is refused and
+/// changes nothing; with a second key left the same revoke is accepted
+/// (control); a naked revoke of the only key leaves the principal Dead, and
+/// it then records no action (control: it recorded one while alive), while a
+/// sibling's revoke leaves the surviving key recording. Turns red if the only
+/// key's in-commit revoke is accepted, or if a Dead principal records an
+/// action. End to end: yes.
 // @docket: sc-l298 :: scripts/docket-run sc-l298
 #[tokio::test]
-async fn s3_1_last_key_self_revoke_is_accepted_and_leaves_the_principal_dead() {
-    let (g, k2) = (kp(), kp());
-    let mut two = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
-        &g,
-        &[key_of(&k2)],
-    )
-    .await;
-    commit_one(
-        &mut two,
-        &g,
-        sign(&g, revoke_pay(&g, T, json!(T))),
-        None,
-        T + 1,
-    )
-    .await
-    .expect("control: a revoke with a second key left is accepted");
-
-    let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
-        &g,
-        &[],
-    )
-    .await;
-    let r = commit_one(
-        &mut p,
-        &g,
-        sign(&g, revoke_pay(&g, T, json!(T))),
-        None,
-        T + 1,
-    )
-    .await;
-    assert!(r.is_ok(), "the only key's self-revoke was refused: {r:?}");
-    assert_eq!(p.lifecycle_state(), cyphr::lifecycle::LifecycleState::Dead);
-    let r = commit_one(
-        &mut p,
-        &g,
-        sign(&g, key_create_pay(&g, &k2.tmb, T + 2)),
-        Some(key_of(&k2)),
-        T + 3,
-    )
-    .await;
-    assert!(r.is_err(), "a dead principal took a key/create: {r:?}");
-}
-
-/// Backs SPEC 11 (Dead: "no transactions or actions are possible") for the
-/// last-key revoke. Scenario: the only key of a principal records a data
-/// action (control: accepted while alive), then self-revokes (must be
-/// accepted), then tries a second action with the same, now revoked, key:
-/// that must be refused and leave every observable counter untouched. A
-/// second principal that kept a key shows the same action shape is still
-/// accepted after a sibling's revoke, so the refusal is the Dead state and
-/// not a blanket action ban. Turns red if the last-key revoke is refused,
-/// or if a Dead principal records an action. Catches a lying fix
-/// that gates only the transaction path and leaves actions open, and a
-/// no-op fix that flags Dead without revoking the key. End to end: yes.
-#[tokio::test]
-async fn s3_1_dead_principal_after_last_key_revoke_records_no_action() {
+async fn s3_1_last_key_ends_with_a_naked_revoke_and_a_dead_principal_records_no_action() {
     let action = |k: &Kp, now: i64| {
         sign(
             k,
@@ -2138,15 +2104,15 @@ async fn s3_1_dead_principal_after_last_key_revoke_records_no_action() {
     };
 
     let (mut two, a, b) = two_key_principal().await;
-    commit_one(
+    commit_one_closed_by(
         &mut two,
-        &b,
+        &a,
         sign(&b, revoke_pay(&b, T, json!(T))),
         None,
         T + 1,
     )
     .await
-    .expect("control: a sibling's revoke is accepted");
+    .expect("control: a revoke with a second key left is accepted");
     record(&mut two, &a, T + 2).expect("control: the surviving key still records actions");
 
     let g = kp();
@@ -2157,6 +2123,7 @@ async fn s3_1_dead_principal_after_last_key_revoke_records_no_action() {
     )
     .await;
     record(&mut p, &g, T).expect("control: the lone key records an action while alive");
+    let before = snapshot(&p);
     let r = commit_one(
         &mut p,
         &g,
@@ -2165,264 +2132,19 @@ async fn s3_1_dead_principal_after_last_key_revoke_records_no_action() {
         T + 2,
     )
     .await;
-    assert!(r.is_ok(), "the only key's self-revoke was refused: {r:?}");
+    assert!(
+        matches!(r, Err(Error::KeyRevoked)),
+        "the only key's in-commit self-revoke must be refused: {r:?}"
+    );
+    assert_eq!(before, snapshot(&p), "a refused revoke changed state");
+
+    p.pre_revoke_key(&g.tmb, T + 1)
+        .expect("a naked revoke of the only key");
+    assert_eq!(p.lifecycle_state(), cyphr::lifecycle::LifecycleState::Dead);
     let before = snapshot(&p);
     let r = record(&mut p, &g, T + 3);
     assert!(r.is_err(), "a dead principal recorded an action: {r:?}");
     assert_eq!(before, snapshot(&p), "a refused action changed state");
-}
-
-// ============================================================================
-// SPEC 3.7 and 4.2: the roots of the commit that leaves a principal Dead
-// ============================================================================
-
-/// Variants of a root as an alg-to-bytes map, so roots of different types
-/// compare by content.
-fn variants_of(mh: &cyphr::multihash::MultihashDigest) -> BTreeMap<coz::HashAlg, Vec<u8>> {
-    mh.variants()
-        .iter()
-        .map(|(a, d)| (*a, d.to_vec()))
-        .collect()
-}
-
-/// Backs SPEC 3.7 (empty components are omitted; a lone child is promoted)
-/// and 4.2 (the new PR is calculated after the commit). Scenario: a
-/// principal with no data revokes its only key. With no key there is no KT,
-/// so KR and AR are absent; with no DR there is no SR; with no SR the PR is
-/// the promoted CR. The principal, its commit and its PR all say so. Turns
-/// red if any of those roots is fabricated for a keyless principal (a
-/// stale pre-death KR/AR or SR, an empty-set digest), or if PR differs
-/// from CR. End to end: yes.
-#[tokio::test]
-async fn dead_principal_roots_are_absent_and_pr_is_cr_without_data() {
-    let g = kp();
-    let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
-        &g,
-        &[],
-    )
-    .await;
-    commit_one(
-        &mut p,
-        &g,
-        sign(&g, revoke_pay(&g, T, json!(T))),
-        None,
-        T + 1,
-    )
-    .await
-    .expect("the only key's revoke is accepted");
-    assert!(p.key_root().is_none(), "dead principal has a KR");
-    assert!(p.auth_root().is_none(), "dead principal has an AR");
-    assert!(p.sr().is_none(), "dead principal without data has an SR");
-    let commit = p.commits().last().expect("the dying commit");
-    assert!(commit.auth_root().is_none(), "dying commit carries an AR");
-    assert!(commit.sr().is_none(), "dying commit carries an SR");
-    let cr = p.cr().expect("a commit exists, so CR exists");
-    assert_eq!(
-        variants_of(p.pr().as_multihash()),
-        variants_of(cr.as_multihash()),
-        "PR must be the promoted CR when SR is absent"
-    );
-    assert_eq!(commit.pr(), p.pr());
-}
-
-/// Backs SPEC 3.7 (SR = MR(AR, DR?); a lone child is promoted) for a
-/// keyless principal that holds data. Scenario: a lone key records an
-/// action (Level 4), then in one commit includes DR with `ds/create`
-/// (SPEC 4.8.2) and revokes itself. AR is absent, so SR is the promoted
-/// DR; KR and AR stay absent; PR is MR(SR, CR), different from both.
-/// Turns red if SR is absent despite included data, SR differs from DR, or
-/// PR drops SR. End to end: yes.
-#[tokio::test]
-async fn dead_principal_roots_state_root_is_the_data_root() {
-    let g = kp();
-    let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
-        &g,
-        &[],
-    )
-    .await;
-    let (pay, sig, czd) = sign(
-        &g,
-        json!({"alg": g.alg, "msg": "hi", "now": T, "tmb": b64(&g.tmb),
-               "typ": "cyphr.me/comment/create"}),
-    );
-    p.verify_and_record_action(&pay, &sig, czd).expect("action");
-    let mut scope = p.begin_commit();
-    let id = scope
-        .data_tree_id()
-        .expect("DT id")
-        .expect("DT holds the action");
-    let (pay, sig, czd) = sign(
-        &g,
-        json!({"alg": g.alg, "id": id, "now": T + 1, "tmb": b64(&g.tmb),
-               "typ": "cyphr.me/cyphr/ds/create"}),
-    );
-    scope
-        .verify_and_apply(&pay, &sig, czd, None)
-        .expect("ds/create");
-    let (pay, sig, czd) = sign(&g, revoke_pay(&g, T + 1, json!(T + 1)));
-    scope
-        .verify_and_apply(&pay, &sig, czd, None)
-        .expect("the only key's revoke is accepted");
-    scope
-        .finalize_with_software(&software(&g), T + 2, "cyphr.me")
-        .await
-        .expect("the dying commit");
-    assert!(p.key_root().is_none() && p.auth_root().is_none());
-    let dr = p.data_root().expect("DR survives death");
-    let sr = p.sr().expect("data makes an SR");
-    assert_eq!(
-        variants_of(sr.as_multihash()),
-        variants_of(&dr.0),
-        "SR must equal DR when AR is absent"
-    );
-    let commit = p.commits().last().expect("the dying commit");
-    assert!(commit.auth_root().is_none());
-    assert_eq!(commit.sr(), Some(sr));
-    let cr = p.cr().expect("CR");
-    let pr = variants_of(p.pr().as_multihash());
-    assert_ne!(pr, variants_of(sr.as_multihash()));
-    assert_ne!(pr, variants_of(cr.as_multihash()));
-}
-
-/// Backs SPEC 3.7 as ruled for the dying commit: its roots hash under
-/// the algorithm set in force before the commit, since the post-commit set
-/// is empty. Scenario: an ES256 and an ES384 key each self-revoke
-/// in one commit, leaving no keys. PR, CR
-/// and the commit's PR still carry both SHA-256 and SHA-384 variants. Turns
-/// red if the dying commit hashes under the empty post-commit set (the
-/// commit fails) or under only the signer's algorithm. End to end: yes.
-#[tokio::test]
-async fn dead_principal_roots_hash_under_the_pre_commit_algorithm_set() {
-    let (a, b) = (kp_alg(coz::Alg::ES256), kp_alg(coz::Alg::ES384));
-    let mut p = genesis_of(
-        Principal::implicit(key_of(&a)).await.expect("genesis"),
-        &a,
-        &[key_of(&b)],
-    )
-    .await;
-    let both: BTreeSet<coz::HashAlg> = [coz::HashAlg::Sha256, coz::HashAlg::Sha384]
-        .into_iter()
-        .collect();
-    let algs_of = |mh: &cyphr::multihash::MultihashDigest| -> BTreeSet<coz::HashAlg> {
-        mh.variants().keys().copied().collect()
-    };
-    assert_eq!(algs_of(p.pr().as_multihash()), both, "control: genesis set");
-    let mut scope = p.begin_commit();
-    for (k, now) in [(&a, T), (&b, T + 1)] {
-        let (pay, sig, czd) = sign(k, revoke_pay(k, now, json!(now)));
-        scope
-            .verify_and_apply(&pay, &sig, czd, None)
-            .expect("revoke");
-    }
-    scope
-        .finalize_with_software(&software(&a), T + 2, "cyphr.me")
-        .await
-        .expect("the dying commit");
-    assert_eq!(p.lifecycle_state(), cyphr::lifecycle::LifecycleState::Dead);
-    assert_eq!(algs_of(p.pr().as_multihash()), both, "PR algorithm set");
-    let cr = p.cr().expect("CR");
-    assert_eq!(algs_of(cr.as_multihash()), both, "CR algorithm set");
-    let commit = p.commits().last().expect("dying commit");
-    assert_eq!(algs_of(commit.pr().as_multihash()), both);
-}
-
-/// Backs SPEC 11.2 ("Dead is a consequence of any condition that leaves the
-/// principal with no keys"): deleting the last key, not only revoking it,
-/// leaves the principal Dead. Scenario: a lone key signs a `key/delete` of
-/// itself; the commit is accepted, the principal is Dead with KR, AR and SR
-/// absent and PR equal to CR, and the deleted key then signs nothing (a
-/// deleted key is unknown, not revoked). Control: with a second key the
-/// same delete is accepted and the principal stays live. Turns red if the
-/// delete is refused (`NoActiveKeys`), or if a Dead principal accepts a
-/// commit. End to end: yes.
-#[tokio::test]
-async fn dead_principal_roots_key_delete_of_the_last_key_leaves_dead() {
-    let (mut two, a, b) = two_key_principal().await;
-    commit_one(
-        &mut two,
-        &a,
-        sign(&a, key_delete_pay(&a, &b.tmb, T)),
-        None,
-        T + 1,
-    )
-    .await
-    .expect("control: deleting one of two keys is accepted");
-    assert_eq!(two.active_key_count(), 1);
-
-    let (g, k2) = (kp(), kp());
-    let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
-        &g,
-        &[],
-    )
-    .await;
-    let r = commit_one(
-        &mut p,
-        &g,
-        sign(&g, key_delete_pay(&g, &g.tmb, T)),
-        None,
-        T + 1,
-    )
-    .await;
-    assert!(r.is_ok(), "deleting the only key was refused: {r:?}");
-    assert_eq!(p.lifecycle_state(), cyphr::lifecycle::LifecycleState::Dead);
-    assert!(p.key_root().is_none() && p.auth_root().is_none() && p.sr().is_none());
-    let cr = p.cr().expect("CR");
-    assert_eq!(
-        variants_of(p.pr().as_multihash()),
-        variants_of(cr.as_multihash()),
-        "PR must be the promoted CR when SR is absent"
-    );
-    let before = snapshot(&p);
-    let r = commit_one(
-        &mut p,
-        &g,
-        sign(&g, key_create_pay(&g, &k2.tmb, T + 2)),
-        Some(key_of(&k2)),
-        T + 3,
-    )
-    .await;
-    assert!(r.is_err(), "a dead principal took a commit: {r:?}");
-    assert_eq!(before, snapshot(&p));
-}
-
-/// Backs SPEC 11 (Dead is final: no transactions or actions) after the
-/// dying commit finalizes, across the cold path too. Scenario: a Dead
-/// principal (revoked in a commit) refuses a second commit signed by a
-/// still-known key, with the typed revoked-key error, and nothing changes.
-/// Turns red if a Dead principal accepts any further commit. End to end:
-/// yes.
-#[tokio::test]
-async fn dead_principal_roots_are_final_no_further_commit() {
-    let (g, k2) = (kp(), kp());
-    let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
-        &g,
-        &[],
-    )
-    .await;
-    commit_one(
-        &mut p,
-        &g,
-        sign(&g, revoke_pay(&g, T, json!(T))),
-        None,
-        T + 1,
-    )
-    .await
-    .expect("dying commit");
-    let before = snapshot(&p);
-    let r = commit_one(
-        &mut p,
-        &g,
-        sign(&g, key_create_pay(&g, &k2.tmb, T + 2)),
-        Some(key_of(&k2)),
-        T + 3,
-    )
-    .await;
-    assert!(matches!(r, Err(Error::KeyRevoked)), "got {r:?}");
-    assert_eq!(before, snapshot(&p));
 }
 
 // ============================================================================

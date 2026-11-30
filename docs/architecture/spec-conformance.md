@@ -262,20 +262,12 @@ SPEC 3.1, line 298. Disposition: `covered`.
 - disposition: covered
 - spec-text: - Self-revoke results in permanent lockout (in lieu of sideband intervention)
 - tests:
-  - `rs/cyphr/tests/spec_conformance.rs::s3_1_last_key_self_revoke_is_accepted_and_leaves_the_principal_dead`
-  - `rs/cyphr/tests/spec_conformance.rs::s3_1_dead_principal_after_last_key_revoke_records_no_action`
-  - `rs/cyphr/tests/spec_conformance.rs::dead_principal_roots_are_absent_and_pr_is_cr_without_data`
-  - `rs/cyphr/tests/spec_conformance.rs::dead_principal_roots_state_root_is_the_data_root`
-  - `rs/cyphr/tests/spec_conformance.rs::dead_principal_roots_hash_under_the_pre_commit_algorithm_set`
-  - `rs/cyphr/tests/spec_conformance.rs::dead_principal_roots_key_delete_of_the_last_key_leaves_dead`
-  - `rs/cyphr/tests/spec_conformance.rs::dead_principal_roots_are_final_no_further_commit`
-  - `rs/cyphr/tests/nonce.rs::dead_principal_roots_keep_the_nonces_that_remain`
-  - `rs/cyphr/tests/golden_fixtures.rs::test_golden_lifecycle[lifecycle/last_key_revoke_leaves_dead]`
-  - `rs/cyphr/tests/golden_fixtures.rs::test_golden_lifecycle[lifecycle/dead_principal_rejects_commit]`
-  - `rs/cyphr/tests/golden_fixtures.rs::test_golden_lifecycle[lifecycle/last_key_delete_leaves_dead]`
+  - `rs/cyphr/tests/spec_conformance.rs::s3_1_last_key_ends_with_a_naked_revoke_and_a_dead_principal_records_no_action`
+  - `rs/cyphr/tests/golden_fixtures.rs::test_golden_last_key[last_key/only_key_self_revoke_is_refused]`
+  - `rs/cyphr/tests/golden_fixtures.rs::test_golden_last_key[last_key/only_key_self_delete_is_refused]`
   - `rs/cyphr-server/tests/transport.rs::a_never_pushed_level_one_key_can_be_naked_revoked`
-- fails when: a self-revoke of a principal's only key is refused (it was, with `NoActiveKeys`), or deleting the last key is refused, or the dying commit's roots are not the ruled ones (KR and AR derived from the nonces that remain and absent without any, SR equal to DR or absent, PR equal to CR when SR is absent, hashed under the pre-commit algorithm set), or the Dead principal accepts anything further. SPEC governs: §3.1 'permanent lockout', §11 Dead 'a consequence of any condition that leaves the principal with no keys', §14.1 services that ignore revokes are out of compliance. Refusing the revoke leaves Mallory, who copied Alice's only key, a usable key after Alice's revoke.
-- note: the commit-borne tests above are the Level 3 case (a principal with a genesis commit revokes its last key in a commit). A Level 1 principal makes no commit (3.1 "No commit", 5.1 "No commit or PG exists"), so its self-revoke is a naked revoke (6.4: "signed outside of a commit"): the server records it with no prior knowledge of the key, and the key is then locked out (`a_never_pushed_level_one_key_can_be_naked_revoked`). A `key/revoke` in a commit on a principal that never committed is refused `GenesisIncomplete`.
+- fails when: a commit lets a principal's only key revoke or delete itself (its closing `commit/create` has no key that may sign, so the commit is refused, and the last key ends with a naked revoke), or a Dead principal (every key revoked, SPEC 11.2) accepts a transaction or an action. SPEC governs: §3.1 'permanent lockout', §6.4 naked revoke, §11 Dead 'a consequence of any condition that leaves the principal with no keys', §14.1 services that ignore revokes are out of compliance. Refusing the naked revoke leaves Mallory, who copied Alice's only key, a usable key after Alice's revoke.
+- note: a revoked key stays in the key tree, so a Dead principal keeps its roots; `pre_revoke_key` stands for the naked revoke in the first test above. A Level 1 principal makes no commit (3.1 "No commit", 5.1 "No commit or PG exists"), so its self-revoke is a naked revoke (6.4: "signed outside of a commit"): the server records it with no prior knowledge of the key, and the key is then locked out (`a_never_pushed_level_one_key_can_be_naked_revoked`). A `key/revoke` in a commit on a principal that never committed is refused `GenesisIncomplete`.
 
 ```claim
 kind: requirement

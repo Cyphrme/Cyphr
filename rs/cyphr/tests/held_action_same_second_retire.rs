@@ -67,7 +67,7 @@ async fn held_action_resubmitted_after_same_second_replace_is_ignored() {
         .expect("replace applies");
     scope
         .finalize_with_software(
-            &SoftwareSigner::new(g.alg.name(), &g.prv_bytes, &g.pub_bytes, &g_tmb),
+            &SoftwareSigner::new(k2.alg.name(), &k2.prv_bytes, &k2.pub_bytes, &k2_tmb),
             T + 5,
             "cyphr.me",
         )

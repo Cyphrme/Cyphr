@@ -355,17 +355,12 @@ impl PrincipalState {
 
         self.check_now(cz.now)?;
 
-        // Verify signer is an active key.
-        // Exceptions:
-        //   - SelfRevoke: handled specially (revoking oneself)
-        //   - CommitCreate: finality marker; authorization was already verified against the
-        //     pre-commit key snapshot in CommitScope::verify_and_apply. The signer may have been
-        //     replaced by a prior mutation in this commit.
-        let skip_active_check = matches!(
-            &cz.kind,
-            CozKind::SelfRevoke { .. } | CozKind::CommitCreate { .. }
-        );
-        if !skip_active_check {
+        // Verify signer is an active key. This state is the commit's
+        // projected one, so the check is the same for every coz kind: a key
+        // that an earlier transaction of the commit retired signs nothing
+        // after it, the closing `commit/create` included. The one exception
+        // is a self-revoke, which `revoke_key` judges itself.
+        if !matches!(&cz.kind, CozKind::SelfRevoke { .. }) {
             self.active_signer(&cz.signer)?;
         }
         self.check_genesis_signer(cz)?;
