@@ -949,9 +949,9 @@ impl PrincipalState {
             return Err(Error::UnknownKey);
         }
 
-        // Revoking the last key is accepted and leaves the principal Dead
-        // (SPEC 3.1, 11): refusing it would leave a compromised key live,
-        // and 14.1 makes services that ignore a revoke non-compliant.
+        // A commit that revokes its last key cannot be closed (nothing is
+        // left to sign its `commit/create`), so that commit is refused
+        // later; a last key ends with a naked revoke (SPEC 6.4).
         let mut key = core
             .auth
             .keys
