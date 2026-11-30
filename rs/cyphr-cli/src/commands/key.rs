@@ -421,21 +421,31 @@ fn commit_key_tx(
 
     let mut scope = principal.begin_commit();
     scope.verify_and_apply(&pay_vec, &sig_bytes, czd, new_key)?;
-    let finalizer = candidates
+    // The core refuses to prepare a commit for a signer that is not active
+    // after the transaction (`UnknownKey`, `KeyRevoked`), so it, not this
+    // command, judges each candidate; any other refusal is the commit's own.
+    let mut finalizer = None;
+    for candidate in candidates
         .iter()
-        .filter(|tmb| {
-            coz::base64ct::Base64UrlUnpadded::decode_vec(tmb)
-                .is_ok_and(|b| scope.is_key_active(&coz::Thumbprint::from_bytes(b)))
-        })
-        .find_map(|tmb| keystore.signer(tmb).ok())
-        .ok_or_else(|| {
-            crate::Error::InvalidArgument(
-                "no other active key held here can close this commit, and a key that this commit \
-                 retires signs nothing after it; a last key ends with a naked revoke: use `key \
-                 naked-revoke`"
-                    .into(),
-            )
-        })?;
+        .filter_map(|tmb| keystore.signer(tmb).ok())
+    {
+        match scope.prepare_commit(&candidate, now, authority) {
+            Ok(_) => {
+                finalizer = Some(candidate);
+                break;
+            },
+            Err(cyphr::Error::UnknownKey | cyphr::Error::KeyRevoked) => {},
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let finalizer = finalizer.ok_or_else(|| {
+        crate::Error::InvalidArgument(
+            "no other active key held here can close this commit, and a key that this commit \
+             retires signs nothing after it; a last key ends with a naked revoke: use `key \
+             naked-revoke`"
+                .into(),
+        )
+    })?;
     block_on(scope.finalize_with_signer(&finalizer, now, authority))??;
     Ok(())
 }
