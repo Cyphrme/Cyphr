@@ -1020,8 +1020,10 @@ async fn commit_key(
     scope
         .verify_and_apply(&pay, &sig, czd, Some(target.domain_key(now)))
         .expect("applies");
+    // A replace retires its signer, so the key it introduces closes the commit.
+    let closer = if typ == "replace" { target } else { by };
     scope
-        .finalize_with_software(&by.signer(), now, "cyphr.me")
+        .finalize_with_software(&closer.signer(), now, "cyphr.me")
         .await
         .expect("commit");
     wire_commit(p.commits().last().expect("a commit"))

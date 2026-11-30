@@ -113,9 +113,15 @@ async fn commit(
             introduces.then(|| key_of(target)).transpose()?,
         )
         .map_err(|e| e.to_string())?;
+    // A replace retires its signer, so the key it introduces closes the commit.
+    let closer = if typ.ends_with("/replace") {
+        target
+    } else {
+        by
+    };
     scope
         .finalize_with_software(
-            &SoftwareSigner::new(&by.alg, &by.prv, &by.pubb, &by.tmb),
+            &SoftwareSigner::new(&closer.alg, &closer.prv, &closer.pubb, &closer.tmb),
             T,
             "cyphr.me",
         )

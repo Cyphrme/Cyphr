@@ -355,12 +355,19 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
         .verify_and_apply(&pay_vec, &sig_bytes, czd, None)
         .expect("key/revoke should verify against the starting principal state");
 
-    let signer_tmb = coz::Thumbprint::from_bytes(
-        Base64UrlUnpadded::decode_vec(&signer_tmb_b64).expect("valid signer tmb base64"),
+    // The revoked key signs nothing after its revoke: `golden`, still active,
+    // closes the commit.
+    let closer = pool.get("golden").expect("golden key in pool");
+    let closer_prv = Base64UrlUnpadded::decode_vec(closer.prv.as_ref().expect("closer prv"))
+        .expect("valid closer prv base64");
+    let closer_pub = Base64UrlUnpadded::decode_vec(&closer.pub_key).expect("valid closer pub");
+    let closer_tmb = coz::Thumbprint::from_bytes(
+        Base64UrlUnpadded::decode_vec(&closer.compute_tmb_b64().expect("closer tmb"))
+            .expect("valid closer tmb base64"),
     );
     scope
         .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(&signer.alg, &signer_prv, &signer_pub, &signer_tmb),
+            &cyphr::signer::SoftwareSigner::new(&closer.alg, &closer_prv, &closer_pub, &closer_tmb),
             rvk,
             "cyphr.me",
         )
