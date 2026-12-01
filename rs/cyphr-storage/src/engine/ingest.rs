@@ -1047,7 +1047,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             } else {
                 Vec::new()
             };
-            let asserted = self.resyncs.asserted(principal_id);
+            let asserted = self.asserted(principal_id).await?;
             let errored = (built.is_ok() && in_error(&held, &asserted)).then_some(held.as_slice());
             let mut build = match built {
                 Ok(Built::Commit(build))

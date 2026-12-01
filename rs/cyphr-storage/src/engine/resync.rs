@@ -2,94 +2,18 @@
 //!
 //! The resync proofs of possession this node holds (SPEC 13, 15.8 item 2),
 //! by principal and asserted tip: a cache of the resync records in the
-//! blob store (I1), filled by the rebuild scan and by
-//! [`StorageEngine::submit_resync`].
+//! blob store (I1), in the index's resync table, filled by the rebuild scan
+//! and by [`StorageEngine::submit_resync`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use super::*;
 
-/// Each principal's held resync PoPs (the verified `{pay, sig}` coz) by
-/// the PR they assert.
-#[derive(Debug, Default)]
-pub(super) struct Resyncs(HashMap<PrincipalGenesis, BTreeMap<String, serde_json::Value>>);
+/// The Principal Roots each principal's held resync proofs assert, as a
+/// rebuild's scan gathers them for the walk of the chains
+/// ([`walk_chains`]): scan-local, the table is where they are held.
+pub(super) type Asserted = HashMap<PrincipalGenesis, Vec<String>>;
 
-impl Resyncs {
-    /// Hold `evidence`, the PoP for `principal_id`'s tip `tip`.
-    pub(super) fn note(
-        &mut self,
-        principal_id: PrincipalGenesis,
-        tip: String,
-        evidence: serde_json::Value,
-    ) {
-        self.0
-            .entry(principal_id)
-            .or_default()
-            .insert(tip, evidence);
-    }
-
-    /// The PRs `principal_id`'s held PoPs assert, sorted.
-    pub(super) fn asserted(&self, principal_id: &PrincipalGenesis) -> Vec<String> {
-        self.0
-            .get(principal_id)
-            .map(|held| held.keys().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    /// The PoPs held for `principal_id`, one per asserted tip, sorted by tip.
-    fn proofs(&self, principal_id: &PrincipalGenesis) -> Vec<serde_json::Value> {
-        self.0
-            .get(principal_id)
-            .map(|held| held.values().cloned().collect())
-            .unwrap_or_default()
-    }
-}
-
-/// The held resync PoPs, behind the one lock that orders them.
-#[derive(Debug, Default)]
-pub(super) struct ResyncStore {
-    held: std::sync::Mutex<Resyncs>,
-}
-
-impl ResyncStore {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    /// Replace every held PoP with `resyncs`: a rebuild re-derives the set
-    /// from the blobs.
-    pub(super) fn replace(&self, resyncs: Resyncs) {
-        *self.held.lock().unwrap_or_else(|p| p.into_inner()) = resyncs;
-    }
-
-    pub(super) fn note(
-        &self,
-        principal_id: PrincipalGenesis,
-        tip: String,
-        evidence: serde_json::Value,
-    ) {
-        self.held
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .note(principal_id, tip, evidence);
-    }
-
-    /// The PRs `principal_id`'s held PoPs assert, sorted.
-    pub(super) fn asserted(&self, principal_id: &PrincipalGenesis) -> Vec<String> {
-        self.held
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .asserted(principal_id)
-    }
-
-    /// The PoPs held for `principal_id`, one per asserted tip.
-    pub(super) fn proofs(&self, principal_id: &PrincipalGenesis) -> Vec<serde_json::Value> {
-        self.held
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .proofs(principal_id)
-    }
-}
 /// What [`StorageEngine::submit_resync`] did with a PoP.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResyncReceipt {
@@ -141,6 +65,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.ensure_healed().await?;
         let resync = cyphr::resync::parse_resync(pop)
             .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
+        let asserted_pr: TaggedDigest = resync.id.parse().map_err(|e| {
+            EngineError::InvalidInput(format!("the proof's id is not a labelled root: {e}"))
+        })?;
         let principal_id = self.stored_id(principal_id).await?.ok_or_else(|| {
             EngineError::NotFound(format!("no principal {principal_id} is stored"))
         })?;
@@ -176,7 +103,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 key: resync.tmb.to_b64(),
             });
         }
-        if self.resyncs.asserted(principal_id).contains(&resync.id) {
+        if self.asserted(principal_id).await?.contains(&resync.id) {
             return Ok(receipt(false, false));
         }
 
@@ -185,7 +112,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let write = Self::lock_writes(&lock, principal_id).await;
         // Held across the line work below: a PoP for this tip that landed
         // while this one waited for the lock leaves nothing to do.
-        if self.resyncs.asserted(principal_id).contains(&resync.id) {
+        if self.asserted(principal_id).await?.contains(&resync.id) {
             return Ok(receipt(false, false));
         }
         let line = line
@@ -283,7 +210,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
         // What the proof does to the verdict over everything held.
         let lowest = carried.iter().map(|(c, _)| c.sequence).min();
-        let mut asserted = self.resyncs.asserted(principal_id);
+        let mut asserted = self.asserted(principal_id).await?;
         let held = self.held_with(principal_id, lowest).await?;
         let before = assessment(&held, &asserted);
         let mut with_line = held;
@@ -322,10 +249,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         )
         .map_err(|e| EngineError::MalformedBlob(format!("resync record serialize: {e}")))?;
         self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
-        self.put_counted(&bytes).await?;
+        let record = self.put_counted(&bytes).await?;
         self.persist_record().await?;
-        self.resyncs
-            .note(principal_id.clone(), resync.id.clone(), pop.clone());
+        self.indexer
+            .keep_resync(
+                principal_id,
+                &ResyncRow {
+                    pr: asserted_pr.clone(),
+                    record,
+                },
+                &DeriveToken::new(),
+            )
+            .await?;
         if !promote {
             return Ok(receipt(true, false));
         }
@@ -366,6 +301,21 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(receipt(true, true))
     }
 
+    /// The Principal Roots the resync proofs held for `principal_id`
+    /// assert, sorted.
+    pub(super) async fn asserted(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> Result<Vec<String>, EngineError> {
+        Ok(self
+            .indexer
+            .resyncs(principal_id)
+            .await?
+            .into_iter()
+            .map(|row| row.pr.to_string())
+            .collect())
+    }
+
     /// The resync PoPs held for `principal_id`, one per asserted tip, as
     /// the `{pay, sig}` coz each arrived in: what a peer fetches to reach
     /// the same verdict ([`Self::submit_resync`]).
@@ -374,6 +324,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal_id: &PrincipalGenesis,
     ) -> Result<Vec<serde_json::Value>, EngineError> {
         let principal_id = self.canonical_principal_id(principal_id).await?;
-        Ok(self.resyncs.proofs(&principal_id))
+        let mut proofs = Vec::new();
+        for row in self.indexer.resyncs(&principal_id).await? {
+            let data = self.blob_store.get(&row.record).await?.ok_or_else(|| {
+                EngineError::MalformedBlob(format!(
+                    "resync record {} is not in the blob store",
+                    row.record
+                ))
+            })?;
+            let json = data.strip_prefix(RESYNC_RECORD_PREFIX).ok_or_else(|| {
+                EngineError::MalformedBlob(format!("blob {} is not a resync record", row.record))
+            })?;
+            let record: ResyncRecord = serde_json::from_slice(json).map_err(|e| {
+                EngineError::MalformedBlob(format!("resync record {}: {e}", row.record))
+            })?;
+            proofs.push(record.evidence);
+        }
+        Ok(proofs)
     }
 }

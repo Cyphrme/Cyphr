@@ -836,7 +836,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         let mut after = self.held_with(principal_id, lowest).await?;
                         after.push(held_of(&root_commit));
                         after.push(held_of(&ext_commit));
-                        let after = self.assessed(principal_id, &after);
+                        let after = self.assessed(principal_id, &after).await?;
                         after.consensus == Consensus::Active
                             && after.heads
                                 == [ext_commit.commit_ids.first().cloned().unwrap_or_default()]
@@ -1020,9 +1020,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let next_id = next_commit.commit_ids.first().cloned().unwrap_or_default();
             let mut after = before.clone();
             after.push(held_of(&next_commit));
-            let after = self.assessed(principal_id, &after);
+            let after = self.assessed(principal_id, &after).await?;
             if after.consensus == Consensus::Error || after.heads != [next_id] {
-                if self.assessed(principal_id, &before).consensus == Consensus::Error {
+                if self.assessed(principal_id, &before).await?.consensus == Consensus::Error {
                     // SPEC 15.5: it leaves nothing standing, so it is
                     // refused as the Error gate refuses; kept as evidence
                     // only where a slot is left.
@@ -1421,10 +1421,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         offer: &[&IndexableCommit],
     ) -> Result<bool, EngineError> {
         let lowest = offer.iter().map(|c| c.sequence).min();
-        let before = self.assessed(principal_id, &self.held_with(principal_id, lowest).await?);
+        let before = self
+            .assessed(principal_id, &self.held_with(principal_id, lowest).await?)
+            .await?;
         let mut held = self.held_with(principal_id, lowest).await?;
         held.extend(offer.iter().map(|c| held_of(c)));
-        let after = self.assessed(principal_id, &held);
+        let after = self.assessed(principal_id, &held).await?;
         Ok(after.consensus != before.consensus || after.fork_point != before.fork_point)
     }
 
@@ -1606,7 +1608,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.ensure_healed().await?;
         let principal_id = self.canonical_principal_id(principal_id).await?;
         let held = self.held(&principal_id).await?;
-        Ok(self.assessed(&principal_id, &held))
+        self.assessed(&principal_id, &held).await
     }
 
     /// The principal's fork point and heads while it is in Error, `None`
@@ -1687,7 +1689,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal_id: &PrincipalGenesis,
     ) -> Result<Option<(ForkPoint, Vec<HeldHead>)>, EngineError> {
         let held = self.held(principal_id).await?;
-        let assessed = self.assessed(principal_id, &held);
+        let assessed = self.assessed(principal_id, &held).await?;
         let Some(fork_point) = assessed.fork_point else {
             return Ok(None);
         };
@@ -1798,8 +1800,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
     /// [`assessment`] of `held` with the PoPs this engine holds for
     /// `principal_id`: the one rule every fork read here applies.
-    pub(super) fn assessed(&self, principal_id: &PrincipalGenesis, held: &[Held]) -> Assessment {
-        assessment(held, &self.resyncs.asserted(principal_id))
+    pub(super) async fn assessed(
+        &self,
+        principal_id: &PrincipalGenesis,
+        held: &[Held],
+    ) -> Result<Assessment, EngineError> {
+        Ok(assessment(held, &self.asserted(principal_id).await?))
     }
 
     /// The commits the engine holds for `principal_id` that its forks are
@@ -1856,9 +1862,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         held.extend(self.branches.held(principal_id));
         if self.kept.shadow() {
             let fresh = self.held_from(principal_id, from).await?;
-            if format!("{:?}", self.assessed(principal_id, &held))
-                != format!("{:?}", self.assessed(principal_id, &fresh))
-            {
+            let (kept, cold) = (
+                self.assessed(principal_id, &held).await?,
+                self.assessed(principal_id, &fresh).await?,
+            );
+            if format!("{kept:?}") != format!("{cold:?}") {
                 self.counters.bump(Counter::KeptDivergences);
                 let why = format!(
                     "kept fork assessment of {principal_id} at {} differs from a fresh read",

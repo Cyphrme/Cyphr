@@ -68,13 +68,14 @@ pub use records::{
     ACTION_MANIFEST_PREFIX, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX, RESYNC_RECORD_PREFIX,
     REVOKE_RECORD_PREFIX,
 };
+use resync::Asserted;
 pub use resync::ResyncReceipt;
-use resync::{ResyncStore, Resyncs};
 
 use crate::KeyEntry;
 use crate::blob::{Blake3Hash, BlobStore};
 use crate::index::{
-    CommitRef, DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite, TipState,
+    CommitRef, DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite, ResyncRow,
+    TipState,
 };
 
 /// The engine's clock, Unix seconds; `None` before the epoch.
@@ -240,10 +241,6 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// manifests in the blob store (I1), filled by the rebuild scan and by
     /// ingest.
     actions: ActionStore,
-    /// The Principal Roots each principal's held resync PoPs assert
-    /// ([`Self::submit_resync`]): a cache of the resync records in the
-    /// blob store (I1), filled by the rebuild scan and by acceptance.
-    resyncs: ResyncStore,
     /// Each principal's verified state between its uses ([`Kept`]), and
     /// whether every use is checked against a cold replay
     /// ([`Self::with_kept_shadow`]).
@@ -308,7 +305,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             healed: HealGate::new(),
             branches: BranchStore::new(DEFAULT_KEPT_CAPACITY),
             actions: ActionStore::new(),
-            resyncs: ResyncStore::new(),
             kept: KeptStates::new(
                 if logs_durable {
                     DEFAULT_KEPT_CAPACITY

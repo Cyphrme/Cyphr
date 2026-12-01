@@ -120,7 +120,7 @@ pub(super) fn walk_chains(
     commits: Vec<(Blake3Hash, CommitManifest)>,
     branches: Vec<(Blake3Hash, CommitManifest)>,
     unbound: &HashMap<PrincipalGenesis, String>,
-    asserted: &Resyncs,
+    asserted: &Asserted,
 ) -> Walk {
     use std::collections::BTreeMap;
 
@@ -157,7 +157,8 @@ pub(super) fn walk_chains(
         let walked = !unbound.contains_key(&principal_id);
         // The head the fork rule names, where PoPs are held and it is
         // Active.
-        let head = Some(asserted.asserted(&principal_id))
+        let head = asserted
+            .get(&principal_id)
             .filter(|prs| walked && !prs.is_empty())
             .and_then(|prs| {
                 let held: Vec<Held> = positions
@@ -347,7 +348,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let mut manifests: Vec<(Blake3Hash, CommitManifest)> = Vec::new();
         let mut branch_manifests: Vec<(Blake3Hash, CommitManifest)> = Vec::new();
         let mut action_manifests: Vec<(Blake3Hash, ActionManifest)> = Vec::new();
-        let mut resyncs = Resyncs::default();
+        let mut asserted = Asserted::new();
         // What was counted when the scan began: a write that lands during
         // it is kept, not overwritten by the scan's own total.
         let counted_at_start = self.stored_bytes();
@@ -365,8 +366,24 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     .map_err(|e| e.to_string())
                     .and_then(|r| r.check().map(|()| r));
                 match checked {
-                    Ok(r) => {
-                        resyncs.note(r.principal_id, r.tip, r.evidence);
+                    Ok(r) => match r.tip.parse::<TaggedDigest>() {
+                        Ok(pr) => {
+                            index
+                                .keep_resync(
+                                    &r.principal_id,
+                                    &ResyncRow { pr, record: hash },
+                                    &DeriveToken::new(),
+                                )
+                                .await?;
+                            asserted.entry(r.principal_id).or_default().push(r.tip);
+                        },
+                        Err(e) => quarantined.push(QuarantinedManifest {
+                            manifest: hash,
+                            principal_id: None,
+                            reason: QuarantineReason::Malformed(format!(
+                                "resync record: its tip is not a labelled root: {e}"
+                            )),
+                        }),
                     },
                     Err(why) => quarantined.push(QuarantinedManifest {
                         manifest: hash,
@@ -573,7 +590,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Walk {
             canonical: manifests,
             rest: branch_manifests,
-        } = walk_chains(manifests, branch_manifests, &unbound, &resyncs);
+        } = walk_chains(manifests, branch_manifests, &unbound, &asserted);
         let held: HeldRoots = manifests
             .iter()
             .chain(&branch_manifests)
@@ -739,7 +756,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .classify_branches(branch_manifests, &held, &mut quarantined)
             .await?;
         self.branches.replace(branches);
-        self.resyncs.replace(resyncs);
         let written_during = self.stored_bytes().saturating_sub(counted_at_start);
         self.stored_bytes.store(
             stored_bytes.saturating_add(written_during),
