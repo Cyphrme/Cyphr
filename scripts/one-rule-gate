@@ -58,18 +58,18 @@ drop_inline_tests() {
 
 # rule NAME GREP-FLAGS PATTERN PATHSPEC...  (each rule is one grep)
 rule_signature()     { git grep -n 'verify_json(' -- "$SRC" ':(exclude)rs/cyphr/src/parsed_coz.rs' "${TESTS[@]}"; }
-rule_key_authority() { git grep -nE 'key_ever_held|is_key_active|embedded_key_ever_held' -- rs/cyphr-storage/src rs/cyphr-server/src rs/cyphr-client/src rs/cyphr-net/src rs/cyphr-cli/src "${TESTS[@]}"; }
+rule_key_authority() { git grep -nE 'key_ever_held|is_key_active|embedded_key_ever_held' -- rs/cyphr-storage/src rs/cyphr-server/src rs/cyphr-net/src rs/cyphr-cli/src "${TESTS[@]}"; }
 # The frame's pattern `>= *(death\.)?(wrt|cutoff)` misses `n >= *cutoff`
 # (client/peer.rs) because of the deref; `\*?` closes that.
 rule_revoke_cutoff() { git grep -nE '>= *\*?(death\.)?(wrt|cutoff)' -- "$SRC" ':(exclude)rs/cyphr/src/revoke.rs' "${TESTS[@]}"; }
-rule_lifecycle()     { git grep -n 'LifecycleState::Active' -- rs/cyphr-server/src rs/cyphr-client/src rs/cyphr-net/src rs/cyphr-cli/src rs/cyphr-storage/src "${TESTS[@]}"; }
-rule_parent_walk()   { git grep -nE 'checked_sub\(1\)|\.pre\.as_deref\(\)' -- rs/cyphr-storage/src rs/cyphr-client/src rs/cyphr-net/src rs/cyphr-cli/src rs/cyphr-server/src "${TESTS[@]}"; }
-rule_wire_decoding() { git grep -nE '\["pay"\]|pay\["[a-z]+"\]|"/pay/' -- "$SRC" ':(exclude,glob)rs/cyphr/src/**' ':(exclude)rs/cyphr-client/src/report.rs' ':(exclude)rs/cyphr-client/src/login.rs' "${TESTS[@]}"; }
+rule_lifecycle()     { git grep -n 'LifecycleState::Active' -- rs/cyphr-server/src rs/cyphr-net/src rs/cyphr-cli/src rs/cyphr-storage/src "${TESTS[@]}"; }
+rule_parent_walk()   { git grep -nE 'checked_sub\(1\)|\.pre\.as_deref\(\)' -- rs/cyphr-storage/src rs/cyphr-net/src rs/cyphr-cli/src rs/cyphr-server/src "${TESTS[@]}"; }
+rule_wire_decoding() { git grep -nE '\["pay"\]|pay\["[a-z]+"\]|"/pay/' -- "$SRC" ':(exclude,glob)rs/cyphr/src/**' ':(exclude)rs/cyphr-net/src/report.rs' ':(exclude)rs/cyphr-net/src/login.rs' "${TESTS[@]}"; }
 rule_czd()           { git grep -nE 'czd_for_alg|canonical_hash_for_alg|fn canonicalize' -- "$SRC" ':(exclude,glob)rs/cyphr/src/**' "${TESTS[@]}"; }
 rule_error_names()   { git grep -n '"UnknownError"' -- rs; }
 rule_wall_clock()    { git grep -nE 'UNIX_EPOCH|SystemTime::now' -- "$SRC" ':(exclude)rs/cyphr/src/principal/mod.rs' "${TESTS[@]}"; }
 rule_id_spelling()   { git grep -nE "split_once\(':'\)|fn bare_digest|fn bare_id|fn bare_principal|ID_LABELS" -- "$SRC" ':(exclude)rs/cyphr/src/state.rs' "${TESTS[@]}"; }
-rule_unsigned_claims() { git grep -nE 'fn fetch_payload|BindingPolicy::NotRequired, None|PeerEntry::Url|pg: Option<' -- rs/cyphr-client/src rs/cyphr-net/src rs/cyphr-cli/src rs/cyphr-server/src "${TESTS[@]}"; }
+rule_unsigned_claims() { git grep -nE 'fn fetch_payload|BindingPolicy::NotRequired, None|PeerEntry::Url|pg: Option<' -- rs/cyphr-net/src rs/cyphr-cli/src rs/cyphr-server/src "${TESTS[@]}"; }
 rule_crate_name()    { git grep -nE 'cyphr-client|cyphr_client' -- rs packaging .github; git ls-files -- rs/cyphr-client | sed 's|$|:1: crate directory not renamed|'; }
 # D5: no principal id travels as text inside the workspace. `&str` is never
 # a wire DTO, so every parameter spelled `principal_id: &str` (or the
