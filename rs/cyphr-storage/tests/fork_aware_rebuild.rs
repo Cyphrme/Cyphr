@@ -517,8 +517,9 @@ mod eml {
         release: tokio::sync::Notify,
     }
 
+    use cyphr::revoke::Cutoff;
     use cyphr_storage::index::{
-        CommitRef, DeriveToken as Tok, EntityRef, IndexableCommit, Indexer, IndexerError,
+        CommitRef, Death, DeriveToken as Tok, EntityRef, IndexableCommit, Indexer, IndexerError,
         IndexerWrite, PrincipalSummary, PublicKeyInfo, TipState,
     };
 
@@ -545,6 +546,12 @@ mod eml {
             list_principals(&self) -> R<Vec<PrincipalSummary>>;
             is_blob_indexed(&self, h: &Blake3Hash) -> R<bool>;
             get_key(&self, t: &str) -> R<Option<PublicKeyInfo>>;
+            principals_after(&self, c: Option<&Pg>, n: usize) -> R<Vec<PrincipalSummary>>;
+            branches(&self, id: &Pg) -> R<Vec<cyphr_storage::index::BranchRow>>;
+            branch_count(&self, id: &Pg) -> R<usize>;
+            cutoff(&self, t: &coz::Thumbprint) -> R<Option<Death>>;
+            death_count(&self) -> R<u64>;
+            resyncs(&self, id: &Pg) -> R<Vec<cyphr_storage::index::ResyncRow>>;
         }
     }
 
@@ -555,6 +562,10 @@ mod eml {
             clear(&self, t: &Tok) -> R<()>;
             set_quarantined(&self, m: &[(Blake3Hash, String)], t: &Tok) -> R<()>;
             quarantined(&self) -> R<Vec<(Blake3Hash, String)>>;
+            keep_branch(&self, id: &Pg, r: &cyphr_storage::index::BranchRow, t: &Tok) -> R<()>;
+            drop_branch(&self, id: &Pg, c: &cyphr::state::TaggedDigest, t: &Tok) -> R<()>;
+            note_death(&self, k: &coz::Thumbprint, c: Cutoff, r: Blake3Hash, t: &Tok) -> R<()>;
+            keep_resync(&self, id: &Pg, r: &cyphr_storage::index::ResyncRow, t: &Tok) -> R<()>;
         }
 
         async fn index_commit(&self, c: &IndexableCommit, t: &Tok) -> R<()> {

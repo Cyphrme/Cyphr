@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use super::branches::row_of;
 use super::*;
 
 /// Set once the engine has healed its index ([`StorageEngine::ensure_healed`]):
@@ -82,9 +83,9 @@ pub struct RebuildReport {
     pub quarantined: Vec<QuarantinedManifest>,
 }
 
-/// Every PR a stored manifest records, by principal and position: the
-/// commits a rebuild holds, canonical or not.
-pub(super) type HeldRoots = std::collections::HashSet<(PrincipalGenesis, u64, String)>;
+/// Every commit a stored manifest records, by principal, as the fork rule
+/// reads it: the commits a rebuild holds, canonical or not.
+pub(super) type HeldRoots = HashMap<PrincipalGenesis, Vec<Held>>;
 
 /// The stored manifests split by [`walk_chains`].
 pub(super) struct Walk {
@@ -120,7 +121,7 @@ pub(super) fn walk_chains(
     commits: Vec<(Blake3Hash, CommitManifest)>,
     branches: Vec<(Blake3Hash, CommitManifest)>,
     unbound: &HashMap<PrincipalGenesis, String>,
-    asserted: &Resyncs,
+    asserted: &Asserted,
 ) -> Walk {
     use std::collections::BTreeMap;
 
@@ -157,7 +158,8 @@ pub(super) fn walk_chains(
         let walked = !unbound.contains_key(&principal_id);
         // The head the fork rule names, where PoPs are held and it is
         // Active.
-        let head = Some(asserted.asserted(&principal_id))
+        let head = asserted
+            .get(&principal_id)
             .filter(|prs| walked && !prs.is_empty())
             .and_then(|prs| {
                 let held: Vec<Held> = positions
@@ -165,7 +167,7 @@ pub(super) fn walk_chains(
                     .flatten()
                     .map(|(_, _, m)| held_of(&m.commit))
                     .collect();
-                let a = assessment(&held, &prs);
+                let a = assessment(&held, prs);
                 match (a.consensus, a.heads.as_slice()) {
                     (Consensus::Active, [head]) => Some(head.clone()),
                     _ => None,
@@ -326,6 +328,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub(super) async fn rebuild_pass(&self, replay: bool) -> Result<RebuildReport, EngineError> {
         self.kept.clear();
         self.branches.clear_forks();
+        self.states.clear();
         self.rebuild_pass_on(&self.indexer, replay).await
     }
 
@@ -347,8 +350,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let mut manifests: Vec<(Blake3Hash, CommitManifest)> = Vec::new();
         let mut branch_manifests: Vec<(Blake3Hash, CommitManifest)> = Vec::new();
         let mut action_manifests: Vec<(Blake3Hash, ActionManifest)> = Vec::new();
-        let mut revoked = Revoked::default();
-        let mut resyncs = Resyncs::default();
+        let mut asserted = Asserted::new();
         // What was counted when the scan began: a write that lands during
         // it is kept, not overwritten by the scan's own total.
         let counted_at_start = self.stored_bytes();
@@ -366,8 +368,24 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     .map_err(|e| e.to_string())
                     .and_then(|r| r.check().map(|()| r));
                 match checked {
-                    Ok(r) => {
-                        resyncs.note(r.principal_id, r.tip, r.evidence);
+                    Ok(r) => match r.tip.parse::<TaggedDigest>() {
+                        Ok(pr) => {
+                            index
+                                .keep_resync(
+                                    &r.principal_id,
+                                    &ResyncRow { pr, record: hash },
+                                    &DeriveToken::new(),
+                                )
+                                .await?;
+                            asserted.entry(r.principal_id).or_default().push(r.tip);
+                        },
+                        Err(e) => quarantined.push(QuarantinedManifest {
+                            manifest: hash,
+                            principal_id: None,
+                            reason: QuarantineReason::Malformed(format!(
+                                "resync record: its tip is not a labelled root: {e}"
+                            )),
+                        }),
                     },
                     Err(why) => quarantined.push(QuarantinedManifest {
                         manifest: hash,
@@ -396,7 +414,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 // is not dead in the engine, so the warning below names it.
                 let record = serde_json::from_slice::<RevokeRecord>(json);
                 let verified = match &record {
-                    Ok(r) => verify_revoke(&r.evidence).map(|tmb| (tmb, r.wrt)),
+                    Ok(r) => verify_revoke(&r.evidence).map(|revoke| (revoke.tmb, r.wrt)),
                     Err(e) => Err(e.to_string()),
                 };
                 if let Err(why) = &verified {
@@ -406,8 +424,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     let key = record
                         .as_ref()
                         .ok()
-                        .and_then(|r| cyphr::parsed_coz::CozHeader::parse(&r.evidence["pay"]).ok())
-                        .map_or_else(|| "unreadable".to_owned(), |h| h.tmb.to_b64());
+                        .and_then(|r| serde_json::to_vec(&r.evidence).ok())
+                        .and_then(|bytes| cyphr::replay::StoredCoz::from_wire(&bytes).ok())
+                        .map_or_else(|| "unreadable".to_owned(), |coz| coz.header().tmb.to_b64());
                     tracing::warn!(
                         key = %key,
                         reason = %why,
@@ -418,7 +437,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     // Live keeps one record per key, the first accepted;
                     // were there two, the earliest receipt stands.
                     Ok((tmb, wrt)) => {
-                        revoked.note(tmb, Death::new(wrt, *hash.as_bytes()));
+                        index
+                            .note_death(&tmb, Cutoff(wrt), hash, &DeriveToken::new())
+                            .await?;
                     },
                     Err(why) => quarantined.push(QuarantinedManifest {
                         manifest: hash,
@@ -544,10 +565,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // manifests, which record when each was first seen (I1).
         for (hash, manifest) in manifests.iter().chain(&branch_manifests) {
             for tmb in self_revoked_keys(&manifest.commit) {
-                revoked.note(
-                    tmb.to_owned(),
-                    Death::new(manifest.seen.unwrap_or_default(), *hash.as_bytes()),
-                );
+                index
+                    .note_death(
+                        &tmb?,
+                        Cutoff(manifest.seen.unwrap_or_default()),
+                        *hash,
+                        &DeriveToken::new(),
+                    )
+                    .await?;
             }
         }
         let unbound = self.unbound_principals(&manifests).await?;
@@ -568,17 +593,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Walk {
             canonical: manifests,
             rest: branch_manifests,
-        } = walk_chains(manifests, branch_manifests, &unbound, &resyncs);
-        let held: HeldRoots = manifests
-            .iter()
-            .chain(&branch_manifests)
-            .flat_map(|(_, m)| {
-                m.commit
-                    .prs
-                    .iter()
-                    .map(|pr| (m.commit.principal_id.clone(), m.commit.sequence, pr.clone()))
-            })
-            .collect();
+        } = walk_chains(manifests, branch_manifests, &unbound, &asserted);
+        let mut held = HeldRoots::new();
+        for (_, m) in manifests.iter().chain(&branch_manifests) {
+            held.entry(m.commit.principal_id.clone())
+                .or_default()
+                .push(held_of(&m.commit));
+        }
 
         let mut indexed = 0;
         // One memo for the whole rebuild: each embedded principal is replayed
@@ -733,9 +754,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let branches = self
             .classify_branches(branch_manifests, &held, &mut quarantined)
             .await?;
-        self.branches.replace(branches);
-        self.deaths.replace(revoked);
-        self.resyncs.replace(resyncs);
+        self.reconcile_branches(index, branches).await?;
         let written_during = self.stored_bytes().saturating_sub(counted_at_start);
         self.stored_bytes.store(
             stored_bytes.saturating_add(written_during),
@@ -805,6 +824,43 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(histories)
     }
 
+    /// Make the branch table of `index` the rows a rebuild derived: each
+    /// is kept, and a row of a principal the index holds that the rebuild
+    /// did not derive (a crash between a promotion's writes leaves one) is
+    /// dropped, so the table is a function of the blobs (I1).
+    pub(super) async fn reconcile_branches<X: Indexer + IndexerWrite>(
+        &self,
+        index: &X,
+        derived: HashMap<PrincipalGenesis, Vec<BranchRow>>,
+    ) -> Result<(), EngineError> {
+        const PAGE: usize = 256;
+        let token = DeriveToken::new();
+        let mut after: Option<PrincipalGenesis> = None;
+        loop {
+            let page = index.principals_after(after.as_ref(), PAGE).await?;
+            for summary in &page {
+                let wanted = derived.get(&summary.principal_id);
+                for row in index.branches(&summary.principal_id).await? {
+                    if wanted.is_none_or(|rows| rows.iter().all(|r| r.id != row.id)) {
+                        index
+                            .drop_branch(&summary.principal_id, &row.id, &token)
+                            .await?;
+                    }
+                }
+            }
+            match page.last() {
+                Some(last) => after = Some(last.principal_id.clone()),
+                None => break,
+            }
+        }
+        for (principal_id, rows) in &derived {
+            for row in rows {
+                index.keep_branch(principal_id, row, &token).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Decide which stored manifests the canonical walk left out
     /// ([`walk_chains`]) are branches of the index just rebuilt. A branch is
     /// kept only if it forks the canonical chain: the canonical commit at
@@ -824,19 +880,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         mut branch_manifests: Vec<(Blake3Hash, CommitManifest)>,
         held: &HeldRoots,
         quarantined: &mut Vec<QuarantinedManifest>,
-    ) -> Result<HashMap<PrincipalGenesis, Vec<Retained>>, EngineError> {
+    ) -> Result<HashMap<PrincipalGenesis, Vec<BranchRow>>, EngineError> {
         branch_manifests.sort_by_key(|(hash, m)| (m.commit.sequence, *hash.as_bytes()));
-        let mut kept: HashMap<PrincipalGenesis, Vec<Retained>> = HashMap::new();
+        let mut kept: HashMap<PrincipalGenesis, Vec<BranchRow>> = HashMap::new();
         // The PRs of the branches kept so far, by principal and position.
         let mut kept_prs: std::collections::HashSet<(PrincipalGenesis, u64, String)> =
             std::collections::HashSet::new();
         for (hash, manifest) in branch_manifests {
             let CommitManifest {
-                commit,
-                shape,
-                kind,
-                seen,
-                embedded,
+                commit, kind, seen, ..
             } = manifest;
             let tip = commit.commit_ids.first().cloned().unwrap_or_default();
             // A commit manifest that lost the canonical walk but extends a
@@ -845,8 +897,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let fork = kind == COMMIT_MANIFEST_KIND
                 && match &commit.pre {
                     None => commit.sequence == 0,
-                    Some(pre) => commit.sequence.checked_sub(1).is_some_and(|below| {
-                        held.contains(&(commit.principal_id.clone(), below, pre.clone()))
+                    Some(_) => held.get(&commit.principal_id).is_some_and(|of_principal| {
+                        let child = held_of(&commit);
+                        of_principal.iter().any(|parent| child.extends(parent))
                     }),
                 };
             let unless_fork = |why: String, otherwise: fn(String) -> QuarantineReason| {
@@ -898,35 +951,24 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let of_principal = kept.entry(commit.principal_id.clone()).or_default();
             if of_principal
                 .iter()
-                .any(|b| b.tip.tip == tip && b.tip.sequence == commit.sequence)
+                .any(|b| b.id.to_string() == tip && b.sequence == commit.sequence)
             {
                 continue;
             }
-            let signer = commit_signer(&commit);
             // No quota here: the caps bound what ingest admits, and a
             // promotion retains its displaced commits past them, so a
             // quota in the rebuild would drop a once-canonical commit the
             // live store keeps (I1).
+            match row_of(&commit, seen, hash) {
+                Ok(row) => of_principal.push(row),
+                Err(why) => {
+                    reject(QuarantineReason::Malformed(why.to_string()));
+                    continue;
+                },
+            }
             for pr in &commit.prs {
                 kept_prs.insert((commit.principal_id.clone(), commit.sequence, pr.clone()));
             }
-            of_principal.push(Retained {
-                pr: commit.prs.first().cloned().unwrap_or_default(),
-                signed: signed_of(&commit),
-                tip: BranchTip {
-                    tip,
-                    pre: commit.pre,
-                    sequence: commit.sequence,
-                    canonical: false,
-                    seen,
-                },
-                signer,
-                keys: key_entries(&commit.keys),
-                blobs: commit.blob_hashes,
-                manifest: hash,
-                shape,
-                embedded,
-            });
         }
         Ok(kept)
     }

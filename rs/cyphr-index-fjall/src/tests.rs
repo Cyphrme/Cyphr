@@ -47,6 +47,10 @@ async fn alias_table_is_one_registered_kv_table() {
         "index_commits",
         "index_digests",
         "index_public_keys",
+        // The fork tables (R3) are registered with the rest.
+        "index_branches",
+        "index_deaths",
+        "index_resyncs",
     ];
     for name in before {
         assert!(

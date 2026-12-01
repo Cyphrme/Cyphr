@@ -9,6 +9,7 @@
 //! `#[tokio::test]` wrappers.
 
 use cyphr::PrincipalGenesis;
+use cyphr::revoke::Cutoff;
 use cyphr::state::{HASH_ALGS, HashAlg, TaggedDigest};
 
 use super::{DeriveToken, IndexerWrite, *};
@@ -1021,6 +1022,207 @@ pub async fn replace_chain_from_repoints_the_chain<I: Indexer + IndexerWrite>(in
     );
 }
 
+/// The thumbprint the death properties draw from: `n` fills its bytes.
+pub fn death_tmb(n: u8) -> coz::Thumbprint {
+    coz::Thumbprint::from_bytes(vec![n; 32])
+}
+
+/// The revoke record a cutoff stands for: equal cutoffs share a record, so
+/// "the earliest stands" has one answer.
+pub fn death_record(cutoff: i64) -> crate::blob::Blake3Hash {
+    crate::blob::Blake3Hash::from_bytes(*blake3::hash(&cutoff.to_be_bytes()).as_bytes())
+}
+
+/// Whatever order revokes of a key are noted in, the earliest cutoff
+/// stands with its record, and the count is the number of keys noted
+/// (SPEC 6.4). `notes` are `(key, cutoff)`, keys below 4.
+pub async fn the_earliest_death_stands<I: Indexer + IndexerWrite>(fresh: &I, notes: &[(u8, i64)]) {
+    let token = DeriveToken::for_conformance_tests();
+    for &(k, at) in notes {
+        fresh
+            .note_death(&death_tmb(k), Cutoff(at), death_record(at), &token)
+            .await
+            .expect("note");
+    }
+    let mut keys: Vec<u8> = notes.iter().map(|n| n.0).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    for k in 0..4u8 {
+        let want = notes.iter().filter(|n| n.0 == k).map(|n| n.1).min();
+        let got = fresh.cutoff(&death_tmb(k)).await.expect("cutoff");
+        assert_eq!(
+            got,
+            want.map(|at| (Cutoff(at), death_record(at))),
+            "key {k}"
+        );
+    }
+    assert_eq!(fresh.death_count().await.expect("count"), keys.len() as u64);
+}
+
+/// `clear` is a rebuild's first step and empties the death table with the
+/// rest: the table is a cache of the revoke records (I1).
+pub async fn clear_empties_the_deaths<I: Indexer + IndexerWrite>(fresh: &I) {
+    let token = DeriveToken::for_conformance_tests();
+    fresh
+        .note_death(&death_tmb(1), Cutoff(10), death_record(10), &token)
+        .await
+        .expect("note");
+    fresh.clear(&token).await.expect("clear");
+    assert_eq!(fresh.cutoff(&death_tmb(1)).await.expect("cutoff"), None);
+    assert_eq!(fresh.death_count().await.expect("count"), 0);
+}
+
+/// Paging in pages of `limit` lists the same principals in the same order
+/// whatever `limit` is, none twice, none longer than `limit`, and the
+/// concatenation is every principal `list_principals` returns.
+pub async fn paging_is_independent_of_the_page_size<I: Indexer + IndexerWrite>(
+    fresh: &I,
+    n: usize,
+    limit: usize,
+) {
+    let token = DeriveToken::for_conformance_tests();
+    for i in 0..n {
+        fresh
+            .index_commit(&make_commit(&format!("p{i}"), 0, 1000 + i as i64), &token)
+            .await
+            .expect("index");
+    }
+    let page = |cursor: Option<PrincipalGenesis>, limit| {
+        let cursor = cursor.clone();
+        async move {
+            fresh
+                .principals_after(cursor.as_ref(), limit)
+                .await
+                .expect("page")
+                .into_iter()
+                .map(|p| p.principal_id)
+                .collect::<Vec<_>>()
+        }
+    };
+    let walk = |limit| async move {
+        let mut all = Vec::new();
+        loop {
+            let got = page(all.last().cloned(), limit).await;
+            assert!(
+                got.len() <= limit,
+                "a page of {} for limit {limit}",
+                got.len()
+            );
+            if got.is_empty() {
+                break all;
+            }
+            all.extend(got);
+        }
+    };
+    let by_limit = walk(limit).await;
+    let whole = walk(n + 1).await;
+    assert_eq!(by_limit, whole, "the order depends on the page size");
+
+    let mut listed: Vec<_> = fresh
+        .list_principals()
+        .await
+        .expect("list")
+        .into_iter()
+        .map(|p| p.principal_id)
+        .collect();
+    let mut paged = by_limit;
+    listed.sort();
+    paged.sort();
+    assert_eq!(paged, listed, "paging drops or repeats a principal");
+}
+
+/// A rival row of `name` at `sequence`, its digests derived from the name.
+fn branch_row(name: &str, sequence: u64) -> BranchRow {
+    let digest = |what: &str| -> TaggedDigest {
+        tagged_digest(&format!("{what}-{name}-{sequence}"))
+            .parse()
+            .expect("a tagged digest")
+    };
+    BranchRow {
+        sequence,
+        id: digest("commit"),
+        pre: (sequence > 0).then(|| digest("pre")),
+        pr: digest("pr"),
+        signed: vec![death_tmb(1)],
+        signer: death_tmb(1),
+        seen: Some(1000 + sequence as i64),
+        blobs: vec![crate::blob::Blake3Hash::from_bytes(
+            *blake3::hash(name.as_bytes()).as_bytes(),
+        )],
+        manifest: death_record(sequence as i64),
+    }
+}
+
+/// Rivals are kept per principal, in position order, replaced by id, and
+/// dropped by id; a drop of a commit not held is no error; `clear` empties
+/// the table.
+pub async fn branches_are_kept_per_principal_and_dropped_by_id<I: Indexer + IndexerWrite>(
+    fresh: &I,
+) {
+    let token = DeriveToken::for_conformance_tests();
+    let (alice, bob) = (pid("alice"), pid("bob"));
+    let (late, early, other) = (
+        branch_row("alice", 3),
+        branch_row("alice", 1),
+        branch_row("bob", 1),
+    );
+    for (pg, row) in [(&alice, &late), (&alice, &early), (&bob, &other)] {
+        fresh.keep_branch(pg, row, &token).await.expect("keep");
+    }
+    fresh
+        .keep_branch(&alice, &early, &token)
+        .await
+        .expect("again");
+    assert_eq!(
+        fresh.branches(&alice).await.expect("rows"),
+        vec![early.clone(), late.clone()],
+        "position order, each kept once"
+    );
+    assert_eq!(fresh.branch_count(&alice).await.expect("count"), 2);
+    assert_eq!(fresh.branch_count(&bob).await.expect("count"), 1);
+
+    fresh
+        .drop_branch(&alice, &early.id, &token)
+        .await
+        .expect("drop");
+    fresh
+        .drop_branch(&alice, &early.id, &token)
+        .await
+        .expect("drop of a commit not held");
+    assert_eq!(fresh.branches(&alice).await.expect("rows"), vec![late]);
+    assert_eq!(fresh.branches(&bob).await.expect("rows"), vec![other]);
+
+    fresh.clear(&token).await.expect("clear");
+    assert_eq!(fresh.branch_count(&alice).await.expect("count"), 0);
+    assert_eq!(fresh.branch_count(&bob).await.expect("count"), 0);
+}
+
+/// Resync proofs are kept per principal and by asserted root, once each.
+pub async fn resyncs_are_kept_per_principal_and_asserted_root<I: Indexer + IndexerWrite>(
+    fresh: &I,
+) {
+    let token = DeriveToken::for_conformance_tests();
+    let (alice, bob) = (pid("alice"), pid("bob"));
+    let row = |seed: &str, record: i64| ResyncRow {
+        pr: tagged_digest(seed).parse().expect("a tagged digest"),
+        record: death_record(record),
+    };
+    let (a, b) = (row("pr-a", 1), row("pr-b", 2));
+    for (pg, r) in [(&alice, &a), (&alice, &b), (&bob, &a)] {
+        fresh.keep_resync(pg, r, &token).await.expect("keep");
+    }
+    fresh.keep_resync(&alice, &a, &token).await.expect("again");
+    let mut held = fresh.resyncs(&alice).await.expect("rows");
+    held.sort_by_key(|r| r.pr.to_string());
+    let mut want = vec![a.clone(), b];
+    want.sort_by_key(|r| r.pr.to_string());
+    assert_eq!(held, want, "each asserted root once");
+    assert_eq!(fresh.resyncs(&bob).await.expect("rows"), vec![a]);
+
+    fresh.clear(&token).await.expect("clear");
+    assert!(fresh.resyncs(&alice).await.expect("rows").is_empty());
+}
+
 /// Every function in this module on a fresh indexer from `fresh`, which
 /// also returns a guard (a temp directory, say) held for the call. A
 /// function added to this module is listed here, once, so no backend's
@@ -1053,4 +1255,9 @@ pub async fn run_all<I: Indexer + IndexerWrite, G>(fresh: impl Fn() -> (I, G)) {
     digest_holders_do_not_depend_on_arrival_order(&fresh().0, &fresh().0).await;
     // Compares two indexers fed in opposite orders.
     digest_holders_are_a_duplicate_free_set(&fresh().0, &fresh().0).await;
+    the_earliest_death_stands(&fresh().0, &[(1, 30), (2, 20), (1, 10), (2, 20), (3, 5)]).await;
+    clear_empties_the_deaths(&fresh().0).await;
+    paging_is_independent_of_the_page_size(&fresh().0, 7, 3).await;
+    branches_are_kept_per_principal_and_dropped_by_id(&fresh().0).await;
+    resyncs_are_kept_per_principal_and_asserted_root(&fresh().0).await;
 }

@@ -36,7 +36,7 @@ async fn only_the_revoke_of_a_held_key_passes_a_full_ceiling() {
     let before = e.stored_bytes();
 
     let refused = e
-        .record_revoke(&naked_revoke(&stranger, NOW + 5), NOW + 5)
+        .record_revoke_json(&naked_revoke(&stranger, NOW + 5), NOW + 5)
         .await;
     assert!(
         matches!(refused, Err(EngineError::StorageFull { .. })),
@@ -45,7 +45,7 @@ async fn only_the_revoke_of_a_held_key_passes_a_full_ceiling() {
     assert_eq!(e.stored_bytes(), before, "a refusal stores nothing");
     assert!(!e.is_revoked(&stranger.tmb.to_b64()).await.expect("verdict"));
 
-    e.record_revoke(&naked_revoke(held, NOW + 6), NOW + 6)
+    e.record_revoke_json(&naked_revoke(held, NOW + 6), NOW + 6)
         .await
         .expect("a held key's revoke is recorded past the ceiling");
     assert!(e.is_revoked(&held.tmb.to_b64()).await.expect("verdict"));

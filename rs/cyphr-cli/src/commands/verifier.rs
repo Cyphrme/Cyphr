@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use cyphr::principal::system_clock;
 use cyphr::replay::WireBundle;
+use cyphr::revoke::NakedRevoke;
 use cyphr::{Key, PrincipalGenesis};
 use cyphr_net::{
     Anchor, BindingPolicy, BundleError, Connector, ExchangeBundle, HttpConnector, HttpOptions,
@@ -239,6 +240,7 @@ impl<'a> Round<'a> {
             .ingest_pulled(
                 self.identity,
                 &PulledOffer {
+                    revokes: &[],
                     genesis: genesis.as_ref(),
                     commits: if held { commits } else { &[] },
                     branches: if held { branches } else { &[] },
@@ -413,12 +415,11 @@ async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, Vec<HeldRev
         .map(|p| p.ever_held_keys())
         .unwrap_or_default()
     {
-        let tmb = tmb.to_b64();
-        if let Some(envelope) = round.store.revoke_of(&tmb).await? {
+        if let Some(held) = round.store.revoke_of(&tmb).await? {
             revoked.push(HeldRevoke {
-                rvk: envelope["pay"]["rvk"].as_i64().unwrap_or_default(),
-                tmb,
-                envelope,
+                rvk: held.revoke.rvk,
+                tmb: tmb.to_b64(),
+                envelope: serde_json::from_slice(&held.envelope)?,
             });
         }
     }
@@ -442,9 +443,17 @@ async fn run_round<C: Connector>(
     // Verified revokes first: the store refuses a dead key's commits at
     // admission and judges forks by them.
     for found in &report.revoked {
+        let revoke = NakedRevoke {
+            tmb: found.tmb.clone(),
+            rvk: found.rvk,
+        };
         round
             .store
-            .record_revoke(&found.envelope, system_clock())
+            .record_revoke(
+                &revoke,
+                &serde_json::to_vec(&found.envelope)?,
+                system_clock(),
+            )
             .await?;
     }
     let commits = pulled.bundles_since(mark).to_vec();

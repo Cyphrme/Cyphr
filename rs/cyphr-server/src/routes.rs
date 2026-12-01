@@ -748,13 +748,16 @@ pub async fn revoked(
     for raw in asked {
         let bytes = Base64UrlUnpadded::decode_vec(raw)
             .map_err(|_| AppError::bad_request(format!("`{raw}` is not a base64url thumbprint")))?;
-        if let Some(envelope) = state
+        if let Some(held) = state
             .engine
-            .revoke_of(&coz::Thumbprint::from_bytes(bytes).to_b64())
+            .revoke_of(&coz::Thumbprint::from_bytes(bytes))
             .await
             .map_err(AppError::engine)?
         {
-            revoked.push(envelope);
+            revoked.push(
+                serde_json::from_slice(&held.envelope)
+                    .map_err(|_| AppError::internal("a held revoke is not JSON"))?,
+            );
         }
     }
     Ok(Json(Envelope::unsigned(RevokedResponse { revoked })))
@@ -775,9 +778,13 @@ pub async fn resync(
     State(state): State<Arc<AppState>>,
     AppJson(request): AppJson<ResyncRequest>,
 ) -> Result<impl IntoResponse, AppError> {
+    let proof = cyphr::resync::parse_resync(&request.coz)
+        .map_err(|e| AppError::bad_request(e.to_string()))?;
+    let envelope = serde_json::to_vec(&request.coz)
+        .map_err(|_| AppError::internal("resync proof does not serialize"))?;
     let receipt = state
         .engine
-        .submit_resync(&request.principal_id, &request.coz, &request.line)
+        .submit_resync(&request.principal_id, &proof, &envelope, &request.line)
         .await
         .map_err(AppError::engine)?;
     Ok((
@@ -801,11 +808,18 @@ pub async fn resyncs(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ResyncQuery>,
 ) -> Result<impl IntoResponse, AppError> {
-    let resyncs = state
+    let mut resyncs = Vec::new();
+    for held in state
         .engine
         .resyncs(&query.pg)
         .await
-        .map_err(AppError::engine)?;
+        .map_err(AppError::engine)?
+    {
+        resyncs.push(
+            serde_json::from_slice(&held.envelope)
+                .map_err(|_| AppError::internal("a held resync proof is not JSON"))?,
+        );
+    }
     Ok(Json(Envelope::unsigned(ResyncsResponse { resyncs })))
 }
 
