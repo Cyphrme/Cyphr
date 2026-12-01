@@ -73,6 +73,19 @@ async fn try_apply(
     sidecar: Option<cyphr::Key>,
     now: i64,
 ) -> bool {
+    try_apply_closed_by(p, signer, signer, pay, sidecar, now).await
+}
+
+/// [`try_apply`] with `closer` signing the `commit/create`: a replace
+/// retires its signer, so the key it introduces closes it.
+async fn try_apply_closed_by(
+    p: &mut cyphr::Principal,
+    signer: &Kp,
+    closer: &Kp,
+    pay: serde_json::Value,
+    sidecar: Option<cyphr::Key>,
+    now: i64,
+) -> bool {
     let pay = serde_json::to_vec(&pay).expect("pay");
     let (sig, cad) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
@@ -81,7 +94,7 @@ async fn try_apply(
         return false;
     }
     scope
-        .finalize_with_software(&signer_of(signer), now, "cyphr.me")
+        .finalize_with_software(&signer_of(closer), now, "cyphr.me")
         .await
         .is_ok()
 }
@@ -687,9 +700,10 @@ async fn a_strangers_key_buys_no_read_of_a_victims_history() {
         let (key_a, diana) = (kp("key_a"), kp("diana_es384"));
         let mut rival = w.shadow.fork().await.expect("fork");
         assert!(
-            try_apply(
+            try_apply_closed_by(
                 &mut rival,
                 &key_a,
+                &diana,
                 pay("key/replace", &key_a, Some(&diana), NOW + 10 * n as i64 - 5),
                 Some(key_of(&diana)),
                 NOW + 10 * n as i64 - 5,

@@ -65,8 +65,10 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
     scope
         .verify_and_apply(&v, &sig, czd, sidecar)
         .expect("apply");
+    // A replace retires its signer, so the key it introduced closes the commit.
+    let closer = if typ == "replace" { id } else { by };
     scope
-        .finalize_with_software(&signer(by), now + 1, AUTHORITY)
+        .finalize_with_software(&signer(closer), now + 1, AUTHORITY)
         .await
         .expect("commit");
 }
@@ -1375,10 +1377,11 @@ async fn a_variant_not_the_width_of_its_declared_family_is_refused_at_parse() {
     );
 }
 
-// SPEC 3.7 omits an empty component, so a two-component arrow is
-// [pre, fwd] or [pre, TMR] and must not be misread. fwd is absent when a
-// commit leaves no key and no data; TMR is null only for a commit with no
-// mutation, which admission refuses (so that case cannot arise). Green by
+// SPEC 3.7 omits an empty component, so a two-component arrow would be
+// [pre, fwd] or [pre, TMR] and must not be misread. fwd is absent only for a
+// commit that leaves no key and no data, which no commit can now (a revoked
+// key stays in the key tree and the closing signer must be active); TMR is
+// null only for a commit with no mutation, which admission refuses. Green by
 // design: the arrow of every commit is the ordered hash of its components.
 #[tokio::test]
 async fn a_two_component_arrow_is_not_misread() {
@@ -1421,15 +1424,7 @@ async fn a_two_component_arrow_is_not_misread() {
     for i in 1..8 {
         check(&normal, i);
     }
-    // A commit that leaves no key: fwd is absent, the arrow is [pre, TMR].
     let a = kp(coz::Alg::Ed25519);
-    let mut dead = prefix(&a, 1).await; // no data, so no State Root once the key goes
-    commit_key(&mut dead, &a, "delete", &a, at(1)).await;
-    assert!(
-        dead.commit_at(1).expect("commit").sr().is_none(),
-        "setup: no forward SR"
-    );
-    check(&dead, 1);
     // A commit with no mutation is refused, so a null TMR cannot occur.
     let mut p = prefix(&a, 2).await;
     let scope = p.begin_commit();

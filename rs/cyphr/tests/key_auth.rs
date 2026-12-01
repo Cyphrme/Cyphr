@@ -179,12 +179,24 @@ async fn commit_one(
     sidecar: Option<Key>,
     now: i64,
 ) -> cyphr::error::Result<()> {
+    commit_one_closed_by(p, signer, coz_parts, sidecar, now).await
+}
+
+/// `commit_one` with `closer` signing the `commit/create`: a key that the
+/// coz retires (its own revoke) cannot close the commit it retired in.
+async fn commit_one_closed_by(
+    p: &mut Principal,
+    closer: &Kp,
+    coz_parts: (Vec<u8>, Vec<u8>, coz::Czd),
+    sidecar: Option<Key>,
+    now: i64,
+) -> cyphr::error::Result<()> {
     let (pay, sig, czd) = coz_parts;
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
     scope
         .finalize_with_software(
-            &SoftwareSigner::new(&signer.alg, &signer.prv, &signer.pubb, &signer.tmb),
+            &SoftwareSigner::new(&closer.alg, &closer.prv, &closer.pubb, &closer.tmb),
             now,
             "cyphr.me",
         )
@@ -334,7 +346,7 @@ async fn principal_with_revoked_k2(g: &Kp, k2: &Kp) -> Principal {
     )
     .await
     .expect("create K2");
-    commit_one(&mut p, k2, self_revoke(k2, T + 2), None, T + 3)
+    commit_one_closed_by(&mut p, g, self_revoke(k2, T + 2), None, T + 3)
         .await
         .expect("K2 self-revoke");
     assert!(p.is_key_revoked(&k2.tmb) && !p.is_key_active(&k2.tmb));

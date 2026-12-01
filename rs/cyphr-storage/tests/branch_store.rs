@@ -1808,10 +1808,11 @@ async fn a_resolution_signed_by_a_key_the_rival_introduced_is_admitted() {
         "alg": key_a.alg, "id": alice.tmb.to_b64(), "now": NOW + 20,
         "tmb": key_a.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/replace"
     });
+    // The replace retires key_a, so alice, whom it introduces, closes it.
     apply(
         &mut r,
         &key_a,
-        &key_a,
+        &alice,
         replace,
         Some(key_of(&alice)),
         NOW + 20,

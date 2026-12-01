@@ -65,8 +65,10 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
     scope
         .verify_and_apply(&v, &sig, czd, sidecar)
         .expect("apply");
+    // A replace retires its signer, so the key it introduced closes the commit.
+    let closer = if typ == "replace" { id } else { by };
     scope
-        .finalize_with_software(&signer(by), now + 1, AUTHORITY)
+        .finalize_with_software(&signer(closer), now + 1, AUTHORITY)
         .await
         .expect("commit");
 }

@@ -122,6 +122,7 @@ name      = "t1_f03_case1"
 principal = ["alice", "bob"]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000000, rvk = 1700000000, signer = "bob", typ = "cyphr.me/cyphr/key/revoke" },
@@ -150,6 +151,7 @@ name      = "t1_f03_case3"
 principal = ["alice", "bob", "carol"]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000000, rvk = 1700000000, signer = "bob", typ = "cyphr.me/cyphr/key/revoke" },
@@ -171,6 +173,7 @@ name      = "t1_f03_case4"
 principal = ["golden", "alice"]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000000, rvk = 1700000000, signer = "golden", typ = "cyphr.me/cyphr/key/revoke" },
@@ -192,6 +195,7 @@ tx = [
 ]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000001, rvk = 1700000001, signer = "carol", typ = "cyphr.me/cyphr/key/revoke" },
@@ -731,6 +735,7 @@ name      = "t1_f10_case1"
 principal = ["alice", "bob"]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000000, rvk = 1700000000, signer = "bob", typ = "cyphr.me/cyphr/key/revoke" },
@@ -745,6 +750,7 @@ name      = "t1_f10_case2"
 principal = ["alice", "bob"]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000000, rvk = 1700000000, signer = "bob", typ = "cyphr.me/cyphr/key/revoke" },
@@ -759,6 +765,7 @@ name      = "t1_f10_case3"
 principal = ["alice", "bob"]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000000, rvk = 1700000000, signer = "bob", typ = "cyphr.me/cyphr/key/revoke" },
@@ -773,6 +780,7 @@ name      = "t1_f10_case4"
 principal = ["alice", "bob"]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000000, rvk = 1700000000, signer = "bob", typ = "cyphr.me/cyphr/key/revoke" },
@@ -787,6 +795,7 @@ name      = "t1_f10_case5"
 principal = ["alice", "bob"]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000000, rvk = 1700000000, signer = "bob", typ = "cyphr.me/cyphr/key/revoke" },
@@ -1539,6 +1548,7 @@ name      = "t2_f03_case1"
 principal = ["golden"]
 
 [[test.commit]]
+finalizer = "golden"
 tx = [
   [
     { now = 1700000000, signer = "golden", target = "golden", typ = "cyphr.me/cyphr/key/delete" },
@@ -1546,13 +1556,14 @@ tx = [
 ]
 
 [test.expected]
-key_count = 0
+error = "UnknownSigner"
 
 [[test]]
 name      = "t2_f03_case2"
 principal = ["golden"]
 
 [[test.commit]]
+finalizer = "golden"
 tx = [
   [
     { now = 1700000000, signer = "golden", target = "golden", typ = "cyphr.me/cyphr/key/delete" },
@@ -1560,13 +1571,14 @@ tx = [
 ]
 
 [test.expected]
-key_count = 0
+error = "UnknownSigner"
 
 [[test]]
 name      = "t2_f03_case3"
 principal = ["golden"]
 
 [[test.commit]]
+finalizer = "golden"
 tx = [
   [
     { now = 1700000000, signer = "golden", target = "golden", typ = "cyphr.me/cyphr/key/delete" },
@@ -1574,13 +1586,14 @@ tx = [
 ]
 
 [test.expected]
-key_count = 0
+error = "UnknownSigner"
 
 [[test]]
 name      = "t2_f03_case4"
 principal = ["golden"]
 
 [[test.commit]]
+finalizer = "golden"
 tx = [
   [
     { now = 1700000000, signer = "golden", target = "golden", typ = "cyphr.me/cyphr/key/delete" },
@@ -1588,13 +1601,14 @@ tx = [
 ]
 
 [test.expected]
-key_count = 0
+error = "UnknownSigner"
 
 [[test]]
 name      = "t2_f03_case5"
 principal = ["golden"]
 
 [[test.commit]]
+finalizer = "golden"
 tx = [
   [
     { now = 1700000000, signer = "golden", target = "golden", typ = "cyphr.me/cyphr/key/delete" },
@@ -1602,7 +1616,7 @@ tx = [
 ]
 
 [test.expected]
-key_count = 0
+error = "UnknownSigner"
 
 [[test]]
 name      = "t2_f04_case1"
@@ -2756,6 +2770,7 @@ tx = [
 ]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000001, rvk = 1700000001, signer = "golden", typ = "cyphr.me/cyphr/key/revoke" },
@@ -2853,6 +2868,7 @@ name      = "t3_case7"
 principal = ["alice", "bob"]
 
 [[test.commit]]
+finalizer = "bob"
 tx = [
   [
     { now = 1700000000, rvk = 1700000000, signer = "alice", typ = "cyphr.me/cyphr/key/revoke" },
@@ -2948,6 +2964,7 @@ tx = [
 ]
 
 [[test.commit]]
+finalizer = "golden"
 tx = [
   [
     { now = 1700000001, rvk = 1700000001, signer = "alice", typ = "cyphr.me/cyphr/key/revoke" },
@@ -3022,6 +3039,7 @@ tx = [
 ]
 
 [[test.commit]]
+finalizer = "carol"
 tx = [
   [
     { now = 1700000001, rvk = 1700000001, signer = "bob", typ = "cyphr.me/cyphr/key/revoke" },
@@ -3111,6 +3129,7 @@ tx = [
 ]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000003, rvk = 1700000003, signer = "carol", typ = "cyphr.me/cyphr/key/revoke" },
@@ -3188,6 +3207,7 @@ tx = [
 ]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000002, rvk = 1700000002, signer = "diana_es384", typ = "cyphr.me/cyphr/key/revoke" },
@@ -3290,6 +3310,7 @@ tx = [
 ]
 
 [[test.commit]]
+finalizer = "alice"
 tx = [
   [
     { now = 1700000002, rvk = 1700000002, signer = "bob", typ = "cyphr.me/cyphr/key/revoke" },

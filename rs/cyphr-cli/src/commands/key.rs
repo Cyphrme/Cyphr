@@ -411,9 +411,46 @@ fn commit_key_tx(
     pay_map.sort_keys();
     let pay_vec = serde_json::to_vec(&serde_json::to_value(&pay_map)?)?;
     let (sig_bytes, czd) = super::common::sign_pay(&signer, &pay_vec)?;
+
+    // The commit is closed by a key that is active after its transaction
+    // (SPEC 6.2, 6.4): the signer, unless this transaction retired it, then
+    // the key it introduced, then any other active key held in the keystore.
+    let mut candidates = vec![signer_tmb.to_string()];
+    candidates.extend(new_key.iter().map(|k| k.tmb().to_b64()));
+    candidates.extend(principal.active_keys().map(|k| k.tmb().to_b64()));
+
     let mut scope = principal.begin_commit();
     scope.verify_and_apply(&pay_vec, &sig_bytes, czd, new_key)?;
-    block_on(scope.finalize_with_signer(&signer, now, authority))??;
+    // The core refuses to prepare a commit for a signer that is not active
+    // after the transaction (`UnknownKey`, `KeyRevoked`), so it, not this
+    // command, judges each candidate; any other refusal is the commit's own.
+    let mut finalizer = None;
+    for tmb in &candidates {
+        // A key this keystore does not hold cannot close the commit; any
+        // other keystore failure is the command's own.
+        let candidate = match keystore.signer(tmb) {
+            Ok(s) => s,
+            Err(cyphr_keystore::Error::NotFound(_)) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        match scope.prepare_commit(&candidate, now, authority) {
+            Ok(_) => {
+                finalizer = Some(candidate);
+                break;
+            },
+            Err(cyphr::Error::UnknownKey | cyphr::Error::KeyRevoked) => {},
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let finalizer = finalizer.ok_or_else(|| {
+        crate::Error::InvalidArgument(
+            "no other active key held here can close this commit, and a key that this commit \
+             retires signs nothing after it; a last key ends with a naked revoke: use `key \
+             naked-revoke`"
+                .into(),
+        )
+    })?;
+    block_on(scope.finalize_with_signer(&finalizer, now, authority))??;
     Ok(())
 }
 

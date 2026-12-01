@@ -69,6 +69,7 @@ name      = "self_revoke_moves_to_revoked"
 principal = ["golden", "key_a"]
 
 [[test.commit]]
+finalizer = "golden"
 tx = [
   [
     { now = 1700000000, rvk = 1700000000, signer = "key_a", typ = "cyphr.me/cyphr/key/revoke" },

@@ -235,7 +235,7 @@ impl PrincipalState {
         self.pt.sr_inclusion_proof(alg_id)
     }
 
-    /// Prove that the currently active key with thumbprint `tmb` is
+    /// Prove that the key in KT (held or revoked) with thumbprint `tmb` is
     /// included under this principal's *current* Principal Root (PR), for
     /// hash algorithm `alg` — a 4-hop generalization of
     /// [`Self::verify_transaction_inclusion`]'s 2-hop CR-in-PR chain over
@@ -254,7 +254,7 @@ impl PrincipalState {
     /// # Errors
     ///
     /// [`Error::UnsupportedAlgorithm`] if `alg` is not currently active, or
-    /// `tmb` does not name a currently active key.
+    /// `tmb` does not name a key in KT.
     pub(crate) fn key_inclusion_proof(&self, alg: HashAlg, tmb: &Thumbprint) -> Result<NodePath> {
         let alg_id = crate::commit_root::hash_alg_to_u64(alg);
         let active_algs = self.active_algs();
@@ -264,7 +264,7 @@ impl PrincipalState {
 
         // Lexical-sort position among the thumbprints and KT nonces, from
         // the same ordering KeyTree builds with.
-        let members: Vec<_> = self.auth.keys.values().map(key_leaf).collect();
+        let members = self.kt_leaves();
         let kt_nonces = self.nonces.at_level(NonceLevel::Kt);
         let sorted = sorted_leaves(&members, &kt_nonces);
         let index = sorted
@@ -307,7 +307,7 @@ impl PrincipalState {
         })
     }
 
-    /// Generate and verify, in one call, that the currently active key with
+    /// Generate and verify, in one call, that the key in KT (held or revoked) with
     /// thumbprint `tmb` is included under this principal's current PR — see
     /// [`Self::key_inclusion_proof`] for the chain this checks.
     ///
@@ -347,7 +347,7 @@ impl PrincipalState {
         let hops: Vec<polydigest::LeafProof> = path.hops.iter().map(|h| h.proof.clone()).collect();
         let roots: [&[u8]; 4] = [kr_bytes, ar_bytes, sr_bytes, pr_bytes];
 
-        let key = self.auth.keys.get(&tmb.to_b64()).ok_or(Error::UnknownKey)?;
+        let key = self.get_key(tmb).ok_or(Error::UnknownKey)?;
         Ok(crate::inclusion::verify_key_inclusion(
             alg,
             key_leaf(key),

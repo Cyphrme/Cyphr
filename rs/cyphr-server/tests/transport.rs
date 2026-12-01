@@ -166,9 +166,20 @@ async fn self_revoke_commit_blobs(
     scope
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("the self-revoke verifies against the principal");
+    // The revoked key signs nothing after its revoke: `golden`, still
+    // active, closes the commit.
+    let closer = pool.get("golden").expect("golden in pool");
+    let closer_prv =
+        Base64UrlUnpadded::decode_vec(closer.prv.as_ref().expect("prv")).expect("prv b64");
+    let closer_pub = Base64UrlUnpadded::decode_vec(&closer.pub_key).expect("pub b64");
     scope
         .finalize_with_software(
-            &SoftwareSigner::new(&key.alg, &prv, &pub_key, &key.compute_tmb().expect("tmb")),
+            &SoftwareSigner::new(
+                &closer.alg,
+                &closer_prv,
+                &closer_pub,
+                &closer.compute_tmb().expect("tmb"),
+            ),
             at,
             "cyphr.me",
         )

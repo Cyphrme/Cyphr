@@ -6,7 +6,7 @@ use super::{Principal, PrincipalState};
 use crate::commit::{Commit, CommitScope, PendingCommit};
 use crate::error::{Error, Result};
 use crate::key::Key;
-use crate::semantic_tree::{derive_state_roots_with_nonces, key_leaf};
+use crate::semantic_tree::derive_state_roots_with_nonces;
 use crate::state::{HashAlg, PrincipalGenesis};
 
 impl<S: eml::Storage> Principal<S> {
@@ -187,7 +187,7 @@ impl<S: eml::Storage> Principal<S> {
         // KT → AR-node → SR-node from post-mutation key set (local, does not
         // mutate self).
         let active_algs = self.active_algs();
-        let leaves: Vec<_> = self.auth.keys.values().map(key_leaf).collect();
+        let leaves = self.kt_leaves();
         let (_kr, _ar, sr) =
             derive_state_roots_with_nonces(&leaves, self.dr.as_ref(), &self.nonces, &active_algs)?;
 
@@ -355,17 +355,12 @@ impl PrincipalState {
 
         self.check_now(cz.now)?;
 
-        // Verify signer is an active key.
-        // Exceptions:
-        //   - SelfRevoke: handled specially (revoking oneself)
-        //   - CommitCreate: finality marker; authorization was already verified against the
-        //     pre-commit key snapshot in CommitScope::verify_and_apply. The signer may have been
-        //     replaced by a prior mutation in this commit.
-        let skip_active_check = matches!(
-            &cz.kind,
-            CozKind::SelfRevoke { .. } | CozKind::CommitCreate { .. }
-        );
-        if !skip_active_check {
+        // Verify signer is an active key. This state is the commit's
+        // projected one, so the check is the same for every coz kind: a key
+        // that an earlier transaction of the commit retired signs nothing
+        // after it, the closing `commit/create` included. The one exception
+        // is a self-revoke, which `revoke_key` judges itself.
+        if !matches!(&cz.kind, CozKind::SelfRevoke { .. }) {
             self.active_signer(&cz.signer)?;
         }
         self.check_genesis_signer(cz)?;
@@ -741,7 +736,7 @@ impl PrincipalState {
         // KT → AR-node → SR-node (post-mutation key set; DR as its
         // `ds/create` signed it, SPEC 4.8.2).
         // PR is computed below, after Arrow validation and CR assembly.
-        let leaves: Vec<_> = core.auth.keys.values().map(key_leaf).collect();
+        let leaves = core.kt_leaves();
         let (kr, ar, sr) =
             derive_state_roots_with_nonces(&leaves, core.dr.as_ref(), &core.nonces, &active_algs)?;
         core.kr = kr;
@@ -918,20 +913,27 @@ impl PrincipalState {
         Ok(())
     }
 
-    /// Remove a key from the active key set (delete, not revoke). Deleting
-    /// the last key is accepted and leaves the principal Dead (SPEC 11.2:
-    /// Dead is a consequence of any condition that leaves no keys).
+    /// Remove a key from the key tree (delete, not revoke): the only coz
+    /// that removes a leaf (SPEC 6.2). A revoked key is removed the same
+    /// way (SPEC 6.4: "a subsequent `key/delete` to remove the key").
+    /// Deleting the last key that may sign is accepted here and leaves the
+    /// principal Dead (SPEC 11.2); a commit that did so cannot be closed,
+    /// since its `commit/create` would have no signer.
     fn remove_key(&mut self, tmb: &Thumbprint) -> Result<()> {
         let tmb_b64 = tmb.to_b64();
         let core = self.core_unjudged_mut();
-        if core.auth.keys.shift_remove(&tmb_b64).is_none() {
+        if core.auth.keys.shift_remove(&tmb_b64).is_none()
+            && core.auth.revoked.shift_remove(&tmb_b64).is_none()
+        {
             return Err(Error::UnknownKey);
         }
         Ok(())
     }
 
-    /// Revoke a key (marks as revoked, moves to revoked set). Revoking the
-    /// last key is accepted and leaves the principal Dead.
+    /// Revoke a key: mark it revoked and move it to the revoked set. It
+    /// stays a leaf of the key tree (SPEC 6.4) but may sign nothing more.
+    /// Revoking the last key is accepted here and leaves the principal Dead;
+    /// a commit that did so cannot be closed.
     ///
     /// # Errors
     ///
@@ -947,9 +949,9 @@ impl PrincipalState {
             return Err(Error::UnknownKey);
         }
 
-        // Revoking the last key is accepted and leaves the principal Dead
-        // (SPEC 3.1, 11): refusing it would leave a compromised key live,
-        // and 14.1 makes services that ignore a revoke non-compliant.
+        // A commit that revokes its last key cannot be closed (nothing is
+        // left to sign its `commit/create`), so that commit is refused
+        // later; a last key ends with a naked revoke (SPEC 6.4).
         let mut key = core
             .auth
             .keys

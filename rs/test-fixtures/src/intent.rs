@@ -64,12 +64,20 @@ pub struct TestIntent {
 
 /// A single commit containing transactions.
 /// Each transaction is a list of cozies (list-of-lists per SPEC).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CommitIntent {
     /// Transactions within this commit.
     /// Each transaction is a list of cozies.
     #[serde(default)]
     pub tx: Vec<Vec<TxIntent>>,
+    /// The pool key that signs the commit's closing `commit/create`. A
+    /// key signs only while it is active, and the commit's own
+    /// transactions can retire any key, so the closing signer is part of
+    /// what a vector states. Without it the generator closes the commit
+    /// with the first coz's signer, or another signer or new key of the
+    /// commit that is still active after it.
+    #[serde(default)]
+    pub finalizer: Option<String>,
 }
 
 /// A single coz within a commit.

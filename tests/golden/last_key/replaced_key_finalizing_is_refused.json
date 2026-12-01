@@ -1,5 +1,5 @@
 {
-  "name": "last_key_delete_leaves_dead",
+  "name": "replaced_key_finalizing_is_refused",
   "principal": [
     "golden"
   ],
@@ -72,51 +72,58 @@
           {
             "pay": {
               "alg": "ES256",
-              "id": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+              "id": "xgJu8GsEGOVZCjbVUXn_D4gs4aulifY-VQG2FMlJaHE",
               "now": 1700000000,
               "tmb": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
-              "typ": "cyphr.me/cyphr/key/delete"
+              "typ": "cyphr.me/cyphr/key/replace"
             },
-            "sig": "_OEIU0poKj0tGrCiJDJCujC9G92OemMzwvUQ-EZudX4gVLSbIEsH4Jr6rsAcof6v7WeHySLG34gme1iHuXDDew"
+            "sig": "JNTrsmmVO5tsavarihDy8fXaWt685Hvpe09M8NP4dsJIOC_ghexBIcIMv8az11PF-kmnRqW67Enhp5yThPFmvg"
           }
         ],
         [
           {
             "pay": {
               "alg": "ES256",
-              "arrow": "SHA-256:NAkvf-GWTr79-66C7w9z92JZ4QlebgAMfHMEXpvMrc0",
+              "arrow": "SHA-256:RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o",
               "now": 1700000000,
               "tmb": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
               "typ": "cyphr.me/cyphr/commit/create"
             },
-            "sig": "w44AEhT_7v0D5LaoUYf6f9kKco5Qft32Mr-1P3LAJBsKp3GWsPeuagjwC7F4jzcAvi2y83ULvcmy7Kj0FuUXHQ"
+            "sig": "G1iQ_s27RcxeMLi_8ASF8vEvs7GTdmuPp-6MzWDH0gJ4ooj9y86DJlH4dcIwER-RY-T1rZap5wFTcns9c3EJIg"
           }
         ]
       ],
-      "keys": [],
-      "commit_id": "SHA-256:nun4WaGTtkcB7FGMny0opJDPCsICnmM2TmPAPHMRm6s",
+      "keys": [
+        {
+          "alg": "ES256",
+          "pub": "LgM8w00BEbGdNlbugzQYDaMuvq9PsJpY3bK8B9yTsxy01JwSKIt84A6whEx8ZVqtAoqQ1xrPAzFwPPbfecN_vQ",
+          "tmb": "xgJu8GsEGOVZCjbVUXn_D4gs4aulifY-VQG2FMlJaHE"
+        }
+      ],
+      "commit_id": "",
       "ar": null,
       "sr": null,
-      "pr": "SHA-256:BVJWOJGTwftOzkRvR_etUyZ1GMgfnaFPs9f18BZ8XiM"
+      "pr": ""
     }
   ],
   "digests": [
     "bw1uwrvH0G_YM6DftXUREAuyCpmgJagKRTHjmBMn10I",
     "41Mgu9G96DMWi0SumCWNJlsRkECRO4gBLi1IDL2UJl4",
     "j_fzNsa3sAV9efSKZdsBNzUgVSSbnIjZzyqHpw5KmIQ",
-    "1tfvJ1IyHKEWbQOozymJmVwzFHbN0x0ju3CCSTj7M1o",
-    "flJIPMJaQhe5UncaPJd9fFO0zlysO1pmjef2nQdFuu8"
+    "HiEktlQak2vlOGkHPKpRX_8WX0ASBnyoNXsVM0oi3nk",
+    "9c3SpMGxjSnyhADrsuPeXR7o5hSCEGriYODpTMSEYH0"
   ],
   "expected": {
-    "key_count": 0,
+    "key_count": 1,
     "level": 3,
-    "kr": null,
-    "ar": null,
-    "pr": "SHA-256:BVJWOJGTwftOzkRvR_etUyZ1GMgfnaFPs9f18BZ8XiM",
-    "cr": "SHA-256:BVJWOJGTwftOzkRvR_etUyZ1GMgfnaFPs9f18BZ8XiM",
-    "tr": "SHA-256:nun4WaGTtkcB7FGMny0opJDPCsICnmM2TmPAPHMRm6s",
-    "sr": null,
+    "kr": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+    "ar": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+    "pr": "SHA-256:kE5VTpoHhPFC6QzkWiOpaBpU4AZBSUA6n4D52sJArVM",
+    "cr": "SHA-256:gfbiLe2FejIvm3Sju1ZSwkfWOqI1vMsMFTlxk7hRNsA",
+    "tr": "SHA-256:gfbiLe2FejIvm3Sju1ZSwkfWOqI1vMsMFTlxk7hRNsA",
+    "sr": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
     "pg": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+    "error": "UnknownKey",
     "deleted": false,
     "frozen": false
   }

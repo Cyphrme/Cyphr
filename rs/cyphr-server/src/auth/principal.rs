@@ -452,7 +452,7 @@ impl ServerPrincipal {
         let new_tmb_b64 = Base64UrlUnpadded::encode_string(new_tmb.as_bytes());
         let new_key = cyphr::Key::new(
             new_keypair.alg.name().to_string(),
-            new_tmb,
+            new_tmb.clone(),
             new_keypair.pub_bytes.clone(),
         )
         .expect("key binds its tmb")
@@ -469,13 +469,15 @@ impl ServerPrincipal {
 
         let mut scope = principal.begin_commit();
         scope.verify_and_apply(&pay, &sig, czd, Some(new_key))?;
+        // The replace retires the current key, which signs nothing after it
+        // (SPEC 6.3): the key it introduced closes the commit.
         let commit = scope
             .finalize_with_software(
                 &cyphr::signer::SoftwareSigner::new(
-                    alg,
-                    current.prv_key(),
-                    current.pub_key(),
-                    &signer_tmb,
+                    new_keypair.alg.name(),
+                    &new_keypair.prv_bytes,
+                    &new_keypair.pub_bytes,
+                    &new_tmb,
                 ),
                 now + 1,
                 CHAIN_AUTHORITY,

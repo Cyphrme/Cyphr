@@ -111,6 +111,7 @@ tx = [
 ]
 
 [[test.commit]]
+finalizer = "golden"
 tx = [
   [
     { now = 1700000002, rvk = 1700000002, signer = "key_a", typ = "cyphr.me/cyphr/key/revoke" },

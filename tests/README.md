@@ -153,6 +153,7 @@ absence.
 | `data_action_constraints` | `golden/data_action_constraints/` | Constraints over data actions                        |
 | `structural_constraints`  | `golden/structural_constraints/`  | Structural validation algorithms                     |
 | `key_auth`                | `golden/key_auth/`                | Revoked keys, at genesis and after                   |
+| `last_key`                | `golden/last_key/`                | Finalizer must be active; revoked key stays in KT    |
 | `transaction_grouping`    | `golden/transaction_grouping/`    | Multi-coz transactions: TX, TR, one `typ`            |
 | `merge`                   | `golden/merge/`                   | Two-principal merge and ack                          |
 
@@ -371,30 +372,31 @@ error = "[commit-one-or-more]"
 
 ### Intent Field Reference
 
-| Field                   | Type     | Description                                                                         |
-| ----------------------- | -------- | ----------------------------------------------------------------------------------- |
-| `name`                  | string   | **Required.** Unique test identifier                                                |
-| `principal`             | string[] | **Required.** Genesis key names from pool                                           |
-| `setup.revoke_key`      | string   | Genesis key revoked before genesis                                                  |
-| `setup.revoke_at`       | i64      | Revocation timestamp                                                                |
-| `commit[]`              | array    | Commit sequence; each contains `tx` (list-of-lists)                                 |
-| `commit.tx[][]`         | array    | Transaction list; each tx is a list of cozies                                       |
-| `tx.target`             | string   | Key name whose thumbprint is the pay `id`                                           |
-| `tx.id`                 | string   | Pay `id` stated verbatim, in place of `target`                                      |
-| `tx.merge_from`         | string[] | Merge `merge_from` by reference, `self:<n>`/`peer:<n>` (a PR held after commit `n`) |
-| `tx.merge_to_pr`        | string   | Merge `merge_to_pr` by the same reference                                           |
-| `peer.principal`        | string[] | Second principal's genesis key names                                                |
-| `peer.commit[]`         | array    | Second principal's commits, after the first's                                       |
-| `action[]`              | array    | Action sequence (Level 4 data recording)                                            |
-| `action[].typ`          | string   | Action type (usually `cyphr.me/action`)                                             |
-| `action[].now`          | i64      | Action timestamp                                                                    |
-| `action[].signer`       | string   | Action signer key name                                                              |
-| `action[].msg`          | string   | Action message content                                                              |
-| `override.tmb`          | string   | Override `tmb` field (for UnknownKey tests)                                         |
-| `expected.key_count`    | int      | Expected active key count                                                           |
-| `expected.level`        | int      | Expected principal level (1-4)                                                      |
-| `expected.error`        | string   | Expected error name                                                                 |
-| `expected.merge_status` | string   | Expected `merge_status` into the peer                                               |
+| Field                   | Type     | Description                                                                                                                                          |
+| ----------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                  | string   | **Required.** Unique test identifier                                                                                                                 |
+| `principal`             | string[] | **Required.** Genesis key names from pool                                                                                                            |
+| `setup.revoke_key`      | string   | Genesis key revoked before genesis                                                                                                                   |
+| `setup.revoke_at`       | i64      | Revocation timestamp                                                                                                                                 |
+| `commit[]`              | array    | Commit sequence; each contains `tx` (list-of-lists)                                                                                                  |
+| `commit.finalizer`      | string   | Key that signs the commit's closing `commit/create`; it must be active after the commit's transactions, and an error vector may name one that is not |
+| `commit.tx[][]`         | array    | Transaction list; each tx is a list of cozies                                                                                                        |
+| `tx.target`             | string   | Key name whose thumbprint is the pay `id`                                                                                                            |
+| `tx.id`                 | string   | Pay `id` stated verbatim, in place of `target`                                                                                                       |
+| `tx.merge_from`         | string[] | Merge `merge_from` by reference, `self:<n>`/`peer:<n>` (a PR held after commit `n`)                                                                  |
+| `tx.merge_to_pr`        | string   | Merge `merge_to_pr` by the same reference                                                                                                            |
+| `peer.principal`        | string[] | Second principal's genesis key names                                                                                                                 |
+| `peer.commit[]`         | array    | Second principal's commits, after the first's                                                                                                        |
+| `action[]`              | array    | Action sequence (Level 4 data recording)                                                                                                             |
+| `action[].typ`          | string   | Action type (usually `cyphr.me/action`)                                                                                                              |
+| `action[].now`          | i64      | Action timestamp                                                                                                                                     |
+| `action[].signer`       | string   | Action signer key name                                                                                                                               |
+| `action[].msg`          | string   | Action message content                                                                                                                               |
+| `override.tmb`          | string   | Override `tmb` field (for UnknownKey tests)                                                                                                          |
+| `expected.key_count`    | int      | Expected active key count                                                                                                                            |
+| `expected.level`        | int      | Expected principal level (1-4)                                                                                                                       |
+| `expected.error`        | string   | Expected error name                                                                                                                                  |
+| `expected.merge_status` | string   | Expected `merge_status` into the peer                                                                                                                |
 
 ---
 

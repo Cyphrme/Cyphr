@@ -131,6 +131,7 @@ fn build_intent(genesis_key_idx: usize, steps: Vec<Step>) -> test_fixtures::inte
                     if finalize_commit {
                         commits.push(test_fixtures::intent::CommitIntent {
                             tx: std::mem::take(&mut current_txs),
+                            ..Default::default()
                         });
                         now += 10;
                     }
@@ -158,6 +159,7 @@ fn build_intent(genesis_key_idx: usize, steps: Vec<Step>) -> test_fixtures::inte
                     if finalize_commit {
                         commits.push(test_fixtures::intent::CommitIntent {
                             tx: std::mem::take(&mut current_txs),
+                            ..Default::default()
                         });
                         now += 10;
                     }
@@ -185,6 +187,7 @@ fn build_intent(genesis_key_idx: usize, steps: Vec<Step>) -> test_fixtures::inte
     if !current_txs.is_empty() {
         commits.push(test_fixtures::intent::CommitIntent {
             tx: std::mem::take(&mut current_txs),
+            ..Default::default()
         });
     }
 
@@ -200,6 +203,7 @@ fn build_intent(genesis_key_idx: usize, steps: Vec<Step>) -> test_fixtures::inte
                 target: Some(target),
                 ..Default::default()
             }]],
+            ..Default::default()
         });
     }
 

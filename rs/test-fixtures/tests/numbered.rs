@@ -54,24 +54,3 @@ fn past_256_keys_fold_and_delete_returns_to_256() {
         "delete of the 257th key must restore KR"
     );
 }
-
-/// Claim (SPEC 3.7): a Dead principal that holds data keeps DR; SR is then
-/// the DR alone (no AR to fold with), and KR and AR are absent. Red if a
-/// dying commit drops the data root, or SR still folds in a stale AR. End
-/// to end: yes (action -> ds/create -> last-key revoke).
-#[test]
-fn dead_principal_keeps_data_root() {
-    let g = golden("lifecycle", "dead_with_data_keeps_dr");
-    let e = &g["expected"];
-    assert_eq!(e["key_count"], 0);
-    assert!(
-        e["kr"].is_null() && e.get("kr").is_some(),
-        "KR must be null"
-    );
-    assert!(
-        e["ar"].is_null() && e.get("ar").is_some(),
-        "AR must be null"
-    );
-    let dr = e["dr"].as_str().expect("DR present");
-    assert_eq!(e["sr"], format!("SHA-256:{dr}"), "SR must equal DR");
-}

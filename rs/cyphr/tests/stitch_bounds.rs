@@ -104,8 +104,9 @@ async fn chain(shape: Shape) -> Principal {
     }
     let replace = verified(&scope, &a, "key/replace", tmb(&b), now, Some(key_of(&b)));
     scope.apply(replace).expect("replace");
+    // The replace retires `a`, so the key it introduced closes the commit.
     scope
-        .finalize_with_software(&signer(&a), now + 1, AUTHORITY)
+        .finalize_with_software(&signer(&b), now + 1, AUTHORITY)
         .await
         .expect("commit");
     for k in 0..2 {
@@ -208,8 +209,10 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
     let side = (typ != "delete").then(|| key_of(id));
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&v, &sig, czd, side).expect("apply");
+    // A replace retires its signer, so the key it introduced closes the commit.
+    let closer = if typ == "replace" { id } else { by };
     scope
-        .finalize_with_software(&signer(by), now + 1, AUTHORITY)
+        .finalize_with_software(&signer(closer), now + 1, AUTHORITY)
         .await
         .expect("commit");
 }

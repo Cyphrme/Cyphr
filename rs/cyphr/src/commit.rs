@@ -651,13 +651,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
 
         // 1. Recompute projected state roots
         let active_algs = self.projected.active_algs();
-        let leaves: Vec<_> = self
-            .projected
-            .auth
-            .keys
-            .values()
-            .map(crate::semantic_tree::key_leaf)
-            .collect();
+        let leaves = self.projected.kt_leaves();
 
         // DR is the `id` its `ds/create` signed (SPEC 4.8.2); a variant it
         // does not carry stays null (12.2).
@@ -697,21 +691,23 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         claimed_digest == computed_digest.as_slice()
     }
 
-    /// Resolve `tmb` to the key authorized to sign in this scope.
+    /// Resolve `tmb` to the key authorized to sign the next coz of this scope.
     ///
-    /// [pre-mutation-key-rule]: authorization is checked against the keys
-    /// that were active when this commit began, not the eagerly mutated live
-    /// state; keys added during the commit are also accepted. Shared by
-    /// mutation verification and the terminal `commit/create` signer so both
-    /// obey one rule.
+    /// [pre-mutation-key-rule]: authorization is judged against the
+    /// projected state, which holds every earlier transaction of this commit
+    /// (SPEC 6.2, 6.4): a key a coz of this commit retired signs nothing
+    /// after it, though it signed that coz itself. The terminal
+    /// `commit/create` is a coz like any other, so it resolves here too:
+    /// there is no pre-commit snapshot to fall back on, and a key this
+    /// commit added is accepted because the projected state holds it.
     ///
-    /// Both snapshots resolve through the principal's one signer lookup;
-    /// a key active in neither is refused as the pre-commit snapshot
-    /// classifies it.
+    /// # Errors
+    ///
+    /// `KeyRevoked` for a revoked key, `UnknownKey` for one not in KT
+    /// (deleted, replaced or never held); see
+    /// [`PrincipalState::active_signer`](crate::principal::PrincipalState).
     fn resolve_signer(&self, tmb: &coz::Thumbprint) -> crate::error::Result<&crate::key::Key> {
-        self.principal
-            .active_signer(tmb)
-            .or_else(|refusal| self.projected.active_signer(tmb).map_err(|_| refusal))
+        self.projected.active_signer(tmb)
     }
 
     /// Step 1 of the three-step finalize: compute the Arrow and the
@@ -748,13 +744,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         // 1. Recompute KT → AR-node → SR-node to get post-mutation SR for Arrow construction. This
         //    reads the projected state.
         let active_algs = self.projected.active_algs();
-        let leaves: Vec<_> = self
-            .projected
-            .auth
-            .keys
-            .values()
-            .map(crate::semantic_tree::key_leaf)
-            .collect();
+        let leaves = self.projected.kt_leaves();
 
         // DR is the `id` its `ds/create` signed (SPEC 4.8.2); a variant it
         // does not carry stays null (12.2).
@@ -1355,40 +1345,15 @@ mod tests {
         (pay_vec, sig, czd)
     }
 
-    fn fold_signed_self_revoke(
-        signer: &test_fixtures::PoolKey,
-        signer_tmb_b64: &str,
-        now: i64,
-    ) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-        let mut pay = serde_json::Map::new();
-        pay.insert("alg".to_string(), json!(signer.alg));
-        pay.insert("now".to_string(), json!(now));
-        pay.insert("rvk".to_string(), json!(now));
-        pay.insert("tmb".to_string(), json!(signer_tmb_b64));
-        pay.insert("typ".to_string(), json!("cyphr.me/cyphr/key/revoke"));
-        let mut pay_obj = serde_json::Value::Object(pay);
-        pay_obj.as_object_mut().expect("object").sort_keys();
-        let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/revoke pay");
-
-        let prv_bytes = fold_prv_bytes(signer);
-        let pub_bytes = coz::base64ct::Base64UrlUnpadded::decode_vec(&signer.pub_key)
-            .expect("signer pub base64");
-        let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
-            .expect("sign_json should support pool algorithm");
-        let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
-            .expect("czd_for_alg should support pool algorithm");
-        (pay_vec, sig, czd)
-    }
-
     /// Regression test for the arrow-fold/matches_arrow symmetry fix: a
-    /// principal has 3 active algorithms (SHA-256/384/512), then the
-    /// SHA-384 signer revokes its own key in the same commit it signs.
-    /// Post-mutation SR then has only 2 variants (SHA-256, SHA-512) --
-    /// neither matching the SHA-384 signer -- forcing
-    /// `arrow_component_bytes`'s multi-variant fold branch.
+    /// principal with two active algorithms (SHA-256, SHA-512) adds an
+    /// ES384 key that signs the commit's `commit/create` itself (a commit's
+    /// closing signer is active after the commit's transactions). The
+    /// pre-commit PR then has two variants, neither the SHA-384 signer's,
+    /// forcing `arrow_component_bytes`' multi-variant fold branch.
     /// `finalize_with_software` (construction) must succeed, and
-    /// `matches_arrow` (independent verification) must accept the
-    /// resulting arrow via the same fallback.
+    /// `matches_arrow` (independent verification) must accept the resulting
+    /// arrow via the same fallback.
     #[tokio::test]
     async fn matches_arrow_accepts_multi_variant_fold() {
         let pool = fold_pool();
@@ -1409,10 +1374,6 @@ mod tests {
             .expect("genesis commit");
         let mut scope = principal.begin_commit();
 
-        let (pay1, sig1, czd1) = fold_signed_key_create(genesis, &genesis_tmb_b64, diana, now);
-        scope
-            .verify_and_apply(&pay1, &sig1, czd1, Some(fold_domain_key(diana)))
-            .expect("diana key/create should apply");
         let (pay2, sig2, czd2) = fold_signed_key_create(genesis, &genesis_tmb_b64, eve, now);
         scope
             .verify_and_apply(&pay2, &sig2, czd2, Some(fold_domain_key(eve)))
@@ -1428,26 +1389,25 @@ mod tests {
                 "cyphr.me",
             )
             .await
-            .expect("commit1 (key creates) should finalize");
+            .expect("commit1 (key create) should finalize");
 
         // Clone post-commit1 state so both branches replay the identical
-        // self-revoke bytes onto byte-identical starting states, the same
+        // key/create bytes onto byte-identical starting states, the same
         // technique properties.rs uses to keep a/b in lockstep without
         // re-signing (ECDSA signing is randomized per call).
         let mut principal_b = principal.fork().await.expect("fork");
 
-        let diana_tmb_b64 = diana.compute_tmb_b64().expect("diana tmb b64");
         let diana_tmb = diana.compute_tmb().expect("diana tmb");
-        let (pay3, sig3, czd3) = fold_signed_self_revoke(diana, &diana_tmb_b64, now + 2);
+        let (pay3, sig3, czd3) = fold_signed_key_create(genesis, &genesis_tmb_b64, diana, now + 2);
 
         let mut scope_a = principal.begin_commit();
         scope_a
-            .verify_and_apply(&pay3, &sig3, czd3.clone(), None)
-            .expect("diana self-revoke should apply to scope_a");
+            .verify_and_apply(&pay3, &sig3, czd3.clone(), Some(fold_domain_key(diana)))
+            .expect("diana key/create should apply to scope_a");
         let mut scope_b = principal_b.begin_commit();
         scope_b
-            .verify_and_apply(&pay3, &sig3, czd3, None)
-            .expect("diana self-revoke should apply to scope_b");
+            .verify_and_apply(&pay3, &sig3, czd3, Some(fold_domain_key(diana)))
+            .expect("diana key/create should apply to scope_b");
 
         let diana_prv = fold_prv_bytes(diana);
         let diana_pub =
@@ -1459,7 +1419,7 @@ mod tests {
                 "cyphr.me",
             )
             .await
-            .expect("self-revoke commit should finalize via the multi-variant fold");
+            .expect("diana-closed commit should finalize via the multi-variant fold");
         let genuine_arrow = commit2
             .commit_tx()
             .0
@@ -1514,8 +1474,9 @@ mod tests {
     /// does key/replace to an ES256 key (=> one SHA-256 variant), leaving
     /// pre (state before, only SHA-384) and fwd SR (state after, only
     /// SHA-256) with ZERO shared hash algorithms at arrow-computation time.
-    /// The fwd side has no SHA-384 variant and len==1, so genesis promotion
-    /// returns its lone SHA-256 variant for the requested SHA-384.
+    /// The new key closes the commit, so the arrow is over SHA-256; the pre
+    /// side has no SHA-256 variant and len==1, so genesis promotion returns
+    /// its lone SHA-384 variant for the requested SHA-256.
     /// `finalize_with_software` (construction) and `matches_arrow` (independent
     /// verification) MUST agree. This is the scenario behind forge issue #51.
     #[tokio::test]
@@ -1525,7 +1486,6 @@ mod tests {
         let new_key = fold_pool_key(&pool, "golden"); // ES256 -> SHA-256
 
         let old_tmb_b64 = old_key.compute_tmb_b64().expect("old tmb b64");
-        let old_tmb = old_key.compute_tmb().expect("old tmb");
         let now = 1_700_000_000i64;
 
         // Sole-key genesis on the ES384 key.
@@ -1554,15 +1514,16 @@ mod tests {
             .verify_and_apply(&pay, &sig, czd, Some(fold_domain_key(new_key)))
             .expect("key/replace should apply to scope_b");
 
-        // The replaced (old ES384) key finalizes the commit it signed --
-        // CommitCreate skips the active-key check, so the just-removed
-        // signer may still carry the arrow (principal.rs key/replace arm).
-        let old_prv = fold_prv_bytes(old_key);
-        let old_pub =
-            coz::base64ct::Base64UrlUnpadded::decode_vec(&old_key.pub_key).expect("old pub base64");
+        // The new (ES256) key finalizes the commit that replaced the old
+        // one: a key the commit retired signs nothing after it, its own
+        // `commit/create` included.
+        let new_prv = fold_prv_bytes(new_key);
+        let new_pub =
+            coz::base64ct::Base64UrlUnpadded::decode_vec(&new_key.pub_key).expect("new pub base64");
+        let new_tmb = new_key.compute_tmb().expect("new tmb");
         let commit = scope_a
             .finalize_with_software(
-                &SoftwareSigner::new(&old_key.alg, &old_prv, &old_pub, &old_tmb),
+                &SoftwareSigner::new(&new_key.alg, &new_prv, &new_pub, &new_tmb),
                 now + 1,
                 "cyphr.me",
             )

@@ -339,8 +339,11 @@ impl PrincipalState {
 impl<S: eml::Storage> Principal<S> {
     /// Pre-revoke a key (for test setup).
     ///
-    /// This moves the key from active to revoked set WITHOUT recomputing state.
-    /// Used for setting up error condition tests where we need a revoked key.
+    /// This moves the key from the held set to the revoked set WITHOUT
+    /// recomputing state. A revoked key stays a leaf of the key tree (SPEC
+    /// 6.4), so every root stays what it was: the call is the one route in a
+    /// test to a principal whose every key is revoked, which no commit
+    /// reaches, since a commit cannot revoke the key that closes it.
     ///
     /// # Errors
     ///
