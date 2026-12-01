@@ -30,9 +30,8 @@ use cyphr::principal::Clock;
 use rand::RngCore;
 
 use crate::connector::{ChannelBinding, Connector};
-use crate::gossip::PinnedPeer;
 use crate::login::{self, Issuer, LoginRequest, SignError, SpentChallenges, VerifyError};
-use crate::sync::{Anchor, PeerStanding, PullReport, Record, RecordTip, pull};
+use crate::sync::{Anchor, PeerStanding, PullPeer, PullReport, Record, RecordTip, pull};
 
 /// How many commits off the record's chain a relying party keeps (rivals
 /// and the commits past them). It is the storage engine's `BRANCH_LIMIT`
