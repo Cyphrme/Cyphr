@@ -79,7 +79,11 @@ async fn serve(app: axum::Router) -> String {
 }
 
 async fn revoked_at(app: &axum::Router, tmb: &str) -> usize {
-    let (status, body) = get_json(app.clone(), &format!("/revoked?tmbs={tmb}")).await;
+    let (status, body) = get_json(
+        app.clone(),
+        &format!("/revoked?tmbs={}", common::labelled_tmb(tmb)),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     envelope_payload(&body)["revoked"]
         .as_array()
@@ -110,7 +114,8 @@ async fn a_removed_keys_naked_revoke_is_still_heard() {
     let removed = key_delete_by(&mut owner, "golden", "carol", T + 2).await;
 
     let (p1, _d1) = keyless_server();
-    let (p2, _d2) = keyless_server();
+    // The peer a round pulls from is keyed, as every gossip peer is.
+    let (p2, _identity2, _d2) = common::attestor_server().await;
     let (app1, app2) = (build_router(p1.clone()), build_router(p2.clone()));
     for app in [&app1, &app2] {
         for bundle in [&genesis, &added, &removed] {

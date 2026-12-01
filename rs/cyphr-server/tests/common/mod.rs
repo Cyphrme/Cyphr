@@ -515,6 +515,17 @@ pub fn envelope_payload(body: &serde_json::Value) -> &serde_json::Value {
     &body["payload"]
 }
 
+/// The `payload` of a well-formed envelope, signed or not, for a suite whose
+/// peer is a keyed server.
+pub fn attested_payload(body: &serde_json::Value) -> &serde_json::Value {
+    assert_eq!(
+        body["v"],
+        serde_json::json!(1),
+        "response must carry envelope v=1: {body:?}"
+    );
+    &body["payload"]
+}
+
 /// One commit on `p` in which pool key `signer` creates pool key `name`,
 /// finalized by `signer` at `now`; its bundle.
 pub async fn key_commit_by(
@@ -575,4 +586,13 @@ pub fn plain_gossip(url: impl Into<String>) -> cyphr_server::config::GossipConfi
         peers: vec![url.into()],
         ..Default::default()
     }
+}
+
+/// The labelled spelling (`ALG:digest`) of a bare base64url thumbprint, as
+/// `/revoked` takes one.
+pub fn labelled_tmb(tmb: &str) -> String {
+    let bytes = Base64UrlUnpadded::decode_vec(tmb).expect("a base64url thumbprint");
+    cyphr::state::TaggedDigest::of_thumbprint(&coz::Thumbprint::from_bytes(bytes))
+        .expect("a supported width")
+        .to_string()
 }

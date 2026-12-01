@@ -46,7 +46,7 @@ use cyphr_server::{AppState, build_router};
 
 mod common;
 
-use common::{envelope_payload, get_json, keyless_server, load_pool, post_json};
+use common::{attested_payload, get_json, keyless_server, load_pool, post_json};
 
 const T: i64 = 1_700_500_000;
 
@@ -131,7 +131,7 @@ async fn tip_pr(app: &axum::Router, id: &cyphr::PrincipalGenesis) -> String {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
-    envelope_payload(&body)["pr"]
+    attested_payload(&body)["pr"]
         .as_str()
         .expect("pr")
         .to_owned()
@@ -146,7 +146,7 @@ async fn error_heads(app: &axum::Router, id: &cyphr::PrincipalGenesis) -> Vec<St
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
-    let payload = envelope_payload(&body);
+    let payload = attested_payload(&body);
     assert_eq!(payload["state"], "error", "{body:?}");
     payload["heads"]
         .as_array()
@@ -202,7 +202,8 @@ async fn one_round_takes_a_peers_resolution() {
     let mut resolved = phone.fork().await.expect("fork");
     let c = key_commit(&mut resolved, "carol", T + 4).await;
 
-    let (p1, _d1) = keyless_server();
+    // The peer a round pulls from is keyed, as every gossip peer is.
+    let (p1, _identity1, _d1) = common::attestor_server().await;
     let (p2, _d2) = keyless_server();
     let (app1, app2) = (build_router(p1.clone()), build_router(p2.clone()));
     for app in [&app1, &app2] {
@@ -338,7 +339,8 @@ async fn gossip_never_promotes_a_dead_keys_rival() {
     for on_p1 in [true, false] {
         let (genesis, id, owner, x, r, b, _) = dead_key_fixture_ahead().await;
         let (p1, _d1) = keyless_server();
-        let (p2, _d2) = keyless_server();
+        // The peer a round pulls from is keyed, as every gossip peer is.
+        let (p2, _identity2, _d2) = common::attestor_server().await;
         let (app1, app2) = (build_router(p1.clone()), build_router(p2.clone()));
         for app in [&app1, &app2] {
             assert_eq!(push(app, &id, &genesis).await, StatusCode::CREATED);
@@ -378,7 +380,8 @@ async fn gossip_never_promotes_a_dead_keys_rival() {
 async fn a_revoke_learned_by_gossip_rejudges_no_held_rival() {
     let (genesis, id, owner, x, r, ..) = dead_key_fixture_ahead().await;
     let (p1, _d1) = keyless_server();
-    let (p2, _d2) = keyless_server();
+    // The peer a round pulls from is keyed, as every gossip peer is.
+    let (p2, _identity2, _d2) = common::attestor_server().await;
     let (app1, app2) = (build_router(p1.clone()), build_router(p2.clone()));
     for app in [&app1, &app2] {
         assert_eq!(push(app, &id, &genesis).await, StatusCode::CREATED);
@@ -429,7 +432,8 @@ async fn a_lagging_peer_catches_up_through_pre_revoke_commits() {
     let (genesis, id, _, _, r, b, mut thief) = dead_key_fixture().await;
     let c = common::key_commit_by(&mut thief, "golden", "key_a", T + 3).await;
     let (p1, _d1) = keyless_server();
-    let (p2, _d2) = keyless_server();
+    // The peer a round pulls from is keyed, as every gossip peer is.
+    let (p2, _identity2, _d2) = common::attestor_server().await;
     let (app1, app2) = (build_router(p1.clone()), build_router(p2.clone()));
     for app in [&app1, &app2] {
         assert_eq!(push(app, &id, &genesis).await, StatusCode::CREATED);
@@ -477,7 +481,8 @@ async fn honest_rotation_syncs_after_a_later_revoke() {
     let rotated = common::key_commit_by(&mut p, "alice", "carol", T + 2).await;
 
     let (p1, _d1) = keyless_server();
-    let (p2, _d2) = keyless_server();
+    // The peer a round pulls from is keyed, as every gossip peer is.
+    let (p2, _identity2, _d2) = common::attestor_server().await;
     let (app1, app2) = (build_router(p1.clone()), build_router(p2.clone()));
     for app in [&app1, &app2] {
         assert_eq!(push(app, &id, &genesis).await, StatusCode::CREATED);
@@ -519,7 +524,8 @@ async fn honest_rotation_syncs_after_a_later_revoke() {
 async fn a_relayed_future_revoke_is_accepted_and_kept() {
     let (genesis, id, ..) = dead_key_fixture().await;
     let (p1, _d1) = keyless_server();
-    let (p2, _d2) = keyless_server();
+    // The peer a round pulls from is keyed, as every gossip peer is.
+    let (p2, _identity2, _d2) = common::attestor_server().await;
     let (app1, app2) = (build_router(p1.clone()), build_router(p2.clone()));
     for app in [&app1, &app2] {
         assert_eq!(push(app, &id, &genesis).await, StatusCode::CREATED);
@@ -541,10 +547,14 @@ async fn a_relayed_future_revoke_is_accepted_and_kept() {
 
     one_round(&p1, &p2).await;
 
-    let (status, body) = get_json(app1.clone(), &format!("/revoked?tmbs={}", eve.to_b64())).await;
+    let (status, body) = get_json(
+        app1.clone(),
+        &format!("/revoked?tmbs={}", common::labelled_tmb(&eve.to_b64())),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     assert_eq!(
-        envelope_payload(&body)["revoked"],
+        attested_payload(&body)["revoked"],
         serde_json::json!([future]),
         "P1 serves the relayed revoke on"
     );
