@@ -89,7 +89,7 @@ rule_pg_private() {
   git grep -nE 'struct PrincipalGenesis\(pub' -- rs/cyphr/src/state.rs
   git grep -n 'PrincipalGenesis(' -- ':(glob)rs/*/src/**' ':(glob)rs/*/tests/**' ':(exclude)rs/cyphr/src/state.rs'
 }
-rule_in_memory_state() { git grep -nE 'Mutex<HashMap<String, Vec<Retained>>>|struct Revoked\(HashMap|struct Resyncs\(HashMap' -- rs/cyphr-storage/src; }
+rule_in_memory_state() { git grep -nE 'Mutex<HashMap<PrincipalGenesis, Vec<Retained>>>|struct Revoked\(HashMap|struct Resyncs\(HashMap' -- rs/cyphr-storage/src; }
 
 # Node P. Each is one grep over rs/cyphr/src that must print nothing.
 # Every hash is labelled; a bare digest is refused, never matched to a
