@@ -58,7 +58,7 @@ pub(super) async fn accept_statement<S: VerifierStore>(
 ) -> Result<(coz::Thumbprint, i64), PeerFailure> {
     let (by, now) = check_statement(
         session.url,
-        &session.chain,
+        session.chain,
         coz,
         session.pins,
         session.clock,
