@@ -14,7 +14,7 @@ mod common;
 mod gossip;
 
 use common::{Chain, GenesisMirror, Kp, kp};
-use cyphr_net::gossip::PinError;
+use cyphr_net::gossip::{PeerAddr, PinError, pin};
 use cyphr_net::{Anchor, PeerFailure, PeerStanding, PullReport, Record, pull};
 use gossip::{MemPins, Rig, Signed, rig_clock};
 
@@ -62,13 +62,15 @@ fn record(s: &Session) -> Record {
 }
 
 /// Claim: a peer pinned at three commits that serves its chain with only
-/// two on the next pull is refused with `RolledBack { url, held: 3,
-/// offered: 2 }`; the pull before it, over the whole chain, was not.
+/// two when it is pinned again is refused with `RolledBack { url, held: 3,
+/// offered: 2 }`; the pull before it, over the whole chain, was not. A pull
+/// reads the chain its pin followed, so the next round's pin is where a
+/// rollback is met.
 ///
-/// Turns red if a mid-session rollback is accepted or reported as another
-/// fault.
+/// Turns red if a rollback between rounds is accepted or reported as
+/// another fault.
 #[tokio::test]
-async fn a_rollback_mid_session_is_refused_on_the_next_pull() {
+async fn a_rollback_between_rounds_is_refused_at_the_next_pin() {
     let (s, sk) = session(2).await;
     let inner;
     let rig = rig!(inner, s, sk, 2);
@@ -81,14 +83,12 @@ async fn a_rollback_mid_session_is_refused_on_the_next_pull() {
     );
 
     rig.front.serve_own(s.patches[1].clone());
-    let second = pull(&mut rec, &[rig.as_peer()], &rig.pins).await;
-    match refused(&second) {
-        Some(PinError::RolledBack { url, held, offered }) => {
-            assert_eq!((url.as_str(), *held, *offered), (URL, 3, 2));
+    match pin(&PeerAddr(URL.to_owned()), &rig.front, &rig.pins, rig_clock).await {
+        Err(PinError::RolledBack { url, held, offered }) => {
+            assert_eq!((url.as_str(), held, offered), (URL, 3, 2));
         },
-        other => panic!("expected RolledBack, got {other:?}"),
+        other => panic!("expected RolledBack, got {:?}", other.map(drop)),
     }
-    assert!(second.peers[0].head.is_none(), "it adds no head");
 }
 
 /// Claim: a statement older than the last accepted, served mid-session, is

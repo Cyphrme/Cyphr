@@ -16,6 +16,7 @@ use cyphr::revoke::Cutoff;
 use cyphr::{Commit, Key, Principal, PrincipalGenesis, StateDigest as _};
 use serde_json::Value;
 
+use super::heads::*;
 use super::verdict::*;
 use super::{PinError, VerifierStore};
 use crate::evidence::pg_names;
@@ -680,6 +681,13 @@ impl Held {
             below = pr;
         }
         out
+    }
+
+    /// Whether every head is a commit this chain holds.
+    pub(super) fn holds_all(&self, heads: &[Head]) -> bool {
+        heads
+            .iter()
+            .all(|h| self.commit_id_at(h.sequence).as_deref() == Some(h.tip.as_str()))
     }
 
     /// The tagged id of the commit at `index`.

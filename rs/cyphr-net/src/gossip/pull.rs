@@ -52,11 +52,16 @@ pub async fn pull<C: Connector, S: VerifierStore>(
             // stand is refused as a second witness and contributes nothing.
             outcome.standing = match Session::open(peer, pins, record.clock).await {
                 Err(failure) => PeerStanding::Failed(failure),
-                Ok(_) => PeerStanding::Failed(PeerFailure::SamePrincipal {
-                    pg: peer.peer.pg.clone(),
-                    kept: (*first).to_owned(),
-                    dropped: peer.peer.url.clone(),
-                }),
+                // The session reads the chain the pin followed, so only an
+                // answer from the URL shows it stands.
+                Ok(session) => match signed_head(peer.connector, &session, &record.id).await {
+                    Err(failure) => PeerStanding::Failed(failure),
+                    Ok(_) => PeerStanding::Failed(PeerFailure::SamePrincipal {
+                        pg: peer.peer.pg.clone(),
+                        kept: (*first).to_owned(),
+                        dropped: peer.peer.url.clone(),
+                    }),
+                },
             };
             report.peers.push(outcome);
             peer_keys.push(Vec::new());
@@ -137,12 +142,19 @@ pub(super) async fn pull_commits<C: Connector, S: VerifierStore>(
         // record lacks may be ahead: either way the chain is fetched.
         _ => reach(record, connector, &session, &tip, sink.branches).await?,
     };
-    // An Active peer's signed tip names one head, and a held report only
-    // the heads of a principal in Error: a rival branch the peer retains
-    // beside its canonical chain is on neither. The peer's evidence is asked
-    // for every round; the reader verifies each item, so the ask decides
-    // only what is fetched.
-    evidence(record, connector, outcome, &mut forks, sink).await;
+    // An Active peer's signed tip names one head and hides a rival it
+    // retains beside its canonical chain, so its evidence is asked for. A
+    // held report names every head: when the record holds them all there is
+    // no rival branch to prove. The reader verifies each item, so the ask
+    // decides only what is fetched.
+    let idle = heads.len() > 1
+        && record
+            .held
+            .as_ref()
+            .is_some_and(|held| held.holds_all(&heads));
+    if !idle {
+        evidence(record, connector, outcome, &mut forks, sink).await;
+    }
     Ok((standing, forks))
 }
 
