@@ -1,14 +1,10 @@
-//! One answer to "may this key sign a message dated `now`": a verified
-//! naked revoke stops a key for statements dated at or after its cutoff
-//! and not before (`Cutoff::stops`, `cyphr::revoke`). The record's
-//! `is_key_active` answers without a `now`: once any verified revoke is
-//! held it reads the key as dead for every statement, so a relying party
-//! refuses a login the one rule accepts.
+//! A relying party decides a login by its own clock, not the login's
+//! signed `now`: once a verified naked revoke of a key is held, every
+//! login by that key is refused. A green guard over the record's
+//! no-`now` key check that the revoke-cutoff work must not loosen.
 //!
-//! Node K3, "Revoke cutoff"; callers `relying_party.rs` (the sign-in
-//! trust check) and the CLI's `network.rs`. The login is the challenge
-//! flow's, whose `now` the relying party does not window, so the key's
-//! status is the only thing that varies. These pull through `PullPeer`
+//! Node K3, "Revoke cutoff"; the login is the challenge flow's, whose
+//! `now` the relying party does not window. These pull through `PullPeer`
 //! like the rest of the suite and port with it.
 
 mod common;
@@ -17,9 +13,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use common::{Chain, GenesisMirror, Kp, kp, naked_revoke, sign_as};
-use cyphr::revoke::Cutoff;
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer};
-use cyphr_net::{Anchor, PullPeer, RelyingParty, RpConfig};
+use cyphr_net::{Anchor, PullPeer, Refusal, RelyingParty, RpConfig};
 use serde_json::json;
 
 const T0: i64 = 1_700_000_000;
@@ -63,19 +58,20 @@ fn login_at(by: &Kp, challenge: &coz::CozJson, now: i64) -> LoginRequest {
     }
 }
 
-/// Claim: for a key with a verified naked revoke accepted at `CUTOFF`, a
-/// login dated `x` signs in exactly when `Cutoff(CUTOFF).stops(Some(x))`
-/// is false, over dates either side of the cutoff and after it.
+/// Claim: a relying party judges a login at its own clock when it
+/// arrives, never at the login's signed `now` (SPEC 6.4 "further use of
+/// the revoked key must be rejected"; 17.2 "an active key"; 15.9
+/// backdating). Before the revoke is held a login signs in; once it is
+/// held every login by the key is `KeyNotActive`, whatever its date, before
+/// the cutoff or after.
 ///
-/// Turns red if a login dated before the cutoff is refused because a
-/// revoke is held (the record's no-`now` answer), or one at or after it is
-/// accepted.
+/// Turns red if a held revoke lets a backdated login sign in, or the
+/// revoke is not what ends the key's logins.
 #[tokio::test]
-async fn a_revoked_key_signs_exactly_what_the_cutoff_leaves() {
+async fn once_a_revoke_is_held_every_login_by_the_key_is_refused() {
     let g = kp();
     let chain = Chain::new(&g).await;
     let mut mirror = GenesisMirror::of(&chain);
-    mirror.revoked = vec![naked_revoke(&g, T0 + 10)];
 
     CLOCK.store(CUTOFF, Ordering::SeqCst);
     let mut rp = RelyingParty::new(
@@ -89,6 +85,16 @@ async fn a_revoked_key_signs_exactly_what_the_cutoff_leaves() {
         connector: &mirror,
     }])
     .await;
+    let challenge = rp.challenge().expect("challenge");
+    rp.sign_in(&login_at(&g, &challenge, CUTOFF - 1))
+        .expect("control: before any revoke is held, the login signs in");
+
+    mirror.revoked = vec![naked_revoke(&g, T0 + 10)];
+    rp.refresh(&[PullPeer {
+        name: "p1",
+        connector: &mirror,
+    }])
+    .await;
     assert_eq!(
         rp.record().dead_keys().collect::<Vec<_>>(),
         vec![(g.tmb.to_b64().as_str(), CUTOFF)],
@@ -96,14 +102,12 @@ async fn a_revoked_key_signs_exactly_what_the_cutoff_leaves() {
     );
 
     CLOCK.store(CUTOFF + 30, Ordering::SeqCst);
-    let cutoff = Cutoff(CUTOFF);
     for x in [CUTOFF - 100, CUTOFF - 1, CUTOFF, CUTOFF + 1, CUTOFF + 30] {
         let challenge = rp.challenge().expect("challenge");
-        let outcome = rp.sign_in(&login_at(&g, &challenge, x));
         assert_eq!(
-            outcome.is_ok(),
-            !cutoff.stops(Some(x)),
-            "a login dated {x} against cutoff {CUTOFF}: {outcome:?}"
+            rp.sign_in(&login_at(&g, &challenge, x)),
+            Err(Refusal::KeyNotActive),
+            "a login dated {x}"
         );
     }
 }

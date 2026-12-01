@@ -318,3 +318,21 @@ async fn an_unreachable_peer_is_unreachable() {
     );
     assert!(store.held().is_empty());
 }
+
+/// Claim: the payload's genesis-key hint sits outside the signed statement
+/// and is trusted only once the principal id re-derived from it equals the
+/// signed `pg`. A hint of another genesis key is refused and records
+/// nothing.
+///
+/// Turns red if the unsigned hint is believed without the re-derivation.
+#[tokio::test]
+async fn a_genesis_hint_that_does_not_derive_the_signed_pg_is_refused() {
+    let device = kp();
+    let (g, pg, patch) = principal(kp(), &device).await;
+    let signer = g.duplicate();
+    let mut server = server_for(g, pg, patch, signer);
+    server.genesis = kp();
+    let store = Mem::default();
+    assert!(pin(&addr(), &server, &store).await.is_err());
+    assert!(store.held().is_empty());
+}
