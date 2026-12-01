@@ -366,14 +366,11 @@ impl PeerChain {
 
     /// The key of the held chain that may sign for the peer principal now:
     /// the core's own answer ([`Principal::authorize`]) at this chain's
-    /// clock, and no verified naked revoke whose cutoff stops a statement
-    /// dated `now` ([`Cutoff::stops`]; `None` is undated).
-    pub(crate) fn signing_key(
-        &self,
-        tmb: &coz::Thumbprint,
-        now: Option<i64>,
-    ) -> Result<&Key, PeerFailure> {
-        self.refuse_dead(tmb, now)?;
+    /// clock, and no verified naked revoke whose cutoff stops the verifier's
+    /// clock ([`Cutoff::stops`]). A peer's statement is live, asked for and
+    /// judged now, so the date it states never decides (SPEC 6.4, 15.9).
+    pub(crate) fn signing_key(&self, tmb: &coz::Thumbprint) -> Result<&Key, PeerFailure> {
+        self.refuse_dead(tmb, Some((self.clock)()))?;
         let chain = self.chain()?;
         // A bare pin holds only the genesis key and no genesis commit, so
         // the core has no history to authorize from yet.
@@ -396,7 +393,7 @@ impl PeerChain {
         let refused = || PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned);
         let pay: coz::Pay = serde_json::from_value(coz.pay.clone()).map_err(|_| refused())?;
         let tmb = pay.tmb.ok_or_else(refused)?;
-        let key = self.signing_key(&tmb, pay.now)?;
+        let key = self.signing_key(&tmb)?;
         let bytes = serde_json::to_vec(&coz.pay).map_err(|_| refused())?;
         cyphr::parsed_coz::verify_signed(&bytes, &coz.sig, key)
             .map(drop)
@@ -430,7 +427,7 @@ impl PeerChain {
     /// [`PeerFailure::KeyRevoked`] when it has a verified naked revoke;
     /// [`PeerFailure::PinMismatch`] for a refused pin.
     pub fn active_key(&self, tmb: &coz::Thumbprint) -> Result<&Key, PeerFailure> {
-        self.signing_key(tmb, None)
+        self.signing_key(tmb)
     }
 
     /// How far the held chain reaches: its commit count and tip PR.
@@ -585,7 +582,7 @@ impl PeerChain {
         let header = CozHeader::parse(&coz.pay)
             .map_err(|_| PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned))?;
         let tmb = header.tmb;
-        let key = self.signing_key(&tmb, Some(header.now))?;
+        let key = self.signing_key(&tmb)?;
         let authority = PeerKey {
             alg: key.alg().to_string(),
             pub_key: key.pub_key().to_vec(),

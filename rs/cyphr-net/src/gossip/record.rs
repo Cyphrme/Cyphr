@@ -63,6 +63,11 @@ pub struct Record {
     /// built was kept or compared and dropped: what a pull cost in protocol
     /// checks, for a test or a metric to hold to "only what is new".
     pub(super) replayed: AtomicU64,
+    /// The resync proofs this record has accepted, as served: a proof it
+    /// accepted stands (no retrospection), whatever it learns of its signer
+    /// afterwards. Memory of acceptance is the record's, so a caller that
+    /// asks again, or re-judges every proof it holds, does not un-accept one.
+    pub(super) accepted: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 pub(super) struct Held {
@@ -118,6 +123,7 @@ impl Record {
             source: None,
             dead: BTreeMap::new(),
             replayed: AtomicU64::new(0),
+            accepted: std::sync::Mutex::default(),
         }
     }
 
@@ -373,7 +379,17 @@ impl Record {
             let Ok(resync) = cyphr::resync::parse_resync(pop) else {
                 continue;
             };
-            if self.stopped(&resync.tmb, Some(resync.now)) {
+            // A proof confirms current possession (SPEC 13) and is not
+            // authentication after the fact: one first received after this
+            // record noted a revoke of its signer is refused whatever date
+            // the signer wrote on it, and one accepted earlier stands.
+            let proof = pop.to_string();
+            let before = self
+                .accepted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&proof);
+            if !before && self.dead.contains_key(&resync.tmb.to_b64()) {
                 continue;
             }
             // On the record's own chain the signer is read off its key
@@ -382,7 +398,9 @@ impl Record {
             // (SPEC 15.9).
             let on_chain = (0..held.principal.commit_count())
                 .find(|&i| pr_at(&held.principal, i).as_ref() == Some(&resync.id));
-            let verified = if let Some(at) = on_chain {
+            let verified = if before {
+                true
+            } else if let Some(at) = on_chain {
                 held.principal
                     .key_at_position(&resync.tmb, at as u64)
                     .is_some_and(|key| cyphr::resync::verify_resync(pop, key).is_ok())
@@ -405,6 +423,10 @@ impl Record {
                 }
             };
             if verified {
+                self.accepted
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(proof);
                 if !out.verified.contains(&resync.id) {
                     out.verified.push(resync.id);
                 }

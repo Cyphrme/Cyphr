@@ -161,11 +161,17 @@ async fn a_proof_accepted_before_the_revoke_stands() {
     let mut r = rig().await;
     let earlier = proof(&r.k1, &r.pr_one, T0 + 150);
     let later = proof(&r.k1, &r.pr_two, T0 + 160);
-    let first = r.record.asserted(std::slice::from_ref(&earlier), &[], &[]).await;
+    let first = r
+        .record
+        .asserted(std::slice::from_ref(&earlier), &[], &[])
+        .await;
     assert_eq!(first.verified, vec![r.pr_one.clone()], "accepted before");
 
     r.record.note_revoked(&r.k1.tmb);
-    let again = r.record.asserted(std::slice::from_ref(&earlier), &[], &[]).await;
+    let again = r
+        .record
+        .asserted(std::slice::from_ref(&earlier), &[], &[])
+        .await;
     assert_eq!(again.verified, vec![r.pr_one.clone()], "still stands");
     let new = r.record.asserted(&[earlier, later], &[], &[]).await;
     assert_eq!(
