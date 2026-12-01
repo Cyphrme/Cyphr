@@ -18,8 +18,8 @@ use cyphr::replay::WireBundle;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::gossip::{ForkFinding, Record};
 use crate::patch::EntryDefect;
-use crate::sync::{ForkFinding, Record};
 
 /// Bundle file version this build writes and reads. Version 2 drops the
 /// chain position (`after`) from action bundles (SPEC 4.8.1).

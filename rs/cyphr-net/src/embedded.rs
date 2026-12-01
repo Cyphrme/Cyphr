@@ -17,8 +17,7 @@ use cyphr::principal::Clock;
 use cyphr::{Tip, TipSource};
 
 use crate::connector::Connector;
-use crate::gossip::PinnedPeer;
-use crate::sync::{PeerStanding, Record, pull};
+use crate::gossip::{PeerStanding, PinnedPeer, Record, pull};
 
 /// One peer's part in a follow.
 #[derive(Debug, Clone, PartialEq, Eq)]

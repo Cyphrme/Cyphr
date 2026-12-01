@@ -20,24 +20,23 @@ mod peer;
 mod relying_party;
 mod report;
 mod revoke;
-mod sync;
 
 pub use embedded::{FollowReport, GossipTips, PeerPull};
 pub use exchange::{BundleActions, BundleChain, BundleError, ExchangeBundle};
 pub use extension::{
     ExtensionFailure, ExtensionOffer, confirm_extension, verify_extension, verify_extension_at,
 };
-pub use gossip::{Attested, Peer, PeerAddr, PinError, PinStore, PinnedPeer, pin};
+pub use gossip::{
+    Anchor, Asserted, Attested, BUNDLE_PEER, BranchLine, ChainSource, DEFAULT_PATCH_CAP,
+    ForkFinding, MAX_RESYNCS, Peer, PeerAddr, PeerHeads, PeerOutcome, PeerStanding, PinError,
+    PinStore, PinnedPeer, PullReport, Record, RecordTip, RevokedKey, branch_bundles, branch_lines,
+    fetch_resyncs, fetch_revoked, import_bundle, opener_of, peer_heads, pin, pull,
+    verified_revokes,
+};
 pub use relying_party::{
     Refusal, RelyingParty, RpConfig, Session, SessionBinding, Trust, UnmetCurrency,
 };
 pub use revoke::{NakedRevoke, RevokeFailure, verify_naked_revoke};
-pub use sync::{
-    Anchor, Asserted, BUNDLE_PEER, BranchLine, ChainSource, DEFAULT_PATCH_CAP, ForkFinding,
-    MAX_RESYNCS, PeerHeads, PeerOutcome, PeerStanding, PullReport, Record, RecordTip, RevokedKey,
-    branch_bundles, branch_lines, fetch_resyncs, fetch_revoked, import_bundle, opener_of,
-    peer_heads, pull, verified_revokes,
-};
 
 #[cfg(feature = "http")]
 mod http;
