@@ -33,8 +33,8 @@ use serde_json::Value;
 
 use crate::error::Error;
 use crate::key::Key;
-use crate::parsed_coz::{CozHeader, compute_czd, typ};
-use crate::principal::{Arrival, Principal};
+use crate::parsed_coz::{CozHeader, compute_czd, typ, verify_signed};
+use crate::principal::{Arrival, Principal, PrincipalState};
 use crate::state::{HashAlg, PrincipalRoot, hash_alg_from_str};
 use crate::transaction_root::TransactionRoot;
 
@@ -464,6 +464,101 @@ impl WireBundle {
     }
 }
 
+/// What the shape rules of a commit read of one coz.
+pub(crate) struct ShapeCoz<'a> {
+    typ: Option<&'a str>,
+    arrow: bool,
+}
+
+/// The shape rules over transactions of cozies, the one owner of them
+/// (SPEC 4.1, 4.3, 4.6.2) for a wire bundle ([`commit_shape`]) and for a
+/// commit being built or staged alike. In the order they are checked: one
+/// `typ` per transaction; no `arrow` coz before the last transaction, which
+/// is one `arrow` coz alone; at least one mutation transaction before it.
+pub(crate) fn check_shape(txs: &[Vec<ShapeCoz<'_>>]) -> Result<(), Error> {
+    txs.iter().try_for_each(|tx| one_typ(tx))?;
+    let (closing, mutations) = txs.split_last().ok_or(Error::EmptyCommit)?;
+    if mutations.iter().flatten().any(|c| c.arrow) {
+        return Err(Error::CommitNotLast);
+    }
+    match closing.as_slice() {
+        [only] if only.arrow => {},
+        _ if closing.iter().any(|c| c.arrow) => return Err(Error::CommitNotLast),
+        _ => return Err(Error::MissingCommit),
+    }
+    if mutations.is_empty() {
+        return Err(Error::EmptyCommit);
+    }
+    Ok(())
+}
+
+/// The cozies of one transaction all carry one `typ` (SPEC 4.1).
+pub(crate) fn one_typ(tx: &[ShapeCoz<'_>]) -> Result<(), Error> {
+    match tx.split_first() {
+        Some((first, rest)) if rest.iter().any(|c| c.typ != first.typ) => {
+            Err(Error::MixedTransactionTyp)
+        },
+        _ => Ok(()),
+    }
+}
+
+impl<'a> ShapeCoz<'a> {
+    pub(crate) fn of_verified(vt: &'a crate::parsed_coz::VerifiedCoz) -> Self {
+        Self {
+            typ: vt.raw().pay.get("typ").and_then(Value::as_str),
+            arrow: vt.arrow().is_some(),
+        }
+    }
+}
+
+/// [`check_shape`] over the transactions of a commit being built or staged.
+pub(crate) fn check_transactions(txs: &[crate::transaction::Transaction]) -> Result<(), Error> {
+    let shapes: Vec<Vec<ShapeCoz<'_>>> = txs
+        .iter()
+        .map(|tx| tx.0.iter().map(ShapeCoz::of_verified).collect())
+        .collect();
+    check_shape(&shapes)
+}
+
+/// The bundle is shaped like a commit (SPEC 4.1, 4.3, 4.6.2): at least one
+/// mutation transaction; one `typ` per transaction; exactly one coz
+/// carrying `arrow`, alone in the last transaction. It reads the raw
+/// cozies only, so a verifier holding no chain can apply it.
+///
+/// # Errors
+///
+/// `EmptyCommit`, `MixedTransactionTyp`, `CommitNotLast` or `MissingCommit`,
+/// by [`check_shape`]; for a coz that does not parse, the core's refusal
+/// of it, or `MalformedPayload` when it is not a coz at all.
+pub fn commit_shape(bundle: &WireBundle) -> Result<(), Error> {
+    let parsed: Vec<Vec<StoredCoz>> = bundle
+        .txs
+        .iter()
+        .map(|tx| {
+            tx.iter()
+                .map(|blob| {
+                    StoredCoz::from_wire(blob).map_err(|e| match e {
+                        WireError::Protocol(e) | WireError::Header(e) => e,
+                        _ => Error::MalformedPayload,
+                    })
+                })
+                .collect()
+        })
+        .collect::<Result<_, _>>()?;
+    let shapes: Vec<Vec<ShapeCoz<'_>>> = parsed
+        .iter()
+        .map(|tx| {
+            tx.iter()
+                .map(|c| ShapeCoz {
+                    typ: Some(c.header().typ.as_str()),
+                    arrow: c.pay().get("arrow").is_some(),
+                })
+                .collect()
+        })
+        .collect();
+    check_shape(&shapes)
+}
+
 /// A [`WireError`] in a bundle, and where.
 #[derive(Debug, thiserror::Error)]
 #[error("coz {coz:?}: {error}")]
@@ -654,6 +749,54 @@ pub fn commit_signer<'a, T>(
     cozies
         .rfind(|(coz_typ, _)| typ::has_suffix(coz_typ, typ::COMMIT_CREATE))
         .map(|(_, signer)| signer)
+}
+
+/// The signers of `bundle`'s cozies, each once, in order of first
+/// signing, when every coz authenticates.
+///
+/// A coz authenticates when [`verify_signed`] accepts it under a key
+/// `state` has ever held ([`PrincipalState::key_ever_held`]), a key an
+/// embedded principal has held
+/// ([`PrincipalState::embedded_key_ever_held`]), a key of `also`, or a key
+/// an earlier coz of the bundle introduces ([`Bundle::introduced_key`]).
+///
+/// This is a necessary condition of [`stage_bundle`], never its verdict:
+/// it asks no question of timing, authorization or order, so a bundle it
+/// accepts may still be refused. A caller uses it to refuse an
+/// unauthenticated bundle before any replay.
+///
+/// # Errors
+///
+/// [`ReplayError`] naming the first coz (its index in [`Bundle::cozies`])
+/// that does not authenticate: `UnknownKey` when no key is found for its
+/// `tmb`, else core's own refusal from [`verify_signed`] (`AlgMismatch`,
+/// `InvalidSignature`, ...).
+pub fn bundle_signers(
+    state: &PrincipalState,
+    bundle: &Bundle,
+    also: &[Key],
+) -> Result<Vec<coz::Thumbprint>, ReplayError> {
+    let mut introduced: Vec<&Key> = Vec::new();
+    let mut signers: Vec<coz::Thumbprint> = Vec::new();
+    for (i, c) in bundle.cozies().enumerate() {
+        let at = |source| ReplayError {
+            coz: Some(i),
+            source,
+        };
+        let tmb = &c.header.tmb;
+        let key = state
+            .key_ever_held(tmb)
+            .or_else(|| state.embedded_key_ever_held(tmb))
+            .or_else(|| also.iter().find(|k| k.tmb() == tmb))
+            .or_else(|| introduced.iter().copied().find(|k| k.tmb() == tmb))
+            .ok_or_else(|| at(Error::UnknownKey))?;
+        let _czd = verify_signed(&c.pay_json, &c.sig, key).map_err(at)?;
+        if !signers.contains(tmb) {
+            signers.push(tmb.clone());
+        }
+        introduced.extend(bundle.introduced_key(c));
+    }
+    Ok(signers)
 }
 
 /// What one replayed bundle was: the digests of its cozies in bundle

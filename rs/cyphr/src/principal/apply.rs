@@ -664,9 +664,6 @@ impl PrincipalState {
         pending: PendingCommit,
         log: &mut crate::commit_root::CommitTrees<S>,
     ) -> Result<Option<polydigest::Staged<S>>> {
-        if pending.is_finalizer_only() {
-            return Err(Error::EmptyCommit);
-        }
         if self.pg().is_none() {
             return Err(Error::GenesisIncomplete);
         }
@@ -686,18 +683,8 @@ impl PrincipalState {
             return Err(Error::LoneGroupedTransaction);
         }
 
-        // Validate arrow field placement: only last cz may have it,
-        // and last cz MUST have it (SPEC §4.4).
+        crate::replay::check_transactions(pending.transactions())?;
         let cozies = pending.all_cozies();
-        for (i, vtx) in cozies.iter().enumerate() {
-            let is_last = i == cozies.len() - 1;
-            if vtx.arrow().is_some() && !is_last {
-                return Err(Error::CommitNotLast);
-            }
-            if vtx.arrow().is_none() && is_last {
-                return Err(Error::MissingCommit);
-            }
-        }
 
         // The key timeline is the one input to a verdict this changes, below.
         let core = &mut self.core;
