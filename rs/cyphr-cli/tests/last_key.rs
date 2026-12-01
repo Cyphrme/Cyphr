@@ -19,7 +19,7 @@
 
 mod common;
 
-use common::{User, labelled, tmb};
+use common::{User, tmb};
 
 /// `(kind, signer)` of the last coz of the identity's chain.
 fn closing(user: &User, id: &str) -> (String, String) {
@@ -65,8 +65,8 @@ fn active(user: &User, id: &str) -> Vec<String> {
 /// A one-key identity: the genesis commit of a single key, nothing else.
 fn one_key(user: &User) -> (String, String) {
     let key = user.setup(&["key", "generate", "--algo", "ES256"]);
-    let genesis = key["tmb"].as_str().expect("tmb").to_owned();
-    let id = labelled("ES256", &genesis);
+    let id = key["tmb"].as_str().expect("tmb").to_owned();
+    let genesis = id.rsplit(':').next().expect("a digest").to_owned();
     user.setup(&["upgrade", &format!("--identity={id}")]);
     (id, genesis)
 }

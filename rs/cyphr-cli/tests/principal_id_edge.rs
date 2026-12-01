@@ -23,6 +23,9 @@ fn identity(user: &User, algo: &str, hash: &str) -> (String, String) {
     let tmb = user.setup(&["key", "generate", "--algo", algo])["tmb"]
         .as_str()
         .expect("tmb")
+        .rsplit(':')
+        .next()
+        .expect("a digest")
         .to_owned();
     let labelled = format!("{hash}:{tmb}");
     let upgraded = |id: &str| user.run(&["upgrade", &format!("--identity={id}")]).ok;

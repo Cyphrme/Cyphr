@@ -67,11 +67,29 @@ impl Server {
         let dir = TempDir::new().expect("server tempdir");
         let config = dir.path().join("empty.toml");
         std::fs::write(&config, "").expect("empty config");
+        // Keyed, as every gossip peer is: a verifier pins it first.
+        use coz::base64ct::{Base64UrlUnpadded, Encoding};
+        let kp = coz::Alg::Ed25519.generate_keypair();
+        let key = dir.path().join("signing-key.json");
+        std::fs::write(
+            &key,
+            serde_json::json!({
+                "alg": kp.alg.name(),
+                "pub_key": Base64UrlUnpadded::encode_string(&kp.pub_bytes),
+                "v": 1,
+                "prv_key": Base64UrlUnpadded::encode_string(&kp.prv_bytes),
+            })
+            .to_string(),
+        )
+        .expect("signing key");
         let mut child = Command::new(server_bin())
             .arg("--config")
             .arg(&config)
             .args(["serve", "--listen", "127.0.0.1:0", "--data-dir"])
             .arg(dir.path().join("data"))
+            .arg("--signing-key-path")
+            .arg(&key)
+            .args(["--audience", "svc.example"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -357,7 +375,7 @@ impl User {
     /// for a Level 1 identity, then a key add.
     fn new_identity(&self) -> String {
         let g = self.setup(&["key", "generate", "--algo", "ES256"]);
-        let id = format!("SHA-256:{}", g["tmb"].as_str().expect("tmb"));
+        let id = g["tmb"].as_str().expect("tmb").to_owned();
         self.setup(&["upgrade", &format!("--identity={id}")]);
         self.add_key(&id);
         id

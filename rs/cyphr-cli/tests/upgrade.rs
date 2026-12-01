@@ -8,7 +8,7 @@ use common::User;
 
 fn level_one(u: &User) -> String {
     let g = u.setup(&["key", "generate", "--algo", "ES256"]);
-    common::labelled("ES256", g["tmb"].as_str().expect("tmb"))
+    g["tmb"].as_str().expect("tmb").to_owned()
 }
 
 fn commits(u: &User, id: &str) -> u64 {

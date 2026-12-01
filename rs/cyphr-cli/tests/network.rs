@@ -45,7 +45,7 @@ use tempfile::TempDir;
 /// adoption that does not produce an acceptable push.
 #[test]
 fn push_stale_is_refused_then_trusting_the_remote_is_accepted() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &server.url), "first push of a new identity");
@@ -108,7 +108,7 @@ fn push_stale_is_refused_then_trusting_the_remote_is_accepted() {
 /// Red on base: ed25519 and ES384 pushes fail with that error.
 #[test]
 fn push_accepts_ed25519_and_other_key_algorithms() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     for algo in ["ES256", "ES384", "Ed25519"] {
         let u = User::new();
         let id = u.new_identity_alg(algo);
@@ -134,7 +134,7 @@ fn push_accepts_ed25519_and_other_key_algorithms() {
 /// Red on base: `init` has no `--genesis-commit`, so the setup fails.
 #[test]
 fn genesis_only_principal_is_published_with_one_key() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     let a = User::new();
     let init = a.setup(&["init", "--algo", "Ed25519", "--genesis-commit"]);
     let id = common::labelled("Ed25519", init["keys"][0].as_str().expect("genesis key"));
@@ -173,7 +173,7 @@ fn genesis_only_principal_is_published_with_one_key() {
 /// commit/create (the core refused to re-add the genesis key).
 #[test]
 fn genesis_bundle_carries_key_create_principal_create_commit_create() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     let a = User::new();
     let init = a.setup(&["init", "--algo", "Ed25519", "--genesis-commit"]);
     let id = common::labelled("Ed25519", init["keys"][0].as_str().expect("genesis key"));
@@ -237,15 +237,21 @@ fn genesis_bundle_carries_key_create_principal_create_commit_create() {
 /// Red on base 6c9f48a: `--genesis-commit` conflicted with `--keys`.
 #[test]
 fn multi_key_genesis_is_published_with_every_key_created() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     let a = User::new();
     let k0 = a.setup(&["key", "generate", "--algo", "ES256"])["tmb"]
         .as_str()
         .expect("tmb")
+        .rsplit(':')
+        .next()
+        .expect("a digest")
         .to_owned();
     let k1 = a.setup(&["key", "generate", "--algo", "Ed25519"])["tmb"]
         .as_str()
         .expect("tmb")
+        .rsplit(':')
+        .next()
+        .expect("a digest")
         .to_owned();
     let init = a.setup(&["init", &format!("--keys={k0},{k1}"), "--genesis-commit"]);
     let id = init["pg"].as_str().expect("identity").to_owned();
@@ -281,15 +287,21 @@ fn multi_key_genesis_is_published_with_every_key_created() {
 /// key".
 #[test]
 fn paired_device_of_multi_key_principal_trusts_the_remote() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     let a = User::new();
     let k0 = a.setup(&["key", "generate", "--algo", "ES256"])["tmb"]
         .as_str()
         .expect("tmb")
+        .rsplit(':')
+        .next()
+        .expect("a digest")
         .to_owned();
     let k1 = a.setup(&["key", "generate", "--algo", "Ed25519"])["tmb"]
         .as_str()
         .expect("tmb")
+        .rsplit(':')
+        .next()
+        .expect("a digest")
         .to_owned();
     let init = a.setup(&["init", &format!("--keys={k0},{k1}"), "--genesis-commit"]);
     let id = init["pg"].as_str().expect("identity").to_owned();
@@ -304,7 +316,13 @@ fn paired_device_of_multi_key_principal_trusts_the_remote() {
         &format!("--identity={id}"),
         &format!("--file={}", request.display()),
     ]);
-    let phone_tmb = req["tmb"].as_str().expect("tmb").to_owned();
+    let phone_tmb = req["tmb"]
+        .as_str()
+        .expect("tmb")
+        .rsplit(':')
+        .next()
+        .expect("a digest")
+        .to_owned();
     a.setup(&[
         "key",
         "accept",
@@ -360,7 +378,7 @@ fn paired_device_of_multi_key_principal_trusts_the_remote() {
 /// stores unverified/partial history (commit count differs from the peer's).
 #[test]
 fn push_fetch_pulls_peer_history() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     a.add_key(&id);
@@ -397,7 +415,7 @@ fn push_fetch_pulls_peer_history() {
 /// fails.
 #[test]
 fn data_commit_includes_only_the_actions_it_names() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &server.url), "push of the genesis history");
@@ -457,7 +475,7 @@ fn data_commit_includes_only_the_actions_it_names() {
 /// empty DT and refuses it as a state mismatch.
 #[test]
 fn data_push_sends_actions_ahead_of_their_ds_create() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     let (ident, signer) = (
@@ -491,7 +509,7 @@ fn data_push_sends_actions_ahead_of_their_ds_create() {
 /// cannot keep is named under `dropped_actions`.
 #[test]
 fn trust_remote_discards_only_diverged_commits_and_keeps_actions() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &server.url), "base push");
@@ -594,7 +612,7 @@ fn trust_remote_discards_only_diverged_commits_and_keeps_actions() {
 #[test]
 fn assert_local_pushes_the_fork() {
     for diverged in [2, 1] {
-        let server = Server::start();
+        let server = Server::start_keyed("svc.example");
         let a = User::new();
         let id = a.new_identity();
         accepted(&a.push(&id, &server.url), "base push");
@@ -640,7 +658,7 @@ fn assert_local_pushes_the_fork() {
 /// non-zero with "key revoked".
 #[test]
 fn a_save_survives_a_held_action_whose_signer_was_revoked() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     let k1 = a.setup(&[
@@ -700,7 +718,7 @@ fn a_save_survives_a_held_action_whose_signer_was_revoked() {
 
 /// A peer URL nothing listens on: the port of a server that has exited.
 fn dead_peer() -> String {
-    Server::start().url.clone()
+    Server::start_keyed("svc.example").url.clone()
 }
 
 /// Claim (SPEC 6.4): a naked revoke is sent to every named peer, and an
@@ -711,7 +729,7 @@ fn dead_peer() -> String {
 /// the live peer after it never hears the revoke.
 #[test]
 fn naked_revoke_is_sent_past_an_unreachable_peer() {
-    let live = Server::start();
+    let live = Server::start_keyed("svc.example");
     let dead = dead_peer();
     let a = User::new();
     let id = a.new_identity();
@@ -804,7 +822,7 @@ fn assert_answer_shape(v: &Value) {
 /// anchor or provenance.
 #[test]
 fn verify_answer_states_age_anchor_and_basis() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &server.url), "push");
@@ -830,8 +848,8 @@ fn verify_answer_states_age_anchor_and_basis() {
 /// local view.
 #[test]
 fn verify_adopts_the_newer_tip_a_peer_holds() {
-    let lagging = Server::start();
-    let ahead = Server::start();
+    let lagging = Server::start_keyed("svc.example");
+    let ahead = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &lagging.url), "push to lagging");
@@ -871,7 +889,7 @@ fn verify_adopts_the_newer_tip_a_peer_holds() {
 /// the configured one, freshness not echoed).
 #[test]
 fn verify_choices_file_sets_anchor_peers_freshness() {
-    let server = Server::start();
+    let server = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &server.url), "push");
@@ -911,8 +929,8 @@ fn verify_choices_file_sets_anchor_peers_freshness() {
 /// reached first, or reports `Error` with no evidence.
 #[test]
 fn verify_forked_principal_is_error_with_evidence() {
-    let s1 = Server::start();
-    let s2 = Server::start();
+    let s1 = Server::start_keyed("svc.example");
+    let s2 = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     let b = a.clone_identity(&id);
@@ -944,7 +962,7 @@ fn verify_forked_principal_is_error_with_evidence() {
 /// runtime inside the first (the process panics, no typed error).
 #[test]
 fn fetch_from_a_diverged_peer_is_a_typed_fork() {
-    let s1 = Server::start();
+    let s1 = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     let b = a.clone_identity(&id);

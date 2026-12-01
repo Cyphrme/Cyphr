@@ -11,6 +11,9 @@ fn hyphen_key(u: &User) -> String {
         let tmb = u.setup(&["key", "generate", "--algo", "Ed25519"])["tmb"]
             .as_str()
             .expect("tmb")
+            .rsplit(':')
+            .next()
+            .expect("a digest")
             .to_owned();
         if tmb.starts_with('-') {
             return tmb;
@@ -26,6 +29,9 @@ fn init_keys_accepts_a_value_starting_with_hyphen() {
     let other = u.setup(&["key", "generate", "--algo", "Ed25519"])["tmb"]
         .as_str()
         .expect("tmb")
+        .rsplit(':')
+        .next()
+        .expect("a digest")
         .to_owned();
     let keys = format!("{h},{other}");
     let r = u.run(&["init", "--keys", &keys, "--genesis-commit"]);

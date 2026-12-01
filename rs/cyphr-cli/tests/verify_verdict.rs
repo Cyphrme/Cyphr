@@ -15,7 +15,10 @@ use serde_json::Value;
 /// regresses the tip. End-to-end: yes (a lagging server and a dead port).
 #[test]
 fn verdict_names_peers_ages_and_never_regresses_to_a_lagging_peer() {
-    let (lagging, ahead) = (Server::start(), Server::start());
+    let (lagging, ahead) = (
+        Server::start_keyed("svc.example"),
+        Server::start_keyed("svc.example"),
+    );
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &lagging.url), "push to the lagging peer");
@@ -81,7 +84,10 @@ fn verdict_names_peers_ages_and_never_regresses_to_a_lagging_peer() {
 /// End-to-end: yes.
 #[test]
 fn a_single_peer_is_allowed_with_a_warning() {
-    let (one, two) = (Server::start(), Server::start());
+    let (one, two) = (
+        Server::start_keyed("svc.example"),
+        Server::start_keyed("svc.example"),
+    );
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &one.url), "push to the first peer");
@@ -115,7 +121,7 @@ fn a_single_peer_is_allowed_with_a_warning() {
 /// End-to-end: yes.
 #[test]
 fn watch_prints_the_verify_verdict_each_round() {
-    let s = Server::start();
+    let s = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &s.url), "push");
@@ -149,7 +155,7 @@ fn watch_prints_the_verify_verdict_each_round() {
 /// accepted. End-to-end: yes.
 #[test]
 fn anchor_that_is_only_the_pg_is_refused() {
-    let s = Server::start();
+    let s = Server::start_keyed("svc.example");
     let a = User::new();
     // A two-key principal: its PG names the key set, which no single key's
     // thumbprint equals (a one-key PG is that key's thumbprint).
@@ -157,6 +163,9 @@ fn anchor_that_is_only_the_pg_is_refused() {
         a.setup(&["key", "generate", "--algo", algo])["tmb"]
             .as_str()
             .expect("tmb")
+            .rsplit(':')
+            .next()
+            .expect("a digest")
             .to_owned()
     };
     let (key, second) = (tmb("ES256"), tmb("Ed25519"));
@@ -191,7 +200,10 @@ fn anchor_that_is_only_the_pg_is_refused() {
 // @docket: arch-principal-resolves :: scripts/docket-run arch-principal-resolves
 #[test]
 fn verdict_follows_the_branch_the_principal_resolves_to() {
-    let (s1, s2) = (Server::start(), Server::start());
+    let (s1, s2) = (
+        Server::start_keyed("svc.example"),
+        Server::start_keyed("svc.example"),
+    );
     let a = User::new();
     let id = a.new_identity();
     let b = a.clone_identity(&id);
@@ -264,7 +276,7 @@ fn verdict_follows_the_branch_the_principal_resolves_to() {
 /// and says Active). End-to-end: yes (two servers, two devices, an adoption).
 #[test]
 fn data_fork_after_adopting_the_remote_is_evidence_the_verifier_replays() {
-    let s2 = Server::start();
+    let s2 = Server::start_keyed("svc.example");
     // Peer 1 pulls from peer 2, so it comes to hold B's branch as a rival.
     let s1 = Server::start_gossiping(&[&s2.url]);
     let a = User::new();
@@ -337,7 +349,10 @@ fn human_recovery_is_a_local_revisable_choice_that_leaves_the_verdict_error() {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
-    let (s1, s2) = (Server::start(), Server::start());
+    let (s1, s2) = (
+        Server::start_keyed("svc.example"),
+        Server::start_keyed("svc.example"),
+    );
     let a = User::new();
     let id = a.new_identity();
     let b = a.clone_identity(&id);
@@ -462,7 +477,10 @@ fn human_recovery_is_a_local_revisable_choice_that_leaves_the_verdict_error() {
     // A fork the protocol resolved: the abandoned head can still be chosen
     // (the resolution may have been fraudulent), the consensus is the
     // protocol's Active, and the kept head is not an alternative.
-    let (s3, s4) = (Server::start(), Server::start());
+    let (s3, s4) = (
+        Server::start_keyed("svc.example"),
+        Server::start_keyed("svc.example"),
+    );
     let c = User::new();
     let id2 = c.new_identity();
     let d = c.clone_identity(&id2);
@@ -511,7 +529,7 @@ fn human_recovery_is_a_local_revisable_choice_that_leaves_the_verdict_error() {
 /// not empty`. End-to-end: yes (a server, two devices, an adoption).
 #[test]
 fn adoption_keeps_an_existing_backup_of_the_same_second() {
-    let s1 = Server::start();
+    let s1 = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &s1.url), "base to peer");
