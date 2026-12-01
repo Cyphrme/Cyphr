@@ -137,9 +137,13 @@ pub async fn record_everywhere(
     }
 
     // The key's cutoff is this node's own receipt time (#203).
+    let revoke = cyphr::revoke::verify_naked_revoke(evidence)
+        .map_err(|e| AppError::bad_request(e.to_string()))?;
+    let envelope = serde_json::to_vec(evidence)
+        .map_err(|_| AppError::internal("revoke envelope does not serialize"))?;
     state
         .engine
-        .record_revoke(evidence, crate::auth::server_now())
+        .record_revoke(&revoke, &envelope, crate::auth::server_now())
         .await
         .map_err(AppError::engine)
 }

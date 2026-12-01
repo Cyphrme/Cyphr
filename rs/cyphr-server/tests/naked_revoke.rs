@@ -54,6 +54,34 @@
 use std::path::Path;
 use std::sync::Arc;
 
+/// The engine's typed `record_revoke` fed the JSON envelope these tests
+/// build, parsed by the core's own reader first, as a route does.
+trait RecordJson {
+    async fn record_revoke_json(
+        &self,
+        envelope: &serde_json::Value,
+        wrt: i64,
+    ) -> Result<(), cyphr_storage::engine::EngineError>;
+}
+
+impl<B, I, S> RecordJson for cyphr_storage::engine::StorageEngine<B, I, S>
+where
+    B: cyphr_storage::blob::BlobStore,
+    I: cyphr_storage::index::Indexer + cyphr_storage::index::IndexerWrite,
+    S: cyphr::eml::Storage,
+{
+    async fn record_revoke_json(
+        &self,
+        envelope: &serde_json::Value,
+        wrt: i64,
+    ) -> Result<(), cyphr_storage::engine::EngineError> {
+        let revoke = cyphr::revoke::verify_naked_revoke(envelope)
+            .map_err(|e| cyphr_storage::engine::EngineError::InvalidInput(e.to_string()))?;
+        let bytes = serde_json::to_vec(envelope).expect("an envelope serializes");
+        self.record_revoke(&revoke, &bytes, wrt).await
+    }
+}
+
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
@@ -1570,7 +1598,7 @@ async fn archrev_a2_oversize_revoke_is_recorded_nowhere() {
     assert_rejected(status, &json, "over-size revoke at /revoke");
 
     // The engine alone, as gossip and witness sync reach it.
-    let engine = state.engine.record_revoke(&coz, now_secs()).await;
+    let engine = state.engine.record_revoke_json(&coz, now_secs()).await;
     assert!(engine.is_err(), "the engine must refuse it too: {engine:?}");
 
     let tmb = tmb_b64(&pool, "key_a");
