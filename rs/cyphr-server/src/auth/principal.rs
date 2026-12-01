@@ -82,6 +82,12 @@ pub enum ServerPrincipalError {
     #[error("server principal genesis record does not match the configured key or its chain")]
     RecordMismatch,
 
+    /// The configured signing key is not an active key of the server's own
+    /// chain at its tip: the key file and the chain have drifted apart, or
+    /// the key was rotated out.
+    #[error("the configured signing key is not an active key of the server principal's chain")]
+    KeyNotActive,
+
     /// The sidecar recording file (`server-principal.json`) is absent, but
     /// the engine already holds a chain at the PG this identity's key
     /// deterministically derives: the principal is established, only the
@@ -311,11 +317,8 @@ impl ServerPrincipal {
         }
 
         let current_tmb = identity_thumbprint(identity)?;
-        if principal
-            .authorize(&current_tmb, super::server_now())
-            .is_err()
-        {
-            return Err(ServerPrincipalError::RecordMismatch);
+        if !active_at_tip(engine, &record.pg, &principal, &current_tmb).await? {
+            return Err(ServerPrincipalError::KeyNotActive);
         }
 
         Ok(Self {
@@ -349,9 +352,15 @@ impl ServerPrincipal {
                 // be active on any chain.
                 Some(principal) => {
                     match ServerIdentity::load_from_path(super::next_key_path(signing_key_path)) {
-                        Ok(staged) => principal
-                            .authorize(&identity_thumbprint(&staged)?, super::server_now())
-                            .is_ok(),
+                        Ok(staged) => {
+                            active_at_tip(
+                                engine,
+                                &record.pg,
+                                &principal,
+                                &identity_thumbprint(&staged)?,
+                            )
+                            .await?
+                        },
                         Err(_) => false,
                     }
                 },
@@ -546,6 +555,22 @@ fn read_record(state_path: &Path) -> Result<GenesisRecord, ServerPrincipalError>
     Ok(record)
 }
 
+/// Whether `tmb` is a key the chain of `pg` has active at its own tip: judged
+/// at the time the chain last moved, not the wall clock, since a commit may be
+/// dated after it (a rotation is dated one second past the tip it extends).
+async fn active_at_tip(
+    engine: &ServerEngine,
+    pg: &PrincipalGenesis,
+    principal: &cyphr::Principal<impl cyphr::eml::Storage>,
+    tmb: &coz::Thumbprint,
+) -> Result<bool, ServerPrincipalError> {
+    let tip = engine
+        .get_tip(pg)
+        .await?
+        .ok_or(ServerPrincipalError::RecordMismatch)?;
+    Ok(principal.authorize(tmb, tip.last_updated).is_ok())
+}
+
 /// Sign a canonical pay with `identity`, returning the signature and its
 /// coz digest.
 fn sign_pay(
@@ -601,7 +626,12 @@ async fn build_genesis(
         identity.pub_key(),
         genesis_key.tmb(),
     );
-    let now = super::server_now();
+    // The commit is finalized at `now + 1`, and a key is unknown before the
+    // commit that adds it: dated from the wall clock, the genesis key would
+    // be unknown for the first second, refusing every statement a peer
+    // verifies in it. Dated a second back, the genesis commit is at the wall
+    // clock. The PG does not depend on timestamps.
+    let now = super::server_now() - 1;
     let mut scope = client.begin_commit();
     let creates = scope
         .create_genesis_keys(&signer, &[], now, CHAIN_AUTHORITY)
