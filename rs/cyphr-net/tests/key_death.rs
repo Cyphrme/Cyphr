@@ -4,17 +4,17 @@
 //! no-`now` key check that the revoke-cutoff work must not loosen.
 //!
 //! Node K3, "Revoke cutoff"; the login is the challenge flow's, whose
-//! `now` the relying party does not window. These pull through `PullPeer`
-//! like the rest of the suite and port with it.
+//! `now` the relying party does not window. These pull through a pinned
+//! peer like the rest of the suite.
 
 mod common;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use common::{Chain, GenesisMirror, Kp, kp, naked_revoke, sign_as};
+use common::{Chain, GenesisMirror, Kp, Rig, kp, naked_revoke, sign_as};
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer};
-use cyphr_net::{Anchor, PullPeer, Refusal, RelyingParty, RpConfig};
+use cyphr_net::{Anchor, Refusal, RelyingParty, RpConfig};
 use serde_json::json;
 
 const T0: i64 = 1_700_000_000;
@@ -80,21 +80,17 @@ async fn once_a_revoke_is_held_every_login_by_the_key_is_refused() {
         config(),
         clock,
     );
-    rp.refresh(&[PullPeer {
-        name: "p1",
-        connector: &mirror,
-    }])
-    .await;
+    {
+        let rig = Rig::new("p1", &mirror).await;
+        rp.refresh(&[rig.as_peer()]).await;
+    }
     let challenge = rp.challenge().expect("challenge");
     rp.sign_in(&login_at(&g, &challenge, CUTOFF - 1))
         .expect("control: before any revoke is held, the login signs in");
 
     mirror.revoked = vec![naked_revoke(&g, T0 + 10)];
-    rp.refresh(&[PullPeer {
-        name: "p1",
-        connector: &mirror,
-    }])
-    .await;
+    let rig = Rig::new("p1", &mirror).await;
+    rp.refresh(&[rig.as_peer()]).await;
     assert_eq!(
         rp.record().dead_keys().collect::<Vec<_>>(),
         vec![(g.tmb.to_b64().as_str(), CUTOFF)],
