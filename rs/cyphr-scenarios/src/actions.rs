@@ -615,7 +615,7 @@ impl Harness {
                 let bogus_pg = cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, digest)
                     .map(|pg| pg.to_string())
                     .map_err(|e| ActionError::Failed(format!("flood id: {e}")))?;
-                let bogus = format!("{i:0>43}");
+                let bogus = format!("SHA-256:{i:0>43}");
                 let url = if i % 2 == 0 {
                     format!("{base}/evidence?pg={bogus_pg}")
                 } else {

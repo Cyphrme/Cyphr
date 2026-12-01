@@ -32,8 +32,12 @@ async fn revoked_serves_the_accepted_naked_revoke_verifiably() {
     let (status, body) = post_json(app.clone(), "/revoke", golden.to_string()).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
 
-    let unknown = "A".repeat(43);
-    let (status, body) = get_json(app.clone(), &format!("/revoked?tmbs={tmb},{unknown}")).await;
+    let unknown = common::labelled_tmb(&"A".repeat(43));
+    let (status, body) = get_json(
+        app.clone(),
+        &format!("/revoked?tmbs={},{unknown}", common::labelled_tmb(&tmb)),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     let served = envelope_payload(&body)["revoked"]
         .as_array()

@@ -75,9 +75,7 @@ pub fn current_timestamp() -> i64 {
 /// hash whose width no other supported hash shares, so its width names the
 /// label.
 pub fn labelled_thumbprint(tmb: &Thumbprint) -> crate::Result<String> {
-    cyphr::state::HASH_ALGS
-        .iter()
-        .find_map(|alg| cyphr::state::TaggedDigest::new(*alg, tmb.as_bytes().to_vec()).ok())
+    cyphr::state::TaggedDigest::of_thumbprint(tmb)
         .map(|digest| digest.to_string())
         .ok_or_else(|| {
             Error::InvalidArgument(format!(

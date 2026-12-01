@@ -347,6 +347,17 @@ impl TaggedDigest {
         Ok(Self { alg, digest })
     }
 
+    /// The labelled form of a thumbprint's bytes, for naming a key outside
+    /// a coz: the supported hash whose width the bytes have, which names
+    /// the label because no two supported hashes share a width. `None`
+    /// when no supported hash has that width.
+    #[must_use]
+    pub fn of_thumbprint(tmb: &coz::Thumbprint) -> Option<Self> {
+        HASH_ALGS
+            .iter()
+            .find_map(|alg| Self::new(*alg, tmb.as_bytes().to_vec()).ok())
+    }
+
     /// Returns the hash algorithm of this digest.
     #[must_use]
     pub fn alg(&self) -> HashAlg {

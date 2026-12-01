@@ -57,7 +57,11 @@ async fn serve_counting(app: axum::Router) -> (String, Arc<Mutex<Vec<String>>>) 
 }
 
 async fn revoked_at(app: &axum::Router, tmb: &str) -> usize {
-    let (status, body) = get_json(app.clone(), &format!("/revoked?tmbs={tmb}")).await;
+    let (status, body) = get_json(
+        app.clone(),
+        &format!("/revoked?tmbs={}", common::labelled_tmb(tmb)),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     envelope_payload(&body)["revoked"]
         .as_array()

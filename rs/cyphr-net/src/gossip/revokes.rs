@@ -3,6 +3,7 @@
 use coz::Thumbprint;
 use cyphr::PrincipalGenesis;
 use cyphr::revoke::Cutoff;
+use cyphr::state::TaggedDigest;
 use serde_json::Value;
 
 use super::heads::*;
@@ -32,8 +33,17 @@ pub async fn fetch_revoked<C: Connector>(
 ) -> Result<Vec<Value>, PatchFailure> {
     let list = tmbs
         .iter()
-        .map(Thumbprint::to_b64)
-        .collect::<Vec<_>>()
+        .map(|tmb| {
+            TaggedDigest::of_thumbprint(tmb)
+                .map(|labelled| labelled.to_string())
+                .ok_or_else(|| {
+                    PatchFailure::MalformedResponse(format!(
+                        "thumbprint {} is no supported hash's width",
+                        tmb.to_b64()
+                    ))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?
         .join(",");
     let target = format!("/revoked?tmbs={}", percent_encode_query_value(&list));
     payload_of(connector, &target)

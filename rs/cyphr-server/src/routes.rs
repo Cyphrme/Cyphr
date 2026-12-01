@@ -734,7 +734,8 @@ pub async fn evidence(
     Ok(Json(Envelope::unsigned(EvidenceResponse { items })))
 }
 
-/// `GET /revoked?tmbs=<tmb>,<tmb>...` -- the naked revokes this peer holds
+/// `GET /revoked?tmbs=<tmb>,<tmb>...`, each labelled `ALG:digest`, the naked
+/// revokes this peer holds
 /// for the named keys (SPEC 6.4).
 ///
 /// A naked revoke mutates no chain, so a verifier that replays commits can
@@ -747,8 +748,6 @@ pub async fn revoked(
     State(state): State<Arc<AppState>>,
     Query(query): Query<RevokedQuery>,
 ) -> Result<impl IntoResponse, AppError> {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-
     let asked: Vec<&str> = query.tmbs.split(',').filter(|s| !s.is_empty()).collect();
     if asked.len() > MAX_REVOKED_ASKS {
         return Err(AppError::bad_request(format!(
@@ -758,11 +757,14 @@ pub async fn revoked(
     }
     let mut revoked = Vec::new();
     for raw in asked {
-        let bytes = Base64UrlUnpadded::decode_vec(raw)
-            .map_err(|_| AppError::bad_request(format!("`{raw}` is not a base64url thumbprint")))?;
+        let tmb = raw.parse::<cyphr::state::TaggedDigest>().map_err(|e| {
+            AppError::bad_request(format!(
+                "`{raw}` is not a labelled thumbprint (ALG:digest): {e}"
+            ))
+        })?;
         if let Some(held) = state
             .engine
-            .revoke_of(&coz::Thumbprint::from_bytes(bytes))
+            .revoke_of(&coz::Thumbprint::from_bytes(tmb.as_bytes().to_vec()))
             .await
             .map_err(AppError::engine)?
         {
