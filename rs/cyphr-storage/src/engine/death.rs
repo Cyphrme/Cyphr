@@ -7,20 +7,51 @@
 //! [`StorageEngine::record_revoke`]; nothing of it is held in memory.
 
 use cyphr::replay::WireBundle;
-use cyphr::revoke::Cutoff;
+use cyphr::revoke::{Cutoff, NakedRevoke};
 
 use super::{
     Blake3Hash, BlobStore, EngineError, Indexer, IndexerWrite, REVOKE_RECORD_PREFIX, RevokeRecord,
     StorageEngine,
 };
 use crate::index::IndexableCommit;
+/// A verified naked revoke and the envelope bytes it arrived in
+/// (`{pay, sig, keys}`): what is stored and served on.
+#[derive(Debug, Clone, Copy)]
+pub struct RevokeOffer<'a> {
+    /// The revoke, verified by [`cyphr::revoke::verify_naked_revoke`].
+    pub revoke: &'a NakedRevoke,
+    /// The envelope it was verified from.
+    pub envelope: &'a [u8],
+}
+
+/// A naked revoke the engine holds for a key, as it was received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldRevoke {
+    /// The revoke, verified again on every read of its record.
+    pub revoke: NakedRevoke,
+    /// The envelope bytes it was received in.
+    pub envelope: Vec<u8>,
+}
+
 /// Verify a naked revoke's `{pay, sig, keys}` envelope by the one core
-/// rule ([`cyphr::revoke::verify_naked_revoke`]), returning the revoked
-/// thumbprint.
-pub(super) fn verify_revoke(evidence: &serde_json::Value) -> Result<coz::Thumbprint, String> {
-    cyphr::revoke::verify_naked_revoke(evidence)
-        .map(|revoke| revoke.tmb)
-        .map_err(|e| e.to_string())
+/// rule ([`cyphr::revoke::verify_naked_revoke`]).
+pub(super) fn verify_revoke(evidence: &serde_json::Value) -> Result<NakedRevoke, String> {
+    cyphr::revoke::verify_naked_revoke(evidence).map_err(|e| e.to_string())
+}
+
+/// The envelope `bytes` as JSON and the revoke it verifies to, which must
+/// be `revoke`: the typed statement and the bytes it is stored with are one
+/// revoke, or the call is refused.
+fn envelope_of(revoke: &NakedRevoke, bytes: &[u8]) -> Result<serde_json::Value, EngineError> {
+    let envelope: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|e| EngineError::InvalidInput(format!("the envelope is not JSON: {e}")))?;
+    let verified = verify_revoke(&envelope).map_err(EngineError::InvalidInput)?;
+    if verified != *revoke {
+        return Err(EngineError::InvalidInput(
+            "the envelope is not the revoke named".into(),
+        ));
+    }
+    Ok(envelope)
 }
 
 /// The cutoffs one admission has read, so a bundle of many cozies by one key
@@ -200,12 +231,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// not self-signed; a storage error if the record cannot be written.
     pub async fn record_revoke(
         &self,
-        evidence: &serde_json::Value,
+        revoke: &NakedRevoke,
+        envelope: &[u8],
         wrt: i64,
     ) -> Result<(), EngineError> {
         self.writable()?;
         self.ensure_healed().await?;
-        let tmb = verify_revoke(evidence).map_err(EngineError::InvalidInput)?;
+        let evidence = envelope_of(revoke, envelope)?;
+        let tmb = revoke.tmb.clone();
         // Held across the write, so two revokes of one key store one record.
         let lock = self.named_lock(&format!("revoke\0{tmb}"));
         let _one_record = lock.lock().await;
@@ -213,14 +246,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(());
         }
         let mut bytes = REVOKE_RECORD_PREFIX.to_vec();
-        serde_json::to_writer(
-            &mut bytes,
-            &RevokeRecord {
-                wrt,
-                evidence: evidence.clone(),
-            },
-        )
-        .map_err(|e| EngineError::MalformedBlob(format!("revoke record serialize: {e}")))?;
+        serde_json::to_writer(&mut bytes, &RevokeRecord { wrt, evidence })
+            .map_err(|e| EngineError::MalformedBlob(format!("revoke record serialize: {e}")))?;
         let record = Blake3Hash::from_bytes(*blake3::hash(&bytes).as_bytes());
         // The revoke of a key a stored principal holds is recorded whatever
         // the ceiling (SPEC 6.4); a revoke of an unheld key is held to it.
@@ -259,17 +286,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(usize::try_from(self.indexer.death_count().await?).unwrap_or(usize::MAX))
     }
 
-    /// The revoke envelope kept for `tmb` (base64url), as it was received,
-    /// or `None` when the key is not dead: what a peer reads to verify the
-    /// death itself.
+    /// The naked revoke kept for `tmb`, as it was received, or `None` when
+    /// the key is not dead of one: what a peer reads to verify the death
+    /// itself.
     ///
     /// # Errors
     ///
     /// A storage error, or [`EngineError::MalformedBlob`] when the record
-    /// the death set names is absent or unreadable.
-    pub async fn revoke_of(&self, tmb: &str) -> Result<Option<serde_json::Value>, EngineError> {
+    /// the death table names is absent, unreadable or not a revoke record
+    /// (a key a commit revoked by its own signature has the commit's
+    /// manifest as its record).
+    pub async fn revoke_of(
+        &self,
+        tmb: &coz::Thumbprint,
+    ) -> Result<Option<HeldRevoke>, EngineError> {
         self.ensure_healed().await?;
-        let Some((_, hash)) = self.indexer.cutoff(&thumbprint_of(tmb)?).await? else {
+        let Some((_, hash)) = self.indexer.cutoff(tmb).await? else {
             return Ok(None);
         };
         let data = self.blob_store.get(&hash).await?.ok_or_else(|| {
@@ -280,7 +312,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         })?;
         let record: RevokeRecord = serde_json::from_slice(json)
             .map_err(|e| EngineError::MalformedBlob(format!("revoke record {hash}: {e}")))?;
-        Ok(Some(record.evidence))
+        let revoke = verify_revoke(&record.evidence).map_err(|why| {
+            EngineError::MalformedBlob(format!("revoke record {hash} does not verify: {why}"))
+        })?;
+        let envelope = serde_json::to_vec(&record.evidence)
+            .map_err(|e| EngineError::MalformedBlob(format!("revoke record {hash}: {e}")))?;
+        Ok(Some(HeldRevoke { revoke, envelope }))
     }
 }
 

@@ -231,8 +231,8 @@ pub struct BranchRow {
     /// The thumbprints that signed the commit's cozies, in coz order.
     pub signed: Vec<coz::Thumbprint>,
     /// The key that signed the closing `commit/create`: what a per-key
-    /// retention quota counts. `None` when the commit has none.
-    pub signer: Option<coz::Thumbprint>,
+    /// retention quota counts.
+    pub signer: coz::Thumbprint,
     /// When this engine first stored the commit (Unix seconds), if
     /// recorded.
     pub seen: Option<i64>,

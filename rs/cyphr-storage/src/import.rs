@@ -147,19 +147,6 @@ pub async fn load_principal_from_commits(
     Ok(principal)
 }
 
-pub(crate) fn canonicalize_value(val: &mut serde_json::Value) {
-    if let serde_json::Value::Object(map) = val {
-        map.sort_keys();
-        for (_, v) in map.iter_mut() {
-            canonicalize_value(v);
-        }
-    } else if let serde_json::Value::Array(arr) = val {
-        for v in arr {
-            canonicalize_value(v);
-        }
-    }
-}
-
 pub(crate) async fn replay_commits<S: cyphr::eml::Storage>(
     principal: &mut Principal<S>,
     commits: &[CommitEntry],

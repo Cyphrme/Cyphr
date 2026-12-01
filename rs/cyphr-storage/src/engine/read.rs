@@ -421,10 +421,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // In Error the common chain ends below the fork point: the chain
         // the index serves past it is one branch among several.
         let to = match &error {
-            Some((point, _)) => point
-                .height
-                .checked_sub(1)
-                .map(|last| to.map_or(last, |t| t.min(last))),
+            Some((point, _)) => Some(point.height)
+                .filter(|height| *height > 0)
+                .map(|height| {
+                    let last = height - 1;
+                    to.map_or(last, |t| t.min(last))
+                }),
             None => to,
         };
         let chain = if error.as_ref().is_some_and(|(p, _)| p.height == 0) {
@@ -577,6 +579,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Some(hash) = commit.manifest else {
             return Ok(None);
         };
+        Ok(self.manifest_of(hash).await?.map(|manifest| Frame {
+            shape: manifest.shape,
+            keys: key_entries(&manifest.commit.keys),
+            signed: signed_of(&manifest.commit),
+            seen: manifest.seen,
+            embedded: manifest.embedded,
+        }))
+    }
+
+    /// The commit manifest (a chain commit's or a retained branch's) the
+    /// blob `hash` holds, or `None` when the store holds no such blob or it
+    /// is no commit manifest.
+    pub(super) async fn manifest_of(
+        &self,
+        hash: Blake3Hash,
+    ) -> Result<Option<CommitManifest>, EngineError> {
         let Some(data) = self.blob_store.get(&hash).await? else {
             return Ok(None);
         };
@@ -586,15 +604,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         else {
             return Ok(None);
         };
-        let manifest: CommitManifest = serde_json::from_slice(json)
-            .map_err(|e| EngineError::MalformedBlob(format!("manifest {hash}: {e}")))?;
-        Ok(Some(Frame {
-            shape: manifest.shape,
-            keys: key_entries(&manifest.commit.keys),
-            signed: signed_of(&manifest.commit),
-            seen: manifest.seen,
-            embedded: manifest.embedded,
-        }))
+        serde_json::from_slice(json)
+            .map(Some)
+            .map_err(|e| EngineError::MalformedBlob(format!("manifest {hash}: {e}")))
     }
 
     /// Resolve a tagged digest to its raw blob content.
@@ -665,8 +677,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if let Some(hit) = self.roots_at.get(&key) {
             return Ok(Some(hit));
         }
-        let Some(position) = tip.commit_count.checked_sub(1) else {
-            return Ok(None);
+        let position = match tip.commit_count {
+            0 => return Ok(None),
+            count => count - 1,
         };
         let chain = self
             .indexer
@@ -884,6 +897,20 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(history)
     }
 
+    /// The active key `tmb` of `principal`, as a resync's signer is read
+    /// at the state a line reaches.
+    pub(super) fn active_key<T: cyphr::eml::Storage>(
+        principal: &cyphr::Principal<T>,
+        tmb: &coz::Thumbprint,
+    ) -> Result<cyphr::Key, EngineError> {
+        principal
+            .state()
+            .get_key(tmb)
+            .filter(|_| principal.is_key_active(tmb))
+            .cloned()
+            .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))
+    }
+
     /// A principal holding only its genesis key, over `storage`.
     pub(super) async fn principal_from_genesis<T: cyphr::eml::Storage>(
         genesis: crate::Genesis,
@@ -993,11 +1020,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         >,
     > {
         Box::pin(async move {
-            let Some(depth) = depth.checked_sub(1) else {
+            if depth == 0 {
                 return Err(EngineError::MalformedBlob(format!(
                     "embedded principals nest deeper than {EMBED_DEPTH} replaying {member}"
                 )));
-            };
+            }
+            let depth = depth - 1;
             // A chain that pins itself (only a forged store can) finds its
             // own slot held: refused, not waited on.
             let cycle =
@@ -1221,12 +1249,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 (id, held)
             },
             None => {
-                let retained_of = |pr: &str| self.branches.principal_of_pr(pr);
                 let id = match self.principal_named(member).await? {
                     Some(id) => id,
-                    None => retained_of(member)
-                        .or_else(|| retained_of(b))
-                        .ok_or_else(lost)?,
+                    None => match self.principal_of_pr(member).await? {
+                        Some(id) => id,
+                        None => self.principal_of_pr(b).await?.ok_or_else(lost)?,
+                    },
                 };
                 let mut held: Vec<HeldCommit<'_>> = self
                     .chain(&id, None, None)
@@ -1239,7 +1267,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         origin: HeldOrigin::Canonical(Box::new(c)),
                     })
                     .collect();
-                let retained = self.branches.retained(&id);
+                let retained = self.retained(&id).await?;
                 held.extend(retained.into_iter().map(|r| HeldCommit {
                     sequence: r.tip.sequence,
                     pr: r.pr.clone(),

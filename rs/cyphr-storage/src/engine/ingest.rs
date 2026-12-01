@@ -138,7 +138,7 @@ pub(super) fn canonical_coz(blob: &[u8], i: usize) -> Result<Vec<u8>, EngineErro
         .get("sig")
         .and_then(|s| s.as_str())
         .ok_or_else(|| bad("missing 'sig'".into()))?;
-    crate::import::canonicalize_value(&mut pay);
+    cyphr::replay::canonicalize(&mut pay);
 
     let present = |name: &str| -> Result<Option<&str>, EngineError> {
         members
@@ -158,13 +158,15 @@ pub(super) fn canonical_coz(blob: &[u8], i: usize) -> Result<Vec<u8>, EngineErro
         let pay_bytes = serde_json::to_vec(&pay).map_err(|e| bad(format!("pay serialize: {e}")))?;
         let sig_bytes =
             Base64UrlUnpadded::decode_vec(sig).map_err(|_| bad("invalid sig base64".into()))?;
-        let recomputed = coz::canonical_hash_for_alg(&pay_bytes, alg, None)
-            .ok_or_else(|| bad("cad computation failed".into()))?;
-        if cad.is_some_and(|c| c != recomputed.to_b64()) {
-            return Err(bad("'cad' does not match the pay".into()));
+        if let Some(claimed) = cad {
+            let recomputed = coz::canonical_hash_for_alg(&pay_bytes, alg, None)
+                .ok_or_else(|| bad("cad computation failed".into()))?;
+            if claimed != recomputed.to_b64() {
+                return Err(bad("'cad' does not match the pay".into()));
+            }
         }
         if let Some(claimed) = czd {
-            let czd = coz::czd_for_alg(&recomputed, &sig_bytes, alg)
+            let czd = cyphr::parsed_coz::compute_czd(&pay_bytes, &sig_bytes, alg)
                 .ok_or_else(|| bad("czd computation failed".into()))?;
             if claimed != czd.to_b64() {
                 return Err(bad("'czd' does not match the pay and sig".into()));
@@ -176,7 +178,7 @@ pub(super) fn canonical_coz(blob: &[u8], i: usize) -> Result<Vec<u8>, EngineErro
     canonical.insert("pay".into(), pay);
     canonical.insert("sig".into(), sig.into());
     let mut canonical = serde_json::Value::Object(canonical);
-    crate::import::canonicalize_value(&mut canonical);
+    cyphr::replay::canonicalize(&mut canonical);
     serde_json::to_vec(&canonical).map_err(|e| bad(format!("serialize: {e}")))
 }
 
@@ -246,6 +248,9 @@ pub struct ResyncOffer<'a> {
 /// applies it ([`StorageEngine::ingest_pulled`]).
 #[derive(Debug, Clone, Copy)]
 pub struct PulledOffer<'a> {
+    /// Naked revokes the pull verified, recorded before anything else so
+    /// admission refuses what a dead key signed after its death.
+    pub revokes: &'a [RevokeOffer<'a>],
     /// The genesis the principal's first commit is read against, when the
     /// caller holds one (a verifier that anchored on a key); `None` reads
     /// it from storage or the bundle.
@@ -276,6 +281,8 @@ pub struct BundleAnswer {
 /// are not.
 #[derive(Debug, Default)]
 pub struct PulledAnswers {
+    /// One per revoke offered.
+    pub revokes: Vec<Result<(), EngineError>>,
     pub commits: Vec<BundleAnswer>,
     pub branches: Vec<BundleAnswer>,
     pub resyncs: Vec<Result<crate::engine::ResyncReceipt, EngineError>>,
@@ -370,16 +377,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// commits, then each branch commit, then the resync proofs. This is
     /// the one place a pulled bundle meets the engine, whoever pulled it.
     ///
-    /// A commit is offered alone ([`Self::submit_commit`]). A branch commit
+    /// The revokes the pull verified are recorded first, at this node's own
+    /// receipt time, so admission refuses what a dead key signed after its
+    /// death ([`Self::record_revoke`]): the order is in this method, not in
+    /// each caller. A commit is offered alone ([`Self::submit_commit`]). A branch commit
     /// a cap refuses alone ([`EngineError::BranchLimit`],
     /// [`EngineError::Errored`]) is offered again with the branch commit
     /// after it ([`Self::submit_pair`]); where none follows, the cap's answer
     /// stands. Each proof is offered with the line of its peer's chain from
     /// the first commit not held ([`Self::held_prefix`]).
-    ///
-    /// Revokes are not applied here: a caller records the verified revokes
-    /// it holds first, where it keeps its own death store ([`Self::record_revoke`]), so
-    /// admission refuses what a dead key signed after its death.
     ///
     /// Nothing here fails the call: each bundle's answer is returned for the
     /// caller to log or to treat as a fault.
@@ -390,6 +396,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> PulledAnswers {
         let genesis = || offer.genesis.cloned();
         let mut answers = PulledAnswers::default();
+        for revoke in offer.revokes {
+            answers.revokes.push(
+                self.record_revoke(
+                    revoke.revoke,
+                    revoke.envelope,
+                    cyphr::principal::system_clock(),
+                )
+                .await,
+            );
+        }
         for bundle in offer.commits {
             answers.commits.push(BundleAnswer {
                 paired: false,
@@ -416,15 +432,37 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             answers.branches.push(answer);
         }
         for resync in offer.resyncs {
-            let start = self
-                .held_prefix(principal_id, resync.chain)
-                .await
-                .unwrap_or(resync.chain.len());
+            // Where the peer's chain starts to differ from what is held. A
+            // fault reading that is every proof's answer: nothing is
+            // submitted as though the whole chain were held.
+            let start = match self.held_prefix(principal_id, resync.chain).await {
+                Ok(start) => start,
+                Err(fault) => {
+                    for _ in resync.pops {
+                        answers.resyncs.push(Err(EngineError::Storage(format!(
+                            "reading how much of the chain of {principal_id} is held: {fault}"
+                        ))));
+                    }
+                    continue;
+                },
+            };
             for pop in resync.pops {
-                answers.resyncs.push(
-                    self.submit_resync(principal_id, pop, &resync.chain[start..])
-                        .await,
-                );
+                let answer = match cyphr::resync::parse_resync(pop) {
+                    Ok(proof) => match serde_json::to_vec(pop) {
+                        Ok(envelope) => {
+                            self.submit_resync(
+                                principal_id,
+                                &proof,
+                                &envelope,
+                                &resync.chain[start..],
+                            )
+                            .await
+                        },
+                        Err(e) => Err(EngineError::InvalidInput(format!("the proof: {e}"))),
+                    },
+                    Err(e) => Err(EngineError::InvalidInput(e.to_string())),
+                };
+                answers.resyncs.push(answer);
             }
         }
         answers
@@ -713,7 +751,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.indexer
             .check_commit(&commit, &DeriveToken::new())
             .await?;
-        let seen = unix_now();
+        let seen = Some(cyphr::principal::system_clock());
         let (commit, manifest_hash) = self
             .store_blobs_and_manifest(bundle, commit, seen, embedded)
             .await?;
@@ -765,8 +803,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // A commit refused while the principal was in Error and kept as
         // evidence is now canonical: it is listed once, as the chain.
         if let Some(id) = commit.commit_ids.first() {
-            self.branches
-                .forget(&commit.principal_id, id, commit.sequence);
+            self.indexer
+                .drop_branch(
+                    &commit.principal_id,
+                    &id.parse::<TaggedDigest>().map_err(|e| {
+                        EngineError::MalformedBlob(format!("commit id `{id}`: {e}"))
+                    })?,
+                    &DeriveToken::new(),
+                )
+                .await?;
         }
 
         Ok(IngestResult {
@@ -1106,8 +1151,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     // durable this response cannot fail (an error would report a
                     // stored bundle as not stored).
                     let tip = tip_before.clone().and_then(|t| {
+                        let last = match t.commit_count {
+                            0 => return None,
+                            count => count - 1,
+                        };
                         Some(CommittedTip {
-                            sequence: t.commit_count.checked_sub(1)?,
+                            sequence: last,
                             commit_id: t.commit_id,
                             pr: t.pr,
                             sr: t.sr,
@@ -1217,6 +1266,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                                 "could not retain a refused rival; answering the original refusal"
                             ),
                         }
+                    }
+                    // In Error a write refused at the commit's arrow got past
+                    // every signature check against the tip: it is answered
+                    // by the Error, whether or not it could be kept (a commit
+                    // over a parent the engine does not hold, one past a cap,
+                    // cannot be verified, and the answer does not depend on
+                    // that).
+                    if matches!(refused, EngineError::Protocol(cyphr::Error::CommitMismatch))
+                        && self.is_errored(principal_id).await?
+                    {
+                        return Err(EngineError::Errored {
+                            principal_id: principal_id.clone(),
+                        });
                     }
                     return Err(refused);
                 },
@@ -1581,7 +1643,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     revoked.push(tmb.to_b64());
                 }
             }
-            let mut tip = cyphr::Tip::new(&state, unix_now().unwrap_or(0))
+            let mut tip = cyphr::Tip::new(&state, cyphr::principal::system_clock())
                 .with_revoked(revoked.iter().map(String::as_str));
             if self.error_state_of(&id).await?.is_some() {
                 tip = tip.in_error();
@@ -1823,15 +1885,6 @@ pub(super) fn no_disclosed_genesis() -> EngineError {
     )
 }
 
-/// The key that signed a stored commit's bundle: [`commit_signer`] of the
-/// commit the bundle forms.
-pub(super) fn bundle_signer(bundle: &WireBundle) -> Result<String, EngineError> {
-    Ok(decode_bundle(bundle)?
-        .commit_signer()
-        .map(|tmb| tmb.to_b64())
-        .unwrap_or_default())
-}
-
 /// The storage key a principal's first bundle derives, a
 /// function of the record alone (I1). A genesis commit (SPEC 5.1) keys it
 /// by its PG, in the spelling of [`genesis_principal_id`] (the first active
@@ -1870,13 +1923,13 @@ pub(super) async fn record_ids(
 /// Whether `bundle` carries a `principal/create`: a genesis commit (SPEC
 /// 5.1).
 pub(super) fn is_genesis_bundle(bundle: &WireBundle) -> bool {
-    bundle.txs.iter().flatten().any(|blob| {
-        serde_json::from_slice::<serde_json::Value>(blob)
-            .ok()
-            .and_then(|v| v.pointer("/pay/typ")?.as_str().map(str::to_owned))
-            .is_some_and(|typ| {
-                cyphr::parsed_coz::typ::has_suffix(&typ, cyphr::parsed_coz::typ::PRINCIPAL_CREATE)
-            })
+    bundle.decode().ok().is_some_and(|decoded| {
+        decoded.txs().iter().flatten().any(|coz| {
+            cyphr::parsed_coz::typ::has_suffix(
+                &coz.header().typ,
+                cyphr::parsed_coz::typ::PRINCIPAL_CREATE,
+            )
+        })
     })
 }
 

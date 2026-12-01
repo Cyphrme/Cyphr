@@ -284,14 +284,12 @@ impl Indexer for MemoryIndexer {
         }
     }
 
-    fn death_count(&self) -> impl std::future::Future<Output = Result<u64, IndexerError>> + Send {
-        async move {
-            let state = self
-                .state
-                .read()
-                .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-            Ok(state.deaths.len() as u64)
-        }
+    async fn death_count(&self) -> Result<u64, IndexerError> {
+        let state = self
+            .state
+            .read()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        Ok(state.deaths.len() as u64)
     }
 
     fn resyncs(

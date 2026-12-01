@@ -33,20 +33,21 @@ pub use branches::{
     BRANCH_DEPTH, BRANCH_LIMIT, BRANCH_PER_KEY, BranchEntry, BranchTip, ErrorState, ForkEvidence,
     ForkView, HeldHead, PatchBranch, Recovery, Review,
 };
-use branches::{BranchStore, PairKept, Retained, held_of, in_error, retained_line, stays_errored};
+use branches::{BranchStore, PairKept, Retained, held_of, in_error, stays_errored};
 use cyphr::PrincipalGenesis;
 pub use cyphr::fork::{Assessment, Consensus, Contest, ForkPoint};
 use cyphr::fork::{Held, assessed_from, assessment};
 use cyphr::replay::WireBundle;
 use cyphr::revoke::Cutoff;
 use cyphr::state::{StateDigest, TaggedDigest};
-use death::{self_revoked_keys, verify_revoke};
+pub use death::{HeldRevoke, RevokeOffer};
+use death::{self_revoked_keys, thumbprint_of, verify_revoke};
 pub use error::EngineError;
 pub use ingest::{
     BundleAnswer, CommittedTip, IngestResult, PulledAnswers, PulledOffer, ResyncOffer,
 };
 use ingest::{
-    Durability, PrincipalLocks, StagedBuild, bundle_signer, canonical_bundle, disclosed_genesis,
+    Durability, PrincipalLocks, StagedBuild, canonical_bundle, disclosed_genesis,
     no_disclosed_genesis, record_key,
 };
 pub use kept::AtTip;
@@ -55,8 +56,8 @@ use kept::{
     Verified, VerifiedFuture,
 };
 use read::{
-    ActionBundle, ActionHistory, ActionStore, EMBED_DEPTH, Frame, HeldCache, HeldRead, HeldTips,
-    NoTips, PinSource, Signed, StoredChain, action_bundle, bundle_czds, replay_first, replay_order,
+    ActionBundle, ActionHistory, ActionStore, EMBED_DEPTH, HeldCache, HeldRead, HeldTips, NoTips,
+    PinSource, Signed, StoredChain, action_bundle, bundle_czds, replay_first, replay_order,
     signed_of,
 };
 pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry};
@@ -68,23 +69,14 @@ pub use records::{
     REVOKE_RECORD_PREFIX,
 };
 use resync::Asserted;
-pub use resync::ResyncReceipt;
+pub use resync::{HeldResync, ResyncReceipt};
 
 use crate::KeyEntry;
 use crate::blob::{Blake3Hash, BlobStore};
 use crate::index::{
-    CommitRef, DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite, ResyncRow,
-    TipState,
+    BranchRow, CommitRef, DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite,
+    ResyncRow, TipState,
 };
-
-/// The engine's clock, Unix seconds; `None` before the epoch.
-fn unix_now() -> Option<i64> {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    i64::try_from(secs).ok()
-}
 
 /// The key entries of a commit's index keys: what the engine keeps of a
 /// bundle's `keys` (`alg`, `pub`, `tmb`; `tag` and `now` are unsigned
@@ -101,17 +93,23 @@ fn key_entries(keys: &[crate::PublicKeyInfo]) -> Vec<KeyEntry> {
         .collect()
 }
 
-/// The key that signed a commit: its closing `commit/create` coz's; empty
-/// when the commit has none.
-fn commit_signer(commit: &IndexableCommit) -> String {
-    cyphr::replay::commit_signer(
+/// The key that signed a commit: its closing `commit/create` coz's. A
+/// commit with none is no commit the engine admitted, so it is an error
+/// to be reported, never a signer taken to be nobody.
+fn commit_signer(commit: &IndexableCommit) -> Result<coz::Thumbprint, EngineError> {
+    let tmb = cyphr::replay::commit_signer(
         commit
             .cozies
             .iter()
             .map(|c| (c.typ.as_str(), c.tmb.as_str())),
     )
-    .map(str::to_owned)
-    .unwrap_or_default()
+    .ok_or_else(|| {
+        EngineError::MalformedBlob(format!(
+            "commit {} has no closing commit/create coz",
+            commit.commit_ids.first().map_or("", String::as_str)
+        ))
+    })?;
+    thumbprint_of(tmb)
 }
 
 /// Opens each principal's commit log (its EML, a cache of its canonical
@@ -414,6 +412,29 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[cfg(any(test, feature = "test-utils"))]
     pub fn kept_hits(&self) -> u64 {
         self.counters.get(Counter::KeptHits)
+    }
+
+    /// Retained rivals held in memory as a store: none. They are rows of the
+    /// index's branch table ([`Self::list_branches`] reads them); the one
+    /// structure the branch store keeps is the bounded fork-read cache
+    /// ([`Self::forks_cached`]), which is not a store and not counted.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn resident_branches(&self) -> usize {
+        0
+    }
+
+    /// Keys in a death set held in memory: none. The cutoffs are rows of the
+    /// index's death table ([`Self::revoked_count`]).
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn resident_deaths(&self) -> usize {
+        0
+    }
+
+    /// Resync proofs held in memory as a set: none. The asserted roots are
+    /// rows of the index's resync table.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn resident_resyncs(&self) -> usize {
+        0
     }
 
     /// Uses of a stored principal that replayed its history because no
