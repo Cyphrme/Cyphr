@@ -360,7 +360,16 @@ pub(super) async fn evidence<C: Connector>(
             .push(EvidenceFailure::Malformed("items is not an array"));
         return;
     };
-    let (base, prefix) = match fork_context(record, usize::MAX).await {
+    // Only the record's commits up to the deepest fork an item names are
+    // read: a peer that retains no rival costs the record's store nothing.
+    let needed = items
+        .iter()
+        .filter_map(|item| item.get("height").and_then(Value::as_u64))
+        .max()
+        .map_or(0, |height| {
+            usize::try_from(height).map_or(usize::MAX, |h| h.saturating_add(1))
+        });
+    let (base, prefix) = match fork_context(record, needed).await {
         Ok(context) => context,
         Err(why) => {
             outcome
