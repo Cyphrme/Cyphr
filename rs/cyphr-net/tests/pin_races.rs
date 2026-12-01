@@ -161,7 +161,7 @@ async fn lines() -> Lines {
     let (g, d, e, f, h) = (kp(), kp(), kp(), kp(), kp());
     let mut base = Chain::new(&g).await;
     let add = base.commit(&d, T0 + 100).await;
-    let held = base.patch(&[add.clone()]);
+    let held = base.patch(std::slice::from_ref(&add));
     let mut fork = Chain {
         genesis: &g,
         principal: base.principal.fork().await.expect("fork"),
