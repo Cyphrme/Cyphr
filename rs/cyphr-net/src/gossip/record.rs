@@ -16,7 +16,6 @@ use cyphr::revoke::Cutoff;
 use cyphr::{Commit, Key, Principal, PrincipalGenesis, StateDigest as _};
 use serde_json::Value;
 
-use super::heads::*;
 use super::verdict::*;
 use super::{PinError, VerifierStore};
 use crate::evidence::pg_names;
