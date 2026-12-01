@@ -576,11 +576,30 @@ struct Gathered {
     resyncs: Vec<(Vec<Value>, Vec<WireBundle>)>,
 }
 
+/// A URL that could not be pinned for the round, and why; `version` is set
+/// when the reason is an envelope version this build does not read, as
+/// `(found, supported)`.
+struct Prefailed {
+    url: String,
+    why: String,
+    version: Option<(u64, u64)>,
+}
+
+impl Prefailed {
+    fn of(url: &str, why: String, version: Option<(u64, u64)>) -> Self {
+        Self {
+            url: url.to_owned(),
+            why,
+            version,
+        }
+    }
+}
+
 /// One round of the pull step over pinned `peers`, persisted and described.
 async fn pull_round(
     round: &Round<'_>,
     peers: &[PinnedPeer<'_, HttpConnector>],
-    prefailed: &[(String, String)],
+    prefailed: &[Prefailed],
 ) -> crate::Result<Value> {
     let store = round.verifier();
     let mut pulled = round.record().await?;
@@ -666,7 +685,7 @@ async fn settle(
     round: &Round<'_>,
     gathered: Gathered,
     names: &[String],
-    prefailed: &[(String, String)],
+    prefailed: &[Prefailed],
 ) -> crate::Result<Value> {
     let Gathered {
         pulled,
@@ -694,14 +713,21 @@ async fn settle(
         .collect();
     let mut failures: Vec<(String, String, &'static str)> = prefailed
         .iter()
-        .map(|(p, why)| (p.clone(), why.clone(), "other"))
+        .map(|p| {
+            let kind = if p.version.is_some() {
+                "unknownversion"
+            } else {
+                "other"
+            };
+            (p.url.clone(), p.why.clone(), kind)
+        })
         .collect();
     failures.extend(report.peers.iter().filter_map(|o| match &o.standing {
         PeerStanding::Failed(f) => Some((o.peer.clone(), f.to_string(), failure_kind(f))),
         _ => None,
     }));
     if answered.is_empty() {
-        return Err(no_answer(names, &failures, &report));
+        return Err(no_answer(names, &failures, &report, prefailed));
     }
     // What the store holds now, branches kept as a peer keeps them: its
     // canonical chain is the record, and its assessment the verdict.
@@ -900,6 +926,7 @@ fn no_answer(
     names: &[String],
     failures: &[(String, String, &'static str)],
     report: &PullReport,
+    prefailed: &[Prefailed],
 ) -> Error {
     let versions: Vec<(u64, u64)> = report
         .peers
@@ -911,6 +938,7 @@ fn no_answer(
             })) => Some((*found, *supported)),
             _ => None,
         })
+        .chain(prefailed.iter().filter_map(|p| p.version))
         .collect();
     let names = names.join(",");
     if let Some(&(found, supported)) = versions.first()
@@ -1030,7 +1058,7 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
         let connector = match HttpConnector::connect(url, &options) {
             Ok(connector) => connector,
             Err(e) => {
-                prefailed.push((url.to_owned(), e.to_string()));
+                prefailed.push(Prefailed::of(url, e.to_string(), None));
                 continue;
             },
         };
@@ -1041,7 +1069,15 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
             system_clock,
         ))? {
             Ok(peer) => pinned.push((peer, connector)),
-            Err(e) => prefailed.push((url.to_owned(), e.to_string())),
+            Err(e) => {
+                let version = match &e {
+                    PinError::UnsupportedVersion {
+                        found, supported, ..
+                    } => Some((*found, *supported)),
+                    _ => None,
+                };
+                prefailed.push(Prefailed::of(url, e.to_string(), version));
+            },
         }
     }
     let peers: Vec<PinnedPeer<'_, HttpConnector>> = pinned

@@ -222,6 +222,16 @@ pub enum PinError {
         /// What is wrong with it.
         what: String,
     },
+    /// The peer's envelope states a wire version this client does not read.
+    #[error("peer {url} speaks envelope version {found}, not the supported {supported}")]
+    UnsupportedVersion {
+        /// The peer's URL.
+        url: String,
+        /// The version the peer stated.
+        found: u64,
+        /// The version this client reads.
+        supported: u64,
+    },
     /// The genesis key the peer's `/server` hints at does not derive the
     /// principal the statement names, so it does not root that principal's
     /// chain.
@@ -358,10 +368,16 @@ pub async fn pin<C: Connector>(
             source,
         })?;
     let body: Value = serde_json::from_slice(&body).map_err(|e| malformed(&e.to_string()))?;
-    if body.get("v").and_then(Value::as_u64) != Some(ENVELOPE_VERSION) {
-        return Err(malformed(
-            "the envelope version is not one this client reads",
-        ));
+    match body.get("v").and_then(Value::as_u64) {
+        Some(ENVELOPE_VERSION) => {},
+        Some(found) => {
+            return Err(PinError::UnsupportedVersion {
+                url: url.to_owned(),
+                found,
+                supported: ENVELOPE_VERSION,
+            });
+        },
+        None => return Err(malformed("the envelope version is missing")),
     }
     let Some(Statement::Signed(statement)) = body
         .get("statement")
@@ -397,9 +413,13 @@ pub async fn pin<C: Connector>(
                 source: ConnectError::NonSuccess(status),
             },
             PeerFailure::Patch(PatchFailure::MalformedResponse(what)) => malformed(&what),
-            PeerFailure::Patch(PatchFailure::UnsupportedVersion { found, supported }) => malformed(
-                &format!("envelope version {found}, not the supported {supported}"),
-            ),
+            PeerFailure::Patch(PatchFailure::UnsupportedVersion { found, supported }) => {
+                PinError::UnsupportedVersion {
+                    url: url.to_owned(),
+                    found,
+                    supported,
+                }
+            },
             PeerFailure::PinMismatch { .. } => PinError::GenesisMismatch {
                 url: url.to_owned(),
                 pg: report.pg.clone(),

@@ -99,14 +99,17 @@ async fn an_unreadable_chain_is_malformed() {
 }
 
 /// Claim: a chain answer in an envelope version this client does not read
-/// is `Malformed`.
+/// is `UnsupportedVersion`, naming the version found and the one read.
 ///
-/// Turns red if it is reported as `NotSignedByIt`.
+/// Turns red if it is reported as `Malformed` or `NotSignedByIt`.
 #[tokio::test]
-async fn an_unsupported_envelope_version_is_malformed() {
+async fn an_unsupported_envelope_version_is_named() {
     let err = pinned_as(Tamper::OwnPatch(body(9, serde_json::json!([])))).await;
     assert!(
-        matches!(&err, PinError::Malformed { url, .. } if url == URL),
+        matches!(
+            &err,
+            PinError::UnsupportedVersion { url, found: 9, supported: 1 } if url == URL
+        ),
         "{err:?}"
     );
 }
