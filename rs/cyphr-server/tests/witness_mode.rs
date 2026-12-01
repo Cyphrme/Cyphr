@@ -572,41 +572,133 @@ async fn spawn_fixed_authority(body: serde_json::Value) -> (String, tokio::task:
     (format!("http://{addr}"), handle)
 }
 
-/// Spawn an on-path proxy in front of `upstream`: for each `GET /patch` it
-/// forwards the request (preserving the query), then applies `mutate` to the
-/// returned JSON body. Models an on-path party altering what the authority
-/// served WITHOUT touching the authority's signature.
+/// Spawn an on-path proxy in front of `upstream`: for each `GET /patch` of a
+/// principal other than the upstream's own server principal it forwards the
+/// request (preserving the query), then applies `mutate` to the returned JSON
+/// body. Every other request (`/server`, `/tip`, the server principal's own
+/// chain) is forwarded as it is, so the witness can pin the upstream and every
+/// statement the proxy relays is the upstream's own signature. Models an
+/// on-path party altering what the authority served WITHOUT touching the
+/// authority's signature.
 async fn spawn_patch_proxy(
     upstream: String,
     mutate: PatchMutation,
 ) -> (String, tokio::task::JoinHandle<()>) {
-    let app = axum::Router::new().route(
-        "/patch",
-        axum::routing::get(move |raw: axum::extract::RawQuery| {
-            let upstream = upstream.clone();
-            let mutate = mutate.clone();
+    let client = reqwest::Client::new();
+    // How the upstream's own principal is named in a query: what is never mutated.
+    let own: serde_json::Value = client
+        .get(format!("{upstream}/server"))
+        .send()
+        .await
+        .expect("proxy /server request")
+        .json()
+        .await
+        .expect("proxy /server json");
+    let own = own["statement"]["coz"]["pay"]["pg"]
+        .as_str()
+        .expect("a keyed upstream states its principal")
+        .replace(':', "%3A");
+    let app = axum::Router::new().fallback(
+        move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+            let (upstream, mutate, own, client) = (
+                upstream.clone(),
+                mutate.clone(),
+                own.clone(),
+                client.clone(),
+            );
             async move {
-                let url = match raw.0 {
-                    Some(q) => format!("{upstream}/patch?{q}"),
-                    None => format!("{upstream}/patch"),
+                let target = uri.path_and_query().map_or("/", |p| p.as_str());
+                let mut request = client.get(format!("{upstream}{target}"));
+                if let Some(accept) = headers.get("accept") {
+                    request = request.header("accept", accept);
+                }
+                let response = request.send().await.expect("proxy upstream request");
+                let status = response.status().as_u16();
+                let bytes = response.bytes().await.expect("proxy upstream body");
+                let patch_of_a_principal = uri.path() == "/patch" && !target.contains(&own);
+                let body = if patch_of_a_principal {
+                    let json: serde_json::Value =
+                        serde_json::from_slice(&bytes).expect("proxy upstream json decode");
+                    serde_json::to_vec(&mutate(json)).expect("mutated json")
+                } else {
+                    bytes.to_vec()
                 };
-                let body: serde_json::Value = reqwest::Client::new()
-                    .get(&url)
-                    .header("accept", "application/json")
-                    .send()
-                    .await
-                    .expect("proxy upstream request")
-                    .json()
-                    .await
-                    .expect("proxy upstream json decode");
-                axum::Json(mutate(body))
+                (
+                    axum::http::StatusCode::from_u16(status).expect("status"),
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    body,
+                )
             }
-        }),
+        },
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind proxy listener");
     let addr = listener.local_addr().expect("proxy local addr");
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), handle)
+}
+
+/// A front that answers as `authority` (`/server` and its own principal's
+/// chain) but serves every other request from `other`, a different keyed
+/// server: the statements about a principal then carry `other`'s signature,
+/// not the pinned principal's.
+async fn spawn_split_front(
+    authority: String,
+    other: String,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let client = reqwest::Client::new();
+    let own: serde_json::Value = client
+        .get(format!("{authority}/server"))
+        .send()
+        .await
+        .expect("front /server request")
+        .json()
+        .await
+        .expect("front /server json");
+    let own = own["statement"]["coz"]["pay"]["pg"]
+        .as_str()
+        .expect("a keyed authority states its principal")
+        .replace(':', "%3A");
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+        let (authority, other, own, client) = (
+            authority.clone(),
+            other.clone(),
+            own.clone(),
+            client.clone(),
+        );
+        async move {
+            let target = uri.path_and_query().map_or("/", |p| p.as_str());
+            let from = if uri.path() == "/server" || target.contains(&own) {
+                &authority
+            } else {
+                &other
+            };
+            let response = client
+                .get(format!("{from}{target}"))
+                .header("accept", "application/json")
+                .send()
+                .await
+                .expect("front upstream request");
+            let status = response.status().as_u16();
+            let body = response
+                .bytes()
+                .await
+                .expect("front upstream body")
+                .to_vec();
+            (
+                axum::http::StatusCode::from_u16(status).expect("status"),
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                body,
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind front listener");
+    let addr = listener.local_addr().expect("front local addr");
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -1681,7 +1773,16 @@ async fn sync_resumes_from_digest_anchor() {
 
     cyphr_server::gossip::fetch_from_peers(&witness_state, principal_id).await;
 
-    let queries = captured.lock().unwrap().clone();
+    // What the witness asks for the principal: its pin reads the server
+    // principal's own chain through the same route, which is not counted.
+    let named = format!("pg={}", principal_id.to_string().replace(':', "%3A"));
+    let queries: Vec<String> = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|q| q.contains(&named))
+        .cloned()
+        .collect();
     assert_eq!(
         queries.len(),
         2,
@@ -2117,8 +2218,34 @@ async fn sync_converges_and_refuses_tampered_or_missigned() {
     );
 
     // 4. Signed by a key other than the configured server principal's.
-    let (_other, _identity, _dir) = attestor_server().await;
-    let (w, _app) = witness_for(common::plain_gossip(authority.url.clone())).await;
+    // The pin is the authority's; what is said about the principal is
+    // another keyed server's, which holds the same genuine genesis.
+    let (other, _identity, _dir) = attestor_server().await;
+    let other_app = build_app_router(other.clone()).expect("other router");
+    let (status, body) = post_json(
+        other_app.clone(),
+        "/push",
+        build_genesis_push_body(&load_pool(), &principal, 1_700_000_000).await,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "other's genesis push: {body:?}"
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind other");
+    let other_url = format!("http://{}", listener.local_addr().expect("other addr"));
+    let _other_server = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            other_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+    let (front_url, _front) = spawn_split_front(authority.url.clone(), other_url).await;
+    let (w, _app) = witness_for(common::plain_gossip(front_url)).await;
     cyphr_server::gossip::fetch_from_peers(&w, &principal).await;
     assert!(
         w.engine.get_tip(&principal).await.unwrap().is_none(),
