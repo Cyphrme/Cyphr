@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
-use cyphr_net::gossip::{Peer, PeerAddr, PinError, PinStore, Pinned, PinnedPeer, pin};
+use cyphr_net::gossip::{Peer, PeerAddr, PinError, VerifierStore, Pinned, PinnedPeer, pin};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, Request};
 
 use crate::common::*;
@@ -32,7 +33,7 @@ pub struct MemPins {
     urls: Arc<Mutex<BTreeMap<String, cyphr::PrincipalGenesis>>>,
     at: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, Pinned>>>,
     deaths: Arc<Mutex<BTreeMap<String, Cutoff>>>,
-    proofs: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, Vec<serde_json::Value>>>>,
+    proofs: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, Vec<Resync>>>>,
     log: Arc<Mutex<Vec<(u64, i64)>>>,
     fail_record: Arc<AtomicBool>,
     fail_read: Arc<AtomicBool>,
@@ -95,7 +96,7 @@ impl MemPins {
     }
 }
 
-impl PinStore for MemPins {
+impl VerifierStore for MemPins {
     async fn pinned(&self, url: &str) -> Result<Option<Pinned>, PinError> {
         self.readable()?;
         let urls = self.urls.lock().expect("urls");
@@ -156,10 +157,7 @@ impl PinStore for MemPins {
         Ok(())
     }
 
-    async fn accepted(
-        &self,
-        pg: &cyphr::PrincipalGenesis,
-    ) -> Result<Vec<serde_json::Value>, PinError> {
+    async fn accepted(&self, pg: &cyphr::PrincipalGenesis) -> Result<Vec<Resync>, PinError> {
         self.readable()?;
         Ok(self
             .proofs
@@ -170,11 +168,7 @@ impl PinStore for MemPins {
             .unwrap_or_default())
     }
 
-    async fn accept(
-        &self,
-        pg: &cyphr::PrincipalGenesis,
-        proof: &serde_json::Value,
-    ) -> Result<(), PinError> {
+    async fn accept(&self, pg: &cyphr::PrincipalGenesis, proof: &Resync) -> Result<(), PinError> {
         self.writable()?;
         let mut proofs = self.proofs.lock().expect("proofs");
         let held = proofs.entry(pg.clone()).or_default();

@@ -23,8 +23,9 @@ use std::time::Duration;
 
 use common::{Chain, Kp, kp, subject};
 use cyphr::PrincipalGenesis;
+use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
-use cyphr_net::gossip::{PeerAddr, PinError, PinStore, Pinned, PinnedPeer, pin};
+use cyphr_net::gossip::{PeerAddr, PinError, VerifierStore, Pinned, PinnedPeer, pin};
 use cyphr_net::{Anchor, PeerFailure, PeerStanding, Record, pull};
 use gossip::{Host, MemPins, fixed_clock};
 use tokio::sync::{Barrier, Notify};
@@ -76,13 +77,13 @@ impl Gate {
     }
 }
 
-impl PinStore for Gate {
+impl VerifierStore for Gate {
     async fn pinned(&self, url: &str) -> Result<Option<Pinned>, PinError> {
         self.inner.pinned(url).await
     }
 
     async fn position(&self, pg: &PrincipalGenesis) -> Result<Option<Pinned>, PinError> {
-        let read = PinStore::position(&self.inner, pg).await;
+        let read = VerifierStore::position(&self.inner, pg).await;
         if self.armed.load(Ordering::SeqCst) {
             // The first two reads meet, one from each call: both have read
             // the position before either writes.
@@ -124,15 +125,11 @@ impl PinStore for Gate {
         self.inner.note_death(tmb, cutoff).await
     }
 
-    async fn accepted(&self, pg: &PrincipalGenesis) -> Result<Vec<serde_json::Value>, PinError> {
+    async fn accepted(&self, pg: &PrincipalGenesis) -> Result<Vec<Resync>, PinError> {
         self.inner.accepted(pg).await
     }
 
-    async fn accept(
-        &self,
-        pg: &PrincipalGenesis,
-        proof: &serde_json::Value,
-    ) -> Result<(), PinError> {
+    async fn accept(&self, pg: &PrincipalGenesis, proof: &Resync) -> Result<(), PinError> {
         self.inner.accept(pg, proof).await
     }
 }

@@ -6,22 +6,24 @@
 //! learned must stop the key on the gossip path, not only for the record's
 //! own keys.
 //!
-//! Node K3, B4 and B5 (the hacker's second round). Assumed shapes, where
-//! the frame names only the verbs: `PinStore::{cutoff(&Thumbprint),
-//! note_death(&Thumbprint, Cutoff), accepted(&PrincipalGenesis),
-//! accept(&PrincipalGenesis, &Value)}` and
-//! `Record::asserted(pops, lines, branch_prs, &store)`, which reads the
-//! signer's cutoff and writes the proofs it accepts there. A peer key whose
-//! revoke is noted is `NotSignedByIt` at the pin and `KeyRevoked` for a
-//! head.
+//! Node K3, B4 and B5 (the hacker's second round), at the shapes the frame
+//! settles: `VerifierStore::{cutoff(&Thumbprint) -> Option<Cutoff>,
+//! note_death(&Thumbprint, Cutoff) -> Result<(), PinError>` (earliest
+//! kept)`, accepted(&PrincipalGenesis) -> Vec<Resync>,
+//! accept(&PrincipalGenesis, &Resync)}` and the async `Record::asserted(pops,
+//! lines, branch_prs, &store) -> Result<Asserted, PinError>`, which reads
+//! the signer's cutoff and writes the proofs it accepts there. A peer key
+//! whose revoke is noted is `NotSignedByIt` at the pin and `KeyRevoked` for
+//! a head.
 
 mod common;
 #[path = "common/gossip.rs"]
 mod gossip;
 
 use common::{Chain, GenesisMirror, Kp, kp, naked_revoke, sign_as, subject};
+use cyphr::resync::{Resync, parse_resync};
 use cyphr::revoke::Cutoff;
-use cyphr_net::gossip::{PeerAddr, PinError, PinStore, PinnedPeer, pin};
+use cyphr_net::gossip::{PeerAddr, PinError, VerifierStore, PinnedPeer, pin};
 use cyphr_net::{
     Anchor, ChannelBinding, ConnectError, Connector, PeerFailure, PeerStanding, Record, Request,
     peer_heads, pull, verify_patch_body,
@@ -215,9 +217,13 @@ async fn an_accepted_proof_survives_a_restart() {
     let before = MemPins::default();
     let first = record_over(&chain, &g, &blobs).await;
     let earlier = proof(&k1, &pr_one, T0 + 150);
-    let asserted = first.asserted(std::slice::from_ref(&earlier), &[], &[], &before).await;
+    let kept: Vec<Resync> = vec![parse_resync(&earlier).expect("a resync proof")];
+    let asserted = first
+        .asserted(std::slice::from_ref(&earlier), &[], &[], &before)
+        .await
+        .expect("a healthy store judges");
     assert_eq!(asserted.verified, vec![pr_one.clone()], "accepted before the revoke");
-    assert_eq!(before.accepted(&pg).await.expect("reads"), vec![earlier.clone()]);
+    assert_eq!(before.accepted(&pg).await.expect("reads"), kept);
 
     before.note_death(&k1.tmb, Cutoff(CUTOFF)).await.expect("noted");
     let after = before.restarted();
@@ -226,11 +232,12 @@ async fn an_accepted_proof_survives_a_restart() {
     let junk = json!({ "junk": 1 });
     let asserted = restarted
         .asserted(&[earlier.clone(), later, junk], &[], &[], &after)
-        .await;
+        .await
+        .expect("a healthy store judges");
     assert_eq!(
         asserted.verified,
         vec![pr_one],
         "the restarted node agrees with the one that never stopped; {pr_two} is refused"
     );
-    assert_eq!(after.accepted(&pg).await.expect("reads"), vec![earlier], "only accepted proofs are kept");
+    assert_eq!(after.accepted(&pg).await.expect("reads"), kept, "only accepted proofs are kept");
 }

@@ -1,4 +1,4 @@
-//! The conformance suite every `PinStore` meets, the tests' fake and K4's
+//! The conformance suite every `VerifierStore` meets, the tests' fake and K4's
 //! server and CLI stores alike (FIX-FRAME 2.4: the compare-and-set `advance`
 //! and the verifier's state in the store). One test per contract item:
 //!
@@ -31,20 +31,21 @@
 //! assumes for the verifier's state, where the frame names only the verbs:
 //! `cutoff(&Thumbprint) -> Result<Option<Cutoff>, PinError>`,
 //! `note_death(&Thumbprint, Cutoff) -> Result<(), PinError>`,
-//! `accepted(&PrincipalGenesis) -> Result<Vec<serde_json::Value>, PinError>`,
-//! `accept(&PrincipalGenesis, &serde_json::Value) -> Result<(), PinError>`.
+//! `accepted(&PrincipalGenesis) -> Result<Vec<cyphr::resync::Resync>, PinError>`,
+//! `accept(&PrincipalGenesis, &cyphr::resync::Resync) -> Result<(), PinError>`.
 #![allow(dead_code)]
 
+use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
 use cyphr::{PrincipalGenesis, PrincipalRoot};
-use cyphr_net::gossip::{PinError, PinStore, Pinned};
+use cyphr_net::gossip::{PinError, VerifierStore, Pinned};
 use proptest::prelude::*;
 
 use crate::common::{Chain, kp};
 
 /// How a store under test is made, restarted and broken.
 pub trait Harness {
-    type Store: PinStore;
+    type Store: VerifierStore;
 
     /// An empty store.
     fn fresh(&self) -> Self::Store;
@@ -102,17 +103,17 @@ impl Positions {
     }
 }
 
-async fn read<S: PinStore>(store: &S, url: &str) -> Option<Pinned> {
+async fn read<S: VerifierStore>(store: &S, url: &str) -> Option<Pinned> {
     store.pinned(url).await.expect("a healthy store reads")
 }
 
-async fn held<S: PinStore>(store: &S, pg: &PrincipalGenesis) -> Option<Pinned> {
+async fn held<S: VerifierStore>(store: &S, pg: &PrincipalGenesis) -> Option<Pinned> {
     store.position(pg).await.expect("a healthy store reads")
 }
 
 /// Advance `url` from the position the store holds to `to`, as the library
 /// does after reading it.
-async fn step<S: PinStore>(store: &S, url: &str, to: &Pinned) -> Result<(), PinError> {
+async fn step<S: VerifierStore>(store: &S, url: &str, to: &Pinned) -> Result<(), PinError> {
     let from = held(store, &to.pg).await;
     store.advance(url, from.as_ref(), to).await
 }
@@ -293,7 +294,7 @@ pub async fn everything_holds_across_a_restart<H: Harness>(h: &H) {
     store.forget(A).await.expect("forgets");
     let victim = kp();
     store.note_death(&victim.tmb, Cutoff(BASE)).await.expect("notes");
-    let proof = serde_json::json!({ "pay": { "id": "x" }, "sig": "y" });
+    let proof = Resync { tmb: victim.tmb.clone(), id: "x".to_owned(), now: BASE };
     store.accept(&pos.pg, &proof).await.expect("accepts");
 
     let store = h.restart(store);
@@ -321,7 +322,7 @@ pub async fn a_fault_is_an_error_never_absence<H: Harness>(h: &H) {
     let base = pos.at(false, 2, BASE);
     step(&store, A, &base).await.expect("advances");
     let victim = kp();
-    let proof = serde_json::json!({ "pay": { "id": "x" }, "sig": "y" });
+    let proof = Resync { tmb: victim.tmb.clone(), id: "x".to_owned(), now: BASE };
 
     h.fault(&store, true);
     assert!(store.pinned(A).await.is_err(), "pinned must not read as None");
@@ -359,9 +360,10 @@ pub async fn the_earliest_cutoff_is_kept<H: Harness>(h: &H) {
 /// (9) an acceptance is kept once, per principal.
 pub async fn an_acceptance_is_kept_once_per_principal<H: Harness>(h: &H) {
     let (store, one, two) = (h.fresh(), Positions::build().await, Positions::build().await);
+    let signer = kp();
     let (p, q) = (
-        serde_json::json!({ "pay": { "id": "p" }, "sig": "s1" }),
-        serde_json::json!({ "pay": { "id": "q" }, "sig": "s2" }),
+        Resync { tmb: signer.tmb.clone(), id: "p".to_owned(), now: BASE },
+        Resync { tmb: signer.tmb.clone(), id: "q".to_owned(), now: BASE },
     );
     assert!(store.accepted(&one.pg).await.expect("reads").is_empty());
     store.accept(&one.pg, &p).await.expect("accepts");
