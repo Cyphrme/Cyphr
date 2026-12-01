@@ -171,9 +171,10 @@ impl KeyTimeline {
             .map(|p| &p.key)
     }
 
-    /// Whether `tmb` was in KT in the state after the commit at
-    /// `position`: some commit at or before it left the key in, and no
-    /// commit at or before it took it out. Positions are those of the
+    /// Whether `tmb` may sign in the state after the commit at
+    /// `position`: some commit at or before it made the key active, and
+    /// none at or before it ended its period. A revoked key stays in KT,
+    /// but its period ends on the revoke. Positions are those of the
     /// commit chain, so this reads the key history where a replay to
     /// `position` would read the state.
     pub(crate) fn active_at_position(&self, tmb: &Thumbprint, position: u64) -> bool {
