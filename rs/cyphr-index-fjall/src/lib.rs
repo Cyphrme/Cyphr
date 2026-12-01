@@ -1011,11 +1011,11 @@ impl IndexerWrite for FjallIndexer {
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
         let key = url.as_bytes().to_vec();
         let value = ser(row);
-        let pins = self.pins.clone();
+        let (db, pins, meta) = (self.db.clone(), self.pins.clone(), self.meta.clone());
         async move {
             let value = value?;
             let _guard = self.write_lock.lock().await;
-            tokio::task::spawn_blocking(move || pins.insert(key, value).map_err(to_backend_err))
+            tokio::task::spawn_blocking(move || keep_stamped(&db, &pins, &meta, key, value))
                 .await
                 .map_err(join_err)?
         }
@@ -1029,17 +1029,40 @@ impl IndexerWrite for FjallIndexer {
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
         let key = principal_prefix(principal_id);
         let value = ser(row);
-        let positions = self.positions.clone();
+        let (db, positions, meta) = (self.db.clone(), self.positions.clone(), self.meta.clone());
         async move {
             let value = value?;
             let _guard = self.write_lock.lock().await;
-            tokio::task::spawn_blocking(move || {
-                positions.insert(key, value).map_err(to_backend_err)
-            })
-            .await
-            .map_err(join_err)?
+            tokio::task::spawn_blocking(move || keep_stamped(&db, &positions, &meta, key, value))
+                .await
+                .map_err(join_err)?
         }
     }
+}
+
+/// Write one row of a verifier's table with the registry claim, in one
+/// atomic batch, as an indexed commit does. Without the claim a store that
+/// only ever verified peers (no commit indexed) reads as unstamped when it
+/// reopens, and its rows are discarded for a rebuild: correct, but a date
+/// held only in a row would be lost.
+fn keep_stamped(
+    db: &Database,
+    table: &Keyspace,
+    meta: &Keyspace,
+    key: Vec<u8>,
+    value: Vec<u8>,
+) -> Result<(), IndexerError> {
+    let mut batch = db.batch();
+    batch.insert(table, key, value);
+    batch.insert(
+        meta,
+        META_KEY,
+        ser(&IndexMeta {
+            version: SCHEMA_VERSION,
+            partitions: PARTITION_NAMES.iter().map(|s| s.to_string()).collect(),
+        })?,
+    );
+    batch.commit().map_err(to_backend_err)
 }
 
 /// Refuse a commit whose PG alias claim would re-point an existing alias:
