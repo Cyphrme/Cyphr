@@ -324,6 +324,38 @@ async fn a_stranger_has_no_signers() {
     }
 }
 
+/// Whether `bundle_signers` refused the bundle. The one place the shape of
+/// a refusal is read: when the result becomes an error carrying the failing
+/// coz's index, only this helper changes (and may then also check the
+/// index).
+fn refused(r: &Option<Vec<coz::Thumbprint>>) -> bool {
+    r.is_none()
+}
+
+/// A coz that names a held key's `tmb`, in that key's alg, but carries
+/// another key's signature is refused: the lookup and the alg agree, so
+/// only the signature check can refuse it. Control: the same pay signed by
+/// the key it names is authenticated.
+#[tokio::test]
+async fn a_held_tmb_with_another_keys_signature_has_no_signers() {
+    let ks = keys(KEYS);
+    let tip = genesis(&ks[..2]).await;
+    let pay = json!({"alg": ks[0].alg, "id": b64(&ks[2].tmb), "now": T + 10,
+                     "tmb": b64(&ks[0].tmb), "typ": "cyphr.me/cyphr/key/create"});
+    let bundle = |signed_by: &Kp| {
+        let c = StoredCoz::new(&pay, sign_bytes(signed_by, &pay)).expect("stored coz");
+        Bundle::new(vec![], vec![vec![c]], vec![key_of(&ks[2])]).expect("bundle")
+    };
+    assert!(!refused(&bundle_signers(tip.state(), &bundle(&ks[0]), &[])));
+    for forger in [&ks[1], &ks[3]] {
+        assert_eq!(forger.alg, ks[0].alg, "the forger shares the alg");
+        assert!(
+            refused(&bundle_signers(tip.state(), &bundle(forger), &[])),
+            "a signature by another key authenticated a held tmb"
+        );
+    }
+}
+
 fn set(v: Option<Vec<coz::Thumbprint>>) -> Option<BTreeSet<String>> {
     v.map(|v| v.iter().map(b64).collect())
 }
