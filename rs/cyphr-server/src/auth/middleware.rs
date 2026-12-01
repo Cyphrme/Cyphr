@@ -129,7 +129,7 @@ pub async fn check_session_key(engine: &Engine, claims: &Claims) -> Result<(), S
     if principal.get_key(&login_tmb).is_none() {
         return Err(SessionError::KeyNotActive);
     }
-    if !principal.is_key_active(&login_tmb) {
+    if principal.authorize(&login_tmb, server_now()).is_err() {
         return Err(SessionError::Revoked);
     }
     // A naked revoke (SPEC 6.4) kills the key globally without touching the
@@ -142,9 +142,9 @@ pub async fn check_session_key(engine: &Engine, claims: &Claims) -> Result<(), S
     {
         return Err(SessionError::Revoked);
     }
-    if principal.lifecycle_state() != cyphr::lifecycle::LifecycleState::Active {
-        return Err(SessionError::PrincipalNotActive);
-    }
+    principal
+        .require_active()
+        .map_err(|_| SessionError::PrincipalNotActive)?;
     Ok(())
 }
 

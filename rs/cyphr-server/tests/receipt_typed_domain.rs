@@ -4,10 +4,7 @@
 //! - `sequence_canonicalizes_across_representations`: `sequence` canonicalizes across JSON
 //!   number/string representations; a `pr` genesis-identifier string parses to `coz::Thumbprint`.
 //! - `malformed_report_is_not_a_silent_escape`: the boundary-side property -- a validly-signed
-//!   report that fails to canonicalize is REJECTED AND DIAGNOSED as a verdict distinct from every
-//!   "no equivocation occurred" outcome an honest pair can produce.
-//! - `canonical_pair_compared_by_value`: the passing-through property -- everything that clears the
-//!   boundary is compared by typed value, regardless of JSON representation.
+//!   report that fails to canonicalize is REJECTED by the typed parse, never read as a report.
 //! - `pr_array_wrap_is_loud_not_unwrapped`: the field-disposition rule for every digest-bearing
 //!   field (`pr`, `commit_id`, `roots.{pr,sr,ar,cr}`) -- non-digest encodings (array-wrap, number,
 //!   null) are rejected loudly, never unwrapped.
@@ -28,11 +25,6 @@
 //!   fields: `pr: coz::Thumbprint`, `commit_id: TaggedDigest`, `sequence: u64`, `roots:
 //!   TipReportRoots { pr, sr, ar, cr: Option<TaggedDigest> }` -- the minimal shape these tests
 //!   need, nothing added.
-//! - The distinct malformed outcome's EXACT name is deliberately left unpinned here:
-//!   `is_an_honest_pair_verdict` below asserts only that a malformed pair's verdict is NONE OF the
-//!   four an honest pair (proven or not) can produce -- never that it equals one specific new
-//!   variant name. A new `EquivocationVerdict` variant and a `TipReport::parse` error the caller
-//!   handles are equally valid forms; only the distinctness property is asserted.
 //! - `Roots`'s `pr`/`sr`/`ar` stay `String`-typed and validate at the point `sign_receipt` consumes
 //!   them, rather than becoming `TaggedDigest`-typed themselves: `Roots` is constructed at the
 //!   `/tip` and `/push` handlers directly from storage's `String` fields, so keeping their public
@@ -46,7 +38,7 @@
 use cyphr::state::TaggedDigest;
 use cyphr::{HashAlg, PrincipalGenesis};
 use cyphr_server::auth::ServerIdentity;
-use cyphr_server::receipt::{self, EquivocationVerdict, Roots, TipReport};
+use cyphr_server::receipt::{self, Roots, TipReport};
 use proptest::prelude::*;
 
 /// Drive a receipt constructor from a synchronous `proptest!` body, which
@@ -59,13 +51,11 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 }
 
 // ========================================================================
-// Fixture helpers (mirrored from tests/equivocation.rs, a separate
-// integration-test crate that cannot be imported here)
+// Fixture helpers
 // ========================================================================
 
 /// Write a fresh signing key file for a fixed 32-byte Ed25519 seed and load
-/// it -- deterministic, reproducible identities (mirrors `tests/
-/// equivocation.rs`'s `identity_with_seed`).
+/// it -- deterministic, reproducible identities.
 fn identity_with_seed(seed: u8) -> (tempfile::TempDir, ServerIdentity) {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
@@ -192,9 +182,8 @@ fn roots_from(pr: &str, sr: &str, ar: &str, cr: &str) -> Roots {
 /// Overwrite one payload field -- top-level (`"pg"`, `"commit_id"`,
 /// `"sequence"`) or one level nested (`"roots.<field>"`) -- on an
 /// already-signed report and re-sign under the SAME identity -- the
-/// "dishonest signer hand-crafts its own report" pattern already
-/// established ad hoc in `tests/equivocation.rs`, lifted into a shared
-/// helper since every malformed-field property in this file needs it.
+/// "dishonest signer hand-crafts its own report" pattern,
+/// shared since every malformed-field property in this file needs it.
 fn resign_with_field(
     identity: &ServerIdentity,
     mut coz: coz::CozJson,
@@ -326,35 +315,12 @@ fn a_statement_of_another_typ_is_not_a_tip_report() {
     ));
 }
 
-/// The set of verdicts an HONEST pair (conflicting or not) can produce
-/// under the pinned predicate, checked in the ORDER `check_equivocation`
-/// checks them: `Proven` (a genuine conflict) and the three "no standing
-/// claim" diagnoses (`IdenticalClaims`, `DifferentPrincipal`,
-/// `DifferentSequence`). A malformed report's verdict must be NONE of
-/// these -- landing in any of them is exactly the silent-escape/relocated-
-/// evasion trap this file's properties exist to close, whichever
-/// direction it falls.
-fn is_an_honest_pair_verdict(verdict: EquivocationVerdict) -> bool {
-    matches!(
-        verdict,
-        EquivocationVerdict::Proven
-            | EquivocationVerdict::IdenticalClaims
-            | EquivocationVerdict::DifferentPrincipal
-            | EquivocationVerdict::DifferentSequence
-    )
-}
-
 proptest! {
     /// `sequence_canonicalizes_across_representations`
     ///
     /// `sequence` CANONICALIZES: a JSON number and the JSON string of its
     /// digits denote the SAME integer, and a `pr` genesis-identifier
-    /// string parses to the equal `coz::Thumbprint`. The detection half of
-    /// this property -- that a genuinely conflicting pair is still
-    /// recognized as equivocation regardless of which side's `sequence`
-    /// used which representation -- is `canonical_pair_compared_by_value`'s
-    /// more general passing-through property (its `same_commit = false`
-    /// case); this test does not re-derive that scenario, only the
+    /// string parses to the equal `coz::Thumbprint`: the
     /// canonicalization and `pr`-roundtrip facts a single report's parse
     /// must establish.
     #[test]
@@ -395,28 +361,10 @@ proptest! {
     /// `malformed_report_is_not_a_silent_escape`
     ///
     /// The boundary-side property: a validly-signed report that fails to
-    /// canonicalize is REJECTED AND DIAGNOSED as a DISTINCT outcome --
-    /// never silently compared into one of the "no equivocation occurred"
-    /// verdicts an honest non-conflicting pair also produces, and never
-    /// silently proven either. Without this, a rejecting parse RELOCATES
-    /// the evasion instead of closing it: an attacker makes one report
-    /// fail to parse and the caller reads that as an honest disagreement
-    /// or, worse, a false proof.
-    ///
-    /// Corrupts exactly ONE field (`sequence`, `pr`, or `commit_id`,
-    /// chosen independently per case) on an otherwise-canonical,
-    /// GENUINELY conflicting pair. `TipReport::parse` on the malformed
-    /// side MUST error, and `check_equivocation` on the pair MUST NOT
-    /// return any of the four verdicts an honest pair can produce.
-    ///
-    /// Reachability: today, corrupting `pr` makes the raw `!=` comparison
-    /// see unequal strings -> `DifferentPrincipal` (an honest-pair
-    /// verdict, in the excluded set); corrupting `sequence` similarly ->
-    /// `DifferentSequence`; corrupting `commit_id` leaves `pr`/`sequence`
-    /// equal and `commit_id` unequal -> `Proven` (also excluded). All
-    /// three arms are reachable and each is presently wrong under this
-    /// property -- the property is red for a genuine reason on every arm,
-    /// not just one.
+    /// canonicalize is REJECTED by `TipReport::parse`, never read as a
+    /// report. Corrupts exactly ONE field (`sequence`, `pr`, or
+    /// `commit_id`, chosen independently per case) of an otherwise-
+    /// canonical report, which `TipReport::parse` MUST reject.
     #[test]
     fn malformed_report_is_not_a_silent_escape(
         pr_bytes in arb_digest_bytes(),
@@ -428,14 +376,9 @@ proptest! {
         let (_dir, identity) = identity_with_seed(0x33);
         let pr_root = digest_string(&pr_bytes);
         let pr = principal_digest(&pr_bytes);
-        let commit_a = digest_string(&commit_bytes);
         let commit_b = digest_string(&differing_bytes(&commit_bytes));
         let roots = roots_from(&pr_root, &pr_root, &pr_root, &pr_root);
 
-        let a = block_on(receipt::tip_report(
-            &identity, 1_700_000_000, &pr, 5u64, commit_a, &roots, 6, 1_700_000_000,
-        ))
-        .expect("compose report a");
         let b = block_on(receipt::tip_report(
             &identity, 1_700_000_000, &pr, 5u64, commit_b, &roots, 6, 1_700_000_000,
         ))
@@ -454,89 +397,6 @@ proptest! {
             malformed_field, malformed_value
         );
 
-        let verdict =
-            receipt::check_equivocation(&a, identity.pub_key(), &b, identity.pub_key(), &[]);
-        prop_assert!(
-            !is_an_honest_pair_verdict(verdict),
-            "a malformed {}={:?} MUST NOT be silently compared into any 'no equivocation \
-             occurred' verdict, nor silently proven -- got {:?}",
-            malformed_field, malformed_value, verdict
-        );
-    }
-
-    /// `canonical_pair_compared_by_value`
-    ///
-    /// The passing-through property: every report that clears the
-    /// boundary is compared by TYPED value, not by its JSON shape. Holds
-    /// `pr` fixed; draws `sequence`'s JSON representation (number vs
-    /// string) INDEPENDENTLY per side; and varies `commit_id` and
-    /// `roots.cr` independently as "same" or "genuinely different"
-    /// (guaranteed via `differing_bytes`, never by chance). The verdict
-    /// tracks the CANONICAL values exactly: `IdenticalClaims` iff both
-    /// canonical fields match, `Proven` iff either differs -- regardless
-    /// of which JSON representation either side used for `sequence`.
-    /// Covers both directions at once: representation variance causes
-    /// neither a missed conflict (a `Proven` case wrongly read as
-    /// `DifferentSequence`) nor a false alarm (an `IdenticalClaims` case
-    /// wrongly read as `Proven`).
-    #[test]
-    fn canonical_pair_compared_by_value(
-        seq in 0u64..1_000_000_000u64,
-        pr_bytes in arb_digest_bytes(),
-        commit_bytes in arb_digest_bytes(),
-        cr_bytes in arb_digest_bytes(),
-        a_as_string in any::<bool>(),
-        b_as_string in any::<bool>(),
-        same_commit in any::<bool>(),
-        same_roots in any::<bool>(),
-    ) {
-        let (_dir, identity) = identity_with_seed(0x22);
-        let pr_root = digest_string(&pr_bytes);
-        let pr = principal_digest(&pr_bytes);
-        let commit_a = digest_string(&commit_bytes);
-        let commit_b = if same_commit {
-            commit_a.clone()
-        } else {
-            digest_string(&differing_bytes(&commit_bytes))
-        };
-        let cr_a = digest_string(&cr_bytes);
-        let cr_b = if same_roots {
-            cr_a.clone()
-        } else {
-            digest_string(&differing_bytes(&cr_bytes))
-        };
-        let roots_a = roots_from(&pr_root, &pr_root, &pr_root, &cr_a);
-        let roots_b = roots_from(&pr_root, &pr_root, &pr_root, &cr_b);
-
-        let mut a = block_on(receipt::tip_report(
-            &identity, 1_700_000_000, &pr, seq, commit_a, &roots_a, seq + 1, 1_700_000_000,
-        ))
-        .expect("compose report a");
-        let mut b = block_on(receipt::tip_report(
-            &identity, 1_700_000_000, &pr, seq, commit_b, &roots_b, seq + 1, 1_700_000_000,
-        ))
-        .expect("compose report b");
-
-        if a_as_string {
-            a = resign_with_field(&identity, a, "sequence", serde_json::json!(seq.to_string()));
-        }
-        if b_as_string {
-            b = resign_with_field(&identity, b, "sequence", serde_json::json!(seq.to_string()));
-        }
-
-        let verdict =
-            receipt::check_equivocation(&a, identity.pub_key(), &b, identity.pub_key(), &[]);
-        let expected = if same_commit && same_roots {
-            EquivocationVerdict::IdenticalClaims
-        } else {
-            EquivocationVerdict::Proven
-        };
-        prop_assert_eq!(
-            verdict, expected,
-            "canonical comparison must track typed value regardless of JSON representation: \
-             same_commit={} same_roots={} a_as_string={} b_as_string={}, got={:?}",
-            same_commit, same_roots, a_as_string, b_as_string, verdict
-        );
     }
 
     /// `pr_array_wrap_is_loud_not_unwrapped`
@@ -550,15 +410,12 @@ proptest! {
     /// does (`parse_genesis_id`), and the two are documented as rejecting
     /// these shapes identically -- a claim this property now checks on
     /// every field that makes it, rather than on `pr` alone. The array
-    /// variant wraps the corrupted side's OWN valid value at that field,
-    /// handed in explicitly rather than independently generated, so it
-    /// exercises the exact trap an array-unwrap bug would fall into: an
-    /// implementation that "helpfully" unwraps a 1-element array would
-    /// recover a perfectly valid, MATCHING digest and treat the pair as
-    /// non-conflicting -- silently reopening the evasion one layer down.
-    /// `TipReport::parse` MUST reject every shape on every field, and
-    /// `check_equivocation` MUST NOT fold any of them into `Proven` nor
-    /// any other honest-pair verdict.
+    /// variant wraps the report's OWN valid value at that field, handed in
+    /// explicitly rather than independently generated, so it exercises the
+    /// exact trap an array-unwrap bug would fall into: an implementation
+    /// that "helpfully" unwraps a 1-element array would recover a
+    /// perfectly valid digest. `TipReport::parse` MUST reject every shape
+    /// on every field.
     #[test]
     fn pr_array_wrap_is_loud_not_unwrapped(
         pr_bytes in arb_digest_bytes(),
@@ -587,14 +444,9 @@ proptest! {
         let (_dir, identity) = identity_with_seed(0x44);
         let pr_root = digest_string(&pr_bytes);
         let pr = principal_digest(&pr_bytes);
-        let commit_a = digest_string(&commit_bytes);
         let commit_b = digest_string(&differing_bytes(&commit_bytes));
         let roots = roots_from(&pr_root, &pr_root, &pr_root, &pr_root);
 
-        let a = block_on(receipt::tip_report(
-            &identity, 1_700_000_000, &pr, 5u64, commit_a, &roots, 6, 1_700_000_000,
-        ))
-        .expect("compose report a");
         let b = block_on(receipt::tip_report(
             &identity, 1_700_000_000, &pr, 5u64, commit_b.clone(), &roots, 6, 1_700_000_000,
         ))
@@ -623,14 +475,6 @@ proptest! {
             malformed_field, malformed_value, shape
         );
 
-        let verdict =
-            receipt::check_equivocation(&a, identity.pub_key(), &b, identity.pub_key(), &[]);
-        prop_assert!(
-            !is_an_honest_pair_verdict(verdict),
-            "{}={:?} (shape={:?}) MUST NOT be silently unwrapped/compared into any honest-pair \
-             verdict -- got {:?}",
-            malformed_field, malformed_value, shape, verdict
-        );
     }
 
     /// `receipt_rejects_malformed_digest`

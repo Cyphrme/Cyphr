@@ -143,7 +143,7 @@ pub fn parse_login(
     // field (401), whatever its value; the error never echoes the value.
     serde_json::from_value::<coz::Pay>(request.coz.pay.clone())?;
     let parsed = login::parse_request(request)?;
-    if parsed.audience != server_audience {
+    if parsed.audience() != server_audience {
         return Err(LoginError::AudienceMismatch);
     }
     Ok(parsed)
@@ -164,21 +164,22 @@ pub fn authorize_login<S: eml::Storage>(
     // active or revoked keys; an unknown key (active only in some *other*
     // principal that shares it) is not found here and is rejected.
     let key = principal
-        .get_key(&login.tmb)
+        .get_key(login.tmb())
         .ok_or(LoginError::KeyNotActive)?;
 
     // Proof of possession: the signature must verify against that key.
-    let login = login.verify(key.alg(), key.pub_key())?;
+    let login = login.verify(key)?;
 
-    // A present-but-revoked key proves possession but is no longer active.
-    if !principal.is_key_active(&login.tmb) {
-        return Err(LoginError::KeyNotActive);
-    }
+    // A present-but-revoked key proves possession but is no longer active:
+    // the core's one rule for whether a key may sign at the login's `now`.
+    principal
+        .authorize(login.tmb(), login.now())
+        .map_err(|_| LoginError::KeyNotActive)?;
 
     // Only an Active principal may log in (reject Frozen/Deleted/Dead/...).
-    if principal.lifecycle_state() != cyphr::lifecycle::LifecycleState::Active {
-        return Err(LoginError::PrincipalNotActive);
-    }
+    principal
+        .require_active()
+        .map_err(|_| LoginError::PrincipalNotActive)?;
 
     Ok(login)
 }
@@ -354,7 +355,7 @@ pub async fn login(
     // entry the write path uses.
     let principal = state
         .engine
-        .at_tip(&parsed.pg)
+        .at_tip(parsed.pg())
         .await
         .map_err(map_load_error)?
         .ok_or_else(|| AppError::unauthorized("login: unknown principal"))?;
@@ -364,7 +365,7 @@ pub async fn login(
     // can (SPEC 17.2: reject Errored).
     if state
         .engine
-        .is_errored(&parsed.pg)
+        .is_errored(parsed.pg())
         .await
         .map_err(map_load_error)?
     {
@@ -372,7 +373,7 @@ pub async fn login(
     }
     let canonical_id = state
         .engine
-        .canonical_principal_id(&parsed.pg)
+        .canonical_principal_id(parsed.pg())
         .await
         .map_err(map_load_error)?;
 
@@ -380,19 +381,19 @@ pub async fn login(
     // way) and, over Noise, come from the principal and key that
     // authenticated the session: otherwise a signed login could be carried
     // to the server on someone else's channel and earn a token bound to it.
-    let channel = match (peer.as_ref(), &parsed.channel) {
+    let channel = match (peer.as_ref(), parsed.channel()) {
         (None, None) => None,
         (Some(p), Some(h)) => {
             if *h != p.0.handshake_hash {
                 return Err(LoginError::ChannelMismatch("`h` is not this session's hash").into());
             }
-            if p.0.tmb != parsed.tmb || p.0.pg != canonical_id {
+            if p.0.tmb != *parsed.tmb() || p.0.pg != canonical_id {
                 return Err(LoginError::ChannelMismatch(
                     "the session's principal and key did not sign this login",
                 )
                 .into());
             }
-            Some(h.as_slice())
+            Some(h)
         },
         (Some(_), None) => {
             return Err(LoginError::ChannelMismatch("a login over Noise must sign `h`").into());
@@ -408,7 +409,7 @@ pub async fn login(
     // global by thumbprint, so the check names only the key, never a principal.
     if state
         .engine
-        .is_revoked(&parsed.tmb.to_b64())
+        .is_revoked(&parsed.tmb().to_b64())
         .await
         .map_err(AppError::engine)?
     {
@@ -417,7 +418,7 @@ pub async fn login(
 
     // Replay defense: the two flows diverge only here.
     let now = server_now();
-    if parsed.nonce.is_some() || parsed.challenge.is_some() {
+    if parsed.nonce().is_some() || parsed.challenge().is_some() {
         state.challenges.redeem(identity, &parsed, now)?;
     } else if !parsed.in_window(now) {
         return Err(LoginError::TimestampOutOfWindow.into());
@@ -428,11 +429,11 @@ pub async fn login(
     // accounts on this, and two addresses of one identity must not yield
     // two accounts.
     let subject = canonical_id;
-    let perms = state.login_policy.perms(&subject, &parsed.tmb);
+    let perms = state.login_policy.perms(&subject, parsed.tmb());
     let token = identity
         .issue_login_token(
             &subject,
-            &parsed.tmb,
+            parsed.tmb(),
             perms,
             now,
             state.config.session_ttl_secs.clamp(1, MAX_SESSION_TTL_SECS),

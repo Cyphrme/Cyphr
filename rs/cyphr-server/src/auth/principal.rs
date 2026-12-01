@@ -311,7 +311,10 @@ impl ServerPrincipal {
         }
 
         let current_tmb = identity_thumbprint(identity)?;
-        if !principal.is_key_active(&current_tmb) {
+        if principal
+            .authorize(&current_tmb, super::server_now())
+            .is_err()
+        {
             return Err(ServerPrincipalError::RecordMismatch);
         }
 
@@ -346,7 +349,9 @@ impl ServerPrincipal {
                 // be active on any chain.
                 Some(principal) => {
                     match ServerIdentity::load_from_path(super::next_key_path(signing_key_path)) {
-                        Ok(staged) => principal.is_key_active(&identity_thumbprint(&staged)?),
+                        Ok(staged) => principal
+                            .authorize(&identity_thumbprint(&staged)?, super::server_now())
+                            .is_ok(),
                         Err(_) => false,
                     }
                 },
@@ -548,10 +553,10 @@ fn sign_pay(
     pay: &[u8],
 ) -> Result<(Vec<u8>, coz::Czd), ServerPrincipalError> {
     let alg = identity.alg().name();
-    let (sig, cad) = identity
+    let (sig, _) = identity
         .sign(pay)
         .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
-    let czd = coz::czd_for_alg(&cad, &sig, alg)
+    let czd = cyphr::parsed_coz::compute_czd(pay, &sig, alg)
         .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
     Ok((sig, czd))
 }
@@ -612,10 +617,10 @@ async fn build_genesis(
         "tmb": tmb_b64,
         "typ": format!("{CHAIN_AUTHORITY}/{}", cyphr::parsed_coz::typ::PRINCIPAL_CREATE),
     }));
-    let (pc_sig, pc_cad) = identity
+    let (pc_sig, _) = identity
         .sign(&pc_pay)
         .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
-    let pc_czd = coz::czd_for_alg(&pc_cad, &pc_sig, alg)
+    let pc_czd = cyphr::parsed_coz::compute_czd(&pc_pay, &pc_sig, alg)
         .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
 
     scope.verify_and_apply(&pc_pay, &pc_sig, pc_czd, None)?;

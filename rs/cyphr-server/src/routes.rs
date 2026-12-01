@@ -474,8 +474,7 @@ async fn held_statement(
         signer.as_ref(),
         crate::auth::server_now(),
         pg,
-        error.fork_point.height,
-        error.fork_point.pre.as_deref(),
+        &error.fork_point,
         &claims,
     )
     .await
@@ -831,9 +830,12 @@ pub async fn resyncs(
 /// enforces that invariant, so a caller-reachable zero is treated as an
 /// internal error rather than trusted to never wrap a plain subtraction.
 fn commit_sequence(commit_count: u64) -> Result<u64, AppError> {
-    commit_count
-        .checked_sub(1)
-        .ok_or_else(|| AppError::internal("tip commit_count is zero: cannot derive sequence"))
+    match commit_count {
+        0 => Err(AppError::internal(
+            "tip commit_count is zero: cannot derive sequence",
+        )),
+        n => Ok(n - 1),
+    }
 }
 
 /// The roots of the commit tip `t` names, re-derived from the blob store
