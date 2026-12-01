@@ -69,7 +69,7 @@ async fn revoked_at(app: &axum::Router, tmb: &str) -> usize {
 /// same tip. P1's engine keeps the principal's verified state from the
 /// pushes, so a round opens its record over that state and replays
 /// nothing, and three more rounds must replay nothing and ask P2 for
-/// nothing but `/branches` and `/revoked`; every round, idle ones included,
+/// nothing but the pin (`/server`, one `/patch`), `/tip` and `/revoked`; every round, idle ones included,
 /// is counted. A naked revoke of an active key posted to P2 while idle
 /// reaches P1 in one round with nothing replayed (the probe is not gated),
 /// and a commit pushed to P2 opens the gate: P1 takes it, and replays that
@@ -128,14 +128,10 @@ async fn an_idle_pair_replays_nothing_and_still_hears_revokes() {
     assert_eq!(replayed(&p1), 0, "idle rounds replayed a chain");
     assert_eq!(rounds(&p1), 4, "every round counts, idle ones too");
     let asked = seen.lock().expect("log").clone();
-    assert!(
-        asked.iter().all(|p| p == "/branches" || p == "/revoked"),
-        "an idle round asked for more than heads and revokes: {asked:?}"
-    );
     assert_eq!(
-        asked.iter().filter(|p| *p == "/revoked").count(),
-        3,
-        "{asked:?}"
+        asked,
+        ["/server", "/patch", "/tip", "/revoked"].repeat(3),
+        "an idle round asked for more than the pin, the head and the revokes"
     );
 
     // A revoke moves no head: the probe still runs when idle.

@@ -21,7 +21,7 @@ use crate::report::{HeldReport, TipReport};
 /// the pin, and the store and clock every statement of it is judged by.
 pub(super) struct Session<'a, S> {
     pub(super) url: &'a str,
-    pub(super) chain: PeerChain,
+    pub(super) chain: &'a PeerChain,
     pub(super) pins: &'a S,
     pub(super) clock: Clock,
     /// The position this round last wrote: the one the next write is a
@@ -37,7 +37,7 @@ impl<'a, S: VerifierStore> Session<'a, S> {
         pins: &'a S,
         clock: Clock,
     ) -> Result<Self, PeerFailure> {
-        let (chain, position) = peer.peer.authority(peer.connector, pins, clock).await?;
+        let (chain, position) = peer.peer.authority(pins).await?;
         Ok(Self {
             url: &peer.peer.url,
             chain,

@@ -29,16 +29,26 @@ pub struct PeerAddr(pub String);
 ///     Peer { url: "https://peer.example".to_owned(), pg }
 /// }
 /// ```
-#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Peer {
     /// The peer's URL, as configured.
     pub url: String,
     /// The principal the peer is: the recorded pin.
     pub pg: PrincipalGenesis,
-    /// The genesis key the peer's `/server` disclosed. Trusted only
-    /// because the principal re-derived from it is the signed `pg`.
-    genesis: Key,
+    /// The peer principal's chain as followed at the pin, replayed from the
+    /// genesis key its `/server` disclosed (trusted only because the
+    /// principal re-derived from it is the signed `pg`). Every later use of
+    /// the peer reads it; none fetches the chain again.
+    chain: PeerChain,
+}
+
+impl std::fmt::Debug for Peer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Peer")
+            .field("url", &self.url)
+            .field("pg", &self.pg)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a pin holds about a peer: the principal it is, how far that
@@ -375,13 +385,7 @@ pub async fn pin<C: Connector>(
         .and_then(|g| serde_json::from_value(g).map_err(|e| malformed(&e.to_string())))?;
     let genesis = hint.key().map_err(|what| malformed(&what))?;
 
-    let peer = Peer {
-        url: url.to_owned(),
-        pg: report.pg.clone(),
-        genesis,
-    };
-    let chain = peer
-        .follow(connector, clock)
+    let chain = follow(&report.pg, genesis, connector, clock)
         .await
         .map_err(|failure| match failure {
             PeerFailure::Patch(PatchFailure::Unreachable(why)) => PinError::Unreachable {
@@ -412,9 +416,13 @@ pub async fn pin<C: Connector>(
             _ => not_signed_by_it(),
         })?;
     let evidence = serde_json::to_vec(&statement).map_err(|e| malformed(&e.to_string()))?;
-    let position = settle(url, &peer.pg, &chain, pins, &evidence).await?;
+    let position = settle(url, &report.pg, &chain, pins, &evidence).await?;
     date(url, now, &position, pins, &evidence).await?;
-    Ok(peer)
+    Ok(Peer {
+        url: url.to_owned(),
+        pg: report.pg,
+        chain,
+    })
 }
 
 /// One pinned peer to pull from, with its carrier.
@@ -545,34 +553,29 @@ pub(crate) async fn settle(
     Ok(next)
 }
 
-impl Peer {
-    /// The peer principal's chain, replayed from the genesis key the pin
-    /// was made with and followed over `connector`, before any store.
-    pub(crate) async fn follow<C: Connector>(
-        &self,
-        connector: &C,
-        clock: Clock,
-    ) -> Result<PeerChain, PeerFailure> {
-        let mut chain = PeerChain::pin(&self.pg, self.genesis.clone())
-            .await
-            .with_clock(clock);
-        chain.follow(connector).await?;
-        Ok(chain)
-    }
+/// A peer principal's chain, replayed from the genesis key a pin was made
+/// with and followed over `connector`, before any store.
+async fn follow<C: Connector>(
+    pg: &PrincipalGenesis,
+    genesis: Key,
+    connector: &C,
+    clock: Clock,
+) -> Result<PeerChain, PeerFailure> {
+    let mut chain = PeerChain::pin(pg, genesis).await.with_clock(clock);
+    chain.follow(connector).await?;
+    Ok(chain)
+}
 
-    /// The one use of a peer's chain: follow the served chain, read the
-    /// pin, refuse a chain that went back or differs, record the new
-    /// position, and only then hand over the chain a signer is looked up
-    /// in. The keys it lets sign are the only keys the peer's statements
-    /// may carry.
-    pub(crate) async fn authority<C: Connector>(
+impl Peer {
+    /// The one use of a peer's chain: read the pin, refuse a chain that
+    /// went back or differs, record the new position, and only then hand
+    /// over the chain a signer is looked up in. The keys it lets sign are
+    /// the only keys the peer's statements may carry.
+    pub(crate) async fn authority(
         &self,
-        connector: &C,
         pins: &impl VerifierStore,
-        clock: Clock,
-    ) -> Result<(PeerChain, Pinned), PeerFailure> {
-        let chain = self.follow(connector, clock).await?;
-        let position = settle(&self.url, &self.pg, &chain, pins, &[]).await?;
-        Ok((chain, position))
+    ) -> Result<(&PeerChain, Pinned), PeerFailure> {
+        let position = settle(&self.url, &self.pg, &self.chain, pins, &[]).await?;
+        Ok((&self.chain, position))
     }
 }
