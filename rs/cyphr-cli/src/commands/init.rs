@@ -3,8 +3,8 @@
 use cyphr::{Principal, PrincipalGenesis};
 
 use super::common::{
-    block_on, current_timestamp, generate_key, load_key_from_keystore, parse_store,
-    save_principal_to_engine,
+    block_on, current_timestamp, generate_key, labelled_thumbprint, load_key_from_keystore,
+    parse_store, save_principal_to_engine,
 };
 use crate::keystore::KeyBackend;
 use crate::{Cli, Error, OutputFormat};
@@ -156,7 +156,12 @@ pub fn run(
             println!("  keys:");
             for key in principal.active_keys() {
                 let tag_str = key.tag().unwrap_or("-");
-                println!("    {} ({}) [{}]", key.tmb().to_b64(), key.alg(), tag_str);
+                println!(
+                    "    {} ({}) [{}]",
+                    labelled_thumbprint(key.tmb())?,
+                    key.alg(),
+                    tag_str
+                );
             }
             println!("  stored: {}", cli.store);
         },
