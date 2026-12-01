@@ -86,15 +86,20 @@ impl Pinned {
 ///
 /// - `position(pg)` is the last position advanced to for `pg` through any URL;
 /// - `pinned(url)` is the principal bound to that URL, with that same position;
-/// - `advance(url, from, to)` is a compare-and-set on the whole position: it succeeds exactly when
-///   the position held for `to.pg` equals `from` in every field (`None`: none held), then holds
-///   `to` and binds `url` to `to.pg` as one atomic, durable step; any other state is
+/// - `advance(url, from, to, evidence)` is a compare-and-set on the whole position: it succeeds
+///   exactly when the position held for `to.pg` equals `from` in every field (`None`: none held),
+///   then holds `to` and binds `url` to `to.pg` as one atomic, durable step; any other state is
 ///   [`PinError::Moved`] and changes nothing. `from == to` confirms the position and binds the URL.
 ///   Of any set of concurrent calls with one `from`, at most one succeeds. The store holds no chain
-///   and does not compare heights or tips; the library proves a position extends the one it read;
+///   and does not compare heights or tips; the library proves a position extends the one it read.
+///   `evidence` is the verified signed statement the move rests on, as received, kept with what the
+///   move writes; it is empty when no statement stands behind the move, the peer's replayed chain
+///   alone doing;
 /// - `forget(url)` removes the URL's pin and leaves the position;
-/// - `cutoff(tmb)` is the earliest cutoff noted for the key;
-/// - `accepted(pg)` is the resync proofs accepted for the principal.
+/// - `cutoff(tmb)` is the earliest cutoff noted for the key; `note_death` is handed the verified
+///   naked revoke as received, to keep it;
+/// - `accepted(pg)` is the resync proofs accepted for the principal; `accept` is handed the
+///   verified proof as received and the key that signed it, to keep both.
 pub trait VerifierStore {
     /// The pin at `url`, with its principal's position, if any.
     fn pinned(&self, url: &str) -> impl Future<Output = Result<Option<Pinned>, PinError>> + Send;
@@ -114,6 +119,7 @@ pub trait VerifierStore {
         url: &str,
         from: Option<&Pinned>,
         to: &Pinned,
+        evidence: &[u8],
     ) -> impl Future<Output = Result<(), PinError>> + Send;
 
     /// Forget the pin at `url`: the one explicit way to re-pin a peer.
@@ -127,11 +133,12 @@ pub trait VerifierStore {
     ) -> impl Future<Output = Result<Option<Cutoff>, PinError>> + Send;
 
     /// Note a verified naked revoke of `tmb`, cutting it off at `cutoff`.
-    /// The earliest cutoff is kept.
+    /// The earliest cutoff is kept. `envelope` is the revoke as received.
     fn note_death(
         &self,
         tmb: &Thumbprint,
         cutoff: Cutoff,
+        envelope: &[u8],
     ) -> impl Future<Output = Result<(), PinError>> + Send;
 
     /// The resync proofs accepted for the principal `pg`.
@@ -141,10 +148,14 @@ pub trait VerifierStore {
     ) -> impl Future<Output = Result<Vec<Resync>, PinError>> + Send;
 
     /// Keep `proof` as accepted for `pg`: a proof accepted stands.
+    /// `envelope` is the `{pay, sig}` proof as received and `key` the key
+    /// that signed it, kept so a rebuild verifies it again.
     fn accept(
         &self,
         pg: &PrincipalGenesis,
         proof: &Resync,
+        envelope: &[u8],
+        key: &Key,
     ) -> impl Future<Output = Result<(), PinError>> + Send;
 }
 
@@ -400,8 +411,9 @@ pub async fn pin<C: Connector>(
             PeerFailure::Pin(fault) => fault,
             _ => not_signed_by_it(),
         })?;
-    let position = settle(url, &peer.pg, &chain, pins).await?;
-    date(url, now, &position, pins).await?;
+    let evidence = serde_json::to_vec(&statement).map_err(|e| malformed(&e.to_string()))?;
+    let position = settle(url, &peer.pg, &chain, pins, &evidence).await?;
+    date(url, now, &position, pins, &evidence).await?;
     Ok(peer)
 }
 
@@ -452,13 +464,15 @@ pub(crate) async fn check_statement(
 
 /// Take `now` as the newest date accepted for the principal whose position
 /// this call last wrote, `current`: refused when older than the last, and
-/// written, as a compare-and-set from `current`, before it is used. Returns
-/// the position written.
+/// written, as a compare-and-set from `current`, before it is used.
+/// `evidence` is the statement that carried `now`. Returns the position
+/// written.
 pub(crate) async fn date(
     url: &str,
     now: i64,
     current: &Pinned,
     pins: &impl VerifierStore,
+    evidence: &[u8],
 ) -> Result<Pinned, PinError> {
     if current.latest_now > now {
         return Err(PinError::Stale {
@@ -471,7 +485,7 @@ pub(crate) async fn date(
         latest_now: now,
         ..current.clone()
     };
-    pins.advance(url, Some(current), &next).await?;
+    pins.advance(url, Some(current), &next, evidence).await?;
     Ok(next)
 }
 
@@ -482,12 +496,15 @@ pub(crate) async fn date(
 /// another principal is [`PinError::IdentityChanged`]. The write is a
 /// compare-and-set from the position read, always, including at an
 /// unchanged height, so a position that moved since is [`PinError::Moved`]
-/// and nothing is written on any refusal. Returns the position written.
+/// and nothing is written on any refusal. `evidence` is the verified statement
+/// the move rests on, empty when only the replayed chain does. Returns the
+/// position written.
 pub(crate) async fn settle(
     url: &str,
     pg: &PrincipalGenesis,
     chain: &PeerChain,
     pins: &impl VerifierStore,
+    evidence: &[u8],
 ) -> Result<Pinned, PinError> {
     if let Some(bound) = pins.pinned(url).await?.filter(|bound| bound.pg != *pg) {
         return Err(PinError::IdentityChanged {
@@ -524,7 +541,7 @@ pub(crate) async fn settle(
     }
     let latest_now = held.as_ref().map_or(0, |h| h.latest_now);
     let next = Pinned::new(pg.clone(), height, tip, latest_now);
-    pins.advance(url, held.as_ref(), &next).await?;
+    pins.advance(url, held.as_ref(), &next, evidence).await?;
     Ok(next)
 }
 
@@ -555,7 +572,7 @@ impl Peer {
         clock: Clock,
     ) -> Result<(PeerChain, Pinned), PeerFailure> {
         let chain = self.follow(connector, clock).await?;
-        let position = settle(&self.url, &self.pg, &chain, pins).await?;
+        let position = settle(&self.url, &self.pg, &chain, pins, &[]).await?;
         Ok((chain, position))
     }
 }

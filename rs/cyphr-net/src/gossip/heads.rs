@@ -6,7 +6,7 @@ use cyphr::principal::Clock;
 use serde::Deserialize as _;
 use serde_json::Value;
 
-use super::pin::{VerifierStore, check_statement, date};
+use super::pin::{PinError, VerifierStore, check_statement, date};
 use super::record::*;
 use super::{Attested, PinnedPeer};
 use crate::connector::{Connector, Request};
@@ -69,7 +69,13 @@ pub(super) async fn accept_statement<S: VerifierStore>(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    let next = date(session.url, now, &current, session.pins).await?;
+    let evidence = serde_json::to_vec(coz).map_err(|e| {
+        PeerFailure::Pin(PinError::Malformed {
+            url: session.url.to_owned(),
+            what: e.to_string(),
+        })
+    })?;
+    let next = date(session.url, now, &current, session.pins, &evidence).await?;
     *session
         .current
         .lock()

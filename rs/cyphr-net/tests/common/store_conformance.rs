@@ -59,6 +59,8 @@ const T0: i64 = 1_700_000_000;
 const BASE: i64 = 1_700_010_000;
 const A: &str = "https://a.example";
 const B: &str = "https://b.example";
+/// The statement a move rests on, as the store is handed it: opaque to it.
+const EVIDENCE: &[u8] = b"{}";
 const C: &str = "https://c.example";
 
 /// Real positions of one principal on two histories that agree at genesis
@@ -100,6 +102,12 @@ impl Positions {
             main,
             rival,
         }
+    }
+
+    /// The genesis key as the principal's state holds it: the key that
+    /// signed the proofs.
+    pub fn key(&self) -> cyphr::Key {
+        self.g.domain_key(BASE)
     }
 
     /// A resync proof the genesis key signed for the tip at `height` on a
@@ -150,7 +158,7 @@ async fn held<S: VerifierStore>(store: &S, pg: &PrincipalGenesis) -> Option<Pinn
 /// does after reading it.
 async fn step<S: VerifierStore>(store: &S, url: &str, to: &Pinned) -> Result<(), PinError> {
     let from = held(store, &to.pg).await;
-    store.advance(url, from.as_ref(), to).await
+    store.advance(url, from.as_ref(), to, EVIDENCE).await
 }
 
 /// (1) `position(pg)` is the last advanced to through any URL.
@@ -208,12 +216,14 @@ pub async fn advance_is_a_compare_and_set<H: Harness>(h: &H) {
     let (pos, store) = (Positions::build().await, h.fresh());
     let first = pos.at(false, 2, BASE);
     store
-        .advance(A, None, &first)
+        .advance(A, None, &first, EVIDENCE)
         .await
         .expect("None from nothing");
     assert!(
         matches!(
-            store.advance(B, None, &pos.at(false, 3, BASE)).await,
+            store
+                .advance(B, None, &pos.at(false, 3, BASE), EVIDENCE)
+                .await,
             Err(PinError::Moved { .. })
         ),
         "None from a held position"
@@ -223,7 +233,7 @@ pub async fn advance_is_a_compare_and_set<H: Harness>(h: &H) {
     assert!(
         matches!(
             store
-                .advance(B, Some(&stale), &pos.at(false, 3, BASE))
+                .advance(B, Some(&stale), &pos.at(false, 3, BASE), EVIDENCE)
                 .await,
             Err(PinError::Moved { .. })
         ),
@@ -233,7 +243,7 @@ pub async fn advance_is_a_compare_and_set<H: Harness>(h: &H) {
     assert!(
         matches!(
             store
-                .advance(B, Some(&off_by_a_second), &pos.at(false, 3, BASE))
+                .advance(B, Some(&off_by_a_second), &pos.at(false, 3, BASE), EVIDENCE)
                 .await,
             Err(PinError::Moved { .. })
         ),
@@ -241,7 +251,7 @@ pub async fn advance_is_a_compare_and_set<H: Harness>(h: &H) {
     );
 
     store
-        .advance(B, Some(&first), &first)
+        .advance(B, Some(&first), &first, EVIDENCE)
         .await
         .expect("from == to confirms");
     assert_eq!(
@@ -256,10 +266,10 @@ pub async fn advance_is_a_compare_and_set<H: Harness>(h: &H) {
         .flat_map(|h| [pos.at(false, h, BASE + 1), pos.at(true, h, BASE + 1)])
         .collect();
     let (a, b, c, d) = tokio::join!(
-        store.advance("https://w1.example", Some(&first), &tos[0]),
-        store.advance("https://w2.example", Some(&first), &tos[1]),
-        store.advance("https://w3.example", Some(&first), &tos[2]),
-        store.advance("https://w4.example", Some(&first), &tos[3]),
+        store.advance("https://w1.example", Some(&first), &tos[0], EVIDENCE),
+        store.advance("https://w2.example", Some(&first), &tos[1], EVIDENCE),
+        store.advance("https://w3.example", Some(&first), &tos[2], EVIDENCE),
+        store.advance("https://w4.example", Some(&first), &tos[3], EVIDENCE),
     );
     let outcomes = [a, b, c, d];
     let won: Vec<usize> = (0..4).filter(|i| outcomes[*i].is_ok()).collect();
@@ -316,7 +326,7 @@ pub fn advance_is_linearizable<H: Harness>(h: &H, steps: Vec<Step>) -> Result<()
             let matches_held = from == cur;
             match (
                 matches_held,
-                store.advance(urls[url], from.as_ref(), &to).await,
+                store.advance(urls[url], from.as_ref(), &to, EVIDENCE).await,
             ) {
                 (true, Ok(())) => cur = Some(to),
                 (false, Err(PinError::Moved { url: u })) => prop_assert_eq!(u, urls[url]),
@@ -346,7 +356,7 @@ pub async fn a_refused_advance_changes_nothing<H: Harness>(h: &H) {
     ];
     for from in wrong_froms {
         let err = store
-            .advance(B, from.as_ref(), &pos.at(false, 4, BASE + 2))
+            .advance(B, from.as_ref(), &pos.at(false, 4, BASE + 2), EVIDENCE)
             .await
             .expect_err("a from that is not the held position");
         assert!(
@@ -390,7 +400,7 @@ pub async fn everything_holds_across_a_restart<H: Harness>(h: &H) {
         .expect("notes");
     let (proof, envelope) = pos.proof(3, BASE);
     store
-        .accept(&pos.pg, &proof, &envelope)
+        .accept(&pos.pg, &proof, &envelope, &pos.key())
         .await
         .expect("accepts");
 
@@ -409,7 +419,7 @@ pub async fn everything_holds_across_a_restart<H: Harness>(h: &H) {
         "acceptance"
     );
     let err = store
-        .advance(C, None, &pos.at(false, 3, BASE + 1))
+        .advance(C, None, &pos.at(false, 3, BASE + 1), EVIDENCE)
         .await
         .expect_err("still a compare-and-set");
     assert!(matches!(err, PinError::Moved { .. }), "{err:?}");
@@ -444,7 +454,7 @@ pub async fn a_fault_is_an_error_never_absence<H: Harness>(h: &H) {
     );
     assert!(
         store
-            .advance(B, Some(&base), &pos.at(false, 4, BASE + 1))
+            .advance(B, Some(&base), &pos.at(false, 4, BASE + 1), EVIDENCE)
             .await
             .is_err()
     );
@@ -455,7 +465,12 @@ pub async fn a_fault_is_an_error_never_absence<H: Harness>(h: &H) {
             .await
             .is_err()
     );
-    assert!(store.accept(&pos.pg, &proof, &envelope).await.is_err());
+    assert!(
+        store
+            .accept(&pos.pg, &proof, &envelope, &pos.key())
+            .await
+            .is_err()
+    );
     h.fault(&store, false);
 
     assert_eq!(
@@ -500,9 +515,18 @@ pub async fn an_acceptance_is_kept_once_per_principal<H: Harness>(h: &H) {
     );
     let ((p, pe), (q, qe)) = (one.proof(2, BASE), one.proof(4, BASE));
     assert!(store.accepted(&one.pg).await.expect("reads").is_empty());
-    store.accept(&one.pg, &p, &pe).await.expect("accepts");
-    store.accept(&one.pg, &p, &pe).await.expect("again");
-    store.accept(&one.pg, &q, &qe).await.expect("accepts");
+    store
+        .accept(&one.pg, &p, &pe, &one.key())
+        .await
+        .expect("accepts");
+    store
+        .accept(&one.pg, &p, &pe, &one.key())
+        .await
+        .expect("again");
+    store
+        .accept(&one.pg, &q, &qe, &one.key())
+        .await
+        .expect("accepts");
     let kept = store.accepted(&one.pg).await.expect("reads");
     assert_eq!(kept.len(), 2, "once each: {kept:?}");
     assert!(kept.contains(&p) && kept.contains(&q));

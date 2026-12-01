@@ -110,7 +110,13 @@ impl VerifierStore for MemPins {
         Ok(self.at.lock().expect("at").get(pg).cloned())
     }
 
-    async fn advance(&self, url: &str, from: Option<&Pinned>, to: &Pinned) -> Result<(), PinError> {
+    async fn advance(
+        &self,
+        url: &str,
+        from: Option<&Pinned>,
+        to: &Pinned,
+        _evidence: &[u8],
+    ) -> Result<(), PinError> {
         self.writable()?;
         let mut at = self.at.lock().expect("at");
         // Compare and set, and nothing else: the store holds no chain, so
@@ -178,6 +184,7 @@ impl VerifierStore for MemPins {
         pg: &cyphr::PrincipalGenesis,
         proof: &Resync,
         _envelope: &[u8],
+        _key: &cyphr::Key,
     ) -> Result<(), PinError> {
         self.writable()?;
         let mut proofs = self.proofs.lock().expect("proofs");

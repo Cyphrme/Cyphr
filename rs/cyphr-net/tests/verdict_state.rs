@@ -65,7 +65,7 @@ async fn a_peer_key_with_a_noted_revoke_does_not_pin() {
 
     let store = MemPins::default();
     store
-        .note_death(&d.tmb, Cutoff(CLOCK_AT - 10))
+        .note_death(&d.tmb, Cutoff(CLOCK_AT - 10), &[])
         .await
         .expect("noted");
     let err = pin(&addr(), &host, &store, fixed_clock)
@@ -110,7 +110,7 @@ async fn a_peer_key_with_a_noted_revoke_signs_no_heads() {
         .expect("control: before the revoke is noted the head is read");
 
     store
-        .note_death(&d.tmb, Cutoff(CLOCK_AT - 10))
+        .note_death(&d.tmb, Cutoff(CLOCK_AT - 10), &[])
         .await
         .expect("noted");
     let failure = ask().await.expect_err("a revoked key signs no head");
@@ -253,7 +253,7 @@ async fn an_accepted_proof_survives_a_restart() {
     assert_eq!(before.accepted(&pg).await.expect("reads"), kept);
 
     before
-        .note_death(&k1.tmb, Cutoff(CUTOFF))
+        .note_death(&k1.tmb, Cutoff(CUTOFF), &[])
         .await
         .expect("noted");
     let after = before.restarted();

@@ -429,12 +429,15 @@ impl Record {
             // (SPEC 15.9).
             let on_chain = (0..held.principal.commit_count())
                 .find(|&i| pr_at(&held.principal, i).as_ref() == Some(&resync.id));
-            let verified = if before {
-                true
+            // The key the proof's signature verifies under, read where the
+            // proof names it: kept with the proof, so a store re-verifies.
+            let signer: Option<Key> = if before {
+                None
             } else if let Some(at) = on_chain {
                 held.principal
                     .key_at_position(&resync.tmb, at as u64)
-                    .is_some_and(|key| cyphr::resync::verify_resync(pop, key).is_ok())
+                    .filter(|key| cyphr::resync::verify_resync(pop, key).is_ok())
+                    .cloned()
             } else {
                 // A commit on a rival line: the entries up to it, replayed.
                 let prefix = replayed.iter().find_map(|(height, entries, h)| {
@@ -447,15 +450,20 @@ impl Record {
                         Ok(state) => state
                             .principal
                             .key_at_position(&resync.tmb, (entries.len() as u64).saturating_sub(1))
-                            .is_some_and(|key| cyphr::resync::verify_resync(pop, key).is_ok()),
-                        Err(_) => false,
+                            .filter(|key| cyphr::resync::verify_resync(pop, key).is_ok())
+                            .cloned(),
+                        Err(_) => None,
                     },
-                    None => false,
+                    None => None,
                 }
             };
+            let verified = before || signer.is_some();
             if verified {
-                if !before {
-                    store.accept(&self.id, &resync).await?;
+                if let Some(key) = &signer {
+                    let envelope = serde_json::to_vec(pop).map_err(|e| {
+                        PinError::Store(format!("the proof is not serializable: {e}"))
+                    })?;
+                    store.accept(&self.id, &resync, &envelope, key).await?;
                     accepted.push(resync.clone());
                 }
                 if !out.verified.contains(&resync.id) {

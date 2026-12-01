@@ -52,7 +52,13 @@ impl VerifierStore for DemoStore {
         Ok(held(&self.at)?.get(pg).cloned())
     }
 
-    async fn advance(&self, url: &str, from: Option<&Pinned>, to: &Pinned) -> Result<(), PinError> {
+    async fn advance(
+        &self,
+        url: &str,
+        from: Option<&Pinned>,
+        to: &Pinned,
+        _evidence: &[u8],
+    ) -> Result<(), PinError> {
         let mut at = held(&self.at)?;
         if at.get(&to.pg) != from {
             return Err(PinError::Moved {
@@ -73,7 +79,12 @@ impl VerifierStore for DemoStore {
         Ok(held(&self.deaths)?.get(&tmb.to_b64()).copied())
     }
 
-    async fn note_death(&self, tmb: &coz::Thumbprint, cutoff: Cutoff) -> Result<(), PinError> {
+    async fn note_death(
+        &self,
+        tmb: &coz::Thumbprint,
+        cutoff: Cutoff,
+        _envelope: &[u8],
+    ) -> Result<(), PinError> {
         let mut deaths = held(&self.deaths)?;
         let kept = deaths.entry(tmb.to_b64()).or_insert(cutoff);
         *kept = kept.earliest(cutoff);
@@ -84,7 +95,13 @@ impl VerifierStore for DemoStore {
         Ok(held(&self.proofs)?.get(pg).cloned().unwrap_or_default())
     }
 
-    async fn accept(&self, pg: &cyphr::PrincipalGenesis, proof: &Resync) -> Result<(), PinError> {
+    async fn accept(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+        proof: &Resync,
+        _envelope: &[u8],
+        _key: &cyphr::Key,
+    ) -> Result<(), PinError> {
         let mut proofs = held(&self.proofs)?;
         let kept = proofs.entry(pg.clone()).or_default();
         if !kept.contains(proof) {

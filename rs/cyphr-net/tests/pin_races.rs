@@ -94,14 +94,20 @@ impl VerifierStore for Gate {
         read
     }
 
-    async fn advance(&self, url: &str, from: Option<&Pinned>, to: &Pinned) -> Result<(), PinError> {
+    async fn advance(
+        &self,
+        url: &str,
+        from: Option<&Pinned>,
+        to: &Pinned,
+        evidence: &[u8],
+    ) -> Result<(), PinError> {
         let armed = self.armed.load(Ordering::SeqCst);
         let winner = self.winner.lock().expect("winner").clone();
         let is_winner = winner.as_deref() == Some(url);
         if armed && !is_winner && !self.loser_waited.swap(true, Ordering::SeqCst) {
             let _ = tokio::time::timeout(Duration::from_secs(5), self.done.notified()).await;
         }
-        let out = self.inner.advance(url, from, to).await;
+        let out = self.inner.advance(url, from, to, evidence).await;
         if armed && is_winner && !self.winner_done.swap(true, Ordering::SeqCst) {
             self.done.notify_one();
         }
@@ -134,8 +140,9 @@ impl VerifierStore for Gate {
         pg: &PrincipalGenesis,
         proof: &Resync,
         envelope: &[u8],
+        key: &cyphr::Key,
     ) -> Result<(), PinError> {
-        self.inner.accept(pg, proof, envelope).await
+        self.inner.accept(pg, proof, envelope, key).await
     }
 }
 

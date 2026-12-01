@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::heads::*;
 use super::record::*;
 use super::verdict::*;
-use super::{PinnedPeer, VerifierStore};
+use super::{PinError, PinnedPeer, VerifierStore};
 use crate::connector::Connector;
 use crate::patch::{PatchFailure, percent_encode_query_value};
 use crate::peer::PeerFailure;
@@ -119,7 +119,8 @@ pub(super) async fn pull_revokes<C: Connector, S: VerifierStore>(
     for revoke in found {
         // Every Coz-valid revoke is accepted; the first of a key sets its
         // cutoff at our own receipt time, and later ones change nothing.
-        if let Err(fault) = pins.note_death(&revoke.tmb, Cutoff((record.clock)())).await {
+        let received = Cutoff((record.clock)());
+        if let Err(fault) = note_revoke(pins, &revoke, received).await {
             outcome.standing = PeerStanding::Failed(PeerFailure::Pin(fault));
             return;
         }
@@ -182,4 +183,15 @@ pub(super) fn verify_served(
             Err(failure) => rejected.push(failure),
         }
     }
+}
+
+/// Hand the store a verified revoke as it was received, to note the death.
+pub(super) async fn note_revoke(
+    pins: &impl VerifierStore,
+    revoke: &RevokedKey,
+    cutoff: Cutoff,
+) -> Result<(), PinError> {
+    let envelope = serde_json::to_vec(&revoke.envelope)
+        .map_err(|e| PinError::Store(format!("the revoke is not serializable: {e}")))?;
+    pins.note_death(&revoke.tmb, cutoff, &envelope).await
 }

@@ -80,11 +80,11 @@ pub async fn import_bundle(
             if first {
                 record.dead.insert(revoke.tmb.to_b64(), cutoff.0);
             }
-            let tmb = revoke.tmb.clone();
+            let noted = note_revoke(store, &revoke, cutoff).await;
             if first {
                 report.revoked.push(revoke);
             }
-            store.note_death(&tmb, cutoff).await?;
+            noted?;
         }
         if let Some(outcome) = report.peers.first_mut() {
             outcome.rejected_revokes.extend(rejected);
