@@ -75,7 +75,7 @@ async fn the_index_holds_what_the_engine_retained_revoked_and_resynced() {
 
     let dead = &rig.keys[0];
     assert_eq!(ix.death_count().await.expect("count"), 0);
-    e.record_revoke(&revoke_of(dead, NOW + 50), NOW + 300)
+    e.record_revoke_json(&revoke_of(dead, NOW + 50), NOW + 300)
         .await
         .expect("revoke");
     let (cutoff, record) = ix
@@ -92,6 +92,8 @@ async fn the_index_holds_what_the_engine_retained_revoked_and_resynced() {
 
     assert!(ix.resyncs(&rig.id).await.expect("rows").is_empty());
     let pop = pop_over(&rig.golden, &l[1].pr_tagged().expect("pr"), NOW + 400);
-    e.submit_resync(&rig.id, &pop, &[]).await.expect("resync");
+    e.submit_resync_json(&rig.id, &pop, &[])
+        .await
+        .expect("resync");
     assert_eq!(ix.resyncs(&rig.id).await.expect("rows").len(), 1);
 }

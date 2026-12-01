@@ -12,6 +12,8 @@
 //! over the in-memory logs a log never outlives its principal's replay,
 //! so there is nothing for a kept state to resume.
 
+mod common;
+use common::EngineJson as _;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
@@ -452,7 +454,9 @@ async fn run(ops: Vec<Op>) {
                 // Received between this op's time and the next's.
                 let evidence = naked_revoke(&kp(REVOKED[k]), now);
                 for e in [&kept, &cold] {
-                    e.record_revoke(&evidence, now + 5).await.expect("revoke");
+                    e.record_revoke_json(&evidence, now + 5)
+                        .await
+                        .expect("revoke");
                 }
                 continue;
             },
@@ -556,7 +560,7 @@ async fn a_naked_revoke_leaves_every_kept_state_kept() {
     let (e, _dir) = engine(8, false);
     let mut w = history(&e, 3).await;
     for (i, name) in ["bob", "key_a"].into_iter().enumerate() {
-        e.record_revoke(&naked_revoke(&kp(name), NOW + 110), NOW + 115)
+        e.record_revoke_json(&naked_revoke(&kp(name), NOW + 110), NOW + 115)
             .await
             .expect("revoke");
         assert!(
@@ -849,7 +853,9 @@ async fn a_held_action_sent_again_after_its_signer_was_retired_is_a_no_op() {
         w.submit(&e, &action).await.expect("the action is held");
         if revoked {
             let evidence = naked_revoke(&kp("key_a"), NOW + 100);
-            e.record_revoke(&evidence, NOW + 120).await.expect("revoke");
+            e.record_revoke_json(&evidence, NOW + 120)
+                .await
+                .expect("revoke");
         } else {
             let (next, bundle) = w.toggle("key_a", removed_at).await.expect("delete key_a");
             w.submit(&e, &bundle).await.expect("the removing commit");

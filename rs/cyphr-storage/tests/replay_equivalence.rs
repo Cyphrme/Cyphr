@@ -8,8 +8,10 @@
 //! replay (root `AGENTS.md` I1: the blob store is the only source of
 //! truth).
 
+mod common;
 use std::path::PathBuf;
 
+use common::EngineJson as _;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::StateDigest;
 use cyphr::replay::{StoredCoz, WireBundle, replay_held};
@@ -1776,7 +1778,7 @@ async fn stored_actions_are_judged_at_their_own_now() {
     let (_, sig, _) = golden.sign(&revoke_pay);
     // Received at its own `now`: the cutoff is the receipt time.
     engine
-        .record_revoke(
+        .record_revoke_json(
             &serde_json::json!({
             "pay": revoke_pay,
             "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -1958,7 +1960,7 @@ async fn a_revoke_rejudges_no_held_action() {
     });
     let (_, sig, _) = golden.sign(&revoke_pay);
     engine
-        .record_revoke(
+        .record_revoke_json(
             &serde_json::json!({
                 "pay": revoke_pay,
                 "sig": Base64UrlUnpadded::encode_string(&sig),

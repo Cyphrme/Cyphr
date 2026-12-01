@@ -111,7 +111,7 @@ async fn fork_state_answers_survive_restart_and_index_loss() {
     for p in l.iter().chain(&r) {
         let _ = submit(&rig, &e, &last(p)).await;
     }
-    e.record_revoke(&revoke_of(dead, NOW + 50), NOW + 300)
+    e.record_revoke_json(&revoke_of(dead, NOW + 50), NOW + 300)
         .await
         .expect("revoke");
     let in_error = answers(&rig, &e, dead).await;
@@ -129,7 +129,7 @@ async fn fork_state_answers_survive_restart_and_index_loss() {
 
     let pop = pop_over(&rig.golden, &l[1].pr_tagged().expect("pr"), NOW + 400);
     rebuilt
-        .submit_resync(&rig.id, &pop, &[])
+        .submit_resync_json(&rig.id, &pop, &[])
         .await
         .expect("resync");
     let settled = answers(&rig, &rebuilt, dead).await;

@@ -145,7 +145,7 @@ async fn takeover(rig: &Rig, e: &Engine, now: i64) -> Result<(), EngineError> {
     let mut evil = rig.states[1].fork().await.expect("fork");
     delete_key(&mut evil, k, &rig.golden, now).await;
     let pop = pop_over(k, &evil.pr_tagged().expect("pr"), now + 1);
-    e.submit_resync(&rig.id, &pop, &[last(&evil)])
+    e.submit_resync_json(&rig.id, &pop, &[last(&evil)])
         .await
         .map(|_| ())
 }
@@ -182,7 +182,7 @@ async fn a_naked_revoked_key_is_cut_off_at_the_receipt() {
     let e = rig.fed(1).await;
     let k = &rig.keys[0];
     let wrt = NOW + 500;
-    e.record_revoke(&naked_revoke(k, wrt), wrt)
+    e.record_revoke_json(&naked_revoke(k, wrt), wrt)
         .await
         .expect("naked revoke recorded");
 
@@ -234,7 +234,7 @@ async fn a_node_that_learns_the_revoke_first_still_applies_the_keys_earlier_comm
     let rig = Rig::new(2).await;
     let e = rig.fed(1).await;
     let k = &rig.keys[0];
-    e.record_revoke(&naked_revoke(k, wall()), wall())
+    e.record_revoke_json(&naked_revoke(k, wall()), wall())
         .await
         .expect("the revoke arrives first");
     let mut earlier = rig.states[1].fork().await.expect("fork");

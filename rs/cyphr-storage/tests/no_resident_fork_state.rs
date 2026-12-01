@@ -99,11 +99,11 @@ async fn counts_after(n: usize) -> (usize, usize, usize) {
             let _ = sub(b).await;
         }
         let victim = fresh_kp();
-        e.record_revoke(&revoke_of(&victim, now + 50), now + 300)
+        e.record_revoke_json(&revoke_of(&victim, now + 50), now + 300)
             .await
             .expect("revoke");
         let pop = pop_over(&k, &l_tip.pr_tagged().expect("pr"), now + 400);
-        e.submit_resync(&id, &pop, &[]).await.expect("resync");
+        e.submit_resync_json(&id, &pop, &[]).await.expect("resync");
     }
     (
         e.resident_branches(),

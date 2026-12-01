@@ -13,10 +13,12 @@
 //! engine write: commits, retained rivals, fork resolution (promotion),
 //! replays.
 
+mod common;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use common::EngineJson as _;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::Principal;
 use cyphr::replay::WireBundle;
@@ -640,7 +642,7 @@ async fn run(ops: &[Op], fail_at: Option<usize>) -> Outcome {
         let before = rig.events.lock().expect("log").len();
         assert!(
             matches!(
-                rig.e.record_revoke(&revoke_evidence(), T0).await,
+                rig.e.record_revoke_json(&revoke_evidence(), T0).await,
                 Err(cyphr_storage::engine::EngineError::DurabilityLost(_))
             ),
             "a failed engine refuses a revoke"
@@ -813,7 +815,7 @@ fn a_held_statement_survives_a_power_cut() {
 fn a_revoke_record_is_durable_before_it_is_visible() {
     drive(async {
         let (e, blobs, events) = engine();
-        e.record_revoke(&revoke_evidence(), T0)
+        e.record_revoke_json(&revoke_evidence(), T0)
             .await
             .expect("revoke");
         let log = events.lock().expect("log");
