@@ -319,9 +319,13 @@ async fn browser_session_is_bound_to_its_key() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["payload"]["binding"], "key");
     assert_eq!(
-        answer["payload"]["key"],
+        answer["payload"]["tmb"],
         golden_signer().tmb().to_b64(),
         "the key the session is bound to"
+    );
+    assert!(
+        answer["payload"].get("key").is_none(),
+        "a key reference is `tmb`, not `key`: {answer}"
     );
 
     let noise = session(&state, addr, &pr).await;
