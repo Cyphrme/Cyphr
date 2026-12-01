@@ -63,7 +63,11 @@ async fn a_removed_key_cannot_backdate_a_proof_of_a_later_state() {
     let control = record
         .asserted(&[proof(&pr_with_key, before_removal)], &[], &[])
         .await;
-    assert_eq!(control.verified, [pr_with_key.clone()], "active in that state");
+    assert_eq!(
+        control.verified.as_slice(),
+        std::slice::from_ref(&pr_with_key),
+        "active in that state"
+    );
 
     let backdated = record
         .asserted(&[proof(&pr_after, before_removal)], &[], &[])
