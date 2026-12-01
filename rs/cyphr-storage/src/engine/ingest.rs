@@ -1059,9 +1059,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     && bundle_czds(bundle)
                         .is_ok_and(|czds| czds.iter().all(|c| principal.has_included(c)))
             } else {
-                self.is_already_stored(principal_id, bundle)
-                    .await
-                    .unwrap_or(false)
+                self.is_already_stored(principal_id, bundle).await?
             };
             if !repeat {
                 self.refuse_dead(bundle).await?;

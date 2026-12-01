@@ -3,11 +3,12 @@
 //! answer: the sender is not told the bundle's protocol refusal, and an
 //! authenticated rival is not dropped, because a read failed.
 //!
-//! The seam is an indexer whose `branches` read fails while armed.
+//! The seam is an indexer whose `branches` read fails once, at the n-th read
+//! after it is armed, so each site that reads the retained rows is covered.
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cyphr::PrincipalGenesis;
 use cyphr::revoke::Cutoff;
@@ -23,10 +24,18 @@ mod common;
 
 use common::*;
 
-/// Fails every `branches` read once armed.
+/// Fails the `fault_at`-th `branches` read counted from the last arming
+/// (`fault_at` 0: never).
 struct BranchesFaultOnce {
     inner: MemoryIndexer,
-    armed: Arc<AtomicBool>,
+    fault_at: Arc<AtomicUsize>,
+    reads: AtomicUsize,
+}
+
+impl BranchesFaultOnce {
+    fn reads_reset(&self) {
+        self.reads.store(0, Ordering::SeqCst);
+    }
 }
 
 impl Indexer for BranchesFaultOnce {
@@ -92,7 +101,8 @@ impl Indexer for BranchesFaultOnce {
         &self,
         id: &PrincipalGenesis,
     ) -> impl Future<Output = Result<Vec<BranchRow>, IndexerError>> + Send {
-        let fail = self.armed.load(Ordering::SeqCst);
+        let at = self.fault_at.load(Ordering::SeqCst);
+        let fail = at != 0 && self.reads.fetch_add(1, Ordering::SeqCst) + 1 == at;
         let inner = self.inner.branches(id);
         async move {
             if fail {
@@ -211,25 +221,25 @@ impl IndexerWrite for BranchesFaultOnce {
     }
 }
 
-/// Control: unarmed, the rival is refused as the fork it is.
-/// Fault: armed, the refusal is the store's fault.
-async fn submit_rival(fault: bool) -> Result<(), EngineError> {
+/// Submit a rival to a forked-over principal with the `fault_at`-th retained
+/// read failing (0: none).
+async fn submit_rival(fault_at: usize) -> Result<(), EngineError> {
     let rig = Rig::new(3).await;
-    let armed = Arc::new(AtomicBool::new(false));
-    let e = StorageEngine::new(
-        MemoryBlobStore::new(),
-        BranchesFaultOnce {
-            inner: MemoryIndexer::new(),
-            armed: armed.clone(),
-        },
-    );
+    let cell = Arc::new(AtomicUsize::new(0));
+    let indexer = BranchesFaultOnce {
+        inner: MemoryIndexer::new(),
+        fault_at: cell.clone(),
+        reads: AtomicUsize::new(0),
+    };
+    let e = StorageEngine::new(MemoryBlobStore::new(), indexer);
     for s in &rig.states[..3] {
         e.submit_commit(&rig.id, Some(rig.genesis.clone()), &last(s))
             .await
             .expect("canonical");
     }
     let rival = rig.line(1, 1, NOW + 100).await;
-    armed.store(fault, Ordering::SeqCst);
+    e.indexer().reads_reset();
+    cell.store(fault_at, Ordering::SeqCst);
     e.submit_commit(&rig.id, Some(rig.genesis.clone()), &last(&rival[0]))
         .await
         .map(|_| ())
@@ -239,18 +249,22 @@ async fn submit_rival(fault: bool) -> Result<(), EngineError> {
 async fn a_rival_is_refused_as_a_fork_without_a_fault() {
     assert!(
         matches!(
-            submit_rival(false).await,
+            submit_rival(0).await,
             Err(EngineError::Protocol(cyphr::Error::CommitMismatch))
         ),
         "the control"
     );
 }
 
+/// The first read of the retained rows is the repeat check, the second the
+/// signer check: a fault at either is the write's error.
 #[tokio::test]
-async fn a_fault_reading_the_retained_keys_is_the_writes_error() {
-    let answer = submit_rival(true).await;
-    assert!(
-        matches!(&answer, Err(e) if e.is_store_fault()),
-        "the fault was answered as a protocol refusal: {answer:?}"
-    );
+async fn a_fault_reading_the_retained_rows_is_the_writes_error() {
+    for at in [1, 2] {
+        let answer = submit_rival(at).await;
+        assert!(
+            matches!(&answer, Err(e) if e.is_store_fault()),
+            "a fault at read {at} was answered as a refusal: {answer:?}"
+        );
+    }
 }

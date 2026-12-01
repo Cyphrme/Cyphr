@@ -833,14 +833,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal_id: &PrincipalGenesis,
         refusal: EngineError,
     ) -> EngineError {
-        if matches!(refusal, EngineError::BranchLimit { .. })
-            && self.is_errored(principal_id).await.unwrap_or(false)
-        {
-            return EngineError::Errored {
-                principal_id: principal_id.clone(),
-            };
+        if !matches!(refusal, EngineError::BranchLimit { .. }) {
+            return refusal;
         }
-        refusal
+        // A fault reading the verdict is the answer, not "not in Error".
+        match self.is_errored(principal_id).await {
+            Ok(true) => EngineError::Errored {
+                principal_id: principal_id.clone(),
+            },
+            Ok(false) => refusal,
+            Err(fault) => fault,
+        }
     }
 
     /// Test a refused `bundle` as the extension of the rival line root
