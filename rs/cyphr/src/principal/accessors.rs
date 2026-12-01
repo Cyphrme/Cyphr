@@ -119,6 +119,18 @@ impl PrincipalState {
         self.key_timeline.active_at_position(tmb, position)
     }
 
+    /// The key `tmb` names, if it was active after the commit at
+    /// `position` (0-indexed): [`Self::key_ever_held`] filtered by
+    /// [`Self::key_active_at_position`].
+    ///
+    /// A resync proof's signer is judged by the state the proof names,
+    /// never by its signed date, which a signer controls (SPEC 15.9 on
+    /// backdating).
+    pub fn key_at_position(&self, tmb: &Thumbprint, position: u64) -> Option<&Key> {
+        self.key_ever_held(tmb)
+            .filter(|_| self.key_active_at_position(tmb, position))
+    }
+
     /// A key that a principal this one embeds has ever held under `tmb`,
     /// by the views of embedded principals this state holds (SPEC 10.3):
     /// the ones a verifier revealed or followed. `None` for a state that
