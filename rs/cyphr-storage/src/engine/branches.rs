@@ -1312,6 +1312,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// as the line to any tip on it. `None` when no held commit takes it,
     /// or the line never reaches `target`. Caller holds the principal's
     /// write lock.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn attach_line(
         &self,
         principal_id: &PrincipalGenesis,
