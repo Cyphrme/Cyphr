@@ -256,6 +256,11 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// by principal id and commit id: a commit's roots depend on its
     /// history alone, so an entry is exact for the commit that names it.
     roots_at: BoundedCache<(PrincipalGenesis, String), DerivedRoots>,
+    /// Principal states a search for a rival's fork point read, by principal
+    /// and the Principal Root of the last commit each folds: a bounded read
+    /// cache of what a replay of the stored chain derives (I1). A miss
+    /// replays from storage.
+    states: BoundedCache<(PrincipalGenesis, String), Arc<cyphr::Principal>>,
     /// Whether a record sync has failed, and the gate that orders syncs
     /// ([`Self::persist_record`]).
     durability: Durability,
@@ -315,6 +320,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             stored_bytes: std::sync::atomic::AtomicU64::new(0),
             storage_ceiling: None,
             roots_at: BoundedCache::new(ROOTS_MEMO_CAPACITY),
+            states: BoundedCache::new(DEFAULT_KEPT_CAPACITY),
             durability: Durability::new(),
         }
     }
@@ -385,6 +391,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // The fork reads are a cache of the index, not of the logs, so they
         // are kept whatever the logs do.
         self.branches.resize_forks(capacity);
+        self.states = BoundedCache::new(capacity);
         self
     }
 
@@ -414,27 +421,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.counters.get(Counter::KeptHits)
     }
 
-    /// Retained rivals held in memory as a store: none. They are rows of the
-    /// index's branch table ([`Self::list_branches`] reads them); the one
-    /// structure the branch store keeps is the bounded fork-read cache
-    /// ([`Self::forks_cached`]), which is not a store and not counted.
+    /// How many principal states the rival search keeps now, at most the
+    /// kept-state capacity ([`Self::with_kept_states`]).
     #[cfg(any(test, feature = "test-utils"))]
-    pub fn resident_branches(&self) -> usize {
-        0
+    pub fn state_cache_len(&self) -> usize {
+        self.states.len()
     }
 
-    /// Keys in a death set held in memory: none. The cutoffs are rows of the
-    /// index's death table ([`Self::revoked_count`]).
+    /// States a rival's search read from the state cache instead of
+    /// replaying them, over this engine's lifetime.
     #[cfg(any(test, feature = "test-utils"))]
-    pub fn resident_deaths(&self) -> usize {
-        0
-    }
-
-    /// Resync proofs held in memory as a set: none. The asserted roots are
-    /// rows of the index's resync table.
-    #[cfg(any(test, feature = "test-utils"))]
-    pub fn resident_resyncs(&self) -> usize {
-        0
+    pub fn state_cache_hits(&self) -> u64 {
+        self.counters.get(Counter::StateCacheHits)
     }
 
     /// Uses of a stored principal that replayed its history because no

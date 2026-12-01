@@ -38,6 +38,23 @@ impl<K: Clone + Eq + std::hash::Hash, V: Clone> BoundedCache<K, V> {
         guard.0.get(key).cloned()
     }
 
+    /// How many entries are held now.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(super) fn len(&self) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .0
+            .len()
+    }
+
+    /// Forget every entry.
+    pub(super) fn clear(&self) {
+        let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        guard.0.clear();
+        guard.1.clear();
+    }
+
     /// Store `value` under `key`, evicting the oldest entry if over capacity.
     pub fn insert(&self, key: K, value: V) {
         let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
@@ -265,12 +282,15 @@ pub(super) enum Counter {
     CommitsReplayed,
     /// Commit records read from the index, ever.
     ChainRowsRead,
+    /// Principal states a rival's search found in the state cache instead
+    /// of replaying them.
+    StateCacheHits,
 }
 
 /// The engine's counters, each only ever added to.
 #[derive(Debug, Default)]
 pub(super) struct Counters {
-    cells: [std::sync::atomic::AtomicU64; 8],
+    cells: [std::sync::atomic::AtomicU64; 9],
 }
 
 impl Counters {

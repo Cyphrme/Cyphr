@@ -740,19 +740,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(false);
         }
         let stored = self.stored_entries(principal_id, None).await?;
-        let entries = &stored.entries;
-        let mut principal =
-            Self::principal_from_genesis(genesis, cyphr::eml::MemoryStorage::new()).await?;
-        let source = PinSource::stored();
+        let mut walk = None;
         let mut held = HeldCache::new();
-        for (position, (entry, pins)) in entries.iter().zip(&stored.pins).enumerate() {
+        for position in 0..stored.entries.len() {
             self.counters.bump(Counter::RetentionTrials);
             // Verified on a fork and never committed: the staged build is
             // dropped, and only its manifest is kept. The bundle is an
             // arrival, and passed the revoke gate as one
             // ([`StorageEngine::refuse_dead`], SPEC 6.4); the held history
             // below it is not judged again.
-            let mut candidate = principal.fork().await?;
+            let at = self
+                .state_after(principal_id, &genesis, &stored, position, &mut walk)
+                .await?;
+            let mut candidate = at.fork().await?;
             // The rival is authenticated against the tips held now (R3),
             // and its manifest records them.
             if let Ok(embedded) = self
@@ -765,12 +765,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     .keep_branch(bundle, build.commit, &embedded)
                     .await
                     .map(|()| true);
-            }
-            // The last commit's own state is never a `pre` of a rival.
-            if position + 1 < entries.len() {
-                self.counters.bump(Counter::RetentionReplays);
-                self.replay_pinned(&mut principal, &source, entry, pins, position, EMBED_DEPTH)
-                    .await?;
             }
         }
         Ok(false)
@@ -821,14 +815,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(PairKept::No);
         }
         let stored = self.stored_entries(principal_id, None).await?;
-        let entries = &stored.entries;
-        let mut principal =
-            Self::principal_from_genesis(genesis.clone(), cyphr::eml::MemoryStorage::new()).await?;
-        let source = PinSource::stored();
+        let mut walk = None;
         let mut held = HeldCache::new();
-        for (position, (entry, pins)) in entries.iter().zip(&stored.pins).enumerate() {
+        for position in 0..stored.entries.len() {
             self.counters.bump(Counter::RetentionTrials);
-            let mut candidate = principal.fork().await?;
+            let at = self
+                .state_after(principal_id, genesis, &stored, position, &mut walk)
+                .await?;
+            let mut candidate = at.fork().await?;
             let Ok(root_embedded) = self
                 .follow_held(principal_id, &mut candidate, parent, &mut held)
                 .await
@@ -895,24 +889,29 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     .await?;
                 return Ok(PairKept::Kept);
             }
-            if position + 1 < entries.len() {
-                self.counters.bump(Counter::RetentionReplays);
-                self.replay_pinned(&mut principal, &source, entry, pins, position, EMBED_DEPTH)
-                    .await?;
-            }
         }
         Ok(PairKept::No)
     }
 
-    /// The principal after the first `through` commits of the stored chain,
-    /// replayed from `genesis` onto a private in-memory Commit Tree:
-    /// the state a commit at position `through` is verified against.
-    pub(super) async fn replay_prefix(
+    /// The principal after the first `through` commits of the stored chain
+    /// on a private in-memory Commit Tree: the state a commit at position
+    /// `through` is verified against.
+    ///
+    /// Read through the engine's bounded state cache, keyed by the
+    /// principal and the Principal Root of the last commit it folds
+    /// (empty for none): a hit replays nothing, a miss replays from the
+    /// nearest state `walk` holds below `through` (the genesis state when
+    /// it holds none) and keeps what it built. `walk` carries the last
+    /// state a caller stepped through, so a forward search over positions
+    /// replays each commit once.
+    pub(super) async fn state_after(
         &self,
+        principal_id: &PrincipalGenesis,
         genesis: &crate::Genesis,
         stored: &StoredChain,
         through: usize,
-    ) -> Result<cyphr::Principal, EngineError> {
+        walk: &mut Option<(usize, std::sync::Arc<cyphr::Principal>)>,
+    ) -> Result<std::sync::Arc<cyphr::Principal>, EngineError> {
         let (Some(entries), Some(pins)) =
             (stored.entries.get(..through), stored.pins.get(..through))
         else {
@@ -921,14 +920,36 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 stored.entries.len()
             )));
         };
-        let mut principal =
-            Self::principal_from_genesis(genesis.clone(), cyphr::eml::MemoryStorage::new()).await?;
+        let key = (
+            principal_id.clone(),
+            match through {
+                0 => String::new(),
+                n => stored.prs.get(n - 1).cloned().unwrap_or_default(),
+            },
+        );
+        if let Some(hit) = self.states.get(&key) {
+            self.counters.bump(Counter::StateCacheHits);
+            *walk = Some((through, hit.clone()));
+            return Ok(hit);
+        }
+        let (from, mut principal) = match walk.as_ref().filter(|(at, _)| *at <= through) {
+            Some((at, state)) => (*at, state.fork().await?),
+            None => (
+                0,
+                Self::principal_from_genesis(genesis.clone(), cyphr::eml::MemoryStorage::new())
+                    .await?,
+            ),
+        };
         let source = PinSource::stored();
-        for (position, (entry, pins)) in entries.iter().zip(pins).enumerate() {
+        for (position, (entry, pins)) in entries.iter().zip(pins).enumerate().skip(from) {
+            self.counters.bump(Counter::RetentionReplays);
             self.replay_pinned(&mut principal, &source, entry, pins, position, EMBED_DEPTH)
                 .await?;
         }
-        Ok(principal)
+        let state = std::sync::Arc::new(principal);
+        self.states.insert(key, state.clone());
+        *walk = Some((through, state.clone()));
+        Ok(state)
     }
 
     /// The retained line `rival` ends, replayed: the canonical prefix below
@@ -965,7 +986,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     })?,
             );
         }
-        let mut principal = self.replay_prefix(genesis, stored, upto).await?;
+        let mut principal = self
+            .state_after(principal_id, genesis, stored, upto, &mut None)
+            .await?
+            .fork()
+            .await?;
         let source = PinSource::stored();
         let mut line_commits = Vec::with_capacity(line.len());
         for (r, b) in line.iter().zip(&bundles) {
@@ -1228,28 +1253,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if line.is_empty() {
             return Ok(None);
         }
-        let source = PinSource::stored();
+        let mut walk = None;
         let mut held = HeldCache::new();
-        let mut principal =
-            Self::principal_from_genesis(genesis.clone(), cyphr::eml::MemoryStorage::new()).await?;
         for position in 0..=stored.entries.len() {
+            let at = self
+                .state_after(principal_id, genesis, stored, position, &mut walk)
+                .await?;
             if let Some(attached) = self
-                .try_line(
-                    principal_id,
-                    &principal,
-                    position as u64,
-                    line,
-                    target,
-                    &mut held,
-                )
+                .try_line(principal_id, &at, position as u64, line, target, &mut held)
                 .await?
             {
                 return Ok(Some(attached));
-            }
-            if let Some((entry, pins)) = stored.entries.get(position).zip(stored.pins.get(position))
-            {
-                self.replay_pinned(&mut principal, &source, entry, pins, position, EMBED_DEPTH)
-                    .await?;
             }
         }
         for rival in rivals {

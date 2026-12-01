@@ -328,6 +328,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub(super) async fn rebuild_pass(&self, replay: bool) -> Result<RebuildReport, EngineError> {
         self.kept.clear();
         self.branches.clear_forks();
+        self.states.clear();
         self.rebuild_pass_on(&self.indexer, replay).await
     }
 
