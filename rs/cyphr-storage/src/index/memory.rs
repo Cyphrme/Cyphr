@@ -43,6 +43,10 @@ struct MemoryState {
     deaths: HashMap<String, (Cutoff, Blake3Hash)>,
     /// Resync proofs held per principal.
     resyncs: HashMap<PrincipalGenesis, Vec<ResyncRow>>,
+    /// What each verifier URL is pinned to.
+    pins: HashMap<String, PinRow>,
+    /// How far each principal's chain was verified.
+    positions: HashMap<PrincipalGenesis, PositionRow>,
 }
 
 /// The digest holders and PG aliases one indexed commit contributed.
@@ -310,6 +314,25 @@ impl Indexer for MemoryIndexer {
             rows.sort_by_key(|r| r.pr.to_string());
             Ok(rows)
         }
+    }
+
+    async fn pin_of(&self, url: &str) -> Result<Option<PinRow>, IndexerError> {
+        let state = self
+            .state
+            .read()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        Ok(state.pins.get(url).cloned())
+    }
+
+    async fn position_of(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> Result<Option<PositionRow>, IndexerError> {
+        let state = self
+            .state
+            .read()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        Ok(state.positions.get(principal_id).cloned())
     }
 }
 
@@ -593,6 +616,8 @@ impl IndexerWrite for MemoryIndexer {
         state.branches.clear();
         state.deaths.clear();
         state.resyncs.clear();
+        state.pins.clear();
+        state.positions.clear();
         Ok(())
     }
 
@@ -681,6 +706,34 @@ impl IndexerWrite for MemoryIndexer {
         let rows = state.resyncs.entry(principal_id.clone()).or_default();
         rows.retain(|r| r.pr != row.pr);
         rows.push(row.clone());
+        Ok(())
+    }
+
+    async fn keep_pin(
+        &self,
+        url: &str,
+        row: &PinRow,
+        _token: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        state.pins.insert(url.to_owned(), row.clone());
+        Ok(())
+    }
+
+    async fn keep_position(
+        &self,
+        principal_id: &PrincipalGenesis,
+        row: &PositionRow,
+        _token: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        state.positions.insert(principal_id.clone(), row.clone());
         Ok(())
     }
 }

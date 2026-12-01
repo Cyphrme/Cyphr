@@ -777,6 +777,27 @@ impl Indexer for FailsAfterClear {
     > + Send {
         self.inner.resyncs(id)
     }
+
+    fn pin_of(
+        &self,
+        url: &str,
+    ) -> impl std::future::Future<
+        Output = Result<Option<cyphr_storage::index::PinRow>, cyphr_storage::index::IndexerError>,
+    > + Send {
+        self.inner.pin_of(url)
+    }
+
+    fn position_of(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<cyphr_storage::index::PositionRow>,
+            cyphr_storage::index::IndexerError,
+        >,
+    > + Send {
+        self.inner.position_of(id)
+    }
 }
 
 impl cyphr_storage::index::IndexerWrite for FailsAfterClear {
@@ -887,6 +908,26 @@ impl cyphr_storage::index::IndexerWrite for FailsAfterClear {
     ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
     {
         self.inner.keep_resync(id, row, token)
+    }
+
+    fn keep_pin(
+        &self,
+        url: &str,
+        row: &cyphr_storage::index::PinRow,
+        token: &cyphr_storage::index::DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
+    {
+        self.inner.keep_pin(url, row, token)
+    }
+
+    fn keep_position(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        row: &cyphr_storage::index::PositionRow,
+        token: &cyphr_storage::index::DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
+    {
+        self.inner.keep_position(id, row, token)
     }
 }
 

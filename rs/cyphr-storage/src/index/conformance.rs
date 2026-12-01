@@ -1223,6 +1223,81 @@ pub async fn resyncs_are_kept_per_principal_and_asserted_root<I: Indexer + Index
     assert!(fresh.resyncs(&alice).await.expect("rows").is_empty());
 }
 
+/// Pins are held per URL and positions per principal, each the last row
+/// written; a URL or principal never written has none; `clear` empties
+/// both tables.
+pub async fn pins_and_positions_are_held_as_last_written<I: Indexer + IndexerWrite>(fresh: &I) {
+    let token = DeriveToken::for_conformance_tests();
+    let (alice, bob) = (pid("alice"), pid("bob"));
+    let (a, b) = ("https://a.example", "https://b.example");
+    assert_eq!(fresh.pin_of(a).await.expect("reads"), None);
+    assert_eq!(fresh.position_of(&alice).await.expect("reads"), None);
+
+    let pin = |pg: Option<&PrincipalGenesis>, seq: u64| PinRow {
+        pg: pg.cloned(),
+        seq,
+        record: death_record(seq as i64),
+    };
+    let position = |seq: u64, height: u64, now: i64| PositionRow {
+        seq,
+        height,
+        tip: vec![
+            tagged_digest(&format!("tip-{height}"))
+                .parse()
+                .expect("tagged"),
+        ],
+        latest_now: now,
+        record: death_record(seq as i64),
+    };
+    fresh
+        .keep_pin(a, &pin(Some(&alice), 1), &token)
+        .await
+        .expect("keep");
+    fresh
+        .keep_pin(b, &pin(Some(&bob), 1), &token)
+        .await
+        .expect("keep");
+    fresh
+        .keep_pin(a, &pin(None, 2), &token)
+        .await
+        .expect("forgotten");
+    assert_eq!(
+        fresh.pin_of(a).await.expect("reads"),
+        Some(pin(None, 2)),
+        "the last row"
+    );
+    assert_eq!(
+        fresh.pin_of(b).await.expect("reads"),
+        Some(pin(Some(&bob), 1)),
+        "per URL"
+    );
+
+    fresh
+        .keep_position(&alice, &position(1, 2, 10), &token)
+        .await
+        .expect("keep");
+    fresh
+        .keep_position(&bob, &position(1, 5, 11), &token)
+        .await
+        .expect("keep");
+    fresh
+        .keep_position(&alice, &position(2, 3, 12), &token)
+        .await
+        .expect("keep");
+    assert_eq!(
+        fresh.position_of(&alice).await.expect("reads"),
+        Some(position(2, 3, 12))
+    );
+    assert_eq!(
+        fresh.position_of(&bob).await.expect("reads"),
+        Some(position(1, 5, 11))
+    );
+
+    fresh.clear(&token).await.expect("clear");
+    assert_eq!(fresh.pin_of(b).await.expect("reads"), None);
+    assert_eq!(fresh.position_of(&alice).await.expect("reads"), None);
+}
+
 /// Every function in this module on a fresh indexer from `fresh`, which
 /// also returns a guard (a temp directory, say) held for the call. A
 /// function added to this module is listed here, once, so no backend's
@@ -1260,4 +1335,5 @@ pub async fn run_all<I: Indexer + IndexerWrite, G>(fresh: impl Fn() -> (I, G)) {
     paging_is_independent_of_the_page_size(&fresh().0, 7, 3).await;
     branches_are_kept_per_principal_and_dropped_by_id(&fresh().0).await;
     resyncs_are_kept_per_principal_and_asserted_root(&fresh().0).await;
+    pins_and_positions_are_held_as_last_written(&fresh().0).await;
 }
