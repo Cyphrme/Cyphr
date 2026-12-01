@@ -639,8 +639,19 @@ impl std::ops::Deref for VerifiedCoz {
 /// Returns `None` for an unrecognized algorithm, matching the underlying
 /// primitives' own idiom.
 pub fn compute_czd(pay_json: &[u8], sig: &[u8], alg: &str) -> Option<Czd> {
-    let cad = coz::canonical_hash_for_alg(pay_json, alg, None)?;
+    let cad = compute_cad(pay_json, alg)?;
     coz::czd_for_alg(&cad, sig, alg)
+}
+
+/// Compute a pay's `cad` (canonical hash) under a signing algorithm.
+///
+/// The one place a cad is computed from payload bytes; [`compute_czd`]
+/// calls it, so the two cannot disagree. Canonicalization strips
+/// whitespace and keeps field order (a signature covers that order), so
+/// the result is invariant to whitespace only. Returns `None` for an
+/// unrecognized algorithm.
+pub fn compute_cad(pay_json: &[u8], alg: &str) -> Option<coz::Cad> {
+    coz::canonical_hash_for_alg(pay_json, alg, None)
 }
 
 /// The one signature check, and the only caller of `coz::verify_json`:
