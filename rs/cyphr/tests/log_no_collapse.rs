@@ -188,13 +188,15 @@ async fn honest_proofs_of_a_late_family_still_verify() {
 }
 
 /// Control, a family retired and then resumed. Its leaves are null from
-/// `retired` to `resumed`, and all-null subtrees of different lengths share
-/// one digest, so the family's peaks (old ones, when the old size falls in
-/// the gap) can be equal null digests. The rule must refuse none of its
-/// honest inclusion or consistency proof. The engine cannot build a proof
-/// that opens a null subtree in the middle of a log (it stores none), so
-/// those cases are skipped and the count of proofs that were built and
-/// checked is asserted instead.
+/// `retired` to `resumed`. A principal root carries a family only while it
+/// is active, so an old root a certificate can pin has the family's last
+/// leaf present; consistency is checked from those old sizes only. From an
+/// old size inside the gap the old root's last leaf is null and its peaks
+/// can be equal null digests, which the rule refuses; no principal root pins
+/// such a root. Every inclusion proof of a present leaf is checked. The
+/// engine cannot build a proof that opens a null subtree in the middle of a
+/// log (it stores none), so those cases are skipped and the count of proofs
+/// built and checked is asserted instead.
 #[tokio::test]
 async fn honest_proofs_of_a_retired_then_resumed_family_still_verify() {
     let sha512 = hash_alg_to_u64(HashAlg::Sha512);
@@ -235,7 +237,7 @@ async fn honest_proofs_of_a_retired_then_resumed_family_still_verify() {
                          {resumed}"
                     );
                 }
-                for old in 1..size {
+                for old in (1..size).filter(|&old| present(old - 1, retired, resumed)) {
                     let (Ok(c), Ok(old_root)) = (
                         t.consistency_proof(sha512, old).await,
                         t.root_at(sha512, old).await,

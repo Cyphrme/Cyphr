@@ -133,11 +133,8 @@ pub fn verify_inclusion(
 /// Whether some step of `path` climbs from a value that all its siblings
 /// equal (SPEC 3.7 step 3: a node of equal children is its child). Such a
 /// step proves nothing about depth, so a proof may not use one; refusing it
-/// also makes the accepting path unique. The family's null digest is exempt:
-/// a run of null leaves (a family not yet begun or retired) collapses to it
-/// at every height, so honest paths and bags through such a run are equal
-/// children by construction, and a null value binds no depth to begin with. The value a step climbs
-/// from is the library's own reconstruction over the steps before it, so no second
+/// also makes the accepting path unique. The value a step climbs from is
+/// the library's own reconstruction over the steps before it, so no second
 /// fold exists. A path the library refuses reports `false` here and is
 /// refused by the library.
 fn climb_collapses(
@@ -150,9 +147,7 @@ fn climb_collapses(
         skeleton
             .get(..k)
             .and_then(|above| eml::reconstruct_inclusion_root(hasher, start, above, &path[..k]))
-            .is_some_and(|climbing| {
-                climbing != eml::null_digest(hasher) && step.siblings.iter().all(|s| *s == climbing)
-            })
+            .is_some_and(|climbing| step.siblings.iter().all(|s| *s == climbing))
     })
 }
 
