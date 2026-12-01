@@ -187,6 +187,77 @@ async fn honest_proofs_of_a_late_family_still_verify() {
     }
 }
 
+/// Control, a family retired and then resumed. Its leaves are null from
+/// `retired` to `resumed`, and all-null subtrees of different lengths share
+/// one digest, so the family's peaks (old ones, when the old size falls in
+/// the gap) can be equal null digests. The rule must refuse none of its
+/// honest inclusion or consistency proof. The engine cannot build a proof
+/// that opens a null subtree in the middle of a log (it stores none), so
+/// those cases are skipped and the count of proofs that were built and
+/// checked is asserted instead.
+#[tokio::test]
+async fn honest_proofs_of_a_retired_then_resumed_family_still_verify() {
+    let sha512 = hash_alg_to_u64(HashAlg::Sha512);
+    let h512 = MaltHasher::new(HashAlg::Sha512);
+    let present = |i: u64, retired: u64, resumed: u64| i < retired || i >= resumed;
+    let (mut inclusions, mut consistencies) = (0usize, 0usize);
+    for retired in 1..=4u64 {
+        for resumed in (retired + 1)..=(retired + 6) {
+            for size in (resumed + 1)..=(resumed + 5) {
+                let leaves = digests(size);
+                let mut t = CommitTrees::open(MemoryStorage::new()).await.expect("open");
+                t.add_algorithm(alg_id(), Box::new(hasher()))
+                    .await
+                    .expect("register");
+                t.add_algorithm(sha512, Box::new(h512.clone()))
+                    .await
+                    .expect("register");
+                let digest512 = |i: u64| h512.hash(format!("512 leaf {i}").as_bytes());
+                for i in 0..size {
+                    let mut m = BTreeMap::new();
+                    m.insert(alg_id(), leaves[i as usize].clone());
+                    if present(i, retired, resumed) {
+                        m.insert(sha512, digest512(i));
+                    }
+                    t.append(&serde_json::to_vec(&m).expect("leaf json"))
+                        .await
+                        .expect("append");
+                }
+                let root = t.root(sha512).expect("root");
+                for i in (0..size).filter(|&i| present(i, retired, resumed)) {
+                    let Ok(p) = t.inclusion_proof(sha512, i).await else {
+                        continue;
+                    };
+                    inclusions += 1;
+                    assert!(
+                        verify_inclusion(&h512, &digest512(i), i, size, &p, &root),
+                        "inclusion refused: leaf {i} of {size}, retired {retired}, resumed \
+                         {resumed}"
+                    );
+                }
+                for old in 1..size {
+                    let (Ok(c), Ok(old_root)) = (
+                        t.consistency_proof(sha512, old).await,
+                        t.root_at(sha512, old).await,
+                    ) else {
+                        continue;
+                    };
+                    consistencies += 1;
+                    assert!(
+                        verify_consistency(&h512, old, size, &c, &old_root, &root),
+                        "consistency refused: {old} to {size}, retired {retired}, resumed \
+                         {resumed}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        inclusions > 0 && consistencies > 0,
+        "setup: {inclusions} inclusion and {consistencies} consistency proofs were built"
+    );
+}
+
 /// Control. Every honest consistency proof, between every pair of sizes up
 /// to 17, verifies.
 #[tokio::test]

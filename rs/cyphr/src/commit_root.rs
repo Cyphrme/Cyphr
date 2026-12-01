@@ -126,7 +126,82 @@ pub fn verify_inclusion(
     if proof.path.len() != skeleton.len() {
         return false;
     }
-    eml::verify_inclusion(hasher, leaf_hash, &skeleton, &proof.path, root)
+    !climb_collapses(hasher, leaf_hash, &skeleton, &proof.path)
+        && eml::verify_inclusion(hasher, leaf_hash, &skeleton, &proof.path, root)
+}
+
+/// Whether some step of `path` climbs from a value that all its siblings
+/// equal (SPEC 3.7 step 3: a node of equal children is its child). Such a
+/// step proves nothing about depth, so a proof may not use one; refusing it
+/// also makes the accepting path unique. The family's null digest is exempt:
+/// a run of null leaves (a family not yet begun or retired) collapses to it
+/// at every height, so honest paths and bags through such a run are equal
+/// children by construction, and a null value binds no depth to begin with. The value a step climbs
+/// from is the library's own reconstruction over the steps before it, so no second
+/// fold exists. A path the library refuses reports `false` here and is
+/// refused by the library.
+fn climb_collapses(
+    hasher: &dyn eml::Hasher,
+    start: &[u8],
+    skeleton: &[eml::SkeletonStep],
+    path: &[eml::ProofStep],
+) -> bool {
+    path.iter().enumerate().any(|(k, step)| {
+        skeleton
+            .get(..k)
+            .and_then(|above| eml::reconstruct_inclusion_root(hasher, start, above, &path[..k]))
+            .is_some_and(|climbing| {
+                climbing != eml::null_digest(hasher) && step.siblings.iter().all(|s| *s == climbing)
+            })
+    })
+}
+
+/// Whether bagging `peaks` folds a node of equal children. The bag is
+/// right-recursive (`eml::bag_peaks`), so peak `i` collapses exactly when it
+/// equals the bag of the peaks after it; the check reuses `bag_peaks` itself.
+fn bag_collapses(hasher: &dyn eml::Hasher, peaks: &[Vec<u8>]) -> bool {
+    (0..peaks.len().saturating_sub(1))
+        .any(|i| peaks[i] == eml::bag_peaks(hasher, &peaks[i + 1..], eml::LOG_ARITY))
+}
+
+/// Whether any of the three folds of a consistency proof (the climb from the
+/// boundary hash, the bag over the new peaks, the bag over the old peaks)
+/// folds a node of equal children. The old peaks are gathered as the
+/// library gathers them (`eml::reconstruct_consistency_roots`). A proof
+/// whose shape the library refuses reports `false` and is refused there.
+fn consistency_collapses(
+    hasher: &dyn eml::Hasher,
+    old_size: u64,
+    new_size: u64,
+    proof: &eml::ConsistencyProof,
+) -> bool {
+    let climb_is_collapsed = || -> Option<bool> {
+        let &(boundary_left, boundary_height) =
+            eml::frontier_for_size(old_size, eml::LOG_ARITY).last()?;
+        let &(_, new_height) =
+            eml::frontier_for_size(new_size, eml::LOG_ARITY).get(proof.split_index)?;
+        let skeleton = eml::mountain_skeleton(eml::LOG_ARITY, new_size, boundary_left)?;
+        let climb = skeleton.get(boundary_height as usize..new_height as usize)?;
+        Some(climb_collapses(
+            hasher,
+            &proof.boundary_hash,
+            climb,
+            &proof.peak_path,
+        ))
+    };
+    if climb_is_collapsed() == Some(true) || bag_collapses(hasher, &proof.new_peaks) {
+        return true;
+    }
+    let Some(shared) = proof.new_peaks.get(..proof.split_index) else {
+        return false;
+    };
+    let mut old_peaks = shared.to_vec();
+    for step in proof.peak_path.iter().rev() {
+        let left = step.position.min(step.siblings.len());
+        old_peaks.extend_from_slice(&step.siblings[..left]);
+    }
+    old_peaks.push(proof.boundary_hash.clone());
+    bag_collapses(hasher, &old_peaks)
 }
 
 /// Verify a consistency proof between `old_size` and `new_size`.
@@ -143,18 +218,19 @@ pub fn verify_consistency(
     old_root: &[u8],
     new_root: &[u8],
 ) -> bool {
-    eml::verify_consistency(
-        hasher,
-        old_size,
-        new_size,
-        eml::LOG_ARITY,
-        &proof.boundary_hash,
-        &proof.peak_path,
-        &proof.new_peaks,
-        proof.split_index,
-        old_root,
-        new_root,
-    )
+    !consistency_collapses(hasher, old_size, new_size, proof)
+        && eml::verify_consistency(
+            hasher,
+            old_size,
+            new_size,
+            eml::LOG_ARITY,
+            &proof.boundary_hash,
+            &proof.peak_path,
+            &proof.new_peaks,
+            proof.split_index,
+            old_root,
+            new_root,
+        )
 }
 
 /// The Commit Root represents the finalized state of the verifiable log.
