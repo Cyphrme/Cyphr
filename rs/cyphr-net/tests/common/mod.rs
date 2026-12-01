@@ -32,6 +32,14 @@ pub fn kp() -> Kp {
 }
 
 impl Kp {
+    /// A second handle on the same key.
+    pub fn duplicate(&self) -> Kp {
+        Kp {
+            kp: self.kp.clone(),
+            tmb: self.tmb.clone(),
+        }
+    }
+
     /// The implicit-genesis PG this key roots (Ed25519 thumbprints are SHA-512).
     pub fn pg(&self) -> cyphr::PrincipalGenesis {
         format!("SHA-512:{}", self.tmb.to_b64())
@@ -375,6 +383,8 @@ pub fn tip_envelope(signer: &Kp) -> serde_json::Value {
 pub struct GenesisMirror {
     id: String,
     entry: serde_json::Value,
+    /// The naked-revoke envelopes it serves at `/revoked`.
+    pub revoked: Vec<serde_json::Value>,
 }
 
 impl GenesisMirror {
@@ -392,6 +402,7 @@ impl GenesisMirror {
         Self {
             id,
             entry: entry_bundle(0, &chain.genesis_commit),
+            revoked: Vec::new(),
         }
     }
 }
@@ -409,7 +420,7 @@ impl Connector for GenesisMirror {
             }] }),
             "/patch" => serde_json::json!({ "entries": [self.entry] }),
             "/evidence" => serde_json::json!({ "items": [] }),
-            "/revoked" => serde_json::json!({ "revoked": [] }),
+            "/revoked" => serde_json::json!({ "revoked": self.revoked }),
             other => return Err(ConnectError::Unreachable(format!("no route {other}"))),
         };
         Ok(serde_json::to_vec(
@@ -417,4 +428,32 @@ impl Connector for GenesisMirror {
         )
         .expect("json"))
     }
+}
+
+/// A naked revoke of `victim`, self-signed as SPEC 4.6.1 asks, disclosing
+/// the victim's key in `keys`.
+pub fn naked_revoke(victim: &Kp, rvk: i64) -> serde_json::Value {
+    let pay = serde_json::json!({
+        "alg": victim.kp.alg.name(),
+        "now": rvk,
+        "rvk": rvk,
+        "tmb": victim.tmb.to_b64(),
+        "typ": "cyphr.me/cyphr/key/revoke",
+    });
+    let bytes = serde_json::to_vec(&pay).expect("pay");
+    let (sig, _) = coz::sign_json(
+        &bytes,
+        victim.kp.alg.name(),
+        &victim.kp.prv_bytes,
+        &victim.kp.pub_bytes,
+    )
+    .expect("sign");
+    serde_json::json!({
+        "pay": pay,
+        "sig": Base64UrlUnpadded::encode_string(&sig),
+        "keys": [{
+            "alg": victim.kp.alg.name(),
+            "pub": Base64UrlUnpadded::encode_string(&victim.kp.pub_bytes),
+        }],
+    })
 }
