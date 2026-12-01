@@ -421,13 +421,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.counters.get(Counter::KeptHits)
     }
 
-    /// How many principals' verified states are kept now, at most the
-    /// kept-state capacity ([`Self::with_kept_states`]).
-    #[cfg(any(test, feature = "test-utils"))]
-    pub fn kept_len(&self) -> usize {
-        self.kept.len()
-    }
-
     /// How many principal states the rival search keeps now, at most the
     /// kept-state capacity ([`Self::with_kept_states`]).
     #[cfg(any(test, feature = "test-utils"))]

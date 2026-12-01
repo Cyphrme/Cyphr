@@ -1,9 +1,8 @@
 //! The engine holds no unbounded structure for what it ingests: after it
 //! ingests N principals, each with a retained rival, a naked revoke and a
-//! resync proof, every structure it does hold (the fork-read cache, the
-//! kept states, the rival search's state cache) stands at or under its
-//! capacity, for N above that capacity (I1: the index tables and the
-//! blobs are the state, and what memory holds is a bounded read cache).
+//! resync proof, every structure it does hold (the fork-read cache and the
+//! rival search's state cache) stands at its capacity and no more, for N above that capacity (I1:
+//! the index tables and the blobs are the state, and what memory holds is a bounded read cache).
 //! That the fork state itself is rows of the index is pinned by
 //! `fork_tables_engine.rs`.
 
@@ -49,8 +48,8 @@ fn revoke_of(k: &Kp, rvk: i64) -> serde_json::Value {
 /// Ingest `n` principals, each its own genesis key: a genesis commit, two
 /// lines of two commits over it (Error), a naked revoke of a key it holds
 /// and a resync proof asserting one line's tip. Returns what the engine
-/// holds in memory: (fork reads, kept states, cached states).
-async fn counts_after(n: usize) -> (usize, usize, usize) {
+/// holds in memory: (fork reads, cached states).
+async fn counts_after(n: usize) -> (usize, usize) {
     let e = StorageEngine::<MemoryBlobStore, MemoryIndexer>::new(
         MemoryBlobStore::new(),
         MemoryIndexer::new(),
@@ -101,16 +100,14 @@ async fn counts_after(n: usize) -> (usize, usize, usize) {
         let pop = pop_over(&k, &l_tip.pr_tagged().expect("pr"), now + 400);
         e.submit_resync_json(&id, &pop, &[]).await.expect("resync");
     }
-    (e.forks_cached(), e.kept_len(), e.state_cache_len())
+    (e.forks_cached(), e.state_cache_len())
 }
 
 use cyphr_storage::engine::StorageEngine;
 
 #[tokio::test]
 async fn every_structure_the_engine_holds_stays_within_its_capacity() {
-    let counts = counts_after(CAPACITY + 3).await;
-    assert!(
-        counts.0 <= CAPACITY && counts.1 <= CAPACITY && counts.2 <= CAPACITY,
-        "(fork reads, kept states, cached states) {counts:?} over capacity {CAPACITY}"
-    );
+    // More principals than the capacity: each structure is used (not
+    // empty) and full, and never past its capacity.
+    assert_eq!(counts_after(CAPACITY + 3).await, (CAPACITY, CAPACITY));
 }

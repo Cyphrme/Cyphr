@@ -194,16 +194,6 @@ impl KeptStates {
             .cloned()
     }
 
-    /// How many states are kept now.
-    #[cfg(any(test, feature = "test-utils"))]
-    pub(super) fn len(&self) -> usize {
-        self.entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .0
-            .len()
-    }
-
     /// Move the entry out for the one holder of `write`: a writer applies
     /// a bundle to it in place, and [`Self::put`] stores it again only if
     /// it is still a state of the stored chain.
