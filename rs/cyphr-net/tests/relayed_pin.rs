@@ -7,8 +7,12 @@
 //! server's bytes on, pins as that server's principal and holds no key.
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
-use common::{Chain, GenesisMirror, MemPins, Rig, kp};
+use common::{Chain, GenesisMirror, kp};
+use gossip::{MemPins, Rig, Signed, rig_clock};
+
 use cyphr_net::gossip::{PeerAddr, PinnedPeer, pin};
 use cyphr_net::{Anchor, PeerStanding, Record, pull};
 
@@ -38,7 +42,8 @@ async fn a_second_url_for_a_principal_in_the_pull_fails() {
     let relay = pin(
         &PeerAddr("https://relay.example".into()),
         &honest.front,
-        &MemPins::default(),
+        &honest.pins,
+        rig_clock,
     )
     .await
     .expect("a relay of the honest server pins as its principal");
@@ -50,12 +55,12 @@ async fn a_second_url_for_a_principal_in_the_pull_fails() {
     };
     let honest_first = ["https://honest.example", "https://relay.example"];
     for [kept, dropped] in [honest_first, [honest_first[1], honest_first[0]]] {
-        let mut record = Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0)));
+        let mut record = Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
         let mut peers = vec![honest.as_peer(), via_relay()];
         if kept != honest_first[0] {
             peers.reverse();
         }
-        let report = pull(&mut record, &peers).await;
+        let report = pull(&mut record, &peers, &honest.pins).await;
         assert!(failed(&report, kept).is_none(), "{kept} is the peer kept");
         let why = failed(&report, dropped).unwrap_or_else(|| panic!("{dropped} must fail"));
         for part in [kept, dropped, &honest.front.pg().to_string()] {
@@ -76,17 +81,19 @@ async fn the_peers_that_stand_have_distinct_principals() {
     let g = kp();
     let chain = Chain::new(&g).await;
     let inner = GenesisMirror::of(&chain);
-    let a = Rig::new("https://a.example", &inner).await;
-    let b = Rig::new("https://b.example", &inner).await;
+    let pins = MemPins::default();
+    let a = Rig::over("https://a.example", Signed::new(&inner).await, pins.clone()).await;
+    let b = Rig::over("https://b.example", Signed::new(&inner).await, pins.clone()).await;
     let a_again = pin(
         &PeerAddr("https://a-again.example".into()),
         &a.front,
-        &MemPins::default(),
+        &pins,
+        rig_clock,
     )
     .await
     .expect("pins");
 
-    let mut record = Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0)));
+    let mut record = Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
     let report = pull(
         &mut record,
         &[
@@ -94,6 +101,7 @@ async fn the_peers_that_stand_have_distinct_principals() {
             PinnedPeer { peer: &a_again, connector: &a.front },
             b.as_peer(),
         ],
+        &pins,
     )
     .await;
     let principal = |url: &str| match url {

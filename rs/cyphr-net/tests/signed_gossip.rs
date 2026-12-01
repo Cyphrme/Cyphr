@@ -10,15 +10,17 @@
 //! pinned over a signed front, which then withholds its signature.
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
-use common::{Chain, GenesisMirror, Rig, kp};
+use common::{Chain, GenesisMirror, kp};
+use gossip::{Rig, rig_clock};
+
 use cyphr_net::{Anchor, PeerStanding, Record, peer_heads, pull};
 
 const T0: i64 = 1_700_000_000;
 
-fn clock() -> i64 {
-    T0 + 10_000
-}
+
 
 /// Claim: the same honest chain served with its statement unsigned changes
 /// nothing. The control is the same peer signing: it is pulled. Withheld,
@@ -33,16 +35,16 @@ async fn an_unsigned_peer_answer_is_refused_for_the_round() {
     let mirror = GenesisMirror::of(&chain);
     let rig = Rig::new("unsigned", &mirror).await;
 
-    let mut signed = Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(clock);
-    pull(&mut signed, &[rig.as_peer()]).await;
+    let mut signed = Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
+    pull(&mut signed, &[rig.as_peer()], &rig.pins).await;
     assert!(
         signed.tip().is_some(),
         "control: signed, the chain is pulled"
     );
 
     rig.front.withhold(true);
-    let mut record = Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(clock);
-    let report = pull(&mut record, &[rig.as_peer()]).await;
+    let mut record = Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
+    let report = pull(&mut record, &[rig.as_peer()], &rig.pins).await;
     let standing = &report.peers[0].standing;
     assert!(
         matches!(standing, PeerStanding::Failed(_)),
@@ -69,7 +71,7 @@ async fn unsigned_branch_heads_are_not_a_value() {
     let mirror = GenesisMirror::of(&chain);
     let rig = Rig::new("heads", &mirror).await;
 
-    let signed = peer_heads(&rig.as_peer(), &g.pg())
+    let signed = peer_heads(&rig.as_peer(), &g.pg(), &rig.pins, rig_clock)
         .await
         .expect("a signed answer reads")
         .expect("the peer holds the principal");
@@ -77,7 +79,7 @@ async fn unsigned_branch_heads_are_not_a_value() {
     assert_eq!(signed.value.tips().count(), 1);
 
     rig.front.withhold(true);
-    let heads = peer_heads(&rig.as_peer(), &g.pg()).await;
+    let heads = peer_heads(&rig.as_peer(), &g.pg(), &rig.pins, rig_clock).await;
     assert!(
         heads.is_err(),
         "an unsigned head list is refused: {:?}",

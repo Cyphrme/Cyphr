@@ -13,65 +13,20 @@
 //! same peer's `/patch`.
 
 mod common;
-
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+#[path = "common/gossip.rs"]
+mod gossip;
 
 use common::{Chain, Kp, kp, sign_as};
+use gossip::{CLOCK_AT, MemPins, fixed_clock};
+
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
-use cyphr_net::gossip::{PeerAddr, PinError, PinStore, pin};
+use cyphr_net::gossip::{PeerAddr, PinError, pin};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, Request};
 use serde_json::json;
 
 const T0: i64 = 1_700_000_000;
 const URL: &str = "https://peer.example";
-
-/// A store that holds pins in memory, and can be made to fault.
-#[derive(Default)]
-struct Mem {
-    pins: Mutex<BTreeMap<String, PrincipalGenesis>>,
-    fault: Mutex<Option<&'static str>>,
-}
-
-impl Mem {
-    fn held(&self) -> BTreeMap<String, PrincipalGenesis> {
-        self.pins.lock().expect("pins").clone()
-    }
-
-    fn fail_with(&self, why: &'static str) {
-        *self.fault.lock().expect("fault") = Some(why);
-    }
-
-    fn check(&self) -> Result<(), PinError> {
-        match *self.fault.lock().expect("fault") {
-            Some(why) => Err(PinError::Store(why.to_owned())),
-            None => Ok(()),
-        }
-    }
-}
-
-impl PinStore for Mem {
-    async fn pinned(&self, url: &str) -> Result<Option<PrincipalGenesis>, PinError> {
-        self.check()?;
-        Ok(self.pins.lock().expect("pins").get(url).cloned())
-    }
-
-    async fn record(&self, url: &str, pg: &PrincipalGenesis) -> Result<(), PinError> {
-        self.check()?;
-        self.pins
-            .lock()
-            .expect("pins")
-            .insert(url.to_owned(), pg.clone());
-        Ok(())
-    }
-
-    async fn forget(&self, url: &str) -> Result<(), PinError> {
-        self.check()?;
-        self.pins.lock().expect("pins").remove(url);
-        Ok(())
-    }
-}
 
 /// What the fake's `/server` carries in its statement slot.
 enum Slot {
@@ -145,7 +100,7 @@ fn server_for(g: Kp, pg: PrincipalGenesis, patch: Vec<u8>, signer: Kp) -> Server
         slot: Slot::Signed { signer, pg },
         genesis: g,
         patch,
-        now: T0 + 150,
+        now: CLOCK_AT,
     }
 }
 
@@ -164,12 +119,12 @@ async fn first_contact_records_the_pin() {
     let (g, pg, patch) = principal(kp(), &device).await;
     let signer = g.duplicate();
     let server = server_for(g, pg.clone(), patch, signer);
-    let store = Mem::default();
-    let peer = pin(&addr(), &server, &store)
+    let store = MemPins::default();
+    let peer = pin(&addr(), &server, &store, fixed_clock)
         .await
         .expect("first contact pins");
     assert_eq!((peer.url.as_str(), &peer.pg), (URL, &pg));
-    assert_eq!(store.held(), BTreeMap::from([(URL.to_owned(), pg)]));
+    assert_eq!(store.pg_of(URL), Some(pg));
 }
 
 /// Claim: the same principal at the same URL returns the peer and a key
@@ -184,14 +139,14 @@ async fn the_same_pin_returns_the_peer_across_a_rotation() {
     let (g, pg, patch) = principal(kp(), &device).await;
     let by_genesis = g.duplicate();
     let first = server_for(g.duplicate(), pg.clone(), patch.clone(), by_genesis);
-    let store = Mem::default();
-    pin(&addr(), &first, &store).await.expect("first contact");
+    let store = MemPins::default();
+    pin(&addr(), &first, &store, fixed_clock).await.expect("first contact");
 
     let mut later = server_for(g, pg.clone(), patch, device);
-    later.now = T0 + 300;
-    let peer = pin(&addr(), &later, &store).await.expect("same principal");
+    later.now = CLOCK_AT + 60;
+    let peer = pin(&addr(), &later, &store, fixed_clock).await.expect("same principal");
     assert_eq!(peer.pg, pg);
-    assert_eq!(store.held().len(), 1, "no second pin");
+    assert_eq!(store.pg_of(URL), Some(pg.clone()), "no second pin");
 }
 
 /// Claim: a different principal at a pinned URL is `IdentityChanged`
@@ -205,14 +160,14 @@ async fn a_different_principal_is_identity_changed_and_never_repinned() {
     let (g, pg, patch) = principal(kp(), &device).await;
     let signer = g.duplicate();
     let honest = server_for(g, pg.clone(), patch, signer);
-    let store = Mem::default();
-    pin(&addr(), &honest, &store).await.expect("first contact");
+    let store = MemPins::default();
+    pin(&addr(), &honest, &store, fixed_clock).await.expect("first contact");
 
     let device_b = kp();
     let (gb, pg_b, patch_b) = principal(kp(), &device_b).await;
     let signer_b = gb.duplicate();
     let usurper = server_for(gb, pg_b.clone(), patch_b, signer_b);
-    let err = pin(&addr(), &usurper, &store).await.expect_err("refused");
+    let err = pin(&addr(), &usurper, &store, fixed_clock).await.expect_err("refused");
     match &err {
         PinError::IdentityChanged {
             url,
@@ -226,7 +181,7 @@ async fn a_different_principal_is_identity_changed_and_never_repinned() {
     for part in [URL.to_owned(), pg.to_string(), pg_b.to_string()] {
         assert!(err.to_string().contains(&part), "{part} not in {err}");
     }
-    assert_eq!(store.held(), BTreeMap::from([(URL.to_owned(), pg)]));
+    assert_eq!(store.pg_of(URL), Some(pg));
 }
 
 /// Claim: a `/server` answer with no signed statement (a keyless server)
@@ -241,15 +196,15 @@ async fn an_unsigned_answer_cannot_be_pinned() {
         slot: Slot::Unsigned,
         genesis: g,
         patch,
-        now: T0 + 150,
+        now: CLOCK_AT,
     };
-    let store = Mem::default();
-    let err = pin(&addr(), &server, &store).await.expect_err("refused");
+    let store = MemPins::default();
+    let err = pin(&addr(), &server, &store, fixed_clock).await.expect_err("refused");
     assert!(
         matches!(&err, PinError::Unsigned { url } if url == URL),
         "{err:?}"
     );
-    assert!(store.held().is_empty());
+    assert!(store.pg_of(URL).is_none());
 }
 
 /// Claim: a statement naming a principal but signed by a key outside that
@@ -261,13 +216,13 @@ async fn a_statement_signed_outside_the_chain_is_not_signed_by_it() {
     let device = kp();
     let (g, pg, patch) = principal(kp(), &device).await;
     let server = server_for(g, pg.clone(), patch, kp());
-    let store = Mem::default();
-    let err = pin(&addr(), &server, &store).await.expect_err("refused");
+    let store = MemPins::default();
+    let err = pin(&addr(), &server, &store, fixed_clock).await.expect_err("refused");
     assert!(
         matches!(&err, PinError::NotSignedByIt { url, pg: named } if url == URL && *named == pg),
         "{err:?}"
     );
-    assert!(store.held().is_empty());
+    assert!(store.pg_of(URL).is_none());
 }
 
 /// Claim: a store fault is `Store`, never read as "no pin": with a pin
@@ -282,16 +237,17 @@ async fn a_store_fault_is_an_error_never_no_pin() {
     let (g, pg, patch) = principal(kp(), &device).await;
     let signer = g.duplicate();
     let server = server_for(g, pg.clone(), patch, signer);
-    let store = Mem::default();
-    store.pins.lock().expect("pins").insert(URL.to_owned(), pg);
-    let before = store.held();
-    store.fail_with("disk gone");
-    let err = pin(&addr(), &server, &store).await.expect_err("fault");
+    let store = MemPins::default();
+    pin(&addr(), &server, &store, fixed_clock).await.expect("pinned");
+    let before = store.pg_of(URL);
+    assert_eq!(before.as_ref(), Some(&pg));
+    store.fail_read(true);
+    let err = pin(&addr(), &server, &store, fixed_clock).await.expect_err("fault");
     assert!(
         matches!(&err, PinError::Store(why) if why == "disk gone"),
         "{err:?}"
     );
-    assert_eq!(store.held(), before);
+    assert_eq!(store.pg_of(URL), before);
 }
 
 struct Down;
@@ -313,13 +269,13 @@ impl Connector for Down {
 /// failure.
 #[tokio::test]
 async fn an_unreachable_peer_is_unreachable() {
-    let store = Mem::default();
-    let err = pin(&addr(), &Down, &store).await.expect_err("down");
+    let store = MemPins::default();
+    let err = pin(&addr(), &Down, &store, fixed_clock).await.expect_err("down");
     assert!(
         matches!(&err, PinError::Unreachable { url, .. } if url == URL),
         "{err:?}"
     );
-    assert!(store.held().is_empty());
+    assert!(store.pg_of(URL).is_none());
 }
 
 /// Claim: the payload's genesis-key hint sits outside the signed statement
@@ -335,7 +291,7 @@ async fn a_genesis_hint_that_does_not_derive_the_signed_pg_is_refused() {
     let signer = g.duplicate();
     let mut server = server_for(g, pg, patch, signer);
     server.genesis = kp();
-    let store = Mem::default();
-    assert!(pin(&addr(), &server, &store).await.is_err());
-    assert!(store.held().is_empty());
+    let store = MemPins::default();
+    assert!(pin(&addr(), &server, &store, fixed_clock).await.is_err());
+    assert!(store.pg_of(URL).is_none());
 }
