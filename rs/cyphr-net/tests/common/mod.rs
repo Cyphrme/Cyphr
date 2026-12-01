@@ -171,7 +171,14 @@ impl Chain<'_> {
     /// A commit in which `victim` revokes itself (SPEC section 4.2.4), the
     /// commit finalized by the genesis key. Returns the wire blobs.
     pub async fn revoke(&mut self, victim: &Kp, now: i64) -> Vec<String> {
-        let g = self.genesis;
+        let finalizer = self.genesis;
+        self.revoke_by(victim, finalizer, now).await
+    }
+
+    /// [`Chain::revoke`] with the commit finalized by `g`, a key active
+    /// in the chain: how a key that is not the genesis key removes the
+    /// genesis key itself.
+    pub async fn revoke_by(&mut self, victim: &Kp, g: &Kp, now: i64) -> Vec<String> {
         let pay = serde_json::to_vec(&serde_json::json!({
             "alg": victim.kp.alg.name(),
             "now": now,
@@ -705,6 +712,108 @@ impl<'a, F: Connector + Sync> Rig<'a, F> {
         PinnedPeer {
             peer: &self.peer,
             connector: &self.front,
+        }
+    }
+}
+
+// ---- a pinnable host with the knobs a hostile peer turns -----------------
+
+/// The real clock, for statements a verifier judges for freshness.
+pub fn now() -> i64 {
+    cyphr::principal::system_clock()
+}
+
+/// A server at some URL. `/server` is signed by `signer` and names `pg`
+/// (hint: `genesis`), `/patch` serves `patch` whatever is asked, and `/tip`
+/// states a head of `subject()` signed by `tip_signer`, dated `tip_now`
+/// (`None`: undated). Every knob is public so one test can turn it between
+/// calls.
+pub struct Host {
+    pub genesis: Kp,
+    pub pg: cyphr::PrincipalGenesis,
+    pub signer: Kp,
+    pub tip_signer: Kp,
+    pub server_now: Mutex<i64>,
+    pub tip_now: Mutex<Option<i64>>,
+    pub patch: Mutex<Vec<u8>>,
+}
+
+impl Host {
+    /// A host for the principal `genesis` roots, serving `patch`, and
+    /// signing everything as `genesis`, dated now.
+    pub fn new(genesis: &Kp, patch: Vec<u8>) -> Self {
+        Self {
+            genesis: genesis.duplicate(),
+            pg: genesis.pg(),
+            signer: genesis.duplicate(),
+            tip_signer: genesis.duplicate(),
+            server_now: Mutex::new(now()),
+            tip_now: Mutex::new(Some(now())),
+            patch: Mutex::new(patch),
+        }
+    }
+
+    pub fn serve(&self, patch: Vec<u8>) {
+        *self.patch.lock().expect("patch") = patch;
+    }
+
+    fn server(&self) -> Vec<u8> {
+        let (g, s) = (&self.genesis, &self.signer);
+        let at = *self.server_now.lock().expect("now");
+        serde_json::to_vec(&serde_json::json!({
+            "v": 1,
+            "payload": { "genesis": {
+                "alg": g.kp.alg.name(),
+                "pub": Base64UrlUnpadded::encode_string(&g.kp.pub_bytes),
+                "tmb": g.tmb.to_b64(),
+                "first_seen": 1_700_000_000,
+            }},
+            "statement": { "kind": "signed", "coz": sign_as(s, serde_json::json!({
+                "alg": s.kp.alg.name(),
+                "now": at,
+                "pg": self.pg.to_string(),
+                "tmb": s.tmb.to_b64(),
+                "typ": "cyphr-server/receipt/server",
+            })) },
+        }))
+        .expect("json")
+    }
+
+    fn tip(&self) -> Vec<u8> {
+        let (about, _) = subject();
+        let s = &self.tip_signer;
+        let mut pay = serde_json::json!({
+            "alg": s.kp.alg.name(),
+            "tmb": s.tmb.to_b64(),
+            "typ": "cyphr-server/receipt/tip",
+            "pg": about.to_string(),
+            "sequence": 0,
+            "commit_id": digest(9),
+            "roots": { "pr": digest(1), "sr": digest(2), "ar": digest(3), "cr": digest(4) },
+        });
+        if let Some(at) = *self.tip_now.lock().expect("now") {
+            pay["now"] = at.into();
+        }
+        serde_json::to_vec(&serde_json::json!({
+            "v": 1,
+            "payload": {},
+            "statement": { "kind": "signed", "coz": sign_as(s, pay) },
+        }))
+        .expect("json")
+    }
+}
+
+impl Connector for Host {
+    fn channel_binding(&self) -> Option<&ChannelBinding> {
+        None
+    }
+
+    async fn exchange(&self, request: &Request) -> Result<Vec<u8>, ConnectError> {
+        match request.target.split('?').next().unwrap_or_default() {
+            "/server" => Ok(self.server()),
+            "/patch" => Ok(self.patch.lock().expect("patch").clone()),
+            "/tip" => Ok(self.tip()),
+            other => Err(ConnectError::Unreachable(format!("no route {other}"))),
         }
     }
 }
