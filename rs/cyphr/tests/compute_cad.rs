@@ -92,8 +92,7 @@ fn the_cad_is_the_one_signing_computes() {
     for alg in [coz::Alg::Ed25519, coz::Alg::ES256] {
         let k = alg.generate_keypair();
         let pay = br#"{"alg":"x","now":1,"tmb":"y"}"#;
-        let (sig, cad) =
-            coz::sign_json(pay, alg.name(), &k.prv_bytes, &k.pub_bytes).expect("sign");
+        let (sig, cad) = coz::sign_json(pay, alg.name(), &k.prv_bytes, &k.pub_bytes).expect("sign");
         assert_eq!(compute_cad(pay, alg.name()), Some(cad.clone()));
         assert_eq!(
             compute_czd(pay, &sig, alg.name()),
