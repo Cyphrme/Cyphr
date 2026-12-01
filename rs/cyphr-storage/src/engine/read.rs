@@ -884,20 +884,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(history)
     }
 
-    /// The active key `tmb` of `principal`, as a resync's signer is read
-    /// at the state a line reaches.
-    pub(super) fn active_key<T: cyphr::eml::Storage>(
-        principal: &cyphr::Principal<T>,
-        tmb: &coz::Thumbprint,
-    ) -> Result<cyphr::Key, EngineError> {
-        principal
-            .state()
-            .get_key(tmb)
-            .filter(|_| principal.is_key_active(tmb))
-            .cloned()
-            .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))
-    }
-
     /// A principal holding only its genesis key, over `storage`.
     pub(super) async fn principal_from_genesis<T: cyphr::eml::Storage>(
         genesis: crate::Genesis,

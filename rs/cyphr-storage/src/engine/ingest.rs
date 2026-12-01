@@ -1145,7 +1145,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         // A bundle that extends a retained rival resolves the
                         // fork (SPEC 15.8) or, below the head, forks anew.
                         match self
-                            .resolve_fork(principal_id, &genesis, bundle, principal.state())
+                            .resolve_fork(principal_id, &genesis, bundle)
                             .await
                         {
                             Ok(Some(resolved)) => return Ok((resolved, false)),
@@ -1164,13 +1164,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                             // Boxed: this future's type is already deep, and
                             // the auto-trait check of a spawned push would
                             // otherwise overflow the compiler's limit.
-                            match Box::pin(self.retain_pair(
-                                principal_id,
-                                &genesis,
-                                parent,
-                                bundle,
-                                principal.state(),
-                            ))
+                            match Box::pin(self.retain_pair(principal_id, &genesis, parent, bundle))
                             .await
                             {
                                 Ok(PairKept::Promoted(resolved)) => {
@@ -1198,7 +1192,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                             }
                         }
                         match self
-                            .retain_rival(principal_id, genesis, bundle, principal.state())
+                            .retain_rival(principal_id, genesis, bundle)
                             .await
                         {
                             // Held as a fork participant: the answer says so
@@ -1223,24 +1217,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                                 "could not retain a refused rival; answering the original refusal"
                             ),
                         }
-                    }
-                    // In Error every write the principal's own key signed is
-                    // answered by the Error, whether or not it could be
-                    // kept: a commit over a parent the engine does not hold
-                    // (one past a cap) cannot be verified, and the answer
-                    // does not depend on that.
-                    if matches!(refused, EngineError::Protocol(_))
-                        && authenticated_signers(
-                            bundle,
-                            principal.state(),
-                            &self.branches.keys(principal_id),
-                        )
-                        .is_some()
-                        && self.is_errored(principal_id).await.unwrap_or(false)
-                    {
-                        return Err(EngineError::Errored {
-                            principal_id: principal_id.clone(),
-                        });
                     }
                     return Err(refused);
                 },
@@ -1473,8 +1449,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(Vec::new());
         }
         let decoded = decode_bundle(bundle)?;
+        // Whether `tmb` is no key of the principal itself, held now or
+        // introduced by the bundle: the signers left are an embedded
+        // principal's to authorize.
         let outside = |p: &cyphr::Principal<T>, tmb: &coz::Thumbprint| {
-            !(p.is_key_active(tmb) || decoded.introduced_keys().any(|k| k.tmb() == tmb))
+            !(p.state().get_key(tmb).is_some() || decoded.introduced_keys().any(|k| k.tmb() == tmb))
         };
         // With every signer a key of the principal now, none can be an
         // embedded principal's and there is nothing to follow, which saves
@@ -1484,7 +1463,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // views, which must be current (SPEC 10.5).
         if decoded
             .cozies()
-            .all(|coz| principal.is_key_active(&coz.header().tmb))
+            .all(|coz| principal.state().get_key(&coz.header().tmb).is_some())
         {
             return Ok(Vec::new());
         }
@@ -1803,76 +1782,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         aliases.iter().map(|a| self.named_lock(a)).collect()
     }
 }
-/// The thumbprints that sign the transactions of `bundle`, if every coz
-/// of the bundle is signed by a key the principal has ever held, or one a
-/// principal it embeds has ever held, and its signature verifies under
-/// that key; `None` otherwise, or if the bundle has no transaction. The
-/// store's index of keys by thumbprint is never asked: it knows the keys of
-/// every principal stored, a stranger's among them.
-///
-/// The key history is read from `tip`, the principal's
-/// verified state at its tip, and from `retained`, the keys of the
-/// principal's own retained rivals (a resolution may be signed by a key
-/// only a rival branch introduced, SPEC 15.8), so this costs the bundle and
-/// the retained keys and reads nothing of the stored chain: a bundle nobody of the principal signed
-/// is settled here, before any of its history is read.
-pub(super) fn authenticated_signers(
-    bundle: &WireBundle,
-    tip: &cyphr::PrincipalState,
-    retained: &[KeyEntry],
-) -> Option<Vec<coz::Thumbprint>> {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-
-    let decoded = bundle.decode().ok()?;
-    // The keys of the bundle's signers: those the principal has held, and
-    // those a principal it embeds has held (SPEC 10.3), by the views `tip`
-    // holds of them. A key known to the store for some other principal is
-    // nobody's here: a stranger's signature authenticates nothing, however
-    // well the store knows the stranger.
-    let mut history: HashMap<String, (String, Vec<u8>)> = HashMap::new();
-    for named in decoded.named_keys() {
-        let tmb = named.to_b64();
-        if let Some(key) = tip
-            .key_ever_held(&named)
-            .or_else(|| tip.embedded_key_ever_held(&named))
-        {
-            history.insert(tmb, (key.alg().to_owned(), key.pub_key().to_vec()));
-        } else if let Some(k) = retained.iter().find(|k| k.tmb == tmb)
-            && let Ok(public) = Base64UrlUnpadded::decode_vec(&k.pub_key)
-        {
-            history.insert(tmb, (k.alg.clone(), public));
-        }
-    }
-
-    let mut signers = Vec::new();
-    // Keys this bundle introduces: they are not held at any `pre`, so
-    // they are not signers retention looks for there.
-    let mut introduced: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for coz in decoded.cozies() {
-        let header = coz.header();
-        let (alg, public) = history.get(&header.tmb.to_b64())?;
-        if coz::verify_json(coz.pay_json(), coz.sig(), alg, public) != Some(true) {
-            return None;
-        }
-        // A key a verified coz of this bundle introduces (`key/create`,
-        // `key/replace`) may sign the cozies after it, as its own commit
-        // does when it finalizes a rotation; the bundle discloses it, bound
-        // to the `id` by its thumbprint. A key the principal already held
-        // is no new signer.
-        if let Some(key) = decoded.introduced_key(coz) {
-            let id = key.tmb().to_b64();
-            if !history.contains_key(&id) {
-                history.insert(id.clone(), (key.alg().to_owned(), key.pub_key().to_vec()));
-                introduced.insert(id);
-            }
-        }
-        if coz.is_transaction() && !introduced.contains(&header.tmb.to_b64()) {
-            signers.push(header.tmb.clone());
-        }
-    }
-    (!signers.is_empty()).then_some(signers)
-}
-
 /// The genesis a principal's first commit discloses, in wire order: every
 /// key a `key/create` transaction before the `principal/create` introduces
 /// (the bundle's `keys` entry its `id` names), the genesis key first (SPEC

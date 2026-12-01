@@ -506,15 +506,6 @@ impl BranchStore {
             .map(|(id, _)| id.clone())
     }
 
-    /// The keys the principal's retained rivals disclose: a source of
-    /// signers for a bundle extending one of them. O(retained), which
-    /// [`BRANCH_LIMIT`] caps; nothing is read from the store.
-    pub(super) fn keys(&self, principal_id: &PrincipalGenesis) -> Vec<KeyEntry> {
-        self.with(principal_id, |rs| {
-            rs.iter().flat_map(|r| r.keys.clone()).collect()
-        })
-    }
-
     /// Whether a rival with these blobs and grouping is retained.
     pub(super) fn is_retained(
         &self,
@@ -609,17 +600,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// bundle is still refused as the tip by the caller (I2: a fork is
     /// detected, never merged); this only keeps the evidence.
     ///
-    /// The refusal is attacker-reachable, so the search is bounded:
-    ///
-    /// 1. **Authenticate first, reading none of the chain.** Every coz of the bundle must name a
-    ///    key this principal has ever held, or one a principal it embeds has held, by `tip` (its
-    ///    verified state at its tip, with the views it holds of the principals it embeds), and
-    ///    verify under that key's public key. Anyone else, a stranger whose key the store knows for
-    ///    another principal included, costs the bundle's own size.
-    /// 2. **One forward pass.** The stored chain is replayed once onto a private in-memory Commit
-    ///    Tree. At each position where the bundle's transaction signers are active, a clone of that
-    ///    prefix state tries the bundle through [`Self::build_commit`], the admission path's own
-    ///    verification. At most one replay per stored commit.
+    /// The search is one forward pass: the stored chain is replayed once
+    /// onto a private in-memory Commit Tree, and at each position a clone
+    /// of that prefix state tries the bundle through [`Self::build_commit`],
+    /// the admission path's own verification, so a rival is verified the
+    /// way a canonical commit is, against the state at its fork point.
+    /// There is no cheaper pre-check of its own: a bundle nothing of the
+    /// principal signed costs the replay, which the engine's rate limits
+    /// and retention caps bound. At most one replay per stored commit.
     ///
     /// A bundle that verifies at no position (a key not active at its
     /// `pre`, an arrow that fits no state) is not retained. The private
@@ -636,7 +624,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal_id: &PrincipalGenesis,
         genesis: crate::Genesis,
         bundle: &WireBundle,
-        tip: &cyphr::PrincipalState,
     ) -> Result<bool, EngineError> {
         // Pushed again, a held rival is answered as the fork it is; the
         // canonical commit pushed again is no rival.
@@ -653,12 +640,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if self.is_already_stored(principal_id, bundle).await? {
             return Ok(false);
         }
-        // Authenticated before any of the stored chain is read: a bundle
-        // no key of the principal signed costs its own size.
-        let retained = self.branches.keys(principal_id);
-        let Some(signers) = authenticated_signers(bundle, tip, &retained) else {
-            return Ok(false);
-        };
         let stored = self.stored_entries(principal_id, None).await?;
         let entries = &stored.entries;
         let mut principal =
@@ -666,36 +647,25 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let source = PinSource::stored();
         let mut held = HeldCache::new();
         for (position, (entry, pins)) in entries.iter().zip(&stored.pins).enumerate() {
-            // A signer A never held may be a key of an embedded principal:
-            // tried only where A's Key Tree holds a digest to follow.
-            let tried = |t: &coz::Thumbprint| {
-                principal.is_key_active(t)
-                    || (tip.key_ever_held(t).is_none() && principal.has_kt_digests())
-            };
-            if signers.iter().all(tried) {
-                self.counters.bump(Counter::RetentionTrials);
-                // Verified on a fork and never committed: the staged build
-                // is dropped, and only its manifest is kept. The bundle is
-                // an arrival, and passed the revoke gate as one
-                // ([`StorageEngine::refuse_dead`], SPEC 6.4); the held history below it is
-                // not judged again.
-                let mut candidate = principal.fork().await?;
-                // The rival is authenticated against the tips held now (R3),
-                // and its manifest records them.
-                let Ok(embedded) = self
-                    .follow_held(principal_id, &mut candidate, bundle, &mut held)
-                    .await
-                else {
-                    continue;
-                };
-                if let Ok(Some(build)) =
+            self.counters.bump(Counter::RetentionTrials);
+            // Verified on a fork and never committed: the staged build is
+            // dropped, and only its manifest is kept. The bundle is an
+            // arrival, and passed the revoke gate as one
+            // ([`StorageEngine::refuse_dead`], SPEC 6.4); the held history
+            // below it is not judged again.
+            let mut candidate = principal.fork().await?;
+            // The rival is authenticated against the tips held now (R3),
+            // and its manifest records them.
+            if let Ok(embedded) = self
+                .follow_held(principal_id, &mut candidate, bundle, &mut held)
+                .await
+                && let Ok(Some(build)) =
                     Self::build_commit(&mut candidate, bundle, principal_id, position as u64).await
-                {
-                    return self
-                        .keep_branch(bundle, build.commit, &embedded)
-                        .await
-                        .map(|()| true);
-                }
+            {
+                return self
+                    .keep_branch(bundle, build.commit, &embedded)
+                    .await
+                    .map(|()| true);
             }
             // The last commit's own state is never a `pre` of a rival.
             if position + 1 < entries.len() {
@@ -739,7 +709,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         genesis: &crate::Genesis,
         parent: &WireBundle,
         bundle: &WireBundle,
-        tip: &cyphr::PrincipalState,
     ) -> Result<PairKept, EngineError> {
         let hashes: Vec<Blake3Hash> = parent
             .cozies()
@@ -752,18 +721,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         {
             return Ok(PairKept::No);
         }
-        let retained = self.branches.keys(principal_id);
-        // The extension may be signed by a key its root introduces, as one
-        // over a held root is (it is authenticated against that root's
-        // keys): the pair carries them.
-        let mut with_root = retained.clone();
-        with_root.extend(parent.keys.iter().cloned());
-        let (Some(root_signers), Some(_)) = (
-            authenticated_signers(parent, tip, &retained),
-            authenticated_signers(bundle, tip, &with_root),
-        ) else {
-            return Ok(PairKept::No);
-        };
         let stored = self.stored_entries(principal_id, None).await?;
         let entries = &stored.entries;
         let mut principal =
@@ -771,89 +728,77 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let source = PinSource::stored();
         let mut held = HeldCache::new();
         for (position, (entry, pins)) in entries.iter().zip(&stored.pins).enumerate() {
-            let tried = |t: &coz::Thumbprint| {
-                principal.is_key_active(t)
-                    || (tip.key_ever_held(t).is_none() && principal.has_kt_digests())
+            self.counters.bump(Counter::RetentionTrials);
+            let mut candidate = principal.fork().await?;
+            let Ok(root_embedded) = self
+                .follow_held(principal_id, &mut candidate, parent, &mut held)
+                .await
+            else {
+                continue;
             };
-            if root_signers.iter().all(tried) {
-                self.counters.bump(Counter::RetentionTrials);
-                let mut candidate = principal.fork().await?;
-                let Ok(root_embedded) = self
-                    .follow_held(principal_id, &mut candidate, parent, &mut held)
+            if let Ok(Some(root)) =
+                Self::build_commit(&mut candidate, parent, principal_id, position as u64).await
+            {
+                let root_commit = root.commit.clone();
+                if root.staged.commit().await.is_err() {
+                    continue;
+                }
+                let Ok(ext_embedded) = self
+                    .follow_held(principal_id, &mut candidate, bundle, &mut held)
                     .await
                 else {
                     continue;
                 };
-                if let Ok(Some(root)) =
-                    Self::build_commit(&mut candidate, parent, principal_id, position as u64).await
-                {
-                    let root_commit = root.commit.clone();
-                    if root.staged.commit().await.is_err() {
-                        continue;
-                    }
-                    let Ok(ext_embedded) = self
-                        .follow_held(principal_id, &mut candidate, bundle, &mut held)
+                let Ok(Some(ext)) =
+                    Self::build_commit(&mut candidate, bundle, principal_id, position as u64 + 1)
                         .await
-                    else {
-                        continue;
-                    };
-                    let Ok(Some(ext)) = Self::build_commit(
-                        &mut candidate,
-                        bundle,
-                        principal_id,
-                        position as u64 + 1,
-                    )
-                    .await
-                    else {
-                        continue;
-                    };
-                    let ext_commit = ext.commit;
-                    let signer = commit_signer(&root_commit);
-                    let allowed = {
-                        self.branches
-                            .with(&root_commit.principal_id, |of_principal| {
-                                has_slot(
-                                    of_principal,
-                                    root_commit.pre.as_deref(),
-                                    root_commit.sequence,
-                                    &signer,
-                                )
-                            })
-                    };
-                    if !allowed
-                        && !self
-                            .changes_verdict(principal_id, &[&root_commit, &ext_commit])
-                            .await?
-                    {
-                        return Err(EngineError::BranchLimit { key: signer });
-                    }
-                    // Whether the fork rule over the held commits plus the
-                    // pair selects the extension: the same two commits
-                    // pushed one by one would promote it, so the pair does
-                    // too (the served tip is the assessment's head).
-                    let selects_extension = {
-                        let lowest = Some(root_commit.sequence);
-                        let mut after = self.held_with(principal_id, lowest).await?;
-                        after.push(held_of(&root_commit));
-                        after.push(held_of(&ext_commit));
-                        let after = self.assessed(principal_id, &after).await?;
-                        after.consensus == Consensus::Active
-                            && after.heads
-                                == [ext_commit.commit_ids.first().cloned().unwrap_or_default()]
-                    };
-                    self.keep_branch_with(parent, root_commit, &root_embedded, true)
-                        .await?;
-                    if selects_extension
-                        && let Some(resolved) = self
-                            .resolve_fork(principal_id, genesis, bundle, tip)
-                            .await?
-                    {
-                        return Ok(PairKept::Promoted(Box::new(resolved)));
-                    }
-                    self.keep_branch_with(bundle, ext_commit, &ext_embedded, true)
-                        .await?;
-                    return Ok(PairKept::Kept);
+                else {
+                    continue;
+                };
+                let ext_commit = ext.commit;
+                let signer = commit_signer(&root_commit);
+                let allowed = {
+                    self.branches
+                        .with(&root_commit.principal_id, |of_principal| {
+                            has_slot(
+                                of_principal,
+                                root_commit.pre.as_deref(),
+                                root_commit.sequence,
+                                &signer,
+                            )
+                        })
+                };
+                if !allowed
+                    && !self
+                        .changes_verdict(principal_id, &[&root_commit, &ext_commit])
+                        .await?
+                {
+                    return Err(EngineError::BranchLimit { key: signer });
                 }
+                // Whether the fork rule over the held commits plus the
+                // pair selects the extension: the same two commits
+                // pushed one by one would promote it, so the pair does
+                // too (the served tip is the assessment's head).
+                let selects_extension = {
+                    let lowest = Some(root_commit.sequence);
+                    let mut after = self.held_with(principal_id, lowest).await?;
+                    after.push(held_of(&root_commit));
+                    after.push(held_of(&ext_commit));
+                    let after = self.assessed(principal_id, &after).await?;
+                    after.consensus == Consensus::Active
+                        && after.heads
+                            == [ext_commit.commit_ids.first().cloned().unwrap_or_default()]
+                };
+                self.keep_branch_with(parent, root_commit, &root_embedded, true)
+                    .await?;
+                if selects_extension
+                    && let Some(resolved) = self.resolve_fork(principal_id, genesis, bundle).await?
+                {
+                    return Ok(PairKept::Promoted(Box::new(resolved)));
+                }
+                self.keep_branch_with(bundle, ext_commit, &ext_embedded, true)
+                    .await?;
+                return Ok(PairKept::Kept);
             }
             if position + 1 < entries.len() {
                 self.counters.bump(Counter::RetentionReplays);
@@ -862,6 +807,33 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             }
         }
         Ok(PairKept::No)
+    }
+
+    /// The principal after the first `through` commits of the stored chain,
+    /// replayed from `genesis` onto a private in-memory Commit Tree:
+    /// the state a commit at position `through` is verified against.
+    pub(super) async fn replay_prefix(
+        &self,
+        genesis: &crate::Genesis,
+        stored: &StoredChain,
+        through: usize,
+    ) -> Result<cyphr::Principal, EngineError> {
+        let (Some(entries), Some(pins)) =
+            (stored.entries.get(..through), stored.pins.get(..through))
+        else {
+            return Err(EngineError::NotFound(format!(
+                "the stored chain holds {} commits, not {through}",
+                stored.entries.len()
+            )));
+        };
+        let mut principal =
+            Self::principal_from_genesis(genesis.clone(), cyphr::eml::MemoryStorage::new()).await?;
+        let source = PinSource::stored();
+        for (position, (entry, pins)) in entries.iter().zip(pins).enumerate() {
+            self.replay_pinned(&mut principal, &source, entry, pins, position, EMBED_DEPTH)
+                .await?;
+        }
+        Ok(principal)
     }
 
     /// The retained line `rival` ends, replayed: the canonical prefix below
@@ -955,8 +927,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ///
     /// `Ok(None)` is a bundle extending no retained rival. Authenticated
     /// first, like [`Self::retain_rival`], against the key history of
-    /// `tip`, so an unauthenticated bundle reads nothing of the chain. Caller holds the principal's
-    /// write lock.
+    /// Caller holds the principal's write lock.
     ///
     /// Known cost: the canonical prefix is replayed once per retained
     /// rival, because a retained commit's `pre` is bound only inside its
@@ -968,14 +939,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal_id: &PrincipalGenesis,
         genesis: &crate::Genesis,
         bundle: &WireBundle,
-        tip: &cyphr::PrincipalState,
     ) -> Result<Option<IngestResult>, EngineError> {
         let rivals = self.branches.retained(principal_id);
         if rivals.is_empty() || self.is_already_stored(principal_id, bundle).await? {
-            return Ok(None);
-        }
-        let retained: Vec<KeyEntry> = rivals.iter().flat_map(|r| r.keys.clone()).collect();
-        if authenticated_signers(bundle, tip, &retained).is_none() {
             return Ok(None);
         }
         let stored = self.stored_entries(principal_id, None).await?;
@@ -1190,9 +1156,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// ends at the commit whose Principal Root is `target`; commits past
     /// it are not read, so a peer's whole chain from a fork can be offered
     /// as the line to any tip on it. `None` when no held commit takes it,
-    /// the line never reaches `target`, or no key of the principal signed
-    /// its first commit (checked first, so a stranger's line costs its own
-    /// size). Caller holds the principal's write lock.
+    /// or the line never reaches `target`. Caller holds the principal's
+    /// write lock.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn attach_line(
         &self,
@@ -1201,37 +1166,27 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         stored: &StoredChain,
         rivals: &[Retained],
         by_pr: &HashMap<(u64, &str), &Retained>,
-        tip: &cyphr::PrincipalState,
         line: &[WireBundle],
         target: &str,
     ) -> Result<Option<Attached>, EngineError> {
-        let retained: Vec<KeyEntry> = rivals.iter().flat_map(|r| r.keys.clone()).collect();
-        let Some(first) = line.first() else {
+        if line.is_empty() {
             return Ok(None);
-        };
-        let Some(signers) = authenticated_signers(first, tip, &retained) else {
-            return Ok(None);
-        };
+        }
         let source = PinSource::stored();
         let mut held = HeldCache::new();
         let mut principal =
             Self::principal_from_genesis(genesis.clone(), cyphr::eml::MemoryStorage::new()).await?;
         for position in 0..=stored.entries.len() {
-            let tried = signers.iter().all(|t| {
-                principal.is_key_active(t)
-                    || (tip.key_ever_held(t).is_none() && principal.has_kt_digests())
-            });
-            if tried
-                && let Some(attached) = self
-                    .try_line(
-                        principal_id,
-                        &principal,
-                        position as u64,
-                        line,
-                        target,
-                        &mut held,
-                    )
-                    .await?
+            if let Some(attached) = self
+                .try_line(
+                    principal_id,
+                    &principal,
+                    position as u64,
+                    line,
+                    target,
+                    &mut held,
+                )
+                .await?
             {
                 return Ok(Some(attached));
             }

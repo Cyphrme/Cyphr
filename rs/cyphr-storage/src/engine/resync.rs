@@ -79,25 +79,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             promoted,
         };
 
-        // Cheapest refusals first, before the line is read and before the
-        // principal's write lock is taken, so a refusal costs what the
-        // sender's PoP costs and not what its line does. The signer must be
-        // a key this principal ever held (its chain's or a retained
-        // branch's) and its signature must verify.
-        let held_key = match self.at_tip(principal_id).await? {
-            Some(at_tip) => at_tip.key_ever_held(&resync.tmb).cloned(),
-            None => None,
-        }
-        .or_else(|| {
-            self.branches
-                .keys(principal_id)
-                .iter()
-                .find(|k| k.tmb == resync.tmb.to_b64())
-                .and_then(|k| k.to_key().ok())
-        })
-        .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))?;
-        cyphr::resync::verify_resync(pop, &held_key)
-            .map_err(|_| EngineError::Protocol(cyphr::Error::InvalidSignature))?;
         if self.is_dead_at(&resync.tmb, resync.now).await? {
             return Err(EngineError::DeadKey {
                 key: resync.tmb.to_b64(),
@@ -129,21 +110,26 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .collect();
         let mut carried: Vec<(IndexableCommit, Vec<EmbeddedPin>)> = Vec::new();
         let key: cyphr::Key = if let Some(at) = stored.prs.iter().position(|pr| *pr == resync.id) {
-            // The asserted tip is on the chain: the signer's key history,
-            // read off the state at the chain's tip, says whether it was
-            // active at that position, so nothing is replayed.
+            // The asserted tip is on the chain: the signer is read in the
+            // state at that position, the chain's own when it is the tip.
             let tip = self.indexer.get_tip(principal_id).await?.ok_or_else(|| {
                 EngineError::NotFound(format!("principal {principal_id} has no tip"))
             })?;
-            let verified = self
-                .verified(principal_id, Some(&genesis), &tip, &write)
-                .await?;
-            let state = verified.principal.state();
-            state
-                .key_ever_held(&resync.tmb)
-                .filter(|_| state.key_active_at_position(&resync.tmb, at as u64))
-                .cloned()
-                .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))?
+            let key = if at as u64 + 1 == tip.commit_count {
+                let verified = self
+                    .verified(principal_id, Some(&genesis), &tip, &write)
+                    .await?;
+                verified
+                    .principal
+                    .authorize(&resync.tmb, resync.now)
+                    .cloned()
+            } else {
+                self.replay_prefix(&genesis, &stored, at + 1)
+                    .await?
+                    .authorize(&resync.tmb, resync.now)
+                    .cloned()
+            };
+            key.map_err(EngineError::Protocol)?
         } else if let Some(rival) = rivals.iter().find(|r| r.pr == resync.id) {
             let principal = self
                 .replay_line(principal_id, &genesis, &stored, &by_pr, rival)
@@ -155,19 +141,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     ))
                 })?
                 .principal;
-            Self::active_key(&principal, &resync.tmb)?
+            principal
+                .authorize(&resync.tmb, resync.now)
+                .cloned()
+                .map_err(EngineError::Protocol)?
         } else if line.is_empty() {
             return Err(EngineError::NotFound(format!(
                 "the asserted tip {} is not held and no line carries it",
                 resync.id
             )));
         } else {
-            let tip = self.indexer.get_tip(principal_id).await?.ok_or_else(|| {
-                EngineError::NotFound(format!("principal {principal_id} has no tip"))
-            })?;
-            let verified = self
-                .verified(principal_id, Some(&genesis), &tip, &write)
-                .await?;
             let attached = self
                 .attach_line(
                     principal_id,
@@ -175,7 +158,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     &stored,
                     &rivals,
                     &by_pr,
-                    verified.principal.state(),
                     &line,
                     &resync.id,
                 )
@@ -202,7 +184,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 }
             }
             carried = attached.commits;
-            Self::active_key(&attached.principal, &resync.tmb)?
+            attached
+                .principal
+                .authorize(&resync.tmb, resync.now)
+                .cloned()
+                .map_err(EngineError::Protocol)?
         };
         cyphr::resync::verify_resync(pop, &key)
             .map_err(|_| EngineError::Protocol(cyphr::Error::InvalidSignature))?;

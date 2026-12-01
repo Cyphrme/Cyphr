@@ -27,7 +27,6 @@ mod rebuild;
 mod records;
 mod resync;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use branches::{
@@ -47,8 +46,8 @@ pub use ingest::{
     BundleAnswer, CommittedTip, IngestResult, PulledAnswers, PulledOffer, ResyncOffer,
 };
 use ingest::{
-    Durability, PrincipalLocks, StagedBuild, authenticated_signers, bundle_signer,
-    canonical_bundle, disclosed_genesis, no_disclosed_genesis, record_key,
+    Durability, PrincipalLocks, StagedBuild, bundle_signer, canonical_bundle, disclosed_genesis,
+    no_disclosed_genesis, record_key,
 };
 pub use kept::AtTip;
 use kept::{
