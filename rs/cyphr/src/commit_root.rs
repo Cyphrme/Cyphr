@@ -162,13 +162,16 @@ fn bag_collapses(hasher: &dyn eml::Hasher, peaks: &[Vec<u8>]) -> bool {
 /// Whether any of the three folds of a consistency proof (the climb from the
 /// boundary hash, the bag over the new peaks, the bag over the old peaks)
 /// folds a node of equal children. The old peaks are gathered as the
-/// library gathers them (`eml::reconstruct_consistency_roots`). A proof
+/// library gathers them (`eml::reconstruct_consistency_roots`), and the
+/// copy checks itself: peaks that do not bag to `old_root` are refused, so a
+/// drift from the library's gathering fails loudly on honest proofs. A proof
 /// whose shape the library refuses reports `false` and is refused there.
 fn consistency_collapses(
     hasher: &dyn eml::Hasher,
     old_size: u64,
     new_size: u64,
     proof: &eml::ConsistencyProof,
+    old_root: &[u8],
 ) -> bool {
     let climb_is_collapsed = || -> Option<bool> {
         let &(boundary_left, boundary_height) =
@@ -196,7 +199,8 @@ fn consistency_collapses(
         old_peaks.extend_from_slice(&step.siblings[..left]);
     }
     old_peaks.push(proof.boundary_hash.clone());
-    bag_collapses(hasher, &old_peaks)
+    eml::bag_peaks(hasher, &old_peaks, eml::LOG_ARITY) != old_root
+        || bag_collapses(hasher, &old_peaks)
 }
 
 /// Verify a consistency proof between `old_size` and `new_size`.
@@ -213,7 +217,7 @@ pub fn verify_consistency(
     old_root: &[u8],
     new_root: &[u8],
 ) -> bool {
-    !consistency_collapses(hasher, old_size, new_size, proof)
+    !consistency_collapses(hasher, old_size, new_size, proof, old_root)
         && eml::verify_consistency(
             hasher,
             old_size,
