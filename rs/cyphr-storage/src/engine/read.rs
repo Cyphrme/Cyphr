@@ -897,16 +897,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(history)
     }
 
-    /// The active key `tmb` of `principal`, as a resync's signer is read
-    /// at the state a line reaches.
+    /// The key `tmb` of `principal` that was active in the state it stands
+    /// at (the last commit's), as a resync's signer is read at the state a
+    /// line reaches: by position, never by a date the signer chose.
     pub(super) fn active_key<T: cyphr::eml::Storage>(
         principal: &cyphr::Principal<T>,
         tmb: &coz::Thumbprint,
     ) -> Result<cyphr::Key, EngineError> {
-        principal
-            .state()
-            .get_key(tmb)
-            .filter(|_| principal.is_key_active(tmb))
+        let state = principal.state();
+        let last = match u64::try_from(state.commit_count()) {
+            Ok(0) | Err(_) => None,
+            Ok(count) => Some(count - 1),
+        };
+        last.and_then(|position| state.key_at_position(tmb, position))
             .cloned()
             .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))
     }

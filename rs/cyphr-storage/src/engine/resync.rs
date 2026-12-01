@@ -105,23 +105,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // sender's PoP costs and not what its line does. The signer must be
         // a key this principal ever held (its chain's or a retained
         // branch's) and its signature must verify.
-        let held_key = match self.at_tip(principal_id).await? {
-            Some(at_tip) => at_tip.key_ever_held(&resync.tmb).cloned(),
-            None => None,
+        let ever_held = match self.at_tip(principal_id).await? {
+            Some(at_tip) => at_tip.ever_held_keys().contains(&resync.tmb),
+            None => false,
         };
-        let held_key = match held_key {
-            Some(key) => key,
-            None => self
+        if !ever_held {
+            let retained_key = self
                 .retained(principal_id)
                 .await?
                 .iter()
                 .flat_map(|r| r.keys.iter())
                 .find(|k| k.tmb == resync.tmb.to_b64())
                 .and_then(|k| k.to_key().ok())
-                .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))?,
-        };
-        cyphr::resync::verify_resync(pop, &held_key)
-            .map_err(|_| EngineError::Protocol(cyphr::Error::InvalidSignature))?;
+                .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))?;
+            cyphr::resync::verify_resync(pop, &retained_key)
+                .map_err(|_| EngineError::Protocol(cyphr::Error::InvalidSignature))?;
+        }
         if self.is_dead_at(&resync.tmb, resync.now).await? {
             return Err(EngineError::DeadKey {
                 key: resync.tmb.to_b64(),
@@ -158,10 +157,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let verified = self
                 .verified(principal_id, Some(&genesis), &tip, &write)
                 .await?;
-            let state = verified.principal.state();
-            state
-                .key_ever_held(&resync.tmb)
-                .filter(|_| state.key_active_at_position(&resync.tmb, at as u64))
+            verified
+                .principal
+                .state()
+                .key_at_position(&resync.tmb, at as u64)
                 .cloned()
                 .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))?
         } else if let Some(rival) = rivals.iter().find(|r| r.pr == resync.id) {

@@ -159,7 +159,7 @@ pub(super) fn canonical_coz(blob: &[u8], i: usize) -> Result<Vec<u8>, EngineErro
         let sig_bytes =
             Base64UrlUnpadded::decode_vec(sig).map_err(|_| bad("invalid sig base64".into()))?;
         if let Some(claimed) = cad {
-            let recomputed = coz::canonical_hash_for_alg(&pay_bytes, alg, None)
+            let recomputed = cyphr::parsed_coz::compute_cad(&pay_bytes, alg)
                 .ok_or_else(|| bad("cad computation failed".into()))?;
             if claimed != recomputed.to_b64() {
                 return Err(bad("'cad' does not match the pay".into()));
