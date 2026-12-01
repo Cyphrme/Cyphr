@@ -43,7 +43,8 @@ use cyphr_storage::index::{Indexer, IndexerWrite};
 use serde_json::{Value, json};
 
 use super::common::{
-    CliStorageEngine, block_on, current_timestamp, parse_store, raw_chain, store_path,
+    CliStorageEngine, block_on, current_timestamp, labelled_thumbprint, parse_store, raw_chain,
+    store_path,
 };
 use crate::choices::Choices;
 use crate::keystore::KeyBackend;
@@ -546,7 +547,7 @@ async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, Vec<HeldRev
         if let Some(held) = round.store.revoke_of(&tmb).await? {
             revoked.push(HeldRevoke {
                 rvk: held.revoke.rvk,
-                tmb: tmb.to_b64(),
+                tmb: labelled_thumbprint(&tmb)?,
                 envelope: serde_json::from_slice(&held.envelope)?,
             });
         }
