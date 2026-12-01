@@ -91,10 +91,10 @@ fn paddings(start: &[u8], steps: &[ProofStep], count: usize) -> Vec<Vec<ProofSte
         let mut next = Vec::new();
         for base in &out {
             let values = climbed(start, base);
-            for at in 0..=base.len() {
+            for (at, value) in values.iter().enumerate() {
                 for position in [0, 1] {
                     let mut p = base.clone();
-                    p.insert(at, self_step(position, &values[at]));
+                    p.insert(at, self_step(position, value));
                     next.push(p);
                 }
             }
