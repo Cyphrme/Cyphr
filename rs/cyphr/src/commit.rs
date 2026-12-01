@@ -208,22 +208,6 @@ impl PendingCommit {
         self.len() == 0
     }
 
-    /// Check if the pending commit has no mutation content to finalize.
-    ///
-    /// True when there are no cozies at all, or when every cozy present
-    /// is a finalizer (carries `arrow`, see `Transaction::is_commit`) --
-    /// a commit/create with no mutation cozies behind it has no
-    /// substance to finalize, matching [commit-one-or-more]'s evident
-    /// intent (docs/specs/transactions.md). Subsumes the zero-cozy case
-    /// via the same vacuous-truth property `is_empty()` relies on
-    /// (`.all()` over an empty iterator is `true`), so callers gating a
-    /// finalize on "is there anything to finalize" should use this, not
-    /// `is_empty()` -- `is_empty()` keeps the ordinary collection
-    /// meaning (`len() == 0`), distinct from "insubstantial."
-    pub fn is_finalizer_only(&self) -> bool {
-        self.iter_all_cozies().all(|cz| cz.arrow().is_some())
-    }
-
     /// Get the number of pending cozies.
     pub fn len(&self) -> usize {
         self.iter_all_cozies().count()
