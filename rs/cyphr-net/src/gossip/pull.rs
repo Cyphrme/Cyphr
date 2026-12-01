@@ -137,15 +137,12 @@ pub(super) async fn pull_commits<C: Connector, S: VerifierStore>(
         // record lacks may be ahead: either way the chain is fetched.
         _ => reach(record, connector, &session, &tip, sink.branches).await?,
     };
-    // A peer whose every head is a commit the record holds has no rival
-    // branch to prove.
-    let idle = record
-        .held
-        .as_ref()
-        .is_some_and(|held| held.holds_all(&heads));
-    if heads.len() > 1 && !idle {
-        evidence(record, connector, outcome, &mut forks, sink).await;
-    }
+    // An Active peer's signed tip names one head, and a held report only
+    // the heads of a principal in Error: a rival branch the peer retains
+    // beside its canonical chain is on neither. The peer's evidence is asked
+    // for every round; the reader verifies each item, so the ask decides
+    // only what is fetched.
+    evidence(record, connector, outcome, &mut forks, sink).await;
     Ok((standing, forks))
 }
 

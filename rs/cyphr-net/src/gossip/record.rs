@@ -683,13 +683,6 @@ impl Held {
         out
     }
 
-    /// Whether every head is a commit this chain holds.
-    pub(super) fn holds_all(&self, heads: &[Head]) -> bool {
-        heads
-            .iter()
-            .all(|h| self.commit_id_at(h.sequence).as_deref() == Some(h.tip.as_str()))
-    }
-
     /// The tagged id of the commit at `index`.
     pub(super) fn commit_id_at(&self, index: usize) -> Option<String> {
         self.principal.commit_at(index).and_then(commit_id_of)
