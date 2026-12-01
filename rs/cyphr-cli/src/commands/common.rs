@@ -3,8 +3,6 @@
 //! These were previously duplicated across multiple command modules.
 //! Consolidated per C.2 audit finding.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use base64ct::{Base64UrlUnpadded, Encoding};
 use coz::Thumbprint;
 use cyphr::replay::WireBundle;
@@ -66,12 +64,33 @@ pub fn block_on<F: std::future::Future>(fut: F) -> crate::Result<F::Output> {
     Ok(handle.block_on(fut))
 }
 
-/// Get Unix timestamp as i64 seconds.
+/// Get Unix timestamp as i64 seconds: the core's one clock.
 pub fn current_timestamp() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    cyphr::principal::system_clock()
+}
+
+/// A key thumbprint as the CLI prints one, `ALG:digest` (SPEC "Digest
+/// Labeling": alone, outside a coz, a digest identifier carries its
+/// algorithm). The thumbprint is the CLI's own, computed under a supported
+/// hash whose width no other supported hash shares, so its width names the
+/// label.
+pub fn labelled_thumbprint(tmb: &Thumbprint) -> crate::Result<String> {
+    cyphr::state::HASH_ALGS
+        .iter()
+        .find_map(|alg| cyphr::state::TaggedDigest::new(*alg, tmb.as_bytes().to_vec()).ok())
+        .map(|digest| digest.to_string())
+        .ok_or_else(|| {
+            Error::InvalidArgument(format!(
+                "thumbprint {} is no supported hash's width",
+                tmb.to_b64()
+            ))
+        })
+}
+
+/// [`labelled_thumbprint`] of the bare base64url digest the keystore and a
+/// coz's `tmb` hold.
+pub fn labelled_tmb(tmb: &str) -> crate::Result<String> {
+    labelled_thumbprint(&Thumbprint::from_bytes(Base64UrlUnpadded::decode_vec(tmb)?))
 }
 
 /// Load a cyphr Key from keystore by thumbprint.
@@ -488,11 +507,11 @@ pub fn sign_pay(
     pay_bytes: &[u8],
 ) -> crate::Result<(Vec<u8>, coz::Czd)> {
     let alg = signer.alg();
-    let cad = coz::canonical_hash_for_alg(pay_bytes, alg, None)
+    let cad = cyphr::parsed_coz::compute_cad(pay_bytes, alg)
         .ok_or_else(|| Error::Signing(format!("cannot canonicalize pay for {alg}")))?;
     let sig = block_on(signer.sign(&cad))?.map_err(|e| Error::Signing(e.to_string()))?;
-    let czd = coz::czd_for_alg(&cad, &sig, alg)
-        .ok_or_else(|| Error::Signing("czd_for_alg failed".into()))?;
+    let czd = cyphr::parsed_coz::compute_czd(pay_bytes, &sig, alg)
+        .ok_or_else(|| Error::Signing("the czd cannot be computed".into()))?;
     Ok((sig, czd))
 }
 

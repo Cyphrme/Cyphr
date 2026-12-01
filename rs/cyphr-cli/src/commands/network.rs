@@ -323,8 +323,11 @@ pub fn resync(
             .into_iter()
             .map(|k| k.tmb)
             .filter(|t| {
-                Base64UrlUnpadded::decode_vec(t)
-                    .is_ok_and(|b| principal.is_key_active(&coz::Thumbprint::from_bytes(b)))
+                Base64UrlUnpadded::decode_vec(t).is_ok_and(|b| {
+                    principal
+                        .authorize(&coz::Thumbprint::from_bytes(b), current_timestamp())
+                        .is_ok()
+                })
             })
             .collect(),
     };
@@ -386,7 +389,7 @@ pub fn resync(
         Ok::<_, Error>((answer, line.len()))
     })??;
 
-    let out = json!({"identity": identity, "peer": peer_url, "tip": tip, "signer": tmb,
+    let out = json!({"identity": identity, "peer": peer_url, "tip": tip, "signer": super::common::labelled_tmb(&tmb)?,
         "line": sent, "stored": answer["stored"], "promoted": answer["promoted"]});
     emit(cli, &out, || {
         println!("Resync of {tip} sent to {peer_url} ({sent} commit(s) of line)");
