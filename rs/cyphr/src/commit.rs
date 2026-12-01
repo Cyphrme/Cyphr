@@ -64,12 +64,13 @@ impl Clone for Commit {
 }
 
 impl Commit {
-    /// Create a new finalized commit from cozies and computed states.
+    /// Create a new finalized commit from cozies and computed states. The
+    /// last transaction is the commit transaction: the caller has checked
+    /// the shape of `transactions` ([`crate::replay::check_transactions`]).
     ///
     /// # Errors
     ///
-    /// Returns `EmptyCommit` if `transactions` is empty and `MissingCommit`
-    /// if the last is not a commit transaction.
+    /// Returns `EmptyCommit` if `transactions` is empty.
     pub(crate) fn new(
         transactions: Vec<crate::transaction::Transaction>,
         tr: crate::transaction_root::TransactionRoot,
@@ -80,9 +81,6 @@ impl Commit {
     ) -> crate::error::Result<Self> {
         let mut mutations = transactions;
         let commit_tx = mutations.pop().ok_or(crate::error::Error::EmptyCommit)?;
-        if !commit_tx.is_commit() {
-            return Err(crate::error::Error::MissingCommit);
-        }
         Ok(Self {
             mutations,
             commit_tx,
@@ -210,22 +208,6 @@ impl PendingCommit {
         self.len() == 0
     }
 
-    /// Check if the pending commit has no mutation content to finalize.
-    ///
-    /// True when there are no cozies at all, or when every cozy present
-    /// is a finalizer (carries `arrow`, see `Transaction::is_commit`) --
-    /// a commit/create with no mutation cozies behind it has no
-    /// substance to finalize, matching [commit-one-or-more]'s evident
-    /// intent (docs/specs/transactions.md). Subsumes the zero-cozy case
-    /// via the same vacuous-truth property `is_empty()` relies on
-    /// (`.all()` over an empty iterator is `true`), so callers gating a
-    /// finalize on "is there anything to finalize" should use this, not
-    /// `is_empty()` -- `is_empty()` keeps the ordinary collection
-    /// meaning (`len() == 0`), distinct from "insubstantial."
-    pub fn is_finalizer_only(&self) -> bool {
-        self.iter_all_cozies().all(|cz| cz.arrow().is_some())
-    }
-
     /// Get the number of pending cozies.
     pub fn len(&self) -> usize {
         self.iter_all_cozies().count()
@@ -297,8 +279,8 @@ impl PendingCommit {
     ///
     /// # Errors
     ///
-    /// Returns `EmptyCommit` if no cozies exist, or if the only cozies
-    /// present are finalizers (no mutation content).
+    /// The refusals of [`crate::replay::check_transactions`]: `EmptyCommit`
+    /// if no mutation transaction exists, and the arrow's misplacement.
     pub(crate) fn finalize(
         self,
         ar: Option<AuthRoot>,
@@ -308,18 +290,7 @@ impl PendingCommit {
         active_algs: &[crate::state::HashAlg],
         tx_algs: &[coz::HashAlg],
     ) -> crate::error::Result<Commit> {
-        if self.is_finalizer_only() {
-            return Err(crate::error::Error::EmptyCommit);
-        }
-
-        // Ensure that the last transaction actually is a commit transaction
-        let last_tx = self
-            .transactions
-            .last()
-            .ok_or(crate::error::Error::EmptyCommit)?;
-        if !last_tx.is_commit() {
-            return Err(crate::error::Error::MissingCommit);
-        }
+        crate::replay::check_transactions(&self.transactions)?;
 
         let tr = self
             .compute_tr(tx_algs)
@@ -486,12 +457,11 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     /// `MixedTransactionTyp` if the cozies do not all carry one identical
     /// `typ` (SPEC §4.1); nothing is applied in that case.
     pub fn apply_tx(&mut self, vts: Vec<VerifiedCoz>) -> crate::error::Result<()> {
-        let typ_of = |vt: &VerifiedCoz| vt.raw().pay.get("typ").cloned();
-        if let Some(first) = vts.first().map(typ_of)
-            && vts.iter().any(|vt| typ_of(vt) != first)
-        {
-            return Err(crate::error::Error::MixedTransactionTyp);
-        }
+        let shapes: Vec<_> = vts
+            .iter()
+            .map(crate::replay::ShapeCoz::of_verified)
+            .collect();
+        crate::replay::one_typ(&shapes)?;
         let mut tx = Vec::with_capacity(vts.len());
         for vt in vts {
             self.projected.apply_verified_internal(vt.clone())?;

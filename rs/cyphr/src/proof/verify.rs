@@ -38,6 +38,8 @@ fn tr_of_bundle(
     bundle: &crate::replay::WireBundle,
     alg: HashAlg,
 ) -> Result<TransactionRoot, ProofError> {
+    crate::replay::commit_shape(bundle)
+        .map_err(|e| framing(format!("a bundle not shaped like a commit: {e}")))?;
     let Some((commit_tx, mutations)) = bundle.txs.split_last() else {
         return Err(framing("a bundle with no transaction"));
     };
@@ -59,15 +61,10 @@ fn tr_of_bundle(
         let refs: Vec<&[u8]> = czds.iter().map(Vec::as_slice).collect();
         Ok(hash_concat_bytes(alg, &refs))
     };
-    let tcr = id_of(commit_tx)?;
-    let tr = if mutations.is_empty() {
-        tcr
-    } else {
-        let mut parts = mutations.iter().map(id_of).collect::<Result<Vec<_>, _>>()?;
-        parts.push(tcr);
-        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-        hash_concat_bytes(alg, &refs)
-    };
+    let mut parts = mutations.iter().map(id_of).collect::<Result<Vec<_>, _>>()?;
+    parts.push(id_of(commit_tx)?);
+    let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    let tr = hash_concat_bytes(alg, &refs);
     MultihashDigest::from_single(alg, tr)
         .map(TransactionRoot)
         .map_err(|e| framing(e.to_string()))
