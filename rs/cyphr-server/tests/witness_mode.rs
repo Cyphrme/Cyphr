@@ -550,28 +550,6 @@ async fn build_two_commit_push_bodies(
 /// A mutation applied to an upstream `/patch` JSON body by the proxy below.
 type PatchMutation = Arc<dyn Fn(serde_json::Value) -> serde_json::Value + Send + Sync>;
 
-/// Spawn a mock authority that serves a FIXED JSON body for `GET /patch`
-/// (any query) over a real ephemeral TCP socket. Returns its base URL and the
-/// task handle -- hold the handle for the test's lifetime (drop/abort stops
-/// it). Serves hand-crafted patch responses a real server would never emit.
-async fn spawn_fixed_authority(body: serde_json::Value) -> (String, tokio::task::JoinHandle<()>) {
-    let app = axum::Router::new().route(
-        "/patch",
-        axum::routing::get(move || {
-            let body = body.clone();
-            async move { axum::Json(body) }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind mock authority listener");
-    let addr = listener.local_addr().expect("mock authority local addr");
-    let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    (format!("http://{addr}"), handle)
-}
-
 /// Spawn an on-path proxy in front of `upstream`: for each `GET /patch` of a
 /// principal other than the upstream's own server principal it forwards the
 /// request (preserving the query), then applies `mutate` to the returned JSON
@@ -1157,7 +1135,7 @@ async fn genuine_entries_and_identity(
 async fn witness_rejects_malformed_report_at_ingestion() {
     let now = 1_700_000_000;
     let principal = common::golden_principal_id(&load_pool()).await;
-    let (entries, _real_report, identity, _auth_dir, authority_state) =
+    let (_, _real_report, identity, auth_dir, authority_state) =
         genuine_entries_and_identity(&principal, now).await;
 
     let tmb = identity
@@ -1202,15 +1180,34 @@ async fn witness_rejects_malformed_report_at_ingestion() {
         "the report MUST fail TipReport::parse (the ingestion gate's own parser)"
     );
 
-    let body = serde_json::json!({
-        "v": 1,
-        "payload": { "principal_id": principal, "entries": entries },
-        "statement": { "kind": "signed", "coz": serde_json::to_value(&report).unwrap() },
-    });
-    let (mock_url, _mock) = spawn_fixed_authority(body).await;
+    let statement =
+        serde_json::json!({ "kind": "signed", "coz": serde_json::to_value(&report).unwrap() });
+
+    // The authority is a real keyed server, so the witness can pin it and the
+    // refusal under test is the report's, not the pin's; only the statement on the
+    // patch it serves for the principal is hand-crafted.
+    let mut authority = common::multi::Instance {
+        name: "authority".to_string(),
+        state: authority_state.clone(),
+        identity: Some(identity.clone()),
+        dir: auth_dir,
+        router: build_app_router(authority_state.clone()).expect("authority router"),
+        listener_addr: None,
+        tcp_handle: None,
+    };
+    authority.bind_tcp().await.expect("bind authority TCP");
+    let authority_url = authority.url().expect("authority TCP URL");
+    let (mock_url, _mock) = spawn_patch_proxy(
+        authority_url,
+        Arc::new(move |mut body: serde_json::Value| {
+            body["statement"] = statement.clone();
+            body
+        }),
+    )
+    .await;
 
     let (witness_state, witness_app) = witness_for(common::plain_gossip(mock_url)).await;
-    seed_server_chain(&witness_state, &authority_state).await;
+    cyphr_server::gossip::fetch_from_peers(&witness_state, &principal).await;
 
     let (status, json) = get_json(witness_app, &format!("/tip?pg={principal}")).await;
     assert_ne!(
