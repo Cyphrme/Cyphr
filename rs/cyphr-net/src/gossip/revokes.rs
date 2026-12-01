@@ -2,14 +2,16 @@
 
 use coz::Thumbprint;
 use cyphr::PrincipalGenesis;
+use cyphr::revoke::Cutoff;
 use serde_json::Value;
 
-use super::PinnedPeer;
 use super::heads::*;
 use super::record::*;
 use super::verdict::*;
+use super::{PinnedPeer, VerifierStore};
 use crate::connector::Connector;
 use crate::patch::{PatchFailure, percent_encode_query_value};
+use crate::peer::PeerFailure;
 use crate::revoke::{RevokeFailure, verify_naked_revoke};
 
 /// Keys asked about per `/revoked` request.
@@ -70,14 +72,38 @@ pub async fn fetch_resyncs<C: Connector>(
     Ok(found)
 }
 
-pub(super) async fn pull_revokes<C: Connector>(
+pub(super) async fn pull_revokes<C: Connector, S: VerifierStore>(
     record: &mut Record,
     peer: &PinnedPeer<'_, C>,
+    pins: &S,
+    peer_keys: &[Thumbprint],
     outcome: &mut PeerOutcome,
     revoked: &mut Vec<RevokedKey>,
 ) {
-    let asked = record.unrevoked_keys();
-    if record.held.is_none() {
+    let mut asked = if record.held.is_some() {
+        record.unrevoked_keys()
+    } else {
+        Vec::new()
+    };
+    let record_keys = asked.clone();
+    // A revoke of a key of a pinned peer's own principal stops it on the
+    // gossip path too; one already noted is not asked again.
+    for key in peer_keys
+        .iter()
+        .filter(|k| !asked.contains(k))
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        match pins.cutoff(&key).await {
+            Ok(None) => asked.push(key),
+            Ok(Some(_)) => {},
+            Err(fault) => {
+                outcome.standing = PeerStanding::Failed(PeerFailure::Pin(fault));
+                return;
+            },
+        }
+    }
+    if asked.is_empty() {
         return;
     }
     let found = match verified_revokes(peer.connector, &peer.peer.url, &asked).await {
@@ -93,8 +119,13 @@ pub(super) async fn pull_revokes<C: Connector>(
     for revoke in found {
         // Every Coz-valid revoke is accepted; the first of a key sets its
         // cutoff at our own receipt time, and later ones change nothing.
-        if let std::collections::btree_map::Entry::Vacant(slot) =
-            record.dead.entry(revoke.tmb.to_b64())
+        if let Err(fault) = pins.note_death(&revoke.tmb, Cutoff((record.clock)())).await {
+            outcome.standing = PeerStanding::Failed(PeerFailure::Pin(fault));
+            return;
+        }
+        if record_keys.contains(&revoke.tmb)
+            && let std::collections::btree_map::Entry::Vacant(slot) =
+                record.dead.entry(revoke.tmb.to_b64())
         {
             slot.insert((record.clock)());
             revoked.push(revoke);

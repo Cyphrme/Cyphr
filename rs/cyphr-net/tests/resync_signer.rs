@@ -6,9 +6,12 @@
 //! Node K3, resync-proof signer.
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
 use common::{Chain, kp, sign_as};
 use cyphr_net::{Anchor, Record, verify_patch_body};
+use gossip::MemPins;
 use serde_json::json;
 
 const T0: i64 = 1_700_000_000;
@@ -60,9 +63,11 @@ async fn a_removed_key_cannot_backdate_a_proof_of_a_later_state() {
     };
     let before_removal = T0 + 150;
 
+    let store = MemPins::default();
     let control = record
-        .asserted(&[proof(&pr_with_key, before_removal)], &[], &[])
-        .await;
+        .asserted(&[proof(&pr_with_key, before_removal)], &[], &[], &store)
+        .await
+        .expect("a healthy store judges");
     assert_eq!(
         control.verified.as_slice(),
         std::slice::from_ref(&pr_with_key),
@@ -70,8 +75,9 @@ async fn a_removed_key_cannot_backdate_a_proof_of_a_later_state() {
     );
 
     let backdated = record
-        .asserted(&[proof(&pr_after, before_removal)], &[], &[])
-        .await;
+        .asserted(&[proof(&pr_after, before_removal)], &[], &[], &store)
+        .await
+        .expect("a healthy store judges");
     assert!(
         backdated.verified.is_empty(),
         "a key removed at the named state signs nothing for it: {backdated:?}"

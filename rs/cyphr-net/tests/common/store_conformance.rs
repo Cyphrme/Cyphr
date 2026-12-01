@@ -2,25 +2,21 @@
 //! server and CLI stores alike (FIX-FRAME 2.4: the compare-and-set `advance`
 //! and the verifier's state in the store). One test per contract item:
 //!
-//! 1. `position(pg)` returns the last position advanced to for `pg`
-//!    through any URL;
-//! 2. `pinned(url)` returns the `pg` bound to that URL with that same
-//!    position;
-//! 3. `advance(url, from, to)` is a compare-and-set per principal: it
-//!    succeeds exactly when the position held for `to.pg` equals `from` in
-//!    every field (`None`: no position), `from == to` is allowed, and of any
-//!    set of calls with one `from` at most one succeeds (a property over
+//! 1. `position(pg)` returns the last position advanced to for `pg` through any URL;
+//! 2. `pinned(url)` returns the `pg` bound to that URL with that same position;
+//! 3. `advance(url, from, to)` is a compare-and-set per principal: it succeeds exactly when the
+//!    position held for `to.pg` equals `from` in every field (`None`: no position), `from == to` is
+//!    allowed, and of any set of calls with one `from` at most one succeeds (a property over
 //!    sequences, and a set of concurrent calls);
-//! 4. a refused `advance` is `Moved { url }` and changes nothing, the URL's
-//!    binding included;
+//! 4. a refused `advance` is `Moved { url }` and changes nothing, the URL's binding included;
 //! 5. `forget(url)` removes the URL and leaves the position;
 //! 6. all of it holds across a restart;
-//! 7. a fault is an error, never "no pin", "no position", "no cutoff" or
-//!    "no acceptance", and a failed write leaves nothing behind;
-//! 8. `note_death(tmb, cutoff)` keeps the earliest cutoff, per key, and
-//!    `cutoff(tmb)` reads it, durably;
-//! 9. `accept(pg, proof)` keeps a resync proof once, per principal, and
-//!    `accepted(pg)` reads them, durably.
+//! 7. a fault is an error, never "no pin", "no position", "no cutoff" or "no acceptance", and a
+//!    failed write leaves nothing behind;
+//! 8. `note_death(tmb, cutoff)` keeps the earliest cutoff, per key, and `cutoff(tmb)` reads it,
+//!    durably;
+//! 9. `accept(pg, proof)` keeps a resync proof once, per principal, and `accepted(pg)` reads them,
+//!    durably.
 //!
 //! The store is not asked to compare heights or tips: it holds no chain.
 //!
@@ -38,7 +34,7 @@
 use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
 use cyphr::{PrincipalGenesis, PrincipalRoot};
-use cyphr_net::gossip::{PinError, VerifierStore, Pinned};
+use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
 use proptest::prelude::*;
 
 use crate::common::{Chain, kp};
@@ -99,7 +95,12 @@ impl Positions {
     /// The position at `height` commits on a branch, last dated `now`.
     pub fn at(&self, on_rival: bool, height: usize, now: i64) -> Pinned {
         let line = if on_rival { &self.rival } else { &self.main };
-        Pinned::new(self.pg.clone(), height as u64, line[height - 1].clone(), now)
+        Pinned::new(
+            self.pg.clone(),
+            height as u64,
+            line[height - 1].clone(),
+            now,
+        )
     }
 }
 
@@ -127,14 +128,20 @@ pub async fn position_is_the_last_advanced_to_through_any_url<H: Harness>(h: &H)
         (B, pos.at(false, 3, BASE + 1)),
         (A, pos.at(false, 4, BASE + 2)),
     ] {
-        step(&store, url, &p).await.expect("a call from the held position advances");
+        step(&store, url, &p)
+            .await
+            .expect("a call from the held position advances");
         assert_eq!(held(&store, &pos.pg).await, Some(p), "after {url}");
     }
 }
 
 /// (2) `pinned(url)` is the URL's principal with its position.
 pub async fn pinned_is_the_urls_principal_with_its_position<H: Harness>(h: &H) {
-    let (one, two, store) = (Positions::build().await, Positions::build().await, h.fresh());
+    let (one, two, store) = (
+        Positions::build().await,
+        Positions::build().await,
+        h.fresh(),
+    );
     assert_ne!(one.pg, two.pg);
     let p = one.at(false, 2, BASE);
     step(&store, A, &p).await.expect("advances");
@@ -143,12 +150,20 @@ pub async fn pinned_is_the_urls_principal_with_its_position<H: Harness>(h: &H) {
 
     let moved = one.at(false, 4, BASE + 5);
     step(&store, B, &moved).await.expect("advances");
-    assert_eq!(read(&store, A).await, Some(moved.clone()), "A reads B's move");
+    assert_eq!(
+        read(&store, A).await,
+        Some(moved.clone()),
+        "A reads B's move"
+    );
 
     let q = two.at(false, 3, BASE);
     step(&store, C, &q).await.expect("advances");
     assert_eq!(read(&store, C).await, Some(q.clone()));
-    assert_eq!(read(&store, A).await, Some(moved), "another principal moves nothing");
+    assert_eq!(
+        read(&store, A).await,
+        Some(moved),
+        "another principal moves nothing"
+    );
     assert_eq!(held(&store, &two.pg).await, Some(q));
 }
 
@@ -158,25 +173,48 @@ pub async fn pinned_is_the_urls_principal_with_its_position<H: Harness>(h: &H) {
 pub async fn advance_is_a_compare_and_set<H: Harness>(h: &H) {
     let (pos, store) = (Positions::build().await, h.fresh());
     let first = pos.at(false, 2, BASE);
-    store.advance(A, None, &first).await.expect("None from nothing");
-    assert!(matches!(
-        store.advance(B, None, &pos.at(false, 3, BASE)).await,
-        Err(PinError::Moved { .. })
-    ), "None from a held position");
+    store
+        .advance(A, None, &first)
+        .await
+        .expect("None from nothing");
+    assert!(
+        matches!(
+            store.advance(B, None, &pos.at(false, 3, BASE)).await,
+            Err(PinError::Moved { .. })
+        ),
+        "None from a held position"
+    );
 
     let stale = pos.at(false, 1, BASE);
-    assert!(matches!(
-        store.advance(B, Some(&stale), &pos.at(false, 3, BASE)).await,
-        Err(PinError::Moved { .. })
-    ), "a from that is not the held position");
+    assert!(
+        matches!(
+            store
+                .advance(B, Some(&stale), &pos.at(false, 3, BASE))
+                .await,
+            Err(PinError::Moved { .. })
+        ),
+        "a from that is not the held position"
+    );
     let off_by_a_second = Pinned::new(pos.pg.clone(), 2, first.tip.clone(), BASE + 1);
-    assert!(matches!(
-        store.advance(B, Some(&off_by_a_second), &pos.at(false, 3, BASE)).await,
-        Err(PinError::Moved { .. })
-    ), "equal in every field, or Moved");
+    assert!(
+        matches!(
+            store
+                .advance(B, Some(&off_by_a_second), &pos.at(false, 3, BASE))
+                .await,
+            Err(PinError::Moved { .. })
+        ),
+        "equal in every field, or Moved"
+    );
 
-    store.advance(B, Some(&first), &first).await.expect("from == to confirms");
-    assert_eq!(read(&store, B).await, Some(first.clone()), "and binds the URL");
+    store
+        .advance(B, Some(&first), &first)
+        .await
+        .expect("from == to confirms");
+    assert_eq!(
+        read(&store, B).await,
+        Some(first.clone()),
+        "and binds the URL"
+    );
 
     // Four calls from one `from`: at most one succeeds; here exactly one,
     // the store being healthy and every call valid.
@@ -205,7 +243,14 @@ pub type Step = (usize, u8, usize, bool, i64, bool);
 
 pub fn steps() -> impl Strategy<Value = Vec<Step>> {
     proptest::collection::vec(
-        (0usize..3, 0u8..3, 1usize..=5, any::<bool>(), 0i64..4, any::<bool>()),
+        (
+            0usize..3,
+            0u8..3,
+            1usize..=5,
+            any::<bool>(),
+            0i64..4,
+            any::<bool>(),
+        ),
         1..14,
     )
 }
@@ -235,10 +280,15 @@ pub fn advance_is_linearizable<H: Harness>(h: &H, steps: Vec<Step>) -> Result<()
                 _ => None,
             };
             let matches_held = from == cur;
-            match (matches_held, store.advance(urls[url], from.as_ref(), &to).await) {
+            match (
+                matches_held,
+                store.advance(urls[url], from.as_ref(), &to).await,
+            ) {
                 (true, Ok(())) => cur = Some(to),
                 (false, Err(PinError::Moved { url: u })) => prop_assert_eq!(u, urls[url]),
-                (m, outcome) => prop_assert!(false, "from matches held={m} but advance gave {outcome:?}"),
+                (m, outcome) => {
+                    prop_assert!(false, "from matches held={m} but advance gave {outcome:?}")
+                },
             }
             let now = store.position(&pos.pg).await.expect("reads");
             prop_assert_eq!(now.as_ref(), cur.as_ref());
@@ -265,7 +315,10 @@ pub async fn a_refused_advance_changes_nothing<H: Harness>(h: &H) {
             .advance(B, from.as_ref(), &pos.at(false, 4, BASE + 2))
             .await
             .expect_err("a from that is not the held position");
-        assert!(matches!(&err, PinError::Moved { url } if url == B), "{err:?}");
+        assert!(
+            matches!(&err, PinError::Moved { url } if url == B),
+            "{err:?}"
+        );
         assert_eq!(held(&store, &pos.pg).await, Some(base.clone()));
         assert_eq!(read(&store, A).await, Some(base.clone()));
         assert_eq!(read(&store, B).await, None, "B is not bound");
@@ -275,7 +328,9 @@ pub async fn a_refused_advance_changes_nothing<H: Harness>(h: &H) {
 /// (5) `forget(url)` removes the URL and leaves the position.
 pub async fn forget_leaves_the_position<H: Harness>(h: &H) {
     let (pos, store) = (Positions::build().await, h.fresh());
-    step(&store, A, &pos.at(false, 2, BASE)).await.expect("advances");
+    step(&store, A, &pos.at(false, 2, BASE))
+        .await
+        .expect("advances");
     let moved = pos.at(false, 4, BASE + 1);
     step(&store, B, &moved).await.expect("advances");
     store.forget(A).await.expect("forgets");
@@ -289,12 +344,21 @@ pub async fn forget_leaves_the_position<H: Harness>(h: &H) {
 pub async fn everything_holds_across_a_restart<H: Harness>(h: &H) {
     let (pos, store) = (Positions::build().await, h.fresh());
     let moved = pos.at(false, 4, BASE + 1);
-    step(&store, A, &pos.at(false, 2, BASE)).await.expect("advances");
+    step(&store, A, &pos.at(false, 2, BASE))
+        .await
+        .expect("advances");
     step(&store, B, &moved).await.expect("advances");
     store.forget(A).await.expect("forgets");
     let victim = kp();
-    store.note_death(&victim.tmb, Cutoff(BASE)).await.expect("notes");
-    let proof = Resync { tmb: victim.tmb.clone(), id: "x".to_owned(), now: BASE };
+    store
+        .note_death(&victim.tmb, Cutoff(BASE))
+        .await
+        .expect("notes");
+    let proof = Resync {
+        tmb: victim.tmb.clone(),
+        id: "x".to_owned(),
+        now: BASE,
+    };
     store.accept(&pos.pg, &proof).await.expect("accepts");
 
     let store = h.restart(store);
@@ -306,7 +370,11 @@ pub async fn everything_holds_across_a_restart<H: Harness>(h: &H) {
         Some(Cutoff(BASE)),
         "cutoff"
     );
-    assert_eq!(store.accepted(&pos.pg).await.expect("reads"), vec![proof], "acceptance");
+    assert_eq!(
+        store.accepted(&pos.pg).await.expect("reads"),
+        vec![proof],
+        "acceptance"
+    );
     let err = store
         .advance(C, None, &pos.at(false, 3, BASE + 1))
         .await
@@ -322,20 +390,45 @@ pub async fn a_fault_is_an_error_never_absence<H: Harness>(h: &H) {
     let base = pos.at(false, 2, BASE);
     step(&store, A, &base).await.expect("advances");
     let victim = kp();
-    let proof = Resync { tmb: victim.tmb.clone(), id: "x".to_owned(), now: BASE };
+    let proof = Resync {
+        tmb: victim.tmb.clone(),
+        id: "x".to_owned(),
+        now: BASE,
+    };
 
     h.fault(&store, true);
-    assert!(store.pinned(A).await.is_err(), "pinned must not read as None");
-    assert!(store.position(&pos.pg).await.is_err(), "position must not read as None");
-    assert!(store.cutoff(&victim.tmb).await.is_err(), "cutoff must not read as None");
-    assert!(store.accepted(&pos.pg).await.is_err(), "accepted must not read as empty");
-    assert!(store.advance(B, Some(&base), &pos.at(false, 4, BASE + 1)).await.is_err());
+    assert!(
+        store.pinned(A).await.is_err(),
+        "pinned must not read as None"
+    );
+    assert!(
+        store.position(&pos.pg).await.is_err(),
+        "position must not read as None"
+    );
+    assert!(
+        store.cutoff(&victim.tmb).await.is_err(),
+        "cutoff must not read as None"
+    );
+    assert!(
+        store.accepted(&pos.pg).await.is_err(),
+        "accepted must not read as empty"
+    );
+    assert!(
+        store
+            .advance(B, Some(&base), &pos.at(false, 4, BASE + 1))
+            .await
+            .is_err()
+    );
     assert!(store.forget(A).await.is_err());
     assert!(store.note_death(&victim.tmb, Cutoff(BASE)).await.is_err());
     assert!(store.accept(&pos.pg, &proof).await.is_err());
     h.fault(&store, false);
 
-    assert_eq!(held(&store, &pos.pg).await, Some(base.clone()), "the failed write left nothing");
+    assert_eq!(
+        held(&store, &pos.pg).await,
+        Some(base.clone()),
+        "the failed write left nothing"
+    );
     assert_eq!(read(&store, A).await, Some(base));
     assert_eq!(read(&store, B).await, None);
     assert_eq!(store.cutoff(&victim.tmb).await.expect("reads"), None);
@@ -347,23 +440,42 @@ pub async fn the_earliest_cutoff_is_kept<H: Harness>(h: &H) {
     let (store, one, two) = (h.fresh(), kp(), kp());
     assert_eq!(store.cutoff(&one.tmb).await.expect("reads"), None);
     for (at, kept) in [(300, 300), (500, 300), (100, 100), (100, 100), (200, 100)] {
-        store.note_death(&one.tmb, Cutoff(BASE + at)).await.expect("notes");
+        store
+            .note_death(&one.tmb, Cutoff(BASE + at))
+            .await
+            .expect("notes");
         assert_eq!(
             store.cutoff(&one.tmb).await.expect("reads"),
             Some(Cutoff(BASE + kept)),
             "after noting {at}"
         );
     }
-    assert_eq!(store.cutoff(&two.tmb).await.expect("reads"), None, "per key");
+    assert_eq!(
+        store.cutoff(&two.tmb).await.expect("reads"),
+        None,
+        "per key"
+    );
 }
 
 /// (9) an acceptance is kept once, per principal.
 pub async fn an_acceptance_is_kept_once_per_principal<H: Harness>(h: &H) {
-    let (store, one, two) = (h.fresh(), Positions::build().await, Positions::build().await);
+    let (store, one, two) = (
+        h.fresh(),
+        Positions::build().await,
+        Positions::build().await,
+    );
     let signer = kp();
     let (p, q) = (
-        Resync { tmb: signer.tmb.clone(), id: "p".to_owned(), now: BASE },
-        Resync { tmb: signer.tmb.clone(), id: "q".to_owned(), now: BASE },
+        Resync {
+            tmb: signer.tmb.clone(),
+            id: "p".to_owned(),
+            now: BASE,
+        },
+        Resync {
+            tmb: signer.tmb.clone(),
+            id: "q".to_owned(),
+            now: BASE,
+        },
     );
     assert!(store.accepted(&one.pg).await.expect("reads").is_empty());
     store.accept(&one.pg, &p).await.expect("accepts");
@@ -372,7 +484,10 @@ pub async fn an_acceptance_is_kept_once_per_principal<H: Harness>(h: &H) {
     let kept = store.accepted(&one.pg).await.expect("reads");
     assert_eq!(kept.len(), 2, "once each: {kept:?}");
     assert!(kept.contains(&p) && kept.contains(&q));
-    assert!(store.accepted(&two.pg).await.expect("reads").is_empty(), "per principal");
+    assert!(
+        store.accepted(&two.pg).await.expect("reads").is_empty(),
+        "per principal"
+    );
 }
 
 /// One test per item, over `$harness`.
@@ -381,11 +496,13 @@ macro_rules! store_conformance {
     ($harness:expr) => {
         #[tokio::test]
         async fn conformance_1_position_is_the_last_advanced_to_through_any_url() {
-            $crate::store_conformance::position_is_the_last_advanced_to_through_any_url(&$harness).await;
+            $crate::store_conformance::position_is_the_last_advanced_to_through_any_url(&$harness)
+                .await;
         }
         #[tokio::test]
         async fn conformance_2_pinned_is_the_urls_principal_with_its_position() {
-            $crate::store_conformance::pinned_is_the_urls_principal_with_its_position(&$harness).await;
+            $crate::store_conformance::pinned_is_the_urls_principal_with_its_position(&$harness)
+                .await;
         }
         #[tokio::test]
         async fn conformance_3_advance_is_a_compare_and_set() {

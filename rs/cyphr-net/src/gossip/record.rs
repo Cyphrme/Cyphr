@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use super::heads::*;
 use super::verdict::*;
+use super::{PinError, VerifierStore};
 use crate::evidence::pg_names;
 use crate::extension::{ExtensionOffer, confirm_extension};
 use crate::patch::{ActionBundle, PatchEntry, Step, replay_order};
@@ -63,11 +64,6 @@ pub struct Record {
     /// built was kept or compared and dropped: what a pull cost in protocol
     /// checks, for a test or a metric to hold to "only what is new".
     pub(super) replayed: AtomicU64,
-    /// The resync proofs this record has accepted, as served: a proof it
-    /// accepted stands (no retrospection), whatever it learns of its signer
-    /// afterwards. Memory of acceptance is the record's, so a caller that
-    /// asks again, or re-judges every proof it holds, does not un-accept one.
-    pub(super) accepted: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 pub(super) struct Held {
@@ -123,7 +119,6 @@ impl Record {
             source: None,
             dead: BTreeMap::new(),
             replayed: AtomicU64::new(0),
-            accepted: std::sync::Mutex::default(),
         }
     }
 
@@ -344,16 +339,29 @@ impl Record {
     /// holder that reads Active over it may read what the servers do not.
     /// The caller fails closed on it. A record resumed from verified
     /// state holds no entries to replay and verifies nothing.
+    ///
+    /// A proof first received after a revoke of its signer is noted (in the
+    /// record, or in `store`) is refused whatever its date; one accepted
+    /// before stands. Acceptance is kept in `store`.
+    ///
+    /// # Errors
+    ///
+    /// [`PinError`] when the store cannot be read or written: a fault is
+    /// not an empty answer.
     pub async fn asserted(
         &self,
         pops: &[Value],
         lines: &[BranchLine],
         branch_prs: &[String],
-    ) -> Asserted {
+        store: &impl VerifierStore,
+    ) -> Result<Asserted, PinError> {
         let mut out = Asserted::default();
         let Some(held) = self.held.as_ref().filter(|h| h.base == 0) else {
-            return out;
+            return Ok(out);
         };
+        // What the node accepted before is read from its store, never from
+        // this process's memory, so a restart changes no verdict.
+        let mut accepted = store.accepted(&self.id).await?;
         let pr_at = |principal: &Principal<MemoryStorage>, index: usize| {
             principal
                 .commit_at(index)
@@ -383,13 +391,11 @@ impl Record {
             // authentication after the fact: one first received after this
             // record noted a revoke of its signer is refused whatever date
             // the signer wrote on it, and one accepted earlier stands.
-            let proof = pop.to_string();
-            let before = self
-                .accepted
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains(&proof);
-            if !before && self.dead.contains_key(&resync.tmb.to_b64()) {
+            let before = accepted.contains(&resync);
+            if !before
+                && (self.dead.contains_key(&resync.tmb.to_b64())
+                    || store.cutoff(&resync.tmb).await?.is_some())
+            {
                 continue;
             }
             // On the record's own chain the signer is read off its key
@@ -423,10 +429,10 @@ impl Record {
                 }
             };
             if verified {
-                self.accepted
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(proof);
+                if !before {
+                    store.accept(&self.id, &resync).await?;
+                    accepted.push(resync.clone());
+                }
                 if !out.verified.contains(&resync.id) {
                     out.verified.push(resync.id);
                 }
@@ -434,7 +440,7 @@ impl Record {
                 out.unverified.push(resync.id);
             }
         }
-        out
+        Ok(out)
     }
 
     /// The record's key `tmb` as the replayed chain holds it, active or

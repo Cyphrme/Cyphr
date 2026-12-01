@@ -401,6 +401,12 @@ impl PeerChain {
         Ok((tmb, pay.now))
     }
 
+    /// Every key the held chain ever held, once each.
+    pub(crate) fn ever_held_keys(&self) -> Vec<coz::Thumbprint> {
+        self.chain()
+            .map_or_else(|_| Vec::new(), |c| c.ever_held_keys())
+    }
+
     /// How many commits the held chain has.
     pub(crate) fn height(&self) -> u64 {
         self.chain().map_or(0, |chain| chain.commit_count() as u64)

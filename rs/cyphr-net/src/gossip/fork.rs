@@ -12,7 +12,7 @@ use super::heads::*;
 use super::pull::*;
 use super::record::*;
 use super::verdict::*;
-use super::{PinStore, PinnedPeer};
+use super::{PinnedPeer, VerifierStore};
 use crate::connector::{Connector, Request};
 use crate::evidence::{EvidenceFailure, verify_fork_items};
 use crate::extension::{ExtensionFailure, ExtensionOffer, verify_extension_at};
@@ -37,7 +37,7 @@ pub(super) const MAX_EVIDENCE_ITEMS: usize = 32;
 ///
 /// Nothing here is verified past what the pull verified: the holder admits
 /// or retains each commit only if it verifies, and refuses what it holds.
-pub async fn branch_bundles<C: Connector, S: PinStore>(
+pub async fn branch_bundles<C: Connector, S: VerifierStore>(
     record: &Record,
     report: &PullReport,
     peers: &[PinnedPeer<'_, C>],

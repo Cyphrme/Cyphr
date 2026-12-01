@@ -14,9 +14,12 @@
 //! must answer the same for a proof it accepted earlier.
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
 use common::{Chain, Kp, Pipe, kp, naked_revoke, sign_as, subject};
 use cyphr_net::{Anchor, PeerChain, PeerFailure, Record, verify_patch_body};
+use gossip::MemPins;
 use serde_json::json;
 
 const T0: i64 = 1_700_000_000;
@@ -136,12 +139,14 @@ fn proof(by: &Kp, naming: &str, now: i64) -> serde_json::Value {
 #[tokio::test]
 async fn a_proof_received_after_a_revoke_is_refused_whatever_its_date() {
     let mut r = rig().await;
+    let store = MemPins::default();
     r.record.note_revoked(&r.k1.tmb);
     for dated in [1, T0 + 150, CUTOFF - 1, CUTOFF, CUTOFF + 500] {
         let asserted = r
             .record
-            .asserted(&[proof(&r.k1, &r.pr_one, dated)], &[], &[])
-            .await;
+            .asserted(&[proof(&r.k1, &r.pr_one, dated)], &[], &[], &store)
+            .await
+            .expect("a healthy store judges");
         assert!(
             asserted.verified.is_empty(),
             "a proof dated {dated} by a revoked key: {asserted:?}"
@@ -161,19 +166,26 @@ async fn a_proof_accepted_before_the_revoke_stands() {
     let mut r = rig().await;
     let earlier = proof(&r.k1, &r.pr_one, T0 + 150);
     let later = proof(&r.k1, &r.pr_two, T0 + 160);
+    let store = MemPins::default();
     let first = r
         .record
-        .asserted(std::slice::from_ref(&earlier), &[], &[])
-        .await;
+        .asserted(std::slice::from_ref(&earlier), &[], &[], &store)
+        .await
+        .expect("a healthy store judges");
     assert_eq!(first.verified, vec![r.pr_one.clone()], "accepted before");
 
     r.record.note_revoked(&r.k1.tmb);
     let again = r
         .record
-        .asserted(std::slice::from_ref(&earlier), &[], &[])
-        .await;
+        .asserted(std::slice::from_ref(&earlier), &[], &[], &store)
+        .await
+        .expect("a healthy store judges");
     assert_eq!(again.verified, vec![r.pr_one.clone()], "still stands");
-    let new = r.record.asserted(&[earlier, later], &[], &[]).await;
+    let new = r
+        .record
+        .asserted(&[earlier, later], &[], &[], &store)
+        .await
+        .expect("a healthy store judges");
     assert_eq!(
         new.verified,
         vec![r.pr_one.clone()],

@@ -32,7 +32,7 @@ use rand::RngCore;
 
 use crate::connector::{ChannelBinding, Connector};
 use crate::gossip::{
-    Anchor, PeerStanding, PinStore, PinnedPeer, PullReport, Record, RecordTip, pull,
+    Anchor, PeerStanding, PinnedPeer, PullReport, Record, RecordTip, VerifierStore, pull,
 };
 use crate::login::{self, Issuer, LoginRequest, SignError, SpentChallenges, VerifyError};
 
@@ -319,7 +319,7 @@ impl RelyingParty {
     /// age restarts only when some peer answered with a chain that replayed
     /// from the pin: peers that all fail (offline, or serving another
     /// opener's chain) leave the view as old as it was.
-    pub async fn refresh<C: Connector, S: PinStore>(
+    pub async fn refresh<C: Connector, S: VerifierStore>(
         &mut self,
         peers: &[PinnedPeer<'_, C>],
         pins: &S,
@@ -330,7 +330,7 @@ impl RelyingParty {
             .iter()
             .any(|p| !matches!(p.standing, PeerStanding::Failed(_)));
         if answered && self.record.tip().is_some() {
-            self.last_pull = Some((self.clock)());
+            let pulled_at = (self.clock)();
             // A proved fork is the witness's proof of error (SPEC 15.7.1)
             // and stays recorded: a pull the rival peer misses must not
             // clear it. Only a commit that extends one branch and not the
@@ -368,10 +368,17 @@ impl RelyingParty {
             let chain = self.chain_window(&report.branches);
             self.keep_branches(&report.branches, &chain);
             let branch_prs: Vec<String> = self.branches.values().map(|h| h.pr.clone()).collect();
-            let found = self
+            // A store that cannot be read or written leaves the proofs
+            // unjudged, so the view is not made current: sign-in is refused
+            // as stale until a refresh succeeds.
+            let Ok(found) = self
                 .record
-                .asserted(&self.pops, &self.lines, &branch_prs)
-                .await;
+                .asserted(&self.pops, &self.lines, &branch_prs, pins)
+                .await
+            else {
+                return report;
+            };
+            self.last_pull = Some(pulled_at);
             self.asserted.extend(found.verified);
             self.unverified = found
                 .unverified

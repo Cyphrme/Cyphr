@@ -17,7 +17,7 @@ use cyphr::principal::Clock;
 use cyphr::{Tip, TipSource};
 
 use crate::connector::Connector;
-use crate::gossip::{PeerStanding, PinStore, PinnedPeer, Record, pull};
+use crate::gossip::{PeerStanding, PinnedPeer, Record, VerifierStore, pull};
 
 /// One peer's part in a follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +72,7 @@ pub struct GossipTips<'a, C, S> {
     reports: Vec<FollowReport>,
 }
 
-impl<'a, C: Connector, S: PinStore> GossipTips<'a, C, S> {
+impl<'a, C: Connector, S: VerifierStore> GossipTips<'a, C, S> {
     /// A source pulling from `peers`, which `pins` holds, stamping pulls
     /// with `clock`.
     #[must_use]
@@ -101,7 +101,7 @@ impl<'a, C: Connector, S: PinStore> GossipTips<'a, C, S> {
     }
 }
 
-impl<C: Connector, S: PinStore> TipSource for GossipTips<'_, C, S> {
+impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
     async fn tip(&mut self, member: &str) -> Option<Tip> {
         let record = self.records.get_mut(member)?;
         let mut report = FollowReport {

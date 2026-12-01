@@ -6,7 +6,7 @@ use cyphr::principal::Clock;
 use serde::Deserialize as _;
 use serde_json::Value;
 
-use super::pin::{PinStore, advance, check_statement};
+use super::pin::{VerifierStore, check_statement, date};
 use super::record::*;
 use super::{Attested, PinnedPeer};
 use crate::connector::{Connector, Request};
@@ -24,9 +24,12 @@ pub(super) struct Session<'a, S> {
     pub(super) chain: PeerChain,
     pub(super) pins: &'a S,
     pub(super) clock: Clock,
+    /// The position this round last wrote: the one the next write is a
+    /// compare-and-set from.
+    pub(super) current: std::sync::Mutex<super::Pinned>,
 }
 
-impl<'a, S: PinStore> Session<'a, S> {
+impl<'a, S: VerifierStore> Session<'a, S> {
     /// Open a round: the peer's chain through the one function that holds
     /// it to its pinned position ([`Peer::authority`](super::Peer)).
     pub(super) async fn open<C: Connector>(
@@ -34,12 +37,13 @@ impl<'a, S: PinStore> Session<'a, S> {
         pins: &'a S,
         clock: Clock,
     ) -> Result<Self, PeerFailure> {
-        let chain = peer.peer.authority(peer.connector, pins, clock).await?;
+        let (chain, position) = peer.peer.authority(peer.connector, pins, clock).await?;
         Ok(Self {
             url: &peer.peer.url,
             chain,
             pins,
             clock,
+            current: std::sync::Mutex::new(position),
         })
     }
 }
@@ -48,12 +52,28 @@ impl<'a, S: PinStore> Session<'a, S> {
 /// its chain lets sign, within the clock-skew tolerance, not earlier than
 /// the newest accepted, and recorded as the newest, before its value is
 /// used. Returns the signer and the date.
-pub(super) async fn accept_statement<S: PinStore>(
+pub(super) async fn accept_statement<S: VerifierStore>(
     session: &Session<'_, S>,
     coz: &coz::CozJson,
 ) -> Result<(coz::Thumbprint, i64), PeerFailure> {
-    let (by, now) = check_statement(session.url, &session.chain, coz, session.clock)?;
-    advance(session.url, now, session.pins).await?;
+    let (by, now) = check_statement(
+        session.url,
+        &session.chain,
+        coz,
+        session.pins,
+        session.clock,
+    )
+    .await?;
+    let current = session
+        .current
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let next = date(session.url, now, &current, session.pins).await?;
+    *session
+        .current
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
     Ok((by, now))
 }
 
@@ -107,7 +127,7 @@ impl PeerHeads {
 /// A [`PeerFailure`] when the peer cannot be reached, its principal's chain
 /// cannot be followed, or its answer is not a statement that principal
 /// signed: an unsigned answer is never a value.
-pub async fn peer_heads<C: Connector, S: PinStore>(
+pub async fn peer_heads<C: Connector, S: VerifierStore>(
     peer: &PinnedPeer<'_, C>,
     principal_id: &PrincipalGenesis,
     pins: &S,
@@ -171,7 +191,7 @@ pub(super) async fn payload_of<C: Connector>(
 /// pinned principal signed: the heads it states, who signed and when. The
 /// answer's own payload is returned beside them for the log root it
 /// carries, which the caller checks by proof and never pins.
-pub(super) async fn signed_head<C: Connector, S: PinStore>(
+pub(super) async fn signed_head<C: Connector, S: VerifierStore>(
     connector: &C,
     session: &Session<'_, S>,
     principal_id: &PrincipalGenesis,
@@ -224,7 +244,7 @@ pub(super) async fn signed_head<C: Connector, S: PinStore>(
 /// signed: the statement is taken through [`accept_statement`], so it is by
 /// a key the peer's chain lets sign, fresh, and not older than the last,
 /// before an entry is decoded.
-pub(super) async fn signed_patch<C: Connector, S: PinStore>(
+pub(super) async fn signed_patch<C: Connector, S: VerifierStore>(
     connector: &C,
     session: &Session<'_, S>,
     principal_id: &PrincipalGenesis,

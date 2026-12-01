@@ -23,7 +23,7 @@ mod gossip;
 use common::{Chain, GenesisMirror, Kp, kp, naked_revoke, sign_as, subject};
 use cyphr::resync::{Resync, parse_resync};
 use cyphr::revoke::Cutoff;
-use cyphr_net::gossip::{PeerAddr, PinError, VerifierStore, PinnedPeer, pin};
+use cyphr_net::gossip::{PeerAddr, PinError, PinnedPeer, VerifierStore, pin};
 use cyphr_net::{
     Anchor, ChannelBinding, ConnectError, Connector, PeerFailure, PeerStanding, Record, Request,
     peer_heads, pull, verify_patch_body,
@@ -72,7 +72,10 @@ async fn a_peer_key_with_a_noted_revoke_does_not_pin() {
         .await
         .map(drop)
         .expect_err("a revoked key signs nothing");
-    assert!(matches!(&err, PinError::NotSignedByIt { url, .. } if url == URL), "{err:?}");
+    assert!(
+        matches!(&err, PinError::NotSignedByIt { url, .. } if url == URL),
+        "{err:?}"
+    );
     assert!(store.pg_of(URL).is_none(), "nothing was pinned on its word");
 }
 
@@ -85,11 +88,16 @@ async fn a_peer_key_with_a_noted_revoke_signs_no_heads() {
     let (mut host, d) = host_signed_by_d().await;
     host.signer = host.genesis.duplicate();
     let store = MemPins::default();
-    let peer = pin(&addr(), &host, &store, fixed_clock).await.expect("pins by g");
+    let peer = pin(&addr(), &host, &store, fixed_clock)
+        .await
+        .expect("pins by g");
     let (about, _) = subject();
     let ask = || async {
         peer_heads(
-            &PinnedPeer { peer: &peer, connector: &host },
+            &PinnedPeer {
+                peer: &peer,
+                connector: &host,
+            },
             &about,
             &store,
             fixed_clock,
@@ -97,11 +105,19 @@ async fn a_peer_key_with_a_noted_revoke_signs_no_heads() {
         .await
         .map(drop)
     };
-    ask().await.expect("control: before the revoke is noted the head is read");
+    ask()
+        .await
+        .expect("control: before the revoke is noted the head is read");
 
-    store.note_death(&d.tmb, Cutoff(CLOCK_AT - 10)).await.expect("noted");
+    store
+        .note_death(&d.tmb, Cutoff(CLOCK_AT - 10))
+        .await
+        .expect("noted");
     let failure = ask().await.expect_err("a revoked key signs no head");
-    assert!(matches!(failure, PeerFailure::KeyRevoked { .. }), "{failure:?}");
+    assert!(
+        matches!(failure, PeerFailure::KeyRevoked { .. }),
+        "{failure:?}"
+    );
 }
 
 /// A carrier that also serves a naked revoke at `/revoked`.
@@ -145,8 +161,12 @@ async fn a_pull_learns_a_peer_keys_published_revoke() {
         inner: &rig.front,
         revoke: naked_revoke(&peer_key, 1_700_000_100),
     };
-    let peers = [PinnedPeer { peer: &rig.peer, connector: &front }];
-    let mut record = Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
+    let peers = [PinnedPeer {
+        peer: &rig.peer,
+        connector: &front,
+    }];
+    let mut record =
+        Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
 
     pull(&mut record, &peers, &rig.pins).await;
     assert_eq!(
@@ -156,7 +176,10 @@ async fn a_pull_learns_a_peer_keys_published_revoke() {
     );
     let again = pull(&mut record, &peers, &rig.pins).await;
     assert!(
-        matches!(&again.peers[0].standing, PeerStanding::Failed(PeerFailure::KeyRevoked { .. })),
+        matches!(
+            &again.peers[0].standing,
+            PeerStanding::Failed(PeerFailure::KeyRevoked { .. })
+        ),
         "{:?}",
         again.peers[0].standing
     );
@@ -222,10 +245,17 @@ async fn an_accepted_proof_survives_a_restart() {
         .asserted(std::slice::from_ref(&earlier), &[], &[], &before)
         .await
         .expect("a healthy store judges");
-    assert_eq!(asserted.verified, vec![pr_one.clone()], "accepted before the revoke");
+    assert_eq!(
+        asserted.verified,
+        vec![pr_one.clone()],
+        "accepted before the revoke"
+    );
     assert_eq!(before.accepted(&pg).await.expect("reads"), kept);
 
-    before.note_death(&k1.tmb, Cutoff(CUTOFF)).await.expect("noted");
+    before
+        .note_death(&k1.tmb, Cutoff(CUTOFF))
+        .await
+        .expect("noted");
     let after = before.restarted();
     let restarted = record_over(&chain, &g, &blobs).await;
     let later = proof(&k1, &pr_two, T0 + 160);
@@ -239,5 +269,9 @@ async fn an_accepted_proof_survives_a_restart() {
         vec![pr_one],
         "the restarted node agrees with the one that never stopped; {pr_two} is refused"
     );
-    assert_eq!(after.accepted(&pg).await.expect("reads"), kept, "only accepted proofs are kept");
+    assert_eq!(
+        after.accepted(&pg).await.expect("reads"),
+        kept,
+        "only accepted proofs are kept"
+    );
 }

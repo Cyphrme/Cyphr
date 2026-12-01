@@ -10,7 +10,7 @@ use super::heads::*;
 use super::record::*;
 use super::revokes::*;
 use super::verdict::*;
-use super::{PinStore, PinnedPeer};
+use super::{PinnedPeer, VerifierStore};
 use crate::connector::Connector;
 use crate::extension::{ExtensionFailure, ExtensionOffer, verify_extension_at};
 use crate::patch::{ActionBundle, PatchEntry, PatchFailure, percent_encode_query_value};
@@ -20,18 +20,23 @@ use crate::peer::PeerFailure;
 ///
 /// Each peer is asked for its signed heads, the patch from the record's
 /// tip, and (after all peers, so late keys are covered) the naked revokes
-/// of the record's keys. A peer that fails, or whose answer is not signed
+/// of the record's keys and of the pinned peers' own, which are noted in the
+/// store at the verifier's clock. A peer that fails, or whose answer is not signed
 /// by the principal it was pinned as, is reported and skipped; the record
 /// changes only by commits that replay and revokes that verify.
-pub async fn pull<C: Connector, S: PinStore>(
+pub async fn pull<C: Connector, S: VerifierStore>(
     record: &mut Record,
     peers: &[PinnedPeer<'_, C>],
     pins: &S,
 ) -> PullReport {
     let mut report = PullReport::default();
-    // A peer is a principal, not a URL: the first URL of each principal is
-    // the peer, and a second URL of one is not a second witness.
+    // A peer is a principal, not a URL: the first URL of each principal to
+    // stand is the peer, and a second URL of one is not a second witness. A
+    // URL takes the slot when its standing is settled and is not `Failed`,
+    // so one that fails does not silence an honest URL of its principal.
     let mut kept: Vec<(&cyphr::PrincipalGenesis, &str)> = Vec::new();
+    // The keys of each peer's principal, for the revokes asked after.
+    let mut peer_keys: Vec<Vec<coz::Thumbprint>> = Vec::with_capacity(peers.len());
     for peer in peers {
         let mut outcome = PeerOutcome {
             peer: peer.peer.url.clone(),
@@ -48,14 +53,16 @@ pub async fn pull<C: Connector, S: PinStore>(
                 dropped: peer.peer.url.clone(),
             });
             report.peers.push(outcome);
+            peer_keys.push(Vec::new());
             continue;
         }
         kept.push((&peer.peer.pg, &peer.peer.url));
+        let mut keys = Vec::new();
         let mut sink = Sink {
             extensions: &mut report.extensions,
             branches: &mut report.branches,
         };
-        match pull_commits(record, peer, pins, &mut outcome, &mut sink).await {
+        match pull_commits(record, peer, pins, &mut keys, &mut outcome, &mut sink).await {
             Ok((standing, forks)) => {
                 outcome.standing = standing;
                 for fork in forks {
@@ -67,9 +74,10 @@ pub async fn pull<C: Connector, S: PinStore>(
             Err(failure) => outcome.standing = PeerStanding::Failed(failure),
         }
         report.peers.push(outcome);
+        peer_keys.push(keys);
     }
-    for (peer, outcome) in peers.iter().zip(&mut report.peers) {
-        pull_revokes(record, peer, outcome, &mut report.revoked).await;
+    for ((peer, outcome), keys) in peers.iter().zip(&mut report.peers).zip(&peer_keys) {
+        pull_revokes(record, peer, pins, keys, outcome, &mut report.revoked).await;
     }
     report
 }
@@ -82,10 +90,11 @@ pub(super) struct Sink<'a> {
 }
 
 /// Fetch and classify one peer's chain against the record.
-pub(super) async fn pull_commits<C: Connector, S: PinStore>(
+pub(super) async fn pull_commits<C: Connector, S: VerifierStore>(
     record: &mut Record,
     peer: &PinnedPeer<'_, C>,
     pins: &S,
+    peer_keys: &mut Vec<coz::Thumbprint>,
     outcome: &mut PeerOutcome,
     sink: &mut Sink<'_>,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
@@ -94,6 +103,7 @@ pub(super) async fn pull_commits<C: Connector, S: PinStore>(
     // as signed it: its chain gives the keys, and every answer is judged
     // against them.
     let session = Session::open(peer, pins, record.clock).await?;
+    *peer_keys = session.chain.ever_held_keys();
     // The gate treats a peer that lacks the principal as idle; a pull
     // still reports it as the failure it is, so callers that read
     // "answered" keep their meaning.
@@ -143,7 +153,7 @@ pub(super) fn check_cap(offered: usize) -> Result<(), PeerFailure> {
 
 /// The peer's canonical head is not one the record holds: fetch what is
 /// past the record's tip, or the whole chain if the peer lacks that tip.
-pub(super) async fn reach<C: Connector, S: PinStore>(
+pub(super) async fn reach<C: Connector, S: VerifierStore>(
     record: &mut Record,
     connector: &C,
     session: &Session<'_, S>,
@@ -313,7 +323,7 @@ pub(super) fn standing_by_ids(record: &Record, entries: &[PatchEntry]) -> Option
     })
 }
 
-pub(super) async fn compare_whole_chain<C: Connector, S: PinStore>(
+pub(super) async fn compare_whole_chain<C: Connector, S: VerifierStore>(
     record: &mut Record,
     connector: &C,
     session: &Session<'_, S>,

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
-use cyphr_net::gossip::{Peer, PeerAddr, PinError, VerifierStore, Pinned, PinnedPeer, pin};
+use cyphr_net::gossip::{Peer, PeerAddr, PinError, Pinned, PinnedPeer, VerifierStore, pin};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, Request};
 
 use crate::common::*;
@@ -110,12 +110,7 @@ impl VerifierStore for MemPins {
         Ok(self.at.lock().expect("at").get(pg).cloned())
     }
 
-    async fn advance(
-        &self,
-        url: &str,
-        from: Option<&Pinned>,
-        to: &Pinned,
-    ) -> Result<(), PinError> {
+    async fn advance(&self, url: &str, from: Option<&Pinned>, to: &Pinned) -> Result<(), PinError> {
         self.writable()?;
         let mut at = self.at.lock().expect("at");
         // Compare and set, and nothing else: the store holds no chain, so
@@ -146,7 +141,12 @@ impl VerifierStore for MemPins {
 
     async fn cutoff(&self, tmb: &coz::Thumbprint) -> Result<Option<Cutoff>, PinError> {
         self.readable()?;
-        Ok(self.deaths.lock().expect("deaths").get(&tmb.to_b64()).copied())
+        Ok(self
+            .deaths
+            .lock()
+            .expect("deaths")
+            .get(&tmb.to_b64())
+            .copied())
     }
 
     async fn note_death(&self, tmb: &coz::Thumbprint, cutoff: Cutoff) -> Result<(), PinError> {

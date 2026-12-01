@@ -25,7 +25,7 @@ use common::{Chain, Kp, kp, subject};
 use cyphr::PrincipalGenesis;
 use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
-use cyphr_net::gossip::{PeerAddr, PinError, VerifierStore, Pinned, PinnedPeer, pin};
+use cyphr_net::gossip::{PeerAddr, PinError, Pinned, PinnedPeer, VerifierStore, pin};
 use cyphr_net::{Anchor, PeerFailure, PeerStanding, Record, pull};
 use gossip::{Host, MemPins, fixed_clock};
 use tokio::sync::{Barrier, Notify};
@@ -94,12 +94,7 @@ impl VerifierStore for Gate {
         read
     }
 
-    async fn advance(
-        &self,
-        url: &str,
-        from: Option<&Pinned>,
-        to: &Pinned,
-    ) -> Result<(), PinError> {
+    async fn advance(&self, url: &str, from: Option<&Pinned>, to: &Pinned) -> Result<(), PinError> {
         let armed = self.armed.load(Ordering::SeqCst);
         let winner = self.winner.lock().expect("winner").clone();
         let is_winner = winner.as_deref() == Some(url);
@@ -226,8 +221,14 @@ async fn a_rollback_racing_an_advance_is_refused_over_pin() {
     for honest_first in [true, false] {
         let gate = Gate::new(MemPins::default());
         let held = Host::new(&l.g, l.held.clone());
-        pin(&addr(A), &held, &gate, fixed_clock).await.map(drop).expect("held at 2");
-        pin(&addr(B), &held, &gate, fixed_clock).await.map(drop).expect("held at 2");
+        pin(&addr(A), &held, &gate, fixed_clock)
+            .await
+            .map(drop)
+            .expect("held at 2");
+        pin(&addr(B), &held, &gate, fixed_clock)
+            .await
+            .map(drop)
+            .expect("held at 2");
 
         let honest = Host::new(&l.g, l.full.clone());
         let mut evil = Host::new(&l.g, l.prefix.clone());
@@ -240,7 +241,10 @@ async fn a_rollback_racing_an_advance_is_refused_over_pin() {
             Err(fault) => assert!(refused(fault), "{fault:?}"),
             Ok(()) => panic!("honest_first={honest_first}: both calls accepted: {a:?} {b:?}"),
         }
-        let height = gate.inner.position(if honest_first { A } else { B }).map(|p| p.0);
+        let height = gate
+            .inner
+            .position(if honest_first { A } else { B })
+            .map(|p| p.0);
         assert_eq!(height, Some(if honest_first { 3 } else { 2 }));
     }
 }
@@ -257,8 +261,14 @@ async fn a_fork_racing_an_advance_is_refused_over_pin() {
     for x_first in [true, false] {
         let gate = Gate::new(MemPins::default());
         let held = Host::new(&l.g, l.held.clone());
-        pin(&addr(A), &held, &gate, fixed_clock).await.map(drop).expect("held at 2");
-        pin(&addr(B), &held, &gate, fixed_clock).await.map(drop).expect("held at 2");
+        pin(&addr(A), &held, &gate, fixed_clock)
+            .await
+            .map(drop)
+            .expect("held at 2");
+        pin(&addr(B), &held, &gate, fixed_clock)
+            .await
+            .map(drop)
+            .expect("held at 2");
 
         let (hx, hy) = (Host::new(&l.g, l.x.clone()), Host::new(&l.g, l.y.clone()));
         let winner = if x_first { A } else { B };
@@ -299,8 +309,12 @@ async fn the_races_are_refused_over_pull_too() {
         for honest_first in [true, false] {
             let gate = Gate::new(MemPins::default());
             let held = Host::new(&l.g, l.held.clone());
-            let pa = pin(&addr(A), &held, &gate, fixed_clock).await.expect("held");
-            let pb = pin(&addr(B), &held, &gate, fixed_clock).await.expect("held");
+            let pa = pin(&addr(A), &held, &gate, fixed_clock)
+                .await
+                .expect("held");
+            let pb = pin(&addr(B), &held, &gate, fixed_clock)
+                .await
+                .expect("held");
             let honest = Host::new(&l.g, honest_patch.to_vec());
             let mut other = Host::new(&l.g, other_patch.to_vec());
             if evil_signs_as_d {
@@ -310,8 +324,14 @@ async fn the_races_are_refused_over_pull_too() {
             gate.arm(if honest_first { A } else { B });
             let (mut ra, mut rb) = (record(&l), record(&l));
             let (peers_a, peers_b) = (
-                [PinnedPeer { peer: &pa, connector: &honest }],
-                [PinnedPeer { peer: &pb, connector: &other }],
+                [PinnedPeer {
+                    peer: &pa,
+                    connector: &honest,
+                }],
+                [PinnedPeer {
+                    peer: &pb,
+                    connector: &other,
+                }],
             );
             let (reports_a, reports_b) = tokio::join!(
                 pull(&mut ra, &peers_a, &gate),
@@ -327,8 +347,16 @@ async fn the_races_are_refused_over_pull_too() {
                 PeerStanding::Failed(failure) => Some(refusal_of(failure)),
                 _ => None,
             };
-            assert_ne!(standing(won), Some(true), "{name}: the first writer is not refused");
-            assert_eq!(standing(lost), Some(true), "{name}, honest_first={honest_first}");
+            assert_ne!(
+                standing(won),
+                Some(true),
+                "{name}: the first writer is not refused"
+            );
+            assert_eq!(
+                standing(lost),
+                Some(true),
+                "{name}, honest_first={honest_first}"
+            );
         }
     }
 }

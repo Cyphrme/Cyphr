@@ -17,61 +17,79 @@ use std::time::Duration;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::system_clock;
+use cyphr::resync::Resync;
+use cyphr::revoke::Cutoff;
 use cyphr_net::{
-    Anchor, HttpConnector, HttpOptions, PeerAddr, PinError, PinStore, Pinned, PinnedPeer,
-    RelyingParty, RpConfig, pin,
+    Anchor, HttpConnector, HttpOptions, PeerAddr, PinError, Pinned, PinnedPeer, RelyingParty,
+    RpConfig, VerifierStore, pin,
 };
 use serde_json::json;
 
-/// A pin store that lives as long as the demo: the one relying party it
-/// serves pins one server, so a position per URL is a position per
-/// principal. It keeps the contract's one rule: a position never goes back.
+/// A verifier store that lives as long as the demo, which is a read cache
+/// and no more: the one relying party it serves pins one server. A real
+/// node keeps this state durably. It keeps the contract's compare-and-set.
 #[derive(Default)]
-struct DemoPins(std::sync::Mutex<std::collections::BTreeMap<String, Pinned>>);
+struct DemoStore {
+    urls: std::sync::Mutex<std::collections::BTreeMap<String, cyphr::PrincipalGenesis>>,
+    at: std::sync::Mutex<std::collections::BTreeMap<cyphr::PrincipalGenesis, Pinned>>,
+    deaths: std::sync::Mutex<std::collections::BTreeMap<String, Cutoff>>,
+    proofs: std::sync::Mutex<std::collections::BTreeMap<cyphr::PrincipalGenesis, Vec<Resync>>>,
+}
 
-impl PinStore for DemoPins {
+fn held<T>(lock: &std::sync::Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, PinError> {
+    lock.lock().map_err(|e| PinError::Store(e.to_string()))
+}
+
+impl VerifierStore for DemoStore {
     async fn pinned(&self, url: &str) -> Result<Option<Pinned>, PinError> {
-        let pins = self.0.lock().map_err(|e| PinError::Store(e.to_string()))?;
-        Ok(pins.get(url).cloned())
+        let urls = held(&self.urls)?;
+        Ok(urls
+            .get(url)
+            .and_then(|pg| held(&self.at).ok()?.get(pg).cloned()))
     }
 
     async fn position(&self, pg: &cyphr::PrincipalGenesis) -> Result<Option<Pinned>, PinError> {
-        let pins = self.0.lock().map_err(|e| PinError::Store(e.to_string()))?;
-        Ok(pins.values().find(|p| p.pg == *pg).cloned())
+        Ok(held(&self.at)?.get(pg).cloned())
     }
 
-    async fn record(&self, url: &str, pinned: &Pinned) -> Result<(), PinError> {
-        let mut pins = self.0.lock().map_err(|e| PinError::Store(e.to_string()))?;
-        if let Some(held) = pins.values().find(|p| p.pg == pinned.pg) {
-            let url = url.to_owned();
-            if pinned.height < held.height {
-                return Err(PinError::RolledBack {
-                    url,
-                    held: held.height,
-                    offered: pinned.height,
-                });
-            }
-            if pinned.height == held.height && pinned.tip != held.tip {
-                return Err(PinError::Diverged {
-                    url,
-                    at: held.height.saturating_sub(1),
-                });
-            }
-            if pinned.latest_now < held.latest_now {
-                return Err(PinError::Stale {
-                    url,
-                    latest: held.latest_now,
-                    offered: pinned.latest_now,
-                });
-            }
+    async fn advance(&self, url: &str, from: Option<&Pinned>, to: &Pinned) -> Result<(), PinError> {
+        let mut at = held(&self.at)?;
+        if at.get(&to.pg) != from {
+            return Err(PinError::Moved {
+                url: url.to_owned(),
+            });
         }
-        pins.insert(url.to_owned(), pinned.clone());
+        at.insert(to.pg.clone(), to.clone());
+        held(&self.urls)?.insert(url.to_owned(), to.pg.clone());
         Ok(())
     }
 
     async fn forget(&self, url: &str) -> Result<(), PinError> {
-        let mut pins = self.0.lock().map_err(|e| PinError::Store(e.to_string()))?;
-        pins.remove(url);
+        held(&self.urls)?.remove(url);
+        Ok(())
+    }
+
+    async fn cutoff(&self, tmb: &coz::Thumbprint) -> Result<Option<Cutoff>, PinError> {
+        Ok(held(&self.deaths)?.get(&tmb.to_b64()).copied())
+    }
+
+    async fn note_death(&self, tmb: &coz::Thumbprint, cutoff: Cutoff) -> Result<(), PinError> {
+        let mut deaths = held(&self.deaths)?;
+        let kept = deaths.entry(tmb.to_b64()).or_insert(cutoff);
+        *kept = kept.earliest(cutoff);
+        Ok(())
+    }
+
+    async fn accepted(&self, pg: &cyphr::PrincipalGenesis) -> Result<Vec<Resync>, PinError> {
+        Ok(held(&self.proofs)?.get(pg).cloned().unwrap_or_default())
+    }
+
+    async fn accept(&self, pg: &cyphr::PrincipalGenesis, proof: &Resync) -> Result<(), PinError> {
+        let mut proofs = held(&self.proofs)?;
+        let kept = proofs.entry(pg.clone()).or_default();
+        if !kept.contains(proof) {
+            kept.push(proof.clone());
+        }
         Ok(())
     }
 }
@@ -161,7 +179,7 @@ async fn run(server: &str, audience: &str) -> Result<(), String> {
         session_ttl: Duration::from_secs(cyphr_net::login::DEFAULT_SESSION_TTL_SECS.unsigned_abs()),
     };
     let mut rp = RelyingParty::new(&pg, Anchor::GenesisKey(genesis), config, system_clock);
-    let pins = DemoPins::default();
+    let pins = DemoStore::default();
     let peer = pin(&PeerAddr(server.to_owned()), &http, &pins, system_clock)
         .await
         .map_err(|e| format!("pin: {e}"))?;
