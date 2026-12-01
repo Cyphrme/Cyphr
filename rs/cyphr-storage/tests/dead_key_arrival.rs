@@ -173,9 +173,10 @@ async fn an_in_chain_revoked_key_cannot_resync_a_takeover() {
 }
 
 /// A naked revoke cuts the key off at the node's receipt: dated at or after
-/// it the key's proof is refused. Dated below it the proof passes the gate:
-/// backdating is the documented limit (`known-limits.md`), answered by
-/// witness timestamps, not prevented here.
+/// it the key's proof is refused, and so is a proof dated below it that the
+/// node first receives after the revoke: for a resync proof the date the
+/// signer wrote decides nothing once the node has noted the revoke. Commits
+/// and data actions are still judged by their own `now`.
 #[tokio::test]
 async fn a_naked_revoked_key_is_cut_off_at_the_receipt() {
     let rig = Rig::new(2).await;
@@ -190,7 +191,63 @@ async fn a_naked_revoked_key_is_cut_off_at_the_receipt() {
     assert!(is_dead_key(&r), "dated after the receipt: {r:?}");
 
     let r = takeover(&rig, &e, NOW + 5).await;
-    assert!(r.is_ok(), "the documented limit: backdated below it: {r:?}");
+    assert!(is_dead_key(&r), "backdated below it, received after: {r:?}");
+}
+
+/// Error: line A by the owner, line B by K, both held before any revoke.
+async fn forked_by_k() -> (Rig, Engine, Vec<cyphr::Principal>) {
+    let rig = Rig::new(3).await;
+    let e = rig.fed(2).await;
+    for p in rig.line(2, 2, NOW + 100).await {
+        rig.submit(&e, &last(&p)).await.expect("line A");
+    }
+    let b = rig.ext(&rig.states[2], 2, NOW + 200, &rig.keys[0]).await;
+    for p in &b {
+        let _ = rig.submit(&e, &last(p)).await;
+    }
+    assert!(rig.verdict(&e).await.0, "premise: both lines extended");
+    (rig, e, b)
+}
+
+/// The hacker's backdating: K's proof over its line B, dated `NOW + 300`,
+/// first received after the node noted K's revoke at `NOW + 500`, is
+/// refused, B is not promoted and the principal stays in Error.
+#[tokio::test]
+async fn a_resync_first_received_after_the_revoke_is_refused_whatever_its_date() {
+    let (rig, e, b) = forked_by_k().await;
+    let k = &rig.keys[0];
+    e.record_revoke_json(&naked_revoke(k, NOW + 500), NOW + 500)
+        .await
+        .expect("revoke noted");
+    let tip = e.get_tip(&rig.id).await.expect("tip").expect("held");
+    let pop = pop_over(k, &b[1].pr_tagged().expect("pr"), NOW + 300);
+
+    let r = e.submit_resync_json(&rig.id, &pop, &[]).await.map(|_| ());
+
+    assert!(is_dead_key(&r), "refused: {r:?}");
+    assert!(rig.verdict(&e).await.0, "the principal stays in Error");
+    let after = e.get_tip(&rig.id).await.expect("tip").expect("held");
+    assert_eq!(after.commit_id, tip.commit_id, "B is not promoted");
+}
+
+/// Control: the same proof, received before the revoke is noted, is
+/// accepted and promotes B: proofs accepted earlier stand.
+#[tokio::test]
+async fn the_same_resync_received_before_the_revoke_is_accepted() {
+    let (rig, e, b) = forked_by_k().await;
+    let k = &rig.keys[0];
+    let pop = pop_over(k, &b[1].pr_tagged().expect("pr"), NOW + 300);
+
+    let r = e.submit_resync_json(&rig.id, &pop, &[]).await;
+
+    assert!(r.is_ok(), "{r:?}");
+    e.record_revoke_json(&naked_revoke(k, NOW + 500), NOW + 500)
+        .await
+        .expect("revoke noted after");
+    assert!(
+        !rig.verdict(&e).await.0,
+        "the earlier proof still stands after the revoke"
+    );
 }
 
 /// A dead key's commit offered as a rival branch, dated after the receipt,
