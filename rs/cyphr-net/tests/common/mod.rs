@@ -369,3 +369,52 @@ pub fn tip_envelope(signer: &Kp) -> serde_json::Value {
         "statement": { "kind": "signed", "coz": sign_as(signer, pay) },
     })
 }
+
+/// A peer serving one principal's genesis commit as its whole chain, in
+/// the unsigned answer envelope the suite's mirrors use.
+pub struct GenesisMirror {
+    id: String,
+    entry: serde_json::Value,
+}
+
+impl GenesisMirror {
+    pub fn of(chain: &Chain<'_>) -> Self {
+        let id = chain
+            .principal
+            .commits()
+            .last()
+            .expect("genesis")
+            .tr()
+            .0
+            .tagged_first()
+            .expect("commit id")
+            .to_string();
+        Self {
+            id,
+            entry: entry_bundle(0, &chain.genesis_commit),
+        }
+    }
+}
+
+impl Connector for GenesisMirror {
+    fn channel_binding(&self) -> Option<&ChannelBinding> {
+        None
+    }
+
+    async fn exchange(&self, request: &Request) -> Result<Vec<u8>, ConnectError> {
+        let path = request.target.split('?').next().unwrap_or_default();
+        let payload = match path {
+            "/branches" => serde_json::json!({ "branches": [{
+                "tip": self.id, "pre": null, "sequence": 0, "canonical": true,
+            }] }),
+            "/patch" => serde_json::json!({ "entries": [self.entry] }),
+            "/evidence" => serde_json::json!({ "items": [] }),
+            "/revoked" => serde_json::json!({ "revoked": [] }),
+            other => return Err(ConnectError::Unreachable(format!("no route {other}"))),
+        };
+        Ok(serde_json::to_vec(
+            &serde_json::json!({ "v": 1, "payload": payload, "statement": { "kind": "unsigned" } }),
+        )
+        .expect("json"))
+    }
+}

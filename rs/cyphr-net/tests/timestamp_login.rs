@@ -12,13 +12,9 @@ mod common;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use common::{Chain, Kp, kp};
+use common::{Chain, GenesisMirror, Kp, kp};
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer, TIMESTAMP_WINDOW_SECS};
-use cyphr_net::{
-    Anchor, ChannelBinding, ConnectError, Connector, PullPeer, Refusal, RelyingParty, Request,
-    RpConfig,
-};
-use serde_json::json;
+use cyphr_net::{Anchor, PullPeer, Refusal, RelyingParty, RpConfig};
 
 const T0: i64 = 1_700_000_000;
 const AUDIENCE: &str = "rp.example";
@@ -45,58 +41,10 @@ fn config() -> RpConfig {
     }
 }
 
-/// A peer serving the principal's genesis commit as its whole chain.
-struct Mirror {
-    id: String,
-    entry: serde_json::Value,
-}
-
-impl Mirror {
-    fn of(chain: &Chain<'_>) -> Self {
-        let id = chain
-            .principal
-            .commits()
-            .last()
-            .expect("genesis")
-            .tr()
-            .0
-            .tagged_first()
-            .expect("commit id")
-            .to_string();
-        Self {
-            id,
-            entry: common::entry_bundle(0, &chain.genesis_commit),
-        }
-    }
-}
-
-impl Connector for Mirror {
-    fn channel_binding(&self) -> Option<&ChannelBinding> {
-        None
-    }
-
-    async fn exchange(&self, request: &Request) -> Result<Vec<u8>, ConnectError> {
-        let path = request.target.split('?').next().unwrap_or_default();
-        let payload = match path {
-            "/branches" => json!({ "branches": [{
-                "tip": self.id, "pre": null, "sequence": 0, "canonical": true,
-            }] }),
-            "/patch" => json!({ "entries": [self.entry] }),
-            "/evidence" => json!({ "items": [] }),
-            "/revoked" => json!({ "revoked": [] }),
-            other => return Err(ConnectError::Unreachable(format!("no route {other}"))),
-        };
-        Ok(serde_json::to_vec(
-            &json!({ "v": 1, "payload": payload, "statement": { "kind": "unsigned" } }),
-        )
-        .expect("json"))
-    }
-}
-
 /// A relying party for `g`'s principal with a current view.
 async fn current(g: &Kp) -> RelyingParty {
     let chain = Chain::new(g).await;
-    let mirror = Mirror::of(&chain);
+    let mirror = GenesisMirror::of(&chain);
     let mut rp = RelyingParty::new(
         &g.pg(),
         Anchor::GenesisKey(g.domain_key(T0)),
