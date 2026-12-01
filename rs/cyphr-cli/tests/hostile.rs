@@ -483,7 +483,7 @@ fn world_serving(
     assert!(pushed.ok, "setup second push: {}", pushed.stderr);
     let chain = real.chain(&id);
     let body: Value = serde_json::from_slice(&patch(&chain)).expect("patch");
-    let own = format!("/patch?pg={id}");
+    let own = format!("/patch?pg={}", id.replace(':', "%3A"));
     let upstream = real.addr.clone();
     let peer = Hostile::start(move |target| {
         let forward = |t: &str| {
@@ -505,7 +505,16 @@ fn world_serving(
         // The principal's chain: the real signed statement, over entries
         // another encoding of the same signed history.
         let mut envelope: Value = serde_json::from_slice(&relayed).expect("envelope");
-        envelope["payload"]["entries"] = body["payload"]["entries"].clone();
+        // An anchored request is answered with what follows the anchor, as
+        // many entries as the server sent, in the other encoding.
+        let sent = envelope["payload"]["entries"]
+            .as_array()
+            .map_or(0, Vec::len);
+        let all = body["payload"]["entries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        envelope["payload"]["entries"] = all[all.len().saturating_sub(sent)..].to_vec().into();
         if let Some(actions) = body["payload"].get("actions") {
             envelope["payload"]["actions"] = actions.clone();
         }
