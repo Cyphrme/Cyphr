@@ -4,6 +4,8 @@
 //! local engine before it is stored, and `verify` reports what the local, never that the view is
 //! current.
 
+use std::sync::Arc;
+
 use base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
@@ -17,6 +19,7 @@ use super::common::{
     parse_store, raw_chain, store_path, submit_history,
 };
 use crate::keystore::KeyBackend;
+use super::verifier::CliStore;
 use crate::net::{Peer, PeerError, PeerHistory};
 use crate::{Cli, Error, OutputFormat};
 
@@ -115,7 +118,8 @@ pub fn push(
     peer_url: &str,
     assert_local: bool,
 ) -> crate::Result<()> {
-    let store = parse_store(cli)?;
+    let store = Arc::new(parse_store(cli)?);
+    let verifier = CliStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
     let principal_id = identity;
     let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
@@ -148,7 +152,7 @@ pub fn push(
                     // choice to make: refused unless `--assert-local`,
                     // which sends them whatever their number.
                     let held = describe(&tip);
-                    let theirs = peer.chain(identity).await?.commits;
+                    let theirs = peer.chain(identity, &verifier).await?.commits;
                     let same = |a: &WireBundle, b: &RawCommit| {
                         b.commit_id
                             .parse::<TaggedDigest>()
@@ -307,7 +311,8 @@ pub fn resync(
     peer_url: &str,
     signer: Option<&str>,
 ) -> crate::Result<()> {
-    let store = parse_store(cli)?;
+    let store = Arc::new(parse_store(cli)?);
+    let verifier = CliStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
     let principal_id = identity;
     let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
@@ -366,7 +371,7 @@ pub fn resync(
             Some(tip) => match held_position(&tip, &local) {
                 Some(i) => i + 1,
                 None => {
-                    let theirs = peer.chain(identity).await?.commits;
+                    let theirs = peer.chain(identity, &verifier).await?.commits;
                     let same = |a: &WireBundle, b: &RawCommit| {
                         b.commit_id
                             .parse::<TaggedDigest>()
@@ -408,14 +413,15 @@ pub fn fetch(
     peer_url: &str,
     trust_remote: bool,
 ) -> crate::Result<()> {
-    let store = parse_store(cli)?;
+    let store = Arc::new(parse_store(cli)?);
+    let verifier = CliStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
     let principal_id = identity;
     let genesis = local_genesis(&keystore, identity)?;
     let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
 
     let (history, local, diverged) = block_on(async {
-        let history = peer.chain(identity).await?;
+        let history = peer.chain(identity, &verifier).await?;
         let local = raw_chain(&store, principal_id).await?;
         // A bundle that does not decode is a bad answer, not a rival branch.
         for bundle in &history.commits {
@@ -439,6 +445,9 @@ pub fn fetch(
             }
             .into());
         }
+        // The verifier shares the engine; the swap needs it to be the last
+        // holder when `adopt_remote` drops it.
+        drop(verifier);
         return adopt_remote(cli, identity, peer_url, store, history, &local, height);
     }
 
@@ -652,7 +661,7 @@ fn adopt_remote(
     cli: &Cli,
     identity: &PrincipalGenesis,
     peer_url: &str,
-    old: super::common::CliStorageEngine,
+    old: Arc<super::common::CliStorageEngine>,
     history: PeerHistory,
     local: &[RawCommit],
     common: usize,
