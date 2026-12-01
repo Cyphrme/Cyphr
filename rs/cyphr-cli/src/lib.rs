@@ -310,7 +310,12 @@ pub enum Commands {
 
         /// Create a multi-key genesis (comma-separated thumbprints; the first
         /// is the genesis key, which creates the rest)
-        #[arg(long, allow_hyphen_values = true, value_delimiter = ',', value_parser = bare_thumbprint)]
+        #[arg(
+            long,
+            allow_hyphen_values = true,
+            value_delimiter = ',',
+            value_parser = bare_thumbprint
+        )]
         keys: Option<Vec<String>>,
 
         /// Publish the genesis commit: the genesis key (the first) signs a
