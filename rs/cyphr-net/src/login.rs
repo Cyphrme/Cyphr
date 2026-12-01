@@ -348,7 +348,7 @@ pub async fn sign_request<S: Signer>(
     pay.sort_keys();
     let pay = Value::Object(pay);
     let pay_bytes = serde_json::to_vec(&pay).map_err(|e| SignError::Canonicalize(e.to_string()))?;
-    let cad = coz::canonical_hash_for_alg(&pay_bytes, signer.alg(), None).ok_or_else(|| {
+    let cad = cyphr::parsed_coz::compute_cad(&pay_bytes, signer.alg()).ok_or_else(|| {
         SignError::Canonicalize(format!("no canonical hash for {}", signer.alg()))
     })?;
     let sig = signer

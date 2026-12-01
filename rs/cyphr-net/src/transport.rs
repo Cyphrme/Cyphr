@@ -668,7 +668,7 @@ pub fn statement_pay(
 ///
 /// [`TransportError::BadBinding`] if `alg` cannot hash a payload.
 pub fn statement_cad(alg: &str, pay: &[u8]) -> Result<coz::Cad, TransportError> {
-    coz::canonical_hash_for_alg(pay, alg, None).ok_or(TransportError::BadBinding {
+    cyphr::parsed_coz::compute_cad(pay, alg).ok_or(TransportError::BadBinding {
         what: "the algorithm cannot hash a statement",
     })
 }
