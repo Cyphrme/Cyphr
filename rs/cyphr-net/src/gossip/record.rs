@@ -273,7 +273,7 @@ impl Record {
     }
 
     /// Whether `tmb` may sign for the principal at `now`: the chain's own
-    /// answer ([`Principal::authorize`](cyphr::Principal::authorize)) and no verified naked revoke
+    /// answer (`Principal::authorize`) and no verified naked revoke
     /// whose cutoff stops `now` ([`Cutoff::stops`]). A relying party asks at its
     /// own clock, never at a date the signer chose.
     #[must_use]

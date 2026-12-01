@@ -537,6 +537,11 @@ impl<'a, F: Connector> Signed<'a, F> {
         self.withheld.store(withheld, Ordering::SeqCst);
     }
 
+    /// The principal the front is.
+    pub fn pg(&self) -> &cyphr::PrincipalGenesis {
+        &self.pg
+    }
+
     /// The principal's signing key, as the thumbprint a statement names.
     pub fn signer(&self) -> &Kp {
         &self.sk

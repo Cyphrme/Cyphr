@@ -57,7 +57,9 @@ pub trait PinStore {
     fn forget(&self, url: &str) -> impl Future<Output = Result<(), PinError>> + Send;
 }
 
-/// Why a peer could not be pinned, or its pin was refused.
+/// Why a peer could not be pinned, or its pin was refused. Each variant
+/// names one fault; `NotSignedByIt` is only a signer that fails to verify
+/// against the principal's replayed chain.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PinError {
@@ -107,6 +109,26 @@ pub enum PinError {
         url: String,
         /// What is wrong with it.
         what: String,
+    },
+    /// The genesis key the peer's `/server` hints at does not derive the
+    /// principal the statement names, so it does not root that principal's
+    /// chain.
+    #[error("peer {url}: the genesis key it offers does not derive {pg}")]
+    GenesisMismatch {
+        /// The peer's URL.
+        url: String,
+        /// The principal the statement names.
+        pg: PrincipalGenesis,
+    },
+    /// The chain of the principal the statement names, served by the same
+    /// peer, was refused: it does not replay, forks, or is over the cap.
+    /// `source` says which.
+    #[error("peer {url}: the principal's chain was refused: {source}")]
+    ChainRefused {
+        /// The peer's URL.
+        url: String,
+        /// The refusal, as the chain's own follow reported it.
+        source: PeerFailure,
     },
 }
 
@@ -205,7 +227,18 @@ pub async fn pin<C: Connector>(
                 url: url.to_owned(),
                 source: ConnectError::NonSuccess(status),
             },
-            _ => not_signed_by_it(),
+            PeerFailure::Patch(PatchFailure::MalformedResponse(what)) => malformed(&what),
+            PeerFailure::Patch(PatchFailure::UnsupportedVersion { found, supported }) => malformed(
+                &format!("envelope version {found}, not the supported {supported}"),
+            ),
+            PeerFailure::PinMismatch { .. } => PinError::GenesisMismatch {
+                url: url.to_owned(),
+                pg: report.pg.clone(),
+            },
+            source => PinError::ChainRefused {
+                url: url.to_owned(),
+                source,
+            },
         })?;
     chain
         .verify_statement(&statement)
