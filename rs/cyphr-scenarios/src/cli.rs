@@ -328,10 +328,16 @@ fn read_keystore(path: &Path) -> ActionResult<Map<String, Value>> {
         .map_err(|e| ActionError::Failed(format!("parsing {}: {e}", path.display())))
 }
 
+/// The digest of a printed thumbprint (`ALG:digest`), which is how the
+/// keystore file names a key.
+fn keystore_name(tmb: &str) -> &str {
+    tmb.split_once(':').map_or(tmb, |(_, digest)| digest)
+}
+
 /// The keystore entry for `tmb`.
 pub fn key_entry(keystore: &Path, tmb: &str) -> ActionResult<Value> {
     read_keystore(keystore)?
-        .remove(tmb)
+        .remove(keystore_name(tmb))
         .ok_or_else(|| ActionError::Failed(format!("no key {tmb} in {}", keystore.display())))
 }
 
@@ -345,7 +351,7 @@ pub fn public_half(mut entry: Value) -> Value {
 pub fn put_key(keystore: &Path, tmb: &str, entry: Value) -> ActionResult<()> {
     let mut doc = read_keystore(keystore)?;
     doc.entry("v").or_insert(Value::from(1));
-    doc.insert(tmb.to_owned(), entry);
+    doc.insert(keystore_name(tmb).to_owned(), entry);
     let text =
         serde_json::to_string_pretty(&doc).map_err(|e| ActionError::Failed(e.to_string()))?;
     std::fs::write(keystore, text)
