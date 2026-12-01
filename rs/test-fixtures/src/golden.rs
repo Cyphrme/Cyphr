@@ -213,37 +213,6 @@ pub struct GoldenExpected {
 // Generator
 // ============================================================================
 
-/// Canonical name for a genesis-time protocol error, matching the
-/// vocabulary test intents declare in their `expected.error` field (see
-/// `error_name` in `rs/cyphr/tests/golden_fixtures.rs`, which independently
-/// maintains the same mapping for the consumer side).
-fn cyphr_error_name(e: &cyphr::error::Error) -> &'static str {
-    use cyphr::error::Error;
-    match e {
-        Error::UnknownKey => "UnknownKey",
-        Error::UnknownAlg => "UnknownAlg",
-        Error::KeyRevoked => "KeyRevoked",
-        Error::NoActiveKeys => "NoActiveKeys",
-        Error::DuplicateKey => "DuplicateKey",
-        Error::CozReuse => "CozReuse",
-        Error::TimestampPast => "TimestampPast",
-        Error::TimestampFuture => "TimestampFuture",
-        Error::InvalidSignature => "InvalidSignature",
-        Error::MalformedPayload => "MalformedPayload",
-        Error::UnsupportedAlgorithm(_) => "UnsupportedAlgorithm",
-        Error::AlreadyDeleted => "AlreadyDeleted",
-        Error::AlreadyFrozen => "AlreadyFrozen",
-        Error::NotFrozen => "NotFrozen",
-        Error::EmbeddedErrored => "EmbeddedErrored",
-        Error::DuplicateNonce => "DuplicateNonce",
-        Error::UnknownNonce => "UnknownNonce",
-        Error::GenesisIncomplete => "GenesisIncomplete",
-        Error::MixedTransactionTyp => "MixedTransactionTyp",
-        Error::LoneGroupedTransaction => "LoneGroupedTransaction",
-        _ => "UnknownError",
-    }
-}
-
 /// Generates golden test cases from intent definitions.
 ///
 /// The generator transforms human-readable intent files into
@@ -398,7 +367,7 @@ impl<'a> Generator<'a> {
             return Err(e);
         };
         if let Error::GenesisFailed { source, .. } = e {
-            let actual = cyphr_error_name(&source);
+            let actual = source.name();
             if declared != actual {
                 return Err(Error::DeclaredErrorMismatch {
                     name: test.name.clone(),
