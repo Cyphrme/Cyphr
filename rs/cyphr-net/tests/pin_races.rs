@@ -10,8 +10,10 @@
 //! A gate store makes the interleaving exact: both calls read the position
 //! before either writes, and the loser's first write waits until the
 //! winner's has finished. The loser must end `Moved`, `RolledBack` or
-//! `Diverged`, never `Ok`, in both orders, over `pin` and over `pull`; and
-//! the honest line is still accepted afterwards.
+//! `Diverged`, never `Ok`, in both orders, over `pin`; and the honest line
+//! is still accepted afterwards. A pull follows no chain of its own: it
+//! reads the chain its pin followed, so the position a pull writes is the
+//! pin's and the race lies in the pin.
 
 mod common;
 #[path = "common/gossip.rs"]
@@ -21,12 +23,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Chain, Kp, kp, subject};
+use common::{Chain, Kp, kp};
 use cyphr::PrincipalGenesis;
 use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
-use cyphr_net::gossip::{PeerAddr, PinError, Pinned, PinnedPeer, VerifierStore, pin};
-use cyphr_net::{Anchor, PeerFailure, PeerStanding, Record, pull};
+use cyphr_net::gossip::{PeerAddr, PinError, Pinned, VerifierStore, pin};
 use gossip::{Host, MemPins, fixed_clock};
 use tokio::sync::{Barrier, Notify};
 
@@ -156,10 +157,6 @@ fn refused(fault: &PinError) -> bool {
         fault,
         PinError::Moved { .. } | PinError::RolledBack { .. } | PinError::Diverged { .. }
     )
-}
-
-fn refusal_of(failure: &PeerFailure) -> bool {
-    matches!(failure, PeerFailure::Pin(fault) if refused(fault))
 }
 
 /// The two lines of a principal that agree at height 2: the revoke of `d`
@@ -323,102 +320,5 @@ async fn a_fork_racing_an_advance_is_refused_over_pin() {
             .await
             .map(drop)
             .expect("the line that won is still accepted afterwards");
-    }
-}
-
-/// The record a pull of the principal `l.g` roots is run for: the pull's
-/// verdict is about the peer, and nothing here depends on the record.
-fn record(l: &Lines) -> Record {
-    Record::new(&subject().0, Anchor::GenesisKey(l.g.domain_key(T0))).with_clock(fixed_clock)
-}
-
-/// The same two races over `pull`: two concurrent pulls, each of one pinned
-/// peer, share the store. The loser's standing is a refusal by the pin
-/// layer, the winner's is not.
-///
-/// Turns red if a pull accepts a call whose position moved under it.
-#[tokio::test]
-async fn the_races_are_refused_over_pull_too() {
-    let l = lines().await;
-    let cases: [(&str, bool, &[u8], &[u8]); 2] = [
-        ("rollback", true, &l.full, &l.prefix),
-        ("fork", false, &l.x, &l.y),
-    ];
-    for (name, evil_signs_as_d, honest_patch, other_patch) in cases {
-        for honest_first in [true, false] {
-            let gate = Gate::new(MemPins::default());
-            let held = Host::new(&l.g, l.held.clone());
-            let pa = pin(&addr(A), &held, &gate, fixed_clock)
-                .await
-                .expect("held");
-            let pb = pin(&addr(B), &held, &gate, fixed_clock)
-                .await
-                .expect("held");
-            let honest = Host::new(&l.g, honest_patch.to_vec());
-            let mut other = Host::new(&l.g, other_patch.to_vec());
-            if evil_signs_as_d {
-                other.signer = l.d.duplicate();
-                other.tip_signer = l.d.duplicate();
-            }
-            gate.arm(if honest_first { A } else { B });
-            let (mut ra, mut rb) = (record(&l), record(&l));
-            let (peers_a, peers_b) = (
-                [PinnedPeer {
-                    peer: &pa,
-                    connector: &honest,
-                }],
-                [PinnedPeer {
-                    peer: &pb,
-                    connector: &other,
-                }],
-            );
-            let (reports_a, reports_b) = tokio::join!(
-                pull(&mut ra, &peers_a, &gate),
-                pull(&mut rb, &peers_b, &gate),
-            );
-            gate.disarm();
-            let (won, lost) = if honest_first {
-                (&reports_a, &reports_b)
-            } else {
-                (&reports_b, &reports_a)
-            };
-            let standing = |r: &cyphr_net::PullReport| match &r.peers[0].standing {
-                PeerStanding::Failed(failure) => Some(refusal_of(failure)),
-                _ => None,
-            };
-            assert_ne!(
-                standing(won),
-                Some(true),
-                "{name}: the first writer is not refused"
-            );
-            if name == "rollback" && !honest_first {
-                // The prefix call wrote first, a confirm at the held height
-                // where `d` is still valid: not refused is legitimate, and
-                // the honest extension may follow. The property is that
-                // the height never goes back and, once 3 is held, `d`'s
-                // prefix is refused.
-                let heights: Vec<u64> = gate.inner.log().iter().map(|e| e.0).collect();
-                assert!(heights.windows(2).all(|w| w[0] <= w[1]), "{heights:?}");
-                if gate.inner.position(A).map(|p| p.0) == Some(3) {
-                    let mut again = record(&l);
-                    let peers = [PinnedPeer {
-                        peer: &pb,
-                        connector: &other,
-                    }];
-                    let report = pull(&mut again, &peers, &gate).await;
-                    assert_eq!(
-                        standing(&report),
-                        Some(true),
-                        "d's prefix is refused once height 3 is held"
-                    );
-                }
-                continue;
-            }
-            assert_eq!(
-                standing(lost),
-                Some(true),
-                "{name}, honest_first={honest_first}"
-            );
-        }
     }
 }
