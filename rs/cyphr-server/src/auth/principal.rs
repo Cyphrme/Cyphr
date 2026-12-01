@@ -447,14 +447,12 @@ impl ServerPrincipal {
             .detach()
             .await?;
 
-        // Keep the new coz strictly monotonic over the chain's latest
-        // timestamp even when rotation lands in the same wall-clock second
-        // as an earlier commit (chain `now` is caller-set i64 seconds).
+        // Never ahead of the wall clock and never behind the chain's tip.
         let tip = engine
             .get_tip(&self.pg)
             .await?
             .ok_or(ServerPrincipalError::RecordMismatch)?;
-        let now = super::server_now().max(tip.last_updated + 1);
+        let now = super::dated_after(tip.last_updated);
 
         let signer_tmb = identity_thumbprint(&current)?;
         let signer_tmb_b64 = Base64UrlUnpadded::encode_string(signer_tmb.as_bytes());
@@ -493,7 +491,7 @@ impl ServerPrincipal {
                     &new_keypair.pub_bytes,
                     &new_tmb,
                 ),
-                now + 1,
+                now,
                 CHAIN_AUTHORITY,
             )
             .await?;
@@ -626,12 +624,11 @@ async fn build_genesis(
         identity.pub_key(),
         genesis_key.tmb(),
     );
-    // The commit is finalized at `now + 1`, and a key is unknown before the
-    // commit that adds it: dated from the wall clock, the genesis key would
-    // be unknown for the first second, refusing every statement a peer
-    // verifies in it. Dated a second back, the genesis commit is at the wall
-    // clock. The PG does not depend on timestamps.
-    let now = super::server_now() - 1;
+    // A key is unknown before the commit that adds it, so the commit is dated
+    // at the wall clock and its txs one second back: the key then answers for
+    // every statement a peer verifies. The PG does not depend on timestamps.
+    let commit_now = super::dated_after(0);
+    let now = commit_now - 1;
     let mut scope = client.begin_commit();
     let creates = scope
         .create_genesis_keys(&signer, &[], now, CHAIN_AUTHORITY)
@@ -655,7 +652,7 @@ async fn build_genesis(
 
     scope.verify_and_apply(&pc_pay, &pc_sig, pc_czd, None)?;
     let commit = scope
-        .finalize_with_software(&signer, now + 1, CHAIN_AUTHORITY)
+        .finalize_with_software(&signer, commit_now, CHAIN_AUTHORITY)
         .await?;
 
     let mut txs = creates

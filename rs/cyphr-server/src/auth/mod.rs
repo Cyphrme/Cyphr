@@ -383,6 +383,12 @@ pub(crate) fn server_now() -> i64 {
     cyphr::principal::system_clock()
 }
 
+/// The date the server gives its own commits and statements: never ahead
+/// of the wall clock, never behind the chain's tip date.
+pub(crate) fn dated_after(tip_date: i64) -> i64 {
+    server_now().max(tip_date)
+}
+
 /// Serde helper for a private key's bytes: base64url, held in a type that
 /// wipes them when it drops, with the decoded text wiped too.
 mod base64url_secret {
