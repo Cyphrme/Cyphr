@@ -208,13 +208,17 @@ async fn pin_race(
 }
 
 /// Claim (B1): the honest call advances to height 3 while a call serving
-/// the prefix, signed by `d` whom height 3 revoked, reads the same
-/// position. Whichever writes first, the other is `Moved`, `RolledBack` or
-/// `Diverged`; with the honest writing first the rolled-back call is not
-/// accepted, and the store ends at 3.
+/// the prefix, signed by `d` whom height 3 revokes, reads the same
+/// position. The property, in both orders: no statement by `d` is accepted
+/// once the store holds height 3, and the stored height never goes back.
+/// With the honest call writing first the prefix call is `Moved`,
+/// `RolledBack` or `Diverged`. With the prefix call writing first it is a
+/// confirm at the held height, where `d` is still valid, and the honest
+/// extension may follow; that is a legitimate linearization.
 ///
-/// Turns red if the rolled-back call is `Ok`, both are, or the store ends
-/// anywhere but at the winner's position.
+/// Turns red if `d`'s prefix is accepted after height 3 was written, the
+/// height ever decreases, or the store disagrees with the honest call's
+/// outcome.
 #[tokio::test]
 async fn a_rollback_racing_an_advance_is_refused_over_pin() {
     let l = lines().await;
@@ -235,17 +239,32 @@ async fn a_rollback_racing_an_advance_is_refused_over_pin() {
         evil.signer = l.d.duplicate();
         let winner = if honest_first { A } else { B };
         let (a, b) = pin_race(&gate, winner, (&honest, A), (&evil, B)).await;
-        let (won, lost) = if honest_first { (&a, &b) } else { (&b, &a) };
-        assert!(won.is_ok(), "the first writer is accepted: {won:?}");
-        match lost {
-            Err(fault) => assert!(refused(fault), "{fault:?}"),
-            Ok(()) => panic!("honest_first={honest_first}: both calls accepted: {a:?} {b:?}"),
+        let (honest_out, evil_out) = if honest_first { (&a, &b) } else { (&b, &a) };
+        if let Err(fault) = honest_out {
+            assert!(refused(fault), "honest_first={honest_first}: {fault:?}");
         }
-        let height = gate
-            .inner
-            .position(if honest_first { A } else { B })
-            .map(|p| p.0);
-        assert_eq!(height, Some(if honest_first { 3 } else { 2 }));
+        if honest_first {
+            // The extension to 3 was written first: a statement by `d` over
+            // the prefix is then accepted after the position that revokes
+            // `d`, which must not happen.
+            let fault = evil_out.as_ref().expect_err("a rollback after height 3");
+            assert!(refused(fault), "{fault:?}");
+        } else if let Err(fault) = evil_out {
+            // Writing first it was a confirm at the held height, where `d`
+            // is still valid; if it was refused, it was for a named reason.
+            assert!(refused(fault), "{fault:?}");
+        }
+        let heights: Vec<u64> = gate.inner.log().iter().map(|e| e.0).collect();
+        assert!(heights.windows(2).all(|w| w[0] <= w[1]), "never back: {heights:?}");
+        let height = gate.inner.position(A).map(|p| p.0);
+        assert_eq!(height == Some(3), honest_out.is_ok(), "{heights:?}");
+        if honest_out.is_ok() {
+            // The store holds the position at which `d` is revoked: in no
+            // interleaving is `d`'s statement accepted any more.
+            let again = pin(&addr(B), &evil, &gate, fixed_clock).await;
+            let fault = again.map(drop).expect_err("d signs nothing at height 3");
+            assert!(refused(&fault), "{fault:?}");
+        }
     }
 }
 
@@ -352,6 +371,26 @@ async fn the_races_are_refused_over_pull_too() {
                 Some(true),
                 "{name}: the first writer is not refused"
             );
+            if name == "rollback" && !honest_first {
+                // The prefix call wrote first, a confirm at the held height
+                // where `d` is still valid: not refused is legitimate, and
+                // the honest extension may follow. The property is that
+                // the height never goes back and, once 3 is held, `d`'s
+                // prefix is refused.
+                let heights: Vec<u64> = gate.inner.log().iter().map(|e| e.0).collect();
+                assert!(heights.windows(2).all(|w| w[0] <= w[1]), "{heights:?}");
+                if gate.inner.position(A).map(|p| p.0) == Some(3) {
+                    let mut again = record(&l);
+                    let peers = [PinnedPeer { peer: &pb, connector: &other }];
+                    let report = pull(&mut again, &peers, &gate).await;
+                    assert_eq!(
+                        standing(&report),
+                        Some(true),
+                        "d's prefix is refused once height 3 is held"
+                    );
+                }
+                continue;
+            }
             assert_eq!(
                 standing(lost),
                 Some(true),
