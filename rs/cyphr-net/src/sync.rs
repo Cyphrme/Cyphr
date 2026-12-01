@@ -421,14 +421,15 @@ impl Record {
                 continue;
             }
             // On the record's own chain the signer is read off its key
-            // history, at the proof's own `now`: no replay to the commit
-            // the proof names.
+            // history, in the state the proof names: no replay to the commit,
+            // and never by the proof's own date, which its signer controls
+            // (SPEC 15.9).
             let on_chain = (0..held.principal.commit_count())
-                .any(|i| pr_at(&held.principal, i).as_ref() == Some(&resync.id));
-            let verified = if on_chain {
+                .find(|&i| pr_at(&held.principal, i).as_ref() == Some(&resync.id));
+            let verified = if let Some(at) = on_chain {
                 held.principal
-                    .authorize(&resync.tmb, resync.now)
-                    .is_ok_and(|key| cyphr::resync::verify_resync(pop, key).is_ok())
+                    .key_at_position(&resync.tmb, at as u64)
+                    .is_some_and(|key| cyphr::resync::verify_resync(pop, key).is_ok())
             } else {
                 // A commit on a rival line: the entries up to it, replayed.
                 let prefix = replayed.iter().find_map(|(height, entries, h)| {
@@ -440,8 +441,8 @@ impl Record {
                     Some(entries) => match self.replay_full(&entries, &[]).await {
                         Ok(state) => state
                             .principal
-                            .authorize(&resync.tmb, resync.now)
-                            .is_ok_and(|key| cyphr::resync::verify_resync(pop, key).is_ok()),
+                            .key_at_position(&resync.tmb, (entries.len() as u64).saturating_sub(1))
+                            .is_some_and(|key| cyphr::resync::verify_resync(pop, key).is_ok()),
                         Err(_) => false,
                     },
                     None => false,
