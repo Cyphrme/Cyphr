@@ -263,7 +263,7 @@ proptest! {
             let mut replica = genesis(&ks).await;
             for (i, b) in bundles.iter().enumerate() {
                 let staged = stage_bundle(&mut replica, b).await.is_ok();
-                if staged && bundle_signers(tip.state(), b, &[]).is_none() {
+                if staged && refused(&bundle_signers(tip.state(), b, &[])).is_some() {
                     return Some(format!("commit {} staged but has no signers", i + 1));
                 }
                 replay_bundle(&mut replica, b).await.expect("honest replay");
@@ -284,7 +284,7 @@ proptest! {
                              "tmb": b64(&ks[0].tmb), "typ": "cyphr.me/cyphr/key/create"});
             let c = StoredCoz::new(&pay, sign_bytes(&ks[0], &pay)).expect("stored coz");
             let b = Bundle::new(vec![], vec![vec![c]], vec![key_of(&ks[2])]).expect("bundle");
-            bundle_signers(tip.state(), &b, &[]).is_none()
+            refused(&bundle_signers(tip.state(), &b, &[])) == Some(0)
         });
         prop_assert!(none, "a restated alg was authenticated");
     }
@@ -303,7 +303,7 @@ async fn the_same_coz_with_its_true_alg_has_signers() {
     )
     .expect("bundle");
     assert_eq!(
-        bundle_signers(tip.state(), &b, &[]),
+        bundle_signers(tip.state(), &b, &[]).ok(),
         Some(vec![ks[0].tmb.clone()])
     );
 }
@@ -320,16 +320,18 @@ async fn a_stranger_has_no_signers() {
             vec![key_of(&ks[2])],
         )
         .expect("bundle");
-        assert_eq!(bundle_signers(tip.state(), &b, &[]), None, "{alg:?}");
+        assert_eq!(
+            refused(&bundle_signers(tip.state(), &b, &[])),
+            Some(0),
+            "{alg:?}"
+        );
     }
 }
 
-/// Whether `bundle_signers` refused the bundle. The one place the shape of
-/// a refusal is read: when the result becomes an error carrying the failing
-/// coz's index, only this helper changes (and may then also check the
-/// index).
-fn refused(r: &Option<Vec<coz::Thumbprint>>) -> bool {
-    r.is_none()
+/// The index of the coz `bundle_signers` refused the bundle at; `None`
+/// when it accepted. The one place the shape of a refusal is read.
+fn refused(r: &Result<Vec<coz::Thumbprint>, cyphr::replay::ReplayError>) -> Option<usize> {
+    r.as_ref().err().and_then(|e| e.coz)
 }
 
 /// A coz that names a held key's `tmb`, in that key's alg, but carries
@@ -346,11 +348,15 @@ async fn a_held_tmb_with_another_keys_signature_has_no_signers() {
         let c = StoredCoz::new(&pay, sign_bytes(signed_by, &pay)).expect("stored coz");
         Bundle::new(vec![], vec![vec![c]], vec![key_of(&ks[2])]).expect("bundle")
     };
-    assert!(!refused(&bundle_signers(tip.state(), &bundle(&ks[0]), &[])));
+    assert_eq!(
+        refused(&bundle_signers(tip.state(), &bundle(&ks[0]), &[])),
+        None
+    );
     for forger in [&ks[1], &ks[3]] {
         assert_eq!(forger.alg, ks[0].alg, "the forger shares the alg");
-        assert!(
+        assert_eq!(
             refused(&bundle_signers(tip.state(), &bundle(forger), &[])),
+            Some(0),
             "a signature by another key authenticated a held tmb"
         );
     }
@@ -377,7 +383,7 @@ async fn a_key_the_bundle_introduces_signs_later_cozies() {
     )
     .expect("bundle");
     assert_eq!(
-        set(bundle_signers(tip.state(), &b, &[])),
+        set(bundle_signers(tip.state(), &b, &[]).ok()),
         Some([b64(&ks[0].tmb), b64(&ks[2].tmb)].into())
     );
 
@@ -391,7 +397,7 @@ async fn a_key_the_bundle_introduces_signs_later_cozies() {
         keys_in,
     )
     .expect("bundle");
-    assert_eq!(bundle_signers(tip.state(), &early, &[]), None);
+    assert_eq!(refused(&bundle_signers(tip.state(), &early, &[])), Some(0));
 }
 
 /// A rival's key the state never held authenticates through `also`, and
@@ -407,11 +413,14 @@ async fn a_rival_key_in_also_authenticates() {
         vec![key_of(&ks[2])],
     )
     .expect("bundle");
-    assert_eq!(bundle_signers(tip.state(), &b, &[]), None);
+    assert_eq!(refused(&bundle_signers(tip.state(), &b, &[])), Some(0));
     assert_eq!(
-        bundle_signers(tip.state(), &b, &[key_of(rival)]),
+        bundle_signers(tip.state(), &b, &[key_of(rival)]).ok(),
         Some(vec![rival.tmb.clone()])
     );
     // A key of `also` that did not sign changes nothing.
-    assert_eq!(bundle_signers(tip.state(), &b, &[key_of(&ks[2])]), None);
+    assert_eq!(
+        refused(&bundle_signers(tip.state(), &b, &[key_of(&ks[2])])),
+        Some(0)
+    );
 }

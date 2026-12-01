@@ -657,7 +657,7 @@ pub fn commit_signer<'a, T>(
 }
 
 /// The signers of `bundle`'s cozies, each once, in order of first
-/// signing, when every coz authenticates; `None` when any does not.
+/// signing, when every coz authenticates.
 ///
 /// A coz authenticates when [`verify_signed`] accepts it under a key
 /// `state` has ever held ([`PrincipalState::key_ever_held`]), a key an
@@ -669,28 +669,39 @@ pub fn commit_signer<'a, T>(
 /// it asks no question of timing, authorization or order, so a bundle it
 /// accepts may still be refused. A caller uses it to refuse an
 /// unauthenticated bundle before any replay.
-#[must_use]
+///
+/// # Errors
+///
+/// [`ReplayError`] naming the first coz (its index in [`Bundle::cozies`])
+/// that does not authenticate: `UnknownKey` when no key is found for its
+/// `tmb`, else core's own refusal from [`verify_signed`] (`AlgMismatch`,
+/// `InvalidSignature`, ...).
 pub fn bundle_signers(
     state: &PrincipalState,
     bundle: &Bundle,
     also: &[Key],
-) -> Option<Vec<coz::Thumbprint>> {
+) -> Result<Vec<coz::Thumbprint>, ReplayError> {
     let mut introduced: Vec<&Key> = Vec::new();
     let mut signers: Vec<coz::Thumbprint> = Vec::new();
-    for c in bundle.cozies() {
+    for (i, c) in bundle.cozies().enumerate() {
+        let at = |source| ReplayError {
+            coz: Some(i),
+            source,
+        };
         let tmb = &c.header.tmb;
         let key = state
             .key_ever_held(tmb)
             .or_else(|| state.embedded_key_ever_held(tmb))
             .or_else(|| also.iter().find(|k| k.tmb() == tmb))
-            .or_else(|| introduced.iter().copied().find(|k| k.tmb() == tmb))?;
-        let _czd = verify_signed(&c.pay_json, &c.sig, key).ok()?;
+            .or_else(|| introduced.iter().copied().find(|k| k.tmb() == tmb))
+            .ok_or_else(|| at(Error::UnknownKey))?;
+        let _czd = verify_signed(&c.pay_json, &c.sig, key).map_err(at)?;
         if !signers.contains(tmb) {
             signers.push(tmb.clone());
         }
         introduced.extend(bundle.introduced_key(c));
     }
-    Some(signers)
+    Ok(signers)
 }
 
 /// What one replayed bundle was: the digests of its cozies in bundle
