@@ -16,7 +16,7 @@ use cyphr_server::{AppState, build_router};
 
 mod common;
 
-use common::{attestor_server, get_json, keyless_server, load_pool, post_json};
+use common::{attestor_server, get_json, load_pool, post_json};
 
 const T: i64 = 1_700_700_000;
 
@@ -152,7 +152,8 @@ async fn fork() -> Fork {
 impl Fork {
     /// A server holding both branches: Error at position 3.
     async fn error_server(&self) -> (Arc<AppState>, axum::Router, tempfile::TempDir) {
-        let (state, dir) = keyless_server();
+        // Keyed, as a gossip peer must be.
+        let (state, _identity, dir) = common::attestor_server().await;
         let app = build_router(state.clone());
         for b in self.prefix.iter().chain(&self.l[..2]) {
             assert_eq!(push(&app, &self.id, b).await, StatusCode::CREATED);
