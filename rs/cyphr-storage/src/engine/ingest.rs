@@ -1193,20 +1193,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     // was, and costs nothing of the stored chain.
                     let signers = if matches!(refused, EngineError::Protocol(_)) {
                         let extra = parent.as_ref().map_or(&[][..], |p| p.keys.as_slice());
-                        match self
-                            .tx_signers(principal_id, principal.state(), bundle, extra)
-                            .await
-                        {
-                            Ok(signers) => signers,
-                            Err(err) => {
-                                tracing::warn!(
-                                    principal = %principal_id,
-                                    error = %err,
-                                    "could not name the signers of a refused bundle; answering the original refusal"
-                                );
-                                None
-                            },
-                        }
+                        // A store fault reading the retained keys is this
+                        // write's error, not a refusal in its place.
+                        self.tx_signers(principal_id, principal.state(), bundle, extra)
+                            .await?
                     } else {
                         None
                     };
