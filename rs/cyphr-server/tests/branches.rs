@@ -10,6 +10,34 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::StateDigest;
 use cyphr_server::build_router;
 
+/// The engine's typed `record_revoke` fed the JSON envelope these tests
+/// build, parsed by the core's own reader first, as a route does.
+trait RecordJson {
+    async fn record_revoke_json(
+        &self,
+        envelope: &serde_json::Value,
+        wrt: i64,
+    ) -> Result<(), cyphr_storage::engine::EngineError>;
+}
+
+impl<B, I, S> RecordJson for cyphr_storage::engine::StorageEngine<B, I, S>
+where
+    B: cyphr_storage::blob::BlobStore,
+    I: cyphr_storage::index::Indexer + cyphr_storage::index::IndexerWrite,
+    S: cyphr::eml::Storage,
+{
+    async fn record_revoke_json(
+        &self,
+        envelope: &serde_json::Value,
+        wrt: i64,
+    ) -> Result<(), cyphr_storage::engine::EngineError> {
+        let revoke = cyphr::revoke::verify_naked_revoke(envelope)
+            .map_err(|e| cyphr_storage::engine::EngineError::InvalidInput(e.to_string()))?;
+        let bytes = serde_json::to_vec(envelope).expect("an envelope serializes");
+        self.record_revoke(&revoke, &bytes, wrt).await
+    }
+}
+
 mod common;
 
 use common::{attestor_server, envelope_payload, get_json, keyless_server, load_pool, post_json};
@@ -858,7 +886,7 @@ async fn revoke_eve(state: &cyphr_server::AppState, now: i64) {
     });
     state
         .engine
-        .record_revoke(&envelope, now)
+        .record_revoke_json(&envelope, now)
         .await
         .expect("the engine keeps the revoke");
 }
@@ -1482,7 +1510,7 @@ async fn a4_resigned_revokes_store_nothing() {
     };
     state
         .engine
-        .record_revoke(&revoke("first", NOW + 5), NOW + 5)
+        .record_revoke_json(&revoke("first", NOW + 5), NOW + 5)
         .await
         .expect("first");
     // (msg, its own now, when this node receives it): whatever either says,
@@ -1497,7 +1525,7 @@ async fn a4_resigned_revokes_store_nothing() {
         let before = blobs().await;
         state
             .engine
-            .record_revoke(&revoke(msg, now), wrt)
+            .record_revoke_json(&revoke(msg, now), wrt)
             .await
             .expect("a Coz-valid revoke is accepted");
         assert_eq!(

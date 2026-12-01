@@ -38,6 +38,23 @@ impl<K: Clone + Eq + std::hash::Hash, V: Clone> BoundedCache<K, V> {
         guard.0.get(key).cloned()
     }
 
+    /// How many entries are held now.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(super) fn len(&self) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .0
+            .len()
+    }
+
+    /// Forget every entry.
+    pub(super) fn clear(&self) {
+        let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        guard.0.clear();
+        guard.1.clear();
+    }
+
     /// Store `value` under `key`, evicting the oldest entry if over capacity.
     pub fn insert(&self, key: K, value: V) {
         let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
@@ -67,7 +84,7 @@ impl<K: Clone + Eq + std::hash::Hash, V: Clone> BoundedCache<K, V> {
 /// from. Every held action is stored by a write that holds the state under
 /// the same lock, so a state kept after it holds it too. A naked revoke
 /// gates what arrives after it and judges nothing held (SPEC 6.4, 14.12),
-/// so it is checked against each arriving bundle ([`dead_key_in`]) and
+/// so it is checked against each arriving bundle ([`StorageEngine::refuse_dead`]) and
 /// never folded into a state: one revoke, of any key, leaves every kept
 /// state as good as it was.
 ///
@@ -265,12 +282,15 @@ pub(super) enum Counter {
     CommitsReplayed,
     /// Commit records read from the index, ever.
     ChainRowsRead,
+    /// Principal states a rival's search found in the state cache instead
+    /// of replaying them.
+    StateCacheHits,
 }
 
 /// The engine's counters, each only ever added to.
 #[derive(Debug, Default)]
 pub(super) struct Counters {
-    cells: [std::sync::atomic::AtomicU64; 8],
+    cells: [std::sync::atomic::AtomicU64; 9],
 }
 
 impl Counters {

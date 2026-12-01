@@ -6,6 +6,8 @@
 //! these index-level representations.
 
 use cyphr::PrincipalGenesis;
+use cyphr::revoke::Cutoff;
+use cyphr::state::TaggedDigest;
 
 use crate::blob::Blake3Hash;
 
@@ -210,3 +212,47 @@ pub struct PrincipalSummary {
     /// Timestamp of the most recent commit.
     pub last_updated: i64,
 }
+
+/// A rival commit this principal holds beside its chain: the fields the
+/// fork rule reads of it ([`cyphr::fork::Held`]) and the blobs that are the
+/// truth of it. The row is a cache of the branch manifest named by
+/// `manifest` (I1): a rebuild clears and refills it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct BranchRow {
+    /// The commit's position.
+    pub sequence: u64,
+    /// The commit id.
+    pub id: TaggedDigest,
+    /// The Principal Root the commit was verified against; `None` at
+    /// sequence 0.
+    pub pre: Option<TaggedDigest>,
+    /// The commit's own Principal Root.
+    pub pr: TaggedDigest,
+    /// The thumbprints that signed the commit's cozies, in coz order.
+    pub signed: Vec<coz::Thumbprint>,
+    /// The key that signed the closing `commit/create`: what a per-key
+    /// retention quota counts.
+    pub signer: coz::Thumbprint,
+    /// When this engine first stored the commit (Unix seconds), if
+    /// recorded.
+    pub seen: Option<i64>,
+    /// The commit's coz blobs, in bundle order.
+    pub blobs: Vec<Blake3Hash>,
+    /// The branch manifest blob that records the commit: where its
+    /// grouping, keys and embedded pins are read from.
+    pub manifest: Blake3Hash,
+}
+
+/// A resync proof of possession this principal holds: the Principal Root it
+/// asserts and the resync record blob that is the proof (I1).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ResyncRow {
+    /// The asserted tip's Principal Root.
+    pub pr: TaggedDigest,
+    /// The resync record blob.
+    pub record: Blake3Hash,
+}
+
+/// A key's death: the cutoff from which it is dead and the hash of the
+/// record that proves it.
+pub type Death = (Cutoff, Blake3Hash);

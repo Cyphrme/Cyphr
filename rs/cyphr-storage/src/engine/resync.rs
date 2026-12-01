@@ -2,94 +2,30 @@
 //!
 //! The resync proofs of possession this node holds (SPEC 13, 15.8 item 2),
 //! by principal and asserted tip: a cache of the resync records in the
-//! blob store (I1), filled by the rebuild scan and by
-//! [`StorageEngine::submit_resync`].
+//! blob store (I1), in the index's resync table, filled by the rebuild scan
+//! and by [`StorageEngine::submit_resync`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
+use cyphr::resync::Resync;
+
+use super::branches::retained_line;
 use super::*;
 
-/// Each principal's held resync PoPs (the verified `{pay, sig}` coz) by
-/// the PR they assert.
-#[derive(Debug, Default)]
-pub(super) struct Resyncs(HashMap<PrincipalGenesis, BTreeMap<String, serde_json::Value>>);
+/// The Principal Roots each principal's held resync proofs assert, as a
+/// rebuild's scan gathers them for the walk of the chains
+/// ([`walk_chains`]): scan-local, the table is where they are held.
+pub(super) type Asserted = HashMap<PrincipalGenesis, Vec<String>>;
 
-impl Resyncs {
-    /// Hold `evidence`, the PoP for `principal_id`'s tip `tip`.
-    pub(super) fn note(
-        &mut self,
-        principal_id: PrincipalGenesis,
-        tip: String,
-        evidence: serde_json::Value,
-    ) {
-        self.0
-            .entry(principal_id)
-            .or_default()
-            .insert(tip, evidence);
-    }
-
-    /// The PRs `principal_id`'s held PoPs assert, sorted.
-    pub(super) fn asserted(&self, principal_id: &PrincipalGenesis) -> Vec<String> {
-        self.0
-            .get(principal_id)
-            .map(|held| held.keys().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    /// The PoPs held for `principal_id`, one per asserted tip, sorted by tip.
-    fn proofs(&self, principal_id: &PrincipalGenesis) -> Vec<serde_json::Value> {
-        self.0
-            .get(principal_id)
-            .map(|held| held.values().cloned().collect())
-            .unwrap_or_default()
-    }
+/// A resync proof the engine holds for a tip, as it was received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldResync {
+    /// The proof's fields, as the core reads them.
+    pub resync: Resync,
+    /// The `{pay, sig}` envelope bytes it was received in.
+    pub envelope: Vec<u8>,
 }
 
-/// The held resync PoPs, behind the one lock that orders them.
-#[derive(Debug, Default)]
-pub(super) struct ResyncStore {
-    held: std::sync::Mutex<Resyncs>,
-}
-
-impl ResyncStore {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    /// Replace every held PoP with `resyncs`: a rebuild re-derives the set
-    /// from the blobs.
-    pub(super) fn replace(&self, resyncs: Resyncs) {
-        *self.held.lock().unwrap_or_else(|p| p.into_inner()) = resyncs;
-    }
-
-    pub(super) fn note(
-        &self,
-        principal_id: PrincipalGenesis,
-        tip: String,
-        evidence: serde_json::Value,
-    ) {
-        self.held
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .note(principal_id, tip, evidence);
-    }
-
-    /// The PRs `principal_id`'s held PoPs assert, sorted.
-    pub(super) fn asserted(&self, principal_id: &PrincipalGenesis) -> Vec<String> {
-        self.held
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .asserted(principal_id)
-    }
-
-    /// The PoPs held for `principal_id`, one per asserted tip.
-    pub(super) fn proofs(&self, principal_id: &PrincipalGenesis) -> Vec<serde_json::Value> {
-        self.held
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .proofs(principal_id)
-    }
-}
 /// What [`StorageEngine::submit_resync`] did with a PoP.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResyncReceipt {
@@ -134,13 +70,25 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub async fn submit_resync(
         &self,
         principal_id: &PrincipalGenesis,
-        pop: &serde_json::Value,
+        resync: &Resync,
+        envelope: &[u8],
         line: &[WireBundle],
     ) -> Result<ResyncReceipt, EngineError> {
         self.writable()?;
         self.ensure_healed().await?;
-        let resync = cyphr::resync::parse_resync(pop)
-            .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
+        let pop: serde_json::Value = serde_json::from_slice(envelope)
+            .map_err(|e| EngineError::InvalidInput(format!("the envelope is not JSON: {e}")))?;
+        let pop = &pop;
+        if cyphr::resync::parse_resync(pop).map_err(|e| EngineError::InvalidInput(e.to_string()))?
+            != *resync
+        {
+            return Err(EngineError::InvalidInput(
+                "the envelope is not the proof named".into(),
+            ));
+        }
+        let asserted_pr: TaggedDigest = resync.id.parse().map_err(|e| {
+            EngineError::InvalidInput(format!("the proof's id is not a labelled root: {e}"))
+        })?;
         let principal_id = self.stored_id(principal_id).await?.ok_or_else(|| {
             EngineError::NotFound(format!("no principal {principal_id} is stored"))
         })?;
@@ -157,25 +105,28 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // sender's PoP costs and not what its line does. The signer must be
         // a key this principal ever held (its chain's or a retained
         // branch's) and its signature must verify.
-        let held_key = match self.at_tip(principal_id).await? {
-            Some(at_tip) => at_tip.key_ever_held(&resync.tmb).cloned(),
-            None => None,
-        }
-        .or_else(|| {
-            self.branches
-                .keys(principal_id)
+        let ever_held = match self.at_tip(principal_id).await? {
+            Some(at_tip) => at_tip.ever_held_keys().contains(&resync.tmb),
+            None => false,
+        };
+        if !ever_held {
+            let retained_key = self
+                .retained(principal_id)
+                .await?
                 .iter()
+                .flat_map(|r| r.keys.iter())
                 .find(|k| k.tmb == resync.tmb.to_b64())
                 .and_then(|k| k.to_key().ok())
-        })
-        .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))?;
-        cyphr::resync::verify_resync(pop, &held_key)
-            .map_err(|_| EngineError::Protocol(cyphr::Error::InvalidSignature))?;
-        let signer = resync.tmb.to_b64();
-        if self.deaths.is_dead_at(&signer, resync.now) {
-            return Err(EngineError::DeadKey { key: signer });
+                .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))?;
+            cyphr::resync::verify_resync(pop, &retained_key)
+                .map_err(|_| EngineError::Protocol(cyphr::Error::InvalidSignature))?;
         }
-        if self.resyncs.asserted(principal_id).contains(&resync.id) {
+        if self.is_dead_on_receipt(&resync.tmb).await? {
+            return Err(EngineError::DeadKey {
+                key: resync.tmb.to_b64(),
+            });
+        }
+        if self.asserted(principal_id).await?.contains(&resync.id) {
             return Ok(receipt(false, false));
         }
 
@@ -184,7 +135,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let write = Self::lock_writes(&lock, principal_id).await;
         // Held across the line work below: a PoP for this tip that landed
         // while this one waited for the lock leaves nothing to do.
-        if self.resyncs.asserted(principal_id).contains(&resync.id) {
+        if self.asserted(principal_id).await?.contains(&resync.id) {
             return Ok(receipt(false, false));
         }
         let line = line
@@ -194,11 +145,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
         // The state at the asserted tip, where the signer is read.
         let stored = self.stored_entries(principal_id, None).await?;
-        let rivals = self.branches.retained(principal_id);
-        let by_pr: HashMap<(u64, &str), &Retained> = rivals
-            .iter()
-            .map(|r| ((r.tip.sequence, r.pr.as_str()), r))
-            .collect();
+        let rivals = self.retained(principal_id).await?;
         let mut carried: Vec<(IndexableCommit, Vec<EmbeddedPin>)> = Vec::new();
         let key: cyphr::Key = if let Some(at) = stored.prs.iter().position(|pr| *pr == resync.id) {
             // The asserted tip is on the chain: the signer's key history,
@@ -210,15 +157,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let verified = self
                 .verified(principal_id, Some(&genesis), &tip, &write)
                 .await?;
-            let state = verified.principal.state();
-            state
-                .key_ever_held(&resync.tmb)
-                .filter(|_| state.key_active_at_position(&resync.tmb, at as u64))
+            verified
+                .principal
+                .state()
+                .key_at_position(&resync.tmb, at as u64)
                 .cloned()
                 .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))?
         } else if let Some(rival) = rivals.iter().find(|r| r.pr == resync.id) {
             let principal = self
-                .replay_line(principal_id, &genesis, &stored, &by_pr, rival)
+                .replay_line(principal_id, &genesis, &stored, &rivals, rival)
                 .await?
                 .ok_or_else(|| {
                     EngineError::MalformedBlob(format!(
@@ -246,7 +193,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     &genesis,
                     &stored,
                     &rivals,
-                    &by_pr,
                     verified.principal.state(),
                     &line,
                     &resync.id,
@@ -260,18 +206,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 })?;
             // Arrivals pass the revoke gate; a commit already held is
             // not judged again (SPEC 14.12).
-            let revoked = self.deaths.snapshot();
             for bundle in line.iter().take(attached.commits.len()) {
                 let hashes: Vec<Blake3Hash> = bundle
                     .cozies()
                     .map(|b| Blake3Hash::from_bytes(*blake3::hash(b).as_bytes()))
                     .collect();
                 let held = self
-                    .branches
                     .is_retained(principal_id, &hashes, &Shape::of(bundle))
+                    .await?
                     || self.is_already_stored(principal_id, bundle).await?;
-                if !held && let Some(dead) = dead_key_in(bundle, &revoked) {
-                    return Err(dead);
+                if !held {
+                    self.refuse_dead(bundle).await?;
                 }
             }
             carried = attached.commits;
@@ -283,7 +228,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
         // What the proof does to the verdict over everything held.
         let lowest = carried.iter().map(|(c, _)| c.sequence).min();
-        let mut asserted = self.resyncs.asserted(principal_id);
+        let mut asserted = self.asserted(principal_id).await?;
         let held = self.held_with(principal_id, lowest).await?;
         let before = assessment(&held, &asserted);
         let mut with_line = held;
@@ -322,20 +267,24 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         )
         .map_err(|e| EngineError::MalformedBlob(format!("resync record serialize: {e}")))?;
         self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
-        self.put_counted(&bytes).await?;
+        let record = self.put_counted(&bytes).await?;
         self.persist_record().await?;
-        self.resyncs
-            .note(principal_id.clone(), resync.id.clone(), pop.clone());
+        self.indexer
+            .keep_resync(
+                principal_id,
+                &ResyncRow {
+                    pr: asserted_pr.clone(),
+                    record,
+                },
+                &DeriveToken::new(),
+            )
+            .await?;
         if !promote {
             return Ok(receipt(true, false));
         }
 
         let head = after.heads.first().cloned().unwrap_or_default();
-        let rivals = self.branches.retained(principal_id);
-        let by_pr: HashMap<(u64, &str), &Retained> = rivals
-            .iter()
-            .map(|r| ((r.tip.sequence, r.pr.as_str()), r))
-            .collect();
+        let rivals = self.retained(principal_id).await?;
         let rival = rivals.iter().find(|r| r.tip.tip == head).ok_or_else(|| {
             EngineError::Indexer(crate::index::IndexerError::Consistency(format!(
                 "the head {head} of {principal_id} is neither the chain's tip nor retained"
@@ -345,14 +294,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // it: the commits it built are the chain's, so the line is not
         // replayed again and n commits cost n applications. A line that
         // reaches back into commits already retained is replayed.
-        let retained_line = retained_line(&by_pr, rival);
+        let retained_line = retained_line(&rivals, rival);
         let (line, mut line_commits) = if built.len() == retained_line.len()
             && built.last().and_then(|c| c.commit_ids.first()) == Some(&head)
         {
             (retained_line, built)
         } else {
             let replayed = self
-                .replay_line(principal_id, &genesis, &stored, &by_pr, rival)
+                .replay_line(principal_id, &genesis, &stored, &rivals, rival)
                 .await?
                 .ok_or_else(|| {
                     EngineError::MalformedBlob(format!(
@@ -366,14 +315,51 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(receipt(true, true))
     }
 
+    /// The Principal Roots the resync proofs held for `principal_id`
+    /// assert, sorted.
+    pub(super) async fn asserted(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> Result<Vec<String>, EngineError> {
+        Ok(self
+            .indexer
+            .resyncs(principal_id)
+            .await?
+            .into_iter()
+            .map(|row| row.pr.to_string())
+            .collect())
+    }
+
     /// The resync PoPs held for `principal_id`, one per asserted tip, as
     /// the `{pay, sig}` coz each arrived in: what a peer fetches to reach
     /// the same verdict ([`Self::submit_resync`]).
     pub async fn resyncs(
         &self,
         principal_id: &PrincipalGenesis,
-    ) -> Result<Vec<serde_json::Value>, EngineError> {
+    ) -> Result<Vec<HeldResync>, EngineError> {
         let principal_id = self.canonical_principal_id(principal_id).await?;
-        Ok(self.resyncs.proofs(&principal_id))
+        let mut proofs = Vec::new();
+        for row in self.indexer.resyncs(&principal_id).await? {
+            let data = self.blob_store.get(&row.record).await?.ok_or_else(|| {
+                EngineError::MalformedBlob(format!(
+                    "resync record {} is not in the blob store",
+                    row.record
+                ))
+            })?;
+            let json = data.strip_prefix(RESYNC_RECORD_PREFIX).ok_or_else(|| {
+                EngineError::MalformedBlob(format!("blob {} is not a resync record", row.record))
+            })?;
+            let record: ResyncRecord = serde_json::from_slice(json).map_err(|e| {
+                EngineError::MalformedBlob(format!("resync record {}: {e}", row.record))
+            })?;
+            let resync = cyphr::resync::parse_resync(&record.evidence).map_err(|e| {
+                EngineError::MalformedBlob(format!("resync record {}: {e}", row.record))
+            })?;
+            let envelope = serde_json::to_vec(&record.evidence).map_err(|e| {
+                EngineError::MalformedBlob(format!("resync record {}: {e}", row.record))
+            })?;
+            proofs.push(HeldResync { resync, envelope });
+        }
+        Ok(proofs)
     }
 }

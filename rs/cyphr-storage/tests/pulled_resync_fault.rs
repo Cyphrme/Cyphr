@@ -1,0 +1,298 @@
+//! An index fault while `ingest_pulled` reads how much of a resync's chain
+//! the engine holds (`held_prefix`) is an error in that proof's answer, not
+//! a silent fallback to "all of it held".
+//!
+//! The seam is an indexer whose `get_tip` fails once when armed. It
+//! forwards every method, so K2's new `Indexer`/`IndexerWrite` methods need
+//! a forwarding line each here: a compile-follow edit, not a change to what
+//! is tested.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use cyphr::PrincipalGenesis;
+use cyphr::revoke::Cutoff;
+use cyphr::state::TaggedDigest;
+use cyphr_storage::blob::{Blake3Hash, MemoryBlobStore};
+use cyphr_storage::engine::{PulledOffer, ResyncOffer, StorageEngine};
+use cyphr_storage::index::{
+    BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
+    IndexerWrite, MemoryIndexer, PrincipalSummary, PublicKeyInfo, ResyncRow, TipState,
+};
+
+mod common;
+
+use common::*;
+
+/// Fails the next `get_tip` once, after being armed.
+struct TipFaultOnce {
+    inner: MemoryIndexer,
+    armed: Arc<AtomicBool>,
+}
+
+impl Indexer for TipFaultOnce {
+    fn get_tip(
+        &self,
+        id: &PrincipalGenesis,
+    ) -> impl Future<Output = Result<Option<TipState>, IndexerError>> + Send {
+        let fail = self.armed.swap(false, Ordering::SeqCst);
+        let inner = self.inner.get_tip(id);
+        async move {
+            if fail {
+                return Err(IndexerError::Backend("injected get_tip fault".into()));
+            }
+            inner.await
+        }
+    }
+
+    fn is_pg_established(
+        &self,
+        id: &PrincipalGenesis,
+    ) -> impl Future<Output = Result<bool, IndexerError>> + Send {
+        self.inner.is_pg_established(id)
+    }
+
+    fn get_commit_chain(
+        &self,
+        id: &PrincipalGenesis,
+        from: Option<u64>,
+        to: Option<u64>,
+    ) -> impl Future<Output = Result<Vec<CommitRef>, IndexerError>> + Send {
+        self.inner.get_commit_chain(id, from, to)
+    }
+
+    fn resolve_digest(
+        &self,
+        d: &TaggedDigest,
+    ) -> impl Future<Output = Result<Option<EntityRef>, IndexerError>> + Send {
+        self.inner.resolve_digest(d)
+    }
+
+    fn list_principals(
+        &self,
+    ) -> impl Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send {
+        self.inner.list_principals()
+    }
+
+    fn is_blob_indexed(
+        &self,
+        h: &Blake3Hash,
+    ) -> impl Future<Output = Result<bool, IndexerError>> + Send {
+        self.inner.is_blob_indexed(h)
+    }
+
+    fn get_key(
+        &self,
+        t: &str,
+    ) -> impl Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send {
+        self.inner.get_key(t)
+    }
+
+    fn principals_after(
+        &self,
+        cursor: Option<&PrincipalGenesis>,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send {
+        self.inner.principals_after(cursor, limit)
+    }
+
+    fn branches(
+        &self,
+        id: &PrincipalGenesis,
+    ) -> impl Future<Output = Result<Vec<BranchRow>, IndexerError>> + Send {
+        self.inner.branches(id)
+    }
+
+    fn branch_count(
+        &self,
+        id: &PrincipalGenesis,
+    ) -> impl Future<Output = Result<usize, IndexerError>> + Send {
+        self.inner.branch_count(id)
+    }
+
+    fn cutoff(
+        &self,
+        t: &coz::Thumbprint,
+    ) -> impl Future<Output = Result<Option<Death>, IndexerError>> + Send {
+        self.inner.cutoff(t)
+    }
+
+    fn death_count(&self) -> impl Future<Output = Result<u64, IndexerError>> + Send {
+        self.inner.death_count()
+    }
+
+    fn resyncs(
+        &self,
+        id: &PrincipalGenesis,
+    ) -> impl Future<Output = Result<Vec<ResyncRow>, IndexerError>> + Send {
+        self.inner.resyncs(id)
+    }
+}
+
+impl IndexerWrite for TipFaultOnce {
+    fn check_commit(
+        &self,
+        c: &IndexableCommit,
+        t: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.check_commit(c, t)
+    }
+
+    fn index_commit(
+        &self,
+        c: &IndexableCommit,
+        t: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.index_commit(c, t)
+    }
+
+    fn replace_chain_from(
+        &self,
+        id: &PrincipalGenesis,
+        sequence: u64,
+        commits: &[IndexableCommit],
+        t: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.replace_chain_from(id, sequence, commits, t)
+    }
+
+    fn clear(&self, t: &DeriveToken) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.clear(t)
+    }
+
+    fn set_quarantined(
+        &self,
+        m: &[(Blake3Hash, String)],
+        t: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.set_quarantined(m, t)
+    }
+
+    fn quarantined(
+        &self,
+    ) -> impl Future<Output = Result<Vec<(Blake3Hash, String)>, IndexerError>> + Send {
+        self.inner.quarantined()
+    }
+
+    fn keep_branch(
+        &self,
+        id: &PrincipalGenesis,
+        row: &BranchRow,
+        t: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.keep_branch(id, row, t)
+    }
+
+    fn drop_branch(
+        &self,
+        id: &PrincipalGenesis,
+        commit: &TaggedDigest,
+        t: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.drop_branch(id, commit, t)
+    }
+
+    fn note_death(
+        &self,
+        tmb: &coz::Thumbprint,
+        cutoff: Cutoff,
+        record: Blake3Hash,
+        t: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.note_death(tmb, cutoff, record, t)
+    }
+
+    fn keep_resync(
+        &self,
+        id: &PrincipalGenesis,
+        row: &ResyncRow,
+        t: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.keep_resync(id, row, t)
+    }
+}
+
+/// Control: with no fault the proof is accepted, so the fault is the only
+/// difference in the test below.
+#[tokio::test]
+async fn a_resync_offered_without_a_fault_is_accepted() {
+    let (answers, _) = offer_resync(false).await;
+    assert!(answers.resyncs[0].is_ok(), "{:?}", answers.resyncs[0]);
+}
+
+/// Red at fb0ef78d: the fault is swallowed by `unwrap_or(chain.len())` and
+/// the proof is accepted as if the whole chain were held.
+#[tokio::test]
+async fn an_index_fault_reading_the_held_prefix_is_the_proofs_error() {
+    let (answers, _) = offer_resync(true).await;
+    assert!(
+        answers.resyncs[0].is_err(),
+        "the fault vanished: {:?}",
+        answers.resyncs[0]
+    );
+}
+
+async fn offer_resync(fault: bool) -> (cyphr_storage::engine::PulledAnswers, Arc<AtomicBool>) {
+    let rig = Rig::new(3).await;
+    let armed = Arc::new(AtomicBool::new(false));
+    let e = StorageEngine::new(
+        MemoryBlobStore::new(),
+        TipFaultOnce {
+            inner: MemoryIndexer::new(),
+            armed: armed.clone(),
+        },
+    );
+    for s in &rig.states[..3] {
+        e.submit_commit(&rig.id, Some(rig.genesis.clone()), &last(s))
+            .await
+            .expect("canonical");
+    }
+    let l = rig.line(2, 2, NOW + 100).await;
+    for p in &l {
+        e.submit_commit(&rig.id, Some(rig.genesis.clone()), &last(p))
+            .await
+            .expect("line");
+    }
+    let r = rig.line(2, 2, NOW + 200).await;
+    for p in &r {
+        let _ = e
+            .submit_commit(&rig.id, Some(rig.genesis.clone()), &last(p))
+            .await;
+    }
+    let pop = pop_over(&rig.golden, &l[1].pr_tagged().expect("pr"), NOW + 400);
+    let chain: Vec<_> = l.iter().map(last).collect();
+    let offer = ResyncOffer {
+        pops: std::slice::from_ref(&pop),
+        chain: &chain,
+    };
+    let resyncs = [offer];
+    armed.store(fault, Ordering::SeqCst);
+    let answers = e
+        .ingest_pulled(
+            &rig.id,
+            &PulledOffer {
+                revokes: &[],
+                genesis: Some(&rig.genesis),
+                commits: &[],
+                branches: &[],
+                resyncs: &resyncs,
+            },
+        )
+        .await;
+    (answers, armed)
+}
+
+fn pop_over(signer: &Kp, id: &str, now: i64) -> serde_json::Value {
+    use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    let pay = serde_json::to_vec(&serde_json::json!({
+        "alg": signer.alg, "id": id, "now": now,
+        "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
+    }))
+    .expect("pay");
+    let (sig, _) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
+    serde_json::json!({
+        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
+        "sig": Base64UrlUnpadded::encode_string(&sig),
+    })
+}

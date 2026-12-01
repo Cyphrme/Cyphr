@@ -61,7 +61,7 @@ impl Rig {
         pop: &serde_json::Value,
         line: &[WireBundle],
     ) -> Result<(), EngineError> {
-        e.submit_resync(&self.id, pop, line).await.map(|_| ())
+        e.submit_resync_json(&self.id, pop, line).await.map(|_| ())
     }
 
     /// Every blob the engine holds.
@@ -337,7 +337,7 @@ async fn an_unfit_pop_is_refused_and_stores_nothing() {
             "{why}: nothing stored"
         );
     }
-    e.record_revoke(&revoke_of(&rig.keys[0], NOW + 1000), NOW + 1000)
+    e.record_revoke_json(&revoke_of(&rig.keys[0], NOW + 1000), NOW + 1000)
         .await
         .expect("revoke");
     let revoked = pop(&rig.keys[0], &l[1], at);

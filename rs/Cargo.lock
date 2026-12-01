@@ -697,6 +697,7 @@ dependencies = [
 name = "cyphr-index-fjall"
 version = "0.1.0"
 dependencies = [
+ "coz-rs",
  "cyphr",
  "cyphr-storage",
  "fjall",

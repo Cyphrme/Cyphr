@@ -14,6 +14,57 @@ use cyphr_storage::index::MemoryIndexer;
 
 pub const NOW: i64 = 1_700_500_000;
 
+/// The engine's typed `record_revoke` and `submit_resync` fed the JSON
+/// envelopes these tests build: each is parsed by the core's own reader
+/// first, as a server route does, so what the tests hand the engine is
+/// what a caller would.
+#[allow(async_fn_in_trait)]
+pub trait EngineJson {
+    async fn record_revoke_json(
+        &self,
+        envelope: &serde_json::Value,
+        wrt: i64,
+    ) -> Result<(), EngineError>;
+
+    async fn submit_resync_json(
+        &self,
+        principal_id: &cyphr::PrincipalGenesis,
+        pop: &serde_json::Value,
+        line: &[WireBundle],
+    ) -> Result<cyphr_storage::engine::ResyncReceipt, EngineError>;
+}
+
+impl<B, I, S> EngineJson for StorageEngine<B, I, S>
+where
+    B: cyphr_storage::blob::BlobStore,
+    I: cyphr_storage::index::Indexer + cyphr_storage::index::IndexerWrite,
+    S: cyphr::eml::Storage,
+{
+    async fn record_revoke_json(
+        &self,
+        envelope: &serde_json::Value,
+        wrt: i64,
+    ) -> Result<(), EngineError> {
+        let revoke = cyphr::revoke::verify_naked_revoke(envelope)
+            .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
+        let bytes = serde_json::to_vec(envelope).expect("an envelope serializes");
+        self.record_revoke(&revoke, &bytes, wrt).await
+    }
+
+    async fn submit_resync_json(
+        &self,
+        principal_id: &cyphr::PrincipalGenesis,
+        pop: &serde_json::Value,
+        line: &[WireBundle],
+    ) -> Result<cyphr_storage::engine::ResyncReceipt, EngineError> {
+        let resync = cyphr::resync::parse_resync(pop)
+            .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
+        let bytes = serde_json::to_vec(pop).expect("a proof serializes");
+        self.submit_resync(principal_id, &resync, &bytes, line)
+            .await
+    }
+}
+
 pub type Engine = StorageEngine<MemoryBlobStore, MemoryIndexer>;
 
 pub struct Kp {

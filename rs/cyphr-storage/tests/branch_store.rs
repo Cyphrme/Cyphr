@@ -11,6 +11,8 @@
 //! `EngineError::BranchLimit`) were written red against a base that lacked
 //! it; the others characterise behaviour that must survive retention.
 
+mod common;
+use common::EngineJson as _;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
@@ -525,7 +527,7 @@ async fn a_dead_keys_commit_after_its_death_is_refused() {
     let key_a = kp(&pool, "key_a");
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     f.submit(&e, &f.first).await.expect("commit 0");
-    e.record_revoke(&naked_revoke(&key_a, (1 << 53) - 1), NOW + 5)
+    e.record_revoke_json(&naked_revoke(&key_a, (1 << 53) - 1), NOW + 5)
         .await
         .expect("the thief's far-future revoke is accepted");
     let mut p = f.base.fork().await.expect("fork");
@@ -549,7 +551,7 @@ async fn a_revoke_cuts_off_at_its_receipt_time() {
     let key_a = kp(&pool, "key_a");
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     f.submit(&e, &f.first).await.expect("commit 0");
-    e.record_revoke(&naked_revoke(&key_a, 1), NOW + 5)
+    e.record_revoke_json(&naked_revoke(&key_a, 1), NOW + 5)
         .await
         .expect("a backdated revoke is accepted");
     let mut p = f.base.fork().await.expect("fork");
@@ -579,7 +581,7 @@ async fn a_dead_keys_self_revoke_lands() {
     let r = revoked().await;
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     r.f.submit(&e, &r.f.first).await.expect("commit 0");
-    e.record_revoke(&naked_revoke(&r.f.golden, NOW + 5), NOW + 5)
+    e.record_revoke_json(&naked_revoke(&r.f.golden, NOW + 5), NOW + 5)
         .await
         .expect("revoke");
     r.f.submit(&e, &blobs(&r.canonical, 1))
@@ -1332,7 +1334,7 @@ proptest::proptest! {
             let mut now = NOW;
             for (i, (by_a, gap)) in steps.iter().enumerate() {
                 if i == revoke_at {
-                    e.record_revoke(&naked_revoke(&key_a, 1), wrt).await.expect("revoke");
+                    e.record_revoke_json(&naked_revoke(&key_a, 1), wrt).await.expect("revoke");
                 }
                 now += gap;
                 let signer = if *by_a { &key_a } else { &f.golden };
@@ -1345,7 +1347,7 @@ proptest::proptest! {
                 }
             }
             if revoke_at >= steps.len() {
-                e.record_revoke(&naked_revoke(&key_a, 1), wrt).await.expect("revoke");
+                e.record_revoke_json(&naked_revoke(&key_a, 1), wrt).await.expect("revoke");
             }
             let live = (
                 e.get_tip(&f.id).await.expect("tip"),
@@ -1477,7 +1479,7 @@ async fn a_revoke_changes_no_answer_about_held_commits() {
     pushed_tip(&e, &f, &f.first).await.expect("G");
     thief_line(&e, &f, 3).await;
     let before = answers(&e, &f).await;
-    e.record_revoke(&naked_revoke(&kp(&pool, "key_a"), 1), NOW + 100)
+    e.record_revoke_json(&naked_revoke(&kp(&pool, "key_a"), 1), NOW + 100)
         .await
         .expect("revoke");
     assert_eq!(answers(&e, &f).await, before, "the revoke landing");
@@ -1498,7 +1500,7 @@ async fn a_dead_keys_commit_arriving_after_its_revoke_is_refused() {
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     pushed_tip(&e, &f, &f.first).await.expect("G");
     let mut x = thief_line(&e, &f, 3).await;
-    e.record_revoke(&naked_revoke(&key_a, 1), NOW + 100)
+    e.record_revoke_json(&naked_revoke(&key_a, 1), NOW + 100)
         .await
         .expect("revoke");
     let before = answers(&e, &f).await;
@@ -1528,7 +1530,7 @@ async fn the_owner_cannot_out_extend_a_revoked_keys_extended_line() {
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     pushed_tip(&e, &f, &f.first).await.expect("G");
     thief_line(&e, &f, 2).await;
-    e.record_revoke(&naked_revoke(&kp(&pool, "key_a"), 1), NOW + 100)
+    e.record_revoke_json(&naked_revoke(&kp(&pool, "key_a"), 1), NOW + 100)
         .await
         .expect("revoke");
     let mut r = f.base.fork().await.expect("fork");
@@ -1586,7 +1588,7 @@ async fn a_rival_carrying_a_dead_keys_action_is_refused_and_not_kept() {
     let mut c = f.base.fork().await.expect("fork");
     create_key(&mut c, &f.golden, &kp(&pool, "bob"), NOW + 1).await;
     pushed_tip(&e, &f, &blobs(&c, 1)).await.expect("C1");
-    e.record_revoke(&naked_revoke(&key_a, 1), NOW + 5)
+    e.record_revoke_json(&naked_revoke(&key_a, 1), NOW + 5)
         .await
         .expect("revoke");
     let before = answers(&e, &f).await;
@@ -1651,7 +1653,7 @@ async fn an_extension_carrying_a_dead_keys_action_is_refused_and_not_kept() {
         pushed_tip(&e, &f, &blobs(&r, 1)).await.is_err(),
         "R1 is a rival"
     );
-    e.record_revoke(&naked_revoke(&key_a, 1), NOW + 5)
+    e.record_revoke_json(&naked_revoke(&key_a, 1), NOW + 5)
         .await
         .expect("revoke");
     let before = answers(&e, &f).await;
@@ -1692,7 +1694,7 @@ async fn a_repeat_of_a_held_action_is_a_no_op_after_its_signer_is_revoked() {
     pushed_tip(&e, &f, &action)
         .await
         .expect("held: no revoke yet");
-    e.record_revoke(&naked_revoke(&key_a, 1), NOW + 5)
+    e.record_revoke_json(&naked_revoke(&key_a, 1), NOW + 5)
         .await
         .expect("revoke");
     let before = answers(&e, &f).await;
@@ -1727,14 +1729,14 @@ async fn a_revoke_and_the_commit_adding_its_key_converge_in_either_order() {
         .await
         .expect("commit");
     commit_first
-        .record_revoke(&revoke, NOW + 5)
+        .record_revoke_json(&revoke, NOW + 5)
         .await
         .expect("revoke");
 
     let revoke_first = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     pushed_tip(&revoke_first, &f, &f.first).await.expect("G");
     revoke_first
-        .record_revoke(&revoke, NOW + 5)
+        .record_revoke_json(&revoke, NOW + 5)
         .await
         .expect("revoke");
     let late = pushed_tip(&revoke_first, &f, &commit).await;
@@ -1770,7 +1772,7 @@ async fn a_revoke_does_not_change_the_answer_to_a_repeat_of_a_held_commit() {
             .is_err_and(|why| why.contains("CozReuse")),
         "premise: a held commit repeated is a reuse: {before_revoke:?}"
     );
-    e.record_revoke(&naked_revoke(&key_a, 1), NOW + 100)
+    e.record_revoke_json(&naked_revoke(&key_a, 1), NOW + 100)
         .await
         .expect("revoke");
     let before = answers(&e, &f).await;
@@ -1851,7 +1853,7 @@ async fn a_retained_rival_pushed_again_after_a_revoke_gets_the_same_answer() {
             .is_err_and(|why| why.contains("CommitMismatch")),
         "premise: a held rival is answered as a fork: {before:?}"
     );
-    e.record_revoke(&naked_revoke(&f.golden, 1), NOW)
+    e.record_revoke_json(&naked_revoke(&f.golden, 1), NOW)
         .await
         .expect("revoke");
     let after = f

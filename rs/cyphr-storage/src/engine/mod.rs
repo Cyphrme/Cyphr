@@ -27,27 +27,28 @@ mod rebuild;
 mod records;
 mod resync;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use branches::{
     BRANCH_DEPTH, BRANCH_LIMIT, BRANCH_PER_KEY, BranchEntry, BranchTip, ErrorState, ForkEvidence,
     ForkView, HeldHead, PatchBranch, Recovery, Review,
 };
-use branches::{BranchStore, PairKept, Retained, held_of, in_error, retained_line, stays_errored};
+use branches::{BranchStore, PairKept, Retained, held_of, in_error, stays_errored};
 use cyphr::PrincipalGenesis;
 pub use cyphr::fork::{Assessment, Consensus, Contest, ForkPoint};
 use cyphr::fork::{Held, assessed_from, assessment};
 use cyphr::replay::WireBundle;
+use cyphr::revoke::Cutoff;
 use cyphr::state::{StateDigest, TaggedDigest};
-use death::{Death, DeathSet, Revoked, dead_key_in, self_revoked_keys, verify_revoke};
+pub use death::{HeldRevoke, RevokeOffer};
+use death::{self_revoked_keys, thumbprint_of, verify_revoke};
 pub use error::EngineError;
 pub use ingest::{
     BundleAnswer, CommittedTip, IngestResult, PulledAnswers, PulledOffer, ResyncOffer,
 };
 use ingest::{
-    Durability, PrincipalLocks, StagedBuild, authenticated_signers, bundle_signer,
-    canonical_bundle, disclosed_genesis, no_disclosed_genesis, record_key,
+    Durability, PrincipalLocks, StagedBuild, canonical_bundle, disclosed_genesis,
+    no_disclosed_genesis, record_key,
 };
 pub use kept::AtTip;
 use kept::{
@@ -55,8 +56,8 @@ use kept::{
     Verified, VerifiedFuture,
 };
 use read::{
-    ActionBundle, ActionHistory, ActionStore, EMBED_DEPTH, Frame, HeldCache, HeldRead, HeldTips,
-    NoTips, PinSource, Signed, StoredChain, action_bundle, bundle_czds, replay_first, replay_order,
+    ActionBundle, ActionHistory, ActionStore, EMBED_DEPTH, HeldCache, HeldRead, HeldTips, NoTips,
+    PinSource, Signed, StoredChain, action_bundle, bundle_czds, replay_first, replay_order,
     signed_of,
 };
 pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry};
@@ -67,23 +68,15 @@ pub use records::{
     ACTION_MANIFEST_PREFIX, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX, RESYNC_RECORD_PREFIX,
     REVOKE_RECORD_PREFIX,
 };
-pub use resync::ResyncReceipt;
-use resync::{ResyncStore, Resyncs};
+use resync::Asserted;
+pub use resync::{HeldResync, ResyncReceipt};
 
 use crate::KeyEntry;
 use crate::blob::{Blake3Hash, BlobStore};
 use crate::index::{
-    CommitRef, DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite, TipState,
+    BranchRow, CommitRef, DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite,
+    ResyncRow, TipState,
 };
-
-/// The engine's clock, Unix seconds; `None` before the epoch.
-fn unix_now() -> Option<i64> {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    i64::try_from(secs).ok()
-}
 
 /// The key entries of a commit's index keys: what the engine keeps of a
 /// bundle's `keys` (`alg`, `pub`, `tmb`; `tag` and `now` are unsigned
@@ -100,17 +93,23 @@ fn key_entries(keys: &[crate::PublicKeyInfo]) -> Vec<KeyEntry> {
         .collect()
 }
 
-/// The key that signed a commit: its closing `commit/create` coz's; empty
-/// when the commit has none.
-fn commit_signer(commit: &IndexableCommit) -> String {
-    cyphr::replay::commit_signer(
+/// The key that signed a commit: its closing `commit/create` coz's. A
+/// commit with none is no commit the engine admitted, so it is an error
+/// to be reported, never a signer taken to be nobody.
+fn commit_signer(commit: &IndexableCommit) -> Result<coz::Thumbprint, EngineError> {
+    let tmb = cyphr::replay::commit_signer(
         commit
             .cozies
             .iter()
             .map(|c| (c.typ.as_str(), c.tmb.as_str())),
     )
-    .map(str::to_owned)
-    .unwrap_or_default()
+    .ok_or_else(|| {
+        EngineError::MalformedBlob(format!(
+            "commit {} has no closing commit/create coz",
+            commit.commit_ids.first().map_or("", String::as_str)
+        ))
+    })?;
+    thumbprint_of(tmb)
 }
 
 /// Opens each principal's commit log (its EML, a cache of its canonical
@@ -239,18 +238,6 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// manifests in the blob store (I1), filled by the rebuild scan and by
     /// ingest.
     actions: ActionStore,
-    /// How each stored chain commit's blobs group into its bundle, and the
-    /// keys it introduced, by principal id and commit id: a cache of the
-    /// commit manifests in the blob store (I1), filled by the rebuild scan
-    /// and by ingest. The index's commit records name blobs only.
-    /// Revocations in force: a cache of the revoke records in the blob
-    /// store (I1), filled by the rebuild scan and by
-    /// [`Self::record_revoke`].
-    deaths: DeathSet,
-    /// The Principal Roots each principal's held resync PoPs assert
-    /// ([`Self::submit_resync`]): a cache of the resync records in the
-    /// blob store (I1), filled by the rebuild scan and by acceptance.
-    resyncs: ResyncStore,
     /// Each principal's verified state between its uses ([`Kept`]), and
     /// whether every use is checked against a cold replay
     /// ([`Self::with_kept_shadow`]).
@@ -269,6 +256,11 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// by principal id and commit id: a commit's roots depend on its
     /// history alone, so an entry is exact for the commit that names it.
     roots_at: BoundedCache<(PrincipalGenesis, String), DerivedRoots>,
+    /// Principal states a search for a rival's fork point read, by principal
+    /// and the Principal Root of the last commit each folds: a bounded read
+    /// cache of what a replay of the stored chain derives (I1). A miss
+    /// replays from storage.
+    states: BoundedCache<(PrincipalGenesis, String), Arc<cyphr::Principal>>,
     /// Whether a record sync has failed, and the gate that orders syncs
     /// ([`Self::persist_record`]).
     durability: Durability,
@@ -315,8 +307,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             healed: HealGate::new(),
             branches: BranchStore::new(DEFAULT_KEPT_CAPACITY),
             actions: ActionStore::new(),
-            deaths: DeathSet::new(),
-            resyncs: ResyncStore::new(),
             kept: KeptStates::new(
                 if logs_durable {
                     DEFAULT_KEPT_CAPACITY
@@ -330,6 +320,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             stored_bytes: std::sync::atomic::AtomicU64::new(0),
             storage_ceiling: None,
             roots_at: BoundedCache::new(ROOTS_MEMO_CAPACITY),
+            states: BoundedCache::new(DEFAULT_KEPT_CAPACITY),
             durability: Durability::new(),
         }
     }
@@ -400,6 +391,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // The fork reads are a cache of the index, not of the logs, so they
         // are kept whatever the logs do.
         self.branches.resize_forks(capacity);
+        self.states = BoundedCache::new(capacity);
         self
     }
 
@@ -427,6 +419,20 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[cfg(any(test, feature = "test-utils"))]
     pub fn kept_hits(&self) -> u64 {
         self.counters.get(Counter::KeptHits)
+    }
+
+    /// How many principal states the rival search keeps now, at most the
+    /// kept-state capacity ([`Self::with_kept_states`]).
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn state_cache_len(&self) -> usize {
+        self.states.len()
+    }
+
+    /// States a rival's search read from the state cache instead of
+    /// replaying them, over this engine's lifetime.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn state_cache_hits(&self) -> u64 {
+        self.counters.get(Counter::StateCacheHits)
     }
 
     /// Uses of a stored principal that replayed its history because no

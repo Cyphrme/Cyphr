@@ -409,6 +409,7 @@ async fn round_principal(
         .ingest_pulled(
             principal_id,
             &PulledOffer {
+                revokes: &[],
                 genesis: None,
                 commits: record.bundles_since(mark),
                 branches: &offered,
@@ -503,7 +504,7 @@ pub(crate) async fn fresh_resyncs<C: Connector>(
         .await
         .unwrap_or_default()
         .iter()
-        .filter_map(|coz| coz["pay"]["id"].as_str().map(str::to_owned))
+        .map(|held| held.resync.id.clone())
         .collect();
     served
         .into_iter()
@@ -716,6 +717,7 @@ async fn offer_peer_branches(state: &Arc<AppState>, peer: &Peer, principal_id: &
         .ingest_pulled(
             principal_id,
             &PulledOffer {
+                revokes: &[],
                 genesis: None,
                 commits: &[],
                 branches: &branches,
@@ -880,6 +882,7 @@ async fn apply_fetched(
         .ingest_pulled(
             principal_id,
             &PulledOffer {
+                revokes: &[],
                 genesis: None,
                 commits: &commits,
                 branches: &branches,

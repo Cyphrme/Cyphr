@@ -97,7 +97,7 @@ async fn earlier_commit_reads_cost_no_replay() {
         NOW + 900,
     );
     first
-        .submit_resync(&rig.id, &pop, &[])
+        .submit_resync_json(&rig.id, &pop, &[])
         .await
         .expect("resync");
     assert_eq!(

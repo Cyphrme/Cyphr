@@ -16,6 +16,17 @@ fn test_engine() -> StorageEngine<MemoryBlobStore, MemoryIndexer> {
     StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new())
 }
 
+/// A labelled digest that stands for `label`: the commit ids and roots the
+/// index-path tests invent are real digests, since a retained rival's row
+/// holds them as such.
+pub(super) fn dig(label: &str) -> String {
+    use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    format!(
+        "SHA-256:{}",
+        Base64UrlUnpadded::encode_string(blake3::hash(label.as_bytes()).as_bytes())
+    )
+}
+
 /// A valid principal id for a test principal `name`. The digest bytes
 /// follow the names' alphabetical order, so id order is name order where a
 /// test depends on it (the canonical order of a contested alias).
@@ -45,23 +56,24 @@ fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
         pg: Vec::new(),
         manifest: None,
         principal_id: pid(principal_id),
-        commit_ids: vec![format!("SHA-256:commit-{principal_id}-{seq}")],
+        commit_ids: vec![dig(&format!("commit-{principal_id}-{seq}"))],
         sequence: seq,
         pre: if seq == 0 {
             None
         } else {
-            Some(format!("SHA-256:pr-{principal_id}-{}", seq - 1))
+            Some(dig(&format!("pr-{principal_id}-{}", seq - 1)))
         },
-        prs: vec![format!("SHA-256:pr-{principal_id}-{seq}")],
-        srs: vec![format!("SHA-256:sr-{principal_id}-{seq}")],
-        ars: vec![format!("SHA-256:ar-{principal_id}-{seq}")],
-        crs: vec![format!("SHA-256:cr-{principal_id}-{seq}")],
+        prs: vec![dig(&format!("pr-{principal_id}-{seq}"))],
+        srs: vec![dig(&format!("sr-{principal_id}-{seq}"))],
+        ars: vec![dig(&format!("ar-{principal_id}-{seq}"))],
+        crs: vec![dig(&format!("cr-{principal_id}-{seq}"))],
         blob_hashes: vec![dummy_hash],
         cozies: vec![IndexableCoz {
             blob_hash: dummy_hash,
-            czd: format!("SHA-256:czd-{principal_id}-{seq}"),
-            typ: "key/create".to_string(),
-            tmb: "thumbprint".to_string(),
+            czd: dig(&format!("czd-{principal_id}-{seq}")),
+            typ: "cyphr.me/cyphr/commit/create".to_string(),
+            // base64url of "thumbprint"
+            tmb: "dGh1bWJwcmludA".to_string(),
             alg: "ED25519".to_string(),
             now: timestamp,
             payload: None,
@@ -647,8 +659,8 @@ async fn rebuild_keeps_a_rival_manifest_at_one_position_as_a_branch() {
             .unwrap();
     }
     let mut rival = make_meta("alice", 1, 9);
-    rival.commit_ids = vec!["SHA-256:commit-alice-rival".to_string()];
-    rival.prs = vec!["SHA-256:pr-alice-rival".to_string()];
+    rival.commit_ids = vec![dig("commit-alice-rival")];
+    rival.prs = vec![dig("pr-alice-rival")];
     engine
         .store_blobs_and_manifest(&singles(&[b"{\"pay\":{\"now\":9}}"]), rival, None, &[])
         .await
@@ -665,21 +677,15 @@ async fn rebuild_keeps_a_rival_manifest_at_one_position_as_a_branch() {
         .await
         .unwrap();
     let ids: Vec<&str> = chain.iter().map(|c| c.commit_id.as_str()).collect();
-    assert_eq!(
-        ids,
-        [
-            "SHA-256:commit-alice-0",
-            "SHA-256:commit-alice-1",
-            "SHA-256:commit-alice-2"
-        ]
-    );
+    assert_eq!(ids, alice_chain());
     let rivals: Vec<String> = engine
-        .branches
         .retained(&pid("alice"))
+        .await
+        .unwrap()
         .into_iter()
         .map(|r| r.tip.tip)
         .collect();
-    assert_eq!(rivals, ["SHA-256:commit-alice-rival"]);
+    assert_eq!(rivals, [dig("commit-alice-rival")]);
 }
 
 /// A store of alice's commits 0, 1 and 2 plus `rivals` at position 1, its
@@ -717,8 +723,8 @@ async fn rebuild_with_rivals(rivals: Vec<IndexableCommit>) -> (super::RebuildRep
 /// A rival commit manifest at position 1 named `n`, extending commit 0.
 fn rival(n: i64) -> IndexableCommit {
     let mut r = make_meta("alice", 1, 10 + n);
-    r.commit_ids = vec![format!("SHA-256:commit-alice-rival-{n}")];
-    r.prs = vec![format!("SHA-256:pr-alice-rival-{n}")];
+    r.commit_ids = vec![dig(&format!("commit-alice-rival-{n}"))];
+    r.prs = vec![dig(&format!("pr-alice-rival-{n}"))];
     r
 }
 
@@ -727,11 +733,12 @@ fn reasons(report: &super::RebuildReport) -> Vec<&super::QuarantineReason> {
     report.quarantined.iter().map(|q| &q.reason).collect()
 }
 
-const ALICE_CHAIN: [&str; 3] = [
-    "SHA-256:commit-alice-0",
-    "SHA-256:commit-alice-1",
-    "SHA-256:commit-alice-2",
-];
+/// The ids of alice's three commits, as [`dig`] spells them.
+fn alice_chain() -> Vec<String> {
+    ["commit-alice-0", "commit-alice-1", "commit-alice-2"]
+        .map(dig)
+        .to_vec()
+}
 
 /// Claim: a commit manifest whose `pre` names no held commit is
 /// quarantined as orphaned. Turns red if it is reported as a fork (an
@@ -740,9 +747,9 @@ const ALICE_CHAIN: [&str; 3] = [
 async fn rebuild_reports_a_rival_with_no_predecessor_as_orphaned() {
     use super::QuarantineReason;
     let mut orphan = rival(0);
-    orphan.pre = Some("SHA-256:pr-nowhere".to_string());
+    orphan.pre = Some(dig("pr-nowhere"));
     let (report, chain) = rebuild_with_rivals(vec![orphan]).await;
-    assert_eq!(chain, ALICE_CHAIN);
+    assert_eq!(chain, alice_chain());
     assert!(
         matches!(reasons(&report)[..], [QuarantineReason::Orphaned(_)]),
         "{report:?}"
@@ -757,7 +764,7 @@ async fn rebuild_reports_a_rival_with_no_predecessor_as_orphaned() {
 async fn rebuild_reports_a_second_record_of_the_canonical_commit_as_conflict() {
     use super::QuarantineReason;
     let (report, chain) = rebuild_with_rivals(vec![make_meta("alice", 1, 99)]).await;
-    assert_eq!(chain, ALICE_CHAIN);
+    assert_eq!(chain, alice_chain());
     assert!(
         matches!(reasons(&report)[..], [QuarantineReason::Conflict(_)]),
         "{report:?}"

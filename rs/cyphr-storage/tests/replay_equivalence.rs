@@ -8,8 +8,10 @@
 //! replay (root `AGENTS.md` I1: the blob store is the only source of
 //! truth).
 
+mod common;
 use std::path::PathBuf;
 
+use common::EngineJson as _;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::StateDigest;
 use cyphr::replay::{StoredCoz, WireBundle, replay_held};
@@ -720,6 +722,61 @@ impl Indexer for FailsAfterClear {
     > + Send {
         self.inner.get_key(thumbprint)
     }
+
+    fn principals_after(
+        &self,
+        cursor: Option<&cyphr::PrincipalGenesis>,
+        limit: usize,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<cyphr_storage::index::PrincipalSummary>,
+            cyphr_storage::index::IndexerError,
+        >,
+    > + Send {
+        self.inner.principals_after(cursor, limit)
+    }
+
+    fn branches(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<cyphr_storage::index::BranchRow>, cyphr_storage::index::IndexerError>,
+    > + Send {
+        self.inner.branches(id)
+    }
+
+    fn branch_count(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<usize, cyphr_storage::index::IndexerError>> + Send
+    {
+        self.inner.branch_count(id)
+    }
+
+    fn cutoff(
+        &self,
+        tmb: &coz::Thumbprint,
+    ) -> impl std::future::Future<
+        Output = Result<Option<cyphr_storage::index::Death>, cyphr_storage::index::IndexerError>,
+    > + Send {
+        self.inner.cutoff(tmb)
+    }
+
+    fn death_count(
+        &self,
+    ) -> impl std::future::Future<Output = Result<u64, cyphr_storage::index::IndexerError>> + Send
+    {
+        self.inner.death_count()
+    }
+
+    fn resyncs(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<cyphr_storage::index::ResyncRow>, cyphr_storage::index::IndexerError>,
+    > + Send {
+        self.inner.resyncs(id)
+    }
 }
 
 impl cyphr_storage::index::IndexerWrite for FailsAfterClear {
@@ -789,6 +846,47 @@ impl cyphr_storage::index::IndexerWrite for FailsAfterClear {
         >,
     > + Send {
         self.inner.quarantined()
+    }
+
+    fn keep_branch(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        row: &cyphr_storage::index::BranchRow,
+        token: &cyphr_storage::index::DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
+    {
+        self.inner.keep_branch(id, row, token)
+    }
+
+    fn drop_branch(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        commit: &cyphr::state::TaggedDigest,
+        token: &cyphr_storage::index::DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
+    {
+        self.inner.drop_branch(id, commit, token)
+    }
+
+    fn note_death(
+        &self,
+        tmb: &coz::Thumbprint,
+        cutoff: cyphr::revoke::Cutoff,
+        record: cyphr_storage::blob::Blake3Hash,
+        token: &cyphr_storage::index::DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
+    {
+        self.inner.note_death(tmb, cutoff, record, token)
+    }
+
+    fn keep_resync(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        row: &cyphr_storage::index::ResyncRow,
+        token: &cyphr_storage::index::DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
+    {
+        self.inner.keep_resync(id, row, token)
     }
 }
 
@@ -1680,7 +1778,7 @@ async fn stored_actions_are_judged_at_their_own_now() {
     let (_, sig, _) = golden.sign(&revoke_pay);
     // Received at its own `now`: the cutoff is the receipt time.
     engine
-        .record_revoke(
+        .record_revoke_json(
             &serde_json::json!({
             "pay": revoke_pay,
             "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -1862,7 +1960,7 @@ async fn a_revoke_rejudges_no_held_action() {
     });
     let (_, sig, _) = golden.sign(&revoke_pay);
     engine
-        .record_revoke(
+        .record_revoke_json(
             &serde_json::json!({
                 "pay": revoke_pay,
                 "sig": Base64UrlUnpadded::encode_string(&sig),

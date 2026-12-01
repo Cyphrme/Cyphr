@@ -335,6 +335,54 @@ impl Indexer for CIdx {
         self.read(usize::from(r.is_some()));
         Ok(r)
     }
+
+    async fn principals_after(
+        &self,
+        cursor: Option<&cyphr::PrincipalGenesis>,
+        limit: usize,
+    ) -> Result<Vec<PrincipalSummary>, IndexerError> {
+        let r = self.0.principals_after(cursor, limit).await?;
+        self.read(r.len());
+        Ok(r)
+    }
+
+    async fn branches(
+        &self,
+        p: &cyphr::PrincipalGenesis,
+    ) -> Result<Vec<cyphr_storage::index::BranchRow>, IndexerError> {
+        let r = self.0.branches(p).await?;
+        self.read(r.len());
+        Ok(r)
+    }
+
+    async fn branch_count(&self, p: &cyphr::PrincipalGenesis) -> Result<usize, IndexerError> {
+        let r = self.0.branch_count(p).await?;
+        self.read(r);
+        Ok(r)
+    }
+
+    async fn cutoff(
+        &self,
+        t: &coz::Thumbprint,
+    ) -> Result<Option<cyphr_storage::index::Death>, IndexerError> {
+        let r = self.0.cutoff(t).await?;
+        self.read(usize::from(r.is_some()));
+        Ok(r)
+    }
+
+    async fn death_count(&self) -> Result<u64, IndexerError> {
+        self.read(1);
+        self.0.death_count().await
+    }
+
+    async fn resyncs(
+        &self,
+        p: &cyphr::PrincipalGenesis,
+    ) -> Result<Vec<cyphr_storage::index::ResyncRow>, IndexerError> {
+        let r = self.0.resyncs(p).await?;
+        self.read(r.len());
+        Ok(r)
+    }
 }
 
 impl IndexerWrite for CIdx {
@@ -370,6 +418,43 @@ impl IndexerWrite for CIdx {
 
     async fn quarantined(&self) -> Result<Vec<(Blake3Hash, String)>, IndexerError> {
         self.0.quarantined().await
+    }
+
+    async fn keep_branch(
+        &self,
+        p: &cyphr::PrincipalGenesis,
+        r: &cyphr_storage::index::BranchRow,
+        t: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        self.0.keep_branch(p, r, t).await
+    }
+
+    async fn drop_branch(
+        &self,
+        p: &cyphr::PrincipalGenesis,
+        c: &TaggedDigest,
+        t: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        self.0.drop_branch(p, c, t).await
+    }
+
+    async fn note_death(
+        &self,
+        k: &coz::Thumbprint,
+        c: cyphr::revoke::Cutoff,
+        r: Blake3Hash,
+        t: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        self.0.note_death(k, c, r, t).await
+    }
+
+    async fn keep_resync(
+        &self,
+        p: &cyphr::PrincipalGenesis,
+        r: &cyphr_storage::index::ResyncRow,
+        t: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        self.0.keep_resync(p, r, t).await
     }
 }
 
