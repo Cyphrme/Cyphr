@@ -23,9 +23,16 @@ use cyphr_server::{AppState, build_router};
 
 mod common;
 
-use common::{envelope_payload, get_json, key_commit_by, load_pool, post_json};
+use common::{get_json, key_commit_by, load_pool, post_json};
 
 const T: i64 = 1_700_500_000;
+
+/// The `payload` of a response envelope: a keyed server signs what it
+/// answers, so the statement is not asserted unsigned.
+fn payload_of(body: &serde_json::Value) -> &serde_json::Value {
+    assert_eq!(body["v"], serde_json::json!(1), "envelope v=1: {body:?}");
+    &body["payload"]
+}
 
 /// The follower's clock: the wall clock, which a pinned peer's statements
 /// are dated by, long after any commit here.
@@ -90,7 +97,12 @@ impl Watched {
 
     fn asked(&self, route: &str) -> usize {
         let asked = self.asked.lock().expect("asked");
-        asked.iter().filter(|t| t.starts_with(route)).count()
+        // What the pull asks about the principal: reading the peer's own
+        // chain, which pinning it needs, is not part of what is counted.
+        asked
+            .iter()
+            .filter(|t| t.starts_with(route) && !self.reads_the_server_chain(t))
+            .count()
     }
 }
 
@@ -681,7 +693,7 @@ async fn the_proof_request_is_bounded() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let (_, body) = get_json(app, &format!("/tip?pg={id}")).await;
-    let payload = envelope_payload(&body);
+    let payload = payload_of(&body);
     assert_eq!(payload["root"]["size"], 3, "{body:?}");
 }
 

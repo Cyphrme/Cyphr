@@ -235,6 +235,9 @@ fn counting_clock() -> i64 {
 /// Counts what the holder asks the peer.
 struct Asked {
     inner: cyphr_net::HttpConnector,
+    /// How the peer's own server principal is named in a target: reading
+    /// its chain, which pinning needs, is not what the holder is counted for.
+    server: String,
     asked: std::sync::Mutex<Vec<String>>,
     fetched: std::sync::Mutex<usize>,
 }
@@ -248,12 +251,15 @@ impl cyphr_net::Connector for Asked {
         &self,
         request: &cyphr_net::Request,
     ) -> Result<Vec<u8>, cyphr_net::ConnectError> {
-        self.asked
-            .lock()
-            .expect("asked")
-            .push(request.target.clone());
+        let own_chain = request.target.contains(&self.server);
+        if !own_chain {
+            self.asked
+                .lock()
+                .expect("asked")
+                .push(request.target.clone());
+        }
         let body = self.inner.exchange(request).await?;
-        if request.target.starts_with("/patch") {
+        if request.target.starts_with("/patch") && !own_chain {
             let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
             let n = json["payload"]["entries"].as_array().map_or(0, Vec::len);
             *self.fetched.lock().expect("fetched") += n;
@@ -389,6 +395,13 @@ async fn pull_fork(mine: &Chain, theirs: &Chain, height: usize, resumed: bool) -
     let connector = Asked {
         inner: cyphr_net::HttpConnector::with_client(reqwest::Client::new(), &url, true)
             .expect("connector"),
+        server: peer
+            .principal
+            .as_ref()
+            .expect("a keyed peer")
+            .pg()
+            .to_string()
+            .replace(':', "%3A"),
         asked: Default::default(),
         fetched: Default::default(),
     };
