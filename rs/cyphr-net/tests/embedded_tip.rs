@@ -8,9 +8,7 @@ mod common;
 
 use common::*;
 use cyphr::{EmbedStatus, Principal, Tip, TipSource, Tracking};
-use cyphr_net::{
-    Anchor, ChannelBinding, ConnectError, Connector, GossipTips, PullPeer, Record, Request,
-};
+use cyphr_net::{Anchor, ChannelBinding, ConnectError, Connector, GossipTips, Record, Request};
 use serde_json::{Value, json};
 
 const T0: i64 = 1_700_000_000;
@@ -166,16 +164,8 @@ async fn gossip_follow_reports_pull_ages_and_authorizes_b() {
     let member = line.prs[0].clone();
     let pg = line.pg.clone();
     let (up, down) = (Peer { line: Some(line) }, Peer { line: None });
-    let peers = [
-        PullPeer {
-            name: "down",
-            connector: &down,
-        },
-        PullPeer {
-            name: "up",
-            connector: &up,
-        },
-    ];
+    let (down_rig, up_rig) = (Rig::new("down", &down).await, Rig::new("up", &up).await);
+    let peers = [down_rig.as_peer(), up_rig.as_peer()];
     let record = Record::new(&pg, Anchor::GenesisKey(bob.domain_key(T0))).with_clock(clock);
     let mut tips = GossipTips::new(&peers, clock).follow(&member, record);
 

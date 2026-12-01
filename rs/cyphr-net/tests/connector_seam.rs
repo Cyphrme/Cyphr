@@ -23,6 +23,9 @@ fn b64(b: u8) -> String {
 struct Authority {
     key: PeerKey,
     prv: Vec<u8>,
+    /// The thumbprint every statement it signs names: a statement names the
+    /// key that signed it.
+    tmb: String,
 }
 
 fn authority() -> Authority {
@@ -33,6 +36,11 @@ fn authority() -> Authority {
             pub_key: kp.pub_bytes.clone(),
         },
         prv: kp.prv_bytes.clone(),
+        tmb: kp
+            .alg
+            .compute_thumbprint(&kp.pub_bytes)
+            .expect("thumbprint")
+            .to_b64(),
     }
 }
 
@@ -51,6 +59,7 @@ fn patch_body(auth: &Authority, pr: &str) -> Vec<u8> {
     let digest = |b: u8| format!("SHA-256:{}", b64(b));
     let pay = serde_json::json!({
         "alg": auth.key.alg,
+        "tmb": auth.tmb,
         "typ": "cyphr-server/receipt/tip",
         "pg": format!("SHA-256:{pr}"),
         "sequence": 1,

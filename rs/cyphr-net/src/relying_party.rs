@@ -7,7 +7,8 @@
 //! cannot tell the principal the relying party was pinned to from another
 //! opener's chain. It keeps the record current with [`RelyingParty::refresh`]
 //! (the pull step over peers it chose) and decides a login only from the
-//! key set that replay produced. No peer's statement is believed.
+//! key set that replay produced. A peer's statement is read only if the
+//! principal it was pinned as signed it, and only to decide what to fetch.
 //!
 //! Currency is the relying party's own: the **pull age**, how long ago its
 //! newest successful pull of the principal's chain finished, on its own
@@ -30,8 +31,9 @@ use cyphr::principal::Clock;
 use rand::RngCore;
 
 use crate::connector::{ChannelBinding, Connector};
+use crate::gossip::PinnedPeer;
 use crate::login::{self, Issuer, LoginRequest, SignError, SpentChallenges, VerifyError};
-use crate::sync::{Anchor, PeerStanding, PullPeer, PullReport, Record, RecordTip, pull};
+use crate::sync::{Anchor, PeerStanding, PullReport, Record, RecordTip, pull};
 
 /// How many commits off the record's chain a relying party keeps (rivals
 /// and the commits past them). It is the storage engine's `BRANCH_LIMIT`
@@ -316,7 +318,7 @@ impl RelyingParty {
     /// age restarts only when some peer answered with a chain that replayed
     /// from the pin: peers that all fail (offline, or serving another
     /// opener's chain) leave the view as old as it was.
-    pub async fn refresh<C: Connector>(&mut self, peers: &[PullPeer<'_, C>]) -> PullReport {
+    pub async fn refresh<C: Connector>(&mut self, peers: &[PinnedPeer<'_, C>]) -> PullReport {
         let report = pull(&mut self.record, peers).await;
         let answered = report
             .peers

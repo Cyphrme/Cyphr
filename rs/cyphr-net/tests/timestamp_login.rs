@@ -4,17 +4,17 @@
 //! Challenge-response stays the default (nrd, D7: "I think the more secure
 //! option should be the default.").
 //!
-//! Node K3, `RelyingParty` Option B. These pull through `PullPeer` like the
-//! rest of the suite does; they port with it to whatever replaces it.
+//! Node K3, `RelyingParty` Option B. The relying party pulls its view through
+//! a pinned peer, as the rest of the suite does.
 
 mod common;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use common::{Chain, GenesisMirror, Kp, kp};
+use common::{Chain, GenesisMirror, Kp, Rig, kp};
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer, TIMESTAMP_WINDOW_SECS};
-use cyphr_net::{Anchor, PullPeer, Refusal, RelyingParty, RpConfig};
+use cyphr_net::{Anchor, Refusal, RelyingParty, RpConfig};
 
 const T0: i64 = 1_700_000_000;
 const AUDIENCE: &str = "rp.example";
@@ -51,11 +51,8 @@ async fn current(g: &Kp) -> RelyingParty {
         config(),
         clock,
     );
-    rp.refresh(&[PullPeer {
-        name: "p1",
-        connector: &mirror,
-    }])
-    .await;
+    let rig = Rig::new("p1", &mirror).await;
+    rp.refresh(&[rig.as_peer()]).await;
     rp
 }
 
@@ -96,10 +93,7 @@ async fn a_timestamp_login_signs_in_exactly_within_the_window() {
     }
 
     let wrong_audience = timestamp_login(&g, "other.example", clock()).await;
-    assert_eq!(
-        rp.sign_in(&wrong_audience),
-        Err(Refusal::AudienceMismatch)
-    );
+    assert_eq!(rp.sign_in(&wrong_audience), Err(Refusal::AudienceMismatch));
     let stranger = kp();
     let mut impostor = timestamp_login(&stranger, AUDIENCE, clock()).await;
     impostor.coz.pay["pg"] = g.pg().to_string().into();

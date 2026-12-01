@@ -17,7 +17,8 @@ use cyphr::principal::Clock;
 use cyphr::{Tip, TipSource};
 
 use crate::connector::Connector;
-use crate::sync::{PeerStanding, PullPeer, Record, pull};
+use crate::gossip::PinnedPeer;
+use crate::sync::{PeerStanding, Record, pull};
 
 /// One peer's part in a follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +66,7 @@ impl FollowReport {
 
 /// A [`TipSource`] that pulls each followed principal from `peers`.
 pub struct GossipTips<'a, C> {
-    peers: &'a [PullPeer<'a, C>],
+    peers: &'a [PinnedPeer<'a, C>],
     clock: Clock,
     records: BTreeMap<String, Record>,
     reports: Vec<FollowReport>,
@@ -74,7 +75,7 @@ pub struct GossipTips<'a, C> {
 impl<'a, C: Connector> GossipTips<'a, C> {
     /// A source pulling from `peers`, stamping pulls with `clock`.
     #[must_use]
-    pub fn new(peers: &'a [PullPeer<'a, C>], clock: Clock) -> Self {
+    pub fn new(peers: &'a [PinnedPeer<'a, C>], clock: Clock) -> Self {
         Self {
             peers,
             clock,
@@ -111,7 +112,7 @@ impl<C: Connector> TipSource for GossipTips<'_, C> {
             let pulled = pull(record, std::slice::from_ref(peer)).await;
             report.forked |= !pulled.forks.is_empty();
             report.peers.push(PeerPull {
-                peer: peer.name.to_owned(),
+                peer: peer.peer.url.clone(),
                 pulled_at: (self.clock)(),
                 answered: pulled
                     .peers

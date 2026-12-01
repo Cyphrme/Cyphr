@@ -1,12 +1,16 @@
 //! The pull step: one verifier procedure over the peers it chose.
 //!
 //! A peer here is a mirror of principal-signed objects, never a source of
-//! truth. [`pull`] reads three things from each chosen peer over its
-//! [`Connector`]: the branch heads (`/branches`), the patch from the
-//! verifier's own tip (`/patch`), and the naked revokes of the keys the
-//! verifier's record holds (`/revoked`). Everything is replayed by the core
-//! from the verifier's own [`Record`], so what a peer says changes the
-//! verdict only through commits and revokes whose signatures verify:
+//! truth, and a pinned one ([`crate::gossip`]). [`pull`] reads three things
+//! from each chosen peer over its [`Connector`]: the heads it states
+//! (`/tip`), the patch from the verifier's own tip (`/patch`), and the naked
+//! revokes of the keys the verifier's record holds (`/revoked`). The
+//! peer's own statements (its heads, and the tip a patch attests) count
+//! only when the principal it was pinned as signed them; an answer that
+//! does not verify refuses that peer for the round. Everything else is
+//! replayed by the core from the verifier's own [`Record`], so what a peer
+//! says changes the verdict only through commits and revokes whose
+//! signatures verify:
 //!
 //! - **prefix-consistent**: the record becomes the longest verified chain;
 //! - **two commits over one `pre`**: a [`ForkFinding`] naming both (SPEC 15.8). The record keeps
@@ -20,10 +24,11 @@
 //! genesis commits, so the PG cannot tell the anchored chain from another
 //! opener's.
 //!
-//! Peer heads (`/branches`) are hints that decide what to fetch, never what
-//! to believe: a head is compared with the commit ids the verifier already
+//! Peer heads are signed hints that decide what to fetch, never what to
+//! believe: a head is compared with the commit ids the verifier already
 //! replayed, and anything it names that the verifier does not hold is
-//! fetched and replayed or ignored.
+//! fetched and replayed or ignored. A signed tip that names a commit the
+//! peer's own served chain does not hold is refused.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -35,20 +40,24 @@ use coz::Thumbprint;
 use cyphr::eml::MemoryStorage;
 use cyphr::fork::Held as HeldCommit;
 use cyphr::principal::{Clock, system_clock};
-use cyphr::revoke::Cutoff;
 use cyphr::proof::Root;
 use cyphr::replay::WireBundle;
+use cyphr::revoke::Cutoff;
 use cyphr::{Commit, Key, Principal, PrincipalGenesis, StateDigest as _};
+use serde::Deserialize as _;
 use serde_json::Value;
 
 use crate::connector::{BindingPolicy, Connector, Request};
 use crate::evidence::{EvidenceFailure, pg_names, verify_fork_items};
+use crate::exchange::ExchangeBundle;
 use crate::extension::{ExtensionFailure, ExtensionOffer, confirm_extension, verify_extension_at};
+use crate::gossip::{Attested, PinnedPeer};
 use crate::patch::{
-    ActionBundle, PatchEntry, PatchFailure, PatchRequest, Step, fetch_patch,
-    percent_encode_query_value, replay_order,
+    ActionBundle, ENVELOPE_VERSION, PatchEntry, PatchFailure, PatchRequest, PeerKey, Statement,
+    Step, VerifiedPatch, fetch_patch_keyed, percent_encode_query_value, replay_order,
 };
-use crate::peer::{EntryRefusal, PeerFailure, replay_entry};
+use crate::peer::{EntryRefusal, PeerChain, PeerFailure, replay_entry};
+use crate::report::{HeldReport, TipReport};
 use crate::revoke::{RevokeFailure, verify_naked_revoke};
 
 /// Most patch entries one pull replays from one peer; the same bound
@@ -792,14 +801,6 @@ struct Link {
     pr: cyphr::PrincipalRoot,
 }
 
-/// One peer to pull from: a label for the report, and its carrier.
-pub struct PullPeer<'a, C> {
-    /// The peer's name in the report (its address, as the caller knows it).
-    pub name: &'a str,
-    /// How to reach it.
-    pub connector: &'a C,
-}
-
 /// Where one peer stands against the verifier's record.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -828,10 +829,14 @@ pub enum PeerStanding {
 /// What one peer did, beyond its standing.
 #[derive(Debug)]
 pub struct PeerOutcome {
-    /// The peer's name.
+    /// The peer's URL, as it was pinned.
     pub peer: String,
     /// Where it stands.
     pub standing: PeerStanding,
+    /// What the pinned principal signed about the peer's heads this round:
+    /// the one claim of the peer's own that the verdict reads. `None` when
+    /// no signed answer was taken.
+    pub head: Option<Attested<PeerHeads>>,
     /// Evidence items it served that did not verify.
     pub rejected_evidence: Vec<EvidenceFailure>,
     /// Naked revokes it served that did not verify.
@@ -923,6 +928,7 @@ pub fn branch_lines(report: &PullReport) -> Vec<BranchLine> {
 }
 
 /// A peer's branch head, as it claims it. A hint, never evidence.
+#[derive(Debug, Clone)]
 struct Head {
     tip: String,
     sequence: usize,
@@ -931,8 +937,9 @@ struct Head {
 
 /// The view a peer states of one principal: the commit ids it lists as
 /// heads. A plain value, so the idle predicate does not care where it
-/// came from; today the source is the peer's `/branches`, pending the
-/// shape of gossip messages (GitHub #211).
+/// came from; the source is the tip or held statement the peer's pinned
+/// principal signed (GitHub #211).
+#[derive(Debug, Clone)]
 pub struct PeerHeads(Vec<Head>);
 
 impl PeerHeads {
@@ -961,41 +968,41 @@ impl PeerHeads {
     }
 }
 
-/// The branch heads `connector` lists for `principal_id`. `None` when the
-/// peer does not hold the principal (404): it has nothing to pull from,
-/// which is idle.
+/// The heads `peer` states for `principal_id`, as the principal it was
+/// pinned as signed them. `None` when the peer does not hold the principal
+/// (404): it has nothing to pull from, which is idle.
 ///
 /// # Errors
 ///
-/// A [`PatchFailure`] when the peer cannot be reached or does not answer
-/// in the envelope shape.
+/// A [`PeerFailure`] when the peer cannot be reached, its principal's chain
+/// cannot be followed, or its answer is not a statement that principal
+/// signed: an unsigned answer is never a value.
 pub async fn peer_heads<C: Connector>(
-    connector: &C,
+    peer: &PinnedPeer<'_, C>,
     principal_id: &PrincipalGenesis,
-) -> Result<Option<PeerHeads>, PatchFailure> {
-    let target = format!(
-        "/branches?pg={}",
-        percent_encode_query_value(&principal_id.to_string())
-    );
-    match fetch_payload(connector, &target).await {
-        Ok(payload) => Ok(Some(PeerHeads(parse_heads(&payload)?))),
-        Err(PatchFailure::NonSuccess(404)) => Ok(None),
+) -> Result<Option<Attested<PeerHeads>>, PeerFailure> {
+    let authority = peer.peer.authority(peer.connector, system_clock).await?;
+    match signed_head(peer.connector, &authority, principal_id).await {
+        Ok((head, _)) => Ok(Some(head)),
+        Err(PeerFailure::Patch(PatchFailure::NonSuccess(404))) => Ok(None),
         Err(other) => Err(other),
     }
 }
 
 /// Pull from every peer, in order, into `record`.
 ///
-/// Each peer is asked for its branch heads, the patch from the record's
+/// Each peer is asked for its signed heads, the patch from the record's
 /// tip, and (after all peers, so late keys are covered) the naked revokes
-/// of the record's keys. A peer that fails is reported and skipped; the
-/// record changes only by commits that replay and revokes that verify.
-pub async fn pull<C: Connector>(record: &mut Record, peers: &[PullPeer<'_, C>]) -> PullReport {
+/// of the record's keys. A peer that fails, or whose answer is not signed
+/// by the principal it was pinned as, is reported and skipped; the record
+/// changes only by commits that replay and revokes that verify.
+pub async fn pull<C: Connector>(record: &mut Record, peers: &[PinnedPeer<'_, C>]) -> PullReport {
     let mut report = PullReport::default();
     for peer in peers {
         let mut outcome = PeerOutcome {
-            peer: peer.name.to_owned(),
+            peer: peer.peer.url.clone(),
             standing: PeerStanding::Current,
+            head: None,
             rejected_evidence: Vec::new(),
             rejected_revokes: Vec::new(),
             revoke_fetch: None,
@@ -1004,7 +1011,7 @@ pub async fn pull<C: Connector>(record: &mut Record, peers: &[PullPeer<'_, C>]) 
             extensions: &mut report.extensions,
             branches: &mut report.branches,
         };
-        match pull_commits(record, peer.connector, &mut outcome, &mut sink).await {
+        match pull_commits(record, peer, &mut outcome, &mut sink).await {
             Ok((standing, forks)) => {
                 outcome.standing = standing;
                 for fork in forks {
@@ -1041,7 +1048,7 @@ pub async fn pull<C: Connector>(record: &mut Record, peers: &[PullPeer<'_, C>]) 
 pub async fn branch_bundles<C: Connector>(
     record: &Record,
     report: &PullReport,
-    peers: &[PullPeer<'_, C>],
+    peers: &[PinnedPeer<'_, C>],
 ) -> Vec<WireBundle> {
     let mut groups = rivals_with_their_extensions(report);
     let Some(height) = report.forks.iter().map(|f| f.height).min() else {
@@ -1058,18 +1065,16 @@ pub async fn branch_bundles<C: Connector>(
         .filter(|o| matches!(o.standing, PeerStanding::Forked));
     let mut loose: Vec<WireBundle> = Vec::new();
     for outcome in forked {
-        let Some(peer) = peers.iter().find(|p| p.name == outcome.peer) else {
+        let Some(peer) = peers.iter().find(|p| p.peer.url == outcome.peer) else {
             continue;
         };
-        let request = PatchRequest {
-            principal_id: &record.id,
-            anchor: None,
+        // A peer that cannot serve its chain now, or whose principal does
+        // not sign it, adds nothing: its fork finding stands on the rival
+        // alone.
+        let Ok(authority) = peer.peer.authority(peer.connector, record.clock).await else {
+            continue;
         };
-        // A peer that cannot serve its chain now adds nothing: its fork
-        // finding stands on the rival alone.
-        let Ok(patch) =
-            fetch_patch(peer.connector, &request, BindingPolicy::NotRequired, None).await
-        else {
+        let Ok(patch) = signed_patch(peer.connector, &authority, &record.id, None).await else {
             continue;
         };
         let mut later = Vec::new();
@@ -1174,7 +1179,17 @@ impl ForkFinding {
     }
 }
 
-async fn fetch_payload<C: Connector>(connector: &C, target: &str) -> Result<Value, PatchFailure> {
+/// A peer's answer: its payload, and the statement slot beside it.
+struct Answer {
+    payload: Value,
+    statement: Statement,
+}
+
+/// Fetch `target` and split the envelope. The payload is the peer's
+/// unsigned word: callers read from it only what they verify themselves
+/// (a proof, a revoke, a commit), and take every claim of the peer's own
+/// from the statement, through [`signed_head`].
+async fn fetch_answer<C: Connector>(connector: &C, target: &str) -> Result<Answer, PatchFailure> {
     let body = connector.exchange(&Request::get(target)).await?;
     let body: Value = serde_json::from_slice(&body)
         .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))?;
@@ -1182,40 +1197,137 @@ async fn fetch_payload<C: Connector>(connector: &C, target: &str) -> Result<Valu
         .get("v")
         .and_then(Value::as_u64)
         .ok_or_else(|| PatchFailure::MalformedResponse("v missing or not an integer".into()))?;
-    if found != crate::patch::ENVELOPE_VERSION {
+    if found != ENVELOPE_VERSION {
         return Err(PatchFailure::UnsupportedVersion {
             found,
-            supported: crate::patch::ENVELOPE_VERSION,
+            supported: ENVELOPE_VERSION,
         });
     }
-    body.get("payload")
+    let payload = body
+        .get("payload")
         .cloned()
-        .ok_or_else(|| PatchFailure::MalformedResponse("payload missing".into()))
+        .ok_or_else(|| PatchFailure::MalformedResponse("payload missing".into()))?;
+    let statement = body
+        .get("statement")
+        .and_then(|s| Statement::deserialize(s).ok())
+        .unwrap_or(Statement::Unsigned);
+    Ok(Answer { payload, statement })
 }
 
-fn parse_heads(payload: &Value) -> Result<Vec<Head>, PatchFailure> {
-    let malformed = |what: &str| PatchFailure::MalformedResponse(format!("branches: {what}"));
-    payload
-        .get("branches")
-        .and_then(Value::as_array)
-        .ok_or_else(|| malformed("not an array"))?
-        .iter()
-        .map(|b| {
-            Ok(Head {
-                tip: b
-                    .get("tip")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| malformed("no tip"))?
-                    .to_owned(),
-                sequence: b
-                    .get("sequence")
-                    .and_then(Value::as_u64)
-                    .and_then(|s| usize::try_from(s).ok())
-                    .ok_or_else(|| malformed("no sequence"))?,
-                canonical: b.get("canonical").and_then(Value::as_bool).unwrap_or(false),
+/// The payload of `target`, for answers the reader verifies itself.
+async fn payload_of<C: Connector>(connector: &C, target: &str) -> Result<Value, PatchFailure> {
+    fetch_answer(connector, target).await.map(|a| a.payload)
+}
+
+/// The peer's `/tip` for `principal_id`, taken only as a statement its
+/// pinned principal signed: the heads it states, who signed and when. The
+/// answer's own payload is returned beside them for the log root it
+/// carries, which the caller checks by proof and never pins.
+async fn signed_head<C: Connector>(
+    connector: &C,
+    authority: &PeerChain,
+    principal_id: &PrincipalGenesis,
+) -> Result<(Attested<PeerHeads>, Value), PeerFailure> {
+    let target = format!(
+        "/tip?pg={}",
+        percent_encode_query_value(&principal_id.to_string())
+    );
+    let Answer { payload, statement } = fetch_answer(connector, &target).await?;
+    let Statement::Signed(coz) = statement else {
+        return Err(PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned));
+    };
+    let by = authority.verify_statement(&coz)?;
+    let heads = if let Ok(report) = TipReport::parse(&coz) {
+        if report.pg != *principal_id {
+            return Err(PeerFailure::Tip(PatchFailure::PrincipalMismatch));
+        }
+        let sequence = usize::try_from(report.sequence)
+            .map_err(|_| PeerFailure::Tip(PatchFailure::MalformedReport))?;
+        vec![Head {
+            tip: report.commit_id.to_string(),
+            sequence,
+            canonical: true,
+        }]
+    } else if let Ok(report) = HeldReport::parse(&coz) {
+        if report.pg != *principal_id {
+            return Err(PeerFailure::Tip(PatchFailure::PrincipalMismatch));
+        }
+        // A held report names every head and marks none canonical: while
+        // the principal is in Error a peer has no single tip to state.
+        report
+            .heads
+            .iter()
+            .map(|h| {
+                Ok(Head {
+                    tip: h.commit_id.to_string(),
+                    sequence: usize::try_from(h.sequence)
+                        .map_err(|_| PeerFailure::Tip(PatchFailure::MalformedReport))?,
+                    canonical: false,
+                })
             })
+            .collect::<Result<Vec<_>, PeerFailure>>()?
+    } else {
+        return Err(PeerFailure::Tip(PatchFailure::MalformedReport));
+    };
+    let now = cyphr::parsed_coz::CozHeader::parse(&coz.pay)
+        .ok()
+        .map(|h| h.now);
+    Ok((Attested::new(by, now, PeerHeads(heads)), payload))
+}
+
+/// A patch of `principal_id` whose statement the peer's pinned principal
+/// signed: the signer is looked up in `authority`, so a statement by any
+/// other key is refused before an entry is decoded.
+async fn signed_patch<C: Connector>(
+    connector: &C,
+    authority: &PeerChain,
+    principal_id: &PrincipalGenesis,
+    anchor: Option<&str>,
+) -> Result<VerifiedPatch, PatchFailure> {
+    let request = PatchRequest {
+        principal_id,
+        anchor,
+    };
+    fetch_patch_keyed(connector, &request, BindingPolicy::NotRequired, |tmb| {
+        authority.active_key(tmb).ok().map(|key| PeerKey {
+            alg: key.alg().to_owned(),
+            pub_key: key.pub_key().to_vec(),
         })
-        .collect()
+    })
+    .await
+}
+
+/// Whether the peer's signed tip is a commit its own served chain holds at
+/// that position: `entries` are its commits from position `first`, and the
+/// positions below `first` are the ones the record already holds, which the
+/// peer's patch was anchored on. A held report names no tip and has no
+/// claim to check.
+fn tip_in_chain(
+    patch: &VerifiedPatch,
+    first: usize,
+    entries: &[PatchEntry],
+    held: Option<&Held>,
+) -> Result<(), PeerFailure> {
+    let Some(report) = &patch.report else {
+        return Ok(());
+    };
+    let refused = || PeerFailure::TipNotInChain {
+        sequence: report.sequence,
+        commit_id: report.commit_id.to_string(),
+    };
+    let at = usize::try_from(report.sequence).map_err(|_| refused())?;
+    let id = match at.checked_sub(first) {
+        None => held.and_then(|h| h.commit_id_at(at)),
+        Some(offset) => entries
+            .get(offset)
+            .and_then(|e| e.bundle.as_ref().ok())
+            .and_then(|b| b.decode().ok())
+            .and_then(|b| b.commit_id(report.commit_id.alg()))
+            .map(|id| id.to_string()),
+    };
+    (id.as_deref() == Some(report.commit_id.to_string().as_str()))
+        .then_some(())
+        .ok_or_else(refused)
 }
 
 /// Where one peer's pull puts the commits it verified off the record's
@@ -1253,20 +1365,24 @@ fn signers(bundle: &WireBundle) -> Vec<String> {
 /// Fetch and classify one peer's chain against the record.
 async fn pull_commits<C: Connector>(
     record: &mut Record,
-    connector: &C,
+    peer: &PinnedPeer<'_, C>,
     outcome: &mut PeerOutcome,
     sink: &mut Sink<'_>,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
+    let connector = peer.connector;
+    // What the peer says is believed only as the principal it was pinned
+    // as signed it: its chain gives the keys, and every answer is judged
+    // against them.
+    let authority = peer.peer.authority(connector, record.clock).await?;
     // The gate treats a peer that lacks the principal as idle; a pull
     // still reports it as the failure it is, so callers that read
     // "answered" keep their meaning.
-    let Some(PeerHeads(heads)) = peer_heads(connector, &record.id).await? else {
-        return Err(PatchFailure::NonSuccess(404).into());
-    };
+    let (attested, tip) = signed_head(connector, &authority, &record.id).await?;
+    let heads = attested.value.0.clone();
+    outcome.head = Some(attested);
     let canonical = heads.iter().find(|h| h.canonical);
 
     let (standing, mut forks) = match (&record.held, canonical) {
-        (_, None) => (PeerStanding::Behind { peer_commits: 0 }, Vec::new()),
         (Some(held), Some(head))
             if held.commit_id_at(head.sequence).as_ref() == Some(&head.tip) =>
         {
@@ -1279,7 +1395,9 @@ async fn pull_commits<C: Connector>(
             };
             (standing, Vec::new())
         },
-        _ => reach(record, connector, sink.branches).await?,
+        // A peer in Error states no canonical head, and one whose head the
+        // record lacks may be ahead: either way the chain is fetched.
+        _ => reach(record, connector, &authority, &tip, sink.branches).await?,
     };
     // A peer whose every head is a commit the record holds has no rival
     // branch to prove.
@@ -1308,6 +1426,8 @@ fn check_cap(offered: usize) -> Result<(), PeerFailure> {
 async fn reach<C: Connector>(
     record: &mut Record,
     connector: &C,
+    authority: &PeerChain,
+    tip_payload: &Value,
     branches: &mut Vec<HeldCommit>,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
     let tip = match &record.held {
@@ -1322,7 +1442,7 @@ async fn reach<C: Connector>(
         None => None,
     };
     let offered = if tip.is_some() {
-        match offered_extension(record, connector).await {
+        match offered_extension(record, connector, tip_payload).await {
             Offer::Extends(offer) => Some(offer),
             // A peer's tree is its own word: when no fork can be proved from
             // it (it is fabricated, or the log does extend), the pull goes
@@ -1338,13 +1458,14 @@ async fn reach<C: Connector>(
         None
     };
     if let Some(tip) = tip {
-        let request = PatchRequest {
-            principal_id: &record.id,
-            anchor: Some(&tip),
-        };
-        match fetch_patch(connector, &request, BindingPolicy::NotRequired, None).await {
+        match signed_patch(connector, authority, &record.id, Some(&tip)).await {
             Ok(patch) => {
                 check_cap(patch.entries.len())?;
+                let held_count = record
+                    .held
+                    .as_ref()
+                    .map_or(0, |h| h.principal.commit_count());
+                tip_in_chain(&patch, held_count, &patch.entries, record.held.as_ref())?;
                 if patch.entries.is_empty() && patch.actions.is_empty() {
                     return Ok((PeerStanding::Current, Vec::new()));
                 }
@@ -1364,7 +1485,7 @@ async fn reach<C: Connector>(
             Err(other) => return Err(other.into()),
         }
     }
-    compare_whole_chain(record, connector, branches).await
+    compare_whole_chain(record, connector, authority, branches).await
 }
 
 /// What a peer's answer to a request for the proof that its tip extends
@@ -1382,29 +1503,20 @@ enum Offer {
 /// Ask the peer for its head and the certificate that it extends the
 /// record's log, and judge them against the record's own log. The head is
 /// the peer's claim: it is checked and never pinned.
-async fn offered_extension<C: Connector>(record: &Record, connector: &C) -> Offer {
+async fn offered_extension<C: Connector>(
+    record: &Record,
+    connector: &C,
+    tip_payload: &Value,
+) -> Offer {
     let Some(held) = &record.held else {
         return Offer::Unavailable;
     };
     let held_size = held.principal.commit_count() as u64;
-    // Whatever stops the answer (no such route, an unreachable peer) is
-    // met again by the fetch that follows, which reports it.
-    let Ok(payload) = fetch_payload(
-        connector,
-        &format!(
-            "/tip?pg={}",
-            percent_encode_query_value(&record.id.to_string())
-        ),
-    )
-    .await
-    else {
-        return Offer::Unavailable;
-    };
-    // A peer that answers a route with something that is not a root or a
+    // A peer that answers with something that is not a root or a
     // certificate is pulled as one that serves none: every commit is still
     // replayed, so the answer decides only what is fetched, never what is
     // believed.
-    let Ok(head) = ExtensionOffer::head_from_payload(&payload["root"]) else {
+    let Ok(head) = ExtensionOffer::head_from_payload(&tip_payload["root"]) else {
         return Offer::Unavailable;
     };
     if head.size <= held_size {
@@ -1415,7 +1527,7 @@ async fn offered_extension<C: Connector>(record: &Record, connector: &C) -> Offe
         percent_encode_query_value(&record.id.to_string()),
         head.size
     );
-    let Ok(payload) = fetch_payload(connector, &target).await else {
+    let Ok(payload) = payload_of(connector, &target).await else {
         return Offer::Unavailable;
     };
     let Ok(certificate) = ExtensionOffer::certificate_from_payload(&payload) else {
@@ -1469,7 +1581,7 @@ async fn locate_fork<C: Connector>(
             percent_encode_query_value(&record.id.to_string()),
             head.size
         );
-        let payload = fetch_payload(connector, &target).await.ok()?;
+        let payload = payload_of(connector, &target).await.ok()?;
         let certificate = ExtensionOffer::certificate_from_payload(&payload).ok()?;
         let offer = ExtensionOffer::new(head.clone(), certificate);
         match verify_extension_at(&held.principal, k as u64, &offer) {
@@ -1620,26 +1732,36 @@ fn standing_by_ids(record: &Record, entries: &[PatchEntry]) -> Option<PeerStandi
 async fn compare_whole_chain<C: Connector>(
     record: &mut Record,
     connector: &C,
+    authority: &PeerChain,
     branches: &mut Vec<HeldCommit>,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
-    let request = PatchRequest {
-        principal_id: &record.id,
-        anchor: None,
-    };
-    let patch = fetch_patch(connector, &request, BindingPolicy::NotRequired, None).await?;
+    let patch = signed_patch(connector, authority, &record.id, None).await?;
     check_cap(patch.entries.len())?;
-    if patch.entries.is_empty() {
+    tip_in_chain(&patch, 0, &patch.entries, None)?;
+    compare_chain(record, &patch.entries, &patch.actions, branches).await
+}
+
+/// How a whole chain, however it reached the verifier, relates to the
+/// record: replayed from the anchor on its own signatures, then compared.
+async fn compare_chain(
+    record: &mut Record,
+    entries: &[PatchEntry],
+    actions: &[ActionBundle],
+    branches: &mut Vec<HeldCommit>,
+) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
+    check_cap(entries.len())?;
+    if entries.is_empty() {
         return Ok((PeerStanding::Behind { peer_commits: 0 }, Vec::new()));
     }
     // A chain that is the record's own, or a prefix of it, carries nothing
     // new: its commit ids (which bind each commit) say so, and the commits
     // the record already verified are not replayed again.
-    if let Some(standing) = standing_by_ids(record, &patch.entries) {
+    if let Some(standing) = standing_by_ids(record, entries) {
         return Ok((standing, Vec::new()));
     }
     // Replayed from the anchor, never from the record: the peer's chain
     // must stand on its own signatures.
-    let theirs = record.replay_full(&patch.entries, &patch.actions).await?;
+    let theirs = record.replay_full(entries, actions).await?;
     let Some(mine) = &record.held else {
         let added = theirs.principal.commit_count();
         record.held = Some(theirs);
@@ -1659,9 +1781,7 @@ async fn compare_whole_chain<C: Connector>(
             // takes only the commits past its tip, onto the state it has,
             // so what it keeps stays what it verified.
             let held = mine_links.len();
-            record
-                .extend(&patch.entries[held..], &patch.actions, None)
-                .await?;
+            record.extend(&entries[held..], actions, None).await?;
             Ok((
                 PeerStanding::Extended {
                     added: their_links.len() - held,
@@ -1729,7 +1849,7 @@ async fn evidence<C: Connector>(
         "/evidence?pg={}",
         percent_encode_query_value(&record.id.to_string())
     );
-    let Ok(payload) = fetch_payload(connector, &target).await else {
+    let Ok(payload) = payload_of(connector, &target).await else {
         outcome.rejected_evidence.push(EvidenceFailure::Malformed(
             "the evidence could not be fetched",
         ));
@@ -1794,7 +1914,7 @@ pub async fn fetch_revoked<C: Connector>(
         .collect::<Vec<_>>()
         .join(",");
     let target = format!("/revoked?tmbs={}", percent_encode_query_value(&list));
-    fetch_payload(connector, &target)
+    payload_of(connector, &target)
         .await?
         .get("revoked")
         .and_then(Value::as_array)
@@ -1820,7 +1940,7 @@ pub async fn fetch_resyncs<C: Connector>(
         "/resync?pg={}",
         crate::patch::percent_encode_query_value(&principal_id.to_string())
     );
-    let mut found = fetch_payload(connector, &target)
+    let mut found = payload_of(connector, &target)
         .await?
         .get("resyncs")
         .and_then(Value::as_array)
@@ -1832,7 +1952,7 @@ pub async fn fetch_resyncs<C: Connector>(
 
 async fn pull_revokes<C: Connector>(
     record: &mut Record,
-    peer: &PullPeer<'_, C>,
+    peer: &PinnedPeer<'_, C>,
     outcome: &mut PeerOutcome,
     revoked: &mut Vec<RevokedKey>,
 ) {
@@ -1840,7 +1960,7 @@ async fn pull_revokes<C: Connector>(
     if record.held.is_none() {
         return;
     }
-    let found = match verified_revokes(peer.connector, peer.name, &asked).await {
+    let found = match verified_revokes(peer.connector, &peer.peer.url, &asked).await {
         Ok((found, rejected)) => {
             outcome.rejected_revokes.extend(rejected);
             found
@@ -1879,25 +1999,109 @@ pub async fn verified_revokes<C: Connector>(
     let mut found: Vec<RevokedKey> = Vec::new();
     let mut rejected = Vec::new();
     for batch in keys.chunks(REVOKE_BATCH) {
-        for envelope in &fetch_revoked(connector, batch).await? {
-            match verify_naked_revoke(envelope) {
-                // One revoke per key, the first served: a peer that repeats
-                // a key's revoke adds nothing.
-                Ok(revoke)
-                    if batch.contains(&revoke.tmb)
-                        && !found.iter().any(|f| f.tmb == revoke.tmb) =>
-                {
-                    found.push(RevokedKey {
-                        tmb: revoke.tmb,
-                        rvk: revoke.rvk,
-                        peer: peer.to_owned(),
-                        envelope: envelope.clone(),
-                    });
-                },
-                Ok(_) => {},
-                Err(failure) => rejected.push(failure),
-            }
-        }
+        let served = fetch_revoked(connector, batch).await?;
+        verify_served(&served, batch, peer, &mut found, &mut rejected);
     }
     Ok((found, rejected))
 }
+
+/// Keep the revokes of `served` that verify (SPEC 6.4) and name a key of
+/// `asked`, one per key, the first served; a peer that repeats a key's
+/// revoke adds nothing.
+fn verify_served(
+    served: &[Value],
+    asked: &[Thumbprint],
+    peer: &str,
+    found: &mut Vec<RevokedKey>,
+    rejected: &mut Vec<RevokeFailure>,
+) {
+    for envelope in served {
+        match verify_naked_revoke(envelope) {
+            Ok(revoke)
+                if asked.contains(&revoke.tmb) && !found.iter().any(|f| f.tmb == revoke.tmb) =>
+            {
+                found.push(RevokedKey {
+                    tmb: revoke.tmb,
+                    rvk: revoke.rvk,
+                    peer: peer.to_owned(),
+                    envelope: envelope.clone(),
+                });
+            },
+            Ok(_) => {},
+            Err(failure) => rejected.push(failure),
+        }
+    }
+}
+
+/// Take in what an exchange file carries about the principal: each of its
+/// chains compared with the record as a peer's whole chain is, and its
+/// revokes verified as a peer's are. The file makes no statement of its
+/// own, so there is nothing to attest and nothing is believed but what
+/// replays from the anchor and verifies by signature.
+pub async fn import_bundle(record: &mut Record, bundle: &ExchangeBundle) -> PullReport {
+    let mut report = PullReport::default();
+    for chain in &bundle.chains {
+        let entries: Vec<PatchEntry> = chain
+            .commits
+            .iter()
+            .enumerate()
+            .map(|(sequence, b)| PatchEntry {
+                sequence: sequence as u64,
+                bundle: Ok(b.clone()),
+            })
+            .collect();
+        let actions: Vec<ActionBundle> = chain
+            .actions
+            .iter()
+            .map(|a| ActionBundle { blobs: a.decoded() })
+            .collect();
+        let mut outcome = PeerOutcome {
+            peer: BUNDLE_PEER.to_owned(),
+            standing: PeerStanding::Current,
+            head: None,
+            rejected_evidence: Vec::new(),
+            rejected_revokes: Vec::new(),
+            revoke_fetch: None,
+        };
+        match compare_chain(record, &entries, &actions, &mut report.branches).await {
+            Ok((standing, forks)) => {
+                outcome.standing = standing;
+                for fork in forks {
+                    if !report.forks.iter().any(|f| f.same_fork(&fork)) {
+                        report.forks.push(fork);
+                    }
+                }
+            },
+            Err(failure) => outcome.standing = PeerStanding::Failed(failure),
+        }
+        report.peers.push(outcome);
+    }
+    let asked = record.unrevoked_keys();
+    if record.held.is_some() {
+        let (mut found, mut rejected) = (Vec::new(), Vec::new());
+        for batch in asked.chunks(REVOKE_BATCH) {
+            verify_served(
+                &bundle.revoked,
+                batch,
+                BUNDLE_PEER,
+                &mut found,
+                &mut rejected,
+            );
+        }
+        for revoke in found {
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                record.dead.entry(revoke.tmb.to_b64())
+            {
+                slot.insert((record.clock)());
+                report.revoked.push(revoke);
+            }
+        }
+        if let Some(outcome) = report.peers.first_mut() {
+            outcome.rejected_revokes.extend(rejected);
+        }
+    }
+    report
+}
+
+/// The name an exchange file's outcome carries in a [`PullReport`].
+pub const BUNDLE_PEER: &str = "bundle";
