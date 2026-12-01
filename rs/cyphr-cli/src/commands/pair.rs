@@ -17,7 +17,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use super::common::{
-    current_timestamp, generate_key, load_principal_from_engine, parse_store,
+    current_timestamp, generate_key, labelled_tmb, load_principal_from_engine, parse_store,
     save_principal_to_engine, sign_pay,
 };
 use super::key::apply_key_create;
@@ -63,10 +63,10 @@ pub fn request(
     let envelope = serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
-        "key": {
+        "keys": [{
             "alg": public.alg,
             "pub": Base64UrlUnpadded::encode_string(&public.pub_key),
-        },
+        }],
     });
 
     match file {
@@ -78,14 +78,14 @@ pub fn request(
             OutputFormat::Json => println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
-                    "tmb": tmb,
+                    "tmb": labelled_tmb(&tmb)?,
                     "alg": public.alg,
                     "identity": identity,
                 }))?
             ),
             OutputFormat::Table => {
                 println!("Pairing request signed by the new key");
-                println!("  key: {tmb}");
+                println!("  key: {}", labelled_tmb(&tmb)?);
                 println!("  for: {identity}");
             },
         }
@@ -112,7 +112,22 @@ fn verify_request(
     let refuse = |why: String| Error::InvalidArgument(format!("pairing request refused: {why}"));
     let pay = request.get("pay").ok_or(Error::MissingField("pay"))?;
     let sig = decode(request, "sig")?;
-    let key = request.get("key").ok_or(Error::MissingField("key"))?;
+    // SPEC 4.6.1: the disclosed key travels as `keys`, an array of exactly
+    // one; the singular `key` is prohibited, with or without `keys`.
+    if request.get("key").is_some() {
+        return Err(refuse(
+            "`key` is prohibited; the key travels as `keys`".into(),
+        ));
+    }
+    let key = match request
+        .get("keys")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    {
+        Some([key]) => key,
+        Some(_) => return Err(refuse("`keys` is not an array of exactly one key".into())),
+        None => return Err(Error::MissingField("keys")),
+    };
     let alg = key
         .get("alg")
         .and_then(Value::as_str)
@@ -143,7 +158,9 @@ fn verify_request(
     if coz::compute_thumbprint_for_alg(alg, &pub_key).is_none_or(|t| t.to_b64() != tmb) {
         return Err(refuse("the disclosed key does not hash to `tmb`".into()));
     }
-    if coz::verify_json(&serde_json::to_vec(pay)?, &sig, alg, &pub_key) != Some(true) {
+    let disclosed = cyphr::Key::from_pub_key(alg, pub_key.clone())
+        .map_err(|e| refuse(format!("the disclosed key is unusable: {e}")))?;
+    if cyphr::parsed_coz::verify_signed(&serde_json::to_vec(pay)?, &sig, &disclosed).is_err() {
         return Err(refuse(
             "the signature does not verify: no proof of possession".into(),
         ));
@@ -210,15 +227,15 @@ pub fn accept(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "identity": identity,
-                "added_key": v.tmb,
-                "signed_by": signer_tmb,
+                "added_key": labelled_tmb(&v.tmb)?,
+                "signed_by": labelled_tmb(signer_tmb)?,
             }))?
         ),
         OutputFormat::Table => {
             println!("Accepted pairing request");
             println!("  identity: {identity}");
-            println!("  key: {}", v.tmb);
-            println!("  signed by: {signer_tmb}");
+            println!("  key: {}", labelled_tmb(&v.tmb)?);
+            println!("  signed by: {}", labelled_tmb(signer_tmb)?);
         },
     }
     Ok(())
