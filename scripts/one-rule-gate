@@ -28,6 +28,7 @@
 #   in-memory-state  none            K2
 #   labelled-digests    P            (cyphr only)
 #   core-cuts           P            (cyphr only)
+#   commit-shape        P1a          (cyphr only)
 #   no-panic-sites      P            (cyphr only)
 #
 # Excluded everywhere: tests/, tests.rs, benches/, cyphr-scenarios,
@@ -101,10 +102,17 @@ rule_core_cuts() { git grep -nE 'fn into_transactions|fn to_cad|pub fn runs_past
 # guard `DuplicatePrincipal` made dead.
 rule_no_panic_sites() { git grep -nE '\.last\(\)\.unwrap\(\)' -- rs/cyphr/src/commit.rs; git grep -n 'already established' -- rs/cyphr/src/principal/genesis.rs; }
 
+# P1a: the shape of a commit (a mutation transaction, one `typ` per
+# transaction, one `arrow` coz alone and last) is tested in one place,
+# `replay::commit_shape`. `commit.rs` held a second `MissingCommit` check, in
+# `Commit::new` and in `finalize`; `commit_shape` is the first and the
+# commit path calls it.
+rule_commit_shape() { git grep -nE 'Error::MissingCommit' -- rs/cyphr/src/commit.rs; }
+
 RULES=(signature key_authority revoke_cutoff lifecycle parent_walk
   wire_decoding czd error_names wall_clock id_spelling unsigned_claims
   crate_name principal_id_type pg_private in_memory_state labelled_digests core_cuts
-  no_panic_sites)
+  commit_shape no_panic_sites)
 
 crate=''; list=0; sel=()
 while [ $# -gt 0 ]; do
