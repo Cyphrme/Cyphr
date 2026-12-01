@@ -241,8 +241,8 @@ fn verdict_follows_the_branch_the_principal_resolves_to() {
     );
     assert_eq!(
         after["resolved_by"],
-        common::tmb(&id),
-        "names the resolving key: {after}"
+        id.as_str(),
+        "names the resolving key, labelled as every printed thumbprint is: {after}"
     );
     // The abandoned branch is retained as proof of error (SPEC 15.8) in the
     // resolved forks, and is no live head.
