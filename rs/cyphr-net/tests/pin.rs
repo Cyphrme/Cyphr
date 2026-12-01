@@ -165,7 +165,9 @@ async fn first_contact_records_the_pin() {
     let signer = g.duplicate();
     let server = server_for(g, pg.clone(), patch, signer);
     let store = Mem::default();
-    let peer = pin(&addr(), &server, &store).await.expect("first contact pins");
+    let peer = pin(&addr(), &server, &store)
+        .await
+        .expect("first contact pins");
     assert_eq!((peer.url.as_str(), &peer.pg), (URL, &pg));
     assert_eq!(store.held(), BTreeMap::from([(URL.to_owned(), pg)]));
 }
@@ -181,12 +183,7 @@ async fn the_same_pin_returns_the_peer_across_a_rotation() {
     let device = kp();
     let (g, pg, patch) = principal(kp(), &device).await;
     let by_genesis = g.duplicate();
-    let first = server_for(
-        g.duplicate(),
-        pg.clone(),
-        patch.clone(),
-        by_genesis,
-    );
+    let first = server_for(g.duplicate(), pg.clone(), patch.clone(), by_genesis);
     let store = Mem::default();
     pin(&addr(), &first, &store).await.expect("first contact");
 
@@ -215,9 +212,13 @@ async fn a_different_principal_is_identity_changed_and_never_repinned() {
     let (gb, pg_b, patch_b) = principal(kp(), &device_b).await;
     let signer_b = gb.duplicate();
     let usurper = server_for(gb, pg_b.clone(), patch_b, signer_b);
-    let err = pin(&addr(), &usurper, &store).await.err().expect("refused");
+    let err = pin(&addr(), &usurper, &store).await.expect_err("refused");
     match &err {
-        PinError::IdentityChanged { url, pinned, offered } => {
+        PinError::IdentityChanged {
+            url,
+            pinned,
+            offered,
+        } => {
             assert_eq!((url.as_str(), pinned, offered), (URL, &pg, &pg_b));
         },
         other => panic!("expected IdentityChanged, got {other:?}"),
@@ -243,8 +244,11 @@ async fn an_unsigned_answer_cannot_be_pinned() {
         now: T0 + 150,
     };
     let store = Mem::default();
-    let err = pin(&addr(), &server, &store).await.err().expect("refused");
-    assert!(matches!(&err, PinError::Unsigned { url } if url == URL), "{err:?}");
+    let err = pin(&addr(), &server, &store).await.expect_err("refused");
+    assert!(
+        matches!(&err, PinError::Unsigned { url } if url == URL),
+        "{err:?}"
+    );
     assert!(store.held().is_empty());
 }
 
@@ -258,7 +262,7 @@ async fn a_statement_signed_outside_the_chain_is_not_signed_by_it() {
     let (g, pg, patch) = principal(kp(), &device).await;
     let server = server_for(g, pg.clone(), patch, kp());
     let store = Mem::default();
-    let err = pin(&addr(), &server, &store).await.err().expect("refused");
+    let err = pin(&addr(), &server, &store).await.expect_err("refused");
     assert!(
         matches!(&err, PinError::NotSignedByIt { url, pg: named } if url == URL && *named == pg),
         "{err:?}"
@@ -279,15 +283,14 @@ async fn a_store_fault_is_an_error_never_no_pin() {
     let signer = g.duplicate();
     let server = server_for(g, pg.clone(), patch, signer);
     let store = Mem::default();
-    store
-        .pins
-        .lock()
-        .expect("pins")
-        .insert(URL.to_owned(), pg);
+    store.pins.lock().expect("pins").insert(URL.to_owned(), pg);
     let before = store.held();
     store.fail_with("disk gone");
-    let err = pin(&addr(), &server, &store).await.err().expect("fault");
-    assert!(matches!(&err, PinError::Store(why) if why == "disk gone"), "{err:?}");
+    let err = pin(&addr(), &server, &store).await.expect_err("fault");
+    assert!(
+        matches!(&err, PinError::Store(why) if why == "disk gone"),
+        "{err:?}"
+    );
     assert_eq!(store.held(), before);
 }
 
@@ -311,7 +314,7 @@ impl Connector for Down {
 #[tokio::test]
 async fn an_unreachable_peer_is_unreachable() {
     let store = Mem::default();
-    let err = pin(&addr(), &Down, &store).await.err().expect("down");
+    let err = pin(&addr(), &Down, &store).await.expect_err("down");
     assert!(
         matches!(&err, PinError::Unreachable { url, .. } if url == URL),
         "{err:?}"

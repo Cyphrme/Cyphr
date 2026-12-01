@@ -13,6 +13,7 @@ mod embedded;
 pub mod evidence;
 mod exchange;
 mod extension;
+pub mod gossip;
 pub mod login;
 mod patch;
 mod peer;
@@ -22,6 +23,7 @@ mod revoke;
 mod sync;
 
 pub use embedded::{FollowReport, GossipTips, PeerPull};
+pub use gossip::{Attested, Peer, PeerAddr, PinError, PinStore, PinnedPeer, pin};
 pub use exchange::{BundleActions, BundleChain, BundleConnector, BundleError, ExchangeBundle};
 pub use extension::{
     ExtensionFailure, ExtensionOffer, confirm_extension, verify_extension, verify_extension_at,
@@ -56,5 +58,6 @@ pub use patch::{
 pub use peer::{HeldTip, PeerChain, PeerFailure, PeerLimits};
 pub use report::{
     COMMIT_RECEIPT_TYP, HELD_REPORT_TYP, HeldReport, HeldReportParseError, ReportedForkPoint,
-    ReportedHead, TIP_REPORT_TYP, TipAnswer, TipReport, TipReportParseError, TipReportRoots,
+    ReportedHead, SERVER_REPORT_TYP, ServerReport, ServerReportParseError, TIP_REPORT_TYP,
+    TipAnswer, TipReport, TipReportParseError, TipReportRoots,
 };

@@ -457,3 +457,249 @@ pub fn naked_revoke(victim: &Kp, rvk: i64) -> serde_json::Value {
         }],
     })
 }
+
+// ---- a signed front for the suite's unsigned peers ------------------------
+
+use std::collections::BTreeMap;
+
+use cyphr_net::gossip::{Peer, PeerAddr, PinError, PinStore, PinnedPeer, pin};
+
+/// An in-memory pin store.
+#[derive(Default)]
+pub struct MemPins(Mutex<BTreeMap<String, cyphr::PrincipalGenesis>>);
+
+impl PinStore for MemPins {
+    async fn pinned(&self, url: &str) -> Result<Option<cyphr::PrincipalGenesis>, PinError> {
+        Ok(self.0.lock().expect("pins").get(url).cloned())
+    }
+
+    async fn record(&self, url: &str, pg: &cyphr::PrincipalGenesis) -> Result<(), PinError> {
+        self.0
+            .lock()
+            .expect("pins")
+            .insert(url.to_owned(), pg.clone());
+        Ok(())
+    }
+
+    async fn forget(&self, url: &str) -> Result<(), PinError> {
+        self.0.lock().expect("pins").remove(url);
+        Ok(())
+    }
+}
+
+/// A query target split into its path and `key=value` pairs.
+pub fn query_of(target: &str) -> (&str, BTreeMap<String, String>) {
+    let (path, q) = target.split_once('?').unwrap_or((target, ""));
+    let pairs = q
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.replace("%3A", ":")))
+        .collect();
+    (path, pairs)
+}
+
+/// A server principal in front of an unsigned test peer `inner`. It is the
+/// peer's own identity: it answers `/server` with a statement it signs, and
+/// serves its own chain at `/patch?pg=<its pg>`. Everything the suite's
+/// peers already serve passes through, except that the peer's statements
+/// of its heads (`/tip`, and the statement slot of a patch) are the ones
+/// this principal signs, derived from the heads `inner` lists at
+/// `/branches`. So a suite written against an honest unsigned mirror keeps
+/// its scenarios and gains only the signature.
+pub struct Signed<'a, F> {
+    inner: &'a F,
+    sk: Kp,
+    pg: cyphr::PrincipalGenesis,
+    own_patch: Vec<u8>,
+    withheld: std::sync::atomic::AtomicBool,
+}
+
+const SERVED_AT: i64 = 1_700_000_150;
+
+impl<'a, F: Connector> Signed<'a, F> {
+    pub async fn new(inner: &'a F) -> Self {
+        let sk = kp();
+        let chain = Chain::new(&sk).await;
+        let (pg, own_patch) = (chain.pg(), chain.patch(&[]));
+        drop(chain);
+        Self {
+            inner,
+            sk,
+            pg,
+            own_patch,
+            withheld: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// From now on answer the peer's statements of its heads unsigned, as
+    /// a server that lost its key or an impostor at the URL would.
+    pub fn withhold(&self, withheld: bool) {
+        self.withheld.store(withheld, Ordering::SeqCst);
+    }
+
+    /// The principal's signing key, as the thumbprint a statement names.
+    pub fn signer(&self) -> &Kp {
+        &self.sk
+    }
+
+    fn signs(&self) -> bool {
+        !self.withheld.load(Ordering::SeqCst)
+    }
+
+    fn envelope(&self, payload: serde_json::Value, pay: Option<serde_json::Value>) -> Vec<u8> {
+        let statement = match pay {
+            Some(pay) => serde_json::json!({ "kind": "signed", "coz": sign_as(&self.sk, pay) }),
+            None => serde_json::json!({ "kind": "unsigned" }),
+        };
+        serde_json::to_vec(&serde_json::json!({
+            "v": 1, "payload": payload, "statement": statement,
+        }))
+        .expect("json")
+    }
+
+    fn pay(&self, typ: &str, claims: serde_json::Value) -> serde_json::Value {
+        let mut pay = serde_json::json!({
+            "alg": self.sk.kp.alg.name(),
+            "now": SERVED_AT,
+            "tmb": self.sk.tmb.to_b64(),
+            "typ": typ,
+        });
+        if let (Some(pay), Some(claims)) = (pay.as_object_mut(), claims.as_object()) {
+            pay.extend(claims.clone());
+        }
+        pay
+    }
+
+    /// The statement `inner`'s heads become: a tip report for one head, a
+    /// held report for several.
+    async fn heads_statement(
+        &self,
+        target: &str,
+        tip_only: bool,
+    ) -> Result<serde_json::Value, ConnectError> {
+        let (_, q) = query_of(target);
+        let pg = q.get("pg").cloned().unwrap_or_default();
+        let body = self
+            .inner
+            .exchange(&Request::get(format!("/branches?pg={pg}")))
+            .await?;
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("inner json");
+        let heads = body["payload"]["branches"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let canonical = heads.iter().find(|h| h["canonical"] == true);
+        Ok(match (heads.len(), canonical) {
+            (1, Some(head)) | (_, Some(head)) if tip_only || heads.len() == 1 => self.pay(
+                "cyphr-server/receipt/tip",
+                serde_json::json!({
+                    "pg": pg,
+                    "sequence": head["sequence"],
+                    "commit_id": head["tip"],
+                    "roots": { "pr": digest(1), "sr": null, "ar": null, "cr": null },
+                }),
+            ),
+            _ => {
+                let lowest = heads.iter().filter_map(|h| h["sequence"].as_u64()).min();
+                self.pay(
+                    "cyphr-server/receipt/held",
+                    serde_json::json!({
+                        "pg": pg,
+                        "fork_point": {
+                            "height": lowest.unwrap_or(0),
+                            "pre": heads.first().map_or(serde_json::Value::Null, |h| h["pre"].clone()),
+                        },
+                        "heads": heads.iter().map(|h| serde_json::json!({
+                            "commit_id": h["tip"],
+                            "sequence": h["sequence"],
+                            "held_since": null,
+                        })).collect::<Vec<_>>(),
+                    }),
+                )
+            },
+        })
+    }
+}
+
+impl<F: Connector + Sync> Connector for Signed<'_, F> {
+    fn channel_binding(&self) -> Option<&ChannelBinding> {
+        None
+    }
+
+    async fn exchange(&self, request: &Request) -> Result<Vec<u8>, ConnectError> {
+        let (path, q) = query_of(&request.target);
+        let asks_for_itself = q.get("pg").is_some_and(|pg| *pg == self.pg.to_string());
+        match path {
+            "/server" => {
+                let g = &self.sk;
+                Ok(self.envelope(
+                    serde_json::json!({
+                        "tier": "attestor",
+                        "genesis": {
+                            "alg": g.kp.alg.name(),
+                            "pub": Base64UrlUnpadded::encode_string(&g.kp.pub_bytes),
+                            "tmb": g.tmb.to_b64(),
+                            "first_seen": 1_700_000_000,
+                        },
+                    }),
+                    Some(self.pay(
+                        "cyphr-server/receipt/server",
+                        serde_json::json!({ "pg": self.pg.to_string() }),
+                    )),
+                ))
+            },
+            "/patch" if asks_for_itself => Ok(self.own_patch.clone()),
+            "/tip" => {
+                let statement = self.heads_statement(&request.target, false).await?;
+                // What the inner peer adds beside its heads (a log root and
+                // the like) is its own unsigned word, passed on as such.
+                let payload = match self.inner.exchange(request).await {
+                    Ok(body) => serde_json::from_slice::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|v| v.get("payload").cloned())
+                        .unwrap_or_else(|| serde_json::json!({})),
+                    Err(_) => serde_json::json!({}),
+                };
+                Ok(self.envelope(payload, self.signs().then_some(statement)))
+            },
+            "/patch" => {
+                let body = self.inner.exchange(request).await?;
+                let mut body: serde_json::Value =
+                    serde_json::from_slice(&body).expect("inner json");
+                // An Active patch attests the canonical tip; only a patch
+                // that names its branches is answered by a held statement.
+                let in_error = body["payload"].get("branches").is_some();
+                let statement = self.heads_statement(&request.target, !in_error).await?;
+                if self.signs() {
+                    body["statement"] = serde_json::json!({ "kind": "signed", "coz": sign_as(&self.sk, statement) });
+                }
+                Ok(serde_json::to_vec(&body).expect("json"))
+            },
+            _ => self.inner.exchange(request).await,
+        }
+    }
+}
+
+/// A peer pinned over its signed front: what a pull takes.
+pub struct Rig<'a, F> {
+    pub front: Signed<'a, F>,
+    pub peer: Peer,
+}
+
+impl<'a, F: Connector + Sync> Rig<'a, F> {
+    /// Pin the peer named `url` that serves `inner`.
+    pub async fn new(url: &str, inner: &'a F) -> Self {
+        let front = Signed::new(inner).await;
+        let peer = pin(&PeerAddr(url.to_owned()), &front, &MemPins::default())
+            .await
+            .expect("the front pins");
+        Self { front, peer }
+    }
+
+    pub fn as_peer(&self) -> PinnedPeer<'_, Signed<'a, F>> {
+        PinnedPeer {
+            peer: &self.peer,
+            connector: &self.front,
+        }
+    }
+}
