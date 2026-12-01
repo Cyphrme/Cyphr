@@ -47,16 +47,21 @@ pub async fn pull<C: Connector, S: VerifierStore>(
             revoke_fetch: None,
         };
         if let Some((_, first)) = kept.iter().find(|(pg, _)| **pg == peer.peer.pg) {
-            outcome.standing = PeerStanding::Failed(PeerFailure::SamePrincipal {
-                pg: peer.peer.pg.clone(),
-                kept: (*first).to_owned(),
-                dropped: peer.peer.url.clone(),
-            });
+            // The principal already has its witness. This URL is asked once,
+            // so a URL that fails fails for its own reason; one that would
+            // stand is refused as a second witness and contributes nothing.
+            outcome.standing = match Session::open(peer, pins, record.clock).await {
+                Err(failure) => PeerStanding::Failed(failure),
+                Ok(_) => PeerStanding::Failed(PeerFailure::SamePrincipal {
+                    pg: peer.peer.pg.clone(),
+                    kept: (*first).to_owned(),
+                    dropped: peer.peer.url.clone(),
+                }),
+            };
             report.peers.push(outcome);
             peer_keys.push(Vec::new());
             continue;
         }
-        kept.push((&peer.peer.pg, &peer.peer.url));
         let mut keys = Vec::new();
         let mut sink = Sink {
             extensions: &mut report.extensions,
@@ -64,6 +69,9 @@ pub async fn pull<C: Connector, S: VerifierStore>(
         };
         match pull_commits(record, peer, pins, &mut keys, &mut outcome, &mut sink).await {
             Ok((standing, forks)) => {
+                if !matches!(standing, PeerStanding::Failed(_)) {
+                    kept.push((&peer.peer.pg, &peer.peer.url));
+                }
                 outcome.standing = standing;
                 for fork in forks {
                     if !report.forks.iter().any(|f| f.same_fork(&fork)) {

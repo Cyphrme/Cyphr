@@ -86,8 +86,8 @@ async fn a_failing_url_does_not_take_the_principals_slot() {
         } else {
             [via_honest, via_relay]
         };
-        let mut record = Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0)))
-            .with_clock(rig_clock);
+        let mut record =
+            Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
         let report = pull(&mut record, &peers, &honest.pins).await;
 
         let standing = |url: &str| {
