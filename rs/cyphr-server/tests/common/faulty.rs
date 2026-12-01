@@ -20,7 +20,7 @@ use cyphr::state::TaggedDigest;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, BlobStoreError};
 use cyphr_storage::index::{
     BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
-    IndexerWrite, PrincipalSummary, PublicKeyInfo, ResyncRow, TipState,
+    IndexerWrite, PinRow, PositionRow, PrincipalSummary, PublicKeyInfo, ResyncRow, TipState,
 };
 
 /// Whether the stores are down: shared by every wrapper of one engine.
@@ -76,10 +76,8 @@ impl<B: BlobStore> BlobStore for FaultBlobs<B> {
 
     async fn iter(
         &self,
-    ) -> Result<
-        Box<dyn Iterator<Item = Result<Blake3Hash, BlobStoreError>> + Send>,
-        BlobStoreError,
-    > {
+    ) -> Result<Box<dyn Iterator<Item = Result<Blake3Hash, BlobStoreError>> + Send>, BlobStoreError>
+    {
         self.check()?;
         self.inner.iter().await
     }
@@ -266,6 +264,34 @@ impl<I: Indexer> Indexer for Faulty<I> {
             ahead.await
         }
     }
+
+    fn pin_of(
+        &self,
+        url: &str,
+    ) -> impl Future<Output = Result<Option<PinRow>, IndexerError>> + Send {
+        let down = self.down();
+        let ahead = self.inner.pin_of(url);
+        async move {
+            if down {
+                return Err(IndexerError::Backend("injected fault".into()));
+            }
+            ahead.await
+        }
+    }
+
+    fn position_of(
+        &self,
+        id: &PrincipalGenesis,
+    ) -> impl Future<Output = Result<Option<PositionRow>, IndexerError>> + Send {
+        let down = self.down();
+        let ahead = self.inner.position_of(id);
+        async move {
+            if down {
+                return Err(IndexerError::Backend("injected fault".into()));
+            }
+            ahead.await
+        }
+    }
 }
 
 impl<I: IndexerWrite> IndexerWrite for Faulty<I> {
@@ -412,6 +438,38 @@ impl<I: IndexerWrite> IndexerWrite for Faulty<I> {
     ) -> impl Future<Output = Result<(), IndexerError>> + Send {
         let down = self.down();
         let ahead = self.inner.keep_resync(id, row, t);
+        async move {
+            if down {
+                return Err(IndexerError::Backend("injected fault".into()));
+            }
+            ahead.await
+        }
+    }
+
+    fn keep_pin(
+        &self,
+        url: &str,
+        row: &PinRow,
+        t: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        let down = self.down();
+        let ahead = self.inner.keep_pin(url, row, t);
+        async move {
+            if down {
+                return Err(IndexerError::Backend("injected fault".into()));
+            }
+            ahead.await
+        }
+    }
+
+    fn keep_position(
+        &self,
+        id: &PrincipalGenesis,
+        row: &PositionRow,
+        t: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        let down = self.down();
+        let ahead = self.inner.keep_position(id, row, t);
         async move {
             if down {
                 return Err(IndexerError::Backend("injected fault".into()));

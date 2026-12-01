@@ -46,13 +46,24 @@ pub async fn attestor() -> (Arc<AppState>, tempfile::TempDir) {
     };
     let mut state = AppState::new(config).expect("state");
     // Counts are of the engine, not of the shadow check's own replays.
-    state.engine.set_kept_shadow(false);
+    sole_engine(&mut state).set_kept_shadow(false);
     let identity = state.identity.clone().expect("identity");
     let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key, &state.config.data_dir)
         .await
         .expect("bootstrap");
     state.principal = Some(Arc::new(sp));
     (Arc::new(state), dir)
+}
+
+type AppEngine = cyphr_storage::engine::StorageEngine<
+    cyphr_blob_fjall::FjallBlobStore,
+    cyphr_index_fjall::FjallIndexer,
+    cyphr_blob_fjall::storage_fjall::FjallStorage,
+>;
+
+/// The engine of a state nobody else holds yet, to set what only a test sets.
+fn sole_engine(state: &mut AppState) -> &mut AppEngine {
+    Arc::get_mut(&mut state.engine).expect("no other handle on a fresh state's engine")
 }
 
 pub fn keyless() -> (Arc<AppState>, tempfile::TempDir) {
@@ -62,7 +73,7 @@ pub fn keyless() -> (Arc<AppState>, tempfile::TempDir) {
         ..Default::default()
     };
     let mut state = AppState::new(config).expect("state");
-    state.engine.set_kept_shadow(false);
+    sole_engine(&mut state).set_kept_shadow(false);
     (Arc::new(state), dir)
 }
 
@@ -214,10 +225,11 @@ thread_local! {
     static CLOCK_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// The record's clock: far ahead of any chain, and counting its reads.
+/// The record's clock: the wall clock, far ahead of any chain and within
+/// the window a pinned peer's statements are judged by, counting its reads.
 fn counting_clock() -> i64 {
     CLOCK_READS.with(|c| c.set(c.get() + 1));
-    i64::MAX / 4
+    cyphr::principal::system_clock()
 }
 
 /// Counts what the holder asks the peer.
@@ -316,7 +328,8 @@ pub async fn fork_locations(
 /// What the holder `mine` costs to pull from the peer `theirs`, which it
 /// shares the first `height` commits with.
 async fn pull_fork(mine: &Chain, theirs: &Chain, height: usize, resumed: bool) -> ForkLocation {
-    let (peer, _dir) = keyless();
+    // Keyed, as every gossip peer is: a pull pins it first.
+    let (peer, _dir) = attestor().await;
     let app = build_router(peer.clone());
     for i in 0..theirs.commits {
         if let Some(actions) = theirs.action_bundle(i) {
@@ -379,14 +392,32 @@ async fn pull_fork(mine: &Chain, theirs: &Chain, height: usize, resumed: bool) -
         asked: Default::default(),
         fetched: Default::default(),
     };
+    // Pinned before the measure starts: what is counted is the pull.
+    let store = cyphr_server::gossip::EngineStore::new(Arc::new(
+        cyphr_storage::engine::StorageEngine::new(
+            cyphr_storage::blob::MemoryBlobStore::new(),
+            cyphr_storage::index::MemoryIndexer::new(),
+        ),
+    ));
+    let pinned = cyphr_net::pin(
+        &cyphr_net::PeerAddr(url.clone()),
+        &connector,
+        &store,
+        counting_clock,
+    )
+    .await
+    .expect("the peer pins");
+    connector.asked.lock().expect("asked").clear();
+    *connector.fetched.lock().expect("fetched") = 0;
     let checks_before = CLOCK_READS.with(std::cell::Cell::get);
     let t = std::time::Instant::now();
     let report = cyphr_net::pull(
         &mut record,
-        &[cyphr_net::PullPeer {
-            name: "peer",
+        &[cyphr_net::PinnedPeer {
+            peer: &pinned,
             connector: &connector,
         }],
+        &store,
     )
     .await;
     let ms = t.elapsed().as_secs_f64() * 1e3;

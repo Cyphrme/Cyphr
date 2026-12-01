@@ -15,19 +15,22 @@ use std::sync::{Arc, Mutex};
 use axum::http::StatusCode;
 use cyphr::replay::WireBundle;
 use cyphr_net::{
-    Anchor, ChannelBinding, ConnectError, Connector, HttpConnector, PatchEntry, PeerStanding,
-    PullPeer, Record, Request, pull,
+    Anchor, ChannelBinding, ConnectError, Connector, HttpConnector, PatchEntry, PeerAddr,
+    PeerStanding, PinnedPeer, Record, Request, pin, pull,
 };
+use cyphr_server::gossip::EngineStore;
 use cyphr_server::{AppState, build_router};
 
 mod common;
 
-use common::{envelope_payload, get_json, key_commit_by, keyless_server, load_pool, post_json};
+use common::{envelope_payload, get_json, key_commit_by, load_pool, post_json};
 
 const T: i64 = 1_700_500_000;
 
+/// The follower's clock: the wall clock, which a pinned peer's statements
+/// are dated by, long after any commit here.
 fn clock() -> i64 {
-    T + 10_000
+    cyphr::principal::system_clock()
 }
 
 /// What the follower asked the peer, and an optional edit of the
@@ -46,6 +49,10 @@ struct Watched {
     /// Entries appended to a whole-chain `/patch` answer, each a copy of
     /// its last at the next position: a peer claiming a longer chain.
     padding: usize,
+    /// How the peer's own server principal is named in a target (its `pg`
+    /// query value): what a pull reads to follow the peer's chain, which
+    /// the padding and the count of commits fetched are not about.
+    server: Option<String>,
 }
 
 impl Watched {
@@ -58,7 +65,23 @@ impl Watched {
             head_lie: None,
             search_lie: None,
             padding: 0,
+            server: None,
         }
+    }
+
+    /// This connector reaches the server whose own principal is `pg`.
+    fn serving(mut self, pg: &cyphr::PrincipalGenesis) -> Self {
+        self.server = Some(pg.to_string().replace(':', "%3A"));
+        self
+    }
+
+    fn reads_the_server_chain(&self, target: &str) -> bool {
+        self.server.as_deref().is_some_and(|s| target.contains(s))
+    }
+
+    fn forget_asked(&self) {
+        self.asked.lock().expect("asked").clear();
+        *self.fetched.lock().expect("fetched") = 0;
     }
 
     fn fetched(&self) -> usize {
@@ -82,9 +105,11 @@ impl Connector for Watched {
             .expect("asked")
             .push(request.target.clone());
         let mut body = self.inner.exchange(request).await?;
+        let own_chain = self.reads_the_server_chain(&request.target);
         if self.padding > 0
             && request.target.starts_with("/patch")
             && !request.target.contains("&from=")
+            && !own_chain
         {
             let mut json: serde_json::Value = serde_json::from_slice(&body).expect("json");
             let entries = json["payload"]["entries"].as_array_mut().expect("entries");
@@ -97,7 +122,7 @@ impl Connector for Watched {
             }
             body = serde_json::to_vec(&json).expect("json");
         }
-        if request.target.starts_with("/patch") {
+        if request.target.starts_with("/patch") && !own_chain {
             let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
             let entries = json["payload"]["entries"].as_array().map_or(0, Vec::len);
             *self.fetched.lock().expect("fetched") += entries;
@@ -199,7 +224,8 @@ async fn world(peer_line: &[&str]) -> (World, Vec<WireBundle>) {
         .await
         .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");
-    let (peer, dir) = keyless_server();
+    // Keyed, as every gossip peer is: a pull pins it first.
+    let (peer, _, dir) = common::attestor_server().await;
     let app = build_router(peer.clone());
     let (_, bundles) = line(&shared, peer_line, T + 1).await;
     for b in std::iter::once(&genesis).chain(&bundles) {
@@ -224,6 +250,38 @@ fn connector(w: &World) -> Watched {
     Watched::new(
         HttpConnector::with_client(w.peer.http_client.clone(), &w.url, true).expect("connector"),
     )
+    .serving(w.peer.principal.as_ref().expect("a keyed peer").pg())
+}
+
+/// The store a follower's pins are kept in: memory is fine, nothing here
+/// outlives the test.
+fn pin_store()
+-> EngineStore<cyphr_storage::blob::MemoryBlobStore, cyphr_storage::index::MemoryIndexer> {
+    EngineStore::new(Arc::new(cyphr_storage::engine::StorageEngine::new(
+        cyphr_storage::blob::MemoryBlobStore::new(),
+        cyphr_storage::index::MemoryIndexer::new(),
+    )))
+}
+
+/// Pin the peer `w` serves and pull from it through `c`, which counts and
+/// lies: a peer is pinned before it is asked anything, through a connector
+/// that does not lie or pad, and what a test counts is the pull.
+async fn pull_from(url: &str, record: &mut Record, c: &Watched) -> cyphr_net::PullReport {
+    let store = pin_store();
+    let honest = HttpConnector::with_client(reqwest::Client::new(), url, true).expect("connector");
+    let peer = pin(&PeerAddr(url.to_owned()), &honest, &store, clock)
+        .await
+        .expect("the keyed peer pins");
+    c.forget_asked();
+    pull(
+        record,
+        &[PinnedPeer {
+            peer: &peer,
+            connector: c,
+        }],
+        &store,
+    )
+    .await
 }
 
 fn only_standing(report: &cyphr_net::PullReport) -> &PeerStanding {
@@ -252,14 +310,7 @@ async fn a_fork_is_found_with_one_commit_fetched() {
     let before = record.tip().expect("tip");
 
     let c = connector(&w);
-    let report = pull(
-        &mut record,
-        &[PullPeer {
-            name: "b",
-            connector: &c,
-        }],
-    )
-    .await;
+    let report = pull_from(&w.url, &mut record, &c).await;
 
     assert!(
         matches!(only_standing(&report), PeerStanding::Forked),
@@ -302,11 +353,18 @@ async fn a_forked_peers_branch_is_handed_on_no_longer_than_ours() {
         let mut record = follower(&w.id, &held).await;
         let mut c = connector(&w);
         c.padding = padding;
-        let peers = [PullPeer {
-            name: "b",
+        let store = pin_store();
+        let honest =
+            HttpConnector::with_client(reqwest::Client::new(), &w.url, true).expect("connector");
+        let peer = pin(&PeerAddr(w.url.clone()), &honest, &store, clock)
+            .await
+            .expect("the keyed peer pins");
+        c.forget_asked();
+        let peers = [PinnedPeer {
+            peer: &peer,
             connector: &c,
         }];
-        let report = pull(&mut record, &peers).await;
+        let report = pull(&mut record, &peers, &store).await;
         assert!(
             matches!(only_standing(&report), PeerStanding::Forked),
             "{:?}",
@@ -314,7 +372,7 @@ async fn a_forked_peers_branch_is_handed_on_no_longer_than_ours() {
         );
         assert_eq!(report.forks.first().expect("a fork").height, 3);
         handed.push(
-            cyphr_net::branch_bundles(&record, &report, &peers)
+            cyphr_net::branch_bundles(&record, &report, &peers, &store)
                 .await
                 .len(),
         );
@@ -377,14 +435,7 @@ async fn an_honest_extension_pulls_only_the_new_commits() {
     let mut record = follower(&w.id, &[&w.genesis, &bundles[0]]).await;
 
     let c = connector(&w);
-    let report = pull(
-        &mut record,
-        &[PullPeer {
-            name: "b",
-            connector: &c,
-        }],
-    )
-    .await;
+    let report = pull_from(&w.url, &mut record, &c).await;
 
     assert!(
         matches!(only_standing(&report), PeerStanding::Extended { added: 2 }),
@@ -446,14 +497,7 @@ async fn a_lying_proof_never_changes_what_is_believed() {
         let mut c = connector(&w);
         c.lie = lie;
         c.head_lie = head_lie;
-        let report = pull(
-            &mut record,
-            &[PullPeer {
-                name: "b",
-                connector: &c,
-            }],
-        )
-        .await;
+        let report = pull_from(&w.url, &mut record, &c).await;
         let standing = only_standing(&report);
         assert!(
             matches!(standing, PeerStanding::Extended { added: 2 }),
@@ -470,14 +514,7 @@ async fn a_lying_proof_never_changes_what_is_believed() {
     let mut record = follower(&w.id, &[&w.genesis, &bundles[0]]).await;
     let mut c = connector(&w);
     c.head_lie = Some(|v| v["size"] = (v["size"].as_u64().expect("size") + 1).into());
-    let report = pull(
-        &mut record,
-        &[PullPeer {
-            name: "b",
-            connector: &c,
-        }],
-    )
-    .await;
+    let report = pull_from(&w.url, &mut record, &c).await;
     assert!(
         matches!(only_standing(&report), PeerStanding::Extended { added: 3 }),
         "a stated size: {:?}",
@@ -507,14 +544,7 @@ async fn a_forked_peer_cannot_hide_behind_a_fabricated_proof() {
         let mut record = follower(&w.id, &held).await;
         let mut c = connector(&w);
         c.head_lie = Some(lie);
-        let report = pull(
-            &mut record,
-            &[PullPeer {
-                name: "b",
-                connector: &c,
-            }],
-        )
-        .await;
+        let report = pull_from(&w.url, &mut record, &c).await;
         assert!(
             matches!(only_standing(&report), PeerStanding::Forked),
             "{:?}",
@@ -541,7 +571,8 @@ async fn an_unkept_principal_is_replayed_once_for_its_proofs() {
         .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");
     let (_, bundles) = line(&shared, &["key_a", "carol", "key_b"], T + 1).await;
-    let (first, dir) = keyless_server();
+    // Keyed, as every gossip peer is, and reopened keyed on the same key.
+    let (first, _, dir) = common::attestor_server().await;
     let app = build_router(first.clone());
     for b in std::iter::once(&genesis).chain(&bundles) {
         let (status, body) = post_json(app.clone(), "/push", common::push_body(&id, b)).await;
@@ -549,11 +580,19 @@ async fn an_unkept_principal_is_replayed_once_for_its_proofs() {
     }
     drop(app);
     drop(first);
-    let config = cyphr_server::config::ServerConfig {
-        data_dir: dir.path().to_path_buf(),
-        ..Default::default()
-    };
-    let again = Arc::new(AppState::new(config).expect("reopens"));
+    let key_path = dir.path().join("signing-key.json");
+    let mut again = common::keyed_appstate(&dir.path().join("data"), &key_path);
+    let identity = again.identity.clone().expect("keyed");
+    let sp = cyphr_server::auth::principal::ServerPrincipal::bootstrap(
+        &again.engine,
+        identity,
+        &key_path,
+        &again.config.data_dir,
+    )
+    .await
+    .expect("the server principal reloads");
+    again.principal = Some(Arc::new(sp));
+    let again = Arc::new(again);
     let app = build_router(again.clone());
     let q = id.to_string().replace(':', "%3A");
     let before = again.engine.commits_replayed();
@@ -575,16 +614,10 @@ async fn an_unkept_principal_is_replayed_once_for_its_proofs() {
     let url = serve(&again).await;
     let c = Watched::new(
         HttpConnector::with_client(again.http_client.clone(), &url, true).expect("connector"),
-    );
-    let mut record = follower(&id, &[&genesis, &bundles[0]]).await;
-    let report = pull(
-        &mut record,
-        &[PullPeer {
-            name: "b",
-            connector: &c,
-        }],
     )
-    .await;
+    .serving(again.principal.as_ref().expect("keyed").pg());
+    let mut record = follower(&id, &[&genesis, &bundles[0]]).await;
+    let report = pull_from(&url, &mut record, &c).await;
     assert!(
         matches!(only_standing(&report), PeerStanding::Extended { added: 2 }),
         "{:?}",
@@ -704,14 +737,7 @@ async fn an_inconsistent_search_answer_ends_the_search() {
         let mut record = follower(&w.id, &held).await;
         let mut c = connector(&w);
         c.search_lie = Some(lie);
-        let report = pull(
-            &mut record,
-            &[PullPeer {
-                name: "b",
-                connector: &c,
-            }],
-        )
-        .await;
+        let report = pull_from(&w.url, &mut record, &c).await;
         assert!(
             matches!(only_standing(&report), PeerStanding::Forked),
             "{what}: {:?}",

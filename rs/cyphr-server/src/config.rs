@@ -10,7 +10,6 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use cyphr::PrincipalGenesis;
 use serde::Deserialize;
 
 // ========================================================================
@@ -284,9 +283,10 @@ pub struct ServerConfig {
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GossipConfig {
-    /// The peers to pull from, each a base URL or a `{ url, pg }` table.
-    /// Empty (the default) keeps gossip off.
-    pub peers: Vec<PeerEntry>,
+    /// The peers to pull from, each a base URL dialled exactly as given.
+    /// A peer is pinned on first use: it answers `/server` as the principal
+    /// it is, and that is recorded. Empty (the default) keeps gossip off.
+    pub peers: Vec<String>,
 
     /// Whether a read of a principal this server does not hold fetches it
     /// from the peers. Unset, the mode decides ([`ServerConfig::fetches_on_read`]).
@@ -306,83 +306,6 @@ impl Default for GossipConfig {
             peers: Vec::new(),
             fetch_on_read: None,
             interval_secs: 60,
-        }
-    }
-}
-
-/// One configured gossip peer: a base URL dialled exactly as given, or a
-/// table that also names the Principal Genesis of the peer's server
-/// principal (the value its `GET /server` publishes). With a `pg` the peer's
-/// signed tip reports are checked against the keys of that principal's
-/// chain; without one they are not checked (R4: a verifier decides whose
-/// claims to accept).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(untagged)]
-pub enum PeerEntry {
-    /// A base URL.
-    Url(String),
-    /// A base URL and the PG of the peer's server principal.
-    Pinned {
-        /// The base URL.
-        url: String,
-        /// The Principal Genesis of the peer's server principal.
-        pg: PrincipalGenesis,
-    },
-}
-
-/// The table form of a peer, read by [`PeerEntry`]'s deserializer.
-#[derive(Deserialize)]
-struct PinnedPeer {
-    url: String,
-    pg: PrincipalGenesis,
-}
-
-impl<'de> Deserialize<'de> for PeerEntry {
-    /// A URL string or a `{ url, pg }` table. Not derived as untagged: an
-    /// untagged enum answers any failure with "did not match any variant",
-    /// which would hide why a `pg` was refused (an unlabelled one shows the
-    /// labelled form).
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visit;
-        impl<'de> serde::de::Visitor<'de> for Visit {
-            type Value = PeerEntry;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a peer URL or a { url, pg } table")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, url: &str) -> Result<PeerEntry, E> {
-                Ok(PeerEntry::Url(url.to_owned()))
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                map: A,
-            ) -> Result<PeerEntry, A::Error> {
-                let PinnedPeer { url, pg } =
-                    PinnedPeer::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
-                Ok(PeerEntry::Pinned { url, pg })
-            }
-        }
-        deserializer.deserialize_any(Visit)
-    }
-}
-
-impl PeerEntry {
-    /// The base URL.
-    #[must_use]
-    pub fn url(&self) -> &str {
-        match self {
-            Self::Url(url) | Self::Pinned { url, .. } => url,
-        }
-    }
-
-    /// The PG of the peer's server principal, when configured.
-    #[must_use]
-    pub fn pg(&self) -> Option<&PrincipalGenesis> {
-        match self {
-            Self::Url(_) => None,
-            Self::Pinned { pg, .. } => Some(pg),
         }
     }
 }
@@ -777,12 +700,7 @@ pub fn resolve_config(cli: &Cli) -> Result<ServerConfig, ConfigError> {
             config.session_ttl_secs = ttl;
         }
         if !args.gossip_peers.is_empty() {
-            config.gossip.peers = args
-                .gossip_peers
-                .iter()
-                .cloned()
-                .map(PeerEntry::Url)
-                .collect();
+            config.gossip.peers = args.gossip_peers.clone();
         }
         if let Some(on) = args.gossip_fetch_on_read {
             config.gossip.fetch_on_read = Some(on);
@@ -800,7 +718,7 @@ pub fn resolve_config(cli: &Cli) -> Result<ServerConfig, ConfigError> {
     if config.gossip.interval_secs == 0 {
         return Err(ConfigError::GossipIntervalZero);
     }
-    for url in config.gossip.peers.iter().map(PeerEntry::url) {
+    for url in &config.gossip.peers {
         cyphr_net::HttpConnector::check_url(url, config.allow_cleartext_upstream).map_err(
             |source| match source {
                 cyphr_net::ConnectError::CleartextRefused { host } => {
@@ -975,29 +893,22 @@ mod tests {
         );
     }
 
-    /// The `[gossip]` table takes a peer as a URL or as `{ url, pg }`, and
-    /// the mode sets whether a read fetches (on for a witness, off for a
-    /// service) unless `fetch_on_read` says otherwise. Scenario: an
-    /// operator's TOML file resolved against each mode.
+    /// The `[gossip]` table takes a peer as a URL, and the mode sets
+    /// whether a read fetches (on for a witness, off for a service) unless
+    /// `fetch_on_read` says otherwise. Scenario: an operator's TOML file
+    /// resolved against each mode.
     #[test]
-    fn peers_are_urls_or_pinned_tables_and_the_mode_sets_fetch_on_read() {
+    fn peers_are_urls_and_the_mode_sets_fetch_on_read() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let pg = format!("SHA-512:{}", "A".repeat(86));
-        let peers = format!(
-            "peers = [\"http://127.0.0.1:1\", {{ url = \"http://127.0.0.1:2\", pg = \"{pg}\" }}]"
-        );
+        let peers = "peers = [\"http://127.0.0.1:1\", \"http://127.0.0.1:2\"]";
         let resolve = |top: &str, gossip: &str| {
             let toml = format!("{top}\n[gossip]\n{gossip}\n{peers}\n");
             resolve_config(&parse_with_admission_table(tmp.path(), &toml)).expect("resolves")
         };
 
         let service = resolve("", "");
-        assert_eq!(service.gossip.peers[0].pg(), None);
-        assert_eq!(
-            service.gossip.peers[1].pg().map(ToString::to_string),
-            Some(pg.clone())
-        );
-        assert_eq!(service.gossip.peers[1].url(), "http://127.0.0.1:2");
+        assert_eq!(service.gossip.peers[0], "http://127.0.0.1:1");
+        assert_eq!(service.gossip.peers[1], "http://127.0.0.1:2");
         assert!(!service.fetches_on_read());
         assert!(resolve("mode = \"witness\"", "").fetches_on_read());
         assert!(!resolve("mode = \"witness\"", "fetch_on_read = false").fetches_on_read());

@@ -299,7 +299,7 @@ async fn a_witness_in_error_reaches_active_on_the_asserted_tip() {
         AppState::new(ServerConfig {
             mode: ServerMode::Witness,
             data_dir: wdir.path().join("data"),
-            gossip: common::pinned_gossip(instance.url().expect("url"), &astate),
+            gossip: common::plain_gossip(instance.url().expect("url")),
             ..Default::default()
         })
         .expect("witness"),

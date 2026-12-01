@@ -46,8 +46,14 @@ impl Adapter for ServerStore {
 // Item 2 of the test list: every function of the suite, over the disk.
 crate::store_conformance!(Disk::<ServerStore>(PhantomData));
 
+/// The statement a move rests on, as the store is handed it: opaque to it.
+const EVIDENCE: &[u8] = b"{}";
 const BASE: i64 = 1_700_010_000;
-const URLS: [&str; 3] = ["https://a.example", "https://b.example", "https://c.example"];
+const URLS: [&str; 3] = [
+    "https://a.example",
+    "https://b.example",
+    "https://c.example",
+];
 
 fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
@@ -59,7 +65,7 @@ fn rt() -> tokio::runtime::Runtime {
 /// Advance `url` to `to` from the position held, as the library does.
 async fn step(store: &impl VerifierStore, url: &str, to: &Pinned) -> Result<(), PinError> {
     let from = store.position(&to.pg).await.expect("reads");
-    store.advance(url, from.as_ref(), to).await
+    store.advance(url, from.as_ref(), to, EVIDENCE).await
 }
 
 /// One operation of the rebuild property: on principal `pg`, through `url`.
@@ -67,8 +73,15 @@ async fn step(store: &impl VerifierStore, url: &str, to: &Pinned) -> Result<(), 
 enum Op {
     /// Move to `rise` heights above the held one (0: the same height, so only
     /// the date moves), dated `dt` seconds later.
-    Advance { url: usize, pg: usize, rise: usize, dt: i64 },
-    Forget { url: usize },
+    Advance {
+        url: usize,
+        pg: usize,
+        rise: usize,
+        dt: i64,
+    },
+    Forget {
+        url: usize,
+    },
 }
 
 fn ops() -> impl Strategy<Value = Vec<Op>> {
@@ -94,7 +107,7 @@ proptest! {
     fn a_rebuild_from_blobs_gives_the_same_pins_and_positions(ops in ops()) {
         rt().block_on(async {
             let both = [Positions::build().await, Positions::build().await];
-            let mut store = Held::<ServerStore>::fresh();
+            let store = Held::<ServerStore>::fresh();
             // The model: the principal each URL is bound to, and for each
             // principal the date of the last advance that moved height or tip.
             let mut bound: [Option<usize>; 3] = [None; 3];
@@ -115,7 +128,7 @@ proptest! {
                         if held.as_ref().is_none_or(|h| h.height != to.height || h.tip != to.tip) {
                             moved_at[pg] = Some(to.latest_now);
                         }
-                        store.advance(URLS[url], held.as_ref(), &to).await.expect("advances");
+                        store.advance(URLS[url], held.as_ref(), &to, EVIDENCE).await.expect("advances");
                         bound[url] = Some(pg);
                     }
                 }
@@ -153,38 +166,69 @@ async fn a_won_advance_that_moves_the_position_adds_one_record() {
     let pos = Positions::build().await;
     let store = Held::<ServerStore>::fresh();
     let a = URLS[0];
-    step(&store, a, &pos.at(false, 2, BASE)).await.expect("first");
+    step(&store, a, &pos.at(false, 2, BASE))
+        .await
+        .expect("first");
     let settled = store.blob_count().await;
 
-    step(&store, a, &pos.at(false, 2, BASE + 30)).await.expect("date only");
-    assert_eq!(store.blob_count().await, settled, "a date alone is a row value, no blob");
+    step(&store, a, &pos.at(false, 2, BASE + 30))
+        .await
+        .expect("date only");
     assert_eq!(
-        store.position(&pos.pg).await.expect("reads").map(|p| p.latest_now),
+        store.blob_count().await,
+        settled,
+        "a date alone is a row value, no blob"
+    );
+    assert_eq!(
+        store
+            .position(&pos.pg)
+            .await
+            .expect("reads")
+            .map(|p| p.latest_now),
         Some(BASE + 30),
         "the row holds the date"
     );
 
-    step(&store, a, &pos.at(false, 3, BASE + 31)).await.expect("moves");
-    assert_eq!(store.blob_count().await, settled + 1, "a new height is one record");
+    step(&store, a, &pos.at(false, 3, BASE + 31))
+        .await
+        .expect("moves");
+    assert_eq!(
+        store.blob_count().await,
+        settled + 1,
+        "a new height is one record"
+    );
 
     let held = store.position(&pos.pg).await.expect("reads").expect("held");
     let stale = pos.at(false, 2, BASE);
     assert!(matches!(
-        store.advance(a, Some(&stale), &pos.at(false, 4, BASE + 32)).await,
+        store
+            .advance(a, Some(&stale), &pos.at(false, 4, BASE + 32), EVIDENCE)
+            .await,
         Err(PinError::Moved { .. })
     ));
-    assert_eq!(store.blob_count().await, settled + 1, "a refused call writes nothing");
+    assert_eq!(
+        store.blob_count().await,
+        settled + 1,
+        "a refused call writes nothing"
+    );
 
     let (x, y) = (pos.at(false, 4, BASE + 40), pos.at(true, 4, BASE + 40));
     let (rx, ry) = tokio::join!(
-        store.advance(URLS[1], Some(&held), &x),
-        store.advance(URLS[2], Some(&held), &y)
+        store.advance(URLS[1], Some(&held), &x, EVIDENCE),
+        store.advance(URLS[2], Some(&held), &y, EVIDENCE)
     );
-    assert_eq!([rx.is_ok(), ry.is_ok()].iter().filter(|w| **w).count(), 1, "one winner");
+    assert_eq!(
+        [rx.is_ok(), ry.is_ok()].iter().filter(|w| **w).count(),
+        1,
+        "one winner"
+    );
     // The winner's URL is newly bound, which is a pin record besides the
     // position record: count those, not more.
     let added = store.blob_count().await - (settled + 1);
-    assert!(added <= 2, "the winner's records only (position, pin); the loser none: {added}");
+    assert!(
+        added <= 2,
+        "the winner's records only (position, pin); the loser none: {added}"
+    );
     assert!(
         store.pinned(URLS[1]).await.expect("reads").is_some()
             != store.pinned(URLS[2]).await.expect("reads").is_some(),
@@ -204,7 +248,9 @@ async fn a_crash_between_the_blob_and_the_row_keeps_the_advance() {
     let pos = Positions::build().await;
     let snap = tempfile::tempdir().expect("tempdir");
     let store = Held::<ServerStore>::fresh();
-    step(&store, URLS[0], &pos.at(false, 2, BASE)).await.expect("first");
+    step(&store, URLS[0], &pos.at(false, 2, BASE))
+        .await
+        .expect("first");
     let store = store.restarted();
     store.index_snapshot(&snap.path().join("index"));
     let advanced = pos.at(false, 4, BASE + 10);
@@ -212,8 +258,22 @@ async fn a_crash_between_the_blob_and_the_row_keeps_the_advance() {
 
     let store = store.restarted_over(&snap.path().join("index"));
     let got = store.position(&pos.pg).await.expect("reads").expect("held");
-    assert_eq!((got.height, got.tip), (advanced.height, advanced.tip.clone()), "the advance");
-    assert_eq!(store.pinned(URLS[0]).await.expect("reads").map(|p| p.height), Some(4));
+    assert_eq!(
+        (got.height, got.tip.clone()),
+        (advanced.height, advanced.tip.clone()),
+        "the advance"
+    );
+    assert_eq!(
+        store
+            .pinned(URLS[0])
+            .await
+            .expect("reads")
+            .map(|p| p.height),
+        Some(4)
+    );
     let next = pos.at(false, 5, BASE + 20);
-    store.advance(URLS[0], Some(&got), &next).await.expect("and it moves on from there");
+    store
+        .advance(URLS[0], Some(&got), &next, EVIDENCE)
+        .await
+        .expect("and it moves on from there");
 }

@@ -630,7 +630,7 @@ impl RunningAuthority {
 
     /// As [`Self::pinned`], reached at `url` (a proxy in front of it).
     fn pinned_at(&self, url: &str) -> cyphr_server::config::GossipConfig {
-        common::pinned_gossip(url, &self.instance.state)
+        common::plain_gossip(url)
     }
 }
 
@@ -1117,8 +1117,7 @@ async fn witness_rejects_malformed_report_at_ingestion() {
     });
     let (mock_url, _mock) = spawn_fixed_authority(body).await;
 
-    let (witness_state, witness_app) =
-        witness_for(common::pinned_gossip(mock_url, &authority_state)).await;
+    let (witness_state, witness_app) = witness_for(common::plain_gossip(mock_url)).await;
     seed_server_chain(&witness_state, &authority_state).await;
 
     let (status, json) = get_json(witness_app, &format!("/tip?pg={principal}")).await;
@@ -2118,8 +2117,8 @@ async fn sync_converges_and_refuses_tampered_or_missigned() {
     );
 
     // 4. Signed by a key other than the configured server principal's.
-    let (other, _identity, _dir) = attestor_server().await;
-    let (w, _app) = witness_for(common::pinned_gossip(authority.url.clone(), &other)).await;
+    let (_other, _identity, _dir) = attestor_server().await;
+    let (w, _app) = witness_for(common::plain_gossip(authority.url.clone())).await;
     cyphr_server::gossip::fetch_from_peers(&w, &principal).await;
     assert!(
         w.engine.get_tip(&principal).await.unwrap().is_none(),

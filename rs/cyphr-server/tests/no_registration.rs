@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::auth::principal::ServerPrincipal;
-use cyphr_server::config::{GossipConfig, PeerEntry, ServerConfig};
+use cyphr_server::config::{GossipConfig, ServerConfig};
 use cyphr_server::{AppState, build_app_router};
 use test_fixtures::Pool;
 use tokio::net::TcpListener;
@@ -69,7 +69,7 @@ async fn register_route_is_gone_and_push_never_dials_out() {
         data_dir: dir.path().join("data"),
         signing_key_path: Some(key_path.clone()),
         gossip: GossipConfig {
-            peers: vec![PeerEntry::Url(peer_url.clone())],
+            peers: vec![peer_url.clone()],
             ..GossipConfig::default()
         },
         ..ServerConfig::default()

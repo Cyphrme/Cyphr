@@ -568,33 +568,11 @@ pub fn eve_revoke(rvk: i64) -> serde_json::Value {
     })
 }
 
-/// A gossip table naming one peer by URL alone: its reports are not
-/// checked.
+/// A gossip table naming one peer by URL alone: the peer is pinned on first
+/// use, so it must be a keyed server.
 pub fn plain_gossip(url: impl Into<String>) -> cyphr_server::config::GossipConfig {
     cyphr_server::config::GossipConfig {
-        peers: vec![cyphr_server::config::PeerEntry::Url(url.into())],
-        ..Default::default()
-    }
-}
-
-/// A gossip table naming `authority` as the one peer, with the PG of its
-/// server principal: its signed tip reports are checked against that
-/// principal's chain.
-pub fn pinned_gossip(
-    url: impl Into<String>,
-    authority: &AppState,
-) -> cyphr_server::config::GossipConfig {
-    let pg = authority
-        .principal
-        .as_ref()
-        .expect("the authority holds a server principal")
-        .pg()
-        .clone();
-    cyphr_server::config::GossipConfig {
-        peers: vec![cyphr_server::config::PeerEntry::Pinned {
-            url: url.into(),
-            pg,
-        }],
+        peers: vec![url.into()],
         ..Default::default()
     }
 }

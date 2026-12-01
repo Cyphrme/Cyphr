@@ -151,8 +151,14 @@ impl<A: Adapter> VerifierStore for Held<A> {
         self.adapter.position(pg).await
     }
 
-    async fn advance(&self, url: &str, from: Option<&Pinned>, to: &Pinned) -> Result<(), PinError> {
-        self.adapter.advance(url, from, to).await
+    async fn advance(
+        &self,
+        url: &str,
+        from: Option<&Pinned>,
+        to: &Pinned,
+        evidence: &[u8],
+    ) -> Result<(), PinError> {
+        self.adapter.advance(url, from, to, evidence).await
     }
 
     async fn forget(&self, url: &str) -> Result<(), PinError> {
@@ -181,8 +187,9 @@ impl<A: Adapter> VerifierStore for Held<A> {
         pg: &PrincipalGenesis,
         proof: &Resync,
         envelope: &[u8],
+        key: &cyphr::Key,
     ) -> Result<(), PinError> {
-        self.adapter.accept(pg, proof, envelope).await
+        self.adapter.accept(pg, proof, envelope, key).await
     }
 }
 
