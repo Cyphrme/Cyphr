@@ -11,22 +11,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr::revoke::Cutoff;
 use cyphr_net::gossip::{Peer, PeerAddr, PinError, PinStore, Pinned, PinnedPeer, pin};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, Request};
 
 use crate::common::*;
 
-/// An in-memory pin store with the contract the frame gives every store:
-/// a position per principal, shared by the URLs pinned to it, so after
-/// `record(a, p)` any URL `b` pinned to the same principal reads `p`;
-/// `forget(url)` removes the URL and leaves the principal's position. It
-/// keeps a log of every position recorded and can be made to fail, and its
-/// clones share state (a restarted process over the same records is
-/// [`MemPins::restarted`]).
+/// An in-memory pin store that meets the store contract the frame gives
+/// every store (the conformance suite in `store_conformance.rs` runs it): a
+/// position per principal, shared by the URLs pinned to it and moved only
+/// by a compare-and-set `advance`; key cutoffs, the earliest kept; the
+/// resync proofs a node accepted. It keeps a log of every position
+/// advanced to, can be made to fail, and its clones share state (a
+/// restarted process over the same records is [`MemPins::restarted`]).
+///
+/// Memory is fine for a test's fake; it is the production stores that must
+/// not be, which is what the conformance suite's restart items hold them to.
 #[derive(Default, Clone)]
 pub struct MemPins {
     urls: Arc<Mutex<BTreeMap<String, cyphr::PrincipalGenesis>>>,
     at: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, Pinned>>>,
+    deaths: Arc<Mutex<BTreeMap<String, Cutoff>>>,
+    proofs: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, Vec<serde_json::Value>>>>,
     log: Arc<Mutex<Vec<(u64, i64)>>>,
     fail_record: Arc<AtomicBool>,
     fail_read: Arc<AtomicBool>,
@@ -45,17 +51,17 @@ impl MemPins {
         at.get(&pg).map(|p| (p.height, p.latest_now))
     }
 
-    /// Every `(height, latest_now)` recorded, in order.
+    /// Every `(height, latest_now)` advanced to, in order.
     pub fn log(&self) -> Vec<(u64, i64)> {
         self.log.lock().expect("log").clone()
     }
 
-    /// Make `record` fail (or work again).
+    /// Make every write fail (or work again).
     pub fn fail_record(&self, fail: bool) {
         self.fail_record.store(fail, Ordering::SeqCst);
     }
 
-    /// Make `pinned` fail (or work again).
+    /// Make every read fail (or work again).
     pub fn fail_read(&self, fail: bool) {
         self.fail_read.store(fail, Ordering::SeqCst);
     }
@@ -66,18 +72,32 @@ impl MemPins {
         Self {
             urls: Arc::new(Mutex::new(self.urls.lock().expect("urls").clone())),
             at: Arc::new(Mutex::new(self.at.lock().expect("at").clone())),
+            deaths: Arc::new(Mutex::new(self.deaths.lock().expect("deaths").clone())),
+            proofs: Arc::new(Mutex::new(self.proofs.lock().expect("proofs").clone())),
             log: self.log.clone(),
             fail_record: self.fail_record.clone(),
             fail_read: self.fail_read.clone(),
         }
     }
+
+    fn readable(&self) -> Result<(), PinError> {
+        if self.fail_read.load(Ordering::SeqCst) {
+            return Err(PinError::Store("disk gone".to_owned()));
+        }
+        Ok(())
+    }
+
+    fn writable(&self) -> Result<(), PinError> {
+        if self.fail_record.load(Ordering::SeqCst) {
+            return Err(PinError::Store("disk gone".to_owned()));
+        }
+        Ok(())
+    }
 }
 
 impl PinStore for MemPins {
     async fn pinned(&self, url: &str) -> Result<Option<Pinned>, PinError> {
-        if self.fail_read.load(Ordering::SeqCst) {
-            return Err(PinError::Store("disk gone".to_owned()));
-        }
+        self.readable()?;
         let urls = self.urls.lock().expect("urls");
         Ok(urls
             .get(url)
@@ -85,59 +105,82 @@ impl PinStore for MemPins {
     }
 
     async fn position(&self, pg: &cyphr::PrincipalGenesis) -> Result<Option<Pinned>, PinError> {
-        if self.fail_read.load(Ordering::SeqCst) {
-            return Err(PinError::Store("disk gone".to_owned()));
-        }
+        self.readable()?;
         Ok(self.at.lock().expect("at").get(pg).cloned())
     }
 
-    async fn record(&self, url: &str, pinned: &Pinned) -> Result<(), PinError> {
-        if self.fail_record.load(Ordering::SeqCst) {
-            return Err(PinError::Store("disk gone".to_owned()));
-        }
+    async fn advance(
+        &self,
+        url: &str,
+        from: Option<&Pinned>,
+        to: &Pinned,
+    ) -> Result<(), PinError> {
+        self.writable()?;
         let mut at = self.at.lock().expect("at");
-        // A position only ever moves forward: the one rule, whichever URL
-        // writes it and however two calls interleave.
-        if let Some(held) = at.get(&pinned.pg) {
-            let url = url.to_owned();
-            if pinned.height < held.height {
-                return Err(PinError::RolledBack {
-                    url,
-                    held: held.height,
-                    offered: pinned.height,
-                });
-            }
-            if pinned.height == held.height && pinned.tip != held.tip {
-                return Err(PinError::Diverged {
-                    url,
-                    at: held.height.saturating_sub(1),
-                });
-            }
-            if pinned.latest_now < held.latest_now {
-                return Err(PinError::Stale {
-                    url,
-                    latest: held.latest_now,
-                    offered: pinned.latest_now,
-                });
-            }
+        // Compare and set, and nothing else: the store holds no chain, so
+        // it does not judge heights or tips, only that the position is
+        // still the one the caller checked.
+        if at.get(&to.pg) != from {
+            return Err(PinError::Moved {
+                url: url.to_owned(),
+            });
         }
-        at.insert(pinned.pg.clone(), pinned.clone());
+        at.insert(to.pg.clone(), to.clone());
         self.urls
             .lock()
             .expect("urls")
-            .insert(url.to_owned(), pinned.pg.clone());
+            .insert(url.to_owned(), to.pg.clone());
         self.log
             .lock()
             .expect("log")
-            .push((pinned.height, pinned.latest_now));
+            .push((to.height, to.latest_now));
         Ok(())
     }
 
     async fn forget(&self, url: &str) -> Result<(), PinError> {
-        if self.fail_record.load(Ordering::SeqCst) {
-            return Err(PinError::Store("disk gone".to_owned()));
-        }
+        self.writable()?;
         self.urls.lock().expect("urls").remove(url);
+        Ok(())
+    }
+
+    async fn cutoff(&self, tmb: &coz::Thumbprint) -> Result<Option<Cutoff>, PinError> {
+        self.readable()?;
+        Ok(self.deaths.lock().expect("deaths").get(&tmb.to_b64()).copied())
+    }
+
+    async fn note_death(&self, tmb: &coz::Thumbprint, cutoff: Cutoff) -> Result<(), PinError> {
+        self.writable()?;
+        let mut deaths = self.deaths.lock().expect("deaths");
+        let kept = deaths.entry(tmb.to_b64()).or_insert(cutoff);
+        *kept = kept.earliest(cutoff);
+        Ok(())
+    }
+
+    async fn accepted(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+    ) -> Result<Vec<serde_json::Value>, PinError> {
+        self.readable()?;
+        Ok(self
+            .proofs
+            .lock()
+            .expect("proofs")
+            .get(pg)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn accept(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+        proof: &serde_json::Value,
+    ) -> Result<(), PinError> {
+        self.writable()?;
+        let mut proofs = self.proofs.lock().expect("proofs");
+        let held = proofs.entry(pg.clone()).or_default();
+        if !held.contains(proof) {
+            held.push(proof.clone());
+        }
         Ok(())
     }
 }
