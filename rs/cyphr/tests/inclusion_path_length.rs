@@ -123,13 +123,17 @@ async fn prefix_steps_do_not_prove_a_bundle_never_committed() {
     let rb = verify(&anchor, &forge(0, &czd_c), 2, &only_mut);
     println!("forgery B (bundle [[key/create]] at index 1): {rb:?}");
 
-    // Refused for the reason the regression is about: the claimed bundle
-    // is not the leaf at that index. Any other refusal (a framing or
-    // arrow failure) would mean the prefix steps were stopped by luck.
+    // Both bundles lack a mutation transaction or a commit transaction, so
+    // the commit-shape rule now refuses them before any hashing (a framing
+    // refusal); before it, they were refused as a leaf mismatch. Any other
+    // refusal, or an acceptance, would mean the prefix steps got through.
+    // The prefix-step rule itself is pinned at the verifier by the
+    // path-length and no-collapse suites.
     for (name, r) in [("A", ra), ("B", rb)] {
         match r {
             Err(e @ ProofError::Refuted(_)) if matches!(e.cause(), Cause::Mismatch(_)) => {},
-            other => panic!("forgery {name} not refused as a leaf mismatch: {other:?}"),
+            Err(e @ ProofError::Malformed(_)) if matches!(e.cause(), Cause::Framing(_)) => {},
+            other => panic!("forgery {name} not refused as a mismatch or by shape: {other:?}"),
         }
     }
 }
