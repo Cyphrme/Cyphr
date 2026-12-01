@@ -26,6 +26,7 @@ mod read;
 mod rebuild;
 mod records;
 mod resync;
+mod verifier;
 
 use std::sync::Arc;
 
@@ -65,11 +66,13 @@ use rebuild::HealGate;
 pub use rebuild::{QuarantineReason, QuarantinedManifest, RebuildReport};
 use records::*;
 pub use records::{
-    ACTION_MANIFEST_PREFIX, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX, RESYNC_RECORD_PREFIX,
-    REVOKE_RECORD_PREFIX,
+    ACTION_MANIFEST_PREFIX, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX, PIN_RECORD_PREFIX,
+    POSITION_RECORD_PREFIX, RESYNC_RECORD_PREFIX, REVOKE_RECORD_PREFIX,
 };
 use resync::Asserted;
 pub use resync::{HeldResync, ResyncReceipt};
+use verifier::VerifierRows;
+pub use verifier::{Advance, HeldPosition};
 
 use crate::KeyEntry;
 use crate::blob::{Blake3Hash, BlobStore};
