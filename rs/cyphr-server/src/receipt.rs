@@ -22,7 +22,9 @@ use cyphr::signer::{SignerError, SoftwareSigner};
 use cyphr::state::TaggedDigest;
 // The canonical report parse lives in the network library; this re-export
 // keeps `receipt::TipReport` one type, not two.
-pub use cyphr_net::{COMMIT_RECEIPT_TYP, HELD_REPORT_TYP, TIP_REPORT_TYP, TipReport};
+pub use cyphr_net::{
+    COMMIT_RECEIPT_TYP, HELD_REPORT_TYP, SERVER_REPORT_TYP, TIP_REPORT_TYP, TipReport,
+};
 use serde_json::Value;
 
 use crate::auth::ServerIdentity;
@@ -207,6 +209,28 @@ pub async fn tip_report(
             ("commit_count", Value::from(commit_count)),
             ("last_updated", Value::from(last_updated)),
         ],
+    )
+    .await
+}
+
+/// Compose and sign the statement `/server` carries: the one claim it makes
+/// is the principal the server speaks for. A peer learns its pin from it,
+/// so it is signed by a key of that principal's chain and says nothing
+/// else; the genesis key hint travels beside it, outside the signature.
+///
+/// # Errors
+///
+/// As [`commit_receipt`].
+pub async fn server_report(
+    signer: &dyn ReceiptSigner,
+    now: i64,
+    pg: &PrincipalGenesis,
+) -> Result<coz::CozJson, ReceiptError> {
+    sign_statement(
+        signer,
+        now,
+        SERVER_REPORT_TYP,
+        [("pg", Value::String(pg.to_string()))],
     )
     .await
 }
