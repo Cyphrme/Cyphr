@@ -1218,13 +1218,7 @@ pub async fn push(
     })?;
     let signer = state.attestor_signer();
     let (envelope, receipt_unavailable) =
-        push_response(
-            &result,
-            tip,
-            crate::auth::dated_after(tip.last_updated),
-            signer.as_deref(),
-        )
-        .await;
+        push_response(&result, tip, crate::auth::server_now(), signer.as_deref()).await;
     if let Some(reason) = receipt_unavailable {
         tracing::error!(
             principal = %result.principal_id,
