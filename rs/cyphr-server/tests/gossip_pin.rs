@@ -260,12 +260,16 @@ async fn a_peer_that_changes_principal_is_refused_and_nothing_is_ingested() {
     log();
     let r = rig().await;
     let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().expect("dir")).collect();
-    let (_, app_a) = keyless_holding(dirs[0].path(), &[r.genesis_only.clone()]).await;
+    let (_, app_a) = keyless_holding(dirs[0].path(), std::slice::from_ref(&r.genesis_only)).await;
     let (peer_b, app_b) =
         keyless_holding(dirs[1].path(), &[r.genesis_only.clone(), r.both.clone()]).await;
     let (first, second) = (
-        Box::leak(Box::new(Signed::new(Box::leak(Box::new(RouterConnector(app_a)))).await)),
-        Box::leak(Box::new(Signed::new(Box::leak(Box::new(RouterConnector(app_b)))).await)),
+        Box::leak(Box::new(
+            Signed::new(Box::leak(Box::new(RouterConnector(app_a)))).await,
+        )),
+        Box::leak(Box::new(
+            Signed::new(Box::leak(Box::new(RouterConnector(app_b)))).await,
+        )),
     );
     assert_ne!(first.pg(), second.pg(), "two principals");
     for f in [&*first, &*second] {
@@ -277,25 +281,39 @@ async fn a_peer_that_changes_principal_is_refused_and_nothing_is_ingested() {
     });
     let url = serve(switch.clone()).await;
 
-    let tip_b = tip(&peer_b, &r.id).await.expect("peer b holds the principal");
-    let state = follower(dirs[2].path(), &url, &[r.genesis_only.clone()]).await;
+    let tip_b = tip(&peer_b, &r.id)
+        .await
+        .expect("peer b holds the principal");
+    let state = follower(dirs[2].path(), &url, std::slice::from_ref(&r.genesis_only)).await;
     let before = tip(&state, &r.id).await;
     let _timer = cyphr_server::gossip::spawn(&state).expect("a peer is configured");
     after_rounds(&state, 1).await;
-    assert_eq!(tip(&state, &r.id).await, before, "the first peer holds no more");
+    assert_eq!(
+        tip(&state, &r.id).await,
+        before,
+        "the first peer holds no more"
+    );
 
     switch.current.store(1, Ordering::SeqCst);
     after_rounds(&state, 3).await;
-    assert_eq!(tip(&state, &r.id).await, before, "nothing ingested from the new principal");
+    assert_eq!(
+        tip(&state, &r.id).await,
+        before,
+        "nothing ingested from the new principal"
+    );
     assert!(
         !errors_naming(&url, "is not the principal pinned").is_empty(),
         "the refusal is an error-level line naming the URL"
     );
 
-    let fresh = follower(dirs[3].path(), &url, &[r.genesis_only.clone()]).await;
+    let fresh = follower(dirs[3].path(), &url, std::slice::from_ref(&r.genesis_only)).await;
     let _timer = cyphr_server::gossip::spawn(&fresh).expect("a peer is configured");
     after_rounds(&fresh, 2).await;
-    assert_eq!(tip(&fresh, &r.id).await, Some(tip_b), "a verifier with no pin takes it");
+    assert_eq!(
+        tip(&fresh, &r.id).await,
+        Some(tip_b),
+        "a verifier with no pin takes it"
+    );
 }
 
 /// A peer serving a chain shorter than the position pinned is `RolledBack`:
@@ -305,7 +323,7 @@ async fn a_peer_serving_a_rolled_back_chain_is_refused_and_nothing_is_ingested()
     log();
     let r = rig().await;
     let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().expect("dir")).collect();
-    let (_, app_a) = keyless_holding(dirs[0].path(), &[r.genesis_only.clone()]).await;
+    let (_, app_a) = keyless_holding(dirs[0].path(), std::slice::from_ref(&r.genesis_only)).await;
     let (_, app_b) =
         keyless_holding(dirs[1].path(), &[r.genesis_only.clone(), r.both.clone()]).await;
     let (genesis, device) = (kp(), kp());
@@ -334,14 +352,18 @@ async fn a_peer_serving_a_rolled_back_chain_is_refused_and_nothing_is_ingested()
     });
     let url = serve(switch.clone()).await;
 
-    let state = follower(dirs[2].path(), &url, &[r.genesis_only.clone()]).await;
+    let state = follower(dirs[2].path(), &url, std::slice::from_ref(&r.genesis_only)).await;
     let before = tip(&state, &r.id).await;
     let _timer = cyphr_server::gossip::spawn(&state).expect("a peer is configured");
     after_rounds(&state, 1).await;
 
     switch.current.store(1, Ordering::SeqCst);
     after_rounds(&state, 3).await;
-    assert_eq!(tip(&state, &r.id).await, before, "nothing ingested from a rolled-back peer");
+    assert_eq!(
+        tip(&state, &r.id).await,
+        before,
+        "nothing ingested from a rolled-back peer"
+    );
     assert!(
         !errors_naming(&url, "fewer than the").is_empty(),
         "the refusal is an error-level line naming the URL"

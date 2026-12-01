@@ -32,13 +32,25 @@ fn login_prints_tmb_and_no_key() {
     let signer = format!("--signer={}", common::tmb(&id));
     let ident = format!("--identity={id}");
 
-    let signed = a.setup(&["login", &ident, &signer, "--audience=svc.example", "--sign-only"]);
+    let signed = a.setup(&[
+        "login",
+        &ident,
+        &signer,
+        "--audience=svc.example",
+        "--sign-only",
+    ]);
     let peer = format!("--peer={}", server.url);
     let posted = a.setup(&["login", &ident, &signer, "--audience=svc.example", &peer]);
     for (form, out) in [("--sign-only", &signed), ("--peer", &posted)] {
         assert!(out.get("key").is_none(), "{form} prints no `key`: {out}");
-        let tmb = out["tmb"].as_str().unwrap_or_else(|| panic!("{form} prints `tmb`: {out}"));
-        assert_eq!(common::tmb(tmb), common::tmb(&id), "{form}: the signing key");
+        let tmb = out["tmb"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{form} prints `tmb`: {out}"));
+        assert_eq!(
+            common::tmb(tmb),
+            common::tmb(&id),
+            "{form}: the signing key"
+        );
     }
 }
 
@@ -86,21 +98,38 @@ fn a_pairing_request_carries_keys_of_exactly_one() {
     let good = request(&phone, &laptop, &pr, "good.json");
     let v: Value = serde_json::from_slice(&std::fs::read(&good).expect("read")).expect("json");
     assert!(v.get("key").is_none(), "the request has no `key`: {v}");
-    assert_eq!(v["keys"].as_array().map(Vec::len), Some(1), "one disclosed key: {v}");
+    assert_eq!(
+        v["keys"].as_array().map(Vec::len),
+        Some(1),
+        "one disclosed key: {v}"
+    );
 
     let before = laptop.commit_count(&pr);
-    let variants: [(&str, Box<dyn Fn(&mut Value)>); 4] = [
-        ("key", Box::new(|v| {
-            let one = v["keys"][0].clone();
-            v.as_object_mut().expect("object").remove("keys");
-            v["key"] = one;
-        })),
-        ("key and keys", Box::new(|v| v["key"] = v["keys"][0].clone())),
-        ("keys of none", Box::new(|v| v["keys"] = Value::Array(vec![]))),
-        ("keys of two", Box::new(|v| {
-            let one = v["keys"][0].clone();
-            v["keys"] = Value::Array(vec![one.clone(), one]);
-        })),
+    type Change = Box<dyn Fn(&mut Value)>;
+    let variants: [(&str, Change); 4] = [
+        (
+            "key",
+            Box::new(|v| {
+                let one = v["keys"][0].clone();
+                v.as_object_mut().expect("object").remove("keys");
+                v["key"] = one;
+            }),
+        ),
+        (
+            "key and keys",
+            Box::new(|v| v["key"] = v["keys"][0].clone()),
+        ),
+        (
+            "keys of none",
+            Box::new(|v| v["keys"] = Value::Array(vec![])),
+        ),
+        (
+            "keys of two",
+            Box::new(|v| {
+                let one = v["keys"][0].clone();
+                v["keys"] = Value::Array(vec![one.clone(), one]);
+            }),
+        ),
     ];
     for (i, (what, change)) in variants.iter().enumerate() {
         let file = request(&phone, &laptop, &pr, &format!("variant{i}.json"));
@@ -137,7 +166,11 @@ fn parses_as_labelled(printed: &str, from: &str) {
     let parsed: TaggedDigest = printed
         .parse()
         .unwrap_or_else(|e| panic!("{from} printed `{printed}`, not `ALG:digest`: {e}"));
-    assert_eq!(parsed.to_string(), printed, "{from}: the spelling is canonical");
+    assert_eq!(
+        parsed.to_string(),
+        printed,
+        "{from}: the spelling is canonical"
+    );
 }
 
 /// Run `args` as the table form and return the first word of each line the
@@ -153,7 +186,11 @@ fn table_thumbprints(user: &User, args: &[&str]) -> Vec<String> {
         .args(args)
         .output()
         .expect("running cyphr");
-    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| {
@@ -161,7 +198,10 @@ fn table_thumbprints(user: &User, args: &[&str]) -> Vec<String> {
             let by_label = ["tmb: ", "key: ", "signed by: ", "old key: ", "new key: "]
                 .iter()
                 .find_map(|p| t.strip_prefix(p));
-            let by_listing = t.split_once(" (").filter(|_| t.ends_with(']')).map(|(w, _)| w);
+            let by_listing = t
+                .split_once(" (")
+                .filter(|_| t.ends_with(']'))
+                .map(|(w, _)| w);
             by_label.or(by_listing).map(str::to_owned)
         })
         .collect()
@@ -197,8 +237,13 @@ fn every_thumbprint_the_cli_prints_is_alg_colon_digest() {
         let mut asked = Vec::new();
         let file_arg = format!("--file={}", file.display());
         thumbprints(&a.setup(&["key", "request", &ident, &file_arg]), &mut asked);
-        assert!(!asked.is_empty(), "{algo} key request printed no thumbprint");
-        asked.iter().for_each(|t| parses_as_labelled(t, &format!("{algo} key request")));
+        assert!(
+            !asked.is_empty(),
+            "{algo} key request printed no thumbprint"
+        );
+        asked
+            .iter()
+            .for_each(|t| parses_as_labelled(t, &format!("{algo} key request")));
         let table_commands: [&[&str]; 3] = [
             &["key", "generate", "--algo", algo],
             &["key", "list", &ident],
@@ -206,7 +251,10 @@ fn every_thumbprint_the_cli_prints_is_alg_colon_digest() {
         ];
         for args in table_commands {
             let found = table_thumbprints(&a, args);
-            assert!(!found.is_empty(), "{algo} table {args:?} printed no thumbprint");
+            assert!(
+                !found.is_empty(),
+                "{algo} table {args:?} printed no thumbprint"
+            );
             for t in &found {
                 parses_as_labelled(t, &format!("{algo} table {args:?}"));
             }

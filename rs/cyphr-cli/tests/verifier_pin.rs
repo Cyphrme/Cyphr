@@ -52,7 +52,10 @@ fn forward(inbound: TcpStream, to: &str) {
     let Ok(outbound) = TcpStream::connect(to) else {
         return;
     };
-    let (mut a_in, mut a_out) = (inbound.try_clone().expect("clone"), outbound.try_clone().expect("clone"));
+    let (mut a_in, mut a_out) = (
+        inbound.try_clone().expect("clone"),
+        outbound.try_clone().expect("clone"),
+    );
     let up = std::thread::spawn(move || {
         let _ = std::io::copy(&mut a_in, &mut a_out);
         let _ = a_out.shutdown(std::net::Shutdown::Write);
@@ -87,7 +90,10 @@ fn pg_of(server: &Server) -> String {
 /// genesis.
 #[test]
 fn a_url_that_changes_principal_fails_the_verify_and_names_both() {
-    let (first, second) = (Server::start_keyed("a.example"), Server::start_keyed("b.example"));
+    let (first, second) = (
+        Server::start_keyed("a.example"),
+        Server::start_keyed("b.example"),
+    );
     let (recorded, offered) = (pg_of(&first), pg_of(&second));
     assert_ne!(recorded, offered, "two servers, two principals");
 
@@ -108,13 +114,20 @@ fn a_url_that_changes_principal_fails_the_verify_and_names_both() {
 
     proxy.aim_at(&second);
     let changed = a.run(&args);
-    assert!(!changed.ok, "an identity change exits non-zero: {}", changed.stdout);
+    assert!(
+        !changed.ok,
+        "an identity change exits non-zero: {}",
+        changed.stdout
+    );
     let said = format!("{}{}", changed.stderr, changed.stdout);
     for (what, text) in [
         ("the URL", proxy.url.as_str()),
         ("the recorded genesis", recorded.as_str()),
         ("the offered genesis", offered.as_str()),
     ] {
-        assert!(said.contains(text), "the error names {what} ({text}): {said}");
+        assert!(
+            said.contains(text),
+            "the error names {what} ({text}): {said}"
+        );
     }
 }

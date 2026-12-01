@@ -111,7 +111,12 @@ async fn keyed(mode: ServerMode) -> (Arc<AppState>, tempfile::TempDir) {
 
 async fn statement_is_signed_by_the_genesis_stated(mode: ServerMode) {
     let (state, _dir) = keyed(mode).await;
-    let pg = state.principal.as_ref().expect("principal").pg().to_string();
+    let pg = state
+        .principal
+        .as_ref()
+        .expect("principal")
+        .pg()
+        .to_string();
     let app = build_router(state.clone());
     let (_, body) = get_json(app.clone(), "/server").await;
 
@@ -119,7 +124,10 @@ async fn statement_is_signed_by_the_genesis_stated(mode: ServerMode) {
     let pay = &body["statement"]["coz"]["pay"];
     assert_eq!(pay["typ"], "cyphr-server/receipt/server", "{body}");
     assert_eq!(pay["pg"], pg, "the statement's pg is the server's: {body}");
-    assert!(pay.get("genesis").is_none(), "the hint is outside the signature: {body}");
+    assert!(
+        pay.get("genesis").is_none(),
+        "the hint is outside the signature: {body}"
+    );
 
     let genesis = &body["payload"]["genesis"];
     for field in ["alg", "pub", "tmb", "first_seen"] {
@@ -134,9 +142,14 @@ async fn statement_is_signed_by_the_genesis_stated(mode: ServerMode) {
     );
 
     let store = MemPins::default();
-    let peer = pin(&PeerAddr("https://server.example".into()), &RouterConnector(app), &store, wall_clock)
-        .await
-        .expect("pin against the running server succeeds");
+    let peer = pin(
+        &PeerAddr("https://server.example".into()),
+        &RouterConnector(app),
+        &store,
+        wall_clock,
+    )
+    .await
+    .expect("pin against the running server succeeds");
     assert_eq!(peer.pg.to_string(), pg);
 }
 

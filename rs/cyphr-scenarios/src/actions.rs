@@ -372,6 +372,105 @@ pub struct RelyingParty<'h> {
 struct Enrolled {
     party: cyphr_net::RelyingParty,
     peers: Vec<String>,
+    /// What the relying party has pinned and verified, kept across pulls.
+    store: ScenarioStore,
+}
+
+/// A relying party's verifier state for a scenario: in memory, since a
+/// scenario's relying party lives as long as its run.
+#[derive(Default)]
+pub struct ScenarioStore {
+    urls: std::sync::Mutex<std::collections::HashMap<String, cyphr::PrincipalGenesis>>,
+    at: std::sync::Mutex<std::collections::HashMap<cyphr::PrincipalGenesis, cyphr_net::Pinned>>,
+    deaths: std::sync::Mutex<std::collections::HashMap<String, cyphr::revoke::Cutoff>>,
+    proofs: std::sync::Mutex<
+        std::collections::HashMap<cyphr::PrincipalGenesis, Vec<cyphr::resync::Resync>>,
+    >,
+}
+
+fn held<T>(m: &std::sync::Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, cyphr_net::PinError> {
+    m.lock()
+        .map_err(|e| cyphr_net::PinError::Store(e.to_string()))
+}
+
+impl cyphr_net::VerifierStore for ScenarioStore {
+    async fn pinned(&self, url: &str) -> Result<Option<cyphr_net::Pinned>, cyphr_net::PinError> {
+        let urls = held(&self.urls)?;
+        Ok(urls
+            .get(url)
+            .and_then(|pg| held(&self.at).ok()?.get(pg).cloned()))
+    }
+
+    async fn position(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+    ) -> Result<Option<cyphr_net::Pinned>, cyphr_net::PinError> {
+        Ok(held(&self.at)?.get(pg).cloned())
+    }
+
+    async fn advance(
+        &self,
+        url: &str,
+        from: Option<&cyphr_net::Pinned>,
+        to: &cyphr_net::Pinned,
+        _evidence: &[u8],
+    ) -> Result<(), cyphr_net::PinError> {
+        let mut at = held(&self.at)?;
+        if at.get(&to.pg) != from {
+            return Err(cyphr_net::PinError::Moved {
+                url: url.to_owned(),
+            });
+        }
+        at.insert(to.pg.clone(), to.clone());
+        held(&self.urls)?.insert(url.to_owned(), to.pg.clone());
+        Ok(())
+    }
+
+    async fn forget(&self, url: &str) -> Result<(), cyphr_net::PinError> {
+        held(&self.urls)?.remove(url);
+        Ok(())
+    }
+
+    async fn cutoff(
+        &self,
+        tmb: &coz::Thumbprint,
+    ) -> Result<Option<cyphr::revoke::Cutoff>, cyphr_net::PinError> {
+        Ok(held(&self.deaths)?.get(&tmb.to_b64()).copied())
+    }
+
+    async fn note_death(
+        &self,
+        tmb: &coz::Thumbprint,
+        cutoff: cyphr::revoke::Cutoff,
+        _envelope: &[u8],
+    ) -> Result<(), cyphr_net::PinError> {
+        let mut deaths = held(&self.deaths)?;
+        let kept = deaths.entry(tmb.to_b64()).or_insert(cutoff);
+        *kept = kept.earliest(cutoff);
+        Ok(())
+    }
+
+    async fn accepted(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+    ) -> Result<Vec<cyphr::resync::Resync>, cyphr_net::PinError> {
+        Ok(held(&self.proofs)?.get(pg).cloned().unwrap_or_default())
+    }
+
+    async fn accept(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+        proof: &cyphr::resync::Resync,
+        _envelope: &[u8],
+        _key: &cyphr::Key,
+    ) -> Result<(), cyphr_net::PinError> {
+        let mut proofs = held(&self.proofs)?;
+        let kept = proofs.entry(pg.clone()).or_default();
+        if !kept.contains(proof) {
+            kept.push(proof.clone());
+        }
+        Ok(())
+    }
 }
 
 /// One person's device: a `cyphr` CLI store plus keystore, and a node name
@@ -1417,6 +1516,7 @@ impl Client<'_> {
                     cyphr::principal::system_clock,
                 ),
                 peers: self.known(&p),
+                store: ScenarioStore::default(),
             });
         }
         let enrolled = guard.as_mut().expect("enrolled above");
@@ -1620,11 +1720,30 @@ impl RelyingParty<'_> {
             .map_err(|e| ActionError::Failed(format!("relying party to `{peer}`: {e}")))?;
             connectors.push((peer.clone(), c));
         }
-        let peers: Vec<_> = connectors
+        // Each peer is pinned first, as the principal it answers `/server`
+        // as; one that cannot be pinned is skipped, as a failed peer is.
+        let mut pinned = Vec::new();
+        for (name, connector) in &connectors {
+            match cyphr_net::pin(
+                &cyphr_net::PeerAddr(name.clone()),
+                connector,
+                &enrolled.store,
+                cyphr::principal::system_clock,
+            )
+            .await
+            {
+                Ok(peer) => pinned.push((peer, connector)),
+                Err(e) => eprintln!("relying party: peer {name} not pinned: {e}"),
+            }
+        }
+        let peers: Vec<_> = pinned
             .iter()
-            .map(|(name, connector)| cyphr_net::PullPeer { name, connector })
+            .map(|(peer, connector)| cyphr_net::PinnedPeer {
+                peer,
+                connector: *connector,
+            })
             .collect();
-        enrolled.party.refresh(&peers).await;
+        enrolled.party.refresh(&peers, &enrolled.store).await;
         Ok(())
     }
 

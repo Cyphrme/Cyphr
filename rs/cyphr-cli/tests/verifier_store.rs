@@ -91,7 +91,10 @@ async fn a_revoke_in_a_bundle_is_honoured_after_the_cutoffs_are_loaded() {
         fresh.authorizes(&g.tmb, rig_clock()),
         "a record that has loaded nothing knows nothing of the revoke"
     );
-    fresh.load_cutoffs(&store).await.expect("a healthy store reads");
+    fresh
+        .load_cutoffs(&store)
+        .await
+        .expect("a healthy store reads");
     assert!(
         !fresh.authorizes(&g.tmb, rig_clock()),
         "after load_cutoffs the revoke is honoured"
@@ -110,11 +113,25 @@ async fn a_failed_store_write_is_an_error_and_notes_no_cutoff() {
     let g = kp();
     let (_, bundle) = record_and_revoke_bundle(&g).await;
     let store = Held::<CliStore>::fresh();
-    store.dirs.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    store
+        .dirs
+        .down
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let mut importer =
         Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
     let outcome = import_bundle(&mut importer, &bundle, &store).await;
-    assert!(matches!(outcome, Err(PinError::Store(_))), "{:?}", outcome.map(drop));
-    store.dirs.down.store(false, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(store.cutoff(&g.tmb).await.expect("reads"), None, "nothing noted");
+    assert!(
+        matches!(outcome, Err(PinError::Store(_))),
+        "{:?}",
+        outcome.map(drop)
+    );
+    store
+        .dirs
+        .down
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        store.cutoff(&g.tmb).await.expect("reads"),
+        None,
+        "nothing noted"
+    );
 }

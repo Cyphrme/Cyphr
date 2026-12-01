@@ -69,11 +69,27 @@ fn the_deleted_copies_are_gone() {
     let mut found = Vec::new();
     for pattern in patterns {
         let out = Command::new("git")
-            .args(["grep", "-n", "-F", pattern, "--", "rs/cyphr-server/src", "rs/cyphr-cli/src"])
+            .args([
+                "grep",
+                "-n",
+                "-F",
+                pattern,
+                "--",
+                "rs/cyphr-server/src",
+                "rs/cyphr-cli/src",
+            ])
             .current_dir(root())
             .output()
             .expect("git grep runs");
-        found.extend(String::from_utf8_lossy(&out.stdout).lines().map(str::to_owned));
+        found.extend(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::to_owned),
+        );
     }
-    assert!(found.is_empty(), "copies still defined:\n{}", found.join("\n"));
+    assert!(
+        found.is_empty(),
+        "copies still defined:\n{}",
+        found.join("\n")
+    );
 }

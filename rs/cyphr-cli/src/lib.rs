@@ -893,11 +893,11 @@ pub enum TxCommands {
 /// prints one) or bare (the digest the keystore holds it under), read as
 /// the bare digest.
 fn bare_thumbprint(typed: &str) -> std::result::Result<String, String> {
-    match typed.split_once(':') {
-        Some((label, digest)) => typed
-            .parse::<cyphr::state::TaggedDigest>()
-            .map(|_| digest.to_owned())
-            .map_err(|e| format!("`{label}:{digest}` is not a labelled thumbprint: {e}")),
-        None => Ok(typed.to_owned()),
+    if !typed.contains(':') {
+        return Ok(typed.to_owned());
     }
+    typed
+        .parse::<cyphr::state::TaggedDigest>()
+        .map(|_| typed.rsplit(':').next().unwrap_or(typed).to_owned())
+        .map_err(|e| format!("`{typed}` is not a labelled thumbprint: {e}"))
 }

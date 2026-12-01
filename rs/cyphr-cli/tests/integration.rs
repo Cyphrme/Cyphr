@@ -116,8 +116,7 @@ fn test_ed25519_level2_export_import_roundtrip() {
     );
     let result: serde_json::Value = serde_json::from_slice(&out.stdout).expect("import JSON");
     assert_eq!(
-        result["identity"],
-        format!("{tmb}"),
+        result["identity"], tmb,
         "imported identity is the key's thumbprint, labelled with the key's own hash"
     );
 }

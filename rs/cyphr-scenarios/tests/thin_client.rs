@@ -86,12 +86,22 @@ async fn thin_client_end_to_end() {
         &cyphr_net::HttpOptions::new(Duration::from_secs(5)),
     )
     .expect("connector");
+    let store = cyphr_scenarios::actions::ScenarioStore::default();
+    let pinned = cyphr_net::pin(
+        &cyphr_net::PeerAddr(format!("http://{peer}")),
+        &connector,
+        &store,
+        cyphr::principal::system_clock,
+    )
+    .await
+    .expect("the keyed peer pins");
     cyphr_net::pull(
         &mut record,
-        &[cyphr_net::PullPeer {
-            name: "p1",
+        &[cyphr_net::PinnedPeer {
+            peer: &pinned,
             connector: &connector,
         }],
+        &store,
     )
     .await;
     let n = record
