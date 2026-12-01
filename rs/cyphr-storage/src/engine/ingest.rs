@@ -1267,25 +1267,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                             ),
                         }
                     }
-                    // In Error a write the core refused for anything but who
-                    // signed it got past every signature check against the
-                    // tip: it is answered by the Error, whether or not it
-                    // could be kept (a commit over a parent the engine does
-                    // not hold, one past a cap, cannot be verified, and the
-                    // answer does not depend on that).
-                    let signature_level = matches!(
-                        refused,
-                        EngineError::Protocol(
-                            cyphr::Error::MalformedPayload
-                                | cyphr::Error::AlgMismatch
-                                | cyphr::Error::UnknownKey
-                                | cyphr::Error::InvalidSignature
-                                | cyphr::Error::UnsupportedAlgorithm(_)
-                                | cyphr::Error::UnknownAlg
-                        )
-                    );
-                    if matches!(refused, EngineError::Protocol(_))
-                        && !signature_level
+                    // In Error a write refused at the commit's arrow got past
+                    // every signature check against the tip: it is answered
+                    // by the Error, whether or not it could be kept (a commit
+                    // over a parent the engine does not hold, one past a cap,
+                    // cannot be verified, and the answer does not depend on
+                    // that).
+                    if matches!(refused, EngineError::Protocol(cyphr::Error::CommitMismatch))
                         && self.is_errored(principal_id).await?
                     {
                         return Err(EngineError::Errored {
