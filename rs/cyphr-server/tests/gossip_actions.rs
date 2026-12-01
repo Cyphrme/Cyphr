@@ -114,7 +114,9 @@ async fn data_actions_reach_this_server_with_the_next_commit_by_gossip() {
             .expect("state"),
         )
     };
-    let (p1, (p2, _d2)) = (open(dir1.path()), common::keyless_server());
+    // The peer is keyed, as every gossip peer is.
+    let (p2, _identity, _d2) = common::attestor_server().await;
+    let p1 = open(dir1.path());
     let (app1, app2) = (build_router(p1.clone()), build_router(p2.clone()));
     for app in [&app1, &app2] {
         for bundle in [&genesis, &first] {
@@ -145,7 +147,7 @@ async fn data_actions_reach_this_server_with_the_next_commit_by_gossip() {
             &format!("/tip?pg={}", id.to_string().replace(':', "%3A")),
         )
         .await;
-        envelope_payload(&tip)["pr"].clone()
+        tip["payload"]["pr"].clone()
     };
 
     push_to_p2(WireBundle::actions(vec![action_blob(&pool, "first note")])).await;

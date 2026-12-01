@@ -96,7 +96,8 @@ async fn an_idle_pair_replays_nothing_and_still_hears_revokes() {
     let first = common::key_commit_by(&mut owner, "golden", "key_a", T + 1).await;
 
     let (p1, _d1) = keyless_server();
-    let (p2, _d2) = keyless_server();
+    // The peer is keyed, as every gossip peer is.
+    let (p2, _identity, _d2) = common::attestor_server().await;
     let (app1, app2) = (build_router(p1.clone()), build_router(p2.clone()));
     for app in [&app1, &app2] {
         for bundle in [&genesis, &first] {
@@ -234,7 +235,8 @@ async fn a_key_added_while_idle_is_probed_for_revokes() {
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");
 
     let (p1, _d1) = keyless_server();
-    let (p2, _d2) = keyless_server();
+    // The peer is keyed, as every gossip peer is.
+    let (p2, _identity, _d2) = common::attestor_server().await;
     let (app1, app2) = (build_router(p1.clone()), build_router(p2.clone()));
     for app in [&app1, &app2] {
         let body = common::push_body(&id, &genesis);
