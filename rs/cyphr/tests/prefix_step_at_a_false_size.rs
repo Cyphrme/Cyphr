@@ -59,7 +59,7 @@ async fn a_genuine_commit_at_a_false_size_by_a_prefix_step_is_refused() {
     let real = p.root_at(n).unwrap();
     let c0 = WireBundle::of_commit(p.commit_at(0).unwrap()).unwrap();
     let mut w: Value = serde_json::to_value(
-        &p.prove(
+        p.prove(
             n,
             &Claim::Member {
                 index: 0,
