@@ -9,8 +9,8 @@
 //! bundle introduces. It is a necessary condition of `stage_bundle`, never
 //! the verdict.
 //!
-//! - `staging_implies_signers`: over generated honest histories, a bundle `stage_bundle` accepts
-//!   at its position is `Some` against the tip state, the property that it never refuses what the
+//! - `staging_implies_signers`: over generated honest histories, a bundle `stage_bundle` accepts at
+//!   its position is `Some` against the tip state, the property that it never refuses what the
 //!   verifier accepts.
 //! - `a_restated_alg_has_no_signers`: a coz whose `pay.alg` names another algorithm than its
 //!   signer's key.
