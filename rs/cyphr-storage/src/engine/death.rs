@@ -237,7 +237,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         wrt: i64,
     ) -> Result<(), EngineError> {
         let evidence = envelope_of(revoke, envelope)?;
-        self.write_revoke(&revoke.tmb, evidence, wrt, |_| true)
+        self.write_revoke(&revoke.tmb, evidence, wrt, |_| false)
             .await
     }
 
