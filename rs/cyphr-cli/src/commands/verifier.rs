@@ -18,21 +18,28 @@
 //! items, so a peer that pads its list with items that do not verify can
 //! push a real fork past what is read.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use coz::Thumbprint;
 use cyphr::principal::system_clock;
 use cyphr::replay::WireBundle;
-use cyphr::revoke::NakedRevoke;
+use cyphr::resync::Resync;
+use cyphr::revoke::Cutoff;
 use cyphr::{Key, PrincipalGenesis};
+use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
 use cyphr_net::{
-    Anchor, BindingPolicy, BundleError, Connector, ExchangeBundle, HttpConnector, HttpOptions,
-    PatchFailure, PatchRequest, PeerFailure, PeerStanding, PullPeer, PullReport, Record,
-    branch_bundles, fetch_patch, fetch_resyncs, opener_of, pull,
+    Anchor, BundleError, ExchangeBundle, HttpConnector, HttpOptions, PatchFailure, PeerAddr,
+    PeerFailure, PeerStanding, PinnedPeer, PullReport, Record, branch_bundles, branch_lines,
+    fetch_resyncs, import_bundle, opener_of, peer_patch, pin, pull,
 };
 use cyphr_storage::Genesis;
+use cyphr_storage::blob::BlobStore;
 use cyphr_storage::engine::{
-    Assessment, Consensus, EngineError, ForkView, PulledOffer, Recovery, ResyncOffer, Review,
+    Advance, Assessment, Consensus, EngineError, ForkView, HeldPosition, PulledOffer, Recovery,
+    ResyncOffer, Review, StorageEngine,
 };
+use cyphr_storage::index::{Indexer, IndexerWrite};
 use serde_json::{Value, json};
 
 use super::common::{
@@ -43,6 +50,126 @@ use crate::keystore::KeyBackend;
 use crate::net::PeerError;
 use crate::state::{PeerSeen, PrincipalState, RecoveryChoice, VerifierState, path_for};
 use crate::{Cli, Error, OutputFormat};
+
+/// The CLI's verifier state: the engine beside the state file, behind the
+/// network library's [`VerifierStore`]. The logic is the engine's (pins and
+/// positions are records its index names, as deaths and resync proofs are);
+/// this converts types and errors and nothing else.
+pub struct CliStore<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorage> {
+    engine: Arc<StorageEngine<B, I, S>>,
+}
+
+impl<B, I, S: cyphr::eml::Storage> CliStore<B, I, S> {
+    /// The store over `engine`.
+    #[must_use]
+    pub fn new(engine: Arc<StorageEngine<B, I, S>>) -> Self {
+        Self { engine }
+    }
+}
+
+fn fault(err: EngineError) -> PinError {
+    PinError::Store(err.to_string())
+}
+
+fn pinned_of(held: HeldPosition) -> Pinned {
+    Pinned::new(held.pg, held.height, held.tip, held.latest_now)
+}
+
+fn held_of_pinned(pinned: &Pinned) -> HeldPosition {
+    HeldPosition {
+        pg: pinned.pg.clone(),
+        height: pinned.height,
+        tip: pinned.tip.clone(),
+        latest_now: pinned.latest_now,
+    }
+}
+
+impl<B, I, S> VerifierStore for CliStore<B, I, S>
+where
+    B: BlobStore + 'static,
+    I: Indexer + IndexerWrite + 'static,
+    S: cyphr::eml::Storage + 'static,
+    StorageEngine<B, I, S>: Send + Sync,
+{
+    async fn pinned(&self, url: &str) -> Result<Option<Pinned>, PinError> {
+        Ok(self.engine.pinned(url).await.map_err(fault)?.map(pinned_of))
+    }
+
+    async fn position(&self, pg: &PrincipalGenesis) -> Result<Option<Pinned>, PinError> {
+        Ok(self
+            .engine
+            .position(pg)
+            .await
+            .map_err(fault)?
+            .map(pinned_of))
+    }
+
+    async fn advance(
+        &self,
+        url: &str,
+        from: Option<&Pinned>,
+        to: &Pinned,
+        evidence: &[u8],
+    ) -> Result<(), PinError> {
+        let from = from.map(held_of_pinned);
+        match self
+            .engine
+            .advance_position(url, from.as_ref(), &held_of_pinned(to), evidence)
+            .await
+            .map_err(fault)?
+        {
+            Advance::Applied => Ok(()),
+            Advance::Moved => Err(PinError::Moved {
+                url: url.to_owned(),
+            }),
+        }
+    }
+
+    async fn forget(&self, url: &str) -> Result<(), PinError> {
+        self.engine.forget_pin(url).await.map_err(fault)
+    }
+
+    async fn cutoff(&self, tmb: &Thumbprint) -> Result<Option<Cutoff>, PinError> {
+        self.engine.cutoff_of(tmb).await.map_err(fault)
+    }
+
+    async fn note_death(
+        &self,
+        tmb: &Thumbprint,
+        cutoff: Cutoff,
+        envelope: &[u8],
+    ) -> Result<(), PinError> {
+        self.engine
+            .note_revoke(tmb, envelope, cutoff)
+            .await
+            .map_err(fault)
+    }
+
+    async fn accepted(&self, pg: &PrincipalGenesis) -> Result<Vec<Resync>, PinError> {
+        let held = self.engine.resyncs(pg).await.map_err(fault)?;
+        Ok(held.into_iter().map(|h| h.resync).collect())
+    }
+
+    async fn accept(
+        &self,
+        pg: &PrincipalGenesis,
+        proof: &Resync,
+        envelope: &[u8],
+        key: &Key,
+    ) -> Result<(), PinError> {
+        self.engine
+            .record_resync(pg, proof, envelope, key)
+            .await
+            .map_err(fault)
+    }
+}
+
+/// The CLI's store over the engine it opens.
+type Store = CliStore<
+    cyphr_blob_fjall::FjallBlobStore,
+    cyphr_index_fjall::FjallIndexer,
+    cyphr_blob_fjall::storage_fjall::FjallStorage,
+>;
 
 /// Seconds a view may age before `verify` reports it as stale, absent a
 /// choice.
@@ -74,7 +201,7 @@ fn emit(cli: &Cli, value: &Value, table: impl FnOnce()) -> crate::Result<()> {
 struct Round<'a> {
     cli: &'a Cli,
     identity: &'a PrincipalGenesis,
-    store: CliStorageEngine,
+    store: Arc<CliStorageEngine>,
     anchor: Anchor,
     anchor_value: String,
     anchor_source: &'static str,
@@ -148,12 +275,12 @@ fn choose_anchor(
 impl<'a> Round<'a> {
     fn open(
         cli: &'a Cli,
+        store: Arc<CliStorageEngine>,
         identity: &'a PrincipalGenesis,
         anchor_given: Option<&str>,
         freshness: u64,
         offered_first: Option<&WireBundle>,
     ) -> crate::Result<Self> {
-        let store = parse_store(cli)?;
         let keystore = super::common::open_backend(cli)?;
         let local = block_on(raw_chain(&store, identity))??;
         let first = local.first().map(|c| &c.bundle).or(offered_first);
@@ -170,8 +297,23 @@ impl<'a> Round<'a> {
         })
     }
 
-    /// The record the local store holds, replayed from the anchor.
+    /// The verifier's state (pins, positions, noted revokes, accepted
+    /// proofs) in the local store.
+    fn verifier(&self) -> Store {
+        CliStore::new(Arc::clone(&self.store))
+    }
+
+    /// The record the local store holds, replayed from the anchor, with the
+    /// cutoffs the store holds for its keys loaded: a verdict on a key's
+    /// activity reflects every revoke this store has noted.
     async fn record(&self) -> crate::Result<Record> {
+        let mut record = self.replayed().await?;
+        record.load_cutoffs(&self.verifier()).await?;
+        Ok(record)
+    }
+
+    /// The record the local store holds, replayed from the anchor.
+    async fn replayed(&self) -> crate::Result<Record> {
         use cyphr_net::{ActionBundle, PatchEntry};
         let patch = if self.store.get_tip(self.identity).await?.is_some() {
             Some(self.store.get_patch(self.identity, None, None).await?)
@@ -281,20 +423,6 @@ fn failure_kind(f: &PeerFailure) -> &'static str {
         PeerFailure::Patch(PatchFailure::NonSuccess(_)) => "other",
         _ => "malformed",
     }
-}
-
-/// The latest `now` the record's chain carries. A data action's `now`
-/// becomes the principal's latest only once a `ds/create` includes it
-/// (SPEC 4.8.2), and that commit's `now` is no earlier, so actions are not
-/// read: a pending one would date the view later than its tip.
-fn latest_now(record: &Record) -> Option<i64> {
-    record
-        .bundles_since(0)
-        .iter()
-        .flat_map(|b| b.txs.iter().flatten().map(Vec::as_slice))
-        .filter_map(|blob| serde_json::from_slice::<Value>(blob).ok())
-        .filter_map(|coz| coz["pay"]["now"].as_i64())
-        .max()
 }
 
 /// How a fork ended (SPEC 15.8): a chain continued past one branch.
@@ -426,42 +554,37 @@ async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, Vec<HeldRev
     Ok((forks, revoked))
 }
 
-/// One round of the pull step over `peers`, persisted and described.
-async fn run_round<C: Connector>(
+/// What a round gathered before it is kept and described: the record the
+/// pull moved, and what the peers served beside the chain.
+struct Gathered {
+    pulled: Record,
+    mark: usize,
+    held_before: usize,
+    report: PullReport,
+    branches: Vec<WireBundle>,
+    resyncs: Vec<(Vec<Value>, Vec<WireBundle>)>,
+}
+
+/// One round of the pull step over pinned `peers`, persisted and described.
+async fn pull_round(
     round: &Round<'_>,
-    peers: &[PullPeer<'_, C>],
+    peers: &[PinnedPeer<'_, HttpConnector>],
     prefailed: &[(String, String)],
 ) -> crate::Result<Value> {
-    let state_path = path_for(store_path(round.cli)?);
-    let mut state = VerifierState::load(&state_path)?;
-    let now = current_timestamp();
-
+    let store = round.verifier();
     let mut pulled = round.record().await?;
     let mark = pulled.log_len();
     let held_before = pulled.tip().map_or(0, |t| t.commits);
-    let report = pull(&mut pulled, peers).await;
-    // Verified revokes first: the store refuses a dead key's commits at
-    // admission and judges forks by them.
-    for found in &report.revoked {
-        let revoke = NakedRevoke {
-            tmb: found.tmb.clone(),
-            rvk: found.rvk,
-        };
-        round
-            .store
-            .record_revoke(
-                &revoke,
-                &serde_json::to_vec(&found.envelope)?,
-                system_clock(),
-            )
-            .await?;
-    }
-    let commits = pulled.bundles_since(mark).to_vec();
-    let branches = branch_bundles(&pulled, &report, peers).await;
+    // The pull notes each verified revoke in the store at this verifier's
+    // clock, where the store refuses a dead key's commits at admission and
+    // judges forks by them.
+    let report = pull(&mut pulled, peers, &store).await;
+    let branches = branch_bundles(&pulled, &report, peers, &store).await;
     // Resync proofs (SPEC 15.8 item 2) move no head, so a pull never shows
     // one: the peers' are fetched and offered to the store with the peer's
-    // chain, which verifies each, and the verdict below reads them.
-    let mut served: Vec<(Vec<Value>, Vec<WireBundle>)> = Vec::new();
+    // chain as its principal signed it, which verifies each, and the
+    // verdict below reads them.
+    let mut resyncs: Vec<(Vec<Value>, Vec<WireBundle>)> = Vec::new();
     for peer in peers {
         let Ok(pops) = fetch_resyncs(peer.connector, round.identity).await else {
             continue;
@@ -469,13 +592,7 @@ async fn run_round<C: Connector>(
         if pops.is_empty() {
             continue;
         }
-        let request = PatchRequest {
-            principal_id: round.identity,
-            anchor: None,
-        };
-        let Ok(patch) =
-            fetch_patch(peer.connector, &request, BindingPolicy::NotRequired, None).await
-        else {
+        let Ok(patch) = peer_patch(peer, round.identity, None, &store, system_clock).await else {
             continue;
         };
         let chain: Vec<WireBundle> = patch
@@ -483,8 +600,75 @@ async fn run_round<C: Connector>(
             .into_iter()
             .map_while(|e| e.bundle.ok())
             .collect();
-        served.push((pops, chain));
+        resyncs.push((pops, chain));
     }
+    let names: Vec<String> = peers.iter().map(|p| p.peer.url.clone()).collect();
+    settle(
+        round,
+        Gathered {
+            pulled,
+            mark,
+            held_before,
+            report,
+            branches,
+            resyncs,
+        },
+        &names,
+        prefailed,
+    )
+    .await
+}
+
+/// A round over an exchange file: each chain in it compared with the record
+/// as a peer's is, its revokes verified as a peer's are. An `Err` of the
+/// store is no verdict: the round stops with the record and reports the
+/// fault, and prints no standing.
+async fn import_round(round: &Round<'_>, bundle: &ExchangeBundle) -> crate::Result<Value> {
+    let store = round.verifier();
+    let mut pulled = round.record().await?;
+    let mark = pulled.log_len();
+    let held_before = pulled.tip().map_or(0, |t| t.commits);
+    let report = import_bundle(&mut pulled, bundle, &store).await?;
+    let branches = branch_lines(&report)
+        .into_iter()
+        .flat_map(|line| line.bundles)
+        .collect();
+    let names = vec![cyphr_net::BUNDLE_PEER.to_owned()];
+    settle(
+        round,
+        Gathered {
+            pulled,
+            mark,
+            held_before,
+            report,
+            branches,
+            resyncs: Vec::new(),
+        },
+        &names,
+        &[],
+    )
+    .await
+}
+
+/// Persist what a round gathered and describe the standing it reached.
+async fn settle(
+    round: &Round<'_>,
+    gathered: Gathered,
+    names: &[String],
+    prefailed: &[(String, String)],
+) -> crate::Result<Value> {
+    let Gathered {
+        pulled,
+        mark,
+        held_before,
+        report,
+        branches,
+        resyncs: served,
+    } = gathered;
+    let state_path = path_for(store_path(round.cli)?);
+    let mut state = VerifierState::load(&state_path)?;
+    let now = current_timestamp();
+    let commits = pulled.bundles_since(mark).to_vec();
     let resyncs: Vec<ResyncOffer<'_>> = served
         .iter()
         .map(|(pops, chain)| ResyncOffer { pops, chain })
@@ -506,7 +690,7 @@ async fn run_round<C: Connector>(
         _ => None,
     }));
     if answered.is_empty() {
-        return Err(no_answer(peers, &failures, &report));
+        return Err(no_answer(names, &failures, &report));
     }
     // What the store holds now, branches kept as a peer keeps them: its
     // canonical chain is the record, and its assessment the verdict.
@@ -572,7 +756,7 @@ async fn run_round<C: Connector>(
     );
     // Live heads only: a resolved pair is reported in `resolved_forks`.
     let branches = &assessed.heads;
-    let principal_now = latest_now(&record);
+    let principal_now = record.latest_now();
     let age = |t: i64| u64::try_from(now - t).unwrap_or(0);
     let pull_age = age(now);
     // What a peer served that did not verify is part of what it said.
@@ -701,8 +885,8 @@ impl Recovery for HumanRecovery {
 
 /// Why a round with no answering peer failed: an unknown envelope version
 /// everywhere is its own refusal, not unreachability.
-fn no_answer<C>(
-    peers: &[PullPeer<'_, C>],
+fn no_answer(
+    names: &[String],
     failures: &[(String, String, &'static str)],
     report: &PullReport,
 ) -> Error {
@@ -717,7 +901,7 @@ fn no_answer<C>(
             _ => None,
         })
         .collect();
-    let names = peers.iter().map(|p| p.name).collect::<Vec<_>>().join(",");
+    let names = names.join(",");
     if let Some(&(found, supported)) = versions.first()
         && versions.len() == failures.len()
     {
@@ -822,42 +1006,73 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
     warn_if_single_peer(&urls);
     let mut options = HttpOptions::new(Duration::from_secs(cli.peer_timeout_secs));
     options.allow_cleartext = cli.allow_cleartext;
-    let mut connectors = Vec::new();
+    let store = Arc::new(parse_store(cli)?);
+    let verifier = CliStore::new(Arc::clone(&store));
+    // Each URL is pinned first, as the principal it answers `/server` as:
+    // a peer that cannot be pinned (keyless, unreachable, an identity that
+    // changed, a chain that went back) is a failed peer of this round, and
+    // is told with the URL and the reason.
+    let mut pinned = Vec::new();
     let mut prefailed = Vec::new();
     for url in &urls {
-        match HttpConnector::connect(url.trim_end_matches('/'), &options) {
-            Ok(c) => connectors.push((url.as_str(), c)),
-            Err(e) => prefailed.push((url.clone(), e.to_string())),
+        let url = url.trim_end_matches('/');
+        let connector = match HttpConnector::connect(url, &options) {
+            Ok(connector) => connector,
+            Err(e) => {
+                prefailed.push((url.to_owned(), e.to_string()));
+                continue;
+            },
+        };
+        match block_on(pin(
+            &PeerAddr(url.to_owned()),
+            &connector,
+            &verifier,
+            system_clock,
+        ))? {
+            Ok(peer) => pinned.push((peer, connector)),
+            Err(e) => prefailed.push((url.to_owned(), e.to_string())),
         }
     }
-    let round = match Round::open(cli, inputs.identity, anchor.as_deref(), freshness, None) {
+    let peers: Vec<PinnedPeer<'_, HttpConnector>> = pinned
+        .iter()
+        .map(|(peer, connector)| PinnedPeer { peer, connector })
+        .collect();
+    let round = match Round::open(
+        cli,
+        Arc::clone(&store),
+        inputs.identity,
+        anchor.as_deref(),
+        freshness,
+        None,
+    ) {
         // First contact with no anchor and no history: the genesis commit a
         // peer serves is a hint, reported as one, never as trust.
         Err(Error::AnchorRule(_)) if anchor.is_none() => {
-            let first = block_on(genesis_hint(inputs.identity, &connectors))?;
-            Round::open(cli, inputs.identity, None, freshness, first.as_ref())?
+            let first = block_on(genesis_hint(inputs.identity, &peers, &verifier))?;
+            Round::open(
+                cli,
+                Arc::clone(&store),
+                inputs.identity,
+                None,
+                freshness,
+                first.as_ref(),
+            )?
         },
         other => other?,
     };
-    let peers: Vec<PullPeer<'_, HttpConnector>> = connectors
-        .iter()
-        .map(|(name, connector)| PullPeer { name, connector })
-        .collect();
-    block_on(run_round(&round, &peers, &prefailed))?
+    block_on(pull_round(&round, &peers, &prefailed))?
 }
 
-/// The first commit any of `peers` serves for `identity`: the one place a
-/// verifier with no anchor and no history can read an opener from.
+/// The first commit any of `peers` serves for `identity`, as the principal
+/// each was pinned as signed it: the one place a verifier with no anchor
+/// and no history can read an opener from.
 async fn genesis_hint(
     identity: &PrincipalGenesis,
-    peers: &[(&str, HttpConnector)],
+    peers: &[PinnedPeer<'_, HttpConnector>],
+    store: &Store,
 ) -> Option<WireBundle> {
-    for (_, connector) in peers {
-        let request = PatchRequest {
-            principal_id: identity,
-            anchor: None,
-        };
-        if let Ok(patch) = fetch_patch(connector, &request, BindingPolicy::NotRequired, None).await
+    for peer in peers {
+        if let Ok(patch) = peer_patch(peer, identity, None, store, system_clock).await
             && let Some(Ok(first)) = patch.entries.into_iter().next().map(|e| e.bundle)
         {
             return Some(first);
@@ -907,7 +1122,14 @@ pub fn watch(
 /// `cyphr audit`: `verify`, with the evidence held printed in full.
 pub fn audit(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<()> {
     let mut out = verify_once(cli, inputs)?;
-    let round = Round::open(cli, inputs.identity, None, DEFAULT_FRESHNESS_SECS, None)?;
+    let round = Round::open(
+        cli,
+        Arc::new(parse_store(cli)?),
+        inputs.identity,
+        None,
+        DEFAULT_FRESHNESS_SECS,
+        None,
+    )?;
     let (forks, revoked) = block_on(held_of(&round))??;
     out["held"] = json!({
         "forks": forks.iter().map(|f| json!({"height": f.height, "pre": f.pre,
@@ -933,7 +1155,14 @@ pub fn recover(
 ) -> crate::Result<()> {
     let path = path_for(store_path(cli)?);
     let mut state = VerifierState::load(&path)?;
-    let round = Round::open(cli, identity, None, DEFAULT_FRESHNESS_SECS, None)?;
+    let round = Round::open(
+        cli,
+        Arc::new(parse_store(cli)?),
+        identity,
+        None,
+        DEFAULT_FRESHNESS_SECS,
+        None,
+    )?;
     let (forks, _) = block_on(held_of(&round))??;
     let entry = state.principals.entry(identity.clone()).or_default();
     entry.recovery = match head {
@@ -967,7 +1196,14 @@ pub fn recover(
 /// `cyphr gossip export`: the record, the other branch of each fork held,
 /// and the naked revokes held, as one file.
 pub fn export(cli: &Cli, identity: &PrincipalGenesis, file: &std::path::Path) -> crate::Result<()> {
-    let round = Round::open(cli, identity, None, DEFAULT_FRESHNESS_SECS, None)?;
+    let round = Round::open(
+        cli,
+        Arc::new(parse_store(cli)?),
+        identity,
+        None,
+        DEFAULT_FRESHNESS_SECS,
+        None,
+    )?;
     let (held_forks, held_revoked) = block_on(held_of(&round))??;
     let record = block_on(round.record())??;
     if record.tip().is_none() {
@@ -1012,23 +1248,15 @@ pub fn import(
         BundleError::Malformed(why) => Error::InvalidArgument(format!("bundle file: {why}")),
     })?;
     let first = bundle.chains.first().and_then(|c| c.commits.first());
-    let round = Round::open(cli, identity, anchor, DEFAULT_FRESHNESS_SECS, first)?;
+    let store = Arc::new(parse_store(cli)?);
+    let round = Round::open(cli, store, identity, anchor, DEFAULT_FRESHNESS_SECS, first)?;
     if bundle.principal_id != *round.identity {
         return Err(Error::InvalidArgument(format!(
             "the bundle is of {}, not {identity}",
             bundle.principal_id
         )));
     }
-    let connectors = bundle.connectors();
-    let names: Vec<String> = (0..connectors.len())
-        .map(|i| format!("bundle:{}", i + 1))
-        .collect();
-    let peers: Vec<PullPeer<'_, _>> = names
-        .iter()
-        .zip(&connectors)
-        .map(|(name, connector)| PullPeer { name, connector })
-        .collect();
-    let out = block_on(run_round(&round, &peers, &[]))??;
+    let out = block_on(import_round(&round, &bundle))??;
     emit(cli, &out, || print_table(&out))
 }
 
