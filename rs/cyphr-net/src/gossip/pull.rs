@@ -203,6 +203,17 @@ pub(super) async fn reach<C: Connector, S: VerifierStore>(
                     .held
                     .as_ref()
                     .map_or(0, |h| h.principal.commit_count());
+                // An Error peer anchors only its common chain: its branches are
+                // served whole, from the fork point. A record that holds
+                // commits at or above the fork point would be handed the
+                // branch it already holds, so only the whole chain compares.
+                if patch
+                    .fork
+                    .as_ref()
+                    .is_some_and(|f| held_count as u64 > f.fork_point.height)
+                {
+                    return compare_whole_chain(record, connector, session, branches).await;
+                }
                 tip_in_chain(&patch, held_count, &patch.entries, record.held.as_ref())?;
                 if patch.entries.is_empty() && patch.actions.is_empty() {
                     return Ok((PeerStanding::Current, Vec::new()));
