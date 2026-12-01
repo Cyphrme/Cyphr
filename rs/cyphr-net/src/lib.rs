@@ -30,8 +30,8 @@ pub use gossip::{
     Anchor, Asserted, Attested, BUNDLE_PEER, BranchLine, ChainSource, DEFAULT_PATCH_CAP,
     ForkFinding, MAX_RESYNCS, Peer, PeerAddr, PeerHeads, PeerOutcome, PeerStanding, PinError,
     Pinned, PinnedPeer, PullReport, Record, RecordTip, RevokedKey, VerifierStore, branch_bundles,
-    branch_lines, fetch_resyncs, fetch_revoked, import_bundle, opener_of, peer_heads, pin, pull,
-    verified_revokes,
+    branch_lines, fetch_resyncs, fetch_revoked, import_bundle, opener_of, peer_heads, peer_patch,
+    pin, pull, verified_revokes,
 };
 pub use relying_party::{
     Refusal, RelyingParty, RpConfig, Session, SessionBinding, Trust, UnmetCurrency,

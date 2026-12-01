@@ -147,6 +147,28 @@ pub async fn peer_heads<C: Connector, S: VerifierStore>(
     }
 }
 
+/// The patch of `principal_id` that `peer` serves, taken only as the
+/// principal it was pinned as signed it: the statement is by a key its
+/// chain lets sign, fresh, and not older than the last accepted, before an
+/// entry is decoded. For a holder that stores what it fetches, as the heads
+/// are for one that only compares them.
+///
+/// # Errors
+///
+/// A [`PeerFailure`] when the peer cannot be reached, its principal's chain
+/// cannot be followed, or its answer is not a statement that principal
+/// signed.
+pub async fn peer_patch<C: Connector, S: VerifierStore>(
+    peer: &PinnedPeer<'_, C>,
+    principal_id: &PrincipalGenesis,
+    anchor: Option<&str>,
+    pins: &S,
+    clock: Clock,
+) -> Result<VerifiedPatch, PeerFailure> {
+    let session = Session::open(peer, pins, clock).await?;
+    signed_patch(peer.connector, &session, principal_id, anchor).await
+}
+
 /// A peer's answer: its payload, and the statement slot beside it.
 pub(super) struct Answer {
     pub(super) payload: Value,

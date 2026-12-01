@@ -61,7 +61,7 @@ mod verdict;
 
 pub use bundle::{BUNDLE_PEER, import_bundle};
 pub use fork::branch_bundles;
-pub use heads::{PeerHeads, peer_heads};
+pub use heads::{PeerHeads, peer_heads, peer_patch};
 pub use pin::{Peer, PeerAddr, PinError, Pinned, PinnedPeer, VerifierStore, pin};
 pub use pull::pull;
 pub use record::{
