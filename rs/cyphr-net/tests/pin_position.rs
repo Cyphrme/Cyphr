@@ -205,41 +205,62 @@ async fn a_store_that_cannot_record_the_position_refuses_the_peer() {
     assert_eq!(store.position(URL).map(|p| p.0), Some(3));
 }
 
-/// Claim: a second URL pinned to the principal reads and writes the one
-/// position: what one URL accepted, the other cannot be rolled below.
+/// Claim: a second URL reads and writes the principal's one position: what
+/// one URL accepted, a URL the store has never seen cannot be rolled below
+/// on its first contact. The relay is NOT pinned first; it serves a shorter
+/// chain at once, and is `RolledBack` naming itself, the held height and the
+/// offered one, and is not recorded.
 ///
-/// The relay is bound to the principal first, at the shorter chain, as a
-/// second URL of a principal must be before the store can read the
-/// principal's position through it; the first URL then advances the one
-/// position, and the relay serving the shorter chain again is below it.
-/// (Edited at the implementation: as first written, a never-pinned relay
-/// was expected to read a position through a URL the store does not know.)
-///
-/// Turns red if positions are kept per URL.
+/// Turns red if positions are kept per URL, or a new URL is checked against
+/// nothing.
 #[tokio::test]
 async fn the_position_belongs_to_the_principal_not_the_url() {
     let g = kp();
     let (chain, blobs) = history(&g, &[kp(), kp()]).await;
-    let host = Host::new(&g, chain.patch(&blobs[..1]));
+    let host = Host::new(&g, chain.patch(&blobs));
     let store = MemPins::default();
-    let relay = PeerAddr("https://relay.example".into());
-    pin(&relay, &host, &store, fixed_clock)
-        .await
-        .map(drop)
-        .expect("the relay pins");
-
-    host.serve(chain.patch(&blobs));
-    pin(&addr(), &host, &store, fixed_clock)
-        .await
-        .map(drop)
-        .expect("pins");
+    pin(&addr(), &host, &store, fixed_clock).await.map(drop).expect("pins");
 
     host.serve(chain.patch(&blobs[..1]));
+    let relay = PeerAddr("https://relay.example".into());
     let err = pin(&relay, &host, &store, fixed_clock)
         .await
         .map(drop)
         .expect_err("the relay is below the principal's position");
-    assert!(matches!(err, PinError::RolledBack { .. }), "{err:?}");
+    match &err {
+        PinError::RolledBack { url, held, offered } => {
+            assert_eq!((url.as_str(), *held, *offered), (relay.0.as_str(), 3, 2));
+        },
+        other => panic!("expected RolledBack, got {other:?}"),
+    }
+    assert!(store.pg_of(&relay.0).is_none(), "a refused first contact is not recorded");
+}
+
+/// Claim: nor can a never-seen URL put a different history at the held
+/// height: first contact serving another chain of the same principal is
+/// `Diverged` at the held position, and is not recorded.
+///
+/// Turns red if a new URL's first contact is checked against nothing.
+#[tokio::test]
+async fn a_new_url_serving_a_different_chain_is_diverged_on_first_contact() {
+    let g = kp();
+    let (chain, blobs) = history(&g, &[kp(), kp()]).await;
+    let host = Host::new(&g, chain.patch(&blobs));
+    let store = MemPins::default();
+    pin(&addr(), &host, &store, fixed_clock).await.map(drop).expect("pins");
+
+    let (other, other_blobs) = history(&g, &[kp(), kp()]).await;
+    host.serve(other.patch(&other_blobs));
+    let relay = PeerAddr("https://relay.example".into());
+    let err = pin(&relay, &host, &store, fixed_clock)
+        .await
+        .map(drop)
+        .expect_err("another history at the held height");
+    assert!(
+        matches!(&err, PinError::Diverged { url, at } if url == &relay.0 && *at == 2),
+        "{err:?}"
+    );
+    assert!(store.pg_of(&relay.0).is_none());
 }
 
 proptest! {

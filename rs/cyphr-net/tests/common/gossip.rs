@@ -84,18 +84,48 @@ impl PinStore for MemPins {
             .and_then(|pg| self.at.lock().expect("at").get(pg).cloned()))
     }
 
+    async fn position(&self, pg: &cyphr::PrincipalGenesis) -> Result<Option<Pinned>, PinError> {
+        if self.fail_read.load(Ordering::SeqCst) {
+            return Err(PinError::Store("disk gone".to_owned()));
+        }
+        Ok(self.at.lock().expect("at").get(pg).cloned())
+    }
+
     async fn record(&self, url: &str, pinned: &Pinned) -> Result<(), PinError> {
         if self.fail_record.load(Ordering::SeqCst) {
             return Err(PinError::Store("disk gone".to_owned()));
         }
+        let mut at = self.at.lock().expect("at");
+        // A position only ever moves forward: the one rule, whichever URL
+        // writes it and however two calls interleave.
+        if let Some(held) = at.get(&pinned.pg) {
+            let url = url.to_owned();
+            if pinned.height < held.height {
+                return Err(PinError::RolledBack {
+                    url,
+                    held: held.height,
+                    offered: pinned.height,
+                });
+            }
+            if pinned.height == held.height && pinned.tip != held.tip {
+                return Err(PinError::Diverged {
+                    url,
+                    at: held.height.saturating_sub(1),
+                });
+            }
+            if pinned.latest_now < held.latest_now {
+                return Err(PinError::Stale {
+                    url,
+                    latest: held.latest_now,
+                    offered: pinned.latest_now,
+                });
+            }
+        }
+        at.insert(pinned.pg.clone(), pinned.clone());
         self.urls
             .lock()
             .expect("urls")
             .insert(url.to_owned(), pinned.pg.clone());
-        self.at
-            .lock()
-            .expect("at")
-            .insert(pinned.pg.clone(), pinned.clone());
         self.log
             .lock()
             .expect("log")
@@ -104,6 +134,9 @@ impl PinStore for MemPins {
     }
 
     async fn forget(&self, url: &str) -> Result<(), PinError> {
+        if self.fail_record.load(Ordering::SeqCst) {
+            return Err(PinError::Store("disk gone".to_owned()));
+        }
         self.urls.lock().expect("urls").remove(url);
         Ok(())
     }
