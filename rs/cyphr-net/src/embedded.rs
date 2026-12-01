@@ -43,6 +43,9 @@ pub struct FollowReport {
     pub newest_now: Option<i64>,
     /// Whether a pull found a fork (B in `Error`).
     pub forked: bool,
+    /// The store fault that left no tip, if one did: the node's cutoffs
+    /// could not be read, so nothing was judged on them.
+    pub store_fault: Option<String>,
 }
 
 impl FollowReport {
@@ -109,6 +112,7 @@ impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
             peers: Vec::with_capacity(self.peers.len()),
             newest_now: None,
             forked: false,
+            store_fault: None,
         };
         for peer in self.peers {
             let pulled = pull(record, std::slice::from_ref(peer), self.pins).await;
@@ -122,7 +126,9 @@ impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
                     .all(|o| !matches!(o.standing, PeerStanding::Failed(_))),
             });
         }
-        if record.load_cutoffs(self.pins).await.is_err() {
+        if let Err(fault) = record.load_cutoffs(self.pins).await {
+            report.store_fault = Some(fault.to_string());
+            self.reports.push(report);
             return None;
         }
         let pulled_at = report

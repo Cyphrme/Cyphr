@@ -149,7 +149,9 @@ async fn a_revoke_imported_from_a_bundle_refuses_the_key_after_a_restart() {
     let store = MemPins::default();
     let mut importer =
         Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
-    let report = import_bundle(&mut importer, &bundle, &store).await;
+    let report = import_bundle(&mut importer, &bundle, &store)
+        .await
+        .expect("a healthy store imports");
     assert_eq!(report.revoked.len(), 1, "the bundle's revoke verified");
     assert_eq!(
         store.cutoff(&g.tmb).await.expect("reads"),

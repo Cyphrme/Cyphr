@@ -2,14 +2,13 @@
 
 use cyphr::revoke::Cutoff;
 
-use super::VerifierStore;
 use super::pull::*;
 use super::record::*;
 use super::revokes::*;
 use super::verdict::*;
+use super::{PinError, VerifierStore};
 use crate::exchange::ExchangeBundle;
 use crate::patch::{ActionBundle, PatchEntry};
-use crate::peer::PeerFailure;
 
 /// Take in what an exchange file carries about the principal: each of its
 /// chains compared with the record as a peer's whole chain is, and its
@@ -20,7 +19,7 @@ pub async fn import_bundle(
     record: &mut Record,
     bundle: &ExchangeBundle,
     store: &impl VerifierStore,
-) -> PullReport {
+) -> Result<PullReport, PinError> {
     let mut report = PullReport::default();
     for chain in &bundle.chains {
         let entries: Vec<PatchEntry> = chain
@@ -71,28 +70,27 @@ pub async fn import_bundle(
             );
         }
         for revoke in found {
-            // Noted in the store, at the record's clock, before it is used.
-            if let Err(fault) = store
-                .note_death(&revoke.tmb, Cutoff((record.clock)()))
-                .await
-            {
-                if let Some(outcome) = report.peers.first_mut() {
-                    outcome.standing = PeerStanding::Failed(PeerFailure::Pin(fault));
-                }
-                break;
+            // The key is dead in the record's memory before the store is
+            // written, so a store that fails leaves the verdict closed.
+            let cutoff = Cutoff((record.clock)());
+            let first = matches!(
+                record.dead.entry(revoke.tmb.to_b64()),
+                std::collections::btree_map::Entry::Vacant(_)
+            );
+            if first {
+                record.dead.insert(revoke.tmb.to_b64(), cutoff.0);
             }
-            if let std::collections::btree_map::Entry::Vacant(slot) =
-                record.dead.entry(revoke.tmb.to_b64())
-            {
-                slot.insert((record.clock)());
+            let tmb = revoke.tmb.clone();
+            if first {
                 report.revoked.push(revoke);
             }
+            store.note_death(&tmb, cutoff).await?;
         }
         if let Some(outcome) = report.peers.first_mut() {
             outcome.rejected_revokes.extend(rejected);
         }
     }
-    report
+    Ok(report)
 }
 
 /// The name an exchange file's outcome carries in a [`PullReport`].
