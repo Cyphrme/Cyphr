@@ -132,12 +132,12 @@ fn keys_must_be_one_honest_key() {
     let base = statement(&s, true);
     let refused = |keys: Value| sidecar(&with_members(&base, None, Some(keys))).is_err();
     assert!(refused(json!([])), "no key");
-    assert!(
-        refused(json!([key_json(&s), key_json(&other)])),
-        "two keys"
-    );
+    assert!(refused(json!([key_json(&s), key_json(&other)])), "two keys");
     assert!(refused(json!(key_json(&s))), "an object, not an array");
     let mut lying = key_json(&s);
     lying["tmb"] = other.tmb.to_b64().into();
-    assert!(refused(json!([lying])), "a thumbprint that is not its key's");
+    assert!(
+        refused(json!([lying])),
+        "a thumbprint that is not its key's"
+    );
 }

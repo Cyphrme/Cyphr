@@ -570,9 +570,7 @@ fn signed_by(body: &Value, expected: &PeerKey) -> Result<coz::CozJson, PatchFail
     let verified = cyphr::Key::from_pub_key(expected.alg.as_str(), expected.pub_key.clone())
         .ok()
         .zip(serde_json::to_vec(&coz.pay).ok())
-        .is_some_and(|(key, pay)| {
-            cyphr::parsed_coz::verify_signed(&pay, &coz.sig, &key).is_ok()
-        });
+        .is_some_and(|(key, pay)| cyphr::parsed_coz::verify_signed(&pay, &coz.sig, &key).is_ok());
     if !verified {
         return Err(PatchFailure::EnvelopeUnsignedOrMisSigned);
     }

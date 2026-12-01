@@ -516,9 +516,7 @@ pub fn redeem_challenge(
     spent: &mut SpentChallenges,
     now: i64,
 ) -> Result<(), VerifyError> {
-    let challenge = request
-        .challenge()
-        .ok_or(VerifyError::ChallengeInvalid)?;
+    let challenge = request.challenge().ok_or(VerifyError::ChallengeInvalid)?;
     let (nonce, expires) = verify_challenge(issuer, request.audience(), challenge, now)?;
     if request.nonce() != Some(nonce.as_str()) {
         return Err(VerifyError::ChallengeInvalid);
