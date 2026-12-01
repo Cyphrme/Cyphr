@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use cyphr::PrincipalGenesis;
-use cyphr::replay::WireBundle;
 use cyphr::principal::system_clock;
+use cyphr::replay::WireBundle;
 use cyphr_net::{
     ConnectError, Connector, HttpConnector, HttpOptions, PatchFailure, PeerAddr, PeerFailure,
     PinError, PinnedPeer, Request, TipAnswer, VerifierStore, peer_patch, pin,

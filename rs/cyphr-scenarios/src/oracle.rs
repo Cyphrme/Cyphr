@@ -272,7 +272,9 @@ impl Harness {
         if let Some(k) = &v.resolved_by {
             // The chain's signers are bare digests; the verdict prints the
             // labelled thumbprint.
-            let bare = k.0.split_once(':').map_or(k.0.as_str(), |(_, digest)| digest);
+            let bare =
+                k.0.split_once(':')
+                    .map_or(k.0.as_str(), |(_, digest)| digest);
             let (proven, _, resolved) = self.verified_evidence(&live, p).await;
             let Some(at) = resolved.last().copied() else {
                 // No fork is proven resolved by a commit. A fork both of

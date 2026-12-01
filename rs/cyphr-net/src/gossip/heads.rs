@@ -56,14 +56,8 @@ pub(super) async fn accept_statement<S: VerifierStore>(
     session: &Session<'_, S>,
     coz: &coz::CozJson,
 ) -> Result<(coz::Thumbprint, i64), PeerFailure> {
-    let (by, now) = check_statement(
-        session.url,
-        session.chain,
-        coz,
-        session.pins,
-        session.clock,
-    )
-    .await?;
+    let (by, now) =
+        check_statement(session.url, session.chain, coz, session.pins, session.clock).await?;
     let current = session
         .current
         .lock()

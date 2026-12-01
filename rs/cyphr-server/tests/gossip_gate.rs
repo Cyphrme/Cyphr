@@ -69,8 +69,8 @@ async fn revoked_at(app: &axum::Router, tmb: &str) -> usize {
 /// same tip. P1's engine keeps the principal's verified state from the
 /// pushes, so a round opens its record over that state and replays
 /// nothing, and three more rounds must replay nothing and ask P2 for
-/// nothing but the pin (`/server`, one `/patch`), `/tip` and `/revoked`; every round, idle ones included,
-/// is counted. A naked revoke of an active key posted to P2 while idle
+/// nothing but the pin (`/server`, one `/patch`), `/tip` and `/revoked`; every round, idle ones
+/// included, is counted. A naked revoke of an active key posted to P2 while idle
 /// reaches P1 in one round with nothing replayed (the probe is not gated),
 /// and a commit pushed to P2 opens the gate: P1 takes it, and replays that
 /// one commit, not the chain it already verified.

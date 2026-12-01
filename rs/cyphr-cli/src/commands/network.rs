@@ -18,8 +18,8 @@ use super::common::{
     RawCommit, block_on, current_timestamp, load_principal_from_engine, local_genesis, open_store,
     parse_store, raw_chain, store_path, submit_history,
 };
-use crate::keystore::KeyBackend;
 use super::verifier::CliStore;
+use crate::keystore::KeyBackend;
 use crate::net::{Peer, PeerError, PeerHistory};
 use crate::{Cli, Error, OutputFormat};
 

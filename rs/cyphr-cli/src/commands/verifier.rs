@@ -43,8 +43,8 @@ use cyphr_storage::index::{Indexer, IndexerWrite};
 use serde_json::{Value, json};
 
 use super::common::{
-    CliStorageEngine, block_on, current_timestamp, labelled_thumbprint, labelled_tmb, parse_store, raw_chain,
-    store_path,
+    CliStorageEngine, block_on, current_timestamp, labelled_thumbprint, labelled_tmb, parse_store,
+    raw_chain, store_path,
 };
 use crate::choices::Choices;
 use crate::keystore::KeyBackend;
