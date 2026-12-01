@@ -46,7 +46,8 @@ crate::store_conformance!(Disk::<CliStore>(PhantomData));
 
 const T0: i64 = 1_700_000_000;
 
-/// A record of the genesis chain of `g`, and a bundle carrying only a naked
+/// A record that holds the genesis chain of `g` (a revoke can only be judged
+/// against the chain, so the importer is built from it), and a bundle carrying only a naked
 /// revoke of `g`'s key.
 async fn record_and_revoke_bundle(g: &common::Kp) -> (Record, ExchangeBundle) {
     let chain = Chain::new(g).await;
@@ -76,10 +77,8 @@ async fn record_and_revoke_bundle(g: &common::Kp) -> (Record, ExchangeBundle) {
 #[tokio::test]
 async fn a_revoke_in_a_bundle_is_honoured_after_the_cutoffs_are_loaded() {
     let g = kp();
-    let (_, bundle) = record_and_revoke_bundle(&g).await;
+    let (mut importer, bundle) = record_and_revoke_bundle(&g).await;
     let store = Held::<CliStore>::fresh();
-    let mut importer =
-        Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
     let report = import_bundle(&mut importer, &bundle, &store)
         .await
         .expect("a healthy store imports");
@@ -111,14 +110,12 @@ async fn a_revoke_in_a_bundle_is_honoured_after_the_cutoffs_are_loaded() {
 #[tokio::test]
 async fn a_failed_store_write_is_an_error_and_notes_no_cutoff() {
     let g = kp();
-    let (_, bundle) = record_and_revoke_bundle(&g).await;
+    let (mut importer, bundle) = record_and_revoke_bundle(&g).await;
     let store = Held::<CliStore>::fresh();
     store
         .dirs
         .down
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let mut importer =
-        Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
     let outcome = import_bundle(&mut importer, &bundle, &store).await;
     assert!(
         matches!(outcome, Err(PinError::Store(_))),

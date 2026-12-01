@@ -116,11 +116,11 @@ impl Server {
 
     /// The server's whole history for `id`: one bundle per commit (SPEC
     /// 4.6.2).
-    fn chain(&self, id: &str) -> Vec<WireBundle> {
+    fn get(&self, target: &str) -> Vec<u8> {
         let mut s = TcpStream::connect(&self.addr).expect("connect");
         write!(
             s,
-            "GET /patch?pg={id} HTTP/1.1\r\nhost: x\r\nconnection: close\r\naccept: \
+            "GET {target} HTTP/1.1\r\nhost: x\r\nconnection: close\r\naccept: \
              application/json\r\n\r\n"
         )
         .expect("send");
@@ -130,7 +130,12 @@ impl Server {
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
             .expect("http response");
-        let doc: Value = serde_json::from_slice(&raw[split + 4..]).expect("patch json");
+        raw[split + 4..].to_vec()
+    }
+
+    fn chain(&self, id: &str) -> Vec<WireBundle> {
+        let doc: Value = serde_json::from_slice(&self.get(&format!("/patch?pg={id}")))
+            .expect("patch json");
         doc["payload"]["entries"]
             .as_array()
             .expect("entries")
@@ -445,33 +450,59 @@ fn world(unsigned_extras: bool) -> (User, String, Hostile, Server) {
     world_serving(|chain| patch_with(chain, unsigned_extras))
 }
 
-/// A user pushed to a real server, and a hostile peer that serves the
-/// user's own chain as `patch` builds it.
+/// A user pushed to a real keyed server, and a hostile front to it that
+/// serves the user's own chain as `patch` builds it. The front forwards
+/// everything else (`/server`, `/tip`, the server principal's own chain), so
+/// every statement it relays is the real server's signature; only the
+/// principal's entries are rewritten. The verifier holds one commit fewer
+/// than the server, so the pull must read the patch.
 fn world_serving(patch: impl FnOnce(&[WireBundle]) -> Vec<u8>) -> (User, String, Hostile, Server) {
     let real = Server::start();
     let a = User::new();
     let id = a.new_identity();
     let pushed = a.peer_cmd("push", &id, &real.url);
     assert!(pushed.ok, "setup push: {}", pushed.stderr);
+    // The verifier's own store, one commit behind the server's.
+    let behind = a.clone_identity();
+    let key = a.setup(&["key", "generate", "--algo", "ES256"])["tmb"]
+        .as_str()
+        .expect("tmb")
+        .to_owned();
+    let added = a.run(&[
+        "key",
+        "add",
+        &format!("--identity={id}"),
+        &format!("--signer={}", tmb(&id)),
+        &format!("--key={key}"),
+    ]);
+    assert!(added.ok, "setup key add: {}", added.stderr);
+    let pushed = a.peer_cmd("push", &id, &real.url);
+    assert!(pushed.ok, "setup second push: {}", pushed.stderr);
     let chain = real.chain(&id);
-    let body = patch(&chain);
-    // The pull step reads heads and revokes before the patch; a head names
-    // a tip the verifier does not hold, so it reads the patch itself.
-    let branches = serde_json::to_vec(&serde_json::json!({"v": 1, "payload": {"branches": [
-        {"tip": "unknown", "sequence": chain.len() - 1, "canonical": true}]}}))
-    .expect("branches");
-    let revoked = br#"{"v":1,"payload":{"revoked":[]}}"#.to_vec();
-    let nothing_after = empty_patch();
+    let body: Value = serde_json::from_slice(&patch(&chain)).expect("patch");
+    let own = format!("/patch?pg={id}");
+    let upstream = real.addr.clone();
     let peer = Hostile::start(move |target| {
-        Reply::Body(match target.split('?').next().unwrap_or_default() {
-            "/branches" => branches.clone(),
-            "/revoked" => revoked.clone(),
-            // From the verifier's tip the peer holds nothing more.
-            "/patch" if target.contains("&from=") => nothing_after.clone(),
-            _ => body.clone(),
-        })
+        let forward = |t: &str| {
+            let mut s = TcpStream::connect(&upstream).expect("connect");
+            write!(s, "GET {t} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
+                .expect("send");
+            let mut raw = Vec::new();
+            s.read_to_end(&mut raw).expect("read");
+            let split = raw.windows(4).position(|w| w == b"\r\n\r\n").expect("http");
+            raw[split + 4..].to_vec()
+        };
+        let relayed = forward(target);
+        if !target.starts_with(&own) {
+            return Reply::Body(relayed);
+        }
+        // The principal's chain: the real signed statement, over entries
+        // another encoding of the same signed history.
+        let mut envelope: Value = serde_json::from_slice(&relayed).expect("envelope");
+        envelope["payload"]["entries"] = body["payload"]["entries"].clone();
+        Reply::Body(serde_json::to_vec(&envelope).expect("envelope"))
     });
-    (a, id, peer, real)
+    (behind, id, peer, real)
 }
 
 /// Claim: a peer that re-serves the victim's own history with different
