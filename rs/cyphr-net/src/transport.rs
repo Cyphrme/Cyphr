@@ -52,8 +52,8 @@
 //! big-endian `u16` length, then the Noise message. After the handshake:
 //!
 //! 1. the responder sends its statement as the first transport message;
-//! 2. the initiator, once it verified that, replies with its own, plus a `keys` sidecar (an array of
-//!    exactly one `{alg, pub, tmb}`, SPEC 4.6.1) beside `{pay, sig}`; the singular `key` is
+//! 2. the initiator, once it verified that, replies with its own, plus a `keys` sidecar (an array
+//!    of exactly one `{alg, pub, tmb}`, SPEC 4.6.1) beside `{pay, sig}`; the singular `key` is
 //!    refused;
 //! 3. the responder answers with one ack message, accept or a typed refusal ([`encode_ack`]), and
 //!    `connect` returns only after an accept;
@@ -776,7 +776,7 @@ impl NoiseConnector {
             own_principal,
             Role::Initiator,
             &h,
-            unix_now(),
+            cyphr::principal::system_clock(),
         )?;
         let sig = own.sign(&statement_cad(own.alg(), &pay)?).await?;
         let sidecar = Some((own.alg(), own.pub_key(), own.tmb()));
@@ -800,12 +800,6 @@ impl NoiseConnector {
     pub fn peer(&self) -> &AuthenticatedPeer {
         &self.peer
     }
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Judge the responder's statement message against the pinned chain.
