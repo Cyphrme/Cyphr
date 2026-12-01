@@ -116,16 +116,26 @@ impl VerifierStore for Gate {
         self.inner.cutoff(tmb).await
     }
 
-    async fn note_death(&self, tmb: &coz::Thumbprint, cutoff: Cutoff) -> Result<(), PinError> {
-        self.inner.note_death(tmb, cutoff).await
+    async fn note_death(
+        &self,
+        tmb: &coz::Thumbprint,
+        cutoff: Cutoff,
+        envelope: &[u8],
+    ) -> Result<(), PinError> {
+        self.inner.note_death(tmb, cutoff, envelope).await
     }
 
     async fn accepted(&self, pg: &PrincipalGenesis) -> Result<Vec<Resync>, PinError> {
         self.inner.accepted(pg).await
     }
 
-    async fn accept(&self, pg: &PrincipalGenesis, proof: &Resync) -> Result<(), PinError> {
-        self.inner.accept(pg, proof).await
+    async fn accept(
+        &self,
+        pg: &PrincipalGenesis,
+        proof: &Resync,
+        envelope: &[u8],
+    ) -> Result<(), PinError> {
+        self.inner.accept(pg, proof, envelope).await
     }
 }
 

@@ -149,7 +149,12 @@ impl VerifierStore for MemPins {
             .copied())
     }
 
-    async fn note_death(&self, tmb: &coz::Thumbprint, cutoff: Cutoff) -> Result<(), PinError> {
+    async fn note_death(
+        &self,
+        tmb: &coz::Thumbprint,
+        cutoff: Cutoff,
+        _envelope: &[u8],
+    ) -> Result<(), PinError> {
         self.writable()?;
         let mut deaths = self.deaths.lock().expect("deaths");
         let kept = deaths.entry(tmb.to_b64()).or_insert(cutoff);
@@ -168,7 +173,12 @@ impl VerifierStore for MemPins {
             .unwrap_or_default())
     }
 
-    async fn accept(&self, pg: &cyphr::PrincipalGenesis, proof: &Resync) -> Result<(), PinError> {
+    async fn accept(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+        proof: &Resync,
+        _envelope: &[u8],
+    ) -> Result<(), PinError> {
         self.writable()?;
         let mut proofs = self.proofs.lock().expect("proofs");
         let held = proofs.entry(pg.clone()).or_default();

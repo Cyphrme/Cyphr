@@ -13,10 +13,10 @@
 //! 6. all of it holds across a restart;
 //! 7. a fault is an error, never "no pin", "no position", "no cutoff" or "no acceptance", and a
 //!    failed write leaves nothing behind;
-//! 8. `note_death(tmb, cutoff)` keeps the earliest cutoff, per key, and `cutoff(tmb)` reads it,
-//!    durably;
-//! 9. `accept(pg, proof)` keeps a resync proof once, per principal, and `accepted(pg)` reads them,
-//!    durably.
+//! 8. `note_death(tmb, cutoff, envelope)` keeps the earliest cutoff, per key, and `cutoff(tmb)`
+//!    reads it, durably; the envelope is the verified naked revoke as received (FIX-FRAME 2.5);
+//! 9. `accept(pg, proof, envelope)` keeps a resync proof once, per principal, and `accepted(pg)`
+//!    reads them, durably; the envelope is the verified `{pay, sig}` proof as received.
 //!
 //! The store is not asked to compare heights or tips: it holds no chain.
 //!
@@ -26,9 +26,9 @@
 //! `tokio` (macros, rt) as dev-dependencies. The method shapes the suite
 //! assumes for the verifier's state, where the frame names only the verbs:
 //! `cutoff(&Thumbprint) -> Result<Option<Cutoff>, PinError>`,
-//! `note_death(&Thumbprint, Cutoff) -> Result<(), PinError>`,
+//! `note_death(&Thumbprint, Cutoff, &[u8]) -> Result<(), PinError>`,
 //! `accepted(&PrincipalGenesis) -> Result<Vec<cyphr::resync::Resync>, PinError>`,
-//! `accept(&PrincipalGenesis, &cyphr::resync::Resync) -> Result<(), PinError>`.
+//! `accept(&PrincipalGenesis, &cyphr::resync::Resync, &[u8]) -> Result<(), PinError>`.
 #![allow(dead_code)]
 
 use cyphr::resync::Resync;
@@ -37,7 +37,7 @@ use cyphr::{PrincipalGenesis, PrincipalRoot};
 use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
 use proptest::prelude::*;
 
-use crate::common::{Chain, kp};
+use crate::common::{Chain, Kp, kp, naked_revoke, sign_as};
 
 /// How a store under test is made, restarted and broken.
 pub trait Harness {
@@ -66,6 +66,10 @@ const C: &str = "https://c.example";
 /// two positions at one height on different branches have different tips.
 pub struct Positions {
     pub pg: PrincipalGenesis,
+    /// The principal's genesis key: it signs the resync proofs.
+    pub g: Kp,
+    /// The principal ids of the main line, by height.
+    ids: Vec<String>,
     main: Vec<PrincipalRoot>,
     rival: Vec<PrincipalRoot>,
 }
@@ -74,22 +78,47 @@ impl Positions {
     pub async fn build() -> Self {
         let g = kp();
         let mut tips = Vec::new();
+        let mut ids = Vec::new();
         for _ in 0..2 {
             let mut chain = Chain::new(&g).await;
             let mut line = vec![chain.principal.pr().clone()];
+            ids = vec![chain.principal.pr_tagged().expect("pr")];
             for i in 0..4 {
                 chain.commit(&kp(), T0 + 100 * (i + 1)).await;
                 line.push(chain.principal.pr().clone());
+                ids.push(chain.principal.pr_tagged().expect("pr"));
             }
             tips.push(line);
         }
         let rival = tips.pop().expect("rival");
         let main = tips.pop().expect("main");
+        let pg = Chain::new(&g).await.pg();
         Self {
-            pg: Chain::new(&g).await.pg(),
+            pg,
+            g,
+            ids,
             main,
             rival,
         }
+    }
+
+    /// A resync proof the genesis key signed for the tip at `height` on a
+    /// line, and the signed `{pay, sig}` envelope the store is handed with it.
+    pub fn proof(&self, height: usize, now: i64) -> (Resync, Vec<u8>) {
+        let id = self.ids[height - 1].clone();
+        let envelope = sign_as(
+            &self.g,
+            serde_json::json!({
+                "alg": self.g.kp.alg.name(), "id": id, "now": now,
+                "tmb": self.g.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create",
+            }),
+        );
+        let proof = Resync {
+            tmb: self.g.tmb.clone(),
+            id,
+            now,
+        };
+        (proof, serde_json::to_vec(&envelope).expect("json"))
     }
 
     /// The position at `height` commits on a branch, last dated `now`.
@@ -102,6 +131,11 @@ impl Positions {
             now,
         )
     }
+}
+
+/// The naked revoke of `k` as the store is handed it.
+fn revoke_envelope(k: &Kp) -> Vec<u8> {
+    serde_json::to_vec(&naked_revoke(k, BASE - 100)).expect("json")
 }
 
 async fn read<S: VerifierStore>(store: &S, url: &str) -> Option<Pinned> {
@@ -351,15 +385,14 @@ pub async fn everything_holds_across_a_restart<H: Harness>(h: &H) {
     store.forget(A).await.expect("forgets");
     let victim = kp();
     store
-        .note_death(&victim.tmb, Cutoff(BASE))
+        .note_death(&victim.tmb, Cutoff(BASE), &revoke_envelope(&victim))
         .await
         .expect("notes");
-    let proof = Resync {
-        tmb: victim.tmb.clone(),
-        id: "x".to_owned(),
-        now: BASE,
-    };
-    store.accept(&pos.pg, &proof).await.expect("accepts");
+    let (proof, envelope) = pos.proof(3, BASE);
+    store
+        .accept(&pos.pg, &proof, &envelope)
+        .await
+        .expect("accepts");
 
     let store = h.restart(store);
     assert_eq!(held(&store, &pos.pg).await, Some(moved.clone()), "position");
@@ -390,11 +423,7 @@ pub async fn a_fault_is_an_error_never_absence<H: Harness>(h: &H) {
     let base = pos.at(false, 2, BASE);
     step(&store, A, &base).await.expect("advances");
     let victim = kp();
-    let proof = Resync {
-        tmb: victim.tmb.clone(),
-        id: "x".to_owned(),
-        now: BASE,
-    };
+    let (proof, envelope) = pos.proof(3, BASE);
 
     h.fault(&store, true);
     assert!(
@@ -420,8 +449,13 @@ pub async fn a_fault_is_an_error_never_absence<H: Harness>(h: &H) {
             .is_err()
     );
     assert!(store.forget(A).await.is_err());
-    assert!(store.note_death(&victim.tmb, Cutoff(BASE)).await.is_err());
-    assert!(store.accept(&pos.pg, &proof).await.is_err());
+    assert!(
+        store
+            .note_death(&victim.tmb, Cutoff(BASE), &revoke_envelope(&victim))
+            .await
+            .is_err()
+    );
+    assert!(store.accept(&pos.pg, &proof, &envelope).await.is_err());
     h.fault(&store, false);
 
     assert_eq!(
@@ -441,7 +475,7 @@ pub async fn the_earliest_cutoff_is_kept<H: Harness>(h: &H) {
     assert_eq!(store.cutoff(&one.tmb).await.expect("reads"), None);
     for (at, kept) in [(300, 300), (500, 300), (100, 100), (100, 100), (200, 100)] {
         store
-            .note_death(&one.tmb, Cutoff(BASE + at))
+            .note_death(&one.tmb, Cutoff(BASE + at), &revoke_envelope(&one))
             .await
             .expect("notes");
         assert_eq!(
@@ -464,23 +498,11 @@ pub async fn an_acceptance_is_kept_once_per_principal<H: Harness>(h: &H) {
         Positions::build().await,
         Positions::build().await,
     );
-    let signer = kp();
-    let (p, q) = (
-        Resync {
-            tmb: signer.tmb.clone(),
-            id: "p".to_owned(),
-            now: BASE,
-        },
-        Resync {
-            tmb: signer.tmb.clone(),
-            id: "q".to_owned(),
-            now: BASE,
-        },
-    );
+    let ((p, pe), (q, qe)) = (one.proof(2, BASE), one.proof(4, BASE));
     assert!(store.accepted(&one.pg).await.expect("reads").is_empty());
-    store.accept(&one.pg, &p).await.expect("accepts");
-    store.accept(&one.pg, &p).await.expect("again");
-    store.accept(&one.pg, &q).await.expect("accepts");
+    store.accept(&one.pg, &p, &pe).await.expect("accepts");
+    store.accept(&one.pg, &p, &pe).await.expect("again");
+    store.accept(&one.pg, &q, &qe).await.expect("accepts");
     let kept = store.accepted(&one.pg).await.expect("reads");
     assert_eq!(kept.len(), 2, "once each: {kept:?}");
     assert!(kept.contains(&p) && kept.contains(&q));
