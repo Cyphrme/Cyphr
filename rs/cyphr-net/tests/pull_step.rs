@@ -404,15 +404,15 @@ async fn pull_marks_a_key_inactive_from_a_verified_naked_revoke() {
     forger.revoked = vec![naked_revoke(&k1, &g, T0 + 500)];
     let report = pull(&mut rec, &[peer("forger", &forger)]).await;
     assert!(report.revoked.is_empty());
-    assert!(rec.is_key_active(&k1.tmb), "a forged revoke kills nothing");
+    assert!(rec.authorizes(&k1.tmb, clock()), "a forged revoke kills nothing");
 
     let mut honest = Fake::new(&pg, &main);
     honest.revoked = vec![naked_revoke(&k1, &k1, T0 + 500)];
     let report = pull(&mut rec, &[peer("honest", &honest)]).await;
     assert_eq!(report.revoked.len(), 1);
     assert_eq!(report.revoked[0].tmb, k1.tmb);
-    assert!(!rec.is_key_active(&k1.tmb), "a verified revoke kills it");
-    assert!(rec.is_key_active(&g.tmb), "and only it");
+    assert!(!rec.authorizes(&k1.tmb, clock()), "a verified revoke kills it");
+    assert!(rec.authorizes(&g.tmb, clock()), "and only it");
 }
 
 /// Claim: a record's cutoff for a revoked key is its own clock at the first

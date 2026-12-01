@@ -35,6 +35,7 @@ use coz::Thumbprint;
 use cyphr::eml::MemoryStorage;
 use cyphr::fork::Held as HeldCommit;
 use cyphr::principal::{Clock, system_clock};
+use cyphr::revoke::Cutoff;
 use cyphr::proof::Root;
 use cyphr::replay::WireBundle;
 use cyphr::{Commit, Key, Principal, PrincipalGenesis, StateDigest as _};
@@ -272,31 +273,9 @@ impl Record {
     /// commit the record holds only as verified state has no signers here.
     #[must_use]
     pub fn commits_from(&self, from: usize) -> Vec<HeldCommit> {
-        let Some(held) = &self.held else {
-            return Vec::new();
-        };
-        let pr_of = |index: usize| {
-            held.principal
-                .commit_at(index)
-                .and_then(|c| c.pr().as_multihash().tagged_first().ok())
-                .map(|d| d.to_string())
-        };
-        (from..held.principal.commit_count())
-            .filter_map(|index| {
-                let signed = index
-                    .checked_sub(held.base)
-                    .and_then(|i| held.entries.get(i))
-                    .and_then(|e| e.bundle.as_ref().ok())
-                    .map_or_else(Vec::new, signers);
-                Some(HeldCommit {
-                    sequence: index as u64,
-                    id: held.commit_id_at(index)?,
-                    pre: index.checked_sub(1).and_then(pr_of),
-                    pr: pr_of(index)?,
-                    signed,
-                })
-            })
-            .collect()
+        self.held
+            .as_ref()
+            .map_or_else(Vec::new, |held| held.commits_from(from))
     }
 
     /// The entries of the commits this record replayed, in chain order: all
@@ -328,15 +307,25 @@ impl Record {
             .unwrap_or(&[])
     }
 
-    /// Whether `tmb` is an active key of the record's chain with no
-    /// verified naked revoke.
+    /// Whether `tmb` may sign for the principal at `now`: the chain's own
+    /// answer ([`Principal::authorize`]) and no verified naked revoke whose
+    /// cutoff stops `now` ([`Cutoff::stops`]). A relying party asks at its
+    /// own clock, never at a date the signer chose.
     #[must_use]
-    pub fn is_key_active(&self, tmb: &Thumbprint) -> bool {
-        !self.dead.contains_key(&tmb.to_b64())
+    pub fn authorizes(&self, tmb: &Thumbprint, now: i64) -> bool {
+        !self.stopped(tmb, Some(now))
             && self
                 .held
                 .as_ref()
-                .is_some_and(|h| h.principal.is_key_active(tmb))
+                .is_some_and(|h| h.principal.authorize(tmb, now).is_ok())
+    }
+
+    /// Whether a verified naked revoke of `tmb` stops a statement dated
+    /// `now` (`None`: undated).
+    fn stopped(&self, tmb: &Thumbprint, now: Option<i64>) -> bool {
+        self.dead
+            .get(&tmb.to_b64())
+            .is_some_and(|cutoff| Cutoff(*cutoff).stops(now))
     }
 
     /// The thumbprints of the keys a naked revoke could still change:
@@ -419,25 +408,18 @@ impl Record {
             let Ok(resync) = cyphr::resync::parse_resync(pop) else {
                 continue;
             };
-            if self
-                .dead
-                .get(&resync.tmb.to_b64())
-                .is_some_and(|cutoff| resync.now >= *cutoff)
-            {
+            if self.stopped(&resync.tmb, Some(resync.now)) {
                 continue;
             }
             // On the record's own chain the signer is read off its key
-            // history: no replay to the commit the proof names.
+            // history, at the proof's own `now`: no replay to the commit
+            // the proof names.
             let on_chain = (0..held.principal.commit_count())
-                .find(|&i| pr_at(&held.principal, i).as_ref() == Some(&resync.id));
-            let verified = if let Some(at) = on_chain {
+                .any(|i| pr_at(&held.principal, i).as_ref() == Some(&resync.id));
+            let verified = if on_chain {
                 held.principal
-                    .key_ever_held(&resync.tmb)
-                    .filter(|_| {
-                        held.principal
-                            .key_active_at_position(&resync.tmb, at as u64)
-                    })
-                    .is_some_and(|key| cyphr::resync::verify_resync(pop, key).is_ok())
+                    .authorize(&resync.tmb, resync.now)
+                    .is_ok_and(|key| cyphr::resync::verify_resync(pop, key).is_ok())
             } else {
                 // A commit on a rival line: the entries up to it, replayed.
                 let prefix = replayed.iter().find_map(|(height, entries, h)| {
@@ -449,9 +431,8 @@ impl Record {
                     Some(entries) => match self.replay_full(&entries, &[]).await {
                         Ok(state) => state
                             .principal
-                            .get_key(&resync.tmb)
-                            .filter(|_| state.principal.is_key_active(&resync.tmb))
-                            .is_some_and(|key| cyphr::resync::verify_resync(pop, key).is_ok()),
+                            .authorize(&resync.tmb, resync.now)
+                            .is_ok_and(|key| cyphr::resync::verify_resync(pop, key).is_ok()),
                         Err(_) => false,
                     },
                     None => false,
@@ -479,22 +460,22 @@ impl Record {
     /// frozen, deleted or errored by a fork). `false` before the first pull.
     #[must_use]
     pub fn is_principal_active(&self) -> bool {
-        self.held.as_ref().is_some_and(|h| {
-            h.principal.lifecycle_state() == cyphr::lifecycle::LifecycleState::Active
-        })
+        self.held
+            .as_ref()
+            .is_some_and(|h| h.principal.require_active().is_ok())
     }
 
-    /// The newest `now` any signed message replayed into this record
-    /// carries: the principal's own latest word on time. A record resumed
-    /// over verified state reads only what it replayed since, not the
-    /// commits the state already held.
+    /// The newest `now` any chain transaction of the principal carries:
+    /// the principal's own latest word on time. Data actions are not
+    /// counted, so every holder of the chain computes the same floor
+    /// whether or not it stores actions.
     #[must_use]
     pub fn latest_now(&self) -> Option<i64> {
-        self.bundles_since(0)
-            .iter()
-            .flat_map(|b| b.cozies().chain(b.actions.iter().map(Vec::as_slice)))
-            .filter_map(|blob| serde_json::from_slice::<Value>(blob).ok())
-            .filter_map(|coz| coz["pay"]["now"].as_i64())
+        self.held
+            .as_ref()?
+            .principal
+            .iter_all_cozies()
+            .map(|coz| coz.now())
             .max()
     }
 
@@ -636,6 +617,42 @@ impl Held {
         Ok(())
     }
 
+    /// The commits from position `from` up as the fork rule reads them.
+    /// Each commit's `pre` is the Principal Root of the commit before it,
+    /// carried along the walk from the commit below `from`, so no caller
+    /// does position arithmetic on parents.
+    fn commits_from(&self, from: usize) -> Vec<HeldCommit> {
+        let pr_of = |index: usize| {
+            self.principal
+                .commit_at(index)
+                .and_then(|c| c.pr().as_multihash().tagged_first().ok())
+                .map(|d| d.to_string())
+        };
+        let mut out = Vec::new();
+        let mut below: Option<String> = None;
+        for index in from.saturating_sub(1)..self.principal.commit_count() {
+            let pr = pr_of(index);
+            if index >= from
+                && let (Some(id), Some(pr)) = (self.commit_id_at(index), pr.clone())
+            {
+                let signed = index
+                    .checked_sub(self.base)
+                    .and_then(|i| self.entries.get(i))
+                    .and_then(|e| e.bundle.as_ref().ok())
+                    .map_or_else(Vec::new, signers);
+                out.push(HeldCommit {
+                    sequence: index as u64,
+                    id,
+                    pre: if index == 0 { None } else { below.clone() },
+                    pr,
+                    signed,
+                });
+            }
+            below = pr;
+        }
+        out
+    }
+
     /// Whether every head is a commit this chain holds.
     fn holds_all(&self, heads: &[Head]) -> bool {
         heads
@@ -773,14 +790,6 @@ fn commit_id_of(commit: &Commit) -> Option<String> {
 struct Link {
     tr: cyphr::TransactionRoot,
     pr: cyphr::PrincipalRoot,
-}
-
-fn pr_id_of(link: &Link) -> Option<String> {
-    link.pr
-        .as_multihash()
-        .tagged_first()
-        .ok()
-        .map(|d| d.to_string())
 }
 
 /// One peer to pull from: a label for the report, and its carrier.
@@ -1131,12 +1140,12 @@ fn rivals_with_their_extensions(report: &PullReport) -> Vec<Vec<WireBundle>> {
         out: &mut Vec<WireBundle>,
     ) {
         out.push(bundle.clone());
-        let Some(pr) = held_of(bundle).map(|h| h.pr.clone()) else {
+        let Some(parent) = held_of(bundle) else {
             return;
         };
         while let Some(at) = pending
             .iter()
-            .position(|e| held_of(e).is_some_and(|h| h.pre.as_deref() == Some(pr.as_str())))
+            .position(|e| held_of(e).is_some_and(|h| h.extends(parent)))
         {
             let next = pending.remove(at);
             place(next, held_of, pending, out);
@@ -1483,14 +1492,7 @@ async fn locate_fork<C: Connector>(
     }
     let height = low;
 
-    let pre = match height.checked_sub(1) {
-        Some(below) => {
-            let commit = held.principal.commit_at(below)?;
-            let tagged = commit.pr().as_multihash().tagged_first();
-            Some(tagged.ok()?.to_string())
-        },
-        None => None,
-    };
+    let pre = held.commits_from(height).first()?.pre.clone();
     let mut target = format!(
         "/patch?pg={}",
         percent_encode_query_value(&record.id.to_string())
@@ -1682,23 +1684,10 @@ async fn compare_whole_chain<C: Connector>(
                 .map_err(|defect| PeerFailure::Entry { index: at, defect })?;
             // The peer's whole chain was replayed: its commits from the
             // fork up are a branch the record does not hold.
-            for (index, entry) in theirs.entries.iter().enumerate().skip(at) {
-                let (Some(id), Some(pr), Ok(bundle)) = (
-                    theirs.commit_id_at(index),
-                    their_links.get(index).and_then(pr_id_of),
-                    entry.bundle.as_ref(),
-                ) else {
-                    continue;
-                };
-                let pre = index
-                    .checked_sub(1)
-                    .and_then(|i| their_links.get(i))
-                    .and_then(pr_id_of);
-                branches.push(held_commit(index, id, pre, pr, bundle));
-            }
+            branches.extend(theirs.commits_from(at));
             let finding = ForkFinding {
                 height: at,
-                pre: at.checked_sub(1).and_then(|i| pr_id_of(&mine_links[i])),
+                pre: mine.commits_from(at).first().and_then(|c| c.pre.clone()),
                 commits: [ours, rival],
                 rival: bundle,
             };

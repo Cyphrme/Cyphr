@@ -34,7 +34,9 @@ use std::collections::BTreeMap;
 
 use cyphr::eml::MemoryStorage;
 use cyphr::principal::{Clock, system_clock};
+use cyphr::revoke::Cutoff;
 use cyphr::replay::{Bundle, BundleId, WireBundle, WireError, replay_held};
+use cyphr::parsed_coz::CozHeader;
 use cyphr::{Key, Principal, PrincipalGenesis};
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -315,7 +317,7 @@ impl PeerChain {
     /// (`now`, or unknown) is not before the key's cutoff.
     fn refuse_dead(&self, tmb: &coz::Thumbprint, now: Option<i64>) -> Result<(), PeerFailure> {
         match self.dead.get(&tmb.to_b64()) {
-            Some(cutoff) if now.is_none_or(|n| n >= *cutoff) => {
+            Some(cutoff) if Cutoff(*cutoff).stops(now) => {
                 Err(PeerFailure::KeyRevoked { tmb: tmb.to_b64() })
             },
             _ => Ok(()),
@@ -506,9 +508,10 @@ impl PeerChain {
         else {
             return Err(PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned));
         };
-        let tmb =
-            claimed_tmb(&coz).ok_or(PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned))?;
-        self.refuse_dead(&tmb, coz.pay["now"].as_i64())?;
+        let header = CozHeader::parse(&coz.pay)
+            .map_err(|_| PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned))?;
+        let tmb = header.tmb;
+        self.refuse_dead(&tmb, Some(header.now))?;
         // ACTIVE keys only: `get_key` also returns revoked ones.
         let key = chain
             .active_keys()
@@ -568,12 +571,6 @@ impl PeerChain {
         self.follow(connector).await?;
         self.verify_tip(body, principal_id)
     }
-}
-
-fn claimed_tmb(coz: &coz::CozJson) -> Option<coz::Thumbprint> {
-    cyphr::parsed_coz::CozHeader::parse(&coz.pay)
-        .ok()
-        .map(|header| header.tmb)
 }
 
 /// Why a fetched entry did not replay: its wire form is malformed, or the

@@ -685,7 +685,7 @@ impl RelyingParty {
         if !self.record.is_principal_active() {
             return Err(Refusal::Forked);
         }
-        if !self.record.is_key_active(key) {
+        if !self.record.authorizes(key, now) {
             return Err(Refusal::KeyNotActive);
         }
         let tip = self
