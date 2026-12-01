@@ -453,7 +453,7 @@ pub struct SessionResponse {
     /// The session's principal.
     pub pg: PrincipalGenesis,
     /// The key that opened the session, which it stands or falls with.
-    pub key: String,
+    pub tmb: String,
     /// `noise-handshake-hash` for a session bound to the Noise channel that
     /// issued it, `key` for a browser edge session bound to its key alone.
     pub binding: &'static str,
@@ -482,7 +482,7 @@ pub async fn session(
         peer.as_ref().map(|p| p.0.handshake_hash.as_slice()),
     )
     .await?;
-    let key = claims
+    let tmb = claims
         .login_tmb
         .clone()
         .ok_or_else(|| AppError::unauthorized("bearer token names no login key"))?;
@@ -493,7 +493,7 @@ pub async fn session(
     };
     Ok(Json(Envelope::unsigned(SessionResponse {
         pg: claims.pg,
-        key,
+        tmb,
         binding,
         exp: claims.exp,
     })))

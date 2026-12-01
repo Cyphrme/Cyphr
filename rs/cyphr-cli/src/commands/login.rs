@@ -9,7 +9,7 @@ use cyphr::PrincipalGenesis;
 use cyphr_net::login::{self, LoginRequest};
 use serde_json::json;
 
-use super::common::{block_on, current_timestamp};
+use super::common::{block_on, current_timestamp, labelled_tmb};
 use crate::keystore::KeyBackend;
 use crate::net::Peer;
 use crate::{Cli, Error, OutputFormat};
@@ -71,11 +71,13 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
         Some(peer_url) => {
             let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
             let token = block_on(peer.login(&request))??;
-            json!({"identity": req.identity, "key": req.signer, "audience": req.audience,
+            json!({"identity": req.identity, "tmb": labelled_tmb(req.signer)?, "audience": req.audience,
                 "peer": peer_url, "token": token})
         },
-        None => json!({"identity": req.identity, "key": req.signer, "audience": req.audience,
-            "login": request}),
+        None => {
+            json!({"identity": req.identity, "tmb": labelled_tmb(req.signer)?, "audience": req.audience,
+            "login": request})
+        },
     };
     match cli.format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&out)?),
