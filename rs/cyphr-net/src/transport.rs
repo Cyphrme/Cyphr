@@ -478,7 +478,6 @@ impl Role {
 #[derive(Debug)]
 pub struct BindStatement {
     coz: coz::CozJson,
-    alg: String,
     h: Vec<u8>,
     pg: PrincipalGenesis,
     role: String,
@@ -536,7 +535,6 @@ impl BindStatement {
         }
         let sidecar = members.get("keys").cloned();
         Ok(Self {
-            alg: str_field(&coz.pay, "alg")?.to_string(),
             h: b64_field(&coz.pay, "h")?,
             pg: str_field(&coz.pay, "pg")?
                 .parse()
@@ -619,28 +617,23 @@ impl BindStatement {
         Ok(())
     }
 
-    /// Check the signature under `key`, which the caller found ACTIVE in
-    /// the chain of the principal the statement names.
+    /// Check the statement names `key` and is signed by it, through the
+    /// core's one signature rule. `key` is the one the caller found ACTIVE
+    /// in the chain of the principal the statement names.
     ///
     /// # Errors
     ///
-    /// [`TransportError::BadBinding`] when the key's algorithm is not the
-    /// statement's or the signature does not verify.
+    /// [`TransportError::BadBinding`] when the pay does not name the key
+    /// (algorithm or thumbprint) or the signature does not verify.
     pub fn verify(&self, key: &Key) -> Result<(), TransportError> {
-        if key.alg() != self.alg {
-            return Err(TransportError::BadBinding {
-                what: "the statement algorithm is not the key's",
-            });
-        }
         let pay = serde_json::to_vec(&self.coz.pay).map_err(|_| TransportError::BadBinding {
             what: "the statement pay does not serialize",
         })?;
-        if coz::verify_json(&pay, &self.coz.sig, key.alg(), key.pub_key()) != Some(true) {
-            return Err(TransportError::BadBinding {
-                what: "the signature does not verify under the named key",
-            });
-        }
-        Ok(())
+        cyphr::parsed_coz::verify_signed(&pay, &self.coz.sig, key)
+            .map(drop)
+            .map_err(|_| TransportError::BadBinding {
+                what: "the statement does not name the key or the signature does not verify",
+            })
     }
 }
 

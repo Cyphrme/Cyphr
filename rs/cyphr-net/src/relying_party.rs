@@ -519,10 +519,10 @@ impl RelyingParty {
             VerifyError::ChallengeInvalid => Refusal::ChallengeInvalid,
             VerifyError::InvalidSignature => Refusal::InvalidSignature,
         })?;
-        if parsed.audience != self.config.audience {
+        if parsed.audience() != self.config.audience {
             return Err(Refusal::AudienceMismatch);
         }
-        if parsed.pg != *self.record.principal_id() {
+        if *parsed.pg() != *self.record.principal_id() {
             return Err(Refusal::Malformed("pg does not name the pinned principal"));
         }
         // The login names the channel it is for: the claim a native client
@@ -532,21 +532,21 @@ impl RelyingParty {
             SessionBinding::Channel(channel) => Some(channel.as_bytes().to_vec()),
             SessionBinding::Key => None,
         };
-        if parsed.channel != expected {
+        if parsed.channel() != expected.as_deref() {
             return Err(Refusal::ChannelMismatch);
         }
-        if parsed.nonce.is_none() {
+        if parsed.nonce().is_none() {
             return Err(Refusal::Malformed(login::field::CHALLENGE));
         }
 
         self.require_current(now)?;
-        let tmb = parsed.tmb.clone();
+        let tmb = parsed.tmb().clone();
         let trust = self.trust(&tmb, now)?;
         let key = self.record.key(&tmb).ok_or(Refusal::InvalidSignature)?;
         // The contract's one order: the signature first, then the spend, so
         // a junk signature cannot burn a live challenge.
         let verified = parsed
-            .verify(key.alg(), key.pub_key())
+            .verify(key)
             .map_err(|_| Refusal::InvalidSignature)?;
         login::redeem_challenge(self.config.issuer.as_ref(), &verified, &mut self.spent, now)
             .map_err(|_| Refusal::ChallengeInvalid)?;

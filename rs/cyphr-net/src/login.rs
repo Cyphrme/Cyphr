@@ -140,45 +140,83 @@ pub struct LoginRequest {
 
 /// A request's claims, extracted and shape-checked. The signature is not
 /// yet verified: that needs the key, which only the caller can look up.
+/// The claims are read through accessors, so a parsed request can only come
+/// from [`parse_request`] and only be promoted by [`ParsedRequest::verify`].
 #[derive(Debug, Clone)]
 pub struct ParsedRequest {
-    /// The signing key's thumbprint.
-    pub tmb: Thumbprint,
-    /// The signing algorithm named in the payload.
-    pub alg: String,
-    /// The signer's timestamp.
-    pub now: i64,
-    /// The service the signer names (the `typ`'s authority segment).
-    pub audience: String,
-    /// The claimed principal's genesis.
-    pub pg: PrincipalGenesis,
-    /// The challenge nonce the request answers, if any.
-    pub nonce: Option<String>,
-    /// The channel hash the request commits to, if any.
-    pub channel: Option<Vec<u8>>,
-    /// The exact payload bytes the signature is over.
-    pub pay_bytes: Vec<u8>,
-    /// The signature.
-    pub sig: Vec<u8>,
-    /// The service's challenge, returned.
-    pub challenge: Option<CozJson>,
+    tmb: Thumbprint,
+    now: i64,
+    audience: String,
+    pg: PrincipalGenesis,
+    nonce: Option<String>,
+    channel: Option<Vec<u8>>,
+    pay_bytes: Vec<u8>,
+    sig: Vec<u8>,
+    challenge: Option<CozJson>,
 }
 
 impl ParsedRequest {
-    /// Check the signature under the key the caller looked up for
-    /// [`tmb`](Self::tmb) (`alg`, `pub_key`).
+    /// The signing key's thumbprint.
+    #[must_use]
+    pub fn tmb(&self) -> &Thumbprint {
+        &self.tmb
+    }
+
+    /// The signer's own `now`, as it signed it.
+    #[must_use]
+    pub fn now(&self) -> i64 {
+        self.now
+    }
+
+    /// The service the signer names (the `typ`'s authority segment).
+    #[must_use]
+    pub fn audience(&self) -> &str {
+        &self.audience
+    }
+
+    /// The claimed principal's genesis.
+    #[must_use]
+    pub fn pg(&self) -> &PrincipalGenesis {
+        &self.pg
+    }
+
+    /// The challenge nonce the request answers, if any.
+    #[must_use]
+    pub fn nonce(&self) -> Option<&str> {
+        self.nonce.as_deref()
+    }
+
+    /// The channel hash the request commits to, if any.
+    #[must_use]
+    pub fn channel(&self) -> Option<&[u8]> {
+        self.channel.as_deref()
+    }
+
+    /// The signature, for a replay cache that keys a login by it.
+    #[must_use]
+    pub fn sig(&self) -> &[u8] {
+        &self.sig
+    }
+
+    /// The service's challenge, returned.
+    #[must_use]
+    pub fn challenge(&self) -> Option<&CozJson> {
+        self.challenge.as_ref()
+    }
+
+    /// Check the signature under `key`, the key the caller looked up for
+    /// [`tmb`](Self::tmb), by the core's one signature rule: the pay must
+    /// name `key` (`alg` and `tmb`) and the signature must verify.
     ///
     /// # Errors
     ///
-    /// [`VerifyError::InvalidSignature`] when it does not verify.
-    pub fn verify(self, alg: &str, pub_key: &[u8]) -> Result<VerifiedRequest, VerifyError> {
-        if alg == self.alg
-            && coz::verify_json(&self.pay_bytes, &self.sig, alg, pub_key) == Some(true)
-        {
-            Ok(VerifiedRequest(self))
-        } else {
-            Err(VerifyError::InvalidSignature)
-        }
+    /// [`VerifyError::InvalidSignature`] when the pay does not name `key`
+    /// or the signature does not verify.
+    pub fn verify(self, key: &cyphr::Key) -> Result<VerifiedRequest, VerifyError> {
+        cyphr::parsed_coz::verify_signed(&self.pay_bytes, &self.sig, key)
+            .map(drop)
+            .map_err(|_| VerifyError::InvalidSignature)?;
+        Ok(VerifiedRequest(self))
     }
 
     /// Whether the request's `now` is within the window of `server_now`
@@ -252,9 +290,11 @@ pub fn parse_request(request: &LoginRequest) -> Result<ParsedRequest, VerifyErro
                 .ok_or(VerifyError::ChannelMalformed)
         })
         .transpose()?;
+    // SPEC 2.3.1: `alg` is required. Whether it is the key's is the
+    // signature rule's to say, once the caller has the key.
+    str_claim(pay, "alg")?;
     Ok(ParsedRequest {
         tmb,
-        alg: str_claim(pay, "alg")?.to_owned(),
         now,
         audience: audience.to_owned(),
         pg: str_claim(pay, field::PG)?
@@ -439,8 +479,9 @@ pub fn verify_challenge(
         == Some(format!("{audience}{CHALLENGE_TYP_SUFFIX}").as_str());
     let issued = pay.get("now").and_then(Value::as_i64);
     let pay_bytes = serde_json::to_vec(pay).map_err(|_| VerifyError::ChallengeInvalid)?;
-    let signed =
-        coz::verify_json(&pay_bytes, &challenge.sig, issuer.alg(), issuer.pub_key()) == Some(true);
+    let signed = cyphr::Key::from_pub_key(issuer.alg(), issuer.pub_key().to_vec())
+        .and_then(|key| cyphr::parsed_coz::verify_signed(&pay_bytes, &challenge.sig, &key))
+        .is_ok();
     let (Some(issued), true, true) = (issued, typ_ok, signed) else {
         return Err(VerifyError::ChallengeInvalid);
     };
@@ -476,11 +517,10 @@ pub fn redeem_challenge(
     now: i64,
 ) -> Result<(), VerifyError> {
     let challenge = request
-        .challenge
-        .as_ref()
+        .challenge()
         .ok_or(VerifyError::ChallengeInvalid)?;
-    let (nonce, expires) = verify_challenge(issuer, &request.audience, challenge, now)?;
-    if request.nonce.as_deref() != Some(nonce.as_str()) {
+    let (nonce, expires) = verify_challenge(issuer, request.audience(), challenge, now)?;
+    if request.nonce() != Some(nonce.as_str()) {
         return Err(VerifyError::ChallengeInvalid);
     }
     spent.spend(&nonce, expires, now)
