@@ -18,25 +18,26 @@ use std::time::Duration;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::system_clock;
 use cyphr_net::{
-    Anchor, HttpConnector, HttpOptions, PeerAddr, PinError, PinStore, PinnedPeer, RelyingParty,
-    RpConfig, pin,
+    Anchor, HttpConnector, HttpOptions, PeerAddr, PinError, PinStore, Pinned, PinnedPeer,
+    RelyingParty, RpConfig, pin,
 };
 use serde_json::json;
 
 /// A pin store that lives as long as the demo: the one relying party it
-/// serves pins the server once, on first use.
+/// serves pins one server, so a position per URL is a position per
+/// principal.
 #[derive(Default)]
-struct DemoPins(std::sync::Mutex<std::collections::BTreeMap<String, cyphr::PrincipalGenesis>>);
+struct DemoPins(std::sync::Mutex<std::collections::BTreeMap<String, Pinned>>);
 
 impl PinStore for DemoPins {
-    async fn pinned(&self, url: &str) -> Result<Option<cyphr::PrincipalGenesis>, PinError> {
+    async fn pinned(&self, url: &str) -> Result<Option<Pinned>, PinError> {
         let pins = self.0.lock().map_err(|e| PinError::Store(e.to_string()))?;
         Ok(pins.get(url).cloned())
     }
 
-    async fn record(&self, url: &str, pg: &cyphr::PrincipalGenesis) -> Result<(), PinError> {
+    async fn record(&self, url: &str, pinned: &Pinned) -> Result<(), PinError> {
         let mut pins = self.0.lock().map_err(|e| PinError::Store(e.to_string()))?;
-        pins.insert(url.to_owned(), pg.clone());
+        pins.insert(url.to_owned(), pinned.clone());
         Ok(())
     }
 
@@ -132,13 +133,17 @@ async fn run(server: &str, audience: &str) -> Result<(), String> {
         session_ttl: Duration::from_secs(cyphr_net::login::DEFAULT_SESSION_TTL_SECS.unsigned_abs()),
     };
     let mut rp = RelyingParty::new(&pg, Anchor::GenesisKey(genesis), config, system_clock);
-    let peer = pin(&PeerAddr(server.to_owned()), &http, &DemoPins::default())
+    let pins = DemoPins::default();
+    let peer = pin(&PeerAddr(server.to_owned()), &http, &pins, system_clock)
         .await
         .map_err(|e| format!("pin: {e}"))?;
-    rp.refresh(&[PinnedPeer {
-        peer: &peer,
-        connector: &http,
-    }])
+    rp.refresh(
+        &[PinnedPeer {
+            peer: &peer,
+            connector: &http,
+        }],
+        &pins,
+    )
     .await;
 
     let challenge = rp.challenge().map_err(|e| e.to_string())?;

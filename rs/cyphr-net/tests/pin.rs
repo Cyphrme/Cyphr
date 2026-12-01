@@ -17,12 +17,11 @@ mod common;
 mod gossip;
 
 use common::{Chain, Kp, kp, sign_as};
-use gossip::{CLOCK_AT, MemPins, fixed_clock};
-
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr_net::gossip::{PeerAddr, PinError, pin};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, Request};
+use gossip::{CLOCK_AT, MemPins, fixed_clock};
 use serde_json::json;
 
 const T0: i64 = 1_700_000_000;
@@ -140,11 +139,15 @@ async fn the_same_pin_returns_the_peer_across_a_rotation() {
     let by_genesis = g.duplicate();
     let first = server_for(g.duplicate(), pg.clone(), patch.clone(), by_genesis);
     let store = MemPins::default();
-    pin(&addr(), &first, &store, fixed_clock).await.expect("first contact");
+    pin(&addr(), &first, &store, fixed_clock)
+        .await
+        .expect("first contact");
 
     let mut later = server_for(g, pg.clone(), patch, device);
     later.now = CLOCK_AT + 60;
-    let peer = pin(&addr(), &later, &store, fixed_clock).await.expect("same principal");
+    let peer = pin(&addr(), &later, &store, fixed_clock)
+        .await
+        .expect("same principal");
     assert_eq!(peer.pg, pg);
     assert_eq!(store.pg_of(URL), Some(pg.clone()), "no second pin");
 }
@@ -161,13 +164,17 @@ async fn a_different_principal_is_identity_changed_and_never_repinned() {
     let signer = g.duplicate();
     let honest = server_for(g, pg.clone(), patch, signer);
     let store = MemPins::default();
-    pin(&addr(), &honest, &store, fixed_clock).await.expect("first contact");
+    pin(&addr(), &honest, &store, fixed_clock)
+        .await
+        .expect("first contact");
 
     let device_b = kp();
     let (gb, pg_b, patch_b) = principal(kp(), &device_b).await;
     let signer_b = gb.duplicate();
     let usurper = server_for(gb, pg_b.clone(), patch_b, signer_b);
-    let err = pin(&addr(), &usurper, &store, fixed_clock).await.expect_err("refused");
+    let err = pin(&addr(), &usurper, &store, fixed_clock)
+        .await
+        .expect_err("refused");
     match &err {
         PinError::IdentityChanged {
             url,
@@ -199,7 +206,9 @@ async fn an_unsigned_answer_cannot_be_pinned() {
         now: CLOCK_AT,
     };
     let store = MemPins::default();
-    let err = pin(&addr(), &server, &store, fixed_clock).await.expect_err("refused");
+    let err = pin(&addr(), &server, &store, fixed_clock)
+        .await
+        .expect_err("refused");
     assert!(
         matches!(&err, PinError::Unsigned { url } if url == URL),
         "{err:?}"
@@ -217,7 +226,9 @@ async fn a_statement_signed_outside_the_chain_is_not_signed_by_it() {
     let (g, pg, patch) = principal(kp(), &device).await;
     let server = server_for(g, pg.clone(), patch, kp());
     let store = MemPins::default();
-    let err = pin(&addr(), &server, &store, fixed_clock).await.expect_err("refused");
+    let err = pin(&addr(), &server, &store, fixed_clock)
+        .await
+        .expect_err("refused");
     assert!(
         matches!(&err, PinError::NotSignedByIt { url, pg: named } if url == URL && *named == pg),
         "{err:?}"
@@ -238,11 +249,15 @@ async fn a_store_fault_is_an_error_never_no_pin() {
     let signer = g.duplicate();
     let server = server_for(g, pg.clone(), patch, signer);
     let store = MemPins::default();
-    pin(&addr(), &server, &store, fixed_clock).await.expect("pinned");
+    pin(&addr(), &server, &store, fixed_clock)
+        .await
+        .expect("pinned");
     let before = store.pg_of(URL);
     assert_eq!(before.as_ref(), Some(&pg));
     store.fail_read(true);
-    let err = pin(&addr(), &server, &store, fixed_clock).await.expect_err("fault");
+    let err = pin(&addr(), &server, &store, fixed_clock)
+        .await
+        .expect_err("fault");
     assert!(
         matches!(&err, PinError::Store(why) if why == "disk gone"),
         "{err:?}"
@@ -270,7 +285,9 @@ impl Connector for Down {
 #[tokio::test]
 async fn an_unreachable_peer_is_unreachable() {
     let store = MemPins::default();
-    let err = pin(&addr(), &Down, &store, fixed_clock).await.expect_err("down");
+    let err = pin(&addr(), &Down, &store, fixed_clock)
+        .await
+        .expect_err("down");
     assert!(
         matches!(&err, PinError::Unreachable { url, .. } if url == URL),
         "{err:?}"

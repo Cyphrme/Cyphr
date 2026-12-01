@@ -8,11 +8,11 @@ use cyphr::proof::Root;
 use cyphr::replay::WireBundle;
 use serde_json::Value;
 
-use super::PinnedPeer;
 use super::heads::*;
 use super::pull::*;
 use super::record::*;
 use super::verdict::*;
+use super::{PinStore, PinnedPeer};
 use crate::connector::{Connector, Request};
 use crate::evidence::{EvidenceFailure, verify_fork_items};
 use crate::extension::{ExtensionFailure, ExtensionOffer, verify_extension_at};
@@ -37,10 +37,11 @@ pub(super) const MAX_EVIDENCE_ITEMS: usize = 32;
 ///
 /// Nothing here is verified past what the pull verified: the holder admits
 /// or retains each commit only if it verifies, and refuses what it holds.
-pub async fn branch_bundles<C: Connector>(
+pub async fn branch_bundles<C: Connector, S: PinStore>(
     record: &Record,
     report: &PullReport,
     peers: &[PinnedPeer<'_, C>],
+    pins: &S,
 ) -> Vec<WireBundle> {
     let mut groups = rivals_with_their_extensions(report);
     let Some(height) = report.forks.iter().map(|f| f.height).min() else {
@@ -63,10 +64,10 @@ pub async fn branch_bundles<C: Connector>(
         // A peer that cannot serve its chain now, or whose principal does
         // not sign it, adds nothing: its fork finding stands on the rival
         // alone.
-        let Ok(authority) = peer.peer.authority(peer.connector, record.clock).await else {
+        let Ok(session) = Session::open(peer, pins, record.clock).await else {
             continue;
         };
-        let Ok(patch) = signed_patch(peer.connector, &authority, &record.id, None).await else {
+        let Ok(patch) = signed_patch(peer.connector, &session, &record.id, None).await else {
             continue;
         };
         let mut later = Vec::new();

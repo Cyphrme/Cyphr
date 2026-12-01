@@ -15,10 +15,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use common::{Chain, GenesisMirror, Kp, kp};
-use gossip::{Rig};
-
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer, TIMESTAMP_WINDOW_SECS};
 use cyphr_net::{Anchor, Refusal, RelyingParty, RpConfig};
+use gossip::Rig;
 
 const T0: i64 = 1_700_000_000;
 const AUDIENCE: &str = "rp.example";
@@ -56,7 +55,9 @@ async fn current(g: &Kp) -> RelyingParty {
         clock,
     );
     let rig = Rig::new("p1", &mirror).await;
-    rp.refresh(&[rig.as_peer()]).await;
+    // Never before the date the peer was pinned at.
+    rig.front.date(clock().max(gossip::rig_clock()));
+    rp.refresh(&[rig.as_peer()], &rig.pins).await;
     rp
 }
 

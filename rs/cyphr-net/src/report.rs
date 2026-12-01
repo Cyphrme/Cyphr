@@ -391,8 +391,9 @@ pub struct ServerReport {
     pub pg: PrincipalGenesis,
     /// The thumbprint the statement names as its signer.
     pub by: coz::Thumbprint,
-    /// The signer's own `now` (Unix seconds) when it signed.
-    pub now: i64,
+    /// The signer's own `now` (Unix seconds) when it signed, if it states
+    /// one. A statement with none is refused as undated where it is taken.
+    pub now: Option<i64>,
 }
 
 /// Why a signed statement did not parse as a [`ServerReport`].
@@ -415,16 +416,17 @@ impl ServerReport {
     /// [`ServerReportParseError`] for a statement of another `typ` or a
     /// malformed `pg`.
     pub fn parse(coz: &coz::CozJson) -> Result<Self, ServerReportParseError> {
-        let header = cyphr::parsed_coz::CozHeader::parse(&coz.pay)
+        let pay: coz::Pay = serde_json::from_value(coz.pay.clone())
             .map_err(|_| ServerReportParseError::WrongTyp)?;
-        if header.typ != SERVER_REPORT_TYP {
+        if pay.typ.as_deref() != Some(SERVER_REPORT_TYP) {
             return Err(ServerReportParseError::WrongTyp);
         }
+        let by = pay.tmb.ok_or(ServerReportParseError::WrongTyp)?;
         let pg = parse_genesis_id(&coz.pay["pg"]).map_err(ServerReportParseError::Pg)?;
         Ok(Self {
             pg,
-            by: header.tmb,
-            now: header.now,
+            by,
+            now: pay.now,
         })
     }
 }

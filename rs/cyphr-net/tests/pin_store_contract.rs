@@ -13,9 +13,8 @@ mod common;
 mod gossip;
 
 use common::{Chain, kp};
-use gossip::{Host, MemPins, fixed_clock};
-
 use cyphr_net::gossip::{PeerAddr, PinStore, pin};
+use gossip::{Host, MemPins, fixed_clock};
 
 const T0: i64 = 1_700_000_000;
 
@@ -26,16 +25,36 @@ async fn contract<S: PinStore>(store: &S) {
     let mut chain = Chain::new(&g).await;
     let first = chain.commit(&kp(), T0 + 100).await;
     let second = chain.commit(&kp(), T0 + 200).await;
-    let host = Host::new(&g, chain.patch(&[first.clone()]));
-    let (a, b) = (PeerAddr("https://a.example".into()), PeerAddr("https://b.example".into()));
-    pin(&a, &host, store, fixed_clock).await.map(drop).expect("a pins");
-    pin(&b, &host, store, fixed_clock).await.map(drop).expect("b pins");
+    let host = Host::new(&g, chain.patch(std::slice::from_ref(&first)));
+    let (a, b) = (
+        PeerAddr("https://a.example".into()),
+        PeerAddr("https://b.example".into()),
+    );
+    pin(&a, &host, store, fixed_clock)
+        .await
+        .map(drop)
+        .expect("a pins");
+    pin(&b, &host, store, fixed_clock)
+        .await
+        .map(drop)
+        .expect("b pins");
 
     // `a` advances: its record is what `b` must read.
     host.serve(chain.patch(&[first, second]));
-    pin(&a, &host, store, fixed_clock).await.map(drop).expect("a advances");
-    let at_a = store.pinned(&a.0).await.expect("read").expect("a is pinned");
-    let at_b = store.pinned(&b.0).await.expect("read").expect("b is pinned");
+    pin(&a, &host, store, fixed_clock)
+        .await
+        .map(drop)
+        .expect("a advances");
+    let at_a = store
+        .pinned(&a.0)
+        .await
+        .expect("read")
+        .expect("a is pinned");
+    let at_b = store
+        .pinned(&b.0)
+        .await
+        .expect("read")
+        .expect("b is pinned");
     assert_eq!(at_a.height, 3);
     assert_eq!(
         (at_b.height, &at_b.tip, at_b.latest_now),
@@ -44,9 +63,19 @@ async fn contract<S: PinStore>(store: &S) {
     );
 
     store.forget(&a.0).await.expect("forget");
-    assert!(store.pinned(&a.0).await.expect("read").is_none(), "a is no longer pinned");
-    let kept = store.pinned(&b.0).await.expect("read").expect("b is pinned");
-    assert_eq!((kept.height, kept.latest_now), (at_a.height, at_a.latest_now));
+    assert!(
+        store.pinned(&a.0).await.expect("read").is_none(),
+        "a is no longer pinned"
+    );
+    let kept = store
+        .pinned(&b.0)
+        .await
+        .expect("read")
+        .expect("b is pinned");
+    assert_eq!(
+        (kept.height, kept.latest_now),
+        (at_a.height, at_a.latest_now)
+    );
 }
 
 /// Claim: the suite's store meets the contract, so a test that fails with

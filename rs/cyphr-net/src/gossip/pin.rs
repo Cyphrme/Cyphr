@@ -1,7 +1,8 @@
 //! Pinning a peer on first use: who a peer is, and the one way a node comes to trust it.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::{Key, PrincipalGenesis};
+use cyphr::principal::{Clock, DEFAULT_MAX_CLOCK_SKEW};
+use cyphr::{Key, PrincipalGenesis, PrincipalRoot};
 use serde::Deserialize as _;
 use serde_json::Value;
 
@@ -37,20 +38,54 @@ pub struct Peer {
     genesis: Key,
 }
 
+/// What a pin holds about a peer: the principal it is, how far that
+/// principal's chain was verified, and the newest statement date accepted.
+///
+/// The position belongs to the principal, not the URL: two URLs pinned to
+/// one `pg` read and write one `height`, `tip` and `latest_now`. A pinned
+/// peer's chain never goes back, and its statements never go back in time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Pinned {
+    /// The principal the peer is.
+    pub pg: PrincipalGenesis,
+    /// The commits verified in the peer's chain.
+    pub height: u64,
+    /// The Principal Root after commit `height - 1`.
+    pub tip: PrincipalRoot,
+    /// The newest statement `now` accepted for the principal.
+    pub latest_now: i64,
+}
+
+impl Pinned {
+    /// A position, as a store reads it back.
+    #[must_use]
+    pub fn new(pg: PrincipalGenesis, height: u64, tip: PrincipalRoot, latest_now: i64) -> Self {
+        Self {
+            pg,
+            height,
+            tip,
+            latest_now,
+        }
+    }
+}
+
 /// Where pins are kept: durable, asynchronous and fallible, because on a
 /// server the store is the engine. A fault is an error, never "no pin".
+///
+/// The contract every store meets: after `record(a, p)`, `pinned(b)` for
+/// any URL `b` pinned to the same principal returns `p`'s `height`, `tip`
+/// and `latest_now`; `forget(url)` removes the URL's pin and leaves the
+/// principal's position.
 pub trait PinStore {
-    /// The principal pinned at `url`, if any.
-    fn pinned(
-        &self,
-        url: &str,
-    ) -> impl Future<Output = Result<Option<PrincipalGenesis>, PinError>> + Send;
+    /// The pin at `url`, with its principal's position, if any.
+    fn pinned(&self, url: &str) -> impl Future<Output = Result<Option<Pinned>, PinError>> + Send;
 
-    /// Record `pg` as the principal at `url`.
+    /// Record `pinned` for `url`.
     fn record(
         &self,
         url: &str,
-        pg: &PrincipalGenesis,
+        pinned: &Pinned,
     ) -> impl Future<Output = Result<(), PinError>> + Send;
 
     /// Forget the pin at `url`: the one explicit way to re-pin a peer.
@@ -128,7 +163,54 @@ pub enum PinError {
         /// The peer's URL.
         url: String,
         /// The refusal, as the chain's own follow reported it.
-        source: PeerFailure,
+        source: Box<PeerFailure>,
+    },
+    /// The peer serves fewer commits than the position pinned for its
+    /// principal: its chain went back. The pin is unchanged.
+    #[error("peer {url}: its chain has {offered} commits, fewer than the {held} pinned")]
+    RolledBack {
+        /// The peer's URL.
+        url: String,
+        /// The height pinned.
+        held: u64,
+        /// The height the peer serves.
+        offered: u64,
+    },
+    /// The peer's chain differs from the pinned one at position `at`, the
+    /// last pinned: the same principal's history, but not the one verified.
+    #[error("peer {url}: its chain differs from the pinned one at position {at}")]
+    Diverged {
+        /// The peer's URL.
+        url: String,
+        /// The position whose Principal Root differs.
+        at: u64,
+    },
+    /// A statement is dated outside the clock-skew tolerance of the
+    /// verifier's clock, either way.
+    #[error("peer {url}: statement dated {now} is outside the tolerance of the clock {clock}")]
+    Skewed {
+        /// The peer's URL.
+        url: String,
+        /// The statement's `now`.
+        now: i64,
+        /// The verifier's clock.
+        clock: i64,
+    },
+    /// A statement is older than the newest accepted for the principal.
+    #[error("peer {url}: statement dated {offered} is older than the {latest} already accepted")]
+    Stale {
+        /// The peer's URL.
+        url: String,
+        /// The newest `now` accepted.
+        latest: i64,
+        /// The statement's `now`.
+        offered: i64,
+    },
+    /// A statement states no `now`.
+    #[error("peer {url}: statement states no date")]
+    Undated {
+        /// The peer's URL.
+        url: String,
     },
 }
 
@@ -162,9 +244,12 @@ impl GenesisHint {
 /// chain of the principal it names is fetched from the same peer and
 /// replayed from the genesis key the payload hints at, which is trusted
 /// only because the principal re-derived from it is the signed `pg`; a key
-/// that chain lets sign must have signed the statement; then the store: no
-/// pin records `pg`, the same pin returns the peer, a different pin is
-/// [`PinError::IdentityChanged`] and the store is left as it was.
+/// that chain lets sign must have signed the statement, dated within the
+/// clock-skew tolerance of `clock`; then the store: the position recorded
+/// for the principal is held to ([`PinError::RolledBack`],
+/// [`PinError::Diverged`]), a different principal at the URL is
+/// [`PinError::IdentityChanged`] and a statement older than the last is
+/// [`PinError::Stale`]. A refusal leaves the store as it was.
 ///
 /// # Errors
 ///
@@ -173,6 +258,7 @@ pub async fn pin<C: Connector>(
     addr: &PeerAddr,
     connector: &C,
     pins: &impl PinStore,
+    clock: Clock,
 ) -> Result<Peer, PinError> {
     let url = addr.0.as_str();
     let malformed = |what: &str| PinError::Malformed {
@@ -214,9 +300,13 @@ pub async fn pin<C: Connector>(
         .and_then(|g| serde_json::from_value(g).map_err(|e| malformed(&e.to_string())))?;
     let genesis = hint.key().map_err(|what| malformed(&what))?;
 
-    let mut chain = PeerChain::pin(&report.pg, genesis.clone()).await;
-    chain
-        .follow(connector)
+    let peer = Peer {
+        url: url.to_owned(),
+        pg: report.pg.clone(),
+        genesis,
+    };
+    let chain = peer
+        .follow(connector, clock)
         .await
         .map_err(|failure| match failure {
             PeerFailure::Patch(PatchFailure::Unreachable(why)) => PinError::Unreachable {
@@ -237,30 +327,17 @@ pub async fn pin<C: Connector>(
             },
             source => PinError::ChainRefused {
                 url: url.to_owned(),
-                source,
+                source: Box::new(source),
             },
         })?;
-    chain
-        .verify_statement(&statement)
-        .map(drop)
-        .map_err(|_| not_signed_by_it())?;
-
-    match pins.pinned(url).await? {
-        None => pins.record(url, &report.pg).await?,
-        Some(pinned) if pinned == report.pg => {},
-        Some(pinned) => {
-            return Err(PinError::IdentityChanged {
-                url: url.to_owned(),
-                pinned,
-                offered: report.pg,
-            });
-        },
-    }
-    Ok(Peer {
-        url: url.to_owned(),
-        pg: report.pg,
-        genesis,
-    })
+    let (_, now) =
+        check_statement(url, &chain, &statement, clock).map_err(|failure| match failure {
+            PeerFailure::Pin(fault) => fault,
+            _ => not_signed_by_it(),
+        })?;
+    settle(url, &peer.pg, &chain, pins).await?;
+    advance(url, now, pins).await?;
+    Ok(peer)
 }
 
 /// One pinned peer to pull from, with its carrier.
@@ -271,19 +348,140 @@ pub struct PinnedPeer<'a, C> {
     pub connector: &'a C,
 }
 
+/// The statement of a pinned principal, up to the store: it is signed by a
+/// key `chain` lets sign, it states a `now`, and the `now` is within
+/// [`DEFAULT_MAX_CLOCK_SKEW`] of `clock`, either way. Returns the signer
+/// and the date.
+pub(crate) fn check_statement(
+    url: &str,
+    chain: &PeerChain,
+    coz: &coz::CozJson,
+    clock: Clock,
+) -> Result<(coz::Thumbprint, i64), PeerFailure> {
+    let (by, now) = chain.verify_statement(coz)?;
+    let now = now.ok_or_else(|| {
+        PeerFailure::Pin(PinError::Undated {
+            url: url.to_owned(),
+        })
+    })?;
+    let clock = clock();
+    if now.abs_diff(clock) > DEFAULT_MAX_CLOCK_SKEW {
+        return Err(PeerFailure::Pin(PinError::Skewed {
+            url: url.to_owned(),
+            now,
+            clock,
+        }));
+    }
+    Ok((by, now))
+}
+
+/// Take `now` as the newest date accepted for the principal pinned at
+/// `url`: refused when older than the last, recorded when later. The
+/// position must already be recorded ([`settle`]).
+pub(crate) async fn advance(url: &str, now: i64, pins: &impl PinStore) -> Result<(), PinError> {
+    let held = pins
+        .pinned(url)
+        .await?
+        .ok_or_else(|| PinError::Store(format!("the pin store holds no position for {url}")))?;
+    if held.latest_now > now {
+        return Err(PinError::Stale {
+            url: url.to_owned(),
+            latest: held.latest_now,
+            offered: now,
+        });
+    }
+    if held.latest_now < now {
+        pins.record(
+            url,
+            &Pinned {
+                latest_now: now,
+                ..held
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Hold `chain`, the peer's followed principal, to the position pinned for
+/// that principal, and record the new one: it has at least the pinned
+/// `height` commits ([`PinError::RolledBack`]) and its Principal Root at
+/// the last pinned position is the pinned `tip` ([`PinError::Diverged`]).
+/// A URL pinned to another principal is [`PinError::IdentityChanged`].
+/// Nothing is recorded on a refusal.
+pub(crate) async fn settle(
+    url: &str,
+    pg: &PrincipalGenesis,
+    chain: &PeerChain,
+    pins: &impl PinStore,
+) -> Result<(), PinError> {
+    let held = pins.pinned(url).await?;
+    if let Some(held) = held.as_ref().filter(|held| held.pg != *pg) {
+        return Err(PinError::IdentityChanged {
+            url: url.to_owned(),
+            pinned: held.pg.clone(),
+            offered: pg.clone(),
+        });
+    }
+    let height = chain.height();
+    let Some(tip) = chain.pr_at(height.saturating_sub(1)) else {
+        return Err(PinError::Malformed {
+            url: url.to_owned(),
+            what: "the peer's chain holds no commit".to_owned(),
+        });
+    };
+    if let Some(held) = &held {
+        if height < held.height {
+            return Err(PinError::RolledBack {
+                url: url.to_owned(),
+                held: held.height,
+                offered: height,
+            });
+        }
+        let last = held.height.saturating_sub(1);
+        if chain.pr_at(last).as_ref() != Some(&held.tip) {
+            return Err(PinError::Diverged {
+                url: url.to_owned(),
+                at: last,
+            });
+        }
+        if height == held.height {
+            return Ok(());
+        }
+    }
+    let latest_now = held.as_ref().map_or(0, |h| h.latest_now);
+    pins.record(url, &Pinned::new(pg.clone(), height, tip, latest_now))
+        .await
+}
+
 impl Peer {
-    /// A chain of the peer's own principal, replayed from the genesis key
-    /// the pin was made with and followed over `connector`: the keys it
-    /// lets sign are the only keys the peer's statements may carry.
-    pub(crate) async fn authority<C: Connector>(
+    /// The peer principal's chain, replayed from the genesis key the pin
+    /// was made with and followed over `connector`, before any store.
+    pub(crate) async fn follow<C: Connector>(
         &self,
         connector: &C,
-        clock: cyphr::principal::Clock,
+        clock: Clock,
     ) -> Result<PeerChain, PeerFailure> {
         let mut chain = PeerChain::pin(&self.pg, self.genesis.clone())
             .await
             .with_clock(clock);
         chain.follow(connector).await?;
+        Ok(chain)
+    }
+
+    /// The one use of a peer's chain: follow the served chain, read the
+    /// pin, refuse a chain that went back or differs, record the new
+    /// position, and only then hand over the chain a signer is looked up
+    /// in. The keys it lets sign are the only keys the peer's statements
+    /// may carry.
+    pub(crate) async fn authority<C: Connector>(
+        &self,
+        connector: &C,
+        pins: &impl PinStore,
+        clock: Clock,
+    ) -> Result<PeerChain, PeerFailure> {
+        let chain = self.follow(connector, clock).await?;
+        settle(&self.url, &self.pg, &chain, pins).await?;
         Ok(chain)
     }
 }

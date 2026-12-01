@@ -160,6 +160,10 @@ pub enum PeerFailure {
     /// The tip's envelope or signature was refused.
     #[error("tip: {0}")]
     Tip(PatchFailure),
+    /// The pin refused the peer: its position, its identity, a statement's
+    /// date, or the store.
+    #[error("pin: {0}")]
+    Pin(#[from] crate::gossip::PinError),
     /// The peer signed a tip naming a commit that its own served chain
     /// does not hold at that position.
     #[error("the peer's signed tip names {commit_id} at {sequence}, which its chain does not hold")]
@@ -351,8 +355,8 @@ impl PeerChain {
 
     /// The key of the held chain that may sign for the peer principal now:
     /// the core's own answer ([`Principal::authorize`]) at this chain's
-    /// clock, and no verified naked revoke stopping a statement dated
-    /// `now` ([`Cutoff::stops`]; `None` is undated).
+    /// clock, and no verified naked revoke whose cutoff stops a statement
+    /// dated `now` ([`Cutoff::stops`]; `None` is undated).
     pub(crate) fn signing_key(
         &self,
         tmb: &coz::Thumbprint,
@@ -373,19 +377,34 @@ impl PeerChain {
     /// Verify a signed statement of the peer: its signer must be a key the
     /// held chain lets sign ([`signing_key`](Self::signing_key)) and the
     /// statement must name that key and verify under it, by the core's one
-    /// signature rule. Returns the signer.
+    /// signature rule. Returns the signer and the date it states, if any.
     pub(crate) fn verify_statement(
         &self,
         coz: &coz::CozJson,
-    ) -> Result<coz::Thumbprint, PeerFailure> {
+    ) -> Result<(coz::Thumbprint, Option<i64>), PeerFailure> {
         let refused = || PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned);
-        let header = CozHeader::parse(&coz.pay).map_err(|_| refused())?;
-        let key = self.signing_key(&header.tmb, Some(header.now))?;
-        let pay = serde_json::to_vec(&coz.pay).map_err(|_| refused())?;
-        cyphr::parsed_coz::verify_signed(&pay, &coz.sig, key)
+        let pay: coz::Pay = serde_json::from_value(coz.pay.clone()).map_err(|_| refused())?;
+        let tmb = pay.tmb.ok_or_else(refused)?;
+        let key = self.signing_key(&tmb, pay.now)?;
+        let bytes = serde_json::to_vec(&coz.pay).map_err(|_| refused())?;
+        cyphr::parsed_coz::verify_signed(&bytes, &coz.sig, key)
             .map(drop)
             .map_err(|_| refused())?;
-        Ok(header.tmb)
+        Ok((tmb, pay.now))
+    }
+
+    /// How many commits the held chain has.
+    pub(crate) fn height(&self) -> u64 {
+        self.chain().map_or(0, |chain| chain.commit_count() as u64)
+    }
+
+    /// The Principal Root after the commit at `position`.
+    pub(crate) fn pr_at(&self, position: u64) -> Option<cyphr::PrincipalRoot> {
+        let index = usize::try_from(position).ok()?;
+        self.chain()
+            .ok()?
+            .commit_at(index)
+            .map(|commit| commit.pr().clone())
     }
 
     /// The held chain's ACTIVE key with thumbprint `tmb`, for a transport

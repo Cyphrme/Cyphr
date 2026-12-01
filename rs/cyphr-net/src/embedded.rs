@@ -17,7 +17,7 @@ use cyphr::principal::Clock;
 use cyphr::{Tip, TipSource};
 
 use crate::connector::Connector;
-use crate::gossip::{PeerStanding, PinnedPeer, Record, pull};
+use crate::gossip::{PeerStanding, PinStore, PinnedPeer, Record, pull};
 
 /// One peer's part in a follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,19 +64,22 @@ impl FollowReport {
 }
 
 /// A [`TipSource`] that pulls each followed principal from `peers`.
-pub struct GossipTips<'a, C> {
+pub struct GossipTips<'a, C, S> {
     peers: &'a [PinnedPeer<'a, C>],
+    pins: &'a S,
     clock: Clock,
     records: BTreeMap<String, Record>,
     reports: Vec<FollowReport>,
 }
 
-impl<'a, C: Connector> GossipTips<'a, C> {
-    /// A source pulling from `peers`, stamping pulls with `clock`.
+impl<'a, C: Connector, S: PinStore> GossipTips<'a, C, S> {
+    /// A source pulling from `peers`, which `pins` holds, stamping pulls
+    /// with `clock`.
     #[must_use]
-    pub fn new(peers: &'a [PinnedPeer<'a, C>], clock: Clock) -> Self {
+    pub fn new(peers: &'a [PinnedPeer<'a, C>], pins: &'a S, clock: Clock) -> Self {
         Self {
             peers,
+            pins,
             clock,
             records: BTreeMap::new(),
             reports: Vec::new(),
@@ -98,7 +101,7 @@ impl<'a, C: Connector> GossipTips<'a, C> {
     }
 }
 
-impl<C: Connector> TipSource for GossipTips<'_, C> {
+impl<C: Connector, S: PinStore> TipSource for GossipTips<'_, C, S> {
     async fn tip(&mut self, member: &str) -> Option<Tip> {
         let record = self.records.get_mut(member)?;
         let mut report = FollowReport {
@@ -108,7 +111,7 @@ impl<C: Connector> TipSource for GossipTips<'_, C> {
             forked: false,
         };
         for peer in self.peers {
-            let pulled = pull(record, std::slice::from_ref(peer)).await;
+            let pulled = pull(record, std::slice::from_ref(peer), self.pins).await;
             report.forked |= !pulled.forks.is_empty();
             report.peers.push(PeerPull {
                 peer: peer.peer.url.clone(),

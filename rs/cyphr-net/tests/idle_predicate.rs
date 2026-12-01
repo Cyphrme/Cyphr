@@ -14,12 +14,12 @@ mod gossip;
 use std::sync::Mutex;
 
 use common::*;
-use gossip::*;
 use cyphr::principal::Clock;
 use cyphr_net::{
     Anchor, ChannelBinding, ConnectError, Connector, PeerStanding, Record, Request, peer_heads,
     pull,
 };
+use gossip::*;
 use serde_json::{Value, json};
 
 const T0: i64 = 1_700_000_000;
@@ -158,7 +158,9 @@ impl Connector for Fake {
 async fn record_of(pg: &cyphr::PrincipalGenesis, g: &Kp, held: &Line) -> Record {
     let mut rec = Record::new(pg, Anchor::GenesisKey(g.domain_key(T0))).with_clock(CLOCK);
     let source = Fake::new(held);
-    pull(&mut rec, &[Rig::new("source", &source).await.as_peer()]).await;
+    let rig = Rig::new("source", &source).await;
+    rig.front.date(clock());
+    pull(&mut rec, &[rig.as_peer()], &rig.pins).await;
     rec
 }
 
@@ -202,7 +204,10 @@ async fn whenever_a_peer_is_idle_a_full_pull_adds_nothing() {
         let mark = rec.log_len();
 
         let rig = Rig::new(name, fake).await;
-        let heads = peer_heads(&rig.as_peer(), &pg).await.expect("heads answer");
+        rig.front.date(clock());
+        let heads = peer_heads(&rig.as_peer(), &pg, &rig.pins, clock)
+            .await
+            .expect("heads answer");
         let idle = heads.as_ref().is_none_or(|h| {
             h.value.idle(|tip| {
                 (0..before.commits).any(|i| rec.commit_id_at(i).as_deref() == Some(tip))
@@ -211,7 +216,7 @@ async fn whenever_a_peer_is_idle_a_full_pull_adds_nothing() {
         assert_eq!(idle, *expect_idle, "{name}: idle verdict");
 
         let mut fresh = record_of(&pg, &g, &held).await;
-        let report = pull(&mut fresh, &[rig.as_peer()]).await;
+        let report = pull(&mut fresh, &[rig.as_peer()], &rig.pins).await;
         if idle {
             assert_eq!(fresh.tip().expect("tip"), before, "{name}: record moved");
             assert_eq!(fresh.log_len(), mark, "{name}: bundles gained");

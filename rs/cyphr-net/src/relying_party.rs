@@ -31,7 +31,9 @@ use cyphr::principal::Clock;
 use rand::RngCore;
 
 use crate::connector::{ChannelBinding, Connector};
-use crate::gossip::{Anchor, PeerStanding, PinnedPeer, PullReport, Record, RecordTip, pull};
+use crate::gossip::{
+    Anchor, PeerStanding, PinStore, PinnedPeer, PullReport, Record, RecordTip, pull,
+};
 use crate::login::{self, Issuer, LoginRequest, SignError, SpentChallenges, VerifyError};
 
 /// How many commits off the record's chain a relying party keeps (rivals
@@ -317,8 +319,12 @@ impl RelyingParty {
     /// age restarts only when some peer answered with a chain that replayed
     /// from the pin: peers that all fail (offline, or serving another
     /// opener's chain) leave the view as old as it was.
-    pub async fn refresh<C: Connector>(&mut self, peers: &[PinnedPeer<'_, C>]) -> PullReport {
-        let report = pull(&mut self.record, peers).await;
+    pub async fn refresh<C: Connector, S: PinStore>(
+        &mut self,
+        peers: &[PinnedPeer<'_, C>],
+        pins: &S,
+    ) -> PullReport {
+        let report = pull(&mut self.record, peers, pins).await;
         let answered = report
             .peers
             .iter()

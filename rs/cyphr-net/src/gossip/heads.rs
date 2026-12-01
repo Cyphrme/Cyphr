@@ -2,19 +2,60 @@
 //! own that a verdict reads, each taken only as the pinned principal signed it.
 
 use cyphr::PrincipalGenesis;
-use cyphr::principal::system_clock;
+use cyphr::principal::Clock;
 use serde::Deserialize as _;
 use serde_json::Value;
 
+use super::pin::{PinStore, advance, check_statement};
 use super::record::*;
 use super::{Attested, PinnedPeer};
-use crate::connector::{BindingPolicy, Connector, Request};
+use crate::connector::{Connector, Request};
 use crate::patch::{
     ENVELOPE_VERSION, PatchEntry, PatchFailure, PatchRequest, PeerKey, Statement, VerifiedPatch,
-    fetch_patch_keyed, percent_encode_query_value,
+    percent_encode_query_value, verify_patch_body,
 };
 use crate::peer::{PeerChain, PeerFailure};
 use crate::report::{HeldReport, TipReport};
+
+/// One round with one pinned peer: its chain, followed and settled against
+/// the pin, and the store and clock every statement of it is judged by.
+pub(super) struct Session<'a, S> {
+    pub(super) url: &'a str,
+    pub(super) chain: PeerChain,
+    pub(super) pins: &'a S,
+    pub(super) clock: Clock,
+}
+
+impl<'a, S: PinStore> Session<'a, S> {
+    /// Open a round: the peer's chain through the one function that holds
+    /// it to its pinned position ([`Peer::authority`](super::Peer)).
+    pub(super) async fn open<C: Connector>(
+        peer: &PinnedPeer<'a, C>,
+        pins: &'a S,
+        clock: Clock,
+    ) -> Result<Self, PeerFailure> {
+        let chain = peer.peer.authority(peer.connector, pins, clock).await?;
+        Ok(Self {
+            url: &peer.peer.url,
+            chain,
+            pins,
+            clock,
+        })
+    }
+}
+
+/// A statement of the pinned peer, taken in the one order: signed by a key
+/// its chain lets sign, within the clock-skew tolerance, not earlier than
+/// the newest accepted, and recorded as the newest, before its value is
+/// used. Returns the signer and the date.
+pub(super) async fn accept_statement<S: PinStore>(
+    session: &Session<'_, S>,
+    coz: &coz::CozJson,
+) -> Result<(coz::Thumbprint, i64), PeerFailure> {
+    let (by, now) = check_statement(session.url, &session.chain, coz, session.clock)?;
+    advance(session.url, now, session.pins).await?;
+    Ok((by, now))
+}
 
 /// A peer's branch head, as it claims it. A hint, never evidence.
 #[derive(Debug, Clone)]
@@ -66,12 +107,14 @@ impl PeerHeads {
 /// A [`PeerFailure`] when the peer cannot be reached, its principal's chain
 /// cannot be followed, or its answer is not a statement that principal
 /// signed: an unsigned answer is never a value.
-pub async fn peer_heads<C: Connector>(
+pub async fn peer_heads<C: Connector, S: PinStore>(
     peer: &PinnedPeer<'_, C>,
     principal_id: &PrincipalGenesis,
+    pins: &S,
+    clock: Clock,
 ) -> Result<Option<Attested<PeerHeads>>, PeerFailure> {
-    let authority = peer.peer.authority(peer.connector, system_clock).await?;
-    match signed_head(peer.connector, &authority, principal_id).await {
+    let session = Session::open(peer, pins, clock).await?;
+    match signed_head(peer.connector, &session, principal_id).await {
         Ok((head, _)) => Ok(Some(head)),
         Err(PeerFailure::Patch(PatchFailure::NonSuccess(404))) => Ok(None),
         Err(other) => Err(other),
@@ -128,9 +171,9 @@ pub(super) async fn payload_of<C: Connector>(
 /// pinned principal signed: the heads it states, who signed and when. The
 /// answer's own payload is returned beside them for the log root it
 /// carries, which the caller checks by proof and never pins.
-pub(super) async fn signed_head<C: Connector>(
+pub(super) async fn signed_head<C: Connector, S: PinStore>(
     connector: &C,
-    authority: &PeerChain,
+    session: &Session<'_, S>,
     principal_id: &PrincipalGenesis,
 ) -> Result<(Attested<PeerHeads>, Value), PeerFailure> {
     let target = format!(
@@ -141,7 +184,7 @@ pub(super) async fn signed_head<C: Connector>(
     let Statement::Signed(coz) = statement else {
         return Err(PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned));
     };
-    let by = authority.verify_statement(&coz)?;
+    let (by, now) = accept_statement(session, &coz).await?;
     let heads = if let Ok(report) = TipReport::parse(&coz) {
         if report.pg != *principal_id {
             return Err(PeerFailure::Tip(PatchFailure::PrincipalMismatch));
@@ -174,32 +217,44 @@ pub(super) async fn signed_head<C: Connector>(
     } else {
         return Err(PeerFailure::Tip(PatchFailure::MalformedReport));
     };
-    let now = cyphr::parsed_coz::CozHeader::parse(&coz.pay)
-        .ok()
-        .map(|h| h.now);
-    Ok((Attested::new(by, now, PeerHeads(heads)), payload))
+    Ok((Attested::new(by, Some(now), PeerHeads(heads)), payload))
 }
 
 /// A patch of `principal_id` whose statement the peer's pinned principal
-/// signed: the signer is looked up in `authority`, so a statement by any
-/// other key is refused before an entry is decoded.
-pub(super) async fn signed_patch<C: Connector>(
+/// signed: the statement is taken through [`accept_statement`], so it is by
+/// a key the peer's chain lets sign, fresh, and not older than the last,
+/// before an entry is decoded.
+pub(super) async fn signed_patch<C: Connector, S: PinStore>(
     connector: &C,
-    authority: &PeerChain,
+    session: &Session<'_, S>,
     principal_id: &PrincipalGenesis,
     anchor: Option<&str>,
-) -> Result<VerifiedPatch, PatchFailure> {
+) -> Result<VerifiedPatch, PeerFailure> {
     let request = PatchRequest {
         principal_id,
         anchor,
     };
-    fetch_patch_keyed(connector, &request, BindingPolicy::NotRequired, |tmb| {
-        authority.active_key(tmb).ok().map(|key| PeerKey {
-            alg: key.alg().to_owned(),
-            pub_key: key.pub_key().to_vec(),
-        })
-    })
-    .await
+    let body = connector
+        .exchange(&Request::get(request.target()))
+        .await
+        .map_err(PatchFailure::from)?;
+    let envelope: Value = serde_json::from_slice(&body)
+        .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))?;
+    let Some(Statement::Signed(coz)) = envelope
+        .get("statement")
+        .and_then(|s| Statement::deserialize(s).ok())
+    else {
+        return Err(PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned));
+    };
+    let (by, _) = accept_statement(session, &coz).await?;
+    let key = session.chain.active_key(&by)?;
+    let key = PeerKey {
+        alg: key.alg().to_owned(),
+        pub_key: key.pub_key().to_vec(),
+    };
+    let mut verified = verify_patch_body(&body, principal_id, Some(&key))?;
+    verified.binding = connector.channel_binding().cloned();
+    Ok(verified)
 }
 
 /// Whether the peer's signed tip is a commit its own served chain holds at

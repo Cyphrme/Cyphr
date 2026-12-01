@@ -5,16 +5,16 @@ use cyphr::proof::Root;
 use cyphr::replay::WireBundle;
 use serde_json::Value;
 
-use super::PinnedPeer;
 use super::fork::*;
 use super::heads::*;
 use super::record::*;
 use super::revokes::*;
 use super::verdict::*;
+use super::{PinStore, PinnedPeer};
 use crate::connector::Connector;
 use crate::extension::{ExtensionFailure, ExtensionOffer, verify_extension_at};
 use crate::patch::{ActionBundle, PatchEntry, PatchFailure, percent_encode_query_value};
-use crate::peer::{PeerChain, PeerFailure};
+use crate::peer::PeerFailure;
 
 /// Pull from every peer, in order, into `record`.
 ///
@@ -23,7 +23,11 @@ use crate::peer::{PeerChain, PeerFailure};
 /// of the record's keys. A peer that fails, or whose answer is not signed
 /// by the principal it was pinned as, is reported and skipped; the record
 /// changes only by commits that replay and revokes that verify.
-pub async fn pull<C: Connector>(record: &mut Record, peers: &[PinnedPeer<'_, C>]) -> PullReport {
+pub async fn pull<C: Connector, S: PinStore>(
+    record: &mut Record,
+    peers: &[PinnedPeer<'_, C>],
+    pins: &S,
+) -> PullReport {
     let mut report = PullReport::default();
     for peer in peers {
         let mut outcome = PeerOutcome {
@@ -38,7 +42,7 @@ pub async fn pull<C: Connector>(record: &mut Record, peers: &[PinnedPeer<'_, C>]
             extensions: &mut report.extensions,
             branches: &mut report.branches,
         };
-        match pull_commits(record, peer, &mut outcome, &mut sink).await {
+        match pull_commits(record, peer, pins, &mut outcome, &mut sink).await {
             Ok((standing, forks)) => {
                 outcome.standing = standing;
                 for fork in forks {
@@ -65,9 +69,10 @@ pub(super) struct Sink<'a> {
 }
 
 /// Fetch and classify one peer's chain against the record.
-pub(super) async fn pull_commits<C: Connector>(
+pub(super) async fn pull_commits<C: Connector, S: PinStore>(
     record: &mut Record,
     peer: &PinnedPeer<'_, C>,
+    pins: &S,
     outcome: &mut PeerOutcome,
     sink: &mut Sink<'_>,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
@@ -75,11 +80,11 @@ pub(super) async fn pull_commits<C: Connector>(
     // What the peer says is believed only as the principal it was pinned
     // as signed it: its chain gives the keys, and every answer is judged
     // against them.
-    let authority = peer.peer.authority(connector, record.clock).await?;
+    let session = Session::open(peer, pins, record.clock).await?;
     // The gate treats a peer that lacks the principal as idle; a pull
     // still reports it as the failure it is, so callers that read
     // "answered" keep their meaning.
-    let (attested, tip) = signed_head(connector, &authority, &record.id).await?;
+    let (attested, tip) = signed_head(connector, &session, &record.id).await?;
     let heads = attested.value.0.clone();
     outcome.head = Some(attested);
     let canonical = heads.iter().find(|h| h.canonical);
@@ -99,7 +104,7 @@ pub(super) async fn pull_commits<C: Connector>(
         },
         // A peer in Error states no canonical head, and one whose head the
         // record lacks may be ahead: either way the chain is fetched.
-        _ => reach(record, connector, &authority, &tip, sink.branches).await?,
+        _ => reach(record, connector, &session, &tip, sink.branches).await?,
     };
     // A peer whose every head is a commit the record holds has no rival
     // branch to prove.
@@ -125,10 +130,10 @@ pub(super) fn check_cap(offered: usize) -> Result<(), PeerFailure> {
 
 /// The peer's canonical head is not one the record holds: fetch what is
 /// past the record's tip, or the whole chain if the peer lacks that tip.
-pub(super) async fn reach<C: Connector>(
+pub(super) async fn reach<C: Connector, S: PinStore>(
     record: &mut Record,
     connector: &C,
-    authority: &PeerChain,
+    session: &Session<'_, S>,
     tip_payload: &Value,
     branches: &mut Vec<HeldCommit>,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
@@ -160,7 +165,7 @@ pub(super) async fn reach<C: Connector>(
         None
     };
     if let Some(tip) = tip {
-        match signed_patch(connector, authority, &record.id, Some(&tip)).await {
+        match signed_patch(connector, session, &record.id, Some(&tip)).await {
             Ok(patch) => {
                 check_cap(patch.entries.len())?;
                 let held_count = record
@@ -183,11 +188,11 @@ pub(super) async fn reach<C: Connector>(
             },
             // The peer does not hold the record's tip, so it is behind or
             // on another branch: only the whole chain can tell which.
-            Err(PatchFailure::NonSuccess(_)) => {},
-            Err(other) => return Err(other.into()),
+            Err(PeerFailure::Patch(PatchFailure::NonSuccess(_))) => {},
+            Err(other) => return Err(other),
         }
     }
-    compare_whole_chain(record, connector, authority, branches).await
+    compare_whole_chain(record, connector, session, branches).await
 }
 
 /// What a peer's answer to a request for the proof that its tip extends
@@ -295,13 +300,13 @@ pub(super) fn standing_by_ids(record: &Record, entries: &[PatchEntry]) -> Option
     })
 }
 
-pub(super) async fn compare_whole_chain<C: Connector>(
+pub(super) async fn compare_whole_chain<C: Connector, S: PinStore>(
     record: &mut Record,
     connector: &C,
-    authority: &PeerChain,
+    session: &Session<'_, S>,
     branches: &mut Vec<HeldCommit>,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
-    let patch = signed_patch(connector, authority, &record.id, None).await?;
+    let patch = signed_patch(connector, session, &record.id, None).await?;
     check_cap(patch.entries.len())?;
     tip_in_chain(&patch, 0, &patch.entries, None)?;
     compare_chain(record, &patch.entries, &patch.actions, branches).await

@@ -14,10 +14,9 @@ mod common;
 mod gossip;
 
 use common::{Chain, GenesisMirror, Kp, kp};
-use gossip::{MemPins, Rig, Signed, rig_clock};
-
 use cyphr_net::gossip::PinError;
 use cyphr_net::{Anchor, PeerFailure, PeerStanding, PullReport, Record, pull};
+use gossip::{MemPins, Rig, Signed, rig_clock};
 
 const T0: i64 = 1_700_000_000;
 const URL: &str = "https://p.example";
@@ -75,7 +74,11 @@ async fn a_rollback_mid_session_is_refused_on_the_next_pull() {
     let rig = rig!(inner, s, sk, 2);
     let mut rec = record(&s);
     let first = pull(&mut rec, &[rig.as_peer()], &rig.pins).await;
-    assert!(refused(&first).is_none(), "control: {:?}", first.peers[0].standing);
+    assert!(
+        refused(&first).is_none(),
+        "control: {:?}",
+        first.peers[0].standing
+    );
 
     rig.front.serve_own(s.patches[1].clone());
     let second = pull(&mut rec, &[rig.as_peer()], &rig.pins).await;
@@ -105,7 +108,11 @@ async fn a_stale_or_skewed_statement_mid_session_is_refused_on_the_next_pull() {
     rig.front.date(at - 30);
     let stale = pull(&mut rec, &[rig.as_peer()], &rig.pins).await;
     match refused(&stale) {
-        Some(PinError::Stale { url, latest, offered }) => {
+        Some(PinError::Stale {
+            url,
+            latest,
+            offered,
+        }) => {
             assert_eq!((url.as_str(), *latest, *offered), (URL, at, at - 30));
         },
         other => panic!("expected Stale, got {other:?}"),
@@ -142,7 +149,15 @@ async fn a_store_fault_refuses_the_peer_for_the_round() {
     rig.front.serve_own(s.patches[2].clone());
     rig.pins.fail_record(true);
     let report = pull(&mut rec, &[rig.as_peer()], &rig.pins).await;
-    assert!(matches!(refused(&report), Some(PinError::Store(_))), "{:?}", report.peers[0].standing);
+    assert!(
+        matches!(refused(&report), Some(PinError::Store(_))),
+        "{:?}",
+        report.peers[0].standing
+    );
     assert!(report.peers[0].head.is_none());
-    assert_eq!(rig.pins.position(URL).map(|p| p.0), Some(2), "the position is as it was");
+    assert_eq!(
+        rig.pins.position(URL).map(|p| p.0),
+        Some(2),
+        "the position is as it was"
+    );
 }

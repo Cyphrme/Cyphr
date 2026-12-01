@@ -14,13 +14,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use common::*;
-use gossip::*;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::Clock;
 use cyphr_net::{
     Anchor, ChannelBinding, ConnectError, Connector, PeerChain, PeerFailure, PeerStanding, Record,
-    Request, fetch_revoked, pull,
+    Request, fetch_revoked,
 };
+use gossip::*;
 use serde_json::{Value, json};
 
 const T0: i64 = 1_700_000_000;
@@ -244,9 +244,20 @@ fn record(pg: &cyphr::PrincipalGenesis, g: &Kp) -> Record {
     Record::new(pg, Anchor::GenesisKey(g.domain_key(T0))).with_clock(CLOCK)
 }
 
-/// The peer `name` that serves `fake`, pinned over its signed front.
+/// The peer `name` that serves `fake`, pinned over its signed front, whose
+/// statements are dated at the verifier's replay clock.
 async fn peer<'a>(name: &str, fake: &'a Fake) -> Rig<'a, Fake> {
-    Rig::new(name, fake).await
+    let rig = Rig::new(name, fake).await;
+    rig.front.date(clock());
+    rig
+}
+
+/// A pull by a verifier whose pin store holds nothing yet.
+async fn pull<C: Connector + Sync>(
+    record: &mut Record,
+    peers: &[cyphr_net::PinnedPeer<'_, C>],
+) -> cyphr_net::PullReport {
+    cyphr_net::pull(record, peers, &MemPins::default()).await
 }
 
 fn standing<'a>(report: &'a cyphr_net::PullReport, name: &str) -> &'a PeerStanding {

@@ -14,10 +14,9 @@ mod common;
 mod gossip;
 
 use common::{Chain, kp, subject};
-use gossip::{CLOCK_AT, Host, MemPins, fixed_clock};
-
 use cyphr_net::gossip::{PeerAddr, PinError, PinnedPeer, pin};
 use cyphr_net::{PeerFailure, peer_heads};
+use gossip::{CLOCK_AT, Host, MemPins, fixed_clock};
 
 const T0: i64 = 1_700_000_000;
 const SKEW: i64 = 360;
@@ -64,7 +63,12 @@ async fn a_head_is_taken_exactly_within_the_clock_skew_tolerance() {
             .await
             .unwrap_or_else(|why| panic!("a head dated {offset:+}s is within tolerance: {why}"));
     }
-    for dated in [CLOCK_AT - SKEW - 1, CLOCK_AT + SKEW + 1, CLOCK_AT - 3_600, 1] {
+    for dated in [
+        CLOCK_AT - SKEW - 1,
+        CLOCK_AT + SKEW + 1,
+        CLOCK_AT - 3_600,
+        1,
+    ] {
         match heads_dated(Some(dated)).await {
             Err(PeerFailure::Pin(PinError::Skewed { url, now, clock })) => {
                 assert_eq!((url.as_str(), now, clock), (URL, dated, CLOCK_AT));

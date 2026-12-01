@@ -10,11 +10,10 @@ mod common;
 mod gossip;
 
 use common::{Chain, GenesisMirror, kp};
-use gossip::{MemPins, Signed};
-
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::gossip::{PeerAddr, PinError, pin};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, PeerFailure, Request};
+use gossip::{MemPins, Signed, rig_clock};
 
 const URL: &str = "https://peer.example";
 
@@ -67,9 +66,14 @@ async fn pinned_as(tamper: Tamper) -> PinError {
         pg: signed.pg().to_string(),
         tamper,
     };
-    pin(&PeerAddr(URL.to_owned()), &front, &MemPins::default())
-        .await
-        .expect_err("a tampered answer is refused")
+    pin(
+        &PeerAddr(URL.to_owned()),
+        &front,
+        &MemPins::default(),
+        rig_clock,
+    )
+    .await
+    .expect_err("a tampered answer is refused")
 }
 
 fn body(v: u64, entries: serde_json::Value) -> Vec<u8> {
@@ -134,7 +138,7 @@ async fn a_chain_that_does_not_replay_is_refused_by_name() {
             assert_eq!(url, URL);
             assert!(
                 matches!(
-                    source,
+                    &**source,
                     PeerFailure::Malformed { .. } | PeerFailure::Replay { .. }
                 ),
                 "{source:?}"

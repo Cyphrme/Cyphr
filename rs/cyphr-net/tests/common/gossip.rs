@@ -5,21 +5,16 @@
 //! the store's shape.
 #![allow(dead_code)]
 
-use std::sync::atomic::Ordering;
-use std::sync::Mutex;
+// ---- a signed front for the suite's unsigned peers ------------------------
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use crate::common::*;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr_net::gossip::{Peer, PeerAddr, PinError, PinStore, Pinned, PinnedPeer, pin};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, Request};
 
-// ---- a signed front for the suite's unsigned peers ------------------------
-
-use std::collections::BTreeMap;
-
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-
-use cyphr_net::gossip::{Peer, PeerAddr, PinError, PinStore, Pinned, PinnedPeer, pin};
+use crate::common::*;
 
 /// An in-memory pin store with the contract the frame gives every store:
 /// a position per principal, shared by the URLs pinned to it, so after
