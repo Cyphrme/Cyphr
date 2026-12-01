@@ -3151,6 +3151,11 @@ async fn sync_over_cap(mode: Cap) -> Result<(), String> {
         if mode != Cap::Forge && mode != Cap::OnlyLast && mode != Cap::Hostile {
             return;
         }
+        // Only the principal's patch is in Error and has branches to rewrite;
+        // the authority's own server chain, which the pin reads, does not.
+        if body["payload"].get("branches").is_none() {
+            return;
+        }
         if mode == Cap::Hostile {
             let f_id = f_entry["commit_id"].clone();
             let statement = &mut body["statement"]["coz"];
