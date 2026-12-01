@@ -2,15 +2,11 @@
 //! server and CLI stores alike (FIX-FRAME 2.4, "A URL the store has never
 //! seen"). One test per contract item:
 //!
-//! 1. `position(pg)` returns the last position recorded for `pg` through
-//!    any URL;
-//! 2. `pinned(url)` returns the `pg` recorded for that URL with that same
-//!    position;
-//! 3. over any sequence of `record` calls through any URLs, a principal's
-//!    `height` and `latest_now` never decrease and its `tip` at a given
-//!    `height` never changes;
-//! 4. a refused `record` is `RolledBack`, `Diverged` or `Stale` and changes
-//!    nothing;
+//! 1. `position(pg)` returns the last position recorded for `pg` through any URL;
+//! 2. `pinned(url)` returns the `pg` recorded for that URL with that same position;
+//! 3. over any sequence of `record` calls through any URLs, a principal's `height` and `latest_now`
+//!    never decrease and its `tip` at a given `height` never changes;
+//! 4. a refused `record` is `RolledBack`, `Diverged` or `Stale` and changes nothing;
 //! 5. `forget(url)` removes the URL and leaves the position;
 //! 6. all of it holds across a restart;
 //! 7. a fault is an error, never "no pin" and never "no position".
@@ -23,10 +19,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::{Chain, kp};
 use cyphr::{PrincipalGenesis, PrincipalRoot};
 use cyphr_net::gossip::{PinError, PinStore, Pinned};
 use proptest::prelude::*;
+
+use crate::common::{Chain, kp};
 
 /// How a store under test is made, restarted and broken.
 pub trait Harness {
@@ -84,7 +81,12 @@ impl Positions {
     /// The position at `height` commits on a branch, last dated `now`.
     pub fn at(&self, on_rival: bool, height: usize, now: i64) -> Pinned {
         let line = if on_rival { &self.rival } else { &self.main };
-        Pinned::new(self.pg.clone(), height as u64, line[height - 1].clone(), now)
+        Pinned::new(
+            self.pg.clone(),
+            height as u64,
+            line[height - 1].clone(),
+            now,
+        )
     }
 }
 
@@ -112,7 +114,11 @@ pub async fn position_is_the_last_recorded_through_any_url<H: Harness>(h: &H) {
 
 /// (2) `pinned(url)` is the URL's principal with that same position.
 pub async fn pinned_is_the_urls_principal_with_its_position<H: Harness>(h: &H) {
-    let (one, two, store) = (Positions::build().await, Positions::build().await, h.fresh());
+    let (one, two, store) = (
+        Positions::build().await,
+        Positions::build().await,
+        h.fresh(),
+    );
     assert_ne!(one.pg, two.pg);
     let p = one.at(false, 2, BASE);
     store.record(A, &p).await.expect("records");
@@ -121,12 +127,20 @@ pub async fn pinned_is_the_urls_principal_with_its_position<H: Harness>(h: &H) {
 
     let moved = one.at(false, 4, BASE + 5);
     store.record(B, &moved).await.expect("records");
-    assert_eq!(read(&store, A).await, Some(moved.clone()), "A reads B's move");
+    assert_eq!(
+        read(&store, A).await,
+        Some(moved.clone()),
+        "A reads B's move"
+    );
 
     let q = two.at(false, 3, BASE);
     store.record(C, &q).await.expect("records");
     assert_eq!(read(&store, C).await, Some(q.clone()));
-    assert_eq!(read(&store, A).await, Some(moved), "another principal moves nothing");
+    assert_eq!(
+        read(&store, A).await,
+        Some(moved),
+        "another principal moves nothing"
+    );
     assert_eq!(held(&store, &two.pg).await, Some(q));
 }
 
@@ -135,7 +149,10 @@ pub async fn pinned_is_the_urls_principal_with_its_position<H: Harness>(h: &H) {
 pub type Step = (usize, usize, bool, i64, bool);
 
 pub fn steps() -> impl Strategy<Value = Vec<Step>> {
-    proptest::collection::vec((0usize..3, 1usize..=5, any::<bool>(), 0i64..4, any::<bool>()), 1..14)
+    proptest::collection::vec(
+        (0usize..3, 1usize..=5, any::<bool>(), 0i64..4, any::<bool>()),
+        1..14,
+    )
 }
 
 /// (3) over any sequence of records, the position never goes back and a
@@ -170,7 +187,11 @@ pub fn position_never_goes_back<H: Harness>(h: &H, steps: Vec<Step>) -> Result<(
                 },
                 (
                     false,
-                    Err(PinError::RolledBack { .. } | PinError::Diverged { .. } | PinError::Stale { .. }),
+                    Err(
+                        PinError::RolledBack { .. }
+                        | PinError::Diverged { .. }
+                        | PinError::Stale { .. },
+                    ),
                 ) => {},
                 (forward, outcome) => {
                     prop_assert!(false, "forward={forward} but record gave {outcome:?}");
@@ -194,7 +215,10 @@ pub async fn a_refused_record_changes_nothing<H: Harness>(h: &H) {
         (pos.at(false, 2, BASE), "lower height"),
         (pos.at(true, 3, BASE), "another tip at the held height"),
         (pos.at(false, 3, BASE - 1), "an earlier date"),
-        (pos.at(false, 4, BASE - 1), "a higher height with an earlier date"),
+        (
+            pos.at(false, 4, BASE - 1),
+            "a higher height with an earlier date",
+        ),
     ];
     for (p, what) in cases {
         let err = store.record(B, &p).await.expect_err(what);
@@ -218,7 +242,10 @@ pub async fn a_refused_record_changes_nothing<H: Harness>(h: &H) {
 /// (5) `forget(url)` removes the URL and leaves the position.
 pub async fn forget_leaves_the_position<H: Harness>(h: &H) {
     let (pos, store) = (Positions::build().await, h.fresh());
-    store.record(A, &pos.at(false, 2, BASE)).await.expect("records");
+    store
+        .record(A, &pos.at(false, 2, BASE))
+        .await
+        .expect("records");
     let moved = pos.at(false, 4, BASE + 1);
     store.record(B, &moved).await.expect("records");
     store.forget(A).await.expect("forgets");
@@ -231,7 +258,10 @@ pub async fn forget_leaves_the_position<H: Harness>(h: &H) {
 pub async fn everything_holds_across_a_restart<H: Harness>(h: &H) {
     let (pos, store) = (Positions::build().await, h.fresh());
     let moved = pos.at(false, 4, BASE + 1);
-    store.record(A, &pos.at(false, 2, BASE)).await.expect("records");
+    store
+        .record(A, &pos.at(false, 2, BASE))
+        .await
+        .expect("records");
     store.record(B, &moved).await.expect("records");
     store.forget(A).await.expect("forgets");
 
@@ -255,13 +285,23 @@ pub async fn a_fault_is_an_error_never_absence<H: Harness>(h: &H) {
     store.record(A, &base).await.expect("records");
 
     h.fault(&store, true);
-    assert!(store.pinned(A).await.is_err(), "pinned must not read as None");
-    assert!(store.position(&pos.pg).await.is_err(), "position must not read as None");
+    assert!(
+        store.pinned(A).await.is_err(),
+        "pinned must not read as None"
+    );
+    assert!(
+        store.position(&pos.pg).await.is_err(),
+        "position must not read as None"
+    );
     assert!(store.record(B, &pos.at(false, 4, BASE + 1)).await.is_err());
     assert!(store.forget(A).await.is_err());
     h.fault(&store, false);
 
-    assert_eq!(held(&store, &pos.pg).await, Some(base.clone()), "the failed write left nothing");
+    assert_eq!(
+        held(&store, &pos.pg).await,
+        Some(base.clone()),
+        "the failed write left nothing"
+    );
     assert_eq!(read(&store, A).await, Some(base));
     assert_eq!(read(&store, B).await, None);
 }
@@ -272,11 +312,13 @@ macro_rules! store_conformance {
     ($harness:expr) => {
         #[tokio::test]
         async fn conformance_1_position_is_the_last_recorded_through_any_url() {
-            $crate::store_conformance::position_is_the_last_recorded_through_any_url(&$harness).await;
+            $crate::store_conformance::position_is_the_last_recorded_through_any_url(&$harness)
+                .await;
         }
         #[tokio::test]
         async fn conformance_2_pinned_is_the_urls_principal_with_its_position() {
-            $crate::store_conformance::pinned_is_the_urls_principal_with_its_position(&$harness).await;
+            $crate::store_conformance::pinned_is_the_urls_principal_with_its_position(&$harness)
+                .await;
         }
         ::proptest::proptest! {
             #![proptest_config(::proptest::prelude::ProptestConfig::with_cases(16))]

@@ -219,7 +219,10 @@ async fn the_position_belongs_to_the_principal_not_the_url() {
     let (chain, blobs) = history(&g, &[kp(), kp()]).await;
     let host = Host::new(&g, chain.patch(&blobs));
     let store = MemPins::default();
-    pin(&addr(), &host, &store, fixed_clock).await.map(drop).expect("pins");
+    pin(&addr(), &host, &store, fixed_clock)
+        .await
+        .map(drop)
+        .expect("pins");
 
     host.serve(chain.patch(&blobs[..1]));
     let relay = PeerAddr("https://relay.example".into());
@@ -233,7 +236,10 @@ async fn the_position_belongs_to_the_principal_not_the_url() {
         },
         other => panic!("expected RolledBack, got {other:?}"),
     }
-    assert!(store.pg_of(&relay.0).is_none(), "a refused first contact is not recorded");
+    assert!(
+        store.pg_of(&relay.0).is_none(),
+        "a refused first contact is not recorded"
+    );
 }
 
 /// Claim: nor can a never-seen URL put a different history at the held
@@ -247,7 +253,10 @@ async fn a_new_url_serving_a_different_chain_is_diverged_on_first_contact() {
     let (chain, blobs) = history(&g, &[kp(), kp()]).await;
     let host = Host::new(&g, chain.patch(&blobs));
     let store = MemPins::default();
-    pin(&addr(), &host, &store, fixed_clock).await.map(drop).expect("pins");
+    pin(&addr(), &host, &store, fixed_clock)
+        .await
+        .map(drop)
+        .expect("pins");
 
     let (other, other_blobs) = history(&g, &[kp(), kp()]).await;
     host.serve(other.patch(&other_blobs));

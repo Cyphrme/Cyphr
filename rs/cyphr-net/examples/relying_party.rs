@@ -25,7 +25,7 @@ use serde_json::json;
 
 /// A pin store that lives as long as the demo: the one relying party it
 /// serves pins one server, so a position per URL is a position per
-/// principal.
+/// principal. It keeps the contract's one rule: a position never goes back.
 #[derive(Default)]
 struct DemoPins(std::sync::Mutex<std::collections::BTreeMap<String, Pinned>>);
 
@@ -35,8 +35,36 @@ impl PinStore for DemoPins {
         Ok(pins.get(url).cloned())
     }
 
+    async fn position(&self, pg: &cyphr::PrincipalGenesis) -> Result<Option<Pinned>, PinError> {
+        let pins = self.0.lock().map_err(|e| PinError::Store(e.to_string()))?;
+        Ok(pins.values().find(|p| p.pg == *pg).cloned())
+    }
+
     async fn record(&self, url: &str, pinned: &Pinned) -> Result<(), PinError> {
         let mut pins = self.0.lock().map_err(|e| PinError::Store(e.to_string()))?;
+        if let Some(held) = pins.values().find(|p| p.pg == pinned.pg) {
+            let url = url.to_owned();
+            if pinned.height < held.height {
+                return Err(PinError::RolledBack {
+                    url,
+                    held: held.height,
+                    offered: pinned.height,
+                });
+            }
+            if pinned.height == held.height && pinned.tip != held.tip {
+                return Err(PinError::Diverged {
+                    url,
+                    at: held.height.saturating_sub(1),
+                });
+            }
+            if pinned.latest_now < held.latest_now {
+                return Err(PinError::Stale {
+                    url,
+                    latest: held.latest_now,
+                    offered: pinned.latest_now,
+                });
+            }
+        }
         pins.insert(url.to_owned(), pinned.clone());
         Ok(())
     }

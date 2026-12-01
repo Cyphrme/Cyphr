@@ -73,15 +73,28 @@ impl Pinned {
 /// Where pins are kept: durable, asynchronous and fallible, because on a
 /// server the store is the engine. A fault is an error, never "no pin".
 ///
-/// The contract every store meets: after `record(a, p)`, `pinned(b)` for
-/// any URL `b` pinned to the same principal returns `p`'s `height`, `tip`
-/// and `latest_now`; `forget(url)` removes the URL's pin and leaves the
-/// principal's position.
+/// The contract every store meets:
+///
+/// - `position(pg)` is the last position recorded for `pg` through any URL;
+/// - `pinned(url)` is the principal recorded for that URL with that same position;
+/// - a position never goes back: `record` refuses a lower height (`RolledBack`), another tip at the
+///   same height (`Diverged`) and an earlier `latest_now` (`Stale`), and a refusal changes nothing;
+/// - `forget(url)` removes the URL's pin and leaves the position;
+/// - a fault is an error, never "no pin" and never "no position".
 pub trait PinStore {
     /// The pin at `url`, with its principal's position, if any.
     fn pinned(&self, url: &str) -> impl Future<Output = Result<Option<Pinned>, PinError>> + Send;
 
-    /// Record `pinned` for `url`.
+    /// The position held for the principal `pg`, recorded through any URL.
+    /// It is what a URL the store has never seen is held to on first contact.
+    fn position(
+        &self,
+        pg: &PrincipalGenesis,
+    ) -> impl Future<Output = Result<Option<Pinned>, PinError>> + Send;
+
+    /// Record `pinned` for `url`: bind the URL to the principal and move its
+    /// position forward. A position that would go back is refused and the
+    /// store is left as it was.
     fn record(
         &self,
         url: &str,
@@ -415,14 +428,17 @@ pub(crate) async fn settle(
     chain: &PeerChain,
     pins: &impl PinStore,
 ) -> Result<(), PinError> {
-    let held = pins.pinned(url).await?;
-    if let Some(held) = held.as_ref().filter(|held| held.pg != *pg) {
+    let bound = pins.pinned(url).await?;
+    if let Some(bound) = bound.as_ref().filter(|bound| bound.pg != *pg) {
         return Err(PinError::IdentityChanged {
             url: url.to_owned(),
-            pinned: held.pg.clone(),
+            pinned: bound.pg.clone(),
             offered: pg.clone(),
         });
     }
+    // The position is the principal's, whatever URL it was recorded
+    // through: a URL the store has never seen is held to it as well.
+    let held = pins.position(pg).await?;
     let height = chain.height();
     let Some(tip) = chain.pr_at(height.saturating_sub(1)) else {
         return Err(PinError::Malformed {
@@ -445,7 +461,7 @@ pub(crate) async fn settle(
                 at: last,
             });
         }
-        if height == held.height {
+        if height == held.height && bound.is_some() {
             return Ok(());
         }
     }
