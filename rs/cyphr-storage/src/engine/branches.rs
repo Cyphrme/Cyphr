@@ -464,6 +464,14 @@ pub(super) fn stays_errored(
     in_error(&after, asserted)
 }
 
+/// Whether the state `at` can have signed what `signers` signed: each is a
+/// key it holds, or it holds a Key Tree digest an embedded principal's key
+/// may stand behind. Only a way to skip positions that cannot verify the
+/// bundle; the verdict is the admission path's.
+fn signers_present(at: &cyphr::PrincipalState, signers: &[coz::Thumbprint]) -> bool {
+    at.has_kt_digests() || signers.iter().all(|t| at.get_key(t).is_some())
+}
+
 /// The retained line `rival` ends, lowest first: `rival` and, while one is
 /// retained, the commit it extends ([`parent_of`]). A commit has one
 /// parent among those retained: PR = MR(SR, CR) and CR covers every
@@ -723,6 +731,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal_id: &PrincipalGenesis,
         genesis: crate::Genesis,
         bundle: &WireBundle,
+        signers: &[coz::Thumbprint],
     ) -> Result<bool, EngineError> {
         // Pushed again, a held rival is answered as the fork it is; the
         // canonical commit pushed again is no rival.
@@ -743,15 +752,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let mut walk = None;
         let mut held = HeldCache::new();
         for position in 0..stored.entries.len() {
+            let at = self
+                .state_after(principal_id, &genesis, &stored, position, &mut walk)
+                .await?;
+            if !signers_present(at.state(), signers) {
+                continue;
+            }
             self.counters.bump(Counter::RetentionTrials);
             // Verified on a fork and never committed: the staged build is
             // dropped, and only its manifest is kept. The bundle is an
             // arrival, and passed the revoke gate as one
             // ([`StorageEngine::refuse_dead`], SPEC 6.4); the held history
             // below it is not judged again.
-            let at = self
-                .state_after(principal_id, &genesis, &stored, position, &mut walk)
-                .await?;
             let mut candidate = at.fork().await?;
             // The rival is authenticated against the tips held now (R3),
             // and its manifest records them.
@@ -768,6 +780,49 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             }
         }
         Ok(false)
+    }
+
+    /// The signers of `bundle`'s transactions, asked of the core before any
+    /// replay ([`cyphr::replay::bundle_signers`]) against `tip`, the
+    /// principal's verified state, the keys of its retained rivals and
+    /// `extra`; the keys the bundle introduces itself are not among them.
+    /// `None` when some coz of the bundle is signed by nobody the principal
+    /// holds (or its signature fails the core's rule) or the bundle has no
+    /// transaction: such a bundle is no rival of this principal, and nothing
+    /// of the stored chain is read to find that out.
+    pub(super) async fn tx_signers(
+        &self,
+        principal_id: &PrincipalGenesis,
+        tip: &cyphr::PrincipalState,
+        bundle: &WireBundle,
+        extra: &[KeyEntry],
+    ) -> Result<Option<Vec<coz::Thumbprint>>, EngineError> {
+        let Ok(decoded) = bundle.decode() else {
+            return Ok(None);
+        };
+        let mut also: Vec<cyphr::Key> = extra.iter().filter_map(|k| k.to_key().ok()).collect();
+        for rival in self.retained(principal_id).await? {
+            also.extend(rival.keys.iter().filter_map(|k| k.to_key().ok()));
+        }
+        if cyphr::replay::bundle_signers(tip, &decoded, &also).is_err() {
+            return Ok(None);
+        }
+        // A key the bundle introduces that the principal does not hold yet
+        // is no signer to look for in the states below the fork; one it
+        // holds already is.
+        let introduced: Vec<coz::Thumbprint> = decoded
+            .introduced_keys()
+            .map(|k| k.tmb().clone())
+            .filter(|t| tip.get_key(t).is_none() && also.iter().all(|k| k.tmb() != t))
+            .collect();
+        let mut signers: Vec<coz::Thumbprint> = Vec::new();
+        for coz in decoded.txs().iter().flatten() {
+            let tmb = &coz.header().tmb;
+            if !introduced.contains(tmb) && !signers.contains(tmb) {
+                signers.push(tmb.clone());
+            }
+        }
+        Ok((!signers.is_empty()).then_some(signers))
     }
 
     /// A cap refusal as the engine answers it: [`EngineError::Errored`]
@@ -802,6 +857,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         genesis: &crate::Genesis,
         parent: &WireBundle,
         bundle: &WireBundle,
+        tip: &cyphr::PrincipalState,
     ) -> Result<PairKept, EngineError> {
         let hashes: Vec<Blake3Hash> = parent
             .cozies()
@@ -814,14 +870,29 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         {
             return Ok(PairKept::No);
         }
+        // The root is signed by keys of the principal or of a retained
+        // rival, and the extension by those or by keys the root introduces.
+        let Some(root_signers) = self.tx_signers(principal_id, tip, parent, &[]).await? else {
+            return Ok(PairKept::No);
+        };
+        if self
+            .tx_signers(principal_id, tip, bundle, &parent.keys)
+            .await?
+            .is_none()
+        {
+            return Ok(PairKept::No);
+        }
         let stored = self.stored_entries(principal_id, None).await?;
         let mut walk = None;
         let mut held = HeldCache::new();
         for position in 0..stored.entries.len() {
-            self.counters.bump(Counter::RetentionTrials);
             let at = self
                 .state_after(principal_id, genesis, &stored, position, &mut walk)
                 .await?;
+            if !signers_present(at.state(), &root_signers) {
+                continue;
+            }
+            self.counters.bump(Counter::RetentionTrials);
             let mut candidate = at.fork().await?;
             let Ok(root_embedded) = self
                 .follow_held(principal_id, &mut candidate, parent, &mut held)
@@ -1247,21 +1318,26 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         genesis: &crate::Genesis,
         stored: &StoredChain,
         rivals: &[Retained],
+        tip: &cyphr::PrincipalState,
         line: &[WireBundle],
         target: &str,
     ) -> Result<Option<Attached>, EngineError> {
-        if line.is_empty() {
+        let Some(first) = line.first() else {
             return Ok(None);
-        }
+        };
+        let Some(signers) = self.tx_signers(principal_id, tip, first, &[]).await? else {
+            return Ok(None);
+        };
         let mut walk = None;
         let mut held = HeldCache::new();
         for position in 0..=stored.entries.len() {
             let at = self
                 .state_after(principal_id, genesis, stored, position, &mut walk)
                 .await?;
-            if let Some(attached) = self
-                .try_line(principal_id, &at, position as u64, line, target, &mut held)
-                .await?
+            if signers_present(at.state(), &signers)
+                && let Some(attached) = self
+                    .try_line(principal_id, &at, position as u64, line, target, &mut held)
+                    .await?
             {
                 return Ok(Some(attached));
             }

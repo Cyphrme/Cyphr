@@ -1188,9 +1188,31 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     } else {
                         refused
                     };
+                    // Who signed it, asked of the core before any replay: a
+                    // bundle no key of the principal signed is refused as it
+                    // was, and costs nothing of the stored chain.
+                    let signers = if matches!(refused, EngineError::Protocol(_)) {
+                        let extra = parent.as_ref().map_or(&[][..], |p| p.keys.as_slice());
+                        match self
+                            .tx_signers(principal_id, principal.state(), bundle, extra)
+                            .await
+                        {
+                            Ok(signers) => signers,
+                            Err(err) => {
+                                tracing::warn!(
+                                    principal = %principal_id,
+                                    error = %err,
+                                    "could not name the signers of a refused bundle; answering the original refusal"
+                                );
+                                None
+                            },
+                        }
+                    } else {
+                        None
+                    };
                     // Only a verification failure can be a fork; a malformed
                     // or unreadable bundle is nothing to keep.
-                    if matches!(refused, EngineError::Protocol(_)) {
+                    if let Some(signers) = &signers {
                         // A bundle that extends a retained rival resolves the
                         // fork (SPEC 15.8) or, below the head, forks anew.
                         match self
@@ -1213,7 +1235,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                             // Boxed: this future's type is already deep, and
                             // the auto-trait check of a spawned push would
                             // otherwise overflow the compiler's limit.
-                            match Box::pin(self.retain_pair(principal_id, &genesis, parent, bundle))
+                            match Box::pin(self.retain_pair(
+                                principal_id,
+                                &genesis,
+                                parent,
+                                bundle,
+                                principal.state(),
+                            ))
                             .await
                             {
                                 Ok(PairKept::Promoted(resolved)) => {
@@ -1241,7 +1269,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                             }
                         }
                         match self
-                            .retain_rival(principal_id, genesis, bundle)
+                            .retain_rival(principal_id, genesis, bundle, signers)
                             .await
                         {
                             // Held as a fork participant: the answer says so
@@ -1267,15 +1295,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                             ),
                         }
                     }
-                    // In Error a write refused at the commit's arrow got past
-                    // every signature check against the tip: it is answered
-                    // by the Error, whether or not it could be kept (a commit
-                    // over a parent the engine does not hold, one past a cap,
-                    // cannot be verified, and the answer does not depend on
-                    // that).
-                    if matches!(refused, EngineError::Protocol(cyphr::Error::CommitMismatch))
-                        && self.is_errored(principal_id).await?
-                    {
+                    // In Error a write the core authenticates (it is signed by
+                    // keys of the principal) is answered by the Error, whether
+                    // or not it could be kept: a commit over a parent the
+                    // engine does not hold, one past a cap, cannot be
+                    // verified, and the answer does not depend on that. One
+                    // it does not authenticate keeps its own refusal.
+                    if signers.is_some() && self.is_errored(principal_id).await? {
                         return Err(EngineError::Errored {
                             principal_id: principal_id.clone(),
                         });

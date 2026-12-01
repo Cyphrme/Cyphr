@@ -181,8 +181,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 resync.id
             )));
         } else {
+            let tip = self.indexer.get_tip(principal_id).await?.ok_or_else(|| {
+                EngineError::NotFound(format!("principal {principal_id} has no tip"))
+            })?;
+            let verified = self
+                .verified(principal_id, Some(&genesis), &tip, &write)
+                .await?;
             let attached = self
-                .attach_line(principal_id, &genesis, &stored, &rivals, &line, &resync.id)
+                .attach_line(
+                    principal_id,
+                    &genesis,
+                    &stored,
+                    &rivals,
+                    verified.principal.state(),
+                    &line,
+                    &resync.id,
+                )
                 .await?
                 .ok_or_else(|| {
                     EngineError::NotFound(format!(
