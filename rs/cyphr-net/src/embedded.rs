@@ -122,6 +122,9 @@ impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
                     .all(|o| !matches!(o.standing, PeerStanding::Failed(_))),
             });
         }
+        if record.load_cutoffs(self.pins).await.is_err() {
+            return None;
+        }
         let pulled_at = report
             .peers
             .iter()

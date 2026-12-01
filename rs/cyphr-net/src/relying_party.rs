@@ -378,6 +378,11 @@ impl RelyingParty {
             else {
                 return report;
             };
+            // Every revoke the node has noted, from any process, is loaded
+            // into the record's read cache before a login is judged by it.
+            if self.record.load_cutoffs(pins).await.is_err() {
+                return report;
+            }
             self.last_pull = Some(pulled_at);
             self.asserted.extend(found.verified);
             self.unverified = found

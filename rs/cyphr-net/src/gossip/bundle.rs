@@ -1,18 +1,26 @@
 //! Importing an exchange file: a chain with no peer to pin, so no claim to attest.
 
+use cyphr::revoke::Cutoff;
+
+use super::VerifierStore;
 use super::pull::*;
 use super::record::*;
 use super::revokes::*;
 use super::verdict::*;
 use crate::exchange::ExchangeBundle;
 use crate::patch::{ActionBundle, PatchEntry};
+use crate::peer::PeerFailure;
 
 /// Take in what an exchange file carries about the principal: each of its
 /// chains compared with the record as a peer's whole chain is, and its
 /// revokes verified as a peer's are. The file makes no statement of its
 /// own, so there is nothing to attest and nothing is believed but what
 /// replays from the anchor and verifies by signature.
-pub async fn import_bundle(record: &mut Record, bundle: &ExchangeBundle) -> PullReport {
+pub async fn import_bundle(
+    record: &mut Record,
+    bundle: &ExchangeBundle,
+    store: &impl VerifierStore,
+) -> PullReport {
     let mut report = PullReport::default();
     for chain in &bundle.chains {
         let entries: Vec<PatchEntry> = chain
@@ -63,6 +71,16 @@ pub async fn import_bundle(record: &mut Record, bundle: &ExchangeBundle) -> Pull
             );
         }
         for revoke in found {
+            // Noted in the store, at the record's clock, before it is used.
+            if let Err(fault) = store
+                .note_death(&revoke.tmb, Cutoff((record.clock)()))
+                .await
+            {
+                if let Some(outcome) = report.peers.first_mut() {
+                    outcome.standing = PeerStanding::Failed(PeerFailure::Pin(fault));
+                }
+                break;
+            }
             if let std::collections::btree_map::Entry::Vacant(slot) =
                 record.dead.entry(revoke.tmb.to_b64())
             {

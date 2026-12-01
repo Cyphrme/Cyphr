@@ -321,6 +321,31 @@ impl Record {
         self.dead.entry(tmb.to_b64()).or_insert(now);
     }
 
+    /// Load the cutoffs the store holds for the keys of the record's chain
+    /// into the record's read cache, keeping the earliest, so a verdict on
+    /// a key's activity reflects every revoke the node has noted, whichever
+    /// process noted it. The store is the source; the record only caches.
+    ///
+    /// # Errors
+    ///
+    /// [`PinError`] when the store cannot be read: a fault is not "no
+    /// cutoff".
+    pub async fn load_cutoffs(&mut self, store: &impl VerifierStore) -> Result<(), PinError> {
+        let keys = self
+            .held
+            .as_ref()
+            .map_or_else(Vec::new, |h| h.principal.ever_held_keys());
+        for tmb in keys {
+            if let Some(cutoff) = store.cutoff(&tmb).await? {
+                self.dead
+                    .entry(tmb.to_b64())
+                    .and_modify(|held| *held = (*held).min(cutoff.0))
+                    .or_insert(cutoff.0);
+            }
+        }
+        Ok(())
+    }
+
     /// The Principal Roots that the resync proofs in `pops` assert (SPEC
     /// 15.8 item 2), for [`cyphr::fork::assessment`], and the ones it
     /// cannot check.

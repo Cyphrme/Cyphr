@@ -255,7 +255,10 @@ async fn a_rollback_racing_an_advance_is_refused_over_pin() {
             assert!(refused(fault), "{fault:?}");
         }
         let heights: Vec<u64> = gate.inner.log().iter().map(|e| e.0).collect();
-        assert!(heights.windows(2).all(|w| w[0] <= w[1]), "never back: {heights:?}");
+        assert!(
+            heights.windows(2).all(|w| w[0] <= w[1]),
+            "never back: {heights:?}"
+        );
         let height = gate.inner.position(A).map(|p| p.0);
         assert_eq!(height == Some(3), honest_out.is_ok(), "{heights:?}");
         if honest_out.is_ok() {
@@ -381,7 +384,10 @@ async fn the_races_are_refused_over_pull_too() {
                 assert!(heights.windows(2).all(|w| w[0] <= w[1]), "{heights:?}");
                 if gate.inner.position(A).map(|p| p.0) == Some(3) {
                     let mut again = record(&l);
-                    let peers = [PinnedPeer { peer: &pb, connector: &other }];
+                    let peers = [PinnedPeer {
+                        peer: &pb,
+                        connector: &other,
+                    }];
                     let report = pull(&mut again, &peers, &gate).await;
                     assert_eq!(
                         standing(&report),

@@ -63,7 +63,12 @@ fn login_by(by: &Kp, challenge: &coz::CozJson) -> LoginRequest {
 /// A relying party started afresh over `store`: it holds nothing in memory,
 /// and refreshes from `mirror`, which serves no revoke.
 async fn restarted_login(g: &Kp, mirror: &GenesisMirror, store: &MemPins) -> Result<(), Refusal> {
-    let rig = Rig::over("https://q.example", Signed::new(mirror).await, store.clone()).await;
+    let rig = Rig::over(
+        "https://q.example",
+        Signed::new(mirror).await,
+        store.clone(),
+    )
+    .await;
     let mut rp = RelyingParty::new(
         &g.pg(),
         Anchor::GenesisKey(g.domain_key(T0)),
@@ -94,7 +99,12 @@ async fn a_revoke_learned_by_a_pull_refuses_the_key_after_a_restart() {
     let mut revoking = GenesisMirror::of(&chain);
     revoking.revoked = vec![naked_revoke(&g, T0 + 10)];
     let store = MemPins::default();
-    let rig = Rig::over("https://p.example", Signed::new(&revoking).await, store.clone()).await;
+    let rig = Rig::over(
+        "https://p.example",
+        Signed::new(&revoking).await,
+        store.clone(),
+    )
+    .await;
     let mut first = RelyingParty::new(
         &g.pg(),
         Anchor::GenesisKey(g.domain_key(T0)),
