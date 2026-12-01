@@ -43,7 +43,7 @@ use cyphr_storage::index::{Indexer, IndexerWrite};
 use serde_json::{Value, json};
 
 use super::common::{
-    CliStorageEngine, block_on, current_timestamp, labelled_thumbprint, parse_store, raw_chain,
+    CliStorageEngine, block_on, current_timestamp, labelled_thumbprint, labelled_tmb, parse_store, raw_chain,
     store_path,
 };
 use crate::choices::Choices;
@@ -468,13 +468,23 @@ struct HeldRevoke {
 /// How the store's [`Assessment`] reads the contest holding `commits`:
 /// resolved once it settled, and unresolved again should it stand once
 /// more.
-fn resolution_of(commits: &[String; 2], assessed: &Assessment) -> Option<Resolution> {
-    let contest = assessed
+fn resolution_of(
+    commits: &[String; 2],
+    assessed: &Assessment,
+) -> crate::Result<Option<Resolution>> {
+    let Some(contest) = assessed
         .forks
         .iter()
-        .find(|c| commits.iter().all(|id| c.commits.contains(id)))?;
-    let kept = contest.kept.clone()?;
-    let side = commits.iter().find(|c| **c != kept)?;
+        .find(|c| commits.iter().all(|id| c.commits.contains(id)))
+    else {
+        return Ok(None);
+    };
+    let Some(kept) = contest.kept.clone() else {
+        return Ok(None);
+    };
+    let Some(side) = commits.iter().find(|c| **c != kept) else {
+        return Ok(None);
+    };
     // The tip of the abandoned branch: what a holder of it served as its
     // head, not where it parted from the kept one.
     let abandoned = contest
@@ -483,11 +493,11 @@ fn resolution_of(commits: &[String; 2], assessed: &Assessment) -> Option<Resolut
         .and_then(|tips| tips.first())
         .unwrap_or(side)
         .clone();
-    Some(Resolution {
+    Ok(Some(Resolution {
         kept,
         abandoned,
-        by: contest.by.clone(),
-    })
+        by: contest.by.as_deref().map(labelled_tmb).transpose()?,
+    }))
 }
 
 /// The forks and naked revokes the store holds for the principal, read
@@ -530,7 +540,7 @@ async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, Vec<HeldRev
             forks.push(HeldFork {
                 height: usize::try_from(contest.sequence).unwrap_or(usize::MAX),
                 pre: contest.pre.clone(),
-                resolution: resolution_of(&commits, &assessed),
+                resolution: resolution_of(&commits, &assessed)?,
                 commits,
                 rival: found.rival.clone(),
                 first_seen: found.rival_seen,
