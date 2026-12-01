@@ -732,14 +732,6 @@ async fn apply_fetched(
     if let Some(held) = &patch.held {
         for head in &held.heads {
             let id = head.commit_id.to_string();
-            let held_now = state
-                .engine
-                .holds_commit(principal_id, &id)
-                .await
-                .map_err(|e| e.to_string())?;
-            if held_now {
-                continue;
-            }
             let mut bound = false;
             for (declared, positions) in &branch_at {
                 if *declared != id {
