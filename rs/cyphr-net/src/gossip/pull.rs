@@ -29,6 +29,9 @@ pub async fn pull<C: Connector, S: PinStore>(
     pins: &S,
 ) -> PullReport {
     let mut report = PullReport::default();
+    // A peer is a principal, not a URL: the first URL of each principal is
+    // the peer, and a second URL of one is not a second witness.
+    let mut kept: Vec<(&cyphr::PrincipalGenesis, &str)> = Vec::new();
     for peer in peers {
         let mut outcome = PeerOutcome {
             peer: peer.peer.url.clone(),
@@ -38,6 +41,16 @@ pub async fn pull<C: Connector, S: PinStore>(
             rejected_revokes: Vec::new(),
             revoke_fetch: None,
         };
+        if let Some((_, first)) = kept.iter().find(|(pg, _)| **pg == peer.peer.pg) {
+            outcome.standing = PeerStanding::Failed(PeerFailure::SamePrincipal {
+                pg: peer.peer.pg.clone(),
+                kept: (*first).to_owned(),
+                dropped: peer.peer.url.clone(),
+            });
+            report.peers.push(outcome);
+            continue;
+        }
+        kept.push((&peer.peer.pg, &peer.peer.url));
         let mut sink = Sink {
             extensions: &mut report.extensions,
             branches: &mut report.branches,

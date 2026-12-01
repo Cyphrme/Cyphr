@@ -160,6 +160,17 @@ pub enum PeerFailure {
     /// The tip's envelope or signature was refused.
     #[error("tip: {0}")]
     Tip(PatchFailure),
+    /// Two URLs of one principal were offered in a pull: the second is not
+    /// a second witness.
+    #[error("peer {dropped} is {pg}, already in this pull as {kept}")]
+    SamePrincipal {
+        /// The principal both URLs are pinned to.
+        pg: PrincipalGenesis,
+        /// The URL that stands.
+        kept: String,
+        /// The URL refused.
+        dropped: String,
+    },
     /// The pin refused the peer: its position, its identity, a statement's
     /// date, or the store.
     #[error("pin: {0}")]

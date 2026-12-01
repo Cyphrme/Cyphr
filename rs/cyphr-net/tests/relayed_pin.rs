@@ -11,10 +11,9 @@ mod common;
 mod gossip;
 
 use common::{Chain, GenesisMirror, kp};
-use gossip::{MemPins, Rig, Signed, rig_clock};
-
 use cyphr_net::gossip::{PeerAddr, PinnedPeer, pin};
 use cyphr_net::{Anchor, PeerStanding, Record, pull};
+use gossip::{MemPins, Rig, Signed, rig_clock};
 
 const T0: i64 = 1_700_000_000;
 
@@ -55,7 +54,8 @@ async fn a_second_url_for_a_principal_in_the_pull_fails() {
     };
     let honest_first = ["https://honest.example", "https://relay.example"];
     for [kept, dropped] in [honest_first, [honest_first[1], honest_first[0]]] {
-        let mut record = Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
+        let mut record =
+            Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
         let mut peers = vec![honest.as_peer(), via_relay()];
         if kept != honest_first[0] {
             peers.reverse();
@@ -66,7 +66,11 @@ async fn a_second_url_for_a_principal_in_the_pull_fails() {
         for part in [kept, dropped, &honest.front.pg().to_string()] {
             assert!(why.contains(part), "{part} missing from: {why}");
         }
-        let outcome = report.peers.iter().find(|p| p.peer == dropped).expect("outcome");
+        let outcome = report
+            .peers
+            .iter()
+            .find(|p| p.peer == dropped)
+            .expect("outcome");
         assert!(outcome.head.is_none(), "the second URL adds no head");
     }
 }
@@ -93,12 +97,16 @@ async fn the_peers_that_stand_have_distinct_principals() {
     .await
     .expect("pins");
 
-    let mut record = Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
+    let mut record =
+        Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
     let report = pull(
         &mut record,
         &[
             a.as_peer(),
-            PinnedPeer { peer: &a_again, connector: &a.front },
+            PinnedPeer {
+                peer: &a_again,
+                connector: &a.front,
+            },
             b.as_peer(),
         ],
         &pins,
