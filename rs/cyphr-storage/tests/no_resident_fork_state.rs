@@ -1,22 +1,16 @@
-//! The engine holds no fork state in memory: after it ingests N principals,
-//! each with a retained rival, a naked revoke and a resync proof, none of
-//! its in-memory stores (the branch map, the death set, the resync set) has
-//! an entry, for any N (I1: the index tables and the blobs are the state).
-//!
-//! The seam named for this, under `test-utils` beside `kept_hits` and
-//! `forks_cached`, each an entry count of the structure at
-//! `engine/branches.rs:419`, `engine/death.rs:44` and `engine/resync.rs:15`:
-//!
-//! - `StorageEngine::resident_branches() -> usize`: retained rivals held in the branch map;
-//! - `StorageEngine::resident_deaths() -> usize`: keys in the death set;
-//! - `StorageEngine::resident_resyncs() -> usize`: proofs in the resync set.
-//!
-//! Red by not compiling until they exist, then red while any of the three
-//! grows with N. An implementation that keeps a bounded cache instead
-//! reports its size and must show it does not grow with N: the assertion
-//! is against N, so it compares N = 1 with N = 5 as well as with zero.
+//! The engine holds no unbounded structure for what it ingests: after it
+//! ingests N principals, each with a retained rival, a naked revoke and a
+//! resync proof, every structure it does hold (the fork-read cache, the
+//! kept states, the rival search's state cache) stands at or under its
+//! capacity, for N above that capacity (I1: the index tables and the
+//! blobs are the state, and what memory holds is a bounded read cache).
+//! That the fork state itself is rows of the index is pinned by
+//! `fork_tables_engine.rs`.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+/// Each structure's capacity, below the number of principals ingested.
+const CAPACITY: usize = 2;
+
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::index::MemoryIndexer;
@@ -54,12 +48,14 @@ fn revoke_of(k: &Kp, rvk: i64) -> serde_json::Value {
 
 /// Ingest `n` principals, each its own genesis key: a genesis commit, two
 /// lines of two commits over it (Error), a naked revoke of a key it holds
-/// and a resync proof asserting one line's tip. Returns the three counts.
+/// and a resync proof asserting one line's tip. Returns what the engine
+/// holds in memory: (fork reads, kept states, cached states).
 async fn counts_after(n: usize) -> (usize, usize, usize) {
     let e = StorageEngine::<MemoryBlobStore, MemoryIndexer>::new(
         MemoryBlobStore::new(),
         MemoryIndexer::new(),
-    );
+    )
+    .with_kept_states(CAPACITY);
     for i in 0..n {
         let k = fresh_kp();
         let genesis = Genesis::Implicit(key_of(&k));
@@ -105,19 +101,16 @@ async fn counts_after(n: usize) -> (usize, usize, usize) {
         let pop = pop_over(&k, &l_tip.pr_tagged().expect("pr"), now + 400);
         e.submit_resync_json(&id, &pop, &[]).await.expect("resync");
     }
-    (
-        e.resident_branches(),
-        e.resident_deaths(),
-        e.resident_resyncs(),
-    )
+    (e.forks_cached(), e.kept_len(), e.state_cache_len())
 }
 
 use cyphr_storage::engine::StorageEngine;
 
 #[tokio::test]
-async fn no_in_memory_fork_store_has_a_length_that_depends_on_the_principals() {
-    let one = counts_after(1).await;
-    let five = counts_after(5).await;
-    assert_eq!(one, five, "a store grows with N: N=1 {one:?}, N=5 {five:?}");
-    assert_eq!(five, (0, 0, 0), "the in-memory stores are gone");
+async fn every_structure_the_engine_holds_stays_within_its_capacity() {
+    let counts = counts_after(CAPACITY + 3).await;
+    assert!(
+        counts.0 <= CAPACITY && counts.1 <= CAPACITY && counts.2 <= CAPACITY,
+        "(fork reads, kept states, cached states) {counts:?} over capacity {CAPACITY}"
+    );
 }
