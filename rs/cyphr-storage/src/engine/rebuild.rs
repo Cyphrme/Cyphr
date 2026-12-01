@@ -347,7 +347,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let mut manifests: Vec<(Blake3Hash, CommitManifest)> = Vec::new();
         let mut branch_manifests: Vec<(Blake3Hash, CommitManifest)> = Vec::new();
         let mut action_manifests: Vec<(Blake3Hash, ActionManifest)> = Vec::new();
-        let mut revoked = Revoked::default();
         let mut resyncs = Resyncs::default();
         // What was counted when the scan began: a write that lands during
         // it is kept, not overwritten by the scan's own total.
@@ -418,7 +417,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     // Live keeps one record per key, the first accepted;
                     // were there two, the earliest receipt stands.
                     Ok((tmb, wrt)) => {
-                        revoked.note(tmb, Death::new(wrt, *hash.as_bytes()));
+                        index
+                            .note_death(&tmb, Cutoff(wrt), hash, &DeriveToken::new())
+                            .await?;
                     },
                     Err(why) => quarantined.push(QuarantinedManifest {
                         manifest: hash,
@@ -544,10 +545,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // manifests, which record when each was first seen (I1).
         for (hash, manifest) in manifests.iter().chain(&branch_manifests) {
             for tmb in self_revoked_keys(&manifest.commit) {
-                revoked.note(
-                    tmb.to_owned(),
-                    Death::new(manifest.seen.unwrap_or_default(), *hash.as_bytes()),
-                );
+                index
+                    .note_death(
+                        &tmb?,
+                        Cutoff(manifest.seen.unwrap_or_default()),
+                        *hash,
+                        &DeriveToken::new(),
+                    )
+                    .await?;
             }
         }
         let unbound = self.unbound_principals(&manifests).await?;
@@ -734,7 +739,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .classify_branches(branch_manifests, &held, &mut quarantined)
             .await?;
         self.branches.replace(branches);
-        self.deaths.replace(revoked);
         self.resyncs.replace(resyncs);
         let written_during = self.stored_bytes().saturating_sub(counted_at_start);
         self.stored_bytes.store(

@@ -544,18 +544,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .map_err(|e| EngineError::MalformedBlob(format!("commit manifest serialize: {e}")))?;
         let manifest_hash = self.put_counted(&manifest_bytes).await?;
         commit.manifest = Some(manifest_hash);
-        // The key a commit revokes is dead from its receipt, whichever
-        // branch the commit is kept on. Noted here, where the record that
-        // derives it is written, so a rebuild reaches the same set; the
-        // caller's sync follows, and an engine whose sync fails refuses
-        // every write until it restarts and re-derives the set.
-        for tmb in self_revoked_keys(&commit) {
-            self.deaths.note(
-                tmb.to_owned(),
-                Death::new(seen.unwrap_or_default(), *manifest_hash.as_bytes()),
-            );
-        }
-
         Ok((commit, manifest_hash))
     }
 
@@ -754,6 +742,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // and anything signs over or releases the commit. See
         // [`Self::persist_record`].
         self.persist_record().await?;
+        // The key a commit revokes is dead from its receipt, whichever
+        // branch the commit is kept on. Noted once the record that derives
+        // it is durable, so a rebuild reaches the same set.
+        self.note_self_revokes(&commit, seen, manifest_hash).await?;
 
         // The roots of a commit this process just verified, by the commit
         // that names them, before the index can show the commit to a reader.
@@ -1026,8 +1018,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     .await
                     .unwrap_or(false)
             };
-            if !repeat && let Some(dead) = dead_key_in(bundle, &self.deaths.snapshot()) {
-                return Err(dead);
+            if !repeat {
+                self.refuse_dead(bundle).await?;
             }
 
             // Whether every action the bundle carries is one the principal
@@ -1602,9 +1594,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 },
             };
             let pr = state.pr_tagged().map_err(EngineError::Protocol)?;
-            let revoked = self.deaths.snapshot();
-            let mut tip =
-                cyphr::Tip::new(&state, unix_now().unwrap_or(0)).with_revoked(revoked.keys());
+            // The dead keys among B's own: the death table is global, so
+            // only B's keys are asked after.
+            let mut revoked = Vec::new();
+            for tmb in state.ever_held_keys() {
+                if self.indexer.cutoff(&tmb).await?.is_some() {
+                    revoked.push(tmb.to_b64());
+                }
+            }
+            let mut tip = cyphr::Tip::new(&state, unix_now().unwrap_or(0))
+                .with_revoked(revoked.iter().map(String::as_str));
             if self.error_state_of(&id).await?.is_some() {
                 tip = tip.in_error();
             }

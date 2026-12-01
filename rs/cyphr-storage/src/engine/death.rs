@@ -1,147 +1,53 @@
-//! # The death set
+//! # Key death
 //!
 //! Naked revokes this node accepted, by thumbprint, with its receipt time of
 //! each: the cutoff past which a key's arrivals are refused (SPEC 6.4).
-//! A cache of the revoke records in the blob store (I1), filled by the
-//! rebuild scan and by [`StorageEngine::record_revoke`].
-
-use std::collections::HashMap;
+//! The index's death table is a cache of the revoke records in the blob
+//! store (I1), filled by the rebuild scan and by
+//! [`StorageEngine::record_revoke`]; nothing of it is held in memory.
 
 use cyphr::replay::WireBundle;
+use cyphr::revoke::Cutoff;
 
 use super::{
     Blake3Hash, BlobStore, EngineError, Indexer, IndexerWrite, REVOKE_RECORD_PREFIX, RevokeRecord,
     StorageEngine,
 };
 use crate::index::IndexableCommit;
-/// Verify a naked revoke's `{pay, sig, key}` envelope by the one core
+/// Verify a naked revoke's `{pay, sig, keys}` envelope by the one core
 /// rule ([`cyphr::revoke::verify_naked_revoke`]), returning the revoked
-/// thumbprint (base64url).
-pub(super) fn verify_revoke(evidence: &serde_json::Value) -> Result<String, String> {
+/// thumbprint.
+pub(super) fn verify_revoke(evidence: &serde_json::Value) -> Result<coz::Thumbprint, String> {
     cyphr::revoke::verify_naked_revoke(evidence)
-        .map(|revoke| revoke.tmb.to_b64())
+        .map(|revoke| revoke.tmb)
         .map_err(|e| e.to_string())
 }
 
-/// A naked revoke the engine keeps for one key: this node's receipt time
-/// of it, the key's cutoff, and the hash of its revoke record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Death {
-    wrt: i64,
-    record: [u8; 32],
-}
+/// The cutoffs one admission has read, so a bundle of many cozies by one key
+/// reads the death table once for it.
+#[derive(Default)]
+struct Cutoffs(Vec<(coz::Thumbprint, Option<Cutoff>)>);
 
-impl Death {
-    pub(super) fn new(wrt: i64, record: [u8; 32]) -> Self {
-        Self { wrt, record }
-    }
-}
-
-/// The naked-revoked thumbprints (base64url), each with the revoke the
-/// engine keeps for it, the first it accepted: a cache of the revoke
-/// records (I1).
-#[derive(Debug, Clone, Default)]
-pub(super) struct Revoked(HashMap<String, Death>);
-
-impl Revoked {
-    /// Note a revoke found in the store: live keeps one record per key,
-    /// the first accepted; were there two, the earliest receipt stands.
-    pub(super) fn note(&mut self, tmb: String, death: Death) {
-        let at = self.0.entry(tmb).or_insert(death);
-        *at = (*at).min(death);
-    }
-
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Whether `tmb` was dead at `now`: revoked, with `now` at or after
-    /// this node's receipt time of the revoke (the spec author on #203:
-    /// "honor it from the witness's own receipt time").
-    fn is_dead_at(&self, tmb: &str, now: i64) -> bool {
-        self.0.get(tmb).is_some_and(|death| now >= death.wrt)
-    }
-
-    /// The revoked thumbprints (base64url).
-    pub(super) fn keys(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
-    }
-}
-
-/// The revocations in force, behind the one lock that orders them.
-#[derive(Debug, Default)]
-pub(super) struct DeathSet {
-    revoked: std::sync::Mutex<Revoked>,
-}
-
-impl DeathSet {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    /// Replace every revocation with `revoked`: a rebuild re-derives the
-    /// set from the blobs.
-    pub(super) fn replace(&self, revoked: Revoked) {
-        *self.revoked.lock().unwrap_or_else(|p| p.into_inner()) = revoked;
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.revoked.lock().unwrap_or_else(|p| p.into_inner()).len()
-    }
-
-    /// The hash of the revoke record kept for `tmb`.
-    pub(super) fn record_of(&self, tmb: &str) -> Option<[u8; 32]> {
-        self.revoked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .0
-            .get(tmb)
-            .map(|death| death.record)
-    }
-
-    pub(super) fn contains(&self, tmb: &str) -> bool {
-        self.revoked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .0
-            .contains_key(tmb)
-    }
-
-    /// Whether `tmb` was dead at `now` ([`Revoked::is_dead_at`]).
-    pub(super) fn is_dead_at(&self, tmb: &str, now: i64) -> bool {
-        self.revoked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_dead_at(tmb, now)
-    }
-
-    /// Note a revoke found in a commit, as [`Revoked::note`] does for one
-    /// found in the store.
-    pub(super) fn note(&self, tmb: String, death: Death) {
-        self.revoked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .note(tmb, death);
-    }
-
-    pub(super) fn insert(&self, tmb: String, death: Death) {
-        self.revoked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .0
-            .insert(tmb, death);
-    }
-
-    /// A copy of the revocations in force, for a check that spans an await.
-    pub(super) fn snapshot(&self) -> Revoked {
-        self.revoked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+impl Cutoffs {
+    /// Whether a statement of `tmb` dated `now` is stopped by the key's
+    /// cutoff: the core's verdict ([`Cutoff::stops`]) on the cutoff the
+    /// death table holds.
+    async fn stops<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage>(
+        &mut self,
+        engine: &StorageEngine<B, I, S>,
+        tmb: &coz::Thumbprint,
+        now: i64,
+    ) -> Result<bool, EngineError> {
+        let known = self.0.iter().find(|(held, _)| held == tmb).map(|(_, c)| *c);
+        let cutoff = match known {
+            Some(cutoff) => cutoff,
+            None => {
+                let cutoff = engine.indexer.cutoff(tmb).await?.map(|(cutoff, _)| cutoff);
+                self.0.push((tmb.clone(), cutoff));
+                cutoff
+            },
+        };
+        Ok(cutoff.is_some_and(|cutoff| cutoff.stops(Some(now))))
     }
 }
 
@@ -149,7 +55,7 @@ impl DeathSet {
 /// the engine a bundle passes (`/push`, gossip, witness sync, a verifier's
 /// store): the refusal for `bundle` if a coz in it is signed by a revoked
 /// key and the coz is dated at or after the key's cutoff, this node's
-/// receipt time of its revoke ([`Death::wrt`]; the spec author on #203:
+/// receipt time of its revoke (its [`Cutoff`]; the spec author on #203:
 /// "A revoked stops the key at the time the revoke was received", "honor it
 /// from the witness's own receipt time"). A key revoked inside a commit has
 /// the same cutoff, the commit's receipt, on every branch
@@ -183,39 +89,83 @@ impl DeathSet {
 /// Refusal-only: it reads each coz's declared signer, `typ` and `now`
 /// before any signature is checked, so a forgery can at worst refuse the
 /// bundle it travels in. It must never admit or authorize on these fields.
-pub(super) fn dead_key_in(bundle: &WireBundle, revoked: &Revoked) -> Option<EngineError> {
-    if revoked.is_empty() {
-        return None;
-    }
-    // A bundle that does not decode is refused by the admission that
-    // follows; this gate only names a dead key.
-    let decoded = bundle.decode().ok()?;
-    let dead = |coz: &cyphr::replay::StoredCoz| {
-        let header = coz.header();
-        revoked.is_dead_at(&header.tmb.to_b64(), header.now)
-    };
-    // A data action a dead key signs is refused as the core refuses one
-    // signed by a key revoked in the chain: `KeyRevoked`. That is the
-    // answer whoever the key belonged to. Key death is global by
-    // thumbprint (SPEC 6.4), so a dead key that was never this principal's
-    // is answered `KeyRevoked` here too, where a live key it never held is
-    // answered `UnknownKey` by the core: a client sees the revoke, not the
-    // absence, when both are true.
-    if decoded.action_cozies().iter().any(dead) {
-        return Some(EngineError::Protocol(cyphr::Error::KeyRevoked));
-    }
-    for coz in decoded.txs().iter().flatten() {
-        let self_revoke = cyphr::parsed_coz::typ::has_suffix(
-            &coz.header().typ,
-            cyphr::parsed_coz::typ::KEY_REVOKE,
-        );
-        if dead(coz) && !self_revoke {
-            return Some(EngineError::DeadKey {
-                key: coz.header().tmb.to_b64(),
-            });
+impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
+    /// Key death at admission: `Err` with the refusal described above when
+    /// a coz of `bundle` is signed by a key whose [`Cutoff`] stops it. The
+    /// verdict is the core's ([`Cutoff::stops`]); the cutoffs are read from
+    /// the index's death table, so a fault reading it is an error here, not
+    /// a key taken for alive.
+    pub(super) async fn refuse_dead(&self, bundle: &WireBundle) -> Result<(), EngineError> {
+        // A bundle that does not decode is refused by the admission that
+        // follows; this gate only names a dead key.
+        let Ok(decoded) = bundle.decode() else {
+            return Ok(());
+        };
+        let mut cutoffs = Cutoffs::default();
+        // A data action a dead key signs is refused as the core refuses one
+        // signed by a key revoked in the chain: `KeyRevoked`. That is the
+        // answer whoever the key belonged to. Key death is global by
+        // thumbprint (SPEC 6.4), so a dead key that was never this
+        // principal's is answered `KeyRevoked` here too, where a live key
+        // it never held is answered `UnknownKey` by the core: a client sees
+        // the revoke, not the absence, when both are true.
+        for coz in decoded.action_cozies() {
+            let header = coz.header();
+            if cutoffs.stops(self, &header.tmb, header.now).await? {
+                return Err(EngineError::Protocol(cyphr::Error::KeyRevoked));
+            }
         }
+        for coz in decoded.txs().iter().flatten() {
+            let header = coz.header();
+            let self_revoke =
+                cyphr::parsed_coz::typ::has_suffix(&header.typ, cyphr::parsed_coz::typ::KEY_REVOKE);
+            if !self_revoke && cutoffs.stops(self, &header.tmb, header.now).await? {
+                return Err(EngineError::DeadKey {
+                    key: header.tmb.to_b64(),
+                });
+            }
+        }
+        Ok(())
     }
-    None
+
+    /// Whether `tmb` was dead at `now`: revoked, with `now` stopped by the
+    /// cutoff, this node's receipt time of the revoke (the spec author on
+    /// #203: "honor it from the witness's own receipt time").
+    pub(super) async fn is_dead_at(
+        &self,
+        tmb: &coz::Thumbprint,
+        now: i64,
+    ) -> Result<bool, EngineError> {
+        Ok(self
+            .indexer
+            .cutoff(tmb)
+            .await?
+            .is_some_and(|(cutoff, _)| cutoff.stops(Some(now))))
+    }
+
+    /// Note the keys `commit` revokes by their own signature as dead from
+    /// its receipt `seen`, on the evidence of its manifest `manifest`
+    /// (SPEC 6.4). Called once the record that derives it is durable
+    /// ([`Self::persist_record`]), so a row never names a blob a power cut
+    /// can take; a rebuild reaches the same set from the manifests.
+    pub(super) async fn note_self_revokes(
+        &self,
+        commit: &IndexableCommit,
+        seen: Option<i64>,
+        manifest: Blake3Hash,
+    ) -> Result<(), EngineError> {
+        for tmb in self_revoked_keys(commit) {
+            self.indexer
+                .note_death(
+                    &tmb?,
+                    Cutoff(seen.unwrap_or_default()),
+                    manifest,
+                    &crate::index::DeriveToken::new(),
+                )
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
@@ -231,7 +181,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// (#203: "honor it from the witness's own receipt time"; SPEC 14.12).
     /// A revoke is an admission gate and nothing else: a message the key
     /// signs that arrives after it is refused iff its own `now` is at or
-    /// after the cutoff ([`dead_key_in`], transactions and data actions
+    /// after the cutoff ([`StorageEngine::refuse_dead`], transactions and data actions
     /// alike). A held message is never judged again, live or on
     /// rebuild (SPEC 14.12: "Principals must explicitly mutate their state
     /// forward"), so recording a revoke changes no answer about what is
@@ -259,7 +209,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // Held across the write, so two revokes of one key store one record.
         let lock = self.named_lock(&format!("revoke\0{tmb}"));
         let _one_record = lock.lock().await;
-        if self.deaths.contains(&tmb) {
+        if self.indexer.cutoff(&tmb).await?.is_some() {
             return Ok(());
         }
         let mut bytes = REVOKE_RECORD_PREFIX.to_vec();
@@ -271,10 +221,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             },
         )
         .map_err(|e| EngineError::MalformedBlob(format!("revoke record serialize: {e}")))?;
-        let death = Death::new(wrt, *blake3::hash(&bytes).as_bytes());
+        let record = Blake3Hash::from_bytes(*blake3::hash(&bytes).as_bytes());
         // The revoke of a key a stored principal holds is recorded whatever
         // the ceiling (SPEC 6.4); a revoke of an unheld key is held to it.
-        if self.indexer.get_key(&tmb).await?.is_none() {
+        if self.indexer.get_key(&tmb.to_b64()).await?.is_none() {
             self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
         }
         self.put_counted(&bytes).await?;
@@ -282,7 +232,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // /revoke response), and a death-set a power cut can revert would
         // let a dead key's commits back in: durable before it is visible.
         self.persist_record().await?;
-        self.deaths.insert(tmb, death);
+        self.indexer
+            .note_death(&tmb, Cutoff(wrt), record, &crate::index::DeriveToken::new())
+            .await?;
         Ok(())
     }
 
@@ -294,7 +246,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// A storage error from the rebuild a first read runs.
     pub async fn is_revoked(&self, tmb: &str) -> Result<bool, EngineError> {
         self.ensure_healed().await?;
-        Ok(self.deaths.contains(tmb))
+        Ok(self.indexer.cutoff(&thumbprint_of(tmb)?).await?.is_some())
     }
 
     /// How many keys this node holds a revoke record for.
@@ -304,7 +256,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// A storage error from the rebuild a first read runs.
     pub async fn revoked_count(&self) -> Result<usize, EngineError> {
         self.ensure_healed().await?;
-        Ok(self.deaths.len())
+        Ok(usize::try_from(self.indexer.death_count().await?).unwrap_or(usize::MAX))
     }
 
     /// The revoke envelope kept for `tmb` (base64url), as it was received,
@@ -317,10 +269,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// the death set names is absent or unreadable.
     pub async fn revoke_of(&self, tmb: &str) -> Result<Option<serde_json::Value>, EngineError> {
         self.ensure_healed().await?;
-        let Some(hash) = self.deaths.record_of(tmb) else {
+        let Some((_, hash)) = self.indexer.cutoff(&thumbprint_of(tmb)?).await? else {
             return Ok(None);
         };
-        let hash = Blake3Hash::from_bytes(hash);
         let data = self.blob_store.get(&hash).await?.ok_or_else(|| {
             EngineError::MalformedBlob(format!("revoke record {hash} is not in the blob store"))
         })?;
@@ -336,13 +287,24 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 /// The keys a commit revokes by their own signature: each `key/revoke` coz
 /// of it names its signer (SPEC 6.4: "a self-signed declaration"). A key
 /// so revoked is dead on this node from the commit's receipt, on every
-/// branch ([`DeathSet::note`]): the revoke is the node's, not one branch's.
-pub(super) fn self_revoked_keys(commit: &IndexableCommit) -> impl Iterator<Item = &str> {
+/// branch ([`StorageEngine::note_self_revokes`]): the revoke is the node's, not one branch's.
+pub(super) fn self_revoked_keys(
+    commit: &IndexableCommit,
+) -> impl Iterator<Item = Result<coz::Thumbprint, EngineError>> {
     commit
         .cozies
         .iter()
         .filter(|coz| {
             cyphr::parsed_coz::typ::has_suffix(&coz.typ, cyphr::parsed_coz::typ::KEY_REVOKE)
         })
-        .map(|coz| coz.tmb.as_str())
+        .map(|coz| thumbprint_of(&coz.tmb))
+}
+
+/// The thumbprint a base64url string names: the spelling the index rows
+/// and the wire carry, decoded at the one place the engine reads it.
+pub(super) fn thumbprint_of(b64: &str) -> Result<coz::Thumbprint, EngineError> {
+    use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    Base64UrlUnpadded::decode_vec(b64)
+        .map(coz::Thumbprint::from_bytes)
+        .map_err(|_| EngineError::MalformedBlob(format!("`{b64}` is not a base64url thumbprint")))
 }

@@ -39,8 +39,9 @@ use cyphr::PrincipalGenesis;
 pub use cyphr::fork::{Assessment, Consensus, Contest, ForkPoint};
 use cyphr::fork::{Held, assessed_from, assessment};
 use cyphr::replay::WireBundle;
+use cyphr::revoke::Cutoff;
 use cyphr::state::{StateDigest, TaggedDigest};
-use death::{Death, DeathSet, Revoked, dead_key_in, self_revoked_keys, verify_revoke};
+use death::{self_revoked_keys, verify_revoke};
 pub use error::EngineError;
 pub use ingest::{
     BundleAnswer, CommittedTip, IngestResult, PulledAnswers, PulledOffer, ResyncOffer,
@@ -239,14 +240,6 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// manifests in the blob store (I1), filled by the rebuild scan and by
     /// ingest.
     actions: ActionStore,
-    /// How each stored chain commit's blobs group into its bundle, and the
-    /// keys it introduced, by principal id and commit id: a cache of the
-    /// commit manifests in the blob store (I1), filled by the rebuild scan
-    /// and by ingest. The index's commit records name blobs only.
-    /// Revocations in force: a cache of the revoke records in the blob
-    /// store (I1), filled by the rebuild scan and by
-    /// [`Self::record_revoke`].
-    deaths: DeathSet,
     /// The Principal Roots each principal's held resync PoPs assert
     /// ([`Self::submit_resync`]): a cache of the resync records in the
     /// blob store (I1), filled by the rebuild scan and by acceptance.
@@ -315,7 +308,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             healed: HealGate::new(),
             branches: BranchStore::new(DEFAULT_KEPT_CAPACITY),
             actions: ActionStore::new(),
-            deaths: DeathSet::new(),
             resyncs: ResyncStore::new(),
             kept: KeptStates::new(
                 if logs_durable {

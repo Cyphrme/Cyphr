@@ -814,7 +814,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// not shown in DT, and shown again if a later commit restores its key;
     /// its blobs stay stored (I1). The naked revokes the engine holds are
     /// no part of the state: they gate each arriving bundle
-    /// ([`dead_key_in`]).
+    /// ([`StorageEngine::refuse_dead`]).
     pub(super) async fn replay_onto<T: cyphr::eml::Storage>(
         &self,
         principal_id: &PrincipalGenesis,

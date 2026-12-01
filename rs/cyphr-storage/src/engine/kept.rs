@@ -67,7 +67,7 @@ impl<K: Clone + Eq + std::hash::Hash, V: Clone> BoundedCache<K, V> {
 /// from. Every held action is stored by a write that holds the state under
 /// the same lock, so a state kept after it holds it too. A naked revoke
 /// gates what arrives after it and judges nothing held (SPEC 6.4, 14.12),
-/// so it is checked against each arriving bundle ([`dead_key_in`]) and
+/// so it is checked against each arriving bundle ([`StorageEngine::refuse_dead`]) and
 /// never folded into a state: one revoke, of any key, leaves every kept
 /// state as good as it was.
 ///

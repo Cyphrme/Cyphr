@@ -171,9 +171,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))?;
         cyphr::resync::verify_resync(pop, &held_key)
             .map_err(|_| EngineError::Protocol(cyphr::Error::InvalidSignature))?;
-        let signer = resync.tmb.to_b64();
-        if self.deaths.is_dead_at(&signer, resync.now) {
-            return Err(EngineError::DeadKey { key: signer });
+        if self.is_dead_at(&resync.tmb, resync.now).await? {
+            return Err(EngineError::DeadKey {
+                key: resync.tmb.to_b64(),
+            });
         }
         if self.resyncs.asserted(principal_id).contains(&resync.id) {
             return Ok(receipt(false, false));
@@ -260,7 +261,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 })?;
             // Arrivals pass the revoke gate; a commit already held is
             // not judged again (SPEC 14.12).
-            let revoked = self.deaths.snapshot();
             for bundle in line.iter().take(attached.commits.len()) {
                 let hashes: Vec<Blake3Hash> = bundle
                     .cozies()
@@ -270,8 +270,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     .branches
                     .is_retained(principal_id, &hashes, &Shape::of(bundle))
                     || self.is_already_stored(principal_id, bundle).await?;
-                if !held && let Some(dead) = dead_key_in(bundle, &revoked) {
-                    return Err(dead);
+                if !held {
+                    self.refuse_dead(bundle).await?;
                 }
             }
             carried = attached.commits;

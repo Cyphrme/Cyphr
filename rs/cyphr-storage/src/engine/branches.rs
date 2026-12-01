@@ -677,7 +677,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 // Verified on a fork and never committed: the staged build
                 // is dropped, and only its manifest is kept. The bundle is
                 // an arrival, and passed the revoke gate as one
-                // ([`dead_key_in`], SPEC 6.4); the held history below it is
+                // ([`StorageEngine::refuse_dead`], SPEC 6.4); the held history below it is
                 // not judged again.
                 let mut candidate = principal.fork().await?;
                 // The rival is authenticated against the tips held now (R3),
@@ -997,7 +997,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 continue;
             };
             // `bundle` is an arrival, and passed the revoke gate as one
-            // ([`dead_key_in`], SPEC 6.4); the held line above is not
+            // ([`StorageEngine::refuse_dead`], SPEC 6.4); the held line above is not
             // judged again.
             let Ok(embedded) = self
                 .follow_held(principal_id, &mut principal, bundle, &mut held)
@@ -1015,7 +1015,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // held commits plus it is Active on `bundle` ([`assessment`]);
             // otherwise its line is kept as evidence (an extended rival and
             // an extended canonical branch are both out of compliance).
-            // It passed the revoke gate on arrival ([`dead_key_in`]).
+            // It passed the revoke gate on arrival ([`StorageEngine::refuse_dead`]).
             let before = self.held(principal_id).await?;
             let next_id = next_commit.commit_ids.first().cloned().unwrap_or_default();
             let mut after = before.clone();
