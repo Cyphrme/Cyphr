@@ -59,8 +59,10 @@ impl Server {
 
     /// A server that pulls from `peers` every second (the server's own
     /// gossip timer), so a branch a peer holds reaches it without a push.
+    /// Keyed, as every server a verifier or another server pulls from is: a
+    /// keyless one cannot be pinned.
     pub fn start_gossiping(peers: &[&str]) -> Self {
-        Self::start_with(peers, None)
+        Self::start_with(peers, Some("svc.example"))
     }
 
     /// A server that signs bearer tokens and answers logins for `audience`.

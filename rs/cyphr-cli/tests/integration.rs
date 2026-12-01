@@ -201,7 +201,7 @@ fn test_key_list_accepts_thumbprint_starting_with_dash() {
         .find(|tmb| tmb.starts_with('-'))
         .expect("no thumbprint starting with '-' in 1000 keys");
 
-    let identity_arg = format!("--identity={tmb}");
+    let identity_arg = format!("--identity=SHA-256:{tmb}");
     let signer_arg = format!("--signer={tmb}");
     cli.run_ok(&["upgrade", &identity_arg]);
     cli.run_ok(&["key", "add", &identity_arg, &signer_arg]);
@@ -321,7 +321,10 @@ fn test_inspect_after_transactions() {
 
     // The genesis commit's principal/create established the PG; for a
     // single-key genesis it is that key's thumbprint.
-    assert_eq!(inspect["pg"].as_str().unwrap(), genesis_tmb);
+    assert_eq!(
+        inspect["pg"].as_str().unwrap(),
+        genesis_tmb.rsplit(':').next().unwrap()
+    );
     assert_ne!(
         inspect["ks"].as_str().unwrap(),
         genesis_tmb,

@@ -524,6 +524,9 @@ fn trust_remote_discards_only_diverged_commits_and_keeps_actions() {
     let k2 = a.setup(&["key", "add", &ident, &signer])["added_key"]
         .as_str()
         .expect("added key")
+        .rsplit(':')
+        .next()
+        .expect("a digest")
         .to_owned();
     accepted(&a.push(&id, &server.url), "A's key add");
     a.setup(&[
@@ -701,6 +704,22 @@ fn a_save_survives_a_held_action_whose_signer_was_revoked() {
         &[&format!("--peer={}", server.url)],
     ));
     assert!(v.ok, "verify must record the revoke: {}", v.stderr);
+    // The key the verdict names as revoked is printed as `ALG:digest`.
+    let shown = v.json();
+    let revoked: Vec<&str> = shown["evidence"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["kind"] == "naked_revoke")
+        .filter_map(|e| e["tmb"].as_str())
+        .collect();
+    assert!(!revoked.is_empty(), "the verdict names the revoke: {shown}");
+    for tmb in revoked {
+        assert!(
+            tmb.parse::<cyphr::state::TaggedDigest>().is_ok(),
+            "`{tmb}` is not ALG:digest"
+        );
+    }
 
     let r = a.run(&[
         "data",
