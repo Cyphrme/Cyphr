@@ -140,7 +140,8 @@ async fn two_refused_roots_each_travel_with_their_own_extension() {
     let mut urls = Vec::new();
     let mut keep = Vec::new();
     for owned in [&o, &q] {
-        let (state, dir) = keyless_server();
+        // Keyed, as every gossip peer is.
+        let (state, _identity, dir) = common::attestor_server().await;
         let app = build_router(state.clone());
         for b in prefix.iter().chain(owned) {
             assert_eq!(push(&app, &id, b).await, StatusCode::CREATED);
