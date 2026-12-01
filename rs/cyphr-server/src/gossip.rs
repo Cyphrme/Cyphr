@@ -782,7 +782,7 @@ async fn apply_fetched(
             .await
             .map_err(|e| e.to_string())?;
         let attested = resulting.as_ref().is_some_and(|tip| {
-            tip.commit_count.checked_sub(1) == Some(report.sequence)
+            report.sequence.checked_add(1) == Some(tip.commit_count)
                 && tip.commit_id == report.commit_id.to_string()
         });
         if !attested {
