@@ -159,19 +159,20 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(())
     }
 
-    /// Whether `tmb` was dead at `now`: revoked, with `now` stopped by the
-    /// cutoff, this node's receipt time of the revoke (the spec author on
-    /// #203: "honor it from the witness's own receipt time").
-    pub(super) async fn is_dead_at(
+    /// Whether `tmb` is dead for a statement this node receives now: a
+    /// naked revoke of it is noted. A resync proof is judged by receipt, not
+    /// by the date its signer wrote, which a holder of a revoked key
+    /// controls; the core's rule for a statement with no date to judge by
+    /// ([`Cutoff::stops`] of `None`) is that the cutoff stops it.
+    pub(super) async fn is_dead_on_receipt(
         &self,
         tmb: &coz::Thumbprint,
-        now: i64,
     ) -> Result<bool, EngineError> {
         Ok(self
             .indexer
             .cutoff(tmb)
             .await?
-            .is_some_and(|(cutoff, _)| cutoff.stops(Some(now))))
+            .is_some_and(|(cutoff, _)| cutoff.stops(None)))
     }
 
     /// Note the keys `commit` revokes by their own signature as dead from

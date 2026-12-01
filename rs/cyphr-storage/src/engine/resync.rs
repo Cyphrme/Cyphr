@@ -121,7 +121,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             cyphr::resync::verify_resync(pop, &retained_key)
                 .map_err(|_| EngineError::Protocol(cyphr::Error::InvalidSignature))?;
         }
-        if self.is_dead_at(&resync.tmb, resync.now).await? {
+        if self.is_dead_on_receipt(&resync.tmb).await? {
             return Err(EngineError::DeadKey {
                 key: resync.tmb.to_b64(),
             });
