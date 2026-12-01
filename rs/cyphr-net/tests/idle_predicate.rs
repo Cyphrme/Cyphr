@@ -8,10 +8,13 @@
 //! skip (GitHub #211).
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
 use std::sync::Mutex;
 
 use common::*;
+use gossip::*;
 use cyphr::principal::Clock;
 use cyphr_net::{
     Anchor, ChannelBinding, ConnectError, Connector, PeerStanding, Record, Request, peer_heads,

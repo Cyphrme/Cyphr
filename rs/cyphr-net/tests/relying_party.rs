@@ -4,12 +4,15 @@
 //! real chains built with `cyphr`; nothing here trusts what a peer says.
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use common::*;
+use gossip::*;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer};
 use cyphr_net::{

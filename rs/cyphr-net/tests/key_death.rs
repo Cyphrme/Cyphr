@@ -8,11 +8,15 @@
 //! peer like the rest of the suite.
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use common::{Chain, GenesisMirror, Kp, Rig, kp, naked_revoke, sign_as};
+use common::{Chain, GenesisMirror, Kp, kp, naked_revoke, sign_as};
+use gossip::{Rig};
+
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer};
 use cyphr_net::{Anchor, Refusal, RelyingParty, RpConfig};
 use serde_json::json;

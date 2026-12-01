@@ -8,11 +8,15 @@
 //! a pinned peer, as the rest of the suite does.
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use common::{Chain, GenesisMirror, Kp, Rig, kp};
+use common::{Chain, GenesisMirror, Kp, kp};
+use gossip::{Rig};
+
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer, TIMESTAMP_WINDOW_SECS};
 use cyphr_net::{Anchor, Refusal, RelyingParty, RpConfig};
 

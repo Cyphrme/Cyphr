@@ -6,8 +6,12 @@
 //! with one answer tampered.
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
-use common::{Chain, GenesisMirror, MemPins, Signed, kp};
+use common::{Chain, GenesisMirror, kp};
+use gossip::{MemPins, Signed};
+
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::gossip::{PeerAddr, PinError, pin};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, PeerFailure, Request};
@@ -35,7 +39,7 @@ impl<F: Connector + Sync> Connector for Front<'_, F> {
 
     async fn exchange(&self, request: &Request) -> Result<Vec<u8>, ConnectError> {
         let honest = self.inner.exchange(request).await?;
-        let (path, q) = common::query_of(&request.target);
+        let (path, q) = gossip::query_of(&request.target);
         match (&self.tamper, path) {
             (Tamper::OwnPatch(body), "/patch") if q.get("pg") == Some(&self.pg) => Ok(body.clone()),
             (Tamper::OtherGenesis, "/server") => {

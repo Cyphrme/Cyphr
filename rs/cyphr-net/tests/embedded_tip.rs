@@ -5,8 +5,11 @@
 //! `carol`) by B's genesis PR in A's Key Tree, and `carol` signs for A.
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
 use common::*;
+use gossip::*;
 use cyphr::{EmbedStatus, Principal, Tip, TipSource, Tracking};
 use cyphr_net::{Anchor, ChannelBinding, ConnectError, Connector, GossipTips, Record, Request};
 use serde_json::{Value, json};

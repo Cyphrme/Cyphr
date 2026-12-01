@@ -6,12 +6,15 @@
 //! the peer, honest or hostile.
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use common::*;
+use gossip::*;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::Clock;
 use cyphr_net::{
