@@ -4,11 +4,12 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 
 use cyphr::PrincipalGenesis;
+use cyphr::revoke::Cutoff;
 use cyphr::state::TaggedDigest;
 
 use super::types::*;
 use super::{
-    DeriveToken, Indexer, IndexerError, IndexerWrite, check_replacement, digest_entries,
+    DeriveToken, Indexer, IndexerError, IndexerWrite, check_replacement, digest_entries, earlier,
     merge_holder,
 };
 use crate::blob::Blake3Hash;
@@ -36,6 +37,12 @@ struct MemoryState {
     /// What each indexed commit wrote, by `(principal_id, sequence)`, so
     /// [`IndexerWrite::replace_chain_from`] can withdraw it.
     written: HashMap<(PrincipalGenesis, u64), Written>,
+    /// Rival commits held beside each principal's chain.
+    branches: HashMap<PrincipalGenesis, Vec<BranchRow>>,
+    /// Each dead key's cutoff and the record that proves it, by thumbprint.
+    deaths: HashMap<String, (Cutoff, Blake3Hash)>,
+    /// Resync proofs held per principal.
+    resyncs: HashMap<PrincipalGenesis, Vec<ResyncRow>>,
 }
 
 /// The digest holders and PG aliases one indexed commit contributed.
@@ -203,6 +210,107 @@ impl Indexer for MemoryIndexer {
                 .read()
                 .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
             Ok(state.public_keys.get(&thumbprint).cloned())
+        }
+    }
+
+    fn principals_after(
+        &self,
+        cursor: Option<&PrincipalGenesis>,
+        limit: usize,
+    ) -> impl std::future::Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send {
+        let cursor = cursor.map(ToString::to_string);
+        async move {
+            let state = self
+                .state
+                .read()
+                .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+            let mut page: Vec<(String, PrincipalSummary)> = state
+                .principals
+                .iter()
+                .map(|(id, summary)| (id.to_string(), summary.clone()))
+                .filter(|(id, _)| cursor.as_ref().is_none_or(|after| id > after))
+                .collect();
+            page.sort_by(|a, b| a.0.cmp(&b.0));
+            page.truncate(limit);
+            Ok(page.into_iter().map(|(_, summary)| summary).collect())
+        }
+    }
+
+    fn branches(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Vec<BranchRow>, IndexerError>> + Send {
+        let principal_id = principal_id.clone();
+        async move {
+            let state = self
+                .state
+                .read()
+                .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+            let mut rows = state
+                .branches
+                .get(&principal_id)
+                .cloned()
+                .unwrap_or_default();
+            rows.sort_by_key(|r| (r.sequence, r.id.to_string()));
+            Ok(rows)
+        }
+    }
+
+    fn branch_count(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<usize, IndexerError>> + Send {
+        let principal_id = principal_id.clone();
+        async move {
+            let state = self
+                .state
+                .read()
+                .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+            Ok(state.branches.get(&principal_id).map_or(0, Vec::len))
+        }
+    }
+
+    fn cutoff(
+        &self,
+        thumbprint: &coz::Thumbprint,
+    ) -> impl std::future::Future<Output = Result<Option<Death>, IndexerError>> + Send {
+        let key = thumbprint.to_b64();
+        async move {
+            let state = self
+                .state
+                .read()
+                .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+            Ok(state.deaths.get(&key).copied())
+        }
+    }
+
+    fn death_count(&self) -> impl std::future::Future<Output = Result<u64, IndexerError>> + Send {
+        async move {
+            let state = self
+                .state
+                .read()
+                .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+            Ok(state.deaths.len() as u64)
+        }
+    }
+
+    fn resyncs(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Vec<ResyncRow>, IndexerError>> + Send {
+        let principal_id = principal_id.clone();
+        async move {
+            let state = self
+                .state
+                .read()
+                .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+            let mut rows = state
+                .resyncs
+                .get(&principal_id)
+                .cloned()
+                .unwrap_or_default();
+            rows.sort_by_key(|r| r.pr.to_string());
+            Ok(rows)
         }
     }
 }
@@ -484,6 +592,9 @@ impl IndexerWrite for MemoryIndexer {
         state.aliases.clear();
         state.established.clear();
         state.written.clear();
+        state.branches.clear();
+        state.deaths.clear();
+        state.resyncs.clear();
         Ok(())
     }
 
@@ -506,5 +617,72 @@ impl IndexerWrite for MemoryIndexer {
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?
             .quarantined
             .clone())
+    }
+
+    async fn keep_branch(
+        &self,
+        principal_id: &PrincipalGenesis,
+        row: &BranchRow,
+        _token: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        let rows = state.branches.entry(principal_id.clone()).or_default();
+        rows.retain(|r| r.id != row.id);
+        rows.push(row.clone());
+        Ok(())
+    }
+
+    async fn drop_branch(
+        &self,
+        principal_id: &PrincipalGenesis,
+        commit_id: &TaggedDigest,
+        _token: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        if let Some(rows) = state.branches.get_mut(principal_id) {
+            rows.retain(|r| r.id != *commit_id);
+        }
+        Ok(())
+    }
+
+    async fn note_death(
+        &self,
+        thumbprint: &coz::Thumbprint,
+        cutoff: Cutoff,
+        record: Blake3Hash,
+        _token: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        let held = state
+            .deaths
+            .entry(thumbprint.to_b64())
+            .or_insert((cutoff, record));
+        *held = earlier(*held, (cutoff, record));
+        Ok(())
+    }
+
+    async fn keep_resync(
+        &self,
+        principal_id: &PrincipalGenesis,
+        row: &ResyncRow,
+        _token: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        let rows = state.resyncs.entry(principal_id.clone()).or_default();
+        rows.retain(|r| r.pr != row.pr);
+        rows.push(row.clone());
+        Ok(())
     }
 }

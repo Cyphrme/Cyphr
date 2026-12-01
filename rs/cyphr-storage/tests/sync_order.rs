@@ -203,6 +203,40 @@ impl Indexer for RecIndex {
     async fn get_key(&self, thumbprint: &str) -> R<Option<PublicKeyInfo>> {
         self.inner.get_key(thumbprint).await
     }
+
+    async fn principals_after(
+        &self,
+        cursor: Option<&cyphr::PrincipalGenesis>,
+        limit: usize,
+    ) -> R<Vec<PrincipalSummary>> {
+        self.inner.principals_after(cursor, limit).await
+    }
+
+    async fn branches(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+    ) -> R<Vec<cyphr_storage::index::BranchRow>> {
+        self.inner.branches(id).await
+    }
+
+    async fn branch_count(&self, id: &cyphr::PrincipalGenesis) -> R<usize> {
+        self.inner.branch_count(id).await
+    }
+
+    async fn cutoff(&self, tmb: &coz::Thumbprint) -> R<Option<cyphr_storage::index::Death>> {
+        self.inner.cutoff(tmb).await
+    }
+
+    async fn death_count(&self) -> R<u64> {
+        self.inner.death_count().await
+    }
+
+    async fn resyncs(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+    ) -> R<Vec<cyphr_storage::index::ResyncRow>> {
+        self.inner.resyncs(id).await
+    }
 }
 
 impl IndexerWrite for RecIndex {
@@ -240,6 +274,43 @@ impl IndexerWrite for RecIndex {
 
     async fn quarantined(&self) -> R<Vec<(Blake3Hash, String)>> {
         self.inner.quarantined().await
+    }
+
+    async fn keep_branch(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        row: &cyphr_storage::index::BranchRow,
+        t: &DeriveToken,
+    ) -> R<()> {
+        self.inner.keep_branch(id, row, t).await
+    }
+
+    async fn drop_branch(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        commit: &cyphr::state::TaggedDigest,
+        t: &DeriveToken,
+    ) -> R<()> {
+        self.inner.drop_branch(id, commit, t).await
+    }
+
+    async fn note_death(
+        &self,
+        tmb: &coz::Thumbprint,
+        cutoff: cyphr::revoke::Cutoff,
+        record: Blake3Hash,
+        t: &DeriveToken,
+    ) -> R<()> {
+        self.inner.note_death(tmb, cutoff, record, t).await
+    }
+
+    async fn keep_resync(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        row: &cyphr_storage::index::ResyncRow,
+        t: &DeriveToken,
+    ) -> R<()> {
+        self.inner.keep_resync(id, row, t).await
     }
 }
 

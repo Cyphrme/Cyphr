@@ -722,6 +722,49 @@ impl Indexer for TipFailsAfterStore {
     ) -> impl Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send {
         self.inner.get_key(thumbprint)
     }
+
+    fn principals_after(
+        &self,
+        cursor: Option<&cyphr::PrincipalGenesis>,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send {
+        self.inner.principals_after(cursor, limit)
+    }
+
+    fn branches(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+    ) -> impl Future<Output = Result<Vec<cyphr_storage::index::BranchRow>, IndexerError>> + Send
+    {
+        self.inner.branches(id)
+    }
+
+    fn branch_count(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+    ) -> impl Future<Output = Result<usize, IndexerError>> + Send {
+        self.inner.branch_count(id)
+    }
+
+    fn cutoff(
+        &self,
+        tmb: &coz::Thumbprint,
+    ) -> impl Future<Output = Result<Option<cyphr_storage::index::Death>, IndexerError>> + Send
+    {
+        self.inner.cutoff(tmb)
+    }
+
+    fn death_count(&self) -> impl Future<Output = Result<u64, IndexerError>> + Send {
+        self.inner.death_count()
+    }
+
+    fn resyncs(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+    ) -> impl Future<Output = Result<Vec<cyphr_storage::index::ResyncRow>, IndexerError>> + Send
+    {
+        self.inner.resyncs(id)
+    }
 }
 
 impl IndexerWrite for TipFailsAfterStore {
@@ -768,6 +811,43 @@ impl IndexerWrite for TipFailsAfterStore {
         &self,
     ) -> impl Future<Output = Result<Vec<(Blake3Hash, String)>, IndexerError>> + Send {
         self.inner.quarantined()
+    }
+
+    fn keep_branch(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        row: &cyphr_storage::index::BranchRow,
+        token: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.keep_branch(id, row, token)
+    }
+
+    fn drop_branch(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        commit: &cyphr::state::TaggedDigest,
+        token: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.drop_branch(id, commit, token)
+    }
+
+    fn note_death(
+        &self,
+        tmb: &coz::Thumbprint,
+        cutoff: cyphr::revoke::Cutoff,
+        record: Blake3Hash,
+        token: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.note_death(tmb, cutoff, record, token)
+    }
+
+    fn keep_resync(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        row: &cyphr_storage::index::ResyncRow,
+        token: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        self.inner.keep_resync(id, row, token)
     }
 }
 

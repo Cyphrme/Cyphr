@@ -59,6 +59,7 @@ mod memory;
 pub mod types;
 
 use cyphr::PrincipalGenesis;
+use cyphr::revoke::Cutoff;
 use cyphr::state::TaggedDigest;
 pub use memory::MemoryIndexer;
 pub use types::*;
@@ -250,6 +251,17 @@ pub fn merge_holder(holders: &mut Vec<EntityRef>, new: EntityRef) {
     });
 }
 
+/// Of two deaths of one key, the one that stands: the earlier cutoff, and
+/// between equal cutoffs the record with the smaller hash, so the answer
+/// does not depend on the order they were noted in.
+pub fn earlier(a: Death, b: Death) -> Death {
+    if (a.0, a.1.as_bytes()) <= (b.0, b.1.as_bytes()) {
+        a
+    } else {
+        b
+    }
+}
+
 /// Whether a coz of this `typ` is indexed as an action or a transaction.
 pub fn coz_entity_type(typ: &str) -> EntityType {
     if typ.starts_with("cyphr/action") || typ.contains("/action") {
@@ -343,6 +355,47 @@ pub trait Indexer: Send + Sync {
         &self,
         thumbprint: &str,
     ) -> impl std::future::Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send;
+
+    /// A page of principals: at most `limit`, in a fixed order (the
+    /// printed principal id's bytes), those strictly after `cursor` (the
+    /// last id of the previous page; `None` starts at the first). An empty
+    /// page ends the listing. No caller need hold every principal at once.
+    fn principals_after(
+        &self,
+        cursor: Option<&PrincipalGenesis>,
+        limit: usize,
+    ) -> impl std::future::Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send;
+
+    /// The rival commits held beside `principal_id`'s chain, by position
+    /// and then commit id. A cache of the branch manifests (I1).
+    fn branches(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Vec<BranchRow>, IndexerError>> + Send;
+
+    /// How many rivals [`Self::branches`] lists.
+    fn branch_count(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<usize, IndexerError>> + Send;
+
+    /// The cutoff of a key a naked revoke or a commit's own revoke ended,
+    /// with the hash of the record that is the proof of it; `None` for a
+    /// key that is not dead. Key death is global by thumbprint (SPEC 6.4).
+    fn cutoff(
+        &self,
+        thumbprint: &coz::Thumbprint,
+    ) -> impl std::future::Future<Output = Result<Option<Death>, IndexerError>> + Send;
+
+    /// How many keys have a cutoff.
+    fn death_count(&self) -> impl std::future::Future<Output = Result<u64, IndexerError>> + Send;
+
+    /// The resync proofs held for `principal_id`, by asserted Principal
+    /// Root.
+    fn resyncs(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Vec<ResyncRow>, IndexerError>> + Send;
 }
 
 /// The index's write surface. Every method requires a [`DeriveToken`],
@@ -399,7 +452,8 @@ pub trait IndexerWrite: Send + Sync {
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 
-    /// Clear the index, removing all indexed records. The quarantine set
+    /// Clear the index, removing all indexed records, the fork tables
+    /// (branches, deaths, resyncs) among them. The quarantine set
     /// ([`Self::set_quarantined`]) is kept: it is the verdict of the last
     /// replaying rebuild, which only that rebuild rewrites.
     fn clear(
@@ -422,6 +476,46 @@ pub trait IndexerWrite: Send + Sync {
     fn quarantined(
         &self,
     ) -> impl std::future::Future<Output = Result<Vec<(Blake3Hash, String)>, IndexerError>> + Send;
+
+    /// Hold `row` as a rival of `principal_id`. Idempotent by commit id: a
+    /// commit already held is replaced by the same row.
+    fn keep_branch(
+        &self,
+        principal_id: &PrincipalGenesis,
+        row: &BranchRow,
+        token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
+
+    /// Stop holding the rival `commit_id` of `principal_id`: it became
+    /// canonical, or was never a rival. Nothing is held under it
+    /// afterwards, and a commit not held is not an error.
+    fn drop_branch(
+        &self,
+        principal_id: &PrincipalGenesis,
+        commit_id: &TaggedDigest,
+        token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
+
+    /// Record that `thumbprint` is dead from `cutoff`, on the evidence of
+    /// the record `record`. The earliest cutoff stands: a later or equal
+    /// one stores nothing (and between equal cutoffs the record with the
+    /// smaller hash stands, so the answer does not depend on order).
+    fn note_death(
+        &self,
+        thumbprint: &coz::Thumbprint,
+        cutoff: Cutoff,
+        record: Blake3Hash,
+        token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
+
+    /// Hold `row` as a resync proof of `principal_id`. Idempotent by
+    /// asserted root.
+    fn keep_resync(
+        &self,
+        principal_id: &PrincipalGenesis,
+        row: &ResyncRow,
+        token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 }
 
 #[cfg(test)]

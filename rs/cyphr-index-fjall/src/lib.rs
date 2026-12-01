@@ -39,16 +39,27 @@
 //!   alias another principal holds is never re-pointed (the commit is refused), and a stored
 //!   principal id always outranks an alias on read.
 //!
+//! - `index_branches` — [`commit_key`]-style prefix of the principal + sequence + commit id →
+//!   [`BranchRow`]: the rival commits held beside a principal's chain (range scan by principal)
+//! - `index_deaths` — thumbprint (base64url) → the key's earliest cutoff and the record that proves
+//!   it (point lookup; key death is global by thumbprint)
+//! - `index_resyncs` — principal prefix + asserted Principal Root → [`ResyncRow`]
+//!
+//! The three fork tables are caches of the branch, revoke and resync records in the blob store
+//! (I1), cleared and refilled by a rebuild like the rest.
+//!
 //! [`MemoryIndexer`]: cyphr_storage::index::MemoryIndexer
 
 use std::collections::BTreeSet;
 
 use cyphr::PrincipalGenesis;
+use cyphr::revoke::Cutoff;
 use cyphr::state::TaggedDigest;
 use cyphr_storage::blob::Blake3Hash;
 use cyphr_storage::index::{
-    CommitRef, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError, IndexerWrite,
-    PrincipalSummary, PublicKeyInfo, TipState, check_replacement, digest_entries, merge_holder,
+    BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
+    IndexerWrite, PrincipalSummary, PublicKeyInfo, ResyncRow, TipState, check_replacement,
+    digest_entries, earlier, merge_holder,
 };
 use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 
@@ -65,8 +76,10 @@ use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 /// and version 7 drops the `index_errored` partition (Error is computed
 /// from the held commits). Version 8 records the manifest each commit's
 /// entry names ([`CommitRef::manifest`]), so an older index is discarded
-/// and rebuilt, which fills it.
-const SCHEMA_VERSION: u32 = 8;
+/// and rebuilt, which fills it. Version 9 adds the `index_branches`,
+/// `index_deaths` and `index_resyncs` tables the engine's fork state lives
+/// in: an older index holds none of it and is rebuilt, which fills them.
+const SCHEMA_VERSION: u32 = 9;
 
 /// Fixed key under which the `meta` partition stores its single tracking
 /// record.
@@ -89,6 +102,9 @@ const PARTITION_NAMES: &[&str] = &[
     "index_digests",
     "index_public_keys",
     "index_aliases",
+    "index_branches",
+    "index_deaths",
+    "index_resyncs",
 ];
 
 /// The `meta` partition's single tracking record — the "meta-table
@@ -101,6 +117,14 @@ const PARTITION_NAMES: &[&str] = &[
 struct IndexMeta {
     version: u32,
     partitions: Vec<String>,
+}
+
+/// An `index_deaths` row: a key's cutoff and the record that proves it
+/// ([`Cutoff`] itself has no serialized form).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DeathRow {
+    cutoff: i64,
+    record: Blake3Hash,
 }
 
 /// A `commits` row: the chain entry, and the digest holders and PG aliases
@@ -144,6 +168,32 @@ fn commit_key(principal_id: &PrincipalGenesis, sequence: u64) -> Vec<u8> {
     key.extend_from_slice(&(pid.len() as u32).to_be_bytes());
     key.extend_from_slice(pid);
     key.extend_from_slice(&sequence.to_be_bytes());
+    key
+}
+
+/// The prefix every row of `principal_id` shares in a table keyed by
+/// principal first: its length (big-endian `u32`) and its printed bytes,
+/// length-prefixed for the reason [`commit_key`] is.
+fn principal_prefix(principal_id: &PrincipalGenesis) -> Vec<u8> {
+    let id = principal_id.to_string();
+    let mut key = Vec::with_capacity(4 + id.len());
+    key.extend_from_slice(&(id.len() as u32).to_be_bytes());
+    key.extend_from_slice(id.as_bytes());
+    key
+}
+
+/// The `index_branches` key of a rival: its principal, position and id.
+fn branch_key(principal_id: &PrincipalGenesis, sequence: u64, id: &TaggedDigest) -> Vec<u8> {
+    let mut key = principal_prefix(principal_id);
+    key.extend_from_slice(&sequence.to_be_bytes());
+    key.extend_from_slice(id.to_string().as_bytes());
+    key
+}
+
+/// The `index_resyncs` key of a proof: its principal and asserted root.
+fn resync_key(principal_id: &PrincipalGenesis, pr: &TaggedDigest) -> Vec<u8> {
+    let mut key = principal_prefix(principal_id);
+    key.extend_from_slice(pr.to_string().as_bytes());
     key
 }
 
@@ -258,6 +308,9 @@ pub struct FjallIndexer {
     digests: Keyspace,
     public_keys: Keyspace,
     aliases: Keyspace,
+    branches: Keyspace,
+    deaths: Keyspace,
+    resyncs: Keyspace,
     write_lock: tokio::sync::Mutex<()>,
 }
 
@@ -297,6 +350,9 @@ impl FjallIndexer {
         let digests = open("index_digests")?;
         let public_keys = open("index_public_keys")?;
         let aliases = open("index_aliases")?;
+        let branches = open("index_branches")?;
+        let deaths = open("index_deaths")?;
+        let resyncs = open("index_resyncs")?;
 
         let stored = match meta.get(META_KEY).map_err(to_backend_err)? {
             Some(bytes) => Some(de::<IndexMeta>(&bytes)?.version),
@@ -320,6 +376,9 @@ impl FjallIndexer {
                     &digests,
                     &public_keys,
                     &aliases,
+                    &branches,
+                    &deaths,
+                    &resyncs,
                 ] {
                     // A fresh store has nothing to discard; skipping the
                     // clear keeps every first open off the slow path.
@@ -351,6 +410,9 @@ impl FjallIndexer {
             digests,
             public_keys,
             aliases,
+            branches,
+            deaths,
+            resyncs,
             write_lock: tokio::sync::Mutex::new(()),
         })
     }
@@ -520,6 +582,119 @@ impl Indexer for FjallIndexer {
             .map_err(join_err)?
         }
     }
+
+    fn principals_after(
+        &self,
+        cursor: Option<&PrincipalGenesis>,
+        limit: usize,
+    ) -> impl std::future::Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send {
+        use std::ops::Bound;
+        let principals = self.principals.clone();
+        let after = cursor.map(|c| c.to_string().into_bytes());
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let start = after.map_or(Bound::Unbounded, Bound::Excluded);
+                principals
+                    .range::<Vec<u8>, _>((start, Bound::Unbounded))
+                    .take(limit)
+                    .map(|guard| de(&guard.value().map_err(to_backend_err)?))
+                    .collect()
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
+    fn branches(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Vec<BranchRow>, IndexerError>> + Send {
+        let prefix = principal_prefix(principal_id);
+        let branches = self.branches.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                branches
+                    .prefix(prefix)
+                    .map(|guard| de(&guard.value().map_err(to_backend_err)?))
+                    .collect()
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
+    fn branch_count(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<usize, IndexerError>> + Send {
+        let prefix = principal_prefix(principal_id);
+        let branches = self.branches.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let mut count = 0;
+                for guard in branches.prefix(prefix) {
+                    guard.key().map_err(to_backend_err)?;
+                    count += 1;
+                }
+                Ok(count)
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
+    fn cutoff(
+        &self,
+        thumbprint: &coz::Thumbprint,
+    ) -> impl std::future::Future<Output = Result<Option<Death>, IndexerError>> + Send {
+        let key = thumbprint.to_b64().into_bytes();
+        let deaths = self.deaths.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                deaths
+                    .get(key)
+                    .map_err(to_backend_err)?
+                    .map(|bytes| de::<DeathRow>(&bytes).map(|d| (Cutoff(d.cutoff), d.record)))
+                    .transpose()
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
+    fn death_count(&self) -> impl std::future::Future<Output = Result<u64, IndexerError>> + Send {
+        let deaths = self.deaths.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let mut count = 0u64;
+                for guard in deaths.iter() {
+                    guard.key().map_err(to_backend_err)?;
+                    count += 1;
+                }
+                Ok(count)
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
+    fn resyncs(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Vec<ResyncRow>, IndexerError>> + Send {
+        let prefix = principal_prefix(principal_id);
+        let resyncs = self.resyncs.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                resyncs
+                    .prefix(prefix)
+                    .map(|guard| de(&guard.value().map_err(to_backend_err)?))
+                    .collect()
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
 }
 
 /// The fjall keyspace handles a write needs, bundled so a write function
@@ -534,6 +709,9 @@ struct Keyspaces {
     digests: Keyspace,
     public_keys: Keyspace,
     aliases: Keyspace,
+    branches: Keyspace,
+    deaths: Keyspace,
+    resyncs: Keyspace,
 }
 
 impl FjallIndexer {
@@ -546,6 +724,9 @@ impl FjallIndexer {
             digests: self.digests.clone(),
             public_keys: self.public_keys.clone(),
             aliases: self.aliases.clone(),
+            branches: self.branches.clone(),
+            deaths: self.deaths.clone(),
+            resyncs: self.resyncs.clone(),
         }
     }
 }
@@ -616,6 +797,9 @@ impl IndexerWrite for FjallIndexer {
                 ks.digests.clear().map_err(to_backend_err)?;
                 ks.public_keys.clear().map_err(to_backend_err)?;
                 ks.aliases.clear().map_err(to_backend_err)?;
+                ks.branches.clear().map_err(to_backend_err)?;
+                ks.deaths.clear().map_err(to_backend_err)?;
+                ks.resyncs.clear().map_err(to_backend_err)?;
                 // The registry claim is derivation output too: clearing
                 // the derived rows without also retracting what the
                 // deriver claims to have produced would leave a stale
@@ -664,6 +848,101 @@ impl IndexerWrite for FjallIndexer {
             })
             .await
             .map_err(join_err)?
+        }
+    }
+
+    fn keep_branch(
+        &self,
+        principal_id: &PrincipalGenesis,
+        row: &BranchRow,
+        _token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
+        let key = branch_key(principal_id, row.sequence, &row.id);
+        let value = ser(row);
+        let branches = self.branches.clone();
+        async move {
+            let value = value?;
+            let _guard = self.write_lock.lock().await;
+            tokio::task::spawn_blocking(move || branches.insert(key, value).map_err(to_backend_err))
+                .await
+                .map_err(join_err)?
+        }
+    }
+
+    fn drop_branch(
+        &self,
+        principal_id: &PrincipalGenesis,
+        commit_id: &TaggedDigest,
+        _token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
+        let prefix = principal_prefix(principal_id);
+        let commit_id = commit_id.clone();
+        let branches = self.branches.clone();
+        async move {
+            let _guard = self.write_lock.lock().await;
+            tokio::task::spawn_blocking(move || {
+                // A commit id names one position, but the key leads with it,
+                // so the rows of the principal are read for the one whose id
+                // this is.
+                for guard in branches.prefix(prefix) {
+                    let (key, value) = guard.into_inner().map_err(to_backend_err)?;
+                    if de::<BranchRow>(&value)?.id == commit_id {
+                        branches.remove(key).map_err(to_backend_err)?;
+                    }
+                }
+                Ok(())
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
+    fn note_death(
+        &self,
+        thumbprint: &coz::Thumbprint,
+        cutoff: Cutoff,
+        record: Blake3Hash,
+        _token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
+        let key = thumbprint.to_b64().into_bytes();
+        let deaths = self.deaths.clone();
+        async move {
+            let _guard = self.write_lock.lock().await;
+            tokio::task::spawn_blocking(move || {
+                let noted = (cutoff, record);
+                let standing = match deaths.get(&key).map_err(to_backend_err)? {
+                    Some(bytes) => {
+                        let held = de::<DeathRow>(&bytes)?;
+                        earlier((Cutoff(held.cutoff), held.record), noted)
+                    },
+                    None => noted,
+                };
+                let row = DeathRow {
+                    cutoff: standing.0.0,
+                    record: standing.1,
+                };
+                deaths.insert(key, ser(&row)?).map_err(to_backend_err)
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
+    fn keep_resync(
+        &self,
+        principal_id: &PrincipalGenesis,
+        row: &ResyncRow,
+        _token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
+        let key = resync_key(principal_id, &row.pr);
+        let value = ser(row);
+        let resyncs = self.resyncs.clone();
+        async move {
+            let value = value?;
+            let _guard = self.write_lock.lock().await;
+            tokio::task::spawn_blocking(move || resyncs.insert(key, value).map_err(to_backend_err))
+                .await
+                .map_err(join_err)?
         }
     }
 }
