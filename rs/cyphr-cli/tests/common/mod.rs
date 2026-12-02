@@ -59,8 +59,10 @@ impl Server {
 
     /// A server that pulls from `peers` every second (the server's own
     /// gossip timer), so a branch a peer holds reaches it without a push.
+    /// Keyed, as every server a verifier or another server pulls from is: a
+    /// keyless one cannot be pinned.
     pub fn start_gossiping(peers: &[&str]) -> Self {
-        Self::start_with(peers, None)
+        Self::start_with(peers, Some("svc.example"))
     }
 
     /// A server that signs bearer tokens and answers logins for `audience`.
@@ -210,8 +212,11 @@ impl User {
     /// for a Level 1 identity, then a key add.
     pub fn new_identity_alg(&self, algo: &str) -> String {
         let g = self.setup(&["key", "generate", "--algo", algo]);
-        let tmb = g["tmb"].as_str().expect("tmb").to_owned();
-        let id = labelled(algo, &tmb);
+        // `key generate` prints a thumbprint as `ALG:digest`, which for a
+        // genesis key is the identity's own label.
+        let printed = g["tmb"].as_str().expect("tmb").to_owned();
+        let id = labelled(algo, tmb(&printed));
+        assert_eq!(printed, id, "a printed thumbprint is `ALG:digest`");
         self.setup(&["upgrade", &format!("--identity={id}")]);
         self.add_key(&id);
         id

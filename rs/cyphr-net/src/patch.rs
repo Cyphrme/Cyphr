@@ -557,8 +557,9 @@ pub fn verify_held_envelope(
     Ok(report)
 }
 
-/// The envelope's signed statement, once its signature verifies under
-/// `expected`.
+/// The envelope's signed statement, once it verifies under `expected` by
+/// the core's one signature rule: the statement must name that key (`alg`
+/// and `tmb`) and be signed by it.
 fn signed_by(body: &Value, expected: &PeerKey) -> Result<coz::CozJson, PatchFailure> {
     let statement: Option<Statement> = body
         .get("statement")
@@ -566,22 +567,14 @@ fn signed_by(body: &Value, expected: &PeerKey) -> Result<coz::CozJson, PatchFail
     let Some(Statement::Signed(coz)) = statement else {
         return Err(PatchFailure::EnvelopeUnsignedOrMisSigned);
     };
-    if coz.pay["alg"].as_str() != Some(expected.alg.as_str())
-        || !signature_verifies(&coz, &expected.pub_key)
-    {
+    let verified = cyphr::Key::from_pub_key(expected.alg.as_str(), expected.pub_key.clone())
+        .ok()
+        .zip(serde_json::to_vec(&coz.pay).ok())
+        .is_some_and(|(key, pay)| cyphr::parsed_coz::verify_signed(&pay, &coz.sig, &key).is_ok());
+    if !verified {
         return Err(PatchFailure::EnvelopeUnsignedOrMisSigned);
     }
     Ok(coz)
-}
-
-fn signature_verifies(coz: &coz::CozJson, pub_key: &[u8]) -> bool {
-    let Some(alg) = coz.pay["alg"].as_str() else {
-        return false;
-    };
-    let Ok(pay_json) = serde_json::to_vec(&coz.pay) else {
-        return false;
-    };
-    coz::verify_json(&pay_json, &coz.sig, alg, pub_key) == Some(true)
 }
 
 /// Percent-encode `value` for use as one query-string component, escaping

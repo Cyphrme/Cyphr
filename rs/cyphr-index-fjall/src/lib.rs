@@ -44,9 +44,11 @@
 //! - `index_deaths` — thumbprint (base64url) → the key's earliest cutoff and the record that proves
 //!   it (point lookup; key death is global by thumbprint)
 //! - `index_resyncs` — principal prefix + asserted Principal Root → [`ResyncRow`]
+//! - `index_pins` — a verifier's URL → [`PinRow`] (point lookup)
+//! - `index_positions` — principal prefix → [`PositionRow`] (point lookup)
 //!
-//! The three fork tables are caches of the branch, revoke and resync records in the blob store
-//! (I1), cleared and refilled by a rebuild like the rest.
+//! The three fork tables and the two verifier tables are caches of the branch, revoke, resync, pin
+//! and position records in the blob store (I1), cleared and refilled by a rebuild like the rest.
 //!
 //! [`MemoryIndexer`]: cyphr_storage::index::MemoryIndexer
 
@@ -58,8 +60,8 @@ use cyphr::state::TaggedDigest;
 use cyphr_storage::blob::Blake3Hash;
 use cyphr_storage::index::{
     BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
-    IndexerWrite, PrincipalSummary, PublicKeyInfo, ResyncRow, TipState, check_replacement,
-    digest_entries, earlier, merge_holder,
+    IndexerWrite, PinRow, PositionRow, PrincipalSummary, PublicKeyInfo, ResyncRow, TipState,
+    check_replacement, digest_entries, earlier, merge_holder,
 };
 use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 
@@ -79,7 +81,9 @@ use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 /// and rebuilt, which fills it. Version 9 adds the `index_branches`,
 /// `index_deaths` and `index_resyncs` tables the engine's fork state lives
 /// in: an older index holds none of it and is rebuilt, which fills them.
-const SCHEMA_VERSION: u32 = 9;
+/// Version 10 adds the `index_pins` and `index_positions` tables of a
+/// verifier's state, rebuilt from its records the same way.
+const SCHEMA_VERSION: u32 = 10;
 
 /// Fixed key under which the `meta` partition stores its single tracking
 /// record.
@@ -105,6 +109,8 @@ const PARTITION_NAMES: &[&str] = &[
     "index_branches",
     "index_deaths",
     "index_resyncs",
+    "index_pins",
+    "index_positions",
 ];
 
 /// The `meta` partition's single tracking record — the "meta-table
@@ -311,6 +317,8 @@ pub struct FjallIndexer {
     branches: Keyspace,
     deaths: Keyspace,
     resyncs: Keyspace,
+    pins: Keyspace,
+    positions: Keyspace,
     write_lock: tokio::sync::Mutex<()>,
 }
 
@@ -353,6 +361,8 @@ impl FjallIndexer {
         let branches = open("index_branches")?;
         let deaths = open("index_deaths")?;
         let resyncs = open("index_resyncs")?;
+        let pins = open("index_pins")?;
+        let positions = open("index_positions")?;
 
         let stored = match meta.get(META_KEY).map_err(to_backend_err)? {
             Some(bytes) => Some(de::<IndexMeta>(&bytes)?.version),
@@ -379,6 +389,8 @@ impl FjallIndexer {
                     &branches,
                     &deaths,
                     &resyncs,
+                    &pins,
+                    &positions,
                 ] {
                     // A fresh store has nothing to discard; skipping the
                     // clear keeps every first open off the slow path.
@@ -413,6 +425,8 @@ impl FjallIndexer {
             branches,
             deaths,
             resyncs,
+            pins,
+            positions,
             write_lock: tokio::sync::Mutex::new(()),
         })
     }
@@ -695,6 +709,43 @@ impl Indexer for FjallIndexer {
             .map_err(join_err)?
         }
     }
+
+    fn pin_of(
+        &self,
+        url: &str,
+    ) -> impl std::future::Future<Output = Result<Option<PinRow>, IndexerError>> + Send {
+        let key = url.as_bytes().to_vec();
+        let pins = self.pins.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                pins.get(key)
+                    .map_err(to_backend_err)?
+                    .map(|bytes| de(&bytes))
+                    .transpose()
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
+    fn position_of(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Option<PositionRow>, IndexerError>> + Send {
+        let key = principal_prefix(principal_id);
+        let positions = self.positions.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                positions
+                    .get(key)
+                    .map_err(to_backend_err)?
+                    .map(|bytes| de(&bytes))
+                    .transpose()
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
 }
 
 /// The fjall keyspace handles a write needs, bundled so a write function
@@ -712,6 +763,8 @@ struct Keyspaces {
     branches: Keyspace,
     deaths: Keyspace,
     resyncs: Keyspace,
+    pins: Keyspace,
+    positions: Keyspace,
 }
 
 impl FjallIndexer {
@@ -727,6 +780,8 @@ impl FjallIndexer {
             branches: self.branches.clone(),
             deaths: self.deaths.clone(),
             resyncs: self.resyncs.clone(),
+            pins: self.pins.clone(),
+            positions: self.positions.clone(),
         }
     }
 }
@@ -800,6 +855,8 @@ impl IndexerWrite for FjallIndexer {
                 ks.branches.clear().map_err(to_backend_err)?;
                 ks.deaths.clear().map_err(to_backend_err)?;
                 ks.resyncs.clear().map_err(to_backend_err)?;
+                ks.pins.clear().map_err(to_backend_err)?;
+                ks.positions.clear().map_err(to_backend_err)?;
                 // The registry claim is derivation output too: clearing
                 // the derived rows without also retracting what the
                 // deriver claims to have produced would leave a stale
@@ -945,6 +1002,67 @@ impl IndexerWrite for FjallIndexer {
                 .map_err(join_err)?
         }
     }
+
+    fn keep_pin(
+        &self,
+        url: &str,
+        row: &PinRow,
+        _token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
+        let key = url.as_bytes().to_vec();
+        let value = ser(row);
+        let (db, pins, meta) = (self.db.clone(), self.pins.clone(), self.meta.clone());
+        async move {
+            let value = value?;
+            let _guard = self.write_lock.lock().await;
+            tokio::task::spawn_blocking(move || keep_stamped(&db, &pins, &meta, key, value))
+                .await
+                .map_err(join_err)?
+        }
+    }
+
+    fn keep_position(
+        &self,
+        principal_id: &PrincipalGenesis,
+        row: &PositionRow,
+        _token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
+        let key = principal_prefix(principal_id);
+        let value = ser(row);
+        let (db, positions, meta) = (self.db.clone(), self.positions.clone(), self.meta.clone());
+        async move {
+            let value = value?;
+            let _guard = self.write_lock.lock().await;
+            tokio::task::spawn_blocking(move || keep_stamped(&db, &positions, &meta, key, value))
+                .await
+                .map_err(join_err)?
+        }
+    }
+}
+
+/// Write one row of a verifier's table with the registry claim, in one
+/// atomic batch, as an indexed commit does. Without the claim a store that
+/// only ever verified peers (no commit indexed) reads as unstamped when it
+/// reopens, and its rows are discarded for a rebuild: correct, but a date
+/// held only in a row would be lost.
+fn keep_stamped(
+    db: &Database,
+    table: &Keyspace,
+    meta: &Keyspace,
+    key: Vec<u8>,
+    value: Vec<u8>,
+) -> Result<(), IndexerError> {
+    let mut batch = db.batch();
+    batch.insert(table, key, value);
+    batch.insert(
+        meta,
+        META_KEY,
+        ser(&IndexMeta {
+            version: SCHEMA_VERSION,
+            partitions: PARTITION_NAMES.iter().map(|s| s.to_string()).collect(),
+        })?,
+    );
+    batch.commit().map_err(to_backend_err)
 }
 
 /// Refuse a commit whose PG alias claim would re-point an existing alias:

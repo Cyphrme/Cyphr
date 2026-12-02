@@ -5,12 +5,13 @@
 //! `carol`) by B's genesis PR in A's Key Tree, and `carol` signs for A.
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
 use common::*;
 use cyphr::{EmbedStatus, Principal, Tip, TipSource, Tracking};
-use cyphr_net::{
-    Anchor, ChannelBinding, ConnectError, Connector, GossipTips, PullPeer, Record, Request,
-};
+use cyphr_net::{Anchor, ChannelBinding, ConnectError, Connector, GossipTips, Record, Request};
+use gossip::*;
 use serde_json::{Value, json};
 
 const T0: i64 = 1_700_000_000;
@@ -166,18 +167,15 @@ async fn gossip_follow_reports_pull_ages_and_authorizes_b() {
     let member = line.prs[0].clone();
     let pg = line.pg.clone();
     let (up, down) = (Peer { line: Some(line) }, Peer { line: None });
-    let peers = [
-        PullPeer {
-            name: "down",
-            connector: &down,
-        },
-        PullPeer {
-            name: "up",
-            connector: &up,
-        },
-    ];
+    let pins = MemPins::default();
+    let (down_front, up_front) = (Signed::new(&down).await, Signed::new(&up).await);
+    let down_rig = Rig::over("down", down_front, pins.clone()).await;
+    let up_rig = Rig::over("up", up_front, pins.clone()).await;
+    down_rig.front.date(clock());
+    up_rig.front.date(clock());
+    let peers = [down_rig.as_peer(), up_rig.as_peer()];
     let record = Record::new(&pg, Anchor::GenesisKey(bob.domain_key(T0))).with_clock(clock);
-    let mut tips = GossipTips::new(&peers, clock).follow(&member, record);
+    let mut tips = GossipTips::new(&peers, &pins, clock).follow(&member, record);
 
     let mut a = a_embedding(&alice, &[&member]).await;
     a.reveal_embedded(&member, Tracking::Follow)

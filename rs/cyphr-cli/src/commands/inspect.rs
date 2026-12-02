@@ -2,7 +2,7 @@
 
 use cyphr::{PrincipalGenesis, StateDigest};
 
-use super::common::{CliPrincipal, load_principal_from_engine, parse_store};
+use super::common::{CliPrincipal, labelled_key, load_principal_from_engine, parse_store};
 use crate::{Cli, OutputFormat};
 
 /// Run the inspect command.
@@ -16,15 +16,15 @@ pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
             let active_keys: Vec<_> = principal
                 .active_keys()
                 .map(|k| {
-                    serde_json::json!({
-                        "tmb": k.tmb().to_b64(),
+                    Ok(serde_json::json!({
+                        "tmb": labelled_key(k)?,
                         "alg": k.alg(),
                         "tag": k.tag(),
                         "first_seen": k.first_seen(),
                         "last_used": k.last_used(),
-                    })
+                    }))
                 })
-                .collect();
+                .collect::<crate::Result<_>>()?;
 
             let output = serde_json::json!({
                 "pr": format_pr(&principal),
@@ -55,7 +55,7 @@ pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
             println!("Active Keys ({}):", active.len());
             for key in active {
                 let tag_str = key.tag().unwrap_or("-");
-                println!("  {} ({}) [{}]", key.tmb().to_b64(), key.alg(), tag_str);
+                println!("  {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);
             }
 
             println!();

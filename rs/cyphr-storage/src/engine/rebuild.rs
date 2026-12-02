@@ -351,6 +351,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let mut branch_manifests: Vec<(Blake3Hash, CommitManifest)> = Vec::new();
         let mut action_manifests: Vec<(Blake3Hash, ActionManifest)> = Vec::new();
         let mut asserted = Asserted::new();
+        let mut verifier_rows = VerifierRows::default();
         // What was counted when the scan began: a write that lands during
         // it is kept, not overwritten by the scan's own total.
         let counted_at_start = self.stored_bytes();
@@ -391,6 +392,30 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         manifest: hash,
                         principal_id: None,
                         reason: QuarantineReason::Malformed(format!("resync record: {why}")),
+                    }),
+                }
+                continue;
+            }
+            if let Some(json) = data.strip_prefix(PIN_RECORD_PREFIX) {
+                // The node's own observation: no verification to repeat,
+                // and a record that does not decode costs only itself.
+                match PinRecord::decode(json, hash) {
+                    Ok((url, row)) => verifier_rows.pin(url, row),
+                    Err(why) => quarantined.push(QuarantinedManifest {
+                        manifest: hash,
+                        principal_id: None,
+                        reason: QuarantineReason::Malformed(format!("pin record: {why}")),
+                    }),
+                }
+                continue;
+            }
+            if let Some(json) = data.strip_prefix(POSITION_RECORD_PREFIX) {
+                match PositionRecord::decode(json, hash) {
+                    Ok((pg, row)) => verifier_rows.position(pg, row),
+                    Err(why) => quarantined.push(QuarantinedManifest {
+                        manifest: hash,
+                        principal_id: None,
+                        reason: QuarantineReason::Malformed(format!("position record: {why}")),
                     }),
                 }
                 continue;
@@ -551,6 +576,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             }
             manifests.push((hash, manifest));
         }
+        verifier_rows.keep_in(index).await?;
 
         manifests.sort_by(|(ha, a), (hb, b)| {
             (a.commit.sequence, &a.commit.principal_id, ha.as_bytes()).cmp(&(

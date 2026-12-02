@@ -82,6 +82,12 @@ pub enum ServerPrincipalError {
     #[error("server principal genesis record does not match the configured key or its chain")]
     RecordMismatch,
 
+    /// The configured signing key is not an active key of the server's own
+    /// chain at its tip: the key file and the chain have drifted apart, or
+    /// the key was rotated out.
+    #[error("the configured signing key is not an active key of the server principal's chain")]
+    KeyNotActive,
+
     /// The sidecar recording file (`server-principal.json`) is absent, but
     /// the engine already holds a chain at the PG this identity's key
     /// deterministically derives: the principal is established, only the
@@ -311,8 +317,8 @@ impl ServerPrincipal {
         }
 
         let current_tmb = identity_thumbprint(identity)?;
-        if !principal.is_key_active(&current_tmb) {
-            return Err(ServerPrincipalError::RecordMismatch);
+        if !active_at_tip(engine, &record.pg, &principal, &current_tmb).await? {
+            return Err(ServerPrincipalError::KeyNotActive);
         }
 
         Ok(Self {
@@ -346,7 +352,15 @@ impl ServerPrincipal {
                 // be active on any chain.
                 Some(principal) => {
                     match ServerIdentity::load_from_path(super::next_key_path(signing_key_path)) {
-                        Ok(staged) => principal.is_key_active(&identity_thumbprint(&staged)?),
+                        Ok(staged) => {
+                            active_at_tip(
+                                engine,
+                                &record.pg,
+                                &principal,
+                                &identity_thumbprint(&staged)?,
+                            )
+                            .await?
+                        },
                         Err(_) => false,
                     }
                 },
@@ -433,14 +447,12 @@ impl ServerPrincipal {
             .detach()
             .await?;
 
-        // Keep the new coz strictly monotonic over the chain's latest
-        // timestamp even when rotation lands in the same wall-clock second
-        // as an earlier commit (chain `now` is caller-set i64 seconds).
+        // Never ahead of the wall clock and never behind the chain's tip.
         let tip = engine
             .get_tip(&self.pg)
             .await?
             .ok_or(ServerPrincipalError::RecordMismatch)?;
-        let now = super::server_now().max(tip.last_updated + 1);
+        let now = super::dated_after(tip.last_updated);
 
         let signer_tmb = identity_thumbprint(&current)?;
         let signer_tmb_b64 = Base64UrlUnpadded::encode_string(signer_tmb.as_bytes());
@@ -479,7 +491,7 @@ impl ServerPrincipal {
                     &new_keypair.pub_bytes,
                     &new_tmb,
                 ),
-                now + 1,
+                now,
                 CHAIN_AUTHORITY,
             )
             .await?;
@@ -541,6 +553,22 @@ fn read_record(state_path: &Path) -> Result<GenesisRecord, ServerPrincipalError>
     Ok(record)
 }
 
+/// Whether `tmb` is a key the chain of `pg` has active at its own tip: judged
+/// at the time the chain last moved, not the wall clock, since a commit may be
+/// dated after it (a rotation is dated one second past the tip it extends).
+async fn active_at_tip(
+    engine: &ServerEngine,
+    pg: &PrincipalGenesis,
+    principal: &cyphr::Principal<impl cyphr::eml::Storage>,
+    tmb: &coz::Thumbprint,
+) -> Result<bool, ServerPrincipalError> {
+    let tip = engine
+        .get_tip(pg)
+        .await?
+        .ok_or(ServerPrincipalError::RecordMismatch)?;
+    Ok(principal.authorize(tmb, tip.last_updated).is_ok())
+}
+
 /// Sign a canonical pay with `identity`, returning the signature and its
 /// coz digest.
 fn sign_pay(
@@ -548,10 +576,10 @@ fn sign_pay(
     pay: &[u8],
 ) -> Result<(Vec<u8>, coz::Czd), ServerPrincipalError> {
     let alg = identity.alg().name();
-    let (sig, cad) = identity
+    let (sig, _) = identity
         .sign(pay)
         .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
-    let czd = coz::czd_for_alg(&cad, &sig, alg)
+    let czd = cyphr::parsed_coz::compute_czd(pay, &sig, alg)
         .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
     Ok((sig, czd))
 }
@@ -596,7 +624,11 @@ async fn build_genesis(
         identity.pub_key(),
         genesis_key.tmb(),
     );
-    let now = super::server_now();
+    // A key is unknown before the commit that adds it, so the commit is dated
+    // at the wall clock and its txs one second back: the key then answers for
+    // every statement a peer verifies. The PG does not depend on timestamps.
+    let commit_now = super::dated_after(0);
+    let now = commit_now - 1;
     let mut scope = client.begin_commit();
     let creates = scope
         .create_genesis_keys(&signer, &[], now, CHAIN_AUTHORITY)
@@ -612,15 +644,15 @@ async fn build_genesis(
         "tmb": tmb_b64,
         "typ": format!("{CHAIN_AUTHORITY}/{}", cyphr::parsed_coz::typ::PRINCIPAL_CREATE),
     }));
-    let (pc_sig, pc_cad) = identity
+    let (pc_sig, _) = identity
         .sign(&pc_pay)
         .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
-    let pc_czd = coz::czd_for_alg(&pc_cad, &pc_sig, alg)
+    let pc_czd = cyphr::parsed_coz::compute_czd(&pc_pay, &pc_sig, alg)
         .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
 
     scope.verify_and_apply(&pc_pay, &pc_sig, pc_czd, None)?;
     let commit = scope
-        .finalize_with_software(&signer, now + 1, CHAIN_AUTHORITY)
+        .finalize_with_software(&signer, commit_now, CHAIN_AUTHORITY)
         .await?;
 
     let mut txs = creates

@@ -515,6 +515,17 @@ pub fn envelope_payload(body: &serde_json::Value) -> &serde_json::Value {
     &body["payload"]
 }
 
+/// The `payload` of a well-formed envelope, signed or not, for a suite whose
+/// peer is a keyed server.
+pub fn attested_payload(body: &serde_json::Value) -> &serde_json::Value {
+    assert_eq!(
+        body["v"],
+        serde_json::json!(1),
+        "response must carry envelope v=1: {body:?}"
+    );
+    &body["payload"]
+}
+
 /// One commit on `p` in which pool key `signer` creates pool key `name`,
 /// finalized by `signer` at `now`; its bundle.
 pub async fn key_commit_by(
@@ -568,33 +579,24 @@ pub fn eve_revoke(rvk: i64) -> serde_json::Value {
     })
 }
 
-/// A gossip table naming one peer by URL alone: its reports are not
-/// checked.
+/// A gossip table naming one peer by URL alone: the peer is pinned on first
+/// use, so it must be a keyed server.
 pub fn plain_gossip(url: impl Into<String>) -> cyphr_server::config::GossipConfig {
     cyphr_server::config::GossipConfig {
-        peers: vec![cyphr_server::config::PeerEntry::Url(url.into())],
+        peers: vec![url.into()],
         ..Default::default()
     }
 }
 
-/// A gossip table naming `authority` as the one peer, with the PG of its
-/// server principal: its signed tip reports are checked against that
-/// principal's chain.
-pub fn pinned_gossip(
-    url: impl Into<String>,
-    authority: &AppState,
-) -> cyphr_server::config::GossipConfig {
-    let pg = authority
-        .principal
-        .as_ref()
-        .expect("the authority holds a server principal")
-        .pg()
-        .clone();
-    cyphr_server::config::GossipConfig {
-        peers: vec![cyphr_server::config::PeerEntry::Pinned {
-            url: url.into(),
-            pg,
-        }],
-        ..Default::default()
-    }
+/// The labelled spelling (`ALG:digest`) of the pool key `name`'s thumbprint,
+/// as `/revoked` takes one: labelled by the key's own hash algorithm.
+pub fn labelled_pool_key(name: &str) -> String {
+    load_pool()
+        .get(name)
+        .expect("a pool key")
+        .key()
+        .expect("a key")
+        .tmb_tagged()
+        .expect("a labelled thumbprint")
+        .to_string()
 }

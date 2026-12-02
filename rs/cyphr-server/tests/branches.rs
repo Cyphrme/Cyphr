@@ -2654,7 +2654,7 @@ async fn witness_syncs_an_authority_in_error_and_holds_both_heads() {
         cyphr_server::AppState::new(ServerConfig {
             mode: ServerMode::Witness,
             data_dir: wdir.path().join("data"),
-            gossip: common::pinned_gossip(url, &astate),
+            gossip: common::plain_gossip(url),
             ..Default::default()
         })
         .expect("witness"),
@@ -2721,7 +2721,7 @@ async fn witness_ahead_of_an_error_authority_reads_the_same_error() {
         cyphr_server::AppState::new(ServerConfig {
             mode: ServerMode::Witness,
             data_dir: wdir.path().join("data"),
-            gossip: common::pinned_gossip(url, &astate),
+            gossip: common::plain_gossip(url),
             ..Default::default()
         })
         .expect("witness"),
@@ -2805,7 +2805,7 @@ async fn witness_accepts_a_head_its_depth_cap_refused() {
         cyphr_server::AppState::new(ServerConfig {
             mode: ServerMode::Witness,
             data_dir: wdir.path().join("data"),
-            gossip: common::pinned_gossip(url, &astate),
+            gossip: common::plain_gossip(url),
             ..Default::default()
         })
         .expect("witness"),
@@ -3151,6 +3151,11 @@ async fn sync_over_cap(mode: Cap) -> Result<(), String> {
         if mode != Cap::Forge && mode != Cap::OnlyLast && mode != Cap::Hostile {
             return;
         }
+        // Only the principal's patch is in Error and has branches to rewrite;
+        // the authority's own server chain, which the pin reads, does not.
+        if body["payload"].get("branches").is_none() {
+            return;
+        }
         if mode == Cap::Hostile {
             let f_id = f_entry["commit_id"].clone();
             let statement = &mut body["statement"]["coz"];
@@ -3256,7 +3261,7 @@ async fn sync_over_cap(mode: Cap) -> Result<(), String> {
         cyphr_server::AppState::new(ServerConfig {
             mode: ServerMode::Witness,
             data_dir: wdir.path().join("data"),
-            gossip: common::pinned_gossip(proxy_url, &astate),
+            gossip: common::plain_gossip(proxy_url),
             ..Default::default()
         })
         .expect("witness"),

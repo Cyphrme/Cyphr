@@ -112,6 +112,22 @@ impl PrincipalState {
             .or_else(|| self.auth.revoked.get(&tmb.to_b64()))
     }
 
+    /// The thumbprint of a key this principal has held under `tmb`,
+    /// labelled with that key's hash algorithm (`ALG:digest`), as
+    /// [`key_ever_held`](Self::key_ever_held) finds it.
+    pub fn held_tmb_tagged(&self, tmb: &Thumbprint) -> Option<crate::state::TaggedDigest> {
+        self.key_ever_held(tmb)?.tmb_tagged().ok()
+    }
+
+    /// [`ever_held_keys`](Self::ever_held_keys), each labelled with its
+    /// key's hash algorithm.
+    pub fn ever_held_tagged(&self) -> Vec<crate::state::TaggedDigest> {
+        self.ever_held_keys()
+            .iter()
+            .filter_map(|tmb| self.held_tmb_tagged(tmb))
+            .collect()
+    }
+
     /// Whether `tmb` was an active key in the state after the commit at
     /// `position` (0-indexed), read from the key history: no replay to
     /// that position.

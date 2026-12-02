@@ -35,7 +35,7 @@ use crate::error::Error;
 use crate::key::Key;
 use crate::parsed_coz::{CozHeader, compute_czd, typ, verify_signed};
 use crate::principal::{Arrival, Principal, PrincipalState};
-use crate::state::{HashAlg, PrincipalRoot, hash_alg_from_str};
+use crate::state::{HashAlg, PrincipalRoot, TaggedDigest, hash_alg_from_str};
 use crate::transaction_root::TransactionRoot;
 
 /// Why a wire blob or bundle is not a stored one.
@@ -675,24 +675,34 @@ impl Bundle {
 
     /// Every key the bundle names, once each, in order of first mention:
     /// each coz's signer (`tmb`) and, for a key-introducing coz, the key it
-    /// introduces (`id`). Read from the bundle's own bytes before any
-    /// signature is checked, so it says what a revoke could bear on, never
-    /// who authenticated.
+    /// introduces (`id`), each labelled with its own hash algorithm: the
+    /// signer's from its coz, the introduced key's from the bundle's key
+    /// entry. A key-introducing coz whose key the bundle does not carry
+    /// names no key. Read from the bundle's own bytes before any signature
+    /// is checked, so it says what a revoke could bear on, never who
+    /// authenticated.
     #[must_use]
-    pub fn named_keys(&self) -> Vec<coz::Thumbprint> {
-        let mut keys: Vec<coz::Thumbprint> = Vec::new();
+    pub fn named_keys(&self) -> Vec<TaggedDigest> {
+        let mut keys: Vec<TaggedDigest> = Vec::new();
+        let mut name = |tmb: &[u8], alg: HashAlg| {
+            if let Ok(tagged) = TaggedDigest::new(alg, tmb.to_vec())
+                && !keys.contains(&tagged)
+            {
+                keys.push(tagged);
+            }
+        };
         for coz in self.cozies() {
+            name(coz.header.tmb.as_bytes(), coz.hash_alg());
             let introduced = coz
                 .introduces()
                 .and_then(|id| Base64UrlUnpadded::decode_vec(id).ok())
-                .map(coz::Thumbprint::from_bytes);
-            for named in [Some(coz.header.tmb.clone()), introduced]
-                .into_iter()
-                .flatten()
-            {
-                if !keys.contains(&named) {
-                    keys.push(named);
-                }
+                .and_then(|id| {
+                    self.keys
+                        .iter()
+                        .find(|k| k.tmb().as_bytes() == id.as_slice())
+                });
+            if let Some(key) = introduced {
+                name(key.tmb().as_bytes(), key.hash_alg());
             }
         }
         keys

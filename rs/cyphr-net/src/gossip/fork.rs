@@ -1,0 +1,404 @@
+//! Fork evidence: locating where a peer's log leaves the record's, proving the rival, and handing
+//! a holder the branches it must keep.
+
+use cyphr::Principal;
+use cyphr::eml::MemoryStorage;
+use cyphr::fork::Held as HeldCommit;
+use cyphr::proof::Root;
+use cyphr::replay::WireBundle;
+use serde_json::Value;
+
+use super::heads::*;
+use super::pull::*;
+use super::record::*;
+use super::verdict::*;
+use super::{PinnedPeer, VerifierStore};
+use crate::connector::{Connector, Request};
+use crate::evidence::{EvidenceFailure, verify_fork_items};
+use crate::extension::{ExtensionFailure, ExtensionOffer, verify_extension_at};
+use crate::patch::{PatchEntry, percent_encode_query_value};
+
+/// Most evidence items read from one peer per pull. A principal with more
+/// distinct forks than this is already in `Error`.
+pub(super) const MAX_EVIDENCE_ITEMS: usize = 32;
+
+/// What a holder that keeps branches is handed after `report`, in order:
+/// each fork's rival, the verified commits extending a rival, then the
+/// chain of each peer that forked, past the lowest fork position. A peer
+/// on the other side of a fork may have extended its branch or resolved
+/// the fork; only its commits past the fork show which.
+///
+/// Of a forked peer's chain, no more is handed on than the record itself
+/// holds from the fork up: one commit past the rival already settles the
+/// holder's fork rule (extended, or both extended and so Error), and
+/// further commits of the peer's branch are ordinary extensions, verified
+/// by the next pull. So what a peer can make the holder submit is bounded
+/// by the holder's own chain, however long a chain the peer serves.
+///
+/// Nothing here is verified past what the pull verified: the holder admits
+/// or retains each commit only if it verifies, and refuses what it holds.
+pub async fn branch_bundles<C: Connector, S: VerifierStore>(
+    record: &Record,
+    report: &PullReport,
+    peers: &[PinnedPeer<'_, C>],
+    pins: &S,
+) -> Vec<WireBundle> {
+    let mut groups = rivals_with_their_extensions(report);
+    let Some(height) = report.forks.iter().map(|f| f.height).min() else {
+        return groups.into_iter().flatten().collect();
+    };
+    let own_past_fork = record
+        .held
+        .as_ref()
+        .map_or(0, |held| held.principal.commit_count())
+        .saturating_sub(height);
+    let forked = report
+        .peers
+        .iter()
+        .filter(|o| matches!(o.standing, PeerStanding::Forked));
+    let mut loose: Vec<WireBundle> = Vec::new();
+    for outcome in forked {
+        let Some(peer) = peers.iter().find(|p| p.peer.url == outcome.peer) else {
+            continue;
+        };
+        // A peer that cannot serve its chain now, or whose principal does
+        // not sign it, adds nothing: its fork finding stands on the rival
+        // alone.
+        let Ok(session) = Session::open(peer, pins, record.clock).await else {
+            continue;
+        };
+        let Ok(patch) = signed_patch(peer.connector, &session, &record.id, None).await else {
+            continue;
+        };
+        let mut later = Vec::new();
+        for entry in patch.entries.iter().skip(height + 1).take(own_past_fork) {
+            let Ok(bundle) = entry.bundle.clone() else {
+                break;
+            };
+            later.push(bundle);
+        }
+        // The peer's commits past its rival follow that rival, so a holder
+        // that offers a refused root with the next bundle offers the
+        // commit that extends it.
+        let rival_id = |b: &WireBundle| -> Option<String> {
+            let alg = report
+                .forks
+                .first()?
+                .commits
+                .first()?
+                .parse::<cyphr::state::TaggedDigest>()
+                .ok()?
+                .alg();
+            Some(b.decode().ok()?.commit_id(alg)?.to_string())
+        };
+        let theirs = patch
+            .entries
+            .get(height)
+            .and_then(|e| e.bundle.as_ref().ok())
+            .and_then(rival_id);
+        let home = theirs.and_then(|id| {
+            groups
+                .iter_mut()
+                .find(|g| g.first().and_then(rival_id).as_deref() == Some(id.as_str()))
+        });
+        match home {
+            Some(group) => group.extend(later),
+            None => loose.extend(later),
+        }
+    }
+    let mut bundles: Vec<WireBundle> = groups.into_iter().flatten().collect();
+    bundles.extend(loose);
+    bundles
+}
+
+/// The rivals of a pull and the commits that extend them, one group per
+/// rival, each rival directly followed by its extensions (a rival's commits are
+/// [`PullReport::branches`], linked by `pre` and `pr`). A holder whose
+/// caps refuse a rival root alone offers it again with the next bundle, so
+/// the next bundle must be the root's own extension: with two rivals a
+/// hand-off of every root and then every extension would pair a root with
+/// the wrong commit. Extensions that follow no rival come last.
+pub(super) fn rivals_with_their_extensions(report: &PullReport) -> Vec<Vec<WireBundle>> {
+    let id_of = |bundle: &WireBundle, like: &str| -> Option<String> {
+        let alg = like.parse::<cyphr::state::TaggedDigest>().ok()?.alg();
+        Some(bundle.decode().ok()?.commit_id(alg)?.to_string())
+    };
+    let held_of = |bundle: &WireBundle| -> Option<&HeldCommit> {
+        report
+            .branches
+            .iter()
+            .find(|h| id_of(bundle, &h.id).as_deref() == Some(h.id.as_str()))
+    };
+    let mut pending: Vec<&WireBundle> = report.extensions.iter().collect();
+    // Place `bundle`, then each pending extension of it, then theirs.
+    fn place<'a>(
+        bundle: &'a WireBundle,
+        held_of: &dyn Fn(&WireBundle) -> Option<&'a HeldCommit>,
+        pending: &mut Vec<&'a WireBundle>,
+        out: &mut Vec<WireBundle>,
+    ) {
+        out.push(bundle.clone());
+        let Some(parent) = held_of(bundle) else {
+            return;
+        };
+        while let Some(at) = pending
+            .iter()
+            .position(|e| held_of(e).is_some_and(|h| h.extends(parent)))
+        {
+            let next = pending.remove(at);
+            place(next, held_of, pending, out);
+        }
+    }
+    let mut groups: Vec<Vec<WireBundle>> = Vec::new();
+    for fork in &report.forks {
+        let mut group = Vec::new();
+        place(&fork.rival, &held_of, &mut pending, &mut group);
+        groups.push(group);
+    }
+    if !pending.is_empty() {
+        groups.push(pending.into_iter().cloned().collect());
+    }
+    groups
+}
+
+/// A verified commit as the protocol's fork rule reads it. The signers are
+/// those of the bundle's cozies, in bundle order.
+pub(super) fn held_commit(
+    sequence: usize,
+    id: String,
+    pre: Option<String>,
+    pr: String,
+    bundle: &WireBundle,
+) -> HeldCommit {
+    HeldCommit {
+        sequence: sequence as u64,
+        id,
+        pre,
+        pr,
+        signed: signers(bundle),
+    }
+}
+
+/// Where the peer's log leaves the record's, by extension proofs, and the
+/// one commit the peer holds there, proved a fork by its signatures.
+///
+/// A commit commits to the one before it, so the peer's log extends the
+/// record's first `k` commits exactly when the two agree below position
+/// `k`, and the first position at which they differ is found in O(log n)
+/// asks, each answered by an extension proof (which crosses any algorithm
+/// rotation on the way) checked against the record's own log at that size.
+/// The peer's answers only steer; what is returned is verified from the
+/// record's own chain and the peer's one commit, the way a served fork
+/// item is, so a peer's word is never the evidence. `None` when no
+/// position within both logs differs, or the peer's answers do not prove
+/// one.
+pub(super) async fn locate_fork<C: Connector>(
+    record: &Record,
+    connector: &C,
+    head: &Root,
+    branches: &mut Vec<HeldCommit>,
+) -> Option<ForkFinding> {
+    let held = record.held.as_ref()?;
+    let overlap = held
+        .principal
+        .commit_count()
+        .min(usize::try_from(head.size).unwrap_or(usize::MAX));
+    // Whether the peer's log extends the record's first `k` commits. The
+    // record pins every size of its own chain, so each answer is checked
+    // against what the record holds; the head stays the peer's claim.
+    let extends = async |k: usize| -> Option<bool> {
+        if k as u64 == head.size {
+            // The same size: the logs are the same exactly when the roots
+            // are.
+            return Some(held.principal.root_at(k as u64).as_ref() == Some(head));
+        }
+        let target = format!(
+            "/proof?pg={}&size={}&claim=extends:{k}",
+            percent_encode_query_value(&record.id.to_string()),
+            head.size
+        );
+        let payload = payload_of(connector, &target).await.ok()?;
+        let certificate = ExtensionOffer::certificate_from_payload(&payload).ok()?;
+        let offer = ExtensionOffer::new(head.clone(), certificate);
+        match verify_extension_at(&held.principal, k as u64, &offer) {
+            Ok(()) => Some(true),
+            Err(ExtensionFailure::NotAnExtension) => Some(false),
+            Err(_) => None,
+        }
+    };
+    if overlap == 0 || extends(overlap).await? {
+        return None;
+    }
+    let (mut low, mut high) = (0, overlap);
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if extends(mid).await? {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    let height = low;
+
+    let pre = held.commits_from(height).first()?.pre.clone();
+    let mut target = format!(
+        "/patch?pg={}",
+        percent_encode_query_value(&record.id.to_string())
+    );
+    if let Some(pre) = &pre {
+        target.push_str(&format!("&from={}", percent_encode_query_value(pre)));
+    }
+    target.push_str(&format!("&to={height}"));
+    let body = connector.exchange(&Request::get(target)).await.ok()?;
+    let patch = crate::patch::verify_patch_body(&body, &record.id, None).ok()?;
+    let [rival] = patch.entries.as_slice() else {
+        return None;
+    };
+    let rival = rival.bundle.clone().ok()?;
+
+    // The prefix below the fork and the record's own commit at it: `a`.
+    let (base, context) = fork_context(record, height + 1).await.ok()?;
+    let prefix = &context[..height.min(context.len())];
+    let ours = context.get(height).and_then(|e| e.bundle.clone().ok())?;
+    let proved = |rival: &WireBundle| {
+        serde_json::json!({
+            "kind": "principal-fork",
+            "pg": record.id,
+            "height": height,
+            "pre": pre,
+            "a": ours,
+            "b": rival,
+        })
+    };
+    // The prefix is replayed once, by the first attempt; a second reuses it.
+    let mut state = None;
+    let proof = match crate::evidence::verify_principal_fork_reusing(
+        &proved(&rival),
+        &record.id,
+        &base,
+        prefix,
+        &mut state,
+    )
+    .await
+    {
+        Ok(proof) => (proof, rival),
+        // The commit may name data actions the patch carries apart.
+        Err(EvidenceFailure::CommitRefused { .. }) => {
+            let mut with_actions = rival.clone();
+            for action in &patch.actions {
+                if let Ok(blobs) = &action.blobs {
+                    with_actions.actions.extend(blobs.iter().cloned());
+                }
+            }
+            let proof = crate::evidence::verify_principal_fork_reusing(
+                &proved(&with_actions),
+                &record.id,
+                &base,
+                prefix,
+                &mut state,
+            )
+            .await
+            .ok()?;
+            (proof, with_actions)
+        },
+        Err(_) => return None,
+    };
+    // The item named the record's commit `a` and the peer's `b`.
+    let [_, id] = proof.0.commits.clone();
+    let [_, pr] = proof.0.prs.clone();
+    branches.push(held_commit(height, id, proof.0.pre.clone(), pr, &proof.1));
+    Some(ForkFinding {
+        height,
+        pre: proof.0.pre,
+        commits: proof.0.commits,
+        rival: proof.1,
+    })
+}
+
+/// What a fork is verified against: a principal at the record's genesis
+/// and the record's first `count` commits (its whole chain if it holds
+/// fewer).
+pub(super) async fn fork_context(
+    record: &Record,
+    count: usize,
+) -> Result<(Principal<MemoryStorage>, Vec<PatchEntry>), &'static str> {
+    let prefix = record.chain_entries(count).await?;
+    let root = match &record.anchor {
+        Anchor::GenesisKey(key) => Ok(key.clone()),
+        Anchor::GenesisCommit(_) => opener_key(&prefix),
+    };
+    const NOT_OPENED: &str = "the record's genesis does not open a principal";
+    let root = root.map_err(|_| NOT_OPENED)?;
+    let mut base = Principal::implicit(root).await.map_err(|_| NOT_OPENED)?;
+    base.set_clock(record.clock);
+    Ok((base, prefix))
+}
+
+/// A peer that retains more than one branch serves the proof: fork
+/// evidence the verifier replays from its own chain.
+pub(super) async fn evidence<C: Connector>(
+    record: &Record,
+    connector: &C,
+    outcome: &mut PeerOutcome,
+    forks: &mut Vec<ForkFinding>,
+    sink: &mut Sink<'_>,
+) {
+    let Some(held) = &record.held else { return };
+    let target = format!(
+        "/evidence?pg={}",
+        percent_encode_query_value(&record.id.to_string())
+    );
+    let Ok(payload) = payload_of(connector, &target).await else {
+        outcome.rejected_evidence.push(EvidenceFailure::Malformed(
+            "the evidence could not be fetched",
+        ));
+        return;
+    };
+    let Some(items) = payload.get("items").and_then(Value::as_array) else {
+        outcome
+            .rejected_evidence
+            .push(EvidenceFailure::Malformed("items is not an array"));
+        return;
+    };
+    // Only the record's commits up to the deepest fork an item names are
+    // read: a peer that retains no rival costs the record's store nothing.
+    let needed = items
+        .iter()
+        .filter_map(|item| item.get("height").and_then(Value::as_u64))
+        .max()
+        .map_or(0, |height| {
+            usize::try_from(height).map_or(usize::MAX, |h| h.saturating_add(1))
+        });
+    let (base, prefix) = match fork_context(record, needed).await {
+        Ok(context) => context,
+        Err(why) => {
+            outcome
+                .rejected_evidence
+                .push(EvidenceFailure::Malformed(why));
+            return;
+        },
+    };
+    let items: Vec<&Value> = items.iter().take(MAX_EVIDENCE_ITEMS).collect();
+    let chain_ids: Vec<Option<String>> = held.principal.commits().map(commit_id_of).collect();
+    let set = verify_fork_items(&items, &record.id, &base, &prefix, &chain_ids).await;
+    for (proof, rival) in set.forks {
+        let height = usize::try_from(proof.height).unwrap_or(usize::MAX);
+        if let Some((id, pr)) = proof.rival(&chain_ids) {
+            sink.branches
+                .push(held_commit(height, id, proof.pre.clone(), pr, &rival));
+        }
+        forks.push(ForkFinding {
+            height,
+            pre: proof.pre,
+            commits: proof.commits,
+            rival,
+        });
+    }
+    for e in set.extensions {
+        let height = usize::try_from(e.height).unwrap_or(usize::MAX);
+        sink.branches
+            .push(held_commit(height, e.id, Some(e.pre), e.pr, &e.bundle));
+        sink.extensions.push(e.bundle);
+    }
+    outcome.rejected_evidence.extend(set.rejected);
+}

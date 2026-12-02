@@ -4,10 +4,11 @@
 use std::time::Duration;
 
 use cyphr::PrincipalGenesis;
+use cyphr::principal::system_clock;
 use cyphr::replay::WireBundle;
 use cyphr_net::{
-    ConnectError, Connector, HttpConnector, HttpOptions, PatchFailure, Request, TipAnswer,
-    verify_patch_body,
+    ConnectError, Connector, HttpConnector, HttpOptions, PatchFailure, PeerAddr, PeerFailure,
+    PinError, PinnedPeer, Request, TipAnswer, VerifierStore, peer_patch, pin,
 };
 use serde_json::Value;
 
@@ -195,24 +196,67 @@ impl Peer {
 
     /// The peer's whole history for `principal`: one blob list per commit,
     /// and the action-only bundles between them. Both are empty when the
-    /// peer holds nothing for it.
+    /// peer holds nothing for it. The peer is pinned in `pins` first, as the
+    /// principal it answers `/server` as, and the history is taken only as
+    /// that principal signed it.
     ///
     /// # Errors
     ///
-    /// [`PeerError`] for a carrier failure, a refusal, or an answer that is
-    /// not a well-formed patch.
-    pub async fn chain(&self, principal: &PrincipalGenesis) -> Result<PeerHistory, PeerError> {
-        let target = cyphr_net::PatchRequest {
-            principal_id: principal,
-            anchor: None,
-        }
-        .target();
-        let body = match self.send(&Request::get(target)).await {
-            Ok(body) => body,
-            Err(PeerError::Status { status: 404, .. }) => return Ok(PeerHistory::default()),
-            Err(e) => return Err(e),
+    /// A pin fault ([`PinError`]), or a [`PeerError`] for a carrier failure,
+    /// a refusal, or an answer that is not a well-formed, signed patch.
+    pub async fn chain(
+        &self,
+        principal: &PrincipalGenesis,
+        pins: &impl VerifierStore,
+    ) -> crate::Result<PeerHistory> {
+        let pinned = match pin(
+            &PeerAddr(self.url.clone()),
+            &self.connector,
+            pins,
+            system_clock,
+        )
+        .await
+        {
+            Ok(pinned) => pinned,
+            Err(PinError::Unreachable { source, .. }) => {
+                return Err(Self::carrier_error(&self.url, source).into());
+            },
+            Err(fault) => return Err(fault.into()),
         };
-        let patch = verify_patch_body(&body, principal, None).map_err(|e| self.patch_error(e))?;
+        let peer = PinnedPeer {
+            peer: &pinned,
+            connector: &self.connector,
+        };
+        let patch = match peer_patch(&peer, principal, None, pins, system_clock).await {
+            Ok(patch) => patch,
+            Err(PeerFailure::Patch(PatchFailure::NonSuccess(404))) => {
+                return Ok(PeerHistory::default());
+            },
+            Err(PeerFailure::Patch(PatchFailure::UnsupportedVersion { found, supported })) => {
+                return Err(PeerError::UnknownVersion {
+                    peer: self.url.clone(),
+                    found,
+                    supported,
+                }
+                .into());
+            },
+            Err(PeerFailure::Patch(PatchFailure::Unreachable(reason))) => {
+                return Err(PeerError::Unreachable {
+                    peer: self.url.clone(),
+                    reason,
+                }
+                .into());
+            },
+            Err(PeerFailure::Patch(PatchFailure::NonSuccess(status))) => {
+                return Err(PeerError::Status {
+                    peer: self.url.clone(),
+                    status,
+                }
+                .into());
+            },
+            Err(PeerFailure::Pin(fault)) => return Err(fault.into()),
+            Err(other) => return Err(self.malformed(other.to_string()).into()),
+        };
         let commits = patch
             .entries
             .into_iter()
@@ -335,17 +379,6 @@ impl Peer {
         PeerError::Malformed {
             peer: self.url.clone(),
             reason,
-        }
-    }
-
-    fn patch_error(&self, err: PatchFailure) -> PeerError {
-        match err {
-            PatchFailure::UnsupportedVersion { found, supported } => PeerError::UnknownVersion {
-                peer: self.url.clone(),
-                found,
-                supported,
-            },
-            other => self.malformed(other.to_string()),
         }
     }
 

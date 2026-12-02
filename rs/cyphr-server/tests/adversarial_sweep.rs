@@ -95,7 +95,7 @@ async fn witness_refuses_an_hour_old_tip_report() {
         cyphr_server::AppState::new(ServerConfig {
             mode: ServerMode::Witness,
             data_dir: wdir.path().join("data"),
-            gossip: common::pinned_gossip(url, &astate),
+            gossip: common::plain_gossip(url),
             ..Default::default()
         })
         .expect("witness"),

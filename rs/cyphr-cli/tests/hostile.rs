@@ -67,11 +67,29 @@ impl Server {
         let dir = TempDir::new().expect("server tempdir");
         let config = dir.path().join("empty.toml");
         std::fs::write(&config, "").expect("empty config");
+        // Keyed, as every gossip peer is: a verifier pins it first.
+        use coz::base64ct::{Base64UrlUnpadded, Encoding};
+        let kp = coz::Alg::Ed25519.generate_keypair();
+        let key = dir.path().join("signing-key.json");
+        std::fs::write(
+            &key,
+            serde_json::json!({
+                "alg": kp.alg.name(),
+                "pub_key": Base64UrlUnpadded::encode_string(&kp.pub_bytes),
+                "v": 1,
+                "prv_key": Base64UrlUnpadded::encode_string(&kp.prv_bytes),
+            })
+            .to_string(),
+        )
+        .expect("signing key");
         let mut child = Command::new(server_bin())
             .arg("--config")
             .arg(&config)
             .args(["serve", "--listen", "127.0.0.1:0", "--data-dir"])
             .arg(dir.path().join("data"))
+            .arg("--signing-key-path")
+            .arg(&key)
+            .args(["--audience", "svc.example"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -98,11 +116,11 @@ impl Server {
 
     /// The server's whole history for `id`: one bundle per commit (SPEC
     /// 4.6.2).
-    fn chain(&self, id: &str) -> Vec<WireBundle> {
+    fn get(&self, target: &str) -> Vec<u8> {
         let mut s = TcpStream::connect(&self.addr).expect("connect");
         write!(
             s,
-            "GET /patch?pg={id} HTTP/1.1\r\nhost: x\r\nconnection: close\r\naccept: \
+            "GET {target} HTTP/1.1\r\nhost: x\r\nconnection: close\r\naccept: \
              application/json\r\n\r\n"
         )
         .expect("send");
@@ -112,7 +130,12 @@ impl Server {
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
             .expect("http response");
-        let doc: Value = serde_json::from_slice(&raw[split + 4..]).expect("patch json");
+        raw[split + 4..].to_vec()
+    }
+
+    fn chain(&self, id: &str) -> Vec<WireBundle> {
+        let doc: Value =
+            serde_json::from_slice(&self.get(&format!("/patch?pg={id}"))).expect("patch json");
         doc["payload"]["entries"]
             .as_array()
             .expect("entries")
@@ -357,7 +380,7 @@ impl User {
     /// for a Level 1 identity, then a key add.
     fn new_identity(&self) -> String {
         let g = self.setup(&["key", "generate", "--algo", "ES256"]);
-        let id = format!("SHA-256:{}", g["tmb"].as_str().expect("tmb"));
+        let id = g["tmb"].as_str().expect("tmb").to_owned();
         self.setup(&["upgrade", &format!("--identity={id}")]);
         self.add_key(&id);
         id
@@ -419,41 +442,85 @@ fn siblings(store: &Path, prefix: &str) -> Vec<String> {
 
 /// A victim's own chain, re-served byte-different but signature-equal.
 /// Returns (user, id, hostile peer serving the re-serialized chain).
-fn reserialized_world() -> (User, String, Hostile, Server) {
-    world(false)
+fn reserialized_world(behind: bool) -> (User, String, Hostile, Server) {
+    world(false, behind)
 }
 
-fn world(unsigned_extras: bool) -> (User, String, Hostile, Server) {
-    world_serving(|chain| patch_with(chain, unsigned_extras))
+fn world(unsigned_extras: bool, behind: bool) -> (User, String, Hostile, Server) {
+    world_serving(behind, |chain| patch_with(chain, unsigned_extras))
 }
 
-/// A user pushed to a real server, and a hostile peer that serves the
-/// user's own chain as `patch` builds it.
-fn world_serving(patch: impl FnOnce(&[WireBundle]) -> Vec<u8>) -> (User, String, Hostile, Server) {
+/// A user pushed to a real keyed server, and a hostile front to it that
+/// serves the user's own chain as `patch` builds it. The front forwards
+/// everything else (`/server`, `/tip`, the server principal's own chain), so
+/// every statement it relays is the real server's signature; only the
+/// principal's entries are rewritten. The verifier holds one commit fewer
+/// than the server, so the pull must read the patch.
+fn world_serving(
+    behind: bool,
+    patch: impl FnOnce(&[WireBundle]) -> Vec<u8>,
+) -> (User, String, Hostile, Server) {
     let real = Server::start();
     let a = User::new();
     let id = a.new_identity();
     let pushed = a.peer_cmd("push", &id, &real.url);
     assert!(pushed.ok, "setup push: {}", pushed.stderr);
+    // The verifier's own store, one commit behind the server's.
+    let holds_one_fewer = a.clone_identity();
+    let key = a.setup(&["key", "generate", "--algo", "ES256"])["tmb"]
+        .as_str()
+        .expect("tmb")
+        .to_owned();
+    let added = a.run(&[
+        "key",
+        "add",
+        &format!("--identity={id}"),
+        &format!("--signer={}", tmb(&id)),
+        &format!("--key={key}"),
+    ]);
+    assert!(added.ok, "setup key add: {}", added.stderr);
+    let pushed = a.peer_cmd("push", &id, &real.url);
+    assert!(pushed.ok, "setup second push: {}", pushed.stderr);
     let chain = real.chain(&id);
-    let body = patch(&chain);
-    // The pull step reads heads and revokes before the patch; a head names
-    // a tip the verifier does not hold, so it reads the patch itself.
-    let branches = serde_json::to_vec(&serde_json::json!({"v": 1, "payload": {"branches": [
-        {"tip": "unknown", "sequence": chain.len() - 1, "canonical": true}]}}))
-    .expect("branches");
-    let revoked = br#"{"v":1,"payload":{"revoked":[]}}"#.to_vec();
-    let nothing_after = empty_patch();
+    let body: Value = serde_json::from_slice(&patch(&chain)).expect("patch");
+    let own = format!("/patch?pg={}", id.replace(':', "%3A"));
+    let upstream = real.addr.clone();
     let peer = Hostile::start(move |target| {
-        Reply::Body(match target.split('?').next().unwrap_or_default() {
-            "/branches" => branches.clone(),
-            "/revoked" => revoked.clone(),
-            // From the verifier's tip the peer holds nothing more.
-            "/patch" if target.contains("&from=") => nothing_after.clone(),
-            _ => body.clone(),
-        })
+        let forward = |t: &str| {
+            let mut s = TcpStream::connect(&upstream).expect("connect");
+            write!(
+                s,
+                "GET {t} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n"
+            )
+            .expect("send");
+            let mut raw = Vec::new();
+            s.read_to_end(&mut raw).expect("read");
+            let split = raw.windows(4).position(|w| w == b"\r\n\r\n").expect("http");
+            raw[split + 4..].to_vec()
+        };
+        let relayed = forward(target);
+        if !target.starts_with(&own) {
+            return Reply::Body(relayed);
+        }
+        // The principal's chain: the real signed statement, over entries
+        // another encoding of the same signed history.
+        let mut envelope: Value = serde_json::from_slice(&relayed).expect("envelope");
+        // An anchored request is answered with what follows the anchor, as
+        // many entries as the server sent, in the other encoding.
+        let sent = envelope["payload"]["entries"]
+            .as_array()
+            .map_or(0, Vec::len);
+        let all = body["payload"]["entries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        envelope["payload"]["entries"] = all[all.len().saturating_sub(sent)..].to_vec().into();
+        if let Some(actions) = body["payload"].get("actions") {
+            envelope["payload"]["actions"] = actions.clone();
+        }
+        Reply::Body(serde_json::to_vec(&envelope).expect("envelope"))
     });
-    (a, id, peer, real)
+    (if behind { holds_one_fewer } else { a }, id, peer, real)
 }
 
 /// Claim: a peer that re-serves the victim's own history with different
@@ -462,7 +529,7 @@ fn world_serving(patch: impl FnOnce(&[WireBundle]) -> Vec<u8>) -> (User, String,
 /// (verify reports `principal_fork` at height 0). End-to-end: yes.
 #[test]
 fn reserialized_chain_is_not_a_fork_in_verify() {
-    let (a, id, peer, _real) = reserialized_world();
+    let (a, id, peer, _real) = reserialized_world(true);
     let r = a.run(&[
         "verify",
         &format!("--identity={id}"),
@@ -504,13 +571,12 @@ fn fetch_refuses_an_action_by_a_never_held_key() {
         "sig": Base64UrlUnpadded::encode_string(&sig),
     }))
     .expect("action");
-    let (a, id, peer, _real) = world_serving(|chain| {
+    let (a, id, peer, _real) = world_serving(true, |chain| {
         let mut body: Value = serde_json::from_slice(&patch_with(chain, false)).expect("patch");
         body["payload"]["actions"] =
             serde_json::json!([{"blobs": [Base64UrlUnpadded::encode_string(&action)]}]);
         serde_json::to_vec(&body).expect("body")
     });
-    a.add_key(&id);
     let r = a.peer_cmd("fetch", &id, &peer.url);
     assert!(
         !r.ok,
@@ -523,8 +589,7 @@ fn fetch_refuses_an_action_by_a_never_held_key() {
 /// nothing and fails nothing. Turns red on "diverges at commit 0".
 #[test]
 fn reserialized_chain_is_not_a_fork_in_fetch() {
-    let (a, id, peer, _real) = reserialized_world();
-    a.add_key(&id);
+    let (a, id, peer, _real) = reserialized_world(false);
     let r = a.peer_cmd("fetch", &id, &peer.url);
     assert!(
         r.ok,
@@ -541,7 +606,7 @@ fn reserialized_chain_is_not_a_fork_in_fetch() {
 /// `forked`). End-to-end: yes.
 #[test]
 fn unsigned_additions_are_not_a_fork_in_verify() {
-    let (a, id, peer, _real) = world(true);
+    let (a, id, peer, _real) = world(true, true);
     let r = a.run(&[
         "verify",
         &format!("--identity={id}"),
@@ -555,8 +620,7 @@ fn unsigned_additions_are_not_a_fork_in_verify() {
 
 #[test]
 fn unsigned_additions_are_not_a_fork_in_fetch() {
-    let (a, id, peer, _real) = world(true);
-    a.add_key(&id);
+    let (a, id, peer, _real) = world(true, false);
     let r = a.peer_cmd("fetch", &id, &peer.url);
     assert!(
         r.ok,

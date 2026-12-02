@@ -52,8 +52,9 @@
 //! big-endian `u16` length, then the Noise message. After the handshake:
 //!
 //! 1. the responder sends its statement as the first transport message;
-//! 2. the initiator, once it verified that, replies with its own, plus a `key` sidecar (`{alg, pub,
-//!    tmb}`, the push-blob convention) beside `{pay, sig}`;
+//! 2. the initiator, once it verified that, replies with its own, plus a `keys` sidecar (an array
+//!    of exactly one `{alg, pub, tmb}`, SPEC 4.6.1) beside `{pay, sig}`; the singular `key` is
+//!    refused;
 //! 3. the responder answers with one ack message, accept or a typed refusal ([`encode_ack`]), and
 //!    `connect` returns only after an accept;
 //! 4. the initiator then sends requests and the responder answers, each a *logical message*: a
@@ -477,7 +478,6 @@ impl Role {
 #[derive(Debug)]
 pub struct BindStatement {
     coz: coz::CozJson,
-    alg: String,
     h: Vec<u8>,
     pg: PrincipalGenesis,
     role: String,
@@ -521,8 +521,20 @@ impl BindStatement {
                 what: "the statement typ is not a transport binding",
             });
         }
+        // The statement was parsed as `CozJson` above, so it is JSON; the
+        // sidecar members are read from the same bytes. SPEC 4.6.1 lists
+        // the singular `key` as prohibited, with or without `keys`.
+        let members: serde_json::Value =
+            serde_json::from_slice(plaintext).map_err(|_| TransportError::BadBinding {
+                what: "the statement is not Coz JSON",
+            })?;
+        if members.get("key").is_some() {
+            return Err(TransportError::BadBinding {
+                what: "the statement carries `key`, which is prohibited; use `keys`",
+            });
+        }
+        let sidecar = members.get("keys").cloned();
         Ok(Self {
-            alg: str_field(&coz.pay, "alg")?.to_string(),
             h: b64_field(&coz.pay, "h")?,
             pg: str_field(&coz.pay, "pg")?
                 .parse()
@@ -531,9 +543,7 @@ impl BindStatement {
                 })?,
             role: str_field(&coz.pay, "role")?.to_string(),
             tmb: coz::Thumbprint::from_bytes(b64_field(&coz.pay, "tmb")?),
-            sidecar: serde_json::from_slice::<serde_json::Value>(plaintext)
-                .ok()
-                .and_then(|v| v.get("key").cloned()),
+            sidecar,
             coz,
         })
     }
@@ -550,19 +560,24 @@ impl BindStatement {
         &self.tmb
     }
 
-    /// The key the statement carries as its `key` sidecar, for a responder
-    /// that has no stored chain for the principal. `Ok(None)` when there is
-    /// none. Unsigned: the caller must still [`verify`](Self::verify) the
-    /// statement under it and check it is the key the statement names.
+    /// The key the statement carries as its `keys` sidecar (an array of
+    /// exactly one), for a responder that has no stored chain for the
+    /// principal. `Ok(None)` when there is none. Unsigned: the caller must
+    /// still [`verify`](Self::verify) the statement under it and check it
+    /// is the key the statement names.
     ///
     /// # Errors
     ///
-    /// [`TransportError::BadBinding`] when the sidecar is malformed or its
-    /// `tmb` is not the thumbprint of its `alg` and `pub`.
+    /// [`TransportError::BadBinding`] when `keys` is not an array of one
+    /// key, or the key is malformed or its `tmb` is not the thumbprint of
+    /// its `alg` and `pub`.
     pub fn sidecar_key(&self) -> Result<Option<Key>, TransportError> {
         let bad = |what| TransportError::BadBinding { what };
-        let Some(side) = &self.sidecar else {
+        let Some(sidecar) = &self.sidecar else {
             return Ok(None);
+        };
+        let [side] = sidecar.as_array().map(Vec::as_slice).unwrap_or_default() else {
+            return Err(bad("the `keys` sidecar is not an array of one key"));
         };
         let field = |name: &str| {
             side.get(name)
@@ -602,28 +617,23 @@ impl BindStatement {
         Ok(())
     }
 
-    /// Check the signature under `key`, which the caller found ACTIVE in
-    /// the chain of the principal the statement names.
+    /// Check the statement names `key` and is signed by it, through the
+    /// core's one signature rule. `key` is the one the caller found ACTIVE
+    /// in the chain of the principal the statement names.
     ///
     /// # Errors
     ///
-    /// [`TransportError::BadBinding`] when the key's algorithm is not the
-    /// statement's or the signature does not verify.
+    /// [`TransportError::BadBinding`] when the pay does not name the key
+    /// (algorithm or thumbprint) or the signature does not verify.
     pub fn verify(&self, key: &Key) -> Result<(), TransportError> {
-        if key.alg() != self.alg {
-            return Err(TransportError::BadBinding {
-                what: "the statement algorithm is not the key's",
-            });
-        }
         let pay = serde_json::to_vec(&self.coz.pay).map_err(|_| TransportError::BadBinding {
             what: "the statement pay does not serialize",
         })?;
-        if coz::verify_json(&pay, &self.coz.sig, key.alg(), key.pub_key()) != Some(true) {
-            return Err(TransportError::BadBinding {
-                what: "the signature does not verify under the named key",
-            });
-        }
-        Ok(())
+        cyphr::parsed_coz::verify_signed(&pay, &self.coz.sig, key)
+            .map(drop)
+            .map_err(|_| TransportError::BadBinding {
+                what: "the statement does not name the key or the signature does not verify",
+            })
     }
 }
 
@@ -658,13 +668,14 @@ pub fn statement_pay(
 ///
 /// [`TransportError::BadBinding`] if `alg` cannot hash a payload.
 pub fn statement_cad(alg: &str, pay: &[u8]) -> Result<coz::Cad, TransportError> {
-    coz::canonical_hash_for_alg(pay, alg, None).ok_or(TransportError::BadBinding {
+    cyphr::parsed_coz::compute_cad(pay, alg).ok_or(TransportError::BadBinding {
         what: "the algorithm cannot hash a statement",
     })
 }
 
 /// Assemble the statement message from its signed `pay` and `sig`, with the
-/// signer's public key as the `key` sidecar when `key` is given.
+/// signer's public key as the one-element `keys` sidecar when `key` is
+/// given.
 ///
 /// # Errors
 ///
@@ -680,11 +691,11 @@ pub fn assemble_statement(
         "sig": Base64UrlUnpadded::encode_string(sig),
     });
     if let Some((alg, pub_key, tmb)) = key {
-        statement["key"] = serde_json::json!({
+        statement["keys"] = serde_json::json!([{
             "alg": alg,
             "pub": Base64UrlUnpadded::encode_string(pub_key),
             "tmb": tmb.to_b64(),
-        });
+        }]);
     }
     serde_json::to_vec(&statement).map_err(|_| malformed("the statement does not serialize"))
 }
@@ -765,7 +776,7 @@ impl NoiseConnector {
             own_principal,
             Role::Initiator,
             &h,
-            unix_now(),
+            cyphr::principal::system_clock(),
         )?;
         let sig = own.sign(&statement_cad(own.alg(), &pay)?).await?;
         let sidecar = Some((own.alg(), own.pub_key(), own.tmb()));
@@ -789,12 +800,6 @@ impl NoiseConnector {
     pub fn peer(&self) -> &AuthenticatedPeer {
         &self.peer
     }
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Judge the responder's statement message against the pinned chain.

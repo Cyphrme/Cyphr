@@ -211,10 +211,20 @@ impl ServerIdentity {
         coz::sign_json(pay_json, self.alg.name(), &self.prv_bytes, &self.pub_bytes)
     }
 
-    /// Verify a signature over `pay_json` against this identity's public
-    /// key.
+    /// Verify a signature over `pay_json` under this identity's key, by the
+    /// core's one signature rule. `None` if the key cannot be read as a core
+    /// key; otherwise whether the rule accepts the signature.
     pub fn verify(&self, pay_json: &[u8], sig: &[u8]) -> Option<bool> {
-        coz::verify_json(pay_json, sig, self.alg.name(), &self.pub_bytes)
+        let key = self.signing_key()?;
+        Some(cyphr::parsed_coz::verify_signed(pay_json, sig, &key).is_ok())
+    }
+
+    /// This identity's signing key as the core reads one, for the core's
+    /// one signature rule ([`cyphr::parsed_coz::verify_signed`]). `None`
+    /// for a key whose thumbprint coz cannot compute.
+    pub fn signing_key(&self) -> Option<cyphr::Key> {
+        let tmb = self.alg.compute_thumbprint(&self.pub_bytes)?;
+        cyphr::Key::new(self.alg.name().to_string(), tmb, self.pub_bytes.clone()).ok()
     }
 }
 
@@ -366,14 +376,17 @@ fn warn_if_readable_by_others(_path: &Path) {}
 
 /// Wall-clock server time in Unix seconds, shared by every auth surface
 /// that needs "now" for expiry/window checks (login's timestamp window
-/// and token expiry, and route-level bearer verification). A clock set
-/// before the Unix epoch yields 0, which fails every window check closed
-/// rather than panicking.
+/// and token expiry, and route-level bearer verification): the core's one
+/// clock, which reads 0 for a clock set before the epoch and so fails
+/// every window check closed.
 pub(crate) fn server_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    cyphr::principal::system_clock()
+}
+
+/// The date the server gives its own commits and statements: never ahead
+/// of the wall clock, never behind the chain's tip date.
+pub(crate) fn dated_after(tip_date: i64) -> i64 {
+    server_now().max(tip_date)
 }
 
 /// Serde helper for a private key's bytes: base64url, held in a type that

@@ -32,6 +32,14 @@ pub fn kp() -> Kp {
 }
 
 impl Kp {
+    /// A second handle on the same key.
+    pub fn duplicate(&self) -> Kp {
+        Kp {
+            kp: self.kp.clone(),
+            tmb: self.tmb.clone(),
+        }
+    }
+
     /// The implicit-genesis PG this key roots (Ed25519 thumbprints are SHA-512).
     pub fn pg(&self) -> cyphr::PrincipalGenesis {
         format!("SHA-512:{}", self.tmb.to_b64())
@@ -163,7 +171,14 @@ impl Chain<'_> {
     /// A commit in which `victim` revokes itself (SPEC section 4.2.4), the
     /// commit finalized by the genesis key. Returns the wire blobs.
     pub async fn revoke(&mut self, victim: &Kp, now: i64) -> Vec<String> {
-        let g = self.genesis;
+        let finalizer = self.genesis;
+        self.revoke_by(victim, finalizer, now).await
+    }
+
+    /// [`Chain::revoke`] with the commit finalized by `g`, a key active
+    /// in the chain: how a key that is not the genesis key removes the
+    /// genesis key itself.
+    pub async fn revoke_by(&mut self, victim: &Kp, g: &Kp, now: i64) -> Vec<String> {
         let pay = serde_json::to_vec(&serde_json::json!({
             "alg": victim.kp.alg.name(),
             "now": now,
@@ -367,5 +382,85 @@ pub fn tip_envelope(signer: &Kp) -> serde_json::Value {
         "v": 1,
         "payload": {},
         "statement": { "kind": "signed", "coz": sign_as(signer, pay) },
+    })
+}
+
+/// A peer serving one principal's genesis commit as its whole chain, in
+/// the unsigned answer envelope the suite's mirrors use.
+pub struct GenesisMirror {
+    id: String,
+    entry: serde_json::Value,
+    /// The naked-revoke envelopes it serves at `/revoked`.
+    pub revoked: Vec<serde_json::Value>,
+}
+
+impl GenesisMirror {
+    pub fn of(chain: &Chain<'_>) -> Self {
+        let id = chain
+            .principal
+            .commits()
+            .last()
+            .expect("genesis")
+            .tr()
+            .0
+            .tagged_first()
+            .expect("commit id")
+            .to_string();
+        Self {
+            id,
+            entry: entry_bundle(0, &chain.genesis_commit),
+            revoked: Vec::new(),
+        }
+    }
+}
+
+impl Connector for GenesisMirror {
+    fn channel_binding(&self) -> Option<&ChannelBinding> {
+        None
+    }
+
+    async fn exchange(&self, request: &Request) -> Result<Vec<u8>, ConnectError> {
+        let path = request.target.split('?').next().unwrap_or_default();
+        let payload = match path {
+            "/branches" => serde_json::json!({ "branches": [{
+                "tip": self.id, "pre": null, "sequence": 0, "canonical": true,
+            }] }),
+            "/patch" => serde_json::json!({ "entries": [self.entry] }),
+            "/evidence" => serde_json::json!({ "items": [] }),
+            "/revoked" => serde_json::json!({ "revoked": self.revoked }),
+            other => return Err(ConnectError::Unreachable(format!("no route {other}"))),
+        };
+        Ok(serde_json::to_vec(
+            &serde_json::json!({ "v": 1, "payload": payload, "statement": { "kind": "unsigned" } }),
+        )
+        .expect("json"))
+    }
+}
+
+/// A naked revoke of `victim`, self-signed as SPEC 4.6.1 asks, disclosing
+/// the victim's key in `keys`.
+pub fn naked_revoke(victim: &Kp, rvk: i64) -> serde_json::Value {
+    let pay = serde_json::json!({
+        "alg": victim.kp.alg.name(),
+        "now": rvk,
+        "rvk": rvk,
+        "tmb": victim.tmb.to_b64(),
+        "typ": "cyphr.me/cyphr/key/revoke",
+    });
+    let bytes = serde_json::to_vec(&pay).expect("pay");
+    let (sig, _) = coz::sign_json(
+        &bytes,
+        victim.kp.alg.name(),
+        &victim.kp.prv_bytes,
+        &victim.kp.pub_bytes,
+    )
+    .expect("sign");
+    serde_json::json!({
+        "pay": pay,
+        "sig": Base64UrlUnpadded::encode_string(&sig),
+        "keys": [{
+            "alg": victim.kp.alg.name(),
+            "pub": Base64UrlUnpadded::encode_string(&victim.kp.pub_bytes),
+        }],
     })
 }

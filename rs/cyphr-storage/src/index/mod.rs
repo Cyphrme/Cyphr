@@ -396,6 +396,20 @@ pub trait Indexer: Send + Sync {
         &self,
         principal_id: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<ResyncRow>, IndexerError>> + Send;
+
+    /// What the verifier's `url` is pinned to, or `None` for a URL never
+    /// pinned. A cache of the pin records in the blob store (I1).
+    fn pin_of(
+        &self,
+        url: &str,
+    ) -> impl std::future::Future<Output = Result<Option<PinRow>, IndexerError>> + Send;
+
+    /// How far the verifier verified `principal_id`'s chain. A cache of the
+    /// position records in the blob store (I1).
+    fn position_of(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Option<PositionRow>, IndexerError>> + Send;
 }
 
 /// The index's write surface. Every method requires a [`DeriveToken`],
@@ -453,7 +467,7 @@ pub trait IndexerWrite: Send + Sync {
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 
     /// Clear the index, removing all indexed records, the fork tables
-    /// (branches, deaths, resyncs) among them. The quarantine set
+    /// (branches, deaths, resyncs, pins, positions) among them. The quarantine set
     /// ([`Self::set_quarantined`]) is kept: it is the verdict of the last
     /// replaying rebuild, which only that rebuild rewrites.
     fn clear(
@@ -514,6 +528,24 @@ pub trait IndexerWrite: Send + Sync {
         &self,
         principal_id: &PrincipalGenesis,
         row: &ResyncRow,
+        token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
+
+    /// Hold `row` as the pin of `url`, replacing any row held: the caller
+    /// orders the rows, this stores the last it is given.
+    fn keep_pin(
+        &self,
+        url: &str,
+        row: &PinRow,
+        token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
+
+    /// Hold `row` as the position of `principal_id`, replacing any row
+    /// held, as [`Self::keep_pin`] does.
+    fn keep_position(
+        &self,
+        principal_id: &PrincipalGenesis,
+        row: &PositionRow,
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 }

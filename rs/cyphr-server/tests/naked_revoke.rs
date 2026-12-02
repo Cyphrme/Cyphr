@@ -1482,9 +1482,11 @@ async fn the_first_accepted_revoke_stands() {
         "a later revoke is accepted: {status} {json:?}"
     );
 
-    let tmb = tmb_b64(&pool, "key_a");
-    let (status, json) =
-        common::get_json(build_router(state.clone()), &format!("/revoked?tmbs={tmb}")).await;
+    let (status, json) = common::get_json(
+        build_router(state.clone()),
+        &format!("/revoked?tmbs={}", common::labelled_pool_key("key_a")),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{json:?}");
     assert_eq!(
         common::envelope_payload(&json)["revoked"],
@@ -1601,9 +1603,11 @@ async fn archrev_a2_oversize_revoke_is_recorded_nowhere() {
     let engine = state.engine.record_revoke_json(&coz, now_secs()).await;
     assert!(engine.is_err(), "the engine must refuse it too: {engine:?}");
 
-    let tmb = tmb_b64(&pool, "key_a");
-    let (_, json) =
-        common::get_json(build_router(state.clone()), &format!("/revoked?tmbs={tmb}")).await;
+    let (_, json) = common::get_json(
+        build_router(state.clone()),
+        &format!("/revoked?tmbs={}", common::labelled_pool_key("key_a")),
+    )
+    .await;
     assert_eq!(
         common::envelope_payload(&json)["revoked"],
         serde_json::json!([])

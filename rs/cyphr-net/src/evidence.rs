@@ -462,7 +462,8 @@ pub async fn verify_fork_items(
         }
     }
 
-    // Each branch tip, by (position, PR): its state and commit id.
+    // Each branch tip, by the position a commit extending it takes and its
+    // PR: its state and commit id.
     let mut tips: BTreeMap<(usize, String), (Principal<MemoryStorage>, String)> = BTreeMap::new();
     for (proof, rival) in &set.forks {
         let height = usize::try_from(proof.height).unwrap_or(usize::MAX);
@@ -483,7 +484,7 @@ pub async fn verify_fork_items(
         let (Ok(pr), Some(id)) = (state.pr_tagged(), rival_id(proof, chain_ids)) else {
             continue;
         };
-        tips.insert((height, pr), (state, id));
+        tips.insert((height.saturating_add(1), pr), (state, id));
     }
 
     let mut pending: Vec<(usize, Option<String>, &Value)> = Vec::new();
@@ -500,10 +501,7 @@ pub async fn verify_fork_items(
     }
     pending.sort_by_key(|(height, ..)| *height);
     for (height, pre, item) in pending {
-        let parent = pre.clone().and_then(|pre| {
-            let below = height.checked_sub(1)?;
-            tips.get(&(below, pre))
-        });
+        let parent = pre.clone().and_then(|pre| tips.get(&(height, pre)));
         let (Some((state, parent)), Some(pre)) = (parent, pre) else {
             set.rejected.push(EvidenceFailure::PreMismatch);
             continue;
@@ -525,7 +523,7 @@ pub async fn verify_fork_items(
                             pr: pr.clone(),
                         });
                     }
-                    tips.insert((height, pr), (next, id));
+                    tips.insert((height.saturating_add(1), pr), (next, id));
                 }
             },
             Err(failure) => set.rejected.push(failure),

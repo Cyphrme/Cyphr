@@ -383,6 +383,27 @@ impl Indexer for CIdx {
         self.read(r.len());
         Ok(r)
     }
+
+    fn pin_of(
+        &self,
+        url: &str,
+    ) -> impl std::future::Future<
+        Output = Result<Option<cyphr_storage::index::PinRow>, cyphr_storage::index::IndexerError>,
+    > + Send {
+        self.0.pin_of(url)
+    }
+
+    fn position_of(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<cyphr_storage::index::PositionRow>,
+            cyphr_storage::index::IndexerError,
+        >,
+    > + Send {
+        self.0.position_of(id)
+    }
 }
 
 impl IndexerWrite for CIdx {
@@ -455,6 +476,26 @@ impl IndexerWrite for CIdx {
         t: &DeriveToken,
     ) -> Result<(), IndexerError> {
         self.0.keep_resync(p, r, t).await
+    }
+
+    fn keep_pin(
+        &self,
+        url: &str,
+        row: &cyphr_storage::index::PinRow,
+        token: &cyphr_storage::index::DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
+    {
+        self.0.keep_pin(url, row, token)
+    }
+
+    fn keep_position(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        row: &cyphr_storage::index::PositionRow,
+        token: &cyphr_storage::index::DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
+    {
+        self.0.keep_position(id, row, token)
     }
 }
 

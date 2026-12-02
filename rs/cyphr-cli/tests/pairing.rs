@@ -23,7 +23,11 @@ fn request(phone: &User, laptop: &User, pr: &str) -> (PathBuf, String) {
         &format!("--identity={pr}"),
         &format!("--file={}", file.display()),
     ]);
-    (file, v["tmb"].as_str().expect("tmb").to_owned())
+    let printed = v["tmb"].as_str().expect("tmb");
+    (
+        file,
+        printed.rsplit(':').next().expect("a digest").to_owned(),
+    )
 }
 
 fn accept(laptop: &User, pr: &str, file: &Path, extra: &[&str]) -> Ran {
@@ -109,9 +113,9 @@ fn pairing_refuses_a_request_whose_proof_of_possession_fails() {
     let other = User::new();
     let (other_file, _) = request(&other, &laptop, &pr);
     let other_key = serde_json::from_slice::<Value>(&std::fs::read(&other_file).unwrap()).unwrap()
-        ["key"]
+        ["keys"][0]
         .clone();
-    edit(&file, |v| v["key"] = other_key);
+    edit(&file, |v| v["keys"][0] = other_key);
     let r = accept(&laptop, &pr, &file, &[]);
     assert!(!r.ok && r.stderr.contains("does not hash"), "{}", r.stderr);
 
@@ -190,7 +194,13 @@ fn pairing_refuses_a_request_under_another_authority() {
         &format!("--file={}", file.display()),
     ]);
     assert!(r.ok, "{}", r.stderr);
-    let tmb = r.json()["tmb"].as_str().unwrap().to_owned();
+    let tmb = r.json()["tmb"]
+        .as_str()
+        .unwrap()
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .to_owned();
     let r = accept(&laptop, &pr, &file, &[]);
     assert!(!r.ok && r.stderr.contains("is not `"), "{}", r.stderr);
     assert!(!holds(&laptop, &pr, &tmb));

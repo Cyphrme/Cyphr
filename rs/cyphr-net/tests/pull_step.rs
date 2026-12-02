@@ -6,6 +6,8 @@
 //! the peer, honest or hostile.
 
 mod common;
+#[path = "common/gossip.rs"]
+mod gossip;
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -15,9 +17,10 @@ use common::*;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::Clock;
 use cyphr_net::{
-    Anchor, ChannelBinding, ConnectError, Connector, PeerChain, PeerFailure, PeerStanding,
-    PullPeer, Record, Request, fetch_revoked, pull,
+    Anchor, ChannelBinding, ConnectError, Connector, PeerChain, PeerFailure, PeerStanding, Record,
+    Request, fetch_revoked,
 };
+use gossip::*;
 use serde_json::{Value, json};
 
 const T0: i64 = 1_700_000_000;
@@ -241,11 +244,20 @@ fn record(pg: &cyphr::PrincipalGenesis, g: &Kp) -> Record {
     Record::new(pg, Anchor::GenesisKey(g.domain_key(T0))).with_clock(CLOCK)
 }
 
-fn peer<'a>(name: &'a str, fake: &'a Fake) -> PullPeer<'a, Fake> {
-    PullPeer {
-        name,
-        connector: fake,
-    }
+/// The peer `name` that serves `fake`, pinned over its signed front, whose
+/// statements are dated at the verifier's replay clock.
+async fn peer<'a>(name: &str, fake: &'a Fake) -> Rig<'a, Fake> {
+    let rig = Rig::new(name, fake).await;
+    rig.front.date(clock());
+    rig
+}
+
+/// A pull by a verifier whose pin store holds nothing yet.
+async fn pull<C: Connector + Sync>(
+    record: &mut Record,
+    peers: &[cyphr_net::PinnedPeer<'_, C>],
+) -> cyphr_net::PullReport {
+    cyphr_net::pull(record, peers, &MemPins::default()).await
 }
 
 fn standing<'a>(report: &'a cyphr_net::PullReport, name: &str) -> &'a PeerStanding {
@@ -283,7 +295,7 @@ async fn pull_classifies_peers_from_the_own_record() {
 
     let mut rec = record(&pg, &g);
     let first = Fake::new(&pg, &held);
-    pull(&mut rec, &[peer("first", &first)]).await;
+    pull(&mut rec, &[peer("first", &first).await.as_peer()]).await;
     assert_eq!(rec.tip().expect("tip").commits, 2);
 
     let (a, b, same, junk) = (
@@ -295,10 +307,10 @@ async fn pull_classifies_peers_from_the_own_record() {
     let report = pull(
         &mut rec,
         &[
-            peer("junk", &junk),
-            peer("behind", &b),
-            peer("same", &same),
-            peer("ahead", &a),
+            peer("junk", &junk).await.as_peer(),
+            peer("behind", &b).await.as_peer(),
+            peer("same", &same).await.as_peer(),
+            peer("ahead", &a).await.as_peer(),
         ],
     )
     .await;
@@ -320,7 +332,7 @@ async fn pull_classifies_peers_from_the_own_record() {
     assert_eq!(a.served("/patch"), 1, "one patch, from the verifier's tip");
 
     // A later pull of only the lagging peer never regresses the record.
-    let report = pull(&mut rec, &[peer("behind", &b)]).await;
+    let report = pull(&mut rec, &[peer("behind", &b).await.as_peer()]).await;
     assert!(matches!(
         standing(&report, "behind"),
         PeerStanding::Behind { peer_commits: 1 }
@@ -351,7 +363,14 @@ async fn pull_reports_a_fork_with_both_commits_and_keeps_the_record() {
     // The rival as another peer's canonical chain.
     let (p_main, p_rival) = (Fake::new(&pg, &main), Fake::new(&pg, &rival));
     let mut rec = record(&pg, &g);
-    let report = pull(&mut rec, &[peer("p1", &p_main), peer("p2", &p_rival)]).await;
+    let report = pull(
+        &mut rec,
+        &[
+            peer("p1", &p_main).await.as_peer(),
+            peer("p2", &p_rival).await.as_peer(),
+        ],
+    )
+    .await;
     assert!(matches!(standing(&report, "p2"), PeerStanding::Forked));
     assert_eq!(report.forks.len(), 1);
     let fork = &report.forks[0];
@@ -369,7 +388,7 @@ async fn pull_reports_a_fork_with_both_commits_and_keeps_the_record() {
     both.rival = Some(rival.clone());
     both.evidence = vec![fork_item(&pg, &main, &rival, 2)];
     let mut rec = record(&pg, &g);
-    let report = pull(&mut rec, &[peer("both", &both)]).await;
+    let report = pull(&mut rec, &[peer("both", &both).await.as_peer()]).await;
     assert_eq!(report.forks.len(), 1);
     assert_eq!(rec.tip().expect("tip").commit_id, main.tip());
 
@@ -381,7 +400,7 @@ async fn pull_reports_a_fork_with_both_commits_and_keeps_the_record() {
     forged.entries[2] = main.entries[0].clone();
     liar.evidence = vec![fork_item(&pg, &main, &forged, 2)];
     let mut rec = record(&pg, &g);
-    let report = pull(&mut rec, &[peer("liar", &liar)]).await;
+    let report = pull(&mut rec, &[peer("liar", &liar).await.as_peer()]).await;
     assert!(report.forks.is_empty(), "{:?}", report.forks);
     assert_eq!(rec.tip().expect("tip").commit_id, main.tip());
 }
@@ -402,17 +421,23 @@ async fn pull_marks_a_key_inactive_from_a_verified_naked_revoke() {
 
     let mut forger = Fake::new(&pg, &main);
     forger.revoked = vec![naked_revoke(&k1, &g, T0 + 500)];
-    let report = pull(&mut rec, &[peer("forger", &forger)]).await;
+    let report = pull(&mut rec, &[peer("forger", &forger).await.as_peer()]).await;
     assert!(report.revoked.is_empty());
-    assert!(rec.is_key_active(&k1.tmb), "a forged revoke kills nothing");
+    assert!(
+        rec.authorizes(&k1.tmb, clock()),
+        "a forged revoke kills nothing"
+    );
 
     let mut honest = Fake::new(&pg, &main);
     honest.revoked = vec![naked_revoke(&k1, &k1, T0 + 500)];
-    let report = pull(&mut rec, &[peer("honest", &honest)]).await;
+    let report = pull(&mut rec, &[peer("honest", &honest).await.as_peer()]).await;
     assert_eq!(report.revoked.len(), 1);
     assert_eq!(report.revoked[0].tmb, k1.tmb);
-    assert!(!rec.is_key_active(&k1.tmb), "a verified revoke kills it");
-    assert!(rec.is_key_active(&g.tmb), "and only it");
+    assert!(
+        !rec.authorizes(&k1.tmb, clock()),
+        "a verified revoke kills it"
+    );
+    assert!(rec.authorizes(&g.tmb, clock()), "and only it");
 }
 
 /// Claim: a record's cutoff for a revoked key is its own clock at the first
@@ -435,9 +460,9 @@ async fn record_cutoff_is_its_receipt_and_one_revoke_stands() {
         naked_revoke(&k1, &k1, T0 + 1_000_000_000),
         naked_revoke(&k1, &k1, 1),
     ];
-    let first = pull(&mut rec, &[peer("relay", &relay)]).await;
+    let first = pull(&mut rec, &[peer("relay", &relay).await.as_peer()]).await;
     assert_eq!(first.revoked.len(), 1, "one record per key");
-    let again = pull(&mut rec, &[peer("relay", &relay)]).await;
+    let again = pull(&mut rec, &[peer("relay", &relay).await.as_peer()]).await;
     assert!(again.revoked.is_empty(), "a repeat adds nothing");
     assert_eq!(
         rec.dead_keys().collect::<Vec<_>>(),
@@ -489,7 +514,10 @@ async fn anchor_accepts_the_anchored_opener_and_refuses_the_other() {
         let mut rec = Record::new(&pg_a, anchor).with_clock(CLOCK);
         let report = pull(
             &mut rec,
-            &[peer("impostor", &impostor), peer("anchored", &anchored)],
+            &[
+                peer("impostor", &impostor).await.as_peer(),
+                peer("anchored", &anchored).await.as_peer(),
+            ],
         )
         .await;
         assert!(
@@ -539,9 +567,12 @@ async fn naked_revoked_peer_key_is_refused_from_receipt() {
         naked_revoke(&k1, &g, T0 + 500),
         naked_revoke(&k1, &k1, T0 + 1_000_000_000),
     ];
-    let served = fetch_revoked(&serving, std::slice::from_ref(&k1.tmb))
-        .await
-        .expect("served revokes");
+    let served = fetch_revoked(
+        &serving,
+        &[k1.domain_key(T0).tmb_tagged().expect("labelled")],
+    )
+    .await
+    .expect("served revokes");
     assert_eq!(served.len(), 2);
     let outcomes: Vec<_> = served
         .iter()
@@ -590,9 +621,12 @@ async fn first_accepted_revoke_sets_the_cutoff() {
     let main = line(&g, &[(&k1, T0 + 100)]).await;
     let mut serving = Fake::new(&subject().0, &main);
     serving.revoked = vec![naked_revoke(&k1, &k1, T0 + 50), naked_revoke(&k1, &k1, 1)];
-    let served = fetch_revoked(&serving, std::slice::from_ref(&k1.tmb))
-        .await
-        .expect("served revokes");
+    let served = fetch_revoked(
+        &serving,
+        &[k1.domain_key(T0).tmb_tagged().expect("labelled")],
+    )
+    .await
+    .expect("served revokes");
 
     // The tip statement is dated 1_700_000_500: after the first receipt.
     RECEIPT.store(T0 + 400, Ordering::SeqCst);
@@ -632,7 +666,7 @@ async fn anchor_refuses_a_sibling_principal_on_the_same_key() {
 
     let liar = Fake::new(&pg_v, &sibling);
     let mut rec = Record::new(&pg_v, Anchor::GenesisKey(a.domain_key(T0))).with_clock(CLOCK);
-    let report = pull(&mut rec, &[peer("liar", &liar)]).await;
+    let report = pull(&mut rec, &[peer("liar", &liar).await.as_peer()]).await;
     assert!(
         matches!(
             standing(&report, "liar"),
@@ -644,7 +678,7 @@ async fn anchor_refuses_a_sibling_principal_on_the_same_key() {
     assert!(rec.tip().is_none(), "nothing of the sibling was adopted");
 
     let honest = Fake::new(&pg_v, &own);
-    let report = pull(&mut rec, &[peer("honest", &honest)]).await;
+    let report = pull(&mut rec, &[peer("honest", &honest).await.as_peer()]).await;
     assert!(matches!(
         standing(&report, "honest"),
         PeerStanding::Extended { added: 1 }
@@ -678,9 +712,9 @@ async fn a_second_pull_replays_only_what_is_new_and_agrees_with_a_cold_build() {
     let (a, b) = (Fake::new(&pg, &short), Fake::new(&pg, &long));
 
     let mut kept = record(&pg, &g);
-    pull(&mut kept, &[peer("a", &a)]).await;
+    pull(&mut kept, &[peer("a", &a).await.as_peer()]).await;
     assert_eq!(kept.replayed(), 3, "the first pull replays the 3 commits");
-    pull(&mut kept, &[peer("b", &b)]).await;
+    pull(&mut kept, &[peer("b", &b).await.as_peer()]).await;
     assert_eq!(
         kept.replayed(),
         5,
@@ -688,7 +722,7 @@ async fn a_second_pull_replays_only_what_is_new_and_agrees_with_a_cold_build() {
     );
 
     let mut cold = record(&pg, &g);
-    pull(&mut cold, &[peer("b", &b)]).await;
+    pull(&mut cold, &[peer("b", &b).await.as_peer()]).await;
     assert_eq!(cold.replayed(), 5);
     let (kept_state, cold_state) = (
         kept.principal().expect("kept"),
@@ -750,13 +784,13 @@ async fn a_record_resumed_from_a_verified_state_pulls_as_a_replayed_one_does() {
     let (a, b) = (Fake::new(&pg, &short), Fake::new(&pg, &long));
 
     let mut held = record(&pg, &g);
-    pull(&mut held, &[peer("a", &a)]).await;
+    pull(&mut held, &[peer("a", &a).await.as_peer()]).await;
     let mut rec = resumed(&pg, &held).await;
     assert_eq!(rec.replayed(), 0, "resuming replays nothing");
-    pull(&mut rec, &[peer("b", &b)]).await;
+    pull(&mut rec, &[peer("b", &b).await.as_peer()]).await;
     assert_eq!(rec.replayed(), 2, "only the commits past the state");
     let mut cold = record(&pg, &g);
-    pull(&mut cold, &[peer("b", &b)]).await;
+    pull(&mut cold, &[peer("b", &b).await.as_peer()]).await;
     assert_eq!(
         rec.principal().expect("resumed").projection(),
         cold.principal().expect("cold").projection()
@@ -766,19 +800,23 @@ async fn a_record_resumed_from_a_verified_state_pulls_as_a_replayed_one_does() {
     let main = line(&g, &[c1, c2]).await;
     let rival = line(&g, &[c1, (&k3, T0 + 201)]).await;
     let mut held = record(&pg, &g);
-    pull(&mut held, &[peer("main", &Fake::new(&pg, &main))]).await;
+    pull(
+        &mut held,
+        &[peer("main", &Fake::new(&pg, &main)).await.as_peer()],
+    )
+    .await;
 
     let mut both = Fake::new(&pg, &main);
     both.rival = Some(rival.clone());
     both.evidence = vec![fork_item(&pg, &main, &rival, 2)];
     let mut rec = resumed(&pg, &held).await;
-    let report = pull(&mut rec, &[peer("both", &both)]).await;
+    let report = pull(&mut rec, &[peer("both", &both).await.as_peer()]).await;
     assert_eq!(report.forks.len(), 1, "evidence read below the state");
     assert_eq!(rec.tip().expect("tip").commit_id, main.tip());
 
     let p_rival = Fake::new(&pg, &rival);
     let mut rec = resumed(&pg, &held).await;
-    let report = pull(&mut rec, &[peer("rival", &p_rival)]).await;
+    let report = pull(&mut rec, &[peer("rival", &p_rival).await.as_peer()]).await;
     assert!(matches!(standing(&report, "rival"), PeerStanding::Forked));
     assert_eq!(report.forks[0].height, 2);
     assert_eq!(rec.tip().expect("tip").commit_id, main.tip());
@@ -810,7 +848,7 @@ async fn held_actions_are_not_replayed_and_the_whole_chain_path_counts_what_it_a
     peer_with_note.actions = vec![vec![note]];
 
     let mut rec = record(&pg, &g);
-    pull(&mut rec, &[peer("p", &peer_with_note)]).await;
+    pull(&mut rec, &[peer("p", &peer_with_note).await.as_peer()]).await;
     let held = |r: &Record| r.principal().expect("held").actions().count();
     assert_eq!(held(&rec), 1, "the action is replayed once");
 
@@ -820,7 +858,7 @@ async fn held_actions_are_not_replayed_and_the_whole_chain_path_counts_what_it_a
     let mut ahead = Fake::new(&pg, &main);
     ahead.actions = peer_with_note.actions.clone();
     let (mark, replayed) = (rec.log_len(), rec.replayed());
-    let report = pull(&mut rec, &[peer("ahead", &ahead)]).await;
+    let report = pull(&mut rec, &[peer("ahead", &ahead).await.as_peer()]).await;
     assert!(matches!(
         standing(&report, "ahead"),
         PeerStanding::Extended { added: 1 }
@@ -836,7 +874,7 @@ async fn held_actions_are_not_replayed_and_the_whole_chain_path_counts_what_it_a
     // A rival head the verifier already holds: nothing to prove.
     let mut shallow = Fake::new(&pg, &main);
     shallow.rival = Some(line(&g, &[]).await);
-    pull(&mut rec, &[peer("shallow", &shallow)]).await;
+    pull(&mut rec, &[peer("shallow", &shallow).await.as_peer()]).await;
     assert_eq!(shallow.served("/evidence"), 0);
 
     let k4 = kp();
@@ -858,10 +896,12 @@ async fn held_actions_are_not_replayed_and_the_whole_chain_path_counts_what_it_a
         &[peer(
             "short",
             &Fake::new(&pg, &line(&g, &[(&k1, T0 + 100)]).await),
-        )],
+        )
+        .await
+        .as_peer()],
     )
     .await;
-    let report = pull(&mut rec, &[peer("whole", &whole)]).await;
+    let report = pull(&mut rec, &[peer("whole", &whole).await.as_peer()]).await;
     assert!(
         matches!(
             standing(&report, "whole"),

@@ -42,6 +42,23 @@ pub struct VerifiedRevoke {
     pub evidence: serde_json::Value,
 }
 
+/// The parts of a naked-revoke envelope that are kept as evidence: the
+/// signed coz and the one disclosed key. Reading the envelope into this
+/// drops whatever else the sender added.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Evidence {
+    pay: serde_json::Value,
+    sig: String,
+    keys: Vec<DisclosedKey>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DisclosedKey {
+    alg: String,
+    #[serde(rename = "pub")]
+    pub_key: String,
+}
+
 /// Verify a naked-revoke request against its DISCLOSED key -- replay-free,
 /// self-signed-only, and reading no server state.
 ///
@@ -64,12 +81,10 @@ pub async fn interpret(envelope: &serde_json::Value) -> Result<VerifiedRevoke, A
     // reader with no index. Core has accepted exactly one key with a string
     // `alg` and `pub`; only those fields, and the signed pay and its sig,
     // are kept, so nothing else the sender added is stored.
-    let key = &envelope["keys"][0];
-    let evidence = serde_json::json!({
-        "pay": envelope["pay"],
-        "sig": envelope["sig"],
-        "keys": [{"alg": key["alg"], "pub": key["pub"]}],
-    });
+    let evidence: Evidence = serde_json::from_value(envelope.clone())
+        .map_err(|e| AppError::bad_request(format!("the revoke is malformed: {e}")))?;
+    let evidence = serde_json::to_value(evidence)
+        .map_err(|e| AppError::internal(format!("the revoke is not serializable: {e}")))?;
 
     Ok(VerifiedRevoke {
         revoked_tmb: revoke.tmb,

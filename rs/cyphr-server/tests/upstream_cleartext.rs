@@ -80,9 +80,7 @@ async fn a_cleartext_non_loopback_peer_is_not_dialled() {
         // TEST-NET-1 (RFC 5737): never routable, so a request that left
         // the refusal behind would hang or fail as unreachable.
         gossip: cyphr_server::config::GossipConfig {
-            peers: vec![cyphr_server::config::PeerEntry::Url(
-                "http://192.0.2.1:3000".into(),
-            )],
+            peers: vec!["http://192.0.2.1:3000".into()],
             ..Default::default()
         },
         ..Default::default()

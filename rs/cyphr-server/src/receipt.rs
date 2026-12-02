@@ -18,12 +18,13 @@ use std::future::Future;
 use std::pin::Pin;
 
 use cyphr::PrincipalGenesis;
-use cyphr::fork::Contest;
 use cyphr::signer::{SignerError, SoftwareSigner};
 use cyphr::state::TaggedDigest;
-// The canonical report parse lives in the client crate; `check_equivocation`
-// consumes it, and this re-export keeps `receipt::TipReport` one type, not two.
-pub use cyphr_net::{COMMIT_RECEIPT_TYP, HELD_REPORT_TYP, TIP_REPORT_TYP, TipReport};
+// The canonical report parse lives in the network library; this re-export
+// keeps `receipt::TipReport` one type, not two.
+pub use cyphr_net::{
+    COMMIT_RECEIPT_TYP, HELD_REPORT_TYP, SERVER_REPORT_TYP, TIP_REPORT_TYP, TipReport,
+};
 use serde_json::Value;
 
 use crate::auth::ServerIdentity;
@@ -212,6 +213,28 @@ pub async fn tip_report(
     .await
 }
 
+/// Compose and sign the statement `/server` carries: the one claim it makes
+/// is the principal the server speaks for. A peer learns its pin from it,
+/// so it is signed by a key of that principal's chain and says nothing
+/// else; the genesis key hint travels beside it, outside the signature.
+///
+/// # Errors
+///
+/// As [`commit_receipt`].
+pub async fn server_report(
+    signer: &dyn ReceiptSigner,
+    now: i64,
+    pg: &PrincipalGenesis,
+) -> Result<coz::CozJson, ReceiptError> {
+    sign_statement(
+        signer,
+        now,
+        SERVER_REPORT_TYP,
+        [("pg", Value::String(pg.to_string()))],
+    )
+    .await
+}
+
 /// One head a held statement names, as the engine reports it.
 #[derive(Debug, Clone)]
 pub struct HeldClaim {
@@ -233,8 +256,7 @@ pub async fn held_report(
     signer: &dyn ReceiptSigner,
     now: i64,
     pg: &PrincipalGenesis,
-    fork_height: u64,
-    fork_pre: Option<&str>,
+    fork_point: &cyphr::fork::ForkPoint,
     heads: &[HeldClaim],
 ) -> Result<coz::CozJson, ReceiptError> {
     let digest = |field: &'static str, s: &str| {
@@ -242,7 +264,7 @@ pub async fn held_report(
             .map(drop)
             .map_err(|source| ReceiptError::Field { field, source })
     };
-    if let Some(pre) = fork_pre {
+    if let Some(pre) = &fork_point.pre {
         digest("fork_point.pre", pre)?;
     }
     for head in heads {
@@ -256,7 +278,7 @@ pub async fn held_report(
             ("pg", Value::String(pg.to_string())),
             (
                 "fork_point",
-                serde_json::json!({"height": fork_height, "pre": fork_pre}),
+                serde_json::json!({"height": fork_point.height, "pre": fork_point.pre}),
             ),
             (
                 "heads",
@@ -307,6 +329,13 @@ fn validate(commit_id: &str, roots: &Roots) -> Result<(), ReceiptError> {
     Ok(())
 }
 
+/// The key `signer` signs under, as the core reads one: what the core's one
+/// signature rule verifies against.
+pub(crate) fn signer_key(signer: &dyn ReceiptSigner) -> Option<cyphr::Key> {
+    let tmb = coz::compute_thumbprint_for_alg(signer.alg(), signer.pub_key())?;
+    cyphr::Key::new(signer.alg().to_string(), tmb, signer.pub_key().to_vec()).ok()
+}
+
 /// The one signing path: stamp `alg`/`now`/`tmb`/`typ`, add the kind's
 /// claims, sign the payload's `cad` through `signer`, and refuse a
 /// signature that does not verify under the signer's own key.
@@ -331,10 +360,13 @@ async fn sign_statement<const N: usize>(
     }
 
     let pay_json = serde_json::to_vec(&pay).map_err(|e| ReceiptError::Compose(e.to_string()))?;
-    let cad = coz::canonical_hash_for_alg(&pay_json, alg, None)
+    let cad = cyphr::parsed_coz::compute_cad(&pay_json, alg)
         .ok_or(ReceiptError::Key("algorithm cannot hash a payload"))?;
     let sig = signer.sign(&cad).await?;
-    if coz::verify_json(&pay_json, &sig, alg, pub_key) != Some(true) {
+    let key = signer_key(signer).ok_or(ReceiptError::Key(
+        "no thumbprint for this algorithm and key",
+    ))?;
+    if cyphr::parsed_coz::verify_signed(&pay_json, &sig, &key).is_err() {
         return Err(SignerError::Backend(
             "signature does not verify under the signer's key".into(),
         )
@@ -342,159 +374,4 @@ async fn sign_statement<const N: usize>(
     }
     let pay = serde_json::to_value(&pay).map_err(|e| ReceiptError::Compose(e.to_string()))?;
     Ok(coz::CozJson { pay, sig })
-}
-
-/// The outcome of checking two signed tip reports for equivocation
-/// (`docs/specs/receipts.md`'s equivocation section).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EquivocationVerdict {
-    /// Both reports carry a valid signature under their own
-    /// caller-supplied key, share `pr` and `sequence`, and differ in
-    /// `commit_id` or `roots` -- proven equivocation.
-    Proven,
-    /// One or both cozies are not stamped `typ == TIP_REPORT_TYP`.
-    WrongTyp,
-    /// One or both signatures fail to verify under the caller-supplied
-    /// key.
-    InvalidSignature,
-    /// The two reports attest different principals (`pr`).
-    DifferentPrincipal,
-    /// The two reports attest different sequence positions.
-    DifferentSequence,
-    /// The two reports are claim-identical -- not a conflict.
-    IdenticalClaims,
-    /// The pair differs at one position and one of its commits was
-    /// abandoned: the earlier report names a commit on a branch the fork
-    /// rule over what the witness holds has since passed over, because a
-    /// valid resolution (a `resync/create` proof, or a commit extending the
-    /// other branch) settled the fork (SPEC 15.8: "the abandoned branch's
-    /// transactions become permanently invalid"). A server that follows the
-    /// fork rule signs both reports, so this is not equivocation.
-    Resolved,
-    /// One or both reports fail to canonicalize via [`TipReport::parse`] --
-    /// a validly-signed report whose claims cannot be typed.
-    ///
-    /// This variant is DISTINCT from every other one in this enum, but no
-    /// production code calls [`check_equivocation`] today, so nothing
-    /// reads it as distinct from an honest non-conflict. A future
-    /// consumer must read `Malformed` separately from a genuine
-    /// non-conflict, and ingestion must refuse a report failing
-    /// `TipReport::parse` before it is retained as a claim; otherwise an
-    /// attacker who makes one report fail to parse gets the same "no
-    /// equivocation" outcome as an honest pair.
-    Malformed,
-}
-
-/// Check whether two signed tip reports constitute proven equivocation.
-///
-/// Pure: a function over the two raw coz values plus caller-supplied key
-/// material and the forks a witness holds (`forks`, plain core values) --
-/// no engine, no `AppState`, no I/O, no clock, so a
-/// verifier anywhere can run it on retained bytes. `a_pub_key` verifies
-/// `a`'s signature and `b_pub_key` verifies `b`'s -- they may be
-/// identical (the degenerate same-key case) or different (a
-/// cross-key-rotation pair), since the server's identity is its chain,
-/// not any single key.
-///
-/// The caller MUST have already established that both keys are active
-/// keys of the SAME server principal's chain at each receipt's `now`
-/// (`docs/specs/receipts.md`'s offline verification procedure) -- this
-/// helper never resolves or chain-checks keys itself, which is what
-/// keeps it pure while still covering the cross-rotation case.
-///
-/// The pinned predicate, checked in order: (1) both pays carry `typ ==
-/// TIP_REPORT_TYP`; (2) each signature verifies under its own
-/// caller-supplied key; (3) both reports canonicalize into a [`TipReport`]
-/// -- a report that does not is diagnosed [`EquivocationVerdict::Malformed`],
-/// a verdict this function's own return type keeps distinct from every
-/// other outcome (no production code calls this function today); (4) both
-/// claim the same typed `pr` and the same typed `sequence`; (5) they differ
-/// in typed `commit_id` or in any typed `roots` field -- compared by
-/// canonical value, so representation never causes a miss or a false alarm;
-/// (6) the report signed first (either, within one second) does not name a
-/// commit the fork rule has passed over (`forks`, the [`Contest`]s of the fork rule over the
-/// commits and resync proofs a witness holds for the principal): a fork a valid
-/// resolution settled is no longer a fork, and a server that followed the
-/// rule signed both ([`EquivocationVerdict::Resolved`]).
-/// Anything else is a diagnosed non-equivocation.
-pub fn check_equivocation(
-    a: &coz::CozJson,
-    a_pub_key: &[u8],
-    b: &coz::CozJson,
-    b_pub_key: &[u8],
-    forks: &[Contest],
-) -> EquivocationVerdict {
-    let tip_typ = Value::String(TIP_REPORT_TYP.to_string());
-    if a.pay["typ"] != tip_typ || b.pay["typ"] != tip_typ {
-        return EquivocationVerdict::WrongTyp;
-    }
-
-    if !receipt_signature_verifies(a, a_pub_key) || !receipt_signature_verifies(b, b_pub_key) {
-        return EquivocationVerdict::InvalidSignature;
-    }
-
-    let (Ok(a_report), Ok(b_report)) = (TipReport::parse(a), TipReport::parse(b)) else {
-        return EquivocationVerdict::Malformed;
-    };
-
-    if a_report.pg != b_report.pg {
-        return EquivocationVerdict::DifferentPrincipal;
-    }
-    if a_report.sequence != b_report.sequence {
-        return EquivocationVerdict::DifferentSequence;
-    }
-    if a_report.commit_id == b_report.commit_id && a_report.roots == b_report.roots {
-        return EquivocationVerdict::IdenticalClaims;
-    }
-
-    // The pair differs. A fork resolved under the server explains it if the
-    // report signed first names a commit the resolution passed over; a
-    // report signed after it names the commit the fork rule follows. Both
-    // are dated in whole seconds, so a pair signed within one second cannot
-    // be ordered: it is explained when exactly one of its commits was
-    // passed over, and the other is not.
-    let (earlier, later) = (a_report.now, b_report.now);
-    let passed_over = |report: &TipReport| abandoned(forks, &report.commit_id.to_string());
-    let explained = match (earlier, later) {
-        (Some(x), Some(y)) if x < y => passed_over(&a_report),
-        (Some(x), Some(y)) if y < x => passed_over(&b_report),
-        _ => passed_over(&a_report) != passed_over(&b_report),
-    };
-    if explained {
-        return EquivocationVerdict::Resolved;
-    }
-
-    EquivocationVerdict::Proven
-}
-
-/// Whether the fork rule's walk over what a witness holds passed over
-/// `commit_id`: it is a commit the walk skipped at a resolved contest, or a
-/// tip of a branch it skipped ([`Contest::abandoned`]). A commit between
-/// the two is not listed, so a report of one is read as unexplained.
-fn abandoned(forks: &[Contest], commit_id: &str) -> bool {
-    forks.iter().any(|contest| {
-        contest
-            .abandoned
-            .iter()
-            .any(|(head, tips)| head == commit_id || tips.iter().any(|t| t == commit_id))
-    })
-}
-
-/// Verify one receipt cozy's signature against a caller-supplied key,
-/// using only the `alg` the pay itself claims -- plain `coz::verify_json`,
-/// no bespoke crypto.
-///
-/// `pub(crate)`: also the signature-verification primitive for the witness
-/// sync authenticated channel (`crate::sync`'s `/patch` envelope check,
-/// K10) -- the same "verify under a caller-supplied key" shape
-/// [`check_equivocation`] needs, so sync reuses it rather than re-deriving
-/// `coz::verify_json` plumbing.
-pub(crate) fn receipt_signature_verifies(coz: &coz::CozJson, pub_key: &[u8]) -> bool {
-    let Some(alg) = coz.pay["alg"].as_str() else {
-        return false;
-    };
-    let Ok(pay_json) = serde_json::to_vec(&coz.pay) else {
-        return false;
-    };
-    coz::verify_json(&pay_json, &coz.sig, alg, pub_key) == Some(true)
 }

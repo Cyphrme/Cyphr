@@ -90,42 +90,78 @@ fn known_keys_still_load() {
         .expect("the shipped example config loads");
     assert!(matches!(cfg.admission, AdmissionConfig::Open));
 
-    // A 64-byte (SHA-512 width) digest: the labelled form is width-checked.
-    let pinned = format!("SHA-512:{}", "A".repeat(86));
     let cfg = load_toml(
-        &"mode = \"witness\"\n[gossip]\npeers = [\"https://a\", { url = \"https://b\", pg = \
-          \"{pinned}\" }]\n[admission]\npolicy = \"invite\"\ntokens_path = \"/t\"\n[limits]\npush \
-          = { per_second = 3, burst = 4 }\n"
-            .replace("{pinned}", &pinned),
+        "mode = \"witness\"\n[gossip]\npeers = [\"https://a\", \
+         \"https://b\"]\n[admission]\npolicy = \"invite\"\ntokens_path = \"/t\"\n[limits]\npush = \
+         { per_second = 3, burst = 4 }\n",
     )
     .expect("every valid key loads");
     assert!(matches!(cfg.admission, AdmissionConfig::Invite { .. }));
     assert_eq!(cfg.mode, ServerMode::Witness);
     assert_eq!(cfg.limits.push.burst, 4);
-    assert_eq!(
-        cfg.gossip.peers[1].pg(),
-        Some(&pinned.parse().expect("labelled pg"))
-    );
+    assert_eq!(cfg.gossip.peers, ["https://a", "https://b"]);
 }
 
 // ========================================================================
 // Witness: a malformed `pr` must not cost an outbound request
 // ========================================================================
 
-/// A mock authority counting every `/patch` it is asked for.
+/// A keyed authority behind a relay that counts every `/patch` it is asked
+/// for about a principal. The relay forwards everything, so a witness pins it
+/// as it would the authority; the reads of the authority's own server chain,
+/// which the pin needs, are not counted.
 async fn counting_authority() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    let (state, _identity, dir) = common::attestor_server().await;
+    std::mem::forget(dir);
+    let upstream = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind authority");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let app = axum::Router::new()
+            .merge(cyphr_server::build_app_router(state.clone()).expect("authority router"));
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await;
+        });
+        url
+    };
+    let own = state
+        .principal
+        .as_ref()
+        .expect("a keyed authority")
+        .pg()
+        .to_string()
+        .replace(':', "%3A");
     let hits = Arc::new(AtomicUsize::new(0));
     let seen = hits.clone();
-    let app = axum::Router::new().route(
-        "/patch",
-        axum::routing::get(move || {
-            let seen = seen.clone();
-            async move {
+    let client = reqwest::Client::new();
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+        let (seen, upstream, own, client) =
+            (seen.clone(), upstream.clone(), own.clone(), client.clone());
+        async move {
+            let target = uri.path_and_query().map_or("/", |p| p.as_str()).to_owned();
+            if uri.path() == "/patch" && !target.contains(&own) {
                 seen.fetch_add(1, Ordering::SeqCst);
-                axum::http::StatusCode::NOT_FOUND
             }
-        }),
-    );
+            let response = client
+                .get(format!("{upstream}{target}"))
+                .header("accept", "application/json")
+                .send()
+                .await
+                .expect("relay upstream");
+            let status = response.status().as_u16();
+            let body = response.bytes().await.expect("relay body").to_vec();
+            (
+                axum::http::StatusCode::from_u16(status).expect("status"),
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                body,
+            )
+        }
+    });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock authority");
@@ -142,7 +178,7 @@ async fn witness_against(url: &str) -> (axum::Router, tempfile::TempDir) {
         mode: ServerMode::Witness,
         data_dir: dir.path().join("data"),
         gossip: cyphr_server::config::GossipConfig {
-            peers: vec![cyphr_server::config::PeerEntry::Url(url.to_string())],
+            peers: vec![url.to_string()],
             ..Default::default()
         },
         ..Default::default()

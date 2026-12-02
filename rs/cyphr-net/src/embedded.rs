@@ -17,7 +17,7 @@ use cyphr::principal::Clock;
 use cyphr::{Tip, TipSource};
 
 use crate::connector::Connector;
-use crate::sync::{PeerStanding, PullPeer, Record, pull};
+use crate::gossip::{PeerStanding, PinnedPeer, Record, VerifierStore, pull};
 
 /// One peer's part in a follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +43,9 @@ pub struct FollowReport {
     pub newest_now: Option<i64>,
     /// Whether a pull found a fork (B in `Error`).
     pub forked: bool,
+    /// The store fault that left no tip, if one did: the node's cutoffs
+    /// could not be read, so nothing was judged on them.
+    pub store_fault: Option<String>,
 }
 
 impl FollowReport {
@@ -64,19 +67,22 @@ impl FollowReport {
 }
 
 /// A [`TipSource`] that pulls each followed principal from `peers`.
-pub struct GossipTips<'a, C> {
-    peers: &'a [PullPeer<'a, C>],
+pub struct GossipTips<'a, C, S> {
+    peers: &'a [PinnedPeer<'a, C>],
+    pins: &'a S,
     clock: Clock,
     records: BTreeMap<String, Record>,
     reports: Vec<FollowReport>,
 }
 
-impl<'a, C: Connector> GossipTips<'a, C> {
-    /// A source pulling from `peers`, stamping pulls with `clock`.
+impl<'a, C: Connector, S: VerifierStore> GossipTips<'a, C, S> {
+    /// A source pulling from `peers`, which `pins` holds, stamping pulls
+    /// with `clock`.
     #[must_use]
-    pub fn new(peers: &'a [PullPeer<'a, C>], clock: Clock) -> Self {
+    pub fn new(peers: &'a [PinnedPeer<'a, C>], pins: &'a S, clock: Clock) -> Self {
         Self {
             peers,
+            pins,
             clock,
             records: BTreeMap::new(),
             reports: Vec::new(),
@@ -98,7 +104,7 @@ impl<'a, C: Connector> GossipTips<'a, C> {
     }
 }
 
-impl<C: Connector> TipSource for GossipTips<'_, C> {
+impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
     async fn tip(&mut self, member: &str) -> Option<Tip> {
         let record = self.records.get_mut(member)?;
         let mut report = FollowReport {
@@ -106,18 +112,24 @@ impl<C: Connector> TipSource for GossipTips<'_, C> {
             peers: Vec::with_capacity(self.peers.len()),
             newest_now: None,
             forked: false,
+            store_fault: None,
         };
         for peer in self.peers {
-            let pulled = pull(record, std::slice::from_ref(peer)).await;
+            let pulled = pull(record, std::slice::from_ref(peer), self.pins).await;
             report.forked |= !pulled.forks.is_empty();
             report.peers.push(PeerPull {
-                peer: peer.name.to_owned(),
+                peer: peer.peer.url.clone(),
                 pulled_at: (self.clock)(),
                 answered: pulled
                     .peers
                     .iter()
                     .all(|o| !matches!(o.standing, PeerStanding::Failed(_))),
             });
+        }
+        if let Err(fault) = record.load_cutoffs(self.pins).await {
+            report.store_fault = Some(fault.to_string());
+            self.reports.push(report);
+            return None;
         }
         let pulled_at = report
             .peers

@@ -253,6 +253,38 @@ pub struct ResyncRow {
     pub record: Blake3Hash,
 }
 
+/// What a verifier's URL is pinned to: the record of the pin, newest first
+/// by `seq`. A URL that was forgotten holds a row with no `pg`: the blob
+/// store has no delete, so a forgetting is a record too (I1).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct PinRow {
+    /// The principal the URL answers as, `None` once the pin was forgotten.
+    pub pg: Option<PrincipalGenesis>,
+    /// How many pin records the URL has had, this one included, from 1.
+    pub seq: u64,
+    /// The pin record blob.
+    pub record: Blake3Hash,
+}
+
+/// How far a verifier verified a principal's chain: the position record
+/// that is its truth (I1), with the date of the newest statement accepted,
+/// which only the row holds beyond the record.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct PositionRow {
+    /// How many position records the principal has had, this one included,
+    /// from 1: the order a rebuild takes the newest record by.
+    pub seq: u64,
+    /// The commits verified.
+    pub height: u64,
+    /// The Principal Root after commit `height - 1`, one digest per
+    /// variant it holds.
+    pub tip: Vec<TaggedDigest>,
+    /// The newest statement `now` accepted: at least the record's own.
+    pub latest_now: i64,
+    /// The position record blob.
+    pub record: Blake3Hash,
+}
+
 /// A key's death: the cutoff from which it is dead and the hash of the
 /// record that proves it.
 pub type Death = (Cutoff, Blake3Hash);

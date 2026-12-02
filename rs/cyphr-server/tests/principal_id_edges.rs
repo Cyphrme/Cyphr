@@ -1,19 +1,16 @@
 //! The server's text edges take a principal id in one spelling, the
-//! labelled `ALG:digest` (CLOSE-DECISIONS D5 and Q1). Two edges here: the
-//! config file's pinned peer genesis, and the HTTP query `pg`. (The login
-//! edge is in `login.rs`.)
+//! labelled `ALG:digest` (CLOSE-DECISIONS D5 and Q1). The edge here is the
+//! HTTP query `pg`; the config names a peer by URL and holds no principal id.
+//! (The login edge is in `login.rs`.)
 //!
 //! Properties, for every supported hash and arbitrary digest bytes of its
 //! width:
-//! - config: a pinned `pg` in the labelled spelling loads and keeps that spelling; the same digest
-//!   bare, a wrong-width digest under a label, and an unknown label each fail at load, before any
-//!   server starts, and the bare one's error shows the labelled form;
+//! - config: a peer URL loads and is kept as given, and the old `{ url, pg }` table fails at load;
 //! - HTTP: a labelled `pg` is read as an id (an unknown principal is not a malformed request), a
 //!   bare one is a 400 whose error shows the labelled form. No width is guessed.
 //!
-//! Red before ID: the config keeps `pg` as an unchecked `String`, so a
-//! malformed pin loads; and every query handler normalizes a bare id
-//! instead of refusing it.
+//! Red before ID: every query handler normalizes a bare id instead of
+//! refusing it.
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -45,13 +42,9 @@ fn id_parts() -> impl Strategy<Value = (HashAlg, Vec<u8>)> {
 
 // ---------------------------------------------------------------- config
 
-fn load(dir: &Path, pg: &str) -> Result<ServerConfig, String> {
+fn load(dir: &Path, peers: &str) -> Result<ServerConfig, String> {
     let file = dir.join("cyphr-server.toml");
-    std::fs::write(
-        &file,
-        format!("[gossip]\npeers = [{{ url = \"http://127.0.0.1:2\", pg = \"{pg}\" }}]\n"),
-    )
-    .expect("write config");
+    std::fs::write(&file, format!("[gossip]\npeers = [{peers}]\n")).expect("write config");
     let cli = Cli::try_parse_from([
         "cyphr-server".as_ref(),
         "--config".as_ref(),
@@ -65,37 +58,25 @@ fn load(dir: &Path, pg: &str) -> Result<ServerConfig, String> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
 
+    /// A peer is named by its URL alone: it loads and is kept exactly as
+    /// given, and the principal it is comes from the peer's own `/server`.
     #[test]
-    fn a_labelled_pinned_genesis_loads_and_keeps_its_spelling((alg, bytes) in id_parts()) {
+    fn a_peer_url_loads_and_is_kept_as_given(port in 1u16..) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let labelled = format!("{alg}:{}", Base64UrlUnpadded::encode_string(&bytes));
-        let config = load(dir.path(), &labelled).map_err(TestCaseError::fail)?;
-        let peer = serde_json::to_value(&config.gossip.peers[0]).expect("peer serializes");
-        prop_assert_eq!(peer["pg"].as_str(), Some(labelled.as_str()));
+        let url = format!("http://127.0.0.1:{port}");
+        let config = load(dir.path(), &format!("\"{url}\"")).map_err(TestCaseError::fail)?;
+        prop_assert_eq!(&config.gossip.peers, &vec![url]);
     }
+}
 
-    #[test]
-    fn a_malformed_pinned_genesis_fails_the_config_load(
-        (alg, bytes) in id_parts(),
-        other in proptest::sample::select(HASH_ALGS.to_vec()),
-    ) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let b64 = Base64UrlUnpadded::encode_string(&bytes);
-
-        let bare = load(dir.path(), &b64).expect_err("a bare pinned genesis must not load");
-        prop_assert!(bare.contains(UNLABELLED), "bare: {bare}");
-
-        let unknown = format!("NOPE-1:{b64}");
-        prop_assert!(load(dir.path(), &unknown).is_err(), "unknown label loaded");
-
-        let empty = format!("{alg}:");
-        prop_assert!(load(dir.path(), &empty).is_err(), "empty digest loaded");
-
-        if other.digest_size() != alg.digest_size() {
-            let wrong = format!("{other}:{b64}");
-            prop_assert!(load(dir.path(), &wrong).is_err(), "wrong width loaded");
-        }
-    }
+/// The `{ url, pg }` table form is gone: no config field holds a pinned
+/// principal, so a table entry fails at load.
+#[test]
+fn a_peer_table_with_a_pinned_genesis_fails_the_config_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let table = "{ url = \"http://127.0.0.1:2\", pg = \
+                 \"SHA-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\" }";
+    assert!(load(dir.path(), table).is_err());
 }
 
 // ------------------------------------------------------------ HTTP query

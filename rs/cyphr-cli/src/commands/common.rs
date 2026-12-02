@@ -3,8 +3,6 @@
 //! These were previously duplicated across multiple command modules.
 //! Consolidated per C.2 audit finding.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use base64ct::{Base64UrlUnpadded, Encoding};
 use coz::Thumbprint;
 use cyphr::replay::WireBundle;
@@ -66,12 +64,32 @@ pub fn block_on<F: std::future::Future>(fut: F) -> crate::Result<F::Output> {
     Ok(handle.block_on(fut))
 }
 
-/// Get Unix timestamp as i64 seconds.
+/// Get Unix timestamp as i64 seconds: the core's one clock.
 pub fn current_timestamp() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    cyphr::principal::system_clock()
+}
+
+/// A key's thumbprint as the CLI prints one, `ALG:digest` (SPEC "Digest
+/// Labeling": alone, outside a coz, a digest identifier carries its
+/// algorithm): labelled by the key's own hash algorithm, never guessed
+/// from the digest's width.
+pub fn labelled_key(key: &Key) -> crate::Result<String> {
+    Ok(key.tmb_tagged()?.to_string())
+}
+
+/// [`labelled_key`] of the keystore's key `tmb` (the bare base64url digest
+/// the keystore holds it under).
+pub fn labelled_tmb(keystore: &impl KeyBackend, tmb: &str) -> crate::Result<String> {
+    labelled_key(&load_key_from_keystore(keystore, tmb)?)
+}
+
+/// [`labelled_key`] of the key `tmb` the principal has held, active or not.
+pub fn labelled_held(principal: &CliPrincipal, tmb: &str) -> crate::Result<String> {
+    let held = Thumbprint::from_bytes(decode_b64(tmb)?);
+    principal
+        .held_tmb_tagged(&held)
+        .map(|digest| digest.to_string())
+        .ok_or_else(|| Error::InvalidArgument(format!("{tmb} is a key the principal never held")))
 }
 
 /// Load a cyphr Key from keystore by thumbprint.
@@ -488,11 +506,11 @@ pub fn sign_pay(
     pay_bytes: &[u8],
 ) -> crate::Result<(Vec<u8>, coz::Czd)> {
     let alg = signer.alg();
-    let cad = coz::canonical_hash_for_alg(pay_bytes, alg, None)
+    let cad = cyphr::parsed_coz::compute_cad(pay_bytes, alg)
         .ok_or_else(|| Error::Signing(format!("cannot canonicalize pay for {alg}")))?;
     let sig = block_on(signer.sign(&cad))?.map_err(|e| Error::Signing(e.to_string()))?;
-    let czd = coz::czd_for_alg(&cad, &sig, alg)
-        .ok_or_else(|| Error::Signing("czd_for_alg failed".into()))?;
+    let czd = cyphr::parsed_coz::compute_czd(pay_bytes, &sig, alg)
+        .ok_or_else(|| Error::Signing("the czd cannot be computed".into()))?;
     Ok((sig, czd))
 }
 
@@ -546,4 +564,13 @@ pub async fn submit_history(
         }
     }
     Ok(applied)
+}
+
+/// A coz signer's thumbprint labelled by the hash algorithm of the coz's
+/// own `alg`.
+pub fn labelled_signer(coz: &cyphr::parsed_coz::VerifiedCoz) -> crate::Result<String> {
+    Ok(
+        cyphr::state::TaggedDigest::new(coz.hash_alg(), coz.signer().as_bytes().to_vec())?
+            .to_string(),
+    )
 }

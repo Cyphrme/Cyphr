@@ -338,19 +338,32 @@ pub enum IdentityResponse {
     /// CURRENT signing key's algorithm, public key, and thumbprint (all
     /// base64url except `alg`), and the GENESIS key hint offline
     /// verification replays the chain from.
-    Attestor {
-        pg: PrincipalGenesis,
-        alg: String,
-        #[serde(rename = "pub")]
-        pub_key: String,
-        tmb: String,
-        genesis: GenesisKeyInfo,
+    Attestor(KeyedIdentity),
+    /// A read-only witness server syncing from an authority. A keyed one
+    /// also states the principal it is, as an attestor does, so a peer can
+    /// pin it.
+    Witness {
+        mode: String,
+        now: i64,
+        #[serde(flatten, skip_serializing_if = "Option::is_none")]
+        identity: Option<KeyedIdentity>,
     },
-    /// A read-only witness server syncing from an authority.
-    Witness { mode: String, now: i64 },
     /// No established, servable chain to pin: no signing key configured,
     /// or a keyed process whose principal has not been bootstrapped.
     Repository,
+}
+
+/// What a keyed server states about itself in `/server`: the principal it
+/// is, the current signing key, and the genesis key hint a peer re-derives
+/// the principal from (trusted for nothing until it does).
+#[derive(Debug, Serialize)]
+pub struct KeyedIdentity {
+    pub pg: PrincipalGenesis,
+    pub alg: String,
+    #[serde(rename = "pub")]
+    pub pub_key: String,
+    pub tmb: String,
+    pub genesis: GenesisKeyInfo,
 }
 
 // ========================================================================
@@ -474,8 +487,7 @@ async fn held_statement(
         signer.as_ref(),
         crate::auth::server_now(),
         pg,
-        error.fork_point.height,
-        error.fork_point.pre.as_deref(),
+        &error.fork_point,
         &claims,
     )
     .await
@@ -722,7 +734,8 @@ pub async fn evidence(
     Ok(Json(Envelope::unsigned(EvidenceResponse { items })))
 }
 
-/// `GET /revoked?tmbs=<tmb>,<tmb>...` -- the naked revokes this peer holds
+/// `GET /revoked?tmbs=<tmb>,<tmb>...`, each labelled `ALG:digest`, the naked
+/// revokes this peer holds
 /// for the named keys (SPEC 6.4).
 ///
 /// A naked revoke mutates no chain, so a verifier that replays commits can
@@ -735,8 +748,6 @@ pub async fn revoked(
     State(state): State<Arc<AppState>>,
     Query(query): Query<RevokedQuery>,
 ) -> Result<impl IntoResponse, AppError> {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-
     let asked: Vec<&str> = query.tmbs.split(',').filter(|s| !s.is_empty()).collect();
     if asked.len() > MAX_REVOKED_ASKS {
         return Err(AppError::bad_request(format!(
@@ -746,11 +757,14 @@ pub async fn revoked(
     }
     let mut revoked = Vec::new();
     for raw in asked {
-        let bytes = Base64UrlUnpadded::decode_vec(raw)
-            .map_err(|_| AppError::bad_request(format!("`{raw}` is not a base64url thumbprint")))?;
+        let tmb = raw.parse::<cyphr::state::TaggedDigest>().map_err(|e| {
+            AppError::bad_request(format!(
+                "`{raw}` is not a labelled thumbprint (ALG:digest): {e}"
+            ))
+        })?;
         if let Some(held) = state
             .engine
-            .revoke_of(&coz::Thumbprint::from_bytes(bytes))
+            .revoke_of(&coz::Thumbprint::from_bytes(tmb.as_bytes().to_vec()))
             .await
             .map_err(AppError::engine)?
         {
@@ -831,9 +845,12 @@ pub async fn resyncs(
 /// enforces that invariant, so a caller-reachable zero is treated as an
 /// internal error rather than trusted to never wrap a plain subtraction.
 fn commit_sequence(commit_count: u64) -> Result<u64, AppError> {
-    commit_count
-        .checked_sub(1)
-        .ok_or_else(|| AppError::internal("tip commit_count is zero: cannot derive sequence"))
+    match commit_count {
+        0 => Err(AppError::internal(
+            "tip commit_count is zero: cannot derive sequence",
+        )),
+        n => Ok(n - 1),
+    }
 }
 
 /// The roots of the commit tip `t` names, re-derived from the blob store
@@ -1307,37 +1324,56 @@ pub async fn revoke(
 pub async fn identity(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, AppError> {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
+    let keyed = match state.attestor() {
+        Some((principal, identity)) => {
+            let tmb = identity
+                .alg()
+                .compute_thumbprint(identity.pub_key())
+                .ok_or_else(|| AppError::internal("signing identity thumbprint unavailable"))?;
+            let genesis_key = principal.genesis_key();
+            Some(KeyedIdentity {
+                pg: principal.pg().clone(),
+                alg: identity.alg().name().to_string(),
+                pub_key: Base64UrlUnpadded::encode_string(identity.pub_key()),
+                tmb: Base64UrlUnpadded::encode_string(tmb.as_bytes()),
+                genesis: GenesisKeyInfo {
+                    alg: genesis_key.alg().to_owned(),
+                    pub_key: Base64UrlUnpadded::encode_string(genesis_key.pub_key()),
+                    tmb: Base64UrlUnpadded::encode_string(genesis_key.tmb().as_bytes()),
+                    first_seen: genesis_key.first_seen(),
+                },
+            })
+        },
+        None => None,
+    };
+    let now = crate::auth::server_now();
+    let statement_pg = keyed.as_ref().map(|k| k.pg.clone());
     let payload = if state.config.mode == crate::config::ServerMode::Witness {
         IdentityResponse::Witness {
             mode: "witness".to_string(),
-            now: crate::auth::server_now(),
+            now,
+            identity: keyed,
         }
     } else {
-        match state.attestor() {
-            Some((principal, identity)) => {
-                let tmb = identity
-                    .alg()
-                    .compute_thumbprint(identity.pub_key())
-                    .ok_or_else(|| AppError::internal("signing identity thumbprint unavailable"))?;
-                let genesis_key = principal.genesis_key();
-                IdentityResponse::Attestor {
-                    pg: principal.pg().clone(),
-                    alg: identity.alg().name().to_string(),
-                    pub_key: Base64UrlUnpadded::encode_string(identity.pub_key()),
-                    tmb: Base64UrlUnpadded::encode_string(tmb.as_bytes()),
-                    genesis: GenesisKeyInfo {
-                        alg: genesis_key.alg().to_owned(),
-                        pub_key: Base64UrlUnpadded::encode_string(genesis_key.pub_key()),
-                        tmb: Base64UrlUnpadded::encode_string(genesis_key.tmb().as_bytes()),
-                        first_seen: genesis_key.first_seen(),
-                    },
-                }
-            },
+        match keyed {
+            Some(keyed) => IdentityResponse::Attestor(keyed),
             None => IdentityResponse::Repository,
         }
     };
 
-    Ok(Json(Envelope::unsigned(payload)))
+    // A keyed server, in either mode, signs the principal it is: that
+    // statement is what a peer pins from. A keyless server's answer stays
+    // unsigned, and a statement that cannot be signed degrades to the same.
+    let (Some(pg), Some(signer)) = (statement_pg, state.attestor_signer()) else {
+        return Ok(Json(Envelope::unsigned(payload)));
+    };
+    match receipt::server_report(signer.as_ref(), now, &pg).await {
+        Ok(coz) => Ok(Json(Envelope::signed(payload, coz))),
+        Err(reason) => {
+            tracing::warn!(%reason, "/server statement not signed; answering unsigned");
+            Ok(Json(Envelope::unsigned(payload)))
+        },
+    }
 }
 
 /// `GET /e/{digest}` — content-addressed entity lookup.

@@ -63,6 +63,11 @@ pub enum Error {
     #[error("storage engine: {0}")]
     Engine(Box<cyphr_storage::engine::EngineError>),
 
+    /// The verifier's store (pins, positions, noted revokes, accepted
+    /// proofs) failed: its verdict for the record is not known.
+    #[error("verifier store: {0}")]
+    Verifier(#[from] cyphr_net::PinError),
+
     /// The fjall database could not be opened.
     #[error("database: {0}")]
     Database(#[from] fjall::Error),
@@ -300,12 +305,17 @@ pub enum Commands {
         algo: String,
 
         /// Use existing key from keystore (by thumbprint)
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         key: Option<String>,
 
         /// Create a multi-key genesis (comma-separated thumbprints; the first
         /// is the genesis key, which creates the rest)
-        #[arg(long, allow_hyphen_values = true, value_delimiter = ',')]
+        #[arg(
+            long,
+            allow_hyphen_values = true,
+            value_delimiter = ',',
+            value_parser = bare_thumbprint
+        )]
         keys: Option<Vec<String>>,
 
         /// Publish the genesis commit: the genesis key (the first) signs a
@@ -417,7 +427,7 @@ pub enum Commands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of the key to sign with
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         signer: String,
 
         /// The service signed in to: the authority segment of the login
@@ -464,7 +474,7 @@ pub enum Commands {
 
         /// Thumbprint of the key to sign with (default: the first keystore
         /// key active at the local tip)
-        #[arg(long)]
+        #[arg(long, value_parser = bare_thumbprint)]
         signer: Option<String>,
     },
 
@@ -667,11 +677,11 @@ pub enum KeyCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of key to add (if omitted, generates new key)
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         key: Option<String>,
 
         /// Thumbprint of signing key
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         signer: String,
 
         /// On a Level 1 identity (no genesis commit), create its genesis
@@ -687,11 +697,11 @@ pub enum KeyCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of the key to remove
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         key: String,
 
         /// Thumbprint of signing key
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         signer: String,
     },
 
@@ -702,11 +712,11 @@ pub enum KeyCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of the new key (if omitted, generates one)
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         key: Option<String>,
 
         /// Thumbprint of the key to replace, which signs
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         signer: String,
 
         /// Sign with this `now` (unix seconds) instead of the clock
@@ -720,7 +730,7 @@ pub enum KeyCommands {
     /// accepts it refuses further use of the key.
     NakedRevoke {
         /// Thumbprint of the key to revoke, which must be in the keystore
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         key: String,
 
         /// Why the key is compromised
@@ -739,11 +749,11 @@ pub enum KeyCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of key to revoke
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         key: String,
 
         /// Thumbprint of signing key
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         signer: String,
     },
 
@@ -780,7 +790,7 @@ pub enum KeyCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of the signing key
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         signer: String,
 
         /// The pairing request file
@@ -813,7 +823,7 @@ pub enum DataCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of the signing key
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         signer: String,
 
         /// Message the `comment/create` action carries
@@ -841,7 +851,7 @@ pub enum DataCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of the signing key
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
         signer: String,
 
         /// On a Level 1 identity (no genesis commit), create the genesis
@@ -882,4 +892,17 @@ pub enum TxCommands {
         #[arg(long, allow_hyphen_values = true)]
         identity: cyphr::PrincipalGenesis,
     },
+}
+
+/// A thumbprint typed as an argument: labelled (`ALG:digest`, as the CLI
+/// prints one) or bare (the digest the keystore holds it under), read as
+/// the bare digest.
+fn bare_thumbprint(typed: &str) -> std::result::Result<String, String> {
+    if !typed.contains(':') {
+        return Ok(typed.to_owned());
+    }
+    typed
+        .parse::<cyphr::state::TaggedDigest>()
+        .map(|_| typed.rsplit(':').next().unwrap_or(typed).to_owned())
+        .map_err(|e| format!("`{typed}` is not a labelled thumbprint: {e}"))
 }

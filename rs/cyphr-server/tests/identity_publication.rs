@@ -89,6 +89,24 @@ fn assert_unsigned_envelope(body: &serde_json::Value) -> &serde_json::Value {
     &body["payload"]
 }
 
+/// Assert `body` is a well-formed envelope whose statement the server signed,
+/// naming the principal the payload states, and return its `payload`: what a
+/// peer pins a keyed server from.
+fn assert_signed_envelope(body: &serde_json::Value) -> &serde_json::Value {
+    assert_eq!(body["v"], serde_json::json!(1), "envelope v=1: {body:?}");
+    assert_eq!(
+        body["statement"]["kind"], "signed",
+        "a keyed server signs: {body:?}"
+    );
+    let pay = &body["statement"]["coz"]["pay"];
+    assert_eq!(pay["typ"], "cyphr-server/receipt/server", "{body:?}");
+    assert_eq!(
+        pay["pg"], body["payload"]["pg"],
+        "it names its principal: {body:?}"
+    );
+    &body["payload"]
+}
+
 // ========================================================================
 // Keyed + bootstrapped: attestor
 // ========================================================================
@@ -121,7 +139,7 @@ async fn keyed_bootstrapped_server_publishes_attestor_identity() {
         "discovery must succeed: {envelope:?}"
     );
 
-    let payload = assert_unsigned_envelope(&envelope);
+    let payload = assert_signed_envelope(&envelope);
     assert_eq!(payload["tier"], serde_json::json!("attestor"));
     assert_eq!(
         payload["pg"],
@@ -165,7 +183,7 @@ async fn published_pg_is_stable_across_a_reboot() {
     state1.principal = Some(Arc::new(sp1));
     let app1 = build_router(Arc::new(state1));
     let (_, envelope1) = get_json(app1, "/server").await;
-    let pg1 = assert_unsigned_envelope(&envelope1)["pg"].clone();
+    let pg1 = assert_signed_envelope(&envelope1)["pg"].clone();
 
     let mut state2 = keyed_appstate(&data_dir, &key_path);
     let identity2 = state2.identity.clone().expect("identity");
@@ -180,7 +198,7 @@ async fn published_pg_is_stable_across_a_reboot() {
     state2.principal = Some(Arc::new(sp2));
     let app2 = build_router(Arc::new(state2));
     let (_, envelope2) = get_json(app2, "/server").await;
-    let pg2 = assert_unsigned_envelope(&envelope2)["pg"].clone();
+    let pg2 = assert_signed_envelope(&envelope2)["pg"].clone();
 
     assert_eq!(pg1, pg2, "the published PG must survive a reboot");
 }

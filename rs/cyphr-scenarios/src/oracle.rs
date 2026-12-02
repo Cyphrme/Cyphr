@@ -270,6 +270,11 @@ impl Harness {
         // the abandoned rival's tip, so that commit is found by position on
         // every live peer's chain, not by being the chain's last.
         if let Some(k) = &v.resolved_by {
+            // The chain's signers are bare digests; the verdict prints the
+            // labelled thumbprint.
+            let bare =
+                k.0.split_once(':')
+                    .map_or(k.0.as_str(), |(_, digest)| digest);
             let (proven, _, resolved) = self.verified_evidence(&live, p).await;
             let Some(at) = resolved.last().copied() else {
                 // No fork is proven resolved by a commit. A fork both of
@@ -290,7 +295,7 @@ impl Harness {
                     let chain = self.chain_read(name, p).await;
                     let verified = signed::verified_resyncs(&proofs, &chain).await;
                     assert!(
-                        verified.iter().any(|(_, tmb)| *tmb == k.0),
+                        verified.iter().any(|(_, tmb)| tmb == bare),
                         "`{name}`: resolved_by {} names no verified resync proof (verified: \
                          {verified:?})",
                         k.0
@@ -305,8 +310,8 @@ impl Harness {
                 }
                 let signer = usize::try_from(at).ok().and_then(|i| signers.get(i));
                 assert_eq!(
-                    signer,
-                    Some(&k.0),
+                    signer.map(String::as_str),
+                    Some(bare),
                     "`{name}`: resolved_by is not the signer of the resolving commit at position \
                      {at}"
                 );

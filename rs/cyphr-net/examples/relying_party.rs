@@ -17,8 +17,99 @@ use std::time::Duration;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::system_clock;
-use cyphr_net::{Anchor, HttpConnector, HttpOptions, PullPeer, RelyingParty, RpConfig};
+use cyphr::resync::Resync;
+use cyphr::revoke::Cutoff;
+use cyphr_net::{
+    Anchor, HttpConnector, HttpOptions, PeerAddr, PinError, Pinned, PinnedPeer, RelyingParty,
+    RpConfig, VerifierStore, pin,
+};
 use serde_json::json;
+
+/// A verifier store that lives as long as the demo, which is a read cache
+/// and no more: the one relying party it serves pins one server. A real
+/// node keeps this state durably. It keeps the contract's compare-and-set.
+#[derive(Default)]
+struct DemoStore {
+    urls: std::sync::Mutex<std::collections::BTreeMap<String, cyphr::PrincipalGenesis>>,
+    at: std::sync::Mutex<std::collections::BTreeMap<cyphr::PrincipalGenesis, Pinned>>,
+    deaths: std::sync::Mutex<std::collections::BTreeMap<String, Cutoff>>,
+    proofs: std::sync::Mutex<std::collections::BTreeMap<cyphr::PrincipalGenesis, Vec<Resync>>>,
+}
+
+fn held<T>(lock: &std::sync::Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, PinError> {
+    lock.lock().map_err(|e| PinError::Store(e.to_string()))
+}
+
+impl VerifierStore for DemoStore {
+    async fn pinned(&self, url: &str) -> Result<Option<Pinned>, PinError> {
+        let urls = held(&self.urls)?;
+        Ok(urls
+            .get(url)
+            .and_then(|pg| held(&self.at).ok()?.get(pg).cloned()))
+    }
+
+    async fn position(&self, pg: &cyphr::PrincipalGenesis) -> Result<Option<Pinned>, PinError> {
+        Ok(held(&self.at)?.get(pg).cloned())
+    }
+
+    async fn advance(
+        &self,
+        url: &str,
+        from: Option<&Pinned>,
+        to: &Pinned,
+        _evidence: &[u8],
+    ) -> Result<(), PinError> {
+        let mut at = held(&self.at)?;
+        if at.get(&to.pg) != from {
+            return Err(PinError::Moved {
+                url: url.to_owned(),
+            });
+        }
+        at.insert(to.pg.clone(), to.clone());
+        held(&self.urls)?.insert(url.to_owned(), to.pg.clone());
+        Ok(())
+    }
+
+    async fn forget(&self, url: &str) -> Result<(), PinError> {
+        held(&self.urls)?.remove(url);
+        Ok(())
+    }
+
+    async fn cutoff(&self, tmb: &coz::Thumbprint) -> Result<Option<Cutoff>, PinError> {
+        Ok(held(&self.deaths)?.get(&tmb.to_b64()).copied())
+    }
+
+    async fn note_death(
+        &self,
+        tmb: &coz::Thumbprint,
+        cutoff: Cutoff,
+        _envelope: &[u8],
+    ) -> Result<(), PinError> {
+        let mut deaths = held(&self.deaths)?;
+        let kept = deaths.entry(tmb.to_b64()).or_insert(cutoff);
+        *kept = kept.earliest(cutoff);
+        Ok(())
+    }
+
+    async fn accepted(&self, pg: &cyphr::PrincipalGenesis) -> Result<Vec<Resync>, PinError> {
+        Ok(held(&self.proofs)?.get(pg).cloned().unwrap_or_default())
+    }
+
+    async fn accept(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+        proof: &Resync,
+        _envelope: &[u8],
+        _key: &cyphr::Key,
+    ) -> Result<(), PinError> {
+        let mut proofs = held(&self.proofs)?;
+        let kept = proofs.entry(pg.clone()).or_default();
+        if !kept.contains(proof) {
+            kept.push(proof.clone());
+        }
+        Ok(())
+    }
+}
 
 const USAGE: &str = "usage: relying_party --server <URL> [--audience <NAME>]\n\nSigns a fresh \
                      in-memory principal in to a relying party that pulls its chain from the \
@@ -105,10 +196,17 @@ async fn run(server: &str, audience: &str) -> Result<(), String> {
         session_ttl: Duration::from_secs(cyphr_net::login::DEFAULT_SESSION_TTL_SECS.unsigned_abs()),
     };
     let mut rp = RelyingParty::new(&pg, Anchor::GenesisKey(genesis), config, system_clock);
-    rp.refresh(&[PullPeer {
-        name: server,
-        connector: &http,
-    }])
+    let pins = DemoStore::default();
+    let peer = pin(&PeerAddr(server.to_owned()), &http, &pins, system_clock)
+        .await
+        .map_err(|e| format!("pin: {e}"))?;
+    rp.refresh(
+        &[PinnedPeer {
+            peer: &peer,
+            connector: &http,
+        }],
+        &pins,
+    )
     .await;
 
     let challenge = rp.challenge().map_err(|e| e.to_string())?;

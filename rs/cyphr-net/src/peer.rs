@@ -33,8 +33,11 @@
 use std::collections::BTreeMap;
 
 use cyphr::eml::MemoryStorage;
+use cyphr::parsed_coz::CozHeader;
 use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{Bundle, BundleId, WireBundle, WireError, replay_held};
+use cyphr::revoke::Cutoff;
+use cyphr::state::TaggedDigest;
 use cyphr::{Key, Principal, PrincipalGenesis};
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -158,6 +161,30 @@ pub enum PeerFailure {
     /// The tip's envelope or signature was refused.
     #[error("tip: {0}")]
     Tip(PatchFailure),
+    /// Two URLs of one principal were offered in a pull: the second is not
+    /// a second witness.
+    #[error("peer {dropped} is {pg}, already in this pull as {kept}")]
+    SamePrincipal {
+        /// The principal both URLs are pinned to.
+        pg: PrincipalGenesis,
+        /// The URL that stands.
+        kept: String,
+        /// The URL refused.
+        dropped: String,
+    },
+    /// The pin refused the peer: its position, its identity, a statement's
+    /// date, or the store.
+    #[error("pin: {0}")]
+    Pin(#[from] crate::gossip::PinError),
+    /// The peer signed a tip naming a commit that its own served chain
+    /// does not hold at that position.
+    #[error("the peer's signed tip names {commit_id} at {sequence}, which its chain does not hold")]
+    TipNotInChain {
+        /// The position the signed tip names.
+        sequence: u64,
+        /// The commit id the signed tip names there.
+        commit_id: String,
+    },
 }
 
 /// How much a peer may make the client fetch and replay.
@@ -315,7 +342,7 @@ impl PeerChain {
     /// (`now`, or unknown) is not before the key's cutoff.
     fn refuse_dead(&self, tmb: &coz::Thumbprint, now: Option<i64>) -> Result<(), PeerFailure> {
         match self.dead.get(&tmb.to_b64()) {
-            Some(cutoff) if now.is_none_or(|n| n >= *cutoff) => {
+            Some(cutoff) if Cutoff(*cutoff).stops(now) => {
                 Err(PeerFailure::KeyRevoked { tmb: tmb.to_b64() })
             },
             _ => Ok(()),
@@ -338,6 +365,63 @@ impl PeerChain {
         &self.pg
     }
 
+    /// The key of the held chain that may sign for the peer principal now:
+    /// the core's own answer ([`Principal::authorize`]) at this chain's
+    /// clock, and no verified naked revoke whose cutoff stops the verifier's
+    /// clock ([`Cutoff::stops`]). A peer's statement is live, asked for and
+    /// judged now, so the date it states never decides (SPEC 6.4, 15.9).
+    pub(crate) fn signing_key(&self, tmb: &coz::Thumbprint) -> Result<&Key, PeerFailure> {
+        self.refuse_dead(tmb, Some((self.clock)()))?;
+        let chain = self.chain()?;
+        // A bare pin holds only the genesis key and no genesis commit, so
+        // the core has no history to authorize from yet.
+        let key = if self.followed {
+            chain.authorize(tmb, (self.clock)()).ok()
+        } else {
+            chain.active_keys().find(|k| k.tmb() == tmb)
+        };
+        key.ok_or_else(|| PeerFailure::KeyNotActive { tmb: tmb.to_b64() })
+    }
+
+    /// Verify a signed statement of the peer: its signer must be a key the
+    /// held chain lets sign ([`signing_key`](Self::signing_key)) and the
+    /// statement must name that key and verify under it, by the core's one
+    /// signature rule. Returns the signer and the date it states, if any.
+    pub(crate) fn verify_statement(
+        &self,
+        coz: &coz::CozJson,
+    ) -> Result<(coz::Thumbprint, Option<i64>), PeerFailure> {
+        let refused = || PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned);
+        let pay: coz::Pay = serde_json::from_value(coz.pay.clone()).map_err(|_| refused())?;
+        let tmb = pay.tmb.ok_or_else(refused)?;
+        let key = self.signing_key(&tmb)?;
+        let bytes = serde_json::to_vec(&coz.pay).map_err(|_| refused())?;
+        cyphr::parsed_coz::verify_signed(&bytes, &coz.sig, key)
+            .map(drop)
+            .map_err(|_| refused())?;
+        Ok((tmb, pay.now))
+    }
+
+    /// Every key the held chain ever held, once each.
+    pub(crate) fn ever_held_keys(&self) -> Vec<TaggedDigest> {
+        self.chain()
+            .map_or_else(|_| Vec::new(), |c| c.ever_held_tagged())
+    }
+
+    /// How many commits the held chain has.
+    pub(crate) fn height(&self) -> u64 {
+        self.chain().map_or(0, |chain| chain.commit_count() as u64)
+    }
+
+    /// The Principal Root after the commit at `position`.
+    pub(crate) fn pr_at(&self, position: u64) -> Option<cyphr::PrincipalRoot> {
+        let index = usize::try_from(position).ok()?;
+        self.chain()
+            .ok()?
+            .commit_at(index)
+            .map(|commit| commit.pr().clone())
+    }
+
     /// The held chain's ACTIVE key with thumbprint `tmb`, for a transport
     /// or sign-on layer that verifies a statement of its own against the
     /// peer chain without HTTP. Judged against the held snapshot, like every
@@ -350,11 +434,7 @@ impl PeerChain {
     /// [`PeerFailure::KeyRevoked`] when it has a verified naked revoke;
     /// [`PeerFailure::PinMismatch`] for a refused pin.
     pub fn active_key(&self, tmb: &coz::Thumbprint) -> Result<&Key, PeerFailure> {
-        self.refuse_dead(tmb, None)?;
-        self.chain()?
-            .active_keys()
-            .find(|k| k.tmb() == tmb)
-            .ok_or_else(|| PeerFailure::KeyNotActive { tmb: tmb.to_b64() })
+        self.signing_key(tmb)
     }
 
     /// How far the held chain reaches: its commit count and tip PR.
@@ -492,7 +572,7 @@ impl PeerChain {
         body: &Value,
         principal_id: &PrincipalGenesis,
     ) -> Result<TipReport, PeerFailure> {
-        let chain = self.chain()?;
+        self.chain()?;
         let found = body.get("v").and_then(Value::as_u64).unwrap_or(0);
         if found != ENVELOPE_VERSION {
             return Err(PeerFailure::Tip(PatchFailure::UnsupportedVersion {
@@ -506,14 +586,10 @@ impl PeerChain {
         else {
             return Err(PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned));
         };
-        let tmb =
-            claimed_tmb(&coz).ok_or(PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned))?;
-        self.refuse_dead(&tmb, coz.pay["now"].as_i64())?;
-        // ACTIVE keys only: `get_key` also returns revoked ones.
-        let key = chain
-            .active_keys()
-            .find(|k| k.tmb() == &tmb)
-            .ok_or_else(|| PeerFailure::KeyNotActive { tmb: tmb.to_b64() })?;
+        let header = CozHeader::parse(&coz.pay)
+            .map_err(|_| PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned))?;
+        let tmb = header.tmb;
+        let key = self.signing_key(&tmb)?;
         let authority = PeerKey {
             alg: key.alg().to_string(),
             pub_key: key.pub_key().to_vec(),
@@ -568,12 +644,6 @@ impl PeerChain {
         self.follow(connector).await?;
         self.verify_tip(body, principal_id)
     }
-}
-
-fn claimed_tmb(coz: &coz::CozJson) -> Option<coz::Thumbprint> {
-    cyphr::parsed_coz::CozHeader::parse(&coz.pay)
-        .ok()
-        .map(|header| header.tmb)
 }
 
 /// Why a fetched entry did not replay: its wire form is malformed, or the

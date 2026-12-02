@@ -359,7 +359,9 @@ async fn responder_statement(state: &AppState, h: &[u8]) -> Result<Vec<u8>, Sess
         .map_err(|e| SessionError::Sign(e.to_string()))?;
     // A backend that signs badly would hand every client a refusal; catch
     // it here, where the cause is named.
-    if coz::verify_json(&pay, &sig, alg, pub_key) != Some(true) {
+    let verifies = crate::receipt::signer_key(signer.as_ref())
+        .is_some_and(|key| cyphr::parsed_coz::verify_signed(&pay, &sig, &key).is_ok());
+    if !verifies {
         return Err(sign_err(
             "the signature does not verify under the signing key",
         ));
@@ -411,12 +413,12 @@ async fn authorize_initiator(
             .get_key(statement.tmb())
             .ok_or(SessionError::Initiator("the key is not the principal's"))?;
         statement.verify(key)?;
-        if !principal.is_key_active(statement.tmb()) {
-            return Err(SessionError::Initiator("the key is not active"));
-        }
-        if principal.lifecycle_state() != cyphr::lifecycle::LifecycleState::Active {
-            return Err(SessionError::Initiator("the principal is not active"));
-        }
+        principal
+            .authorize(statement.tmb(), crate::auth::server_now())
+            .map_err(|_| SessionError::Initiator("the key is not active"))?;
+        principal
+            .require_active()
+            .map_err(|_| SessionError::Initiator("the principal is not active"))?;
     } else {
         // No chain: only a Level 1 principal, whose id is its key's
         // thumbprint, can prove itself, by the key it brings.

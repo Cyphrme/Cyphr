@@ -44,26 +44,40 @@
 //! blind to data actions that move no head as the pull step is; that is
 //! the open action question (GitHub #211), not something the gate adds.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use coz::Thumbprint;
 use cyphr::PrincipalGenesis;
 use cyphr::principal::system_clock;
+use cyphr::state::TaggedDigest;
+use cyphr_net::gossip::PinError;
 use cyphr_net::{
-    BindingPolicy, ChainSource, Connector, HttpConnector, PatchEntry, PatchFailure, PatchRequest,
-    PeerKey, PullPeer, Record, TipReport, branch_bundles, fetch_patch, fetch_patch_keyed,
-    fetch_resyncs, fetch_tip_body, peer_heads, pull, statement_signer, verified_revokes,
-    verify_authenticated_envelope, verify_held_envelope,
+    Attested, ChainSource, Connector, HttpConnector, PatchEntry, PeerAddr, PeerHeads, PinnedPeer,
+    Record, branch_bundles, fetch_resyncs, peer_heads, peer_patch, pin, pull, verified_revokes,
 };
 use cyphr_storage::engine::{PulledOffer, ResyncOffer};
 use cyphr_storage::index::Indexer as _;
 use tracing::{debug, error, info, warn};
 
 use crate::AppState;
+
+mod store;
+
+pub use store::EngineStore;
+
+/// The server's verifier state: the engine it stores its principals in.
+type ServerStore = EngineStore<
+    cyphr_blob_fjall::FjallBlobStore,
+    cyphr_index_fjall::FjallIndexer,
+    cyphr_blob_fjall::storage_fjall::FjallStorage,
+>;
+
+fn server_store(state: &AppState) -> ServerStore {
+    EngineStore::new(Arc::clone(&state.engine))
+}
 
 /// Why one principal's gossip round could not run.
 #[derive(Debug, thiserror::Error)]
@@ -74,30 +88,24 @@ enum RoundError {
     Replay(#[from] cyphr_net::PeerFailure),
     #[error("the principal holds no commits")]
     Empty,
+    #[error("the verifier's store: {0}")]
+    Pin(#[from] PinError),
 }
 
-/// One configured peer: how it is dialled and, when the operator named it,
-/// the Principal Genesis of its server principal, whose chain holds the keys
-/// its signed tip reports are checked against.
+/// One configured peer: its URL, which names it in logs and reports and is
+/// what it is pinned by, and the carrier to it.
 pub struct Peer {
-    /// The peer's configured URL, which names it in logs and reports.
+    /// The peer's configured URL.
     pub name: String,
     /// The carrier to it.
     pub connector: HttpConnector,
-    /// The PG of the peer's server principal; `None` means its reports are
-    /// not checked (R4: a verifier decides whose claims to accept).
-    pub pg: Option<PrincipalGenesis>,
 }
 
 impl Peer {
-    /// A peer whose reports are not checked: no server principal named.
+    /// A peer at `name`, reached over `connector`.
     #[must_use]
     pub fn new(name: String, connector: HttpConnector) -> Self {
-        Self {
-            name,
-            connector,
-            pg: None,
-        }
+        Self { name, connector }
     }
 }
 
@@ -111,22 +119,61 @@ pub fn peers_of(state: &AppState) -> Vec<Peer> {
         .gossip
         .peers
         .iter()
-        .filter_map(|entry| {
+        .filter_map(|url| {
             match HttpConnector::with_client(
                 state.http_client.clone(),
-                entry.url(),
+                url,
                 config.allow_cleartext_upstream,
             ) {
-                Ok(connector) => Some(Peer {
-                    name: entry.url().to_owned(),
-                    connector,
-                    pg: entry.pg().cloned(),
-                }),
+                Ok(connector) => Some(Peer::new(url.clone(), connector)),
                 Err(err) => {
-                    warn!(peer = %entry.url(), %err, "gossip peer refused; not dialled");
+                    warn!(peer = %url, %err, "gossip peer refused; not dialled");
                     None
                 },
             }
+        })
+        .collect()
+}
+
+/// A configured peer that was pinned this round.
+struct Pinned<'a> {
+    peer: cyphr_net::Peer,
+    connector: &'a HttpConnector,
+}
+
+/// Pin every configured peer: the principal each URL answers `/server` as,
+/// recorded in the engine on first use and held to on every later one. A
+/// peer that cannot be pinned (keyless, unreachable, its identity changed,
+/// its chain rolled back) is refused for the round and logged at error
+/// level, naming the URL; nothing is taken from it.
+async fn pin_peers<'a>(state: &AppState, peers: &'a [Peer]) -> Vec<Pinned<'a>> {
+    let store = server_store(state);
+    let mut pinned = Vec::with_capacity(peers.len());
+    for entry in peers {
+        match pin(
+            &PeerAddr(entry.name.clone()),
+            &entry.connector,
+            &store,
+            system_clock,
+        )
+        .await
+        {
+            Ok(peer) => pinned.push(Pinned {
+                peer,
+                connector: &entry.connector,
+            }),
+            Err(err) => error!(peer = %entry.name, %err, "gossip: peer refused for the round"),
+        }
+    }
+    pinned
+}
+
+fn pull_peers<'a>(pinned: &'a [Pinned<'a>]) -> Vec<PinnedPeer<'a, HttpConnector>> {
+    pinned
+        .iter()
+        .map(|p| PinnedPeer {
+            peer: &p.peer,
+            connector: p.connector,
         })
         .collect()
 }
@@ -153,27 +200,60 @@ pub fn spawn(state: &Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
     }))
 }
 
+/// Principals whose revoke-probe keys the gate remembers: a bound, so what
+/// it keeps does not grow with what the server stores. A principal past it
+/// is read again from the engine's state, as after a restart.
+const KEY_MEMO_CAPACITY: usize = 1024;
+
 /// What the gate keeps between rounds: for each principal, the active keys
 /// of the chain at the tip commit last opened. A naked revoke moves no
 /// head, so a skipped round still asks every peer about these keys
 /// without opening a record to learn them. The set is a function of the
 /// tip commit id alone; it only ever lets a round skip work, is never
-/// persisted, and after a restart is read again from the engine's state.
+/// persisted, is bounded ([`KEY_MEMO_CAPACITY`], oldest out first), and
+/// after a restart is read again from the engine's state.
 #[derive(Default)]
 pub struct Gossip {
-    keys: HashMap<PrincipalGenesis, KeyMemo>,
+    keys: KeyMemos,
+}
+
+#[derive(Default)]
+struct KeyMemos {
+    by_principal: HashMap<PrincipalGenesis, KeyMemo>,
+    oldest_first: VecDeque<PrincipalGenesis>,
+}
+
+impl KeyMemos {
+    fn get(&self, id: &PrincipalGenesis) -> Option<&KeyMemo> {
+        self.by_principal.get(id)
+    }
+
+    fn insert(&mut self, id: PrincipalGenesis, memo: KeyMemo) {
+        if self.by_principal.insert(id.clone(), memo).is_none() {
+            self.oldest_first.push_back(id);
+        }
+        while self.by_principal.len() > KEY_MEMO_CAPACITY {
+            match self.oldest_first.pop_front() {
+                Some(oldest) => {
+                    self.by_principal.remove(&oldest);
+                },
+                None => break,
+            }
+        }
+    }
 }
 
 struct KeyMemo {
     tip: String,
-    keys: Vec<Thumbprint>,
+    keys: Vec<TaggedDigest>,
 }
 
 impl Gossip {
-    /// One gossip round: pull every held principal from every peer, and
-    /// skip the pull (not the revoke probe) of a principal every peer is
-    /// idle on.
+    /// One gossip round: pin every peer, pull every held principal from
+    /// the peers that pinned, and skip the pull (not the revoke probe) of
+    /// a principal every peer is idle on.
     pub async fn round(&mut self, state: &Arc<AppState>, peers: &[Peer]) {
+        let pinned = pin_peers(state, peers).await;
         let principals = match state.engine.indexer().list_principals().await {
             Ok(principals) => principals,
             Err(err) => {
@@ -183,14 +263,12 @@ impl Gossip {
         };
         for summary in principals {
             let id = &summary.principal_id;
-            if let Some(keys) = self.idle_keys(state, peers, id).await {
-                probe_revokes(state, peers, &keys).await;
+            if let Some(keys) = self.idle_keys(state, &pinned, id).await {
+                probe_revokes(state, &pinned, &keys).await;
                 continue;
             }
-            match round_principal(state, peers, id).await {
-                Ok(memo) => {
-                    self.keys.insert(id.clone(), memo);
-                },
+            match round_principal(state, &pinned, id).await {
+                Ok(memo) => self.keys.insert(id.clone(), memo),
                 Err(err) => warn!(principal = %id, %err, "gossip: round skipped"),
             }
         }
@@ -206,9 +284,9 @@ impl Gossip {
     async fn idle_keys(
         &self,
         state: &Arc<AppState>,
-        peers: &[Peer],
+        pinned: &[Pinned<'_>],
         principal_id: &PrincipalGenesis,
-    ) -> Option<Vec<Thumbprint>> {
+    ) -> Option<Vec<TaggedDigest>> {
         let tip = state.engine.get_tip(principal_id).await.ok()??;
         let ours = state.engine.assess(principal_id).await.ok()?;
         if ours.consensus == cyphr_storage::engine::Consensus::Error {
@@ -218,11 +296,14 @@ impl Gossip {
             .keys
             .get(principal_id)
             .filter(|m| m.tip == tip.commit_id)?;
-        for Peer { connector, .. } in peers {
-            let Ok(heads) = peer_heads(connector, principal_id).await else {
+        let store = server_store(state);
+        for peer in pull_peers(pinned) {
+            let Ok(heads) = peer_heads(&peer, principal_id, &store, system_clock).await else {
                 return None;
             };
-            let Some(heads) = heads else { continue };
+            let Some(Attested { value: heads, .. }) = heads else {
+                continue;
+            };
             // A peer that lists more heads than this server reads Error where it
             // does not: a proof moved its verdict and no head.
             if heads.tips().count() > ours.heads.len() {
@@ -241,7 +322,12 @@ impl Gossip {
         // A key revoked since the memo was read is no longer worth asking about.
         let mut live = Vec::with_capacity(memo.keys.len());
         for tmb in &memo.keys {
-            if !state.engine.is_revoked(&tmb.to_b64()).await.ok()? {
+            if !state
+                .engine
+                .is_revoked(&coz::Thumbprint::from_bytes(tmb.as_bytes().to_vec()).to_b64())
+                .await
+                .ok()?
+            {
                 live.push(tmb.clone());
             }
         }
@@ -251,18 +337,15 @@ impl Gossip {
 
 /// Ask every peer for the naked revokes of `keys`, as a full pull's last
 /// step does, and record what verified.
-async fn probe_revokes(state: &Arc<AppState>, peers: &[Peer], keys: &[Thumbprint]) {
+async fn probe_revokes(state: &Arc<AppState>, pinned: &[Pinned<'_>], keys: &[TaggedDigest]) {
     let mut seen = BTreeSet::new();
     let mut revoked = Vec::new();
-    for Peer {
-        name, connector, ..
-    } in peers
-    {
-        match verified_revokes(connector, name, keys).await {
+    for Pinned { peer, connector } in pinned {
+        match verified_revokes(*connector, &peer.url, keys).await {
             Ok((found, _rejected)) => {
                 revoked.extend(found.into_iter().filter(|r| seen.insert(r.tmb.to_b64())));
             },
-            Err(err) => debug!(peer = %name, %err, "gossip: revoke probe failed"),
+            Err(err) => debug!(peer = %peer.url, %err, "gossip: revoke probe failed"),
         }
     }
     record_revokes(state, &revoked).await;
@@ -329,53 +412,29 @@ fn patch_entries(stored: &cyphr_storage::engine::PatchResponse) -> Vec<PatchEntr
 
 async fn round_principal(
     state: &Arc<AppState>,
-    peers: &[Peer],
+    pinned: &[Pinned<'_>],
     principal_id: &PrincipalGenesis,
 ) -> Result<KeyMemo, RoundError> {
+    let store = server_store(state);
     let mut record = open_record(state, principal_id).await?;
     let tip = record.tip().ok_or(RoundError::Empty)?;
     // The engine's verified revokes are not part of the state the record
-    // resumed over: a key it already holds dead is not asked about again.
-    let held = record
-        .principal()
-        .map_or_else(Vec::new, |p| p.ever_held_keys());
-    for tmb in &held {
-        if state.engine.is_revoked(&tmb.to_b64()).await? {
-            record.note_revoked(tmb);
-        }
-    }
+    // resumed over: its keys' cutoffs are read from the store first, so a
+    // key the engine already holds dead is not asked about again and does
+    // not authorize.
+    record.load_cutoffs(&store).await?;
     let memo = KeyMemo {
         tip: tip.commit_id,
         keys: record.unrevoked_keys(),
     };
     let mark = record.log_len();
 
-    // A peer with a configured server principal is asked for its signed tip
-    // report first, and checked against the keys of that principal's chain;
-    // one whose report does not verify is refused for the round, and nothing
-    // from it is applied.
-    let mut attested: Vec<(&Peer, Attested)> = Vec::new();
-    let mut usable: Vec<&Peer> = Vec::new();
-    for peer in peers {
-        match verify_peer_tip(state, peer, principal_id).await {
-            Ok(Some(report)) => {
-                attested.push((peer, report));
-                usable.push(peer);
-            },
-            Ok(None) => usable.push(peer),
-            Err(why) => {
-                warn!(principal = %principal_id, peer = %peer.name, %why, "gossip: peer refused");
-            },
-        }
-    }
-    let dialled: Vec<PullPeer<'_, HttpConnector>> = usable
-        .iter()
-        .map(|peer| PullPeer {
-            name: &peer.name,
-            connector: &peer.connector,
-        })
-        .collect();
-    let report = pull(&mut record, &dialled).await;
+    // Every peer is pinned, and every answer it gives that a verdict reads
+    // is a statement its principal signed: a peer whose answer does not
+    // verify is refused for the round by the pull itself, and nothing from
+    // it is applied.
+    let dialled = pull_peers(pinned);
+    let report = pull(&mut record, &dialled, &store).await;
     for outcome in &report.peers {
         debug!(principal = %principal_id, peer = %outcome.peer, standing = ?outcome.standing, "gossip: pulled");
     }
@@ -391,12 +450,10 @@ async fn round_principal(
     // The engine refuses a rival as a tip but retains it as a branch (I2: a
     // fork is evidence, never merged), and accepts a forked peer's later
     // commits only if they verify (SPEC 15.8).
-    let offered = branch_bundles(&record, &report, &dialled).await;
+    let offered = branch_bundles(&record, &report, &dialled, &store).await;
     let mut served = Vec::new();
-    for peer in &usable {
-        if let Some(offer) =
-            peer_resync_offer(state, &peer.name, &peer.connector, principal_id).await
-        {
+    for peer in &dialled {
+        if let Some(offer) = peer_resync_offer(state, peer, principal_id).await {
             served.push(offer);
         }
     }
@@ -445,40 +502,6 @@ async fn round_principal(
             Err(err) => refused(principal_id, err, "resync proof answered"),
         }
     }
-    // The tip check proper: what this node now holds must be what the peer
-    // signed. A peer whose report this node does not reach after applying
-    // what verified is asked for its branches and evidence, which the engine
-    // keeps if they verify (I2: a fork is evidence, never merged).
-    for (peer, attestation) in &attested {
-        let matches = match attestation {
-            Attested::Tip(report) => tip_matches_report(
-                state
-                    .engine
-                    .get_tip(principal_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .as_ref(),
-                report,
-            ),
-            Attested::Held(held) => {
-                let mut all = true;
-                for head in &held.heads {
-                    all &= state
-                        .engine
-                        .holds_commit(principal_id, &head.commit_id.to_string())
-                        .await
-                        .unwrap_or(false);
-                }
-                all
-            },
-        };
-        if matches {
-            continue;
-        }
-        warn!(principal = %principal_id, peer = %peer.name, "gossip: this node does not hold what the peer attests");
-        offer_peer_branches(state, peer, principal_id).await;
-    }
     state.metrics.gossip_replayed(record.replayed());
     Ok(memo)
 }
@@ -508,35 +531,29 @@ pub(crate) async fn fresh_resyncs<C: Connector>(
         .collect();
     served
         .into_iter()
-        .filter(|coz| {
-            coz["pay"]["id"]
-                .as_str()
-                .is_some_and(|id| !held.contains(id))
-        })
+        .filter(|coz| cyphr::resync::parse_resync(coz).is_ok_and(|proof| !held.contains(&proof.id)))
         .collect()
 }
 
-/// Fetch `connector`'s peer's resync proofs for `principal_id` and, when it
-/// holds any this server lacks, its chain: what the engine is offered
+/// Fetch the pinned `peer`'s resync proofs for `principal_id` and, when it
+/// holds any this server lacks, its chain as its principal signed it: what
+/// the engine is offered
 /// ([`StorageEngine::ingest_pulled`](cyphr_storage::engine::StorageEngine::ingest_pulled)).
+/// The engine verifies the proofs and the commits itself.
 async fn peer_resync_offer(
     state: &AppState,
-    peer: &str,
-    connector: &HttpConnector,
+    peer: &PinnedPeer<'_, HttpConnector>,
     principal_id: &PrincipalGenesis,
 ) -> Option<(Vec<serde_json::Value>, Vec<cyphr::replay::WireBundle>)> {
-    let pops = fresh_resyncs(state, peer, connector, principal_id).await;
+    let pops = fresh_resyncs(state, &peer.peer.url, peer.connector, principal_id).await;
     if pops.is_empty() {
         return None;
     }
-    let request = PatchRequest {
-        principal_id,
-        anchor: None,
-    };
-    let patch = match fetch_patch(connector, &request, BindingPolicy::NotRequired, None).await {
+    let patch = match peer_patch(peer, principal_id, None, &server_store(state), system_clock).await
+    {
         Ok(patch) => patch,
         Err(err) => {
-            debug!(%peer, %err, "gossip: chain for a resync proof not fetched");
+            debug!(peer = %peer.peer.url, %err, "gossip: chain for a resync proof not fetched");
             return None;
         },
     };
@@ -578,219 +595,23 @@ pub(crate) async fn record_revokes(state: &AppState, revoked: &[cyphr_net::Revok
 // The ingest core's other half: fetch a principal from a peer, check it
 // ========================================================================
 
-/// The key of `peer`'s server principal that signed a statement, from the
-/// chain this node holds of it.
-async fn peer_key(state: &AppState, pg: &PrincipalGenesis, tmb: &Thumbprint) -> Option<PeerKey> {
-    let chain = state.engine.at_tip(pg).await.ok()??;
-    chain
-        .active_keys()
-        .find(|k| k.tmb() == tmb)
-        .map(|k| PeerKey {
-            alg: k.alg().to_string(),
-            pub_key: k.pub_key().to_vec(),
-        })
-}
-
-/// Make sure this node holds `peer`'s server principal `pg`, fetching it
-/// from the peer through the same core as any other principal.
-async fn ensure_peer_chain(
-    state: &Arc<AppState>,
-    peer: &Peer,
-    pg: &PrincipalGenesis,
-) -> Result<(), String> {
-    if state
-        .engine
-        .get_tip(pg)
-        .await
-        .map_err(|e| e.to_string())?
-        .is_some()
-    {
-        return Ok(());
-    }
-    let request = PatchRequest {
-        principal_id: pg,
-        anchor: None,
-    };
-    let patch = fetch_patch(&peer.connector, &request, BindingPolicy::NotRequired, None)
-        .await
-        .map_err(|e| e.to_string())?;
-    apply_fetched(state, peer, pg, patch).await?;
-    Ok(())
-}
-
-/// The peer's signed tip report for `principal_id`, verified against a key
-/// active in the held chain of the peer's server principal. `Ok(None)` when
-/// the peer has no `pg` (no check), holds nothing for the principal, or is
-/// in Error (its statement names heads, not a tip). Until the chain is held,
-/// and if the signing key is not in it even after one more fetch (a
-/// rotation), the answer is an error: the peer is refused, not trusted.
-async fn verify_peer_tip(
-    state: &Arc<AppState>,
-    peer: &Peer,
-    principal_id: &PrincipalGenesis,
-) -> Result<Option<Attested>, String> {
-    let Some(pg) = peer.pg.as_ref() else {
-        return Ok(None);
-    };
-    if pg == principal_id {
-        return Ok(None);
-    }
-    ensure_peer_chain(state, peer, pg).await?;
-    let body = match fetch_tip_body(&peer.connector, principal_id).await {
-        Ok(body) => body,
-        Err(PatchFailure::NonSuccess(404)) => return Ok(None),
-        Err(err) => return Err(err.to_string()),
-    };
-    let value: serde_json::Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-    let in_error = value["payload"]["state"] == "error";
-    let tmb = statement_signer(&body).ok_or("the tip is not signed")?;
-    let mut key = peer_key(state, pg, &tmb).await;
-    if key.is_none() {
-        // The peer may have rotated: follow its chain once more.
-        let _ = Box::pin(round_principal(state, std::slice::from_ref(peer), pg)).await;
-        key = peer_key(state, pg, &tmb).await;
-    }
-    let key = key.ok_or("its signing key is not active in its server principal")?;
-    if in_error {
-        // A peer in Error attests heads, not a tip.
-        return verify_held_envelope(&value, &key, principal_id)
-            .map(|held| Some(Attested::Held(held)))
-            .map_err(|e| e.to_string());
-    }
-    verify_authenticated_envelope(&value, &key, principal_id)
-        .map(|report| Some(Attested::Tip(report)))
-        .map_err(|e| e.to_string())
-}
-
-/// What a peer's verified signed statement attests: a tip, or, in Error, its
-/// heads.
-enum Attested {
-    Tip(TipReport),
-    Held(cyphr_net::HeldReport),
-}
-
-/// Whether the tip this node holds is the one `report` attests. `report`'s
-/// `sequence` is the attested commit's 0-indexed position, one below the
-/// held commit count.
-fn tip_matches_report(
-    resulting: Option<&cyphr_storage::index::TipState>,
-    report: &TipReport,
-) -> bool {
-    let Some(tip) = resulting else {
-        return false;
-    };
-    if tip.commit_count == 0 || tip.commit_count - 1 != report.sequence {
-        return false;
-    }
-    if tip.commit_id != report.commit_id.to_string() {
-        return false;
-    }
-    if tip.pr != report.roots.pr.to_string()
-        || tip.sr != report.roots.sr.as_ref().map(ToString::to_string)
-        || tip.ar != report.roots.ar.as_ref().map(ToString::to_string)
-    {
-        return false;
-    }
-    let report_cr = report.roots.cr.as_ref().map(ToString::to_string);
-    tip.cr == report_cr.unwrap_or_default()
-}
-
-/// Ask `peer` for its branches and offer what comes back to the engine.
-async fn offer_peer_branches(state: &Arc<AppState>, peer: &Peer, principal_id: &PrincipalGenesis) {
-    let request = PatchRequest {
-        principal_id,
-        anchor: None,
-    };
-    let Ok(patch) = fetch_patch(&peer.connector, &request, BindingPolicy::NotRequired, None).await
-    else {
-        return;
-    };
-    let branches: Vec<cyphr::replay::WireBundle> = patch
-        .fork
-        .iter()
-        .flat_map(|f| &f.branches)
-        .flat_map(|b| &b.entries)
-        .filter_map(|e| e.bundle.clone().ok())
-        .collect();
-    let answers = state
-        .engine
-        .ingest_pulled(
-            principal_id,
-            &PulledOffer {
-                revokes: &[],
-                genesis: None,
-                commits: &[],
-                branches: &branches,
-                resyncs: &[],
-            },
-        )
-        .await;
-    for answer in &answers.branches {
-        if let Err(err) = &answer.result {
-            refused(principal_id, err, "gossip: peer branch answered");
-        }
-    }
-}
-
-/// Fetch `principal_id` from `peer` and apply it: the whole chain from
-/// genesis, for a principal this node holds nothing of, so there is no
-/// record to resume. The engine binds the id to the genesis the first
-/// commit discloses, as it does for a push. With `peer.pg` configured the
-/// patch's signed statement must verify under a key of the held chain of
-/// that principal, strictly before any entry is decoded, and the tip it
-/// attests must be the one this node holds after applying.
+/// Fetch `principal_id` from the pinned `peer` and apply it: the whole
+/// chain from genesis, for a principal this node holds nothing of, so there
+/// is no record to resume. The patch's statement must be one the peer's
+/// principal signed, checked strictly before any entry is decoded. The
+/// engine binds the id to the genesis the first commit discloses, as it
+/// does for a push, and the tip the patch attests must be the one this node
+/// holds after applying.
 ///
 /// Returns the number of commits applied.
 async fn fetch_unheld(
     state: &Arc<AppState>,
-    peer: &Peer,
+    peer: &PinnedPeer<'_, HttpConnector>,
     principal_id: &PrincipalGenesis,
-    check: bool,
 ) -> Result<usize, String> {
-    let request = PatchRequest {
-        principal_id,
-        anchor: None,
-    };
-    let patch = match peer.pg.as_ref().filter(|pg| check && *pg != principal_id) {
-        None => fetch_patch(&peer.connector, &request, BindingPolicy::NotRequired, None).await,
-        Some(pg) => {
-            ensure_peer_chain(state, peer, pg).await?;
-            let mut chain = state.engine.at_tip(pg).await.map_err(|e| e.to_string())?;
-            let mut patch = None;
-            for attempt in 0..2 {
-                let held = chain.take();
-                let lookup = |tmb: &Thumbprint| {
-                    held.as_ref().and_then(|c| {
-                        c.active_keys().find(|k| k.tmb() == tmb).map(|k| PeerKey {
-                            alg: k.alg().to_string(),
-                            pub_key: k.pub_key().to_vec(),
-                        })
-                    })
-                };
-                match fetch_patch_keyed(
-                    &peer.connector,
-                    &request,
-                    BindingPolicy::NotRequired,
-                    lookup,
-                )
-                .await
-                {
-                    Err(PatchFailure::EnvelopeUnsignedOrMisSigned) if attempt == 0 => {
-                        // The peer may have rotated: follow its chain once more.
-                        let _ =
-                            Box::pin(round_principal(state, std::slice::from_ref(peer), pg)).await;
-                        chain = state.engine.at_tip(pg).await.map_err(|e| e.to_string())?;
-                    },
-                    other => {
-                        patch = Some(other);
-                        break;
-                    },
-                }
-            }
-            patch.unwrap_or(Err(PatchFailure::EnvelopeUnsignedOrMisSigned))
-        },
-    }
-    .map_err(|e| e.to_string())?;
+    let patch = peer_patch(peer, principal_id, None, &server_store(state), system_clock)
+        .await
+        .map_err(|e| e.to_string())?;
     apply_fetched(state, peer, principal_id, patch).await
 }
 
@@ -798,7 +619,7 @@ async fn fetch_unheld(
 /// the tip it attests against the one this node then holds.
 async fn apply_fetched(
     state: &Arc<AppState>,
-    peer: &Peer,
+    peer: &PinnedPeer<'_, HttpConnector>,
     principal_id: &PrincipalGenesis,
     patch: cyphr_net::VerifiedPatch,
 ) -> Result<usize, String> {
@@ -849,7 +670,7 @@ async fn apply_fetched(
     // The peer's verified revokes of the keys these commits name go to the
     // engine first, so its admission refuses what a dead key signed after
     // its death (SPEC 6.4).
-    let mut keys: Vec<Thumbprint> = Vec::new();
+    let mut keys: Vec<TaggedDigest> = Vec::new();
     for named in commits
         .iter()
         .chain(&branches)
@@ -860,14 +681,14 @@ async fn apply_fetched(
             keys.push(named);
         }
     }
-    match verified_revokes(&peer.connector, &peer.name, &keys).await {
+    match verified_revokes(peer.connector, &peer.peer.url, &keys).await {
         Ok((found, _)) => record_revokes(state, &found).await,
         Err(err) => debug!(principal = %principal_id, %err, "revokes not fetched"),
     }
 
     // Resync proofs: a fork the peer resolved by proof, which no commit
     // shows, resolves here before the tip is compared.
-    let pops = fresh_resyncs(state, &peer.name, &peer.connector, principal_id).await;
+    let pops = fresh_resyncs(state, &peer.peer.url, peer.connector, principal_id).await;
     let chain: Vec<cyphr::replay::WireBundle> = patch
         .entries
         .iter()
@@ -912,26 +733,41 @@ async fn apply_fetched(
     }
     // A peer in Error attests heads, not a tip: this node must hold every
     // one, or have the line to it held to the cap, bound to the bytes of
-    // its last entry (SPEC 15.7.1).
+    // its last entry (SPEC 15.7.1). The engine judges the binding.
     if let Some(held) = &patch.held {
         for head in &held.heads {
             let id = head.commit_id.to_string();
-            let held_now = state
-                .engine
-                .holds_commit(principal_id, &id)
-                .await
-                .map_err(|e| e.to_string())?;
-            if !head_is_bound(
-                state,
-                principal_id,
-                &head.commit_id,
-                held_now,
-                &branch_at,
-                &branches,
-                &cap_refused,
-            )
-            .await
-            {
+            let mut bound = false;
+            for (declared, positions) in &branch_at {
+                if *declared != id {
+                    continue;
+                }
+                let line: Option<Vec<cyphr::state::TaggedDigest>> = positions
+                    .iter()
+                    .map(|&at| {
+                        branches
+                            .get(at)?
+                            .decode()
+                            .ok()?
+                            .commit_id(head.commit_id.alg())
+                    })
+                    .collect();
+                let Some(line) = line else { continue };
+                let refused_by_cap: Vec<bool> = positions
+                    .iter()
+                    .map(|at| cap_refused.contains(at))
+                    .collect();
+                if state
+                    .engine
+                    .head_is_bound(principal_id, &head.commit_id, &line, &refused_by_cap)
+                    .await
+                    .map_err(|e| e.to_string())?
+                {
+                    bound = true;
+                    break;
+                }
+            }
+            if !bound {
                 return Err(format!("a head of the peer is not held: {id}"));
             }
         }
@@ -942,7 +778,11 @@ async fn apply_fetched(
             .get_tip(principal_id)
             .await
             .map_err(|e| e.to_string())?;
-        if !tip_matches_report(resulting.as_ref(), report) {
+        let attested = resulting.as_ref().is_some_and(|tip| {
+            report.sequence.checked_add(1) == Some(tip.commit_count)
+                && tip.commit_id == report.commit_id.to_string()
+        });
+        if !attested {
             return Err(
                 "the resulting tip is not the one the peer attests: entries were withheld or \
                  substituted"
@@ -977,8 +817,8 @@ pub async fn fetch_from_peers(state: &Arc<AppState>, principal_id: &PrincipalGen
 
 /// [`fetch_from_peers`], answering why a peer was refused: the patch of a
 /// peer in Error, whose signed held statement attests heads, is applied and
-/// each head must be held, or bound to the capped line the peer served
-/// (`head_is_bound`); otherwise the peer is refused.
+/// each head must be held, or bound to the capped line the peer served (the
+/// engine's `head_is_bound`); otherwise the peer is refused.
 ///
 /// # Errors
 ///
@@ -988,27 +828,38 @@ pub async fn try_fetch_from_peers(
     principal_id: &PrincipalGenesis,
 ) -> Result<(), String> {
     let peers = peers_of(state);
+    let pinned = pin_peers(state, &peers).await;
+    let dialled = pull_peers(&pinned);
+    let store = server_store(state);
     let mut refusal = None;
     match state.engine.get_tip(principal_id).await {
         Ok(Some(_)) => {
-            if let Err(err) = round_principal(state, &peers, principal_id).await {
+            if let Err(err) = round_principal(state, &pinned, principal_id).await {
                 debug!(principal = %principal_id, %err, "fetch on read: round skipped");
             }
-            for peer in &peers {
-                if let Ok(Some(Attested::Held(_))) =
-                    verify_peer_tip(state, peer, principal_id).await
-                    && let Err(why) = fetch_unheld(state, peer, principal_id, true).await
-                {
+            for peer in &dialled {
+                // A peer that states a head this node still lacks after the
+                // round (one in Error, whose branches the caps hold) is
+                // fetched and bound.
+                let Ok(Some(Attested { value: heads, .. })) =
+                    peer_heads(peer, principal_id, &store, system_clock).await
+                else {
+                    continue;
+                };
+                if !lacks_a_head(state, principal_id, &heads).await {
+                    continue;
+                }
+                if let Err(why) = fetch_unheld(state, peer, principal_id).await {
                     refusal = Some(why);
                 }
             }
         },
         Ok(None) => {
-            for peer in &peers {
-                match fetch_unheld(state, peer, principal_id, true).await {
+            for peer in &dialled {
+                match fetch_unheld(state, peer, principal_id).await {
                     Ok(_) => return Ok(()),
                     Err(why) => {
-                        warn!(principal = %principal_id, peer = %peer.name, %why, "fetch on read: refused");
+                        warn!(principal = %principal_id, peer = %peer.peer.url, %why, "fetch on read: refused");
                         refusal = Some(why);
                     },
                 }
@@ -1019,99 +870,19 @@ pub async fn try_fetch_from_peers(
     refusal.map_or(Ok(()), Err)
 }
 
-/// Whether the attested head `head` is bound to a branch of the peer's
-/// patch. All of:
-/// 1. `head` is the commit id computed from the bytes of the last entry of one branch the peer
-///    names it the head of;
-/// 2. the entries of that branch this node holds chain: each held entry extends the held entry
-///    before it;
-/// 3. if this node does not hold `head`, it holds the branch to the cap (its first entry off its
-///    own chain, and the entry after it if there is one), and every entry past the cap is one it
-///    does not hold and answered by the cap (`BranchLimit` or `Errored`, in `cap_refused`).
-///
-/// What this does not check is that entries this node does not hold chain
-/// to each other: a commit's `pre` is bound only inside its arrow. Its harm
-/// is bounded: this node's own standing and fork point do not depend on it.
-async fn head_is_bound(
-    state: &Arc<AppState>,
+/// Whether the peer's stated `heads` name a commit this node does not hold.
+async fn lacks_a_head(
+    state: &AppState,
     principal_id: &PrincipalGenesis,
-    head: &cyphr::state::TaggedDigest,
-    head_held: bool,
-    branch_at: &[(String, Vec<usize>)],
-    bundles: &[cyphr::replay::WireBundle],
-    cap_refused: &std::collections::HashSet<usize>,
+    heads: &PeerHeads,
 ) -> bool {
-    let Ok(branches) = state.engine.list_branches(principal_id).await else {
-        return false;
-    };
-    let retained: std::collections::HashSet<&str> = branches
-        .iter()
-        .filter(|b| !b.canonical)
-        .map(|b| b.tip.as_str())
-        .collect();
-    let named = head.to_string();
-    for (declared, positions) in branch_at {
-        if *declared != named {
-            continue;
-        }
-        let ids: Vec<Option<String>> = positions
-            .iter()
-            .map(|&at| {
-                bundles
-                    .get(at)?
-                    .decode()
-                    .ok()?
-                    .commit_id(head.alg())
-                    .map(|d| d.to_string())
-            })
-            .collect();
-        if ids.last().and_then(Option::as_ref) != Some(&named) {
-            continue;
-        }
-        let mut held = Vec::with_capacity(ids.len());
-        for id in &ids {
-            held.push(match id {
-                Some(id) => state
-                    .engine
-                    .holds_commit(principal_id, id)
-                    .await
-                    .unwrap_or(false),
-                None => false,
-            });
-        }
-        let mut chained = true;
-        for i in 1..ids.len() {
-            if let (true, true, Some(prev), Some(next)) =
-                (held[i - 1], held[i], &ids[i - 1], &ids[i])
-                && state
-                    .engine
-                    .extends(principal_id, prev, next)
-                    .await
-                    .ok()
-                    .flatten()
-                    != Some(true)
-            {
-                chained = false;
-            }
-        }
-        if !chained {
-            continue;
-        }
-        if head_held {
-            return true;
-        }
-        let on_chain =
-            |i: usize| held[i] && ids[i].as_deref().is_some_and(|id| !retained.contains(id));
-        let Some(first_off) = (0..ids.len()).find(|&i| !on_chain(i)) else {
-            continue;
-        };
-        let cap = state.engine.branch_depth();
-        let line_held = held[first_off] && held.get(first_off + 1).is_none_or(|h| *h);
-        let past: Vec<usize> = (first_off + cap..ids.len()).collect();
-        let past_answered = past
-            .iter()
-            .all(|&i| !held[i] && cap_refused.contains(&positions[i]));
-        if line_held && !past.is_empty() && past_answered {
+    for head in heads.tips() {
+        if !state
+            .engine
+            .holds_commit(principal_id, head)
+            .await
+            .unwrap_or(false)
+        {
             return true;
         }
     }

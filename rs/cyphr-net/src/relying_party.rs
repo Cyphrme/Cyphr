@@ -7,7 +7,8 @@
 //! cannot tell the principal the relying party was pinned to from another
 //! opener's chain. It keeps the record current with [`RelyingParty::refresh`]
 //! (the pull step over peers it chose) and decides a login only from the
-//! key set that replay produced. No peer's statement is believed.
+//! key set that replay produced. A peer's statement is read only if the
+//! principal it was pinned as signed it, and only to decide what to fetch.
 //!
 //! Currency is the relying party's own: the **pull age**, how long ago its
 //! newest successful pull of the principal's chain finished, on its own
@@ -30,8 +31,10 @@ use cyphr::principal::Clock;
 use rand::RngCore;
 
 use crate::connector::{ChannelBinding, Connector};
+use crate::gossip::{
+    Anchor, PeerStanding, PinnedPeer, PullReport, Record, RecordTip, VerifierStore, pull,
+};
 use crate::login::{self, Issuer, LoginRequest, SignError, SpentChallenges, VerifyError};
-use crate::sync::{Anchor, PeerStanding, PullPeer, PullReport, Record, RecordTip, pull};
 
 /// How many commits off the record's chain a relying party keeps (rivals
 /// and the commits past them). It is the storage engine's `BRANCH_LIMIT`
@@ -134,6 +137,13 @@ pub enum Refusal {
     /// already redeemed, or expired.
     #[error("login challenge is unknown, used, or expired")]
     ChallengeInvalid,
+    /// A login that names no challenge is dated outside the window around
+    /// this relying party's clock (SPEC 17.2 Option B).
+    #[error("login is dated outside the window around this service's clock")]
+    OutsideWindow,
+    /// The same signed login was presented before, inside its window.
+    #[error("login was already presented")]
+    Replayed,
     /// The login's signature does not verify under the key set the
     /// relying party replayed (or names a key it does not hold).
     #[error("login signature does not verify under the replayed key set")]
@@ -252,6 +262,9 @@ pub struct RelyingParty {
     overflowed: bool,
     /// Challenges already redeemed, so each signs one login.
     spent: SpentChallenges,
+    /// Challenge-free logins already presented, each remembered until its
+    /// date leaves the window, so each signs one login.
+    spent_logins: SpentChallenges,
     sessions: BTreeMap<String, Held>,
 }
 
@@ -277,6 +290,7 @@ impl RelyingParty {
             unverified: std::collections::BTreeSet::new(),
             overflowed: false,
             spent: SpentChallenges::new(),
+            spent_logins: SpentChallenges::new(),
             sessions: BTreeMap::new(),
         }
     }
@@ -305,14 +319,18 @@ impl RelyingParty {
     /// age restarts only when some peer answered with a chain that replayed
     /// from the pin: peers that all fail (offline, or serving another
     /// opener's chain) leave the view as old as it was.
-    pub async fn refresh<C: Connector>(&mut self, peers: &[PullPeer<'_, C>]) -> PullReport {
-        let report = pull(&mut self.record, peers).await;
+    pub async fn refresh<C: Connector, S: VerifierStore>(
+        &mut self,
+        peers: &[PinnedPeer<'_, C>],
+        pins: &S,
+    ) -> PullReport {
+        let report = pull(&mut self.record, peers, pins).await;
         let answered = report
             .peers
             .iter()
             .any(|p| !matches!(p.standing, PeerStanding::Failed(_)));
         if answered && self.record.tip().is_some() {
-            self.last_pull = Some((self.clock)());
+            let pulled_at = (self.clock)();
             // A proved fork is the witness's proof of error (SPEC 15.7.1)
             // and stays recorded: a pull the rival peer misses must not
             // clear it. Only a commit that extends one branch and not the
@@ -350,10 +368,22 @@ impl RelyingParty {
             let chain = self.chain_window(&report.branches);
             self.keep_branches(&report.branches, &chain);
             let branch_prs: Vec<String> = self.branches.values().map(|h| h.pr.clone()).collect();
-            let found = self
+            // A store that cannot be read or written leaves the proofs
+            // unjudged, so the view is not made current: sign-in is refused
+            // as stale until a refresh succeeds.
+            let Ok(found) = self
                 .record
-                .asserted(&self.pops, &self.lines, &branch_prs)
-                .await;
+                .asserted(&self.pops, &self.lines, &branch_prs, pins)
+                .await
+            else {
+                return report;
+            };
+            // Every revoke the node has noted, from any process, is loaded
+            // into the record's read cache before a login is judged by it.
+            if self.record.load_cutoffs(pins).await.is_err() {
+                return report;
+            }
+            self.last_pull = Some(pulled_at);
             self.asserted.extend(found.verified);
             self.unverified = found
                 .unverified
@@ -519,10 +549,10 @@ impl RelyingParty {
             VerifyError::ChallengeInvalid => Refusal::ChallengeInvalid,
             VerifyError::InvalidSignature => Refusal::InvalidSignature,
         })?;
-        if parsed.audience != self.config.audience {
+        if parsed.audience() != self.config.audience {
             return Err(Refusal::AudienceMismatch);
         }
-        if parsed.pg != *self.record.principal_id() {
+        if *parsed.pg() != *self.record.principal_id() {
             return Err(Refusal::Malformed("pg does not name the pinned principal"));
         }
         // The login names the channel it is for: the claim a native client
@@ -532,24 +562,42 @@ impl RelyingParty {
             SessionBinding::Channel(channel) => Some(channel.as_bytes().to_vec()),
             SessionBinding::Key => None,
         };
-        if parsed.channel != expected {
+        if parsed.channel() != expected.as_deref() {
             return Err(Refusal::ChannelMismatch);
         }
-        if parsed.nonce.is_none() {
-            return Err(Refusal::Malformed(login::field::CHALLENGE));
+        // The two flows part only here (SPEC 17.2): a login that names a
+        // challenge answers it; one that names none is held to the window
+        // around this relying party's own clock, and to a single use.
+        let challenged = parsed.nonce().is_some() || parsed.challenge().is_some();
+        if !challenged && !parsed.in_window(now) {
+            return Err(Refusal::OutsideWindow);
         }
 
         self.require_current(now)?;
-        let tmb = parsed.tmb.clone();
+        let tmb = parsed.tmb().clone();
         let trust = self.trust(&tmb, now)?;
         let key = self.record.key(&tmb).ok_or(Refusal::InvalidSignature)?;
         // The contract's one order: the signature first, then the spend, so
         // a junk signature cannot burn a live challenge.
-        let verified = parsed
-            .verify(key.alg(), key.pub_key())
-            .map_err(|_| Refusal::InvalidSignature)?;
-        login::redeem_challenge(self.config.issuer.as_ref(), &verified, &mut self.spent, now)
-            .map_err(|_| Refusal::ChallengeInvalid)?;
+        let verified = parsed.verify(key).map_err(|_| Refusal::InvalidSignature)?;
+        if challenged {
+            login::redeem_challenge(self.config.issuer.as_ref(), &verified, &mut self.spent, now)
+                .map_err(|_| Refusal::ChallengeInvalid)?;
+        } else {
+            // Remembered until the date leaves the window, after which the
+            // window itself refuses it.
+            let until = verified
+                .now()
+                .saturating_add(login::TIMESTAMP_WINDOW_SECS)
+                .saturating_add(1);
+            self.spent_logins
+                .spend(
+                    &Base64UrlUnpadded::encode_string(verified.sig()),
+                    until,
+                    now,
+                )
+                .map_err(|_| Refusal::Replayed)?;
+        }
 
         let mut raw = [0u8; login::CHALLENGE_BYTES];
         rand::thread_rng().fill_bytes(&mut raw);
@@ -685,7 +733,7 @@ impl RelyingParty {
         if !self.record.is_principal_active() {
             return Err(Refusal::Forked);
         }
-        if !self.record.is_key_active(key) {
+        if !self.record.authorizes(key, now) {
             return Err(Refusal::KeyNotActive);
         }
         let tip = self

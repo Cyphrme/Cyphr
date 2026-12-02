@@ -27,6 +27,10 @@ use cyphr_net::HttpConnector;
 use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::config::ServerConfig;
 use cyphr_server::gossip::{Gossip, Peer};
+
+/// Timestamp checks the replay of a pinned peer's own server chain costs the
+/// holder: its genesis commit, once per pull.
+const PEER_CHAIN_CHECKS: u64 = 4;
 use cyphr_server::{AppState, build_router};
 use support::*;
 use tokio::sync::OnceCell;
@@ -304,9 +308,15 @@ impl Rig {
     async fn boot(config: ServerConfig, kept: Option<usize>) -> Self {
         let mut state = AppState::new(config.clone()).expect("state");
         if let Some(capacity) = kept {
-            state.engine = state.engine.with_kept_states(capacity);
+            state.engine = Arc::new(
+                Arc::try_unwrap(state.engine)
+                    .unwrap_or_else(|_| panic!("no other handle on a fresh state's engine"))
+                    .with_kept_states(capacity),
+            );
         }
-        state.engine.set_kept_shadow(false);
+        Arc::get_mut(&mut state.engine)
+            .expect("no other handle on a fresh state's engine")
+            .set_kept_shadow(false);
         let identity = state.identity.clone().expect("identity");
         let key = config.signing_key_path.as_ref().expect("key");
         let sp = ServerPrincipal::bootstrap(&state.engine, identity, key, &config.data_dir)
@@ -637,7 +647,9 @@ macro_rules! suite {
                 for (data, f) in forks().await {
                     assert!(f.build_checks > 0, "the clock counter saw no replay");
                     let c = f.build_checks / f.n as u64;
-                    let cap = c * f.height as u64 + 4 * c;
+                    // Pinning the peer also replays its own server chain, one
+                    // genesis commit: a fixed cost, whatever n and the height.
+                    let cap = c * f.height as u64 + 4 * c + PEER_CHAIN_CHECKS;
                     assert!(
                         f.client_checks <= cap,
                         "n={} fork at {} (data commit: {data}): {} timestamp checks, cap {cap} (c = {c})",

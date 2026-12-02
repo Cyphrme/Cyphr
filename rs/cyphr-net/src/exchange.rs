@@ -2,23 +2,24 @@
 //!
 //! A [`ExchangeBundle`] is a file's worth of what a peer would serve about one
 //! principal: its chain or chains (a chain per branch the exporter holds),
-//! and the naked revokes it holds. [`BundleConnector`] serves one chain as
-//! a [`Connector`], so an import is the ordinary [`pull`](crate::pull)
-//! step against a "client that serves it": nothing in a bundle is believed
-//! except by the replay and signature checks every peer's answer passes.
+//! and the naked revokes it holds. [`import_bundle`](crate::import_bundle)
+//! compares each chain with the verifier's record as a peer's whole chain
+//! is, so nothing in a bundle is believed except by the replay and
+//! signature checks every peer's chain passes.
 //!
 //! The bundle holds principal-signed objects only (commits, the other
 //! branch, naked revokes), never a statement of the exporter's: the
-//! exporter is a mirror, as any peer is.
+//! exporter is a mirror, as any peer is, and a file is no peer to pin, so
+//! it makes no claim a verdict could rest on.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::connector::{ChannelBinding, ConnectError, Connector, Request};
-use crate::sync::{ForkFinding, Record};
+use crate::gossip::{ForkFinding, Record};
+use crate::patch::EntryDefect;
 
 /// Bundle file version this build writes and reads. Version 2 drops the
 /// chain position (`after`) from action bundles (SPEC 4.8.1).
@@ -48,6 +49,21 @@ pub struct BundleActions {
     pub blobs: Vec<String>,
 }
 
+impl BundleActions {
+    /// The blobs decoded, as a patch's action bundle carries them.
+    pub(crate) fn decoded(&self) -> Result<Vec<Vec<u8>>, EntryDefect> {
+        let blobs = self
+            .blobs
+            .iter()
+            .map(|b| Base64UrlUnpadded::decode_vec(b).map_err(|_| EntryDefect::BadBlobEncoding))
+            .collect::<Result<Vec<_>, _>>()?;
+        if blobs.is_empty() {
+            return Err(EntryDefect::EmptyBlobs);
+        }
+        Ok(blobs)
+    }
+}
+
 /// One chain from genesis: a branch of the principal.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct BundleChain {
@@ -67,7 +83,7 @@ pub struct ExchangeBundle {
     pub principal_id: PrincipalGenesis,
     /// The chains: the record's own first, then one per fork it holds.
     pub chains: Vec<BundleChain>,
-    /// Naked-revoke envelopes (`{pay, sig, key}`), unverified on read.
+    /// Naked-revoke envelopes (`{pay, sig, keys}`), unverified on read.
     #[serde(default)]
     pub revoked: Vec<Value>,
 }
@@ -131,75 +147,5 @@ impl ExchangeBundle {
             });
         }
         serde_json::from_value(value).map_err(|e| BundleError::Malformed(e.to_string()))
-    }
-
-    /// One serving [`Connector`] per chain, each carrying every revoke.
-    #[must_use]
-    pub fn connectors(&self) -> Vec<BundleConnector> {
-        self.chains
-            .iter()
-            .map(|chain| BundleConnector {
-                chain: chain.clone(),
-                revoked: self.revoked.clone(),
-            })
-            .collect()
-    }
-}
-
-/// A bundle chain served as a peer would serve it.
-pub struct BundleConnector {
-    chain: BundleChain,
-    revoked: Vec<Value>,
-}
-
-fn envelope(payload: &Value) -> Result<Vec<u8>, ConnectError> {
-    serde_json::to_vec(&json!({"v": 1, "payload": payload}))
-        .map_err(|e| ConnectError::Unreachable(e.to_string()))
-}
-
-impl Connector for BundleConnector {
-    fn channel_binding(&self) -> Option<&ChannelBinding> {
-        None
-    }
-
-    async fn exchange(&self, request: &Request) -> Result<Vec<u8>, ConnectError> {
-        let route = request.target.split('?').next().unwrap_or_default();
-        match route {
-            // The head names no commit id: the exporter's id is a claim the
-            // verifier would not trust, so the pull reads the chain itself.
-            "/branches" => {
-                let heads = match self.chain.commits.len().checked_sub(1) {
-                    Some(sequence) => {
-                        json!([{"tip": "-", "sequence": sequence, "canonical": true}])
-                    },
-                    None => json!([]),
-                };
-                envelope(&json!({"branches": heads}))
-            },
-            // A file has no "from": the whole chain answers every request.
-            "/patch" if request.target.contains("&from=") => Err(ConnectError::NonSuccess(404)),
-            "/patch" => {
-                let entries: Vec<Value> = self
-                    .chain
-                    .commits
-                    .iter()
-                    .enumerate()
-                    .map(|(i, bundle)| {
-                        let mut entry = serde_json::to_value(bundle).unwrap_or_default();
-                        entry["sequence"] = i.into();
-                        entry
-                    })
-                    .collect();
-                let actions: Vec<Value> = self
-                    .chain
-                    .actions
-                    .iter()
-                    .map(|a| json!({"blobs": a.blobs}))
-                    .collect();
-                envelope(&json!({"entries": entries, "actions": actions}))
-            },
-            "/revoked" => envelope(&json!({"revoked": self.revoked})),
-            _ => Err(ConnectError::NonSuccess(404)),
-        }
     }
 }

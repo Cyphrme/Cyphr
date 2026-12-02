@@ -3,8 +3,8 @@
 use cyphr::{PrincipalGenesis, StateDigest};
 
 use super::common::{
-    CliPrincipal, get_commits_from_engine, load_key_from_keystore, load_principal_from_engine,
-    parse_store,
+    CliPrincipal, get_commits_from_engine, labelled_signer, load_key_from_keystore,
+    load_principal_from_engine, parse_store,
 };
 use crate::{Cli, Error, OutputFormat, TxCommands};
 
@@ -28,15 +28,15 @@ fn list(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                 .iter()
                 .enumerate()
                 .map(|(i, tx)| {
-                    serde_json::json!({
+                    Ok(serde_json::json!({
                         "index": i,
                         "kind": tx.kind().to_string(),
-                        "signer": tx.signer().to_b64(),
+                        "signer": labelled_signer(tx)?,
                         "timestamp": tx.now(),
                         "czd": tx.czd().to_b64(),
-                    })
+                    }))
                 })
-                .collect();
+                .collect::<crate::Result<Vec<serde_json::Value>>>()?;
 
             let output = serde_json::json!({
                 "identity": identity,
@@ -57,7 +57,7 @@ fn list(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                         "  [{}] {} by {} @ {}",
                         i,
                         tx.kind(),
-                        &tx.signer().to_b64()[..12],
+                        labelled_signer(tx)?,
                         tx.now()
                     );
                 }

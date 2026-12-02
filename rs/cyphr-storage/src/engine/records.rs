@@ -9,6 +9,7 @@
 //! known prefix is a record this build cannot read.
 
 use cyphr::replay::WireBundle;
+use cyphr::state::TaggedDigest;
 
 use super::{EngineError, QuarantineReason, StorageEngine};
 use crate::KeyEntry;
@@ -204,6 +205,60 @@ impl ResyncRecord {
         }
         Ok(())
     }
+}
+
+/// Marks a blob as a pin record: these bytes followed by the JSON of a
+/// [`PinRecord`]. A keyspace of its own, as [`REVOKE_RECORD_PREFIX`] is.
+pub const PIN_RECORD_PREFIX: &[u8] = b"\0cyphr-storage/pin-record/v1\0";
+
+/// What a verifier URL was pinned to, at one point: the record of the
+/// pin (I1). The URL is the node's own observation, as a revoke's receipt
+/// time is: the signed statement names no URL, so the binding cannot
+/// follow from it. A forgetting is a record with no `pg`, since the blob
+/// store has no delete.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct PinRecord {
+    /// The URL, as the verifier was configured with it.
+    pub(super) url: String,
+    /// How many pin records the URL has had, this one included, from 1: a
+    /// rebuild takes the greatest.
+    pub(super) seq: u64,
+    /// The principal the URL answered as; `None` once forgotten.
+    pub(super) pg: Option<cyphr::PrincipalGenesis>,
+    /// The verified statement the pin rests on, as received, base64url;
+    /// empty for a forgetting.
+    pub(super) evidence: String,
+}
+
+/// Marks a blob as a position record: these bytes followed by the JSON of
+/// a [`PositionRecord`].
+pub const POSITION_RECORD_PREFIX: &[u8] = b"\0cyphr-storage/position-record/v1\0";
+
+/// How far a verifier verified a principal's chain, at one point: the
+/// record of the position (I1). Height and tip are what the verifier
+/// computed by replaying the peer's chain, so they are the node's own
+/// observation, not something a rebuild re-verifies. Written only when
+/// the height or the tip changes; the date of a statement that moves
+/// neither is a row value alone, since blobs are never deleted and a
+/// record per statement would grow the store for ever.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct PositionRecord {
+    /// The principal whose chain was verified.
+    pub(super) pg: cyphr::PrincipalGenesis,
+    /// How many position records the principal has had, this one included,
+    /// from 1: a rebuild takes the greatest, since a verifier's heights
+    /// are not promised to only rise.
+    pub(super) seq: u64,
+    /// The commits verified.
+    pub(super) height: u64,
+    /// The Principal Root after commit `height - 1`, one digest per variant.
+    pub(super) tip: Vec<TaggedDigest>,
+    /// The newest statement `now` accepted when this record was written: a
+    /// lower bound of the row's after a rebuild, which is safe.
+    pub(super) latest_now: i64,
+    /// The verified statement the move rests on, as received, base64url;
+    /// empty when the replayed chain alone did.
+    pub(super) evidence: String,
 }
 
 /// Discriminator of an [`ActionManifest`].

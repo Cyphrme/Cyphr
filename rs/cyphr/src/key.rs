@@ -105,6 +105,17 @@ impl Key {
         self.alg.hash_alg()
     }
 
+    /// The key's thumbprint labelled with its hash algorithm
+    /// (`ALG:digest`), the spelling for a key named outside a coz.
+    ///
+    /// # Errors
+    ///
+    /// `DigestLengthMismatch` if the thumbprint is not the width of the
+    /// key's hash algorithm, which a key built by this crate never is.
+    pub fn tmb_tagged(&self) -> Result<crate::state::TaggedDigest> {
+        crate::state::TaggedDigest::new(self.hash_alg(), self.tmb.as_bytes().to_vec())
+    }
+
     /// Key thumbprint.
     pub fn tmb(&self) -> &Thumbprint {
         &self.tmb

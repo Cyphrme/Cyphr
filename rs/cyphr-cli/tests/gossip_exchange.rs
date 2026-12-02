@@ -19,7 +19,10 @@ use serde_json::Value;
 // @docket: arch-detection-is-comparison :: scripts/docket-run arch-detection-is-comparison
 #[test]
 fn bundle_carries_commits_actions_and_both_fork_branches_between_clients() {
-    let (s1, s2) = (Server::start(), Server::start());
+    let (s1, s2) = (
+        Server::start_keyed("svc.example"),
+        Server::start_keyed("svc.example"),
+    );
     let a = User::new();
     let id = a.new_identity();
     let b = a.clone_identity(&id);
@@ -90,7 +93,7 @@ fn bundle_carries_commits_actions_and_both_fork_branches_between_clients() {
 /// (Carol would then hold a commit no key signed). End-to-end: yes.
 #[test]
 fn import_of_an_altered_bundle_is_refused_and_stores_nothing() {
-    let s = Server::start();
+    let s = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &s.url), "push");
