@@ -25,8 +25,8 @@ use serde_json::value::RawValue;
 
 use crate::Error;
 use crate::intent::{
-    ActionIntent, CommitIntent, ExpectedAssertions, Intent, PeerIntent, SetupIntent, TestIntent,
-    TxIntent,
+    ActionIntent, CommitIntent, ExpectedAssertions, Intent, NakedRevokeIntent, PeerIntent,
+    SetupIntent, TestIntent, TxIntent,
 };
 use crate::pool::{Pool, PoolKey};
 
@@ -37,6 +37,7 @@ const GENESIS_NOW: i64 = 1_700_000_000;
 
 /// A golden test case with real cryptographic values.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Golden {
     /// Test name.
     pub name: String,
@@ -55,6 +56,11 @@ pub struct Golden {
     /// Coz digests (czd) parallel to all cozies across commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digests: Option<Vec<String>>,
+    /// Naked revokes (SPEC 6.4) that end the principal's history, as the
+    /// envelopes a verifier is handed: each must verify under core's one
+    /// validity rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub naked_revokes: Option<Vec<GoldenNakedRevoke>>,
     /// The second principal of a two-principal test (a merge, SPEC
     /// 11.5.1); its commits replay after the test principal's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,8 +69,32 @@ pub struct Golden {
     pub expected: GoldenExpected,
 }
 
+/// A naked-revoke envelope `{pay, sig, keys}` (SPEC 4.6.1, 6.4).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoldenNakedRevoke {
+    /// The pay, its keys in the canonical order the signature covers.
+    pub pay: Value,
+    /// Signature (base64url).
+    pub sig: String,
+    /// The disclosed signer: an array of exactly one key.
+    pub keys: Vec<GoldenRevokeKey>,
+}
+
+/// The key a naked revoke discloses.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoldenRevokeKey {
+    /// Algorithm.
+    pub alg: String,
+    /// Public key (base64url).
+    #[serde(rename = "pub")]
+    pub pub_key: String,
+}
+
 /// The second principal of a two-principal golden test.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GoldenPeer {
     /// Genesis key set (key names from pool).
     pub principal: Vec<String>,
@@ -78,6 +108,7 @@ pub struct GoldenPeer {
 
 /// Setup modifiers for golden test.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GoldenSetup {
     /// Key name to pre-revoke before test.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +158,7 @@ where
 
 /// Expected state in golden output.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GoldenExpected {
     /// Expected key count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,8 +324,63 @@ impl<'a> Generator<'a> {
         Ok(goldens)
     }
 
-    /// Generate a single golden test case.
+    /// Generate a single golden test case: the vector of its commits and
+    /// actions, with the naked revokes its intent states beside it.
     pub async fn generate_test(&self, test: &TestIntent) -> Result<Golden, Error> {
+        let mut golden = self.generate_vector(test).await?;
+        if !test.naked_revoke.is_empty() {
+            golden.naked_revokes = Some(
+                test.naked_revoke
+                    .iter()
+                    .map(|revoke| self.naked_revoke(&test.name, revoke))
+                    .collect::<Result<_, _>>()?,
+            );
+        }
+        Ok(golden)
+    }
+
+    /// A naked revoke of `revoke.signer`'s own key (SPEC 6.4), signed by
+    /// that key, with the key disclosed in `keys`.
+    fn naked_revoke(
+        &self,
+        test_name: &str,
+        revoke: &NakedRevokeIntent,
+    ) -> Result<GoldenNakedRevoke, Error> {
+        let signer = self.resolve_key(&revoke.signer)?;
+        let tmb = signer.compute_tmb_b64()?;
+        // Canonical (alphabetic) order, the bytes the signature covers.
+        let pay = serde_json::json!({
+            "alg": signer.alg,
+            "now": revoke.now,
+            "rvk": revoke.rvk,
+            "tmb": tmb,
+            "typ": "cyphr.me/cyphr/key/revoke",
+        });
+        let pay_json = serde_json::to_vec(&pay).map_err(|e| Error::Signing {
+            message: format!("failed to serialize pay: {e}"),
+        })?;
+        let (sig, ..) = self.sign_pay(
+            &pay_json,
+            signer,
+            &TxIntent {
+                typ: "cyphr.me/cyphr/key/revoke".into(),
+                now: revoke.now,
+                signer: revoke.signer.clone(),
+                ..TxIntent::default()
+            },
+            test_name,
+        )?;
+        Ok(GoldenNakedRevoke {
+            pay,
+            sig,
+            keys: vec![GoldenRevokeKey {
+                alg: signer.alg.clone(),
+                pub_key: signer.pub_key.clone(),
+            }],
+        })
+    }
+
+    async fn generate_vector(&self, test: &TestIntent) -> Result<Golden, Error> {
         // Check if this is an error test expecting genesis-time failure
         let expected_error = test
             .expected
@@ -378,6 +465,7 @@ impl<'a> Generator<'a> {
             }
         }
         Ok(Golden {
+            naked_revokes: None,
             name: test.name.clone(),
             principal: test.principal.clone(),
             setup: Self::setup_to_golden(&test.setup),
@@ -448,6 +536,7 @@ impl<'a> Generator<'a> {
         let (commits, digests) = Self::export_principal_commits(&principal)?;
         let (peer_commits, _) = Self::export_principal_commits(&other)?;
         Ok(Golden {
+            naked_revokes: None,
             name: test.name.clone(),
             principal: test.principal.clone(),
             setup: None,
@@ -500,6 +589,7 @@ impl<'a> Generator<'a> {
         let (commits, digests) = Self::export_principal_commits(&principal)?;
         let (peer_commits, _) = Self::export_principal_commits(&other)?;
         Ok(Golden {
+            naked_revokes: None,
             name: test.name.clone(),
             principal: test.principal.clone(),
             setup: None,
@@ -1124,6 +1214,7 @@ impl<'a> Generator<'a> {
             commits.push(crate::CommitEntry::default());
 
             return Ok(Golden {
+                naked_revokes: None,
                 name: test.name.clone(),
                 principal: test.principal.clone(),
                 setup: Self::setup_to_golden(&test.setup),
@@ -1206,6 +1297,7 @@ impl<'a> Generator<'a> {
         }
 
         Ok(Golden {
+            naked_revokes: None,
             name: test.name.clone(),
             principal: test.principal.clone(),
             setup: Self::setup_to_golden(&test.setup),
@@ -1323,6 +1415,7 @@ impl<'a> Generator<'a> {
         }
 
         Ok(Golden {
+            naked_revokes: None,
             name: test.name.clone(),
             principal: test.principal.clone(),
             setup: Self::setup_to_golden(&test.setup),
@@ -1347,6 +1440,7 @@ impl<'a> Generator<'a> {
         let (commits, digests) = Self::export_principal_commits(principal)?;
 
         Ok(Golden {
+            naked_revokes: None,
             name: test.name.clone(),
             principal: test.principal.clone(),
             setup: Self::setup_to_golden(&test.setup),
@@ -1488,6 +1582,7 @@ impl<'a> Generator<'a> {
         // test last.
 
         Ok(Golden {
+            naked_revokes: None,
             name: test.name.clone(),
             principal: test.principal.clone(),
             setup: Self::setup_to_golden(&test.setup),
@@ -1559,6 +1654,7 @@ impl<'a> Generator<'a> {
         }
 
         Ok(Golden {
+            naked_revokes: None,
             name: test.name.clone(),
             principal: test.principal.clone(),
             setup: Self::setup_to_golden(&test.setup),
@@ -1658,6 +1754,7 @@ impl<'a> Generator<'a> {
         }
 
         Ok(Golden {
+            naked_revokes: None,
             name: test.name.clone(),
             principal: test.principal.clone(),
             setup: Self::setup_to_golden(&test.setup),

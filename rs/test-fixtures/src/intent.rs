@@ -51,6 +51,11 @@ pub struct TestIntent {
     /// Action sequence (Level 4 data recording).
     #[serde(default)]
     pub action: Vec<ActionIntent>,
+    /// Naked revokes (SPEC 6.4) that end the principal's history: each is
+    /// emitted beside the commits as a `{pay, sig, keys}` envelope, signed
+    /// by the key it revokes.
+    #[serde(default)]
+    pub naked_revoke: Vec<NakedRevokeIntent>,
     /// The second principal, for a test about two (a merge).
     #[serde(default)]
     pub peer: Option<PeerIntent>,
@@ -120,6 +125,18 @@ pub struct TxIntent {
     /// where only `commit/create` may carry it (SPEC 4.3).
     #[serde(default)]
     pub arrow: Option<String>,
+}
+
+/// A naked revoke (SPEC 6.4): the pool key `signer` revokes itself, with its
+/// public key disclosed in the envelope, outside any commit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NakedRevokeIntent {
+    /// The pool key that signs the revoke and is the key it revokes.
+    pub signer: String,
+    /// Timestamp of the revoke.
+    pub now: i64,
+    /// The revocation time the pay states.
+    pub rvk: i64,
 }
 
 /// Setup modifiers for test.

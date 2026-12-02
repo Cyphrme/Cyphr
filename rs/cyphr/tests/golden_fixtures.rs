@@ -345,6 +345,20 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
     let fixture: Golden = serde_json::from_str(&content)
         .unwrap_or_else(|e| panic!("failed to parse {:?}: {}", fixture_path, e));
 
+    // A naked revoke (SPEC 6.4) is judged by core's one validity rule and
+    // must revoke a key the vector's genesis introduces.
+    for envelope in fixture.naked_revokes.iter().flatten() {
+        let envelope = serde_json::to_value(envelope).expect("an envelope is JSON");
+        let revoke = cyphr::revoke::verify_naked_revoke(&envelope)
+            .unwrap_or_else(|e| panic!("{}: a naked revoke does not verify: {e}", fixture.name));
+        let tmb = revoke.tmb.to_string();
+        assert!(
+            fixture.genesis_keys.iter().flatten().any(|k| k.tmb == tmb),
+            "{}: the naked revoke names {tmb}, not a genesis key",
+            fixture.name
+        );
+    }
+
     // Check if this is an error test
     let expected_error = fixture
         .expected
