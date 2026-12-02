@@ -5,7 +5,7 @@
 //! reached it binds: all of a pinned Principal Root's, at the ends; at a
 //! stitch, what the arrow's `pre` binds under the conversion rule.
 
-use super::wire::{Cells, Cert, ConsW, OpeningW, PathW, StitchW, Terminal, width};
+use super::wire::{Cert, Children, ConsW, OpeningW, PathW, StitchW, Terminal, width};
 use super::{Anchor, Cause as ProofError, Certificate, Root};
 use crate::commit_root::{MaltHasher, hash_alg_to_u64};
 use crate::multihash::MultihashDigest;
@@ -77,29 +77,39 @@ fn root_of(roots: &Roots, alg: HashAlg) -> Result<&[u8], ProofError> {
         .ok_or(ProofError::Family)
 }
 
-/// The Principal Tree root over `cells` in family `alg`.
-fn fold(cells: &Cells, alg: HashAlg) -> Result<Vec<u8>, ProofError> {
-    crate::state_trees::fold_principal_cells(alg, &cells.raw).map_err(|_| ProofError::PtCell)
+/// The node whose children are `list`, in family `alg`: the protocol's one
+/// fold of a list of digests.
+pub(super) fn fold_list(alg: HashAlg, list: &[Vec<u8>]) -> Vec<u8> {
+    let refs: Vec<&[u8]> = list.iter().map(Vec::as_slice).collect();
+    eml::nary_mr(&MaltHasher::new(alg), &refs)
 }
 
-/// The Commit Root's variants as the cells hold them: the families `of`
-/// asks for.
-pub(super) fn cr_roots(cells: &Cells, of: &[HashAlg]) -> Result<Roots, ProofError> {
+/// The Principal Tree root over `cells` in family `alg`.
+fn fold(cells: &Children, alg: HashAlg) -> Result<Vec<u8>, ProofError> {
+    cells
+        .list(alg)
+        .map(|list| fold_list(alg, list))
+        .ok_or(ProofError::PtCell)
+}
+
+/// The Commit Root's variants (child 1) in the families `of` asks for.
+pub(super) fn cr_roots(cells: &Children, of: &[HashAlg]) -> Result<Roots, ProofError> {
     of.iter()
         .map(|&a| {
             cells
-                .variant(1, a)
-                .map(|d| (a, d.to_vec()))
+                .list(a)
+                .and_then(|l| l.get(1))
+                .map(|d| (a, d.clone()))
                 .ok_or(ProofError::PtCell)
         })
         .collect()
 }
 
 /// Open a Principal Root that is pinned (the anchor's, or the head a
-/// peer claims): the cells carry exactly its families, each folds to its
+/// peer claims): the lists carry exactly its families, each folds to its
 /// variant, and the Commit Root's every variant is then bound.
-pub(super) fn open_pinned(cells: &Cells, pr: &PrincipalRoot) -> Result<Roots, ProofError> {
-    if !pr.0.algorithms().eq(cells.families.iter().copied()) {
+pub(super) fn open_pinned(cells: &Children, pr: &PrincipalRoot) -> Result<Roots, ProofError> {
+    if !pr.0.algorithms().eq(cells.families()) {
         return Err(ProofError::PtCell);
     }
     for (&alg, bound) in pr.0.variants() {
@@ -107,7 +117,7 @@ pub(super) fn open_pinned(cells: &Cells, pr: &PrincipalRoot) -> Result<Roots, Pr
             return Err(ProofError::PtCell);
         }
     }
-    cr_roots(cells, &cells.families)
+    cr_roots(cells, &cells.families().collect::<Vec<_>>())
 }
 
 fn digest_leaf(hasher: &MaltHasher) -> Vec<u8> {
@@ -131,23 +141,24 @@ fn reaches(alg: HashAlg, leaf: &[u8], p: &PathW, root: &[u8]) -> bool {
     )
 }
 
-/// What the arrow's `pre` binds, from the variants of `PR_{s-1}` the cells
-/// give, under Cyphr's component conversion rule: the arrow family's variant
+/// What the arrow's `pre` binds, from the children of `PR_{s-1}`'s Principal Tree
+/// root the lists give, under Cyphr's component conversion rule: the arrow family's variant
 /// if the Principal Root has it (that family alone is bound), else the one
 /// variant, else the hash of them all (every family is bound).
-fn derive_pre(cells: &Cells, g: HashAlg) -> Result<(Vec<u8>, Vec<HashAlg>), ProofError> {
-    if cells.families.contains(&g) {
+fn derive_pre(cells: &Children, g: HashAlg) -> Result<(Vec<u8>, Vec<HashAlg>), ProofError> {
+    let families: Vec<HashAlg> = cells.families().collect();
+    if families.contains(&g) {
         return Ok((fold(cells, g)?, vec![g]));
     }
-    let mut folds = Vec::with_capacity(cells.families.len());
-    for &x in &cells.families {
+    let mut folds = Vec::with_capacity(families.len());
+    for &x in &families {
         folds.push(fold(cells, x)?);
     }
     if let [only] = folds.as_slice() {
-        return Ok((only.clone(), cells.families.clone()));
+        return Ok((only.clone(), families));
     }
     let all: Vec<&[u8]> = folds.iter().map(Vec::as_slice).collect();
-    Ok((hash_sorted_concat_bytes(g, &all), cells.families.clone()))
+    Ok((hash_sorted_concat_bytes(g, &all), families))
 }
 
 /// A labelled czd as its digest in family `to`.

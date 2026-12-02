@@ -841,23 +841,24 @@ impl PrincipalState {
 
         // CR joins SR in the Principal Tree, which PR is the root of.
         let pr_nonces = core.nonces.at_level(crate::nonce::NonceLevel::Pr);
-        core.pr =
-            crate::state_trees::principal_root(&folded, &cr, &pr_nonces, &crate::state::HASH_ALGS)?
-                .multihash(Component::Principal, &active_algs)
-                .map(crate::state::PrincipalRoot)
-                .ok_or(Error::EmptyMultihash)?;
+        let with_cr =
+            crate::state_trees::principal_root(&folded, &cr, &pr_nonces, &crate::state::HASH_ALGS)?;
+        core.pr = with_cr
+            .multihash(Component::Principal, &active_algs)
+            .map(crate::state::PrincipalRoot)
+            .ok_or(Error::EmptyMultihash)?;
         core.sr = sr.clone();
         core.cr = Some(cr.clone());
         core.held_prs.push(core.pr.clone());
 
-        // Finalize the pending commit with computed states
-        let cells = match &sr {
-            Some(sr) => {
-                crate::state_trees::principal_cells(&active_algs, &sr.0, &cr.0, &pr_nonces)?
-            },
-            None => Vec::new(),
+        // Finalize the pending commit with computed states. A principal
+        // with no SR has no children a proof could read (CR is child 1 only
+        // after an SR), so the commit keeps none.
+        let children = match &sr {
+            Some(_) => with_cr.principal_children(&active_algs)?,
+            None => Default::default(),
         };
-        let commit = pending.finalize(core.ar.clone(), sr, core.pr.clone(), cells, &tr_algs)?;
+        let commit = pending.finalize(core.ar.clone(), sr, core.pr.clone(), children, &tr_algs)?;
 
         core.auth.commits.push(commit);
         let now = core.latest_timestamp;

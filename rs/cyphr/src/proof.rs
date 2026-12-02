@@ -7,7 +7,7 @@
 //! anchor: every proof is `PR` -(open)-> `CR` -(hop)*-> terminal, where a
 //! hop is an EML step within one family followed by a stitch (the Principal
 //! Tree opening at `s - 1`) into the arrow's family. The Principal Tree
-//! opening is carried at each end.
+//! root's children are carried at each end.
 //!
 //! # What a thin client can and cannot establish
 //!
@@ -34,8 +34,8 @@
 //!
 //! ```text
 //! certificate := {
-//!   "top":  { "pt_cells": [bytes] },    // PR at the head size -> CR
-//!   "base": { "pt_cells": [bytes] },    // extension only: PR at `from` -> CR
+//!   "top":  { "pt_cells": children },   // PR at the head size -> CR
+//!   "base": { "pt_cells": children },   // extension only: PR at `from` -> CR
 //!   "stitches": [ stitch ],
 //!   "terminal": path | consistency
 //! }
@@ -43,7 +43,9 @@
 //!   "tr_map", "coz",
 //!   "txs": [[bytes]],                   // each mutation transaction's czds, in order
 //!   "fwd_variants": [[alg, bytes]],     // the forward State Root's variants, empty when absent
-//!   "pt_cells": [bytes] } }             // SR, CR, nonces of PR_{s-1}: every family's variant
+//!   "pt_cells": children } }            // PR_{s-1}'s Principal Tree root, as below
+//! children    := { "<family>": [bytes] }  // the Principal Tree root's child digests in
+//!                                         // that family, in fold order: SR, CR, then PR nonces
 //! path        := { "alg", "index", "size", "steps": [step] }
 //! step        := { "position", "siblings": [bytes] }
 //! consistency := { "alg", "boundary_hash", "peak_path": [step],
@@ -53,9 +55,11 @@
 //! The arrow is `H_G(pre || fwd? || TMR)` in SPEC 4.2 order. TMR is
 //! recomputed from the czds the opening carries (the same czds the leaf's
 //! transaction root is made of), never carried; `pre` is derived from the
-//! Principal Tree cells (each family's variant folds to `PR_{s-1}`'s), not
-//! carried either. Every variant on the wire (the cells', `fwd_variants`)
-//! has the width of its declared family, checked at parse.
+//! Principal Tree children (each family's list folds to `PR_{s-1}`'s), not
+//! carried either. Every digest on the wire (the children, `fwd_variants`)
+//! has the width of its declared family, checked at parse. A list is at
+//! least SR and CR and at most 257 digests; a family the pinned Principal
+//! Root does not carry is refused, as is a missing one.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -90,6 +94,9 @@ macro_rules! causes {
     /// A Principal Tree opening does not fold to the Principal Root it must.
     #[error("principal tree opening does not fold to the principal root")]
     PtCell,
+    /// A key opening does not fold, level by level, to the Principal Root.
+    #[error("key opening does not fold to the principal root")]
+    Key,
     /// A root of the family the walk needs is absent.
     #[error("no root for the requested family")]
     Family,
@@ -173,9 +180,12 @@ impl ProofError {
 impl From<Cause> for ProofError {
     fn from(c: Cause) -> Self {
         match c {
-            Cause::Path | Cause::Arrow | Cause::PtCell | Cause::Family | Cause::Mismatch(_) => {
-                Self::Refuted(Detail(c))
-            },
+            Cause::Path
+            | Cause::Arrow
+            | Cause::PtCell
+            | Cause::Key
+            | Cause::Family
+            | Cause::Mismatch(_) => Self::Refuted(Detail(c)),
             Cause::NotAnExtension => Self::Diverged(Detail(c)),
             Cause::Asked(_) | Cause::Unprovable(_) | Cause::NoStateRoot(_) | Cause::Storage(_) => {
                 Self::Question(Detail(c))
@@ -328,7 +338,7 @@ impl<'a> Anchor<'a> {
     /// The family roots of the Commit Root at `from` commits. A holder of
     /// the chain reads them from its own cells; a pin has only the root, so
     /// the certificate's `base` opening is folded to it.
-    fn old_roots(&self, from: u64, base: &wire::Cells) -> Result<verify::Roots, Cause> {
+    fn old_roots(&self, from: u64, base: &wire::Children) -> Result<verify::Roots, Cause> {
         match &self.0 {
             Pins::Chain(state) => {
                 let own = usize::try_from(from.checked_sub(1).ok_or(Cause::PtCell)?)
@@ -337,8 +347,9 @@ impl<'a> Anchor<'a> {
                     .ok_or_else(|| {
                         Cause::Asked(format!("the anchor pins no root at size {from}"))
                     })?;
-                let cells = wire::Cells::parse(own.pt_cells().to_vec()).map_err(Cause::Framing)?;
-                verify::cr_roots(&cells, &cells.families)
+                let cells =
+                    wire::Children::new(own.pt_children().clone()).map_err(Cause::Framing)?;
+                verify::cr_roots(&cells, &cells.families().collect::<Vec<_>>())
             },
             Pins::Pin(root) if root.size == from => verify::open_pinned(base, &root.pr),
             Pins::Pin(_) => Err(Cause::Asked(format!(
@@ -361,7 +372,7 @@ impl<'a> Anchor<'a> {
 
 /// Opaque proof material: built by `prove_*`, parsed by a bounded
 /// `Deserialize` that refuses oversized fields, mis-framed Principal
-/// Tree cells and implausible lengths before any hashing. It carries
+/// Tree child lists and implausible lengths before any hashing. It carries
 /// no trust: only [`verify`] against
 /// an [`Anchor`] judge it.
 ///

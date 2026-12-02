@@ -193,39 +193,6 @@ pub(crate) fn cell_payload(md: &MultihashDigest, algs: &[HashAlg]) -> Result<Vec
     variants_payload(&variants)
 }
 
-/// The id a nonce cell carries its key under, which no hash family has: the
-/// nonce's native digest, which the tree keys it by and which no family's
-/// variant can give back (a nonce labelled in a family the principal does
-/// not use has no variant of its own).
-pub(crate) const CELL_KEY_ID: u64 = 0;
-
-/// The cells PR folds, as a proof must show them: SR (cell 0), CR (cell 1),
-/// then the PR nonces, each carrying a variant for every family of `algs`
-/// and no other, and a nonce its key. A principal with no SR has no cells a
-/// proof could read (cell 1 is CR by position), so the caller gives none.
-pub(crate) fn principal_cells(
-    algs: &[HashAlg],
-    sr: &MultihashDigest,
-    cr: &MultihashDigest,
-    nonces: &[(&[u8], HashAlg)],
-) -> Result<Vec<Vec<u8>>> {
-    let mut cells = vec![cell_payload(sr, algs)?, cell_payload(cr, algs)?];
-    for &(nonce, native) in nonces {
-        let mut variants: BTreeMap<u64, Box<[u8]>> = algs
-            .iter()
-            .map(|&alg| {
-                (
-                    hash_alg_to_u64(alg),
-                    leaf_digest(nonce, native, alg).into_boxed_slice(),
-                )
-            })
-            .collect();
-        variants.insert(CELL_KEY_ID, nonce.into());
-        cells.push(variants_payload(&variants)?);
-    }
-    Ok(cells)
-}
-
 /// The hash family's hasher for every tree.
 fn hashers(algs: &[HashAlg]) -> Vec<(u64, Box<dyn eml::Hasher>)> {
     algs.iter()
@@ -245,6 +212,48 @@ fn config() -> Config {
 
 fn tree_error(component: Component, why: impl std::fmt::Display) -> Error {
     Error::Storage(format!("{component:?} tree: {why}"))
+}
+
+/// A tree root's child digests in each hash family, in fold order.
+pub(crate) type Children = BTreeMap<HashAlg, Vec<Vec<u8>>>;
+
+/// Drive a future that cannot suspend: the in-memory store never does.
+fn ready<F: std::future::Future>(f: F) -> Result<F::Output> {
+    let mut f = std::pin::pin!(f);
+    match f
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
+        std::task::Poll::Ready(v) => Ok(v),
+        std::task::Poll::Pending => Err(Error::Storage("an in-memory tree suspended".into())),
+    }
+}
+
+/// The opening of `key` in the tree `entries` define, in `alg`: the one
+/// path every opening takes, read from `Tree::opening` over an in-memory
+/// store.
+fn open_member(
+    component: Component,
+    entries: &[Entry],
+    key: &[u8],
+    alg: HashAlg,
+) -> Result<Vec<Vec<Vec<u8>>>> {
+    ready(async {
+        let mut mem = eml::MemoryStorage::new();
+        let mut ns = Namespaced::new(&mut mem, component.namespace());
+        let mut tree = Tree::open(&ns, config(), hashers(&[alg]))
+            .await
+            .map_err(|e| tree_error(component, e))?;
+        tree.rebuild(&mut ns, entries.iter().map(|(k, v)| (k, v)))
+            .await
+            .map_err(|e| tree_error(component, e))?;
+        tree.opening(&ns, key, hash_alg_to_u64(alg))
+            .await
+            .map_err(|e| match e {
+                ckt::Error::KeyAbsent { .. } => Error::UnknownKey,
+                e => tree_error(component, e),
+            })
+    })?
 }
 
 /// A key and its payload.
@@ -283,6 +292,62 @@ impl Built {
         self.roots[component.index()]
             .iter()
             .find_map(|(a, d)| (*a == id).then(|| d.clone()))
+    }
+
+    /// The digest lists along `key`'s path in `component`'s tree in `alg`,
+    /// bucket first and the root node last, as `Tree::opening` returns them.
+    ///
+    /// # Errors
+    ///
+    /// `UnknownKey` if `key` is not in the component; `Storage` if the tree
+    /// cannot be read.
+    pub(crate) fn opening(
+        &self,
+        component: Component,
+        key: &[u8],
+        alg: HashAlg,
+    ) -> Result<Vec<Vec<Vec<u8>>>> {
+        let entries = self
+            .entries
+            .get(component.index())
+            .map_or(&[][..], Vec::as_slice);
+        open_member(component, entries, key, alg)
+    }
+
+    /// The opening of the thumbprint `tmb` in the Key Tree. A revoked key
+    /// stays a member; a deleted one is `UnknownKey`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::opening`].
+    pub(crate) fn key_member(&self, tmb: &[u8], alg: HashAlg) -> Result<Vec<Vec<Vec<u8>>>> {
+        self.opening(Component::Key, &kt_key(tmb, KT_KEY), alg)
+    }
+
+    /// The children of the root node of AT, ST or PT in `alg`: its first
+    /// role cell is always one of them, at child 0, however large the tree
+    /// (a role key is alone under its byte, so past 256 entries it is
+    /// promoted rather than buried).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::opening`].
+    pub(crate) fn root_children(&self, component: Component, alg: HashAlg) -> Result<Vec<Vec<u8>>> {
+        self.opening(component, &FIRST_ROLE, alg)?
+            .pop()
+            .ok_or_else(|| tree_error(component, "an opening with no root node"))
+    }
+
+    /// The Principal Tree root's children in each of `algs`: SR at child
+    /// 0, CR at child 1, then the PR nonces, what a certificate carries.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::opening`]; `UnknownKey` when the tree holds no SR.
+    pub(crate) fn principal_children(&self, algs: &[HashAlg]) -> Result<Children> {
+        algs.iter()
+            .map(|&alg| Ok((alg, self.root_children(Component::Principal, alg)?)))
+            .collect()
     }
 
     /// `component`'s root as a multihash over `algs`; `None` when it is
@@ -429,36 +494,6 @@ pub(crate) fn build(content: &Content<'_>, algs: &[HashAlg]) -> Result<Built> {
         entries: [kt, at, st, dt, pt],
         roots: [kr, ar, sr, dr_view, pr],
     })
-}
-
-/// The Principal Root in family `alg` that `cells` fold to: how a verifier
-/// holding only the cells a commit kept (SR, CR, then the PR nonces) reads
-/// PR. Every nonce cell carries its key ([`CELL_KEY_ID`]), so the tree is
-/// the one the principal's is, whatever its size.
-///
-/// # Errors
-///
-/// `MalformedPayload` for a cell that is not a map of variants, or a nonce
-/// cell with no key; `Storage` if the cells cannot be folded.
-pub(crate) fn fold_principal_cells(alg: HashAlg, cells: &[Vec<u8>]) -> Result<Vec<u8>> {
-    let mut entries: Vec<Entry> = Vec::with_capacity(cells.len());
-    for (i, cell) in cells.iter().enumerate() {
-        let key = match i {
-            0 => FIRST_ROLE.to_vec(),
-            1 => SECOND_ROLE.to_vec(),
-            _ => {
-                let variants: BTreeMap<u64, Vec<u8>> =
-                    serde_json::from_slice(cell).map_err(|_| Error::MalformedPayload)?;
-                nonce_key(variants.get(&CELL_KEY_ID).ok_or(Error::MalformedPayload)?)
-            },
-        };
-        entries.push((key, cell.clone()));
-    }
-    let id = hash_alg_to_u64(alg);
-    fold(Component::Principal, &sorted(entries), &[alg])?
-        .into_iter()
-        .find_map(|(a, d)| (a == id).then_some(d))
-        .ok_or(Error::EmptyMultihash)
 }
 
 /// The Data Root of `actions`, as a signer names it in a `ds/create` (SPEC

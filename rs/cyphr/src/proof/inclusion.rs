@@ -2,13 +2,24 @@
 //! Principal Root checks a key or a commit against it, with no access to
 //! the principal's store.
 //!
-//! Declared ahead of their implementation so the acceptance tests compile
-//! against the final signatures; every function refuses until then.
+//! Both verifiers are thin: the key verifier folds the digest lists the
+//! opening discloses with the protocol's own `nary_mr`, and the transaction
+//! verifier is [`verify`](super::verify) pinned at the given root, so a
+//! claim has one verifier and no second copy of its fold.
 
-use super::{Cause, Certificate, ProofError};
-use crate::error::Error;
+use super::verify::fold_list;
+use super::wire::width;
+use super::{Anchor, Cause, Certificate, Claim, ProofError, Root};
 use crate::replay::WireBundle;
+use crate::state_trees::{Component, leaf_digest};
 use crate::{HashAlg, Key, PrincipalRoot, PrincipalState};
+
+/// Most digests in one list: a bucket's 256 entries, or a split's 256
+/// byte-children and the entry at the prefix itself.
+const MAX_LIST: usize = 257;
+/// Most lists in a Key Tree opening: one per level of a key of at most
+/// 256 bytes.
+const MAX_LEVELS: usize = 256;
 
 /// What a holder discloses so a third party can recompute `pr` from one
 /// key, in one hash family: the digests each tree level folds, bucket
@@ -44,11 +55,51 @@ pub struct KeyOpening {
 /// in the opening's family, or `pr` has none; [`ProofError::Malformed`] when
 /// a list is out of bounds.
 pub fn verify_key_inclusion(
-    _key: &Key,
-    _pr: &PrincipalRoot,
-    _opening: &KeyOpening,
+    key: &Key,
+    pr: &PrincipalRoot,
+    opening: &KeyOpening,
 ) -> Result<(), ProofError> {
-    Err(Cause::Framing("key inclusion verification is not implemented".into()).into())
+    let KeyOpening {
+        alg,
+        kt,
+        at,
+        st,
+        pt,
+    } = opening;
+    let alg = *alg;
+    let framed = |list: &[Vec<u8>]| {
+        (1..=MAX_LIST).contains(&list.len()) && list.iter().all(|d| d.len() == width(alg))
+    };
+    if kt.is_empty()
+        || kt.len() > MAX_LEVELS
+        || !kt.iter().all(|l| framed(l))
+        || ![at, st, pt].into_iter().all(|l| framed(l))
+    {
+        return Err(Cause::Framing("an opening list out of bounds".into()).into());
+    }
+    let root = pr.0.get(alg).ok_or(Cause::Family)?;
+
+    // Each level's fold is a child of the next: the member's leaf in the
+    // first list, then the Key Tree's root KR, AR, SR, at their fixed place
+    // (child 0) in AT, ST and PT, and the last fold is the pinned root.
+    let mut digest = leaf_digest(key.tmb().as_bytes(), key.hash_alg(), alg);
+    for list in kt {
+        if !list.contains(&digest) {
+            return Err(Cause::Key.into());
+        }
+        digest = fold_list(alg, list);
+    }
+    for list in [at, st, pt] {
+        if list.first() != Some(&digest) {
+            return Err(Cause::Key.into());
+        }
+        digest = fold_list(alg, list);
+    }
+    if digest == root {
+        Ok(())
+    } else {
+        Err(Cause::Key.into())
+    }
 }
 
 /// `commit` is commit `index` of the log of `size` commits whose Principal
@@ -58,13 +109,21 @@ pub fn verify_key_inclusion(
 ///
 /// As [`verify`](super::verify) for a `Member` claim pinned at `pr`.
 pub fn verify_transaction_inclusion(
-    _pr: &PrincipalRoot,
-    _size: u64,
-    _index: u64,
-    _commit: &WireBundle,
-    _certificate: &Certificate,
+    pr: &PrincipalRoot,
+    size: u64,
+    index: u64,
+    commit: &WireBundle,
+    certificate: &Certificate,
 ) -> Result<(), ProofError> {
-    Err(Cause::Framing("transaction inclusion verification is not implemented".into()).into())
+    let pin = Anchor::pin(Root {
+        size,
+        pr: pr.clone(),
+    });
+    let claim = Claim::Member {
+        index,
+        commit: commit.clone(),
+    };
+    super::verify(&pin, certificate, size, &claim)
 }
 
 impl PrincipalState {
@@ -76,9 +135,16 @@ impl PrincipalState {
     /// deleted key); a revoked key stays a leaf and has an opening.
     pub fn key_opening(
         &self,
-        _tmb: &coz::Thumbprint,
-        _alg: HashAlg,
+        tmb: &coz::Thumbprint,
+        alg: HashAlg,
     ) -> crate::error::Result<KeyOpening> {
-        Err(Error::Storage("key opening is not implemented".into()))
+        let built = self.fold_roots()?;
+        Ok(KeyOpening {
+            alg,
+            kt: built.key_member(tmb.as_bytes(), alg)?,
+            at: built.root_children(Component::Auth, alg)?,
+            st: built.root_children(Component::State, alg)?,
+            pt: built.root_children(Component::Principal, alg)?,
+        })
     }
 }

@@ -39,12 +39,11 @@ pub struct Commit {
     sr: Option<StateRoot>,
     /// Principal Root at the end of this commit.
     pr: PrincipalRoot,
-    /// The Principal Tree's cells at the end of this commit as serialized
-    /// (SR when there is one, CR, then the PR-level nonces), each carrying
-    /// a variant for every family active then: the components `pr` folds
-    /// (SPEC 3.7.1), kept so a proof opens `pr` by reading them, not by
-    /// rebuilding them from the log or the history.
-    pt_cells: Vec<Vec<u8>>,
+    /// The Principal Tree root's child digests at the end of this commit,
+    /// per family active then, in fold order (SR when there is one, CR,
+    /// then the PR-level nonces): what `pr` folds (SPEC 3.7.1), kept so a
+    /// proof opens `pr` by reading them, not by rebuilding the tree.
+    pt_children: crate::state_trees::Children,
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -58,7 +57,7 @@ impl Clone for Commit {
             ar: self.ar.clone(),
             sr: self.sr.clone(),
             pr: self.pr.clone(),
-            pt_cells: self.pt_cells.clone(),
+            pt_children: self.pt_children.clone(),
         }
     }
 }
@@ -77,7 +76,7 @@ impl Commit {
         ar: Option<AuthRoot>,
         sr: Option<StateRoot>,
         pr: PrincipalRoot,
-        pt_cells: Vec<Vec<u8>>,
+        pt_children: crate::state_trees::Children,
     ) -> crate::error::Result<Self> {
         let mut mutations = transactions;
         let commit_tx = mutations.pop().ok_or(crate::error::Error::EmptyCommit)?;
@@ -88,13 +87,13 @@ impl Commit {
             ar,
             sr,
             pr,
-            pt_cells,
+            pt_children,
         })
     }
 
-    /// The Principal Tree's cells at the end of this commit, as serialized.
-    pub(crate) fn pt_cells(&self) -> &[Vec<u8>] {
-        &self.pt_cells
+    /// The Principal Tree root's children at the end of this commit.
+    pub(crate) fn pt_children(&self) -> &crate::state_trees::Children {
+        &self.pt_children
     }
 
     /// The mutation transactions, in signed order, without the commit
@@ -273,7 +272,8 @@ impl PendingCommit {
     /// * `ar` - The computed Auth Root after all cozies (`None` if no key remains)
     /// * `sr` - The computed State Root: MR(AR?, DR?, embedding?) (`None` if neither exists)
     /// * `pr` - The computed Principal Root after all cozies
-    /// * `pt_cells` - The cells `pr` was folded from, which the commit keeps
+    /// * `pt_children` - The Principal Tree root's children `pr` was folded from, which the commit
+    ///   keeps
     /// * `tx_algs` - Explicit transaction algorithm set footprint (extracted from Arrow)
     ///
     /// # Errors
@@ -285,7 +285,7 @@ impl PendingCommit {
         ar: Option<AuthRoot>,
         sr: Option<StateRoot>,
         pr: PrincipalRoot,
-        pt_cells: Vec<Vec<u8>>,
+        pt_children: crate::state_trees::Children,
         tx_algs: &[coz::HashAlg],
     ) -> crate::error::Result<Commit> {
         crate::replay::check_transactions(&self.transactions)?;
@@ -294,7 +294,7 @@ impl PendingCommit {
             .compute_tr(tx_algs)
             .ok_or(crate::error::Error::EmptyCommit)?;
 
-        Commit::new(self.transactions, tr, ar, sr, pr, pt_cells)
+        Commit::new(self.transactions, tr, ar, sr, pr, pt_children)
     }
 }
 
@@ -1219,7 +1219,7 @@ mod tests {
             Some(auth_root),
             Some(sr),
             pr,
-            Vec::new(),
+            Default::default(),
             &[coz::HashAlg::Sha256],
         );
         assert!(
