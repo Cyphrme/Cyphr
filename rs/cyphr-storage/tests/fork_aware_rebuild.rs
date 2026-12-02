@@ -301,7 +301,10 @@ mod eml {
     }
 
     impl LogFactory<FjallStorage> for Recorded {
-        fn generation(&self, principal_id: &PrincipalGenesis) -> Result<u64, String> {
+        fn generation(
+            &self,
+            principal_id: &PrincipalGenesis,
+        ) -> Result<u64, cyphr_storage::engine::LogError> {
             self.logs.generation(principal_id)
         }
 
@@ -309,7 +312,7 @@ mod eml {
             &self,
             principal_id: &PrincipalGenesis,
             generation: u64,
-        ) -> Result<FjallStorage, String> {
+        ) -> Result<FjallStorage, cyphr_storage::engine::LogError> {
             self.opened.lock().expect("lock").push(generation);
             self.logs.open(principal_id, generation)
         }
@@ -318,7 +321,7 @@ mod eml {
             &self,
             principal_id: &PrincipalGenesis,
             generation: u64,
-        ) -> Result<(), String> {
+        ) -> Result<(), cyphr_storage::engine::LogError> {
             self.logs.retire_below(principal_id, generation)
         }
     }
@@ -386,8 +389,8 @@ mod eml {
             "generation 0 is stale"
         );
         assert_eq!(
-            LogFactory::generation(&EmlLogs::new(db_of(&e)).expect("logs"), &s.id),
-            Ok(1)
+            LogFactory::generation(&EmlLogs::new(db_of(&e)).expect("logs"), &s.id).ok(),
+            Some(1)
         );
         drop(e);
 

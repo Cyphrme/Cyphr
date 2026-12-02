@@ -698,10 +698,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // it, and the compiler's auto-trait check would cycle through the
         // two otherwise.
         Box::pin(async move {
-            let generation = self
-                .logs
-                .generation(principal_id)
-                .map_err(EngineError::Storage)?;
+            let generation = self.logs.generation(principal_id)?;
             let replayed = self
                 .replay_generation(principal_id, genesis.clone(), generation)
                 .await;
@@ -716,24 +713,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // this caller, so this one is separate).
             let lock = self.named_lock(LockKey::EmlGeneration(principal_id.to_string()));
             let _regenerating = lock.lock().await;
-            let current = self
-                .logs
-                .generation(principal_id)
-                .map_err(EngineError::Storage)?;
+            let current = self.logs.generation(principal_id)?;
             if current != generation {
                 return self.replay_generation(principal_id, genesis, current).await;
             }
             let next = generation + 1;
-            let storage = self
-                .logs
-                .open(principal_id, next)
-                .map_err(EngineError::Storage)?;
+            let storage = self.logs.open(principal_id, next)?;
             let regenerated = self
                 .replay_onto(principal_id, genesis, storage, None)
                 .await?;
-            self.logs
-                .retire_below(principal_id, next)
-                .map_err(EngineError::Storage)?;
+            self.logs.retire_below(principal_id, next)?;
             Ok(regenerated)
         })
     }
@@ -746,10 +735,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         genesis: crate::Genesis,
         generation: u64,
     ) -> Result<cyphr::Principal<S>, EngineError> {
-        let storage = self
-            .logs
-            .open(principal_id, generation)
-            .map_err(EngineError::Storage)?;
+        let storage = self.logs.open(principal_id, generation)?;
         self.replay_onto(principal_id, genesis, storage, None).await
     }
 

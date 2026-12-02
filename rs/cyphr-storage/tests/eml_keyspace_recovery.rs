@@ -138,6 +138,7 @@ fn delete_principal_eml_log(db: &fjall::Database, principal_id: &PrincipalGenesi
     let generation = LogFactory::<FjallStorage>::generation(&logs, principal_id)
         .unwrap_or_else(|e| panic!("generation of {principal_id}: {e}"));
     LogFactory::<FjallStorage>::open(&logs, principal_id, generation)
+        .map_err(|e| e.to_string())
         .and_then(|log| log.drop_scope().map_err(|e| e.to_string()))
         .unwrap_or_else(|e| panic!("dropping the log of {principal_id} failed: {e}"));
 }

@@ -123,6 +123,28 @@ fn commit_signer(commit: &IndexableCommit) -> Result<coz::Thumbprint, EngineErro
     thumbprint_of(tmb)
 }
 
+/// Why a [`LogFactory`] could not do what it was asked.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum LogError {
+    /// The record of a principal's current generation could not be read,
+    /// written, or is not a generation.
+    #[error("log generation record: {0}")]
+    Record(String),
+    /// A log could not be opened.
+    #[error("opening a log: {0}")]
+    Open(String),
+    /// An older generation of a log could not be retired.
+    #[error("retiring a log: {0}")]
+    Retire(String),
+}
+
+impl From<LogError> for EngineError {
+    fn from(e: LogError) -> Self {
+        Self::Storage(e.to_string())
+    }
+}
+
 /// Opens each principal's commit log (its EML, a cache of its canonical
 /// chain, I1) by generation. A fork resolved by re-pointing the chain
 /// leaves the old log holding the abandoned branch's leaves, so the engine
@@ -136,8 +158,8 @@ pub trait LogFactory<S>: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Why the record cannot be read.
-    fn generation(&self, principal_id: &PrincipalGenesis) -> Result<u64, String>;
+    /// [`LogError::Record`]: why the record cannot be read.
+    fn generation(&self, principal_id: &PrincipalGenesis) -> Result<u64, LogError>;
 
     /// Open generation `generation` of `principal_id`'s log, independent
     /// of every other principal's and generation's. A generation above the
@@ -145,16 +167,21 @@ pub trait LogFactory<S>: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Why the log cannot be opened.
-    fn open(&self, principal_id: &PrincipalGenesis, generation: u64) -> Result<S, String>;
+    /// [`LogError::Open`]: why the log cannot be opened.
+    fn open(&self, principal_id: &PrincipalGenesis, generation: u64) -> Result<S, LogError>;
 
     /// Make `generation` the current generation of `principal_id`'s log,
     /// retiring the older ones.
     ///
     /// # Errors
     ///
-    /// Why the record cannot be written.
-    fn retire_below(&self, principal_id: &PrincipalGenesis, generation: u64) -> Result<(), String>;
+    /// [`LogError::Record`]: why the record cannot be written, or [`LogError::Retire`] an older
+    /// generation cannot be dropped.
+    fn retire_below(
+        &self,
+        principal_id: &PrincipalGenesis,
+        generation: u64,
+    ) -> Result<(), LogError>;
 
     /// Whether a log outlives the principal that wrote it, so that opening
     /// it again finds the leaves it was given. Only then can a kept
@@ -171,7 +198,7 @@ pub trait LogFactory<S>: Send + Sync {
 pub struct MemoryLogs;
 
 impl LogFactory<cyphr::eml::MemoryStorage> for MemoryLogs {
-    fn generation(&self, _principal_id: &PrincipalGenesis) -> Result<u64, String> {
+    fn generation(&self, _principal_id: &PrincipalGenesis) -> Result<u64, LogError> {
         Ok(0)
     }
 
@@ -179,7 +206,7 @@ impl LogFactory<cyphr::eml::MemoryStorage> for MemoryLogs {
         &self,
         _principal_id: &PrincipalGenesis,
         _generation: u64,
-    ) -> Result<cyphr::eml::MemoryStorage, String> {
+    ) -> Result<cyphr::eml::MemoryStorage, LogError> {
         Ok(cyphr::eml::MemoryStorage::new())
     }
 
@@ -187,7 +214,7 @@ impl LogFactory<cyphr::eml::MemoryStorage> for MemoryLogs {
         &self,
         _principal_id: &PrincipalGenesis,
         _generation: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), LogError> {
         Ok(())
     }
 

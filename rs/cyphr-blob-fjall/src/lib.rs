@@ -10,6 +10,7 @@ use std::path::Path;
 
 use cyphr::PrincipalGenesis;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, BlobStoreError};
+use cyphr_storage::engine::LogError;
 use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 /// Re-exported so a caller wiring up a shared-database
 /// [`StorageEngine`](cyphr_storage::engine::StorageEngine) (via
@@ -197,30 +198,34 @@ impl EmlLogs {
         &self,
         principal_id: &PrincipalGenesis,
         generation: u64,
-    ) -> Result<storage_fjall::FjallStorage, String> {
+    ) -> Result<storage_fjall::FjallStorage, LogError> {
         storage_fjall::FjallStorage::scoped(&self.keyspaces, &Self::scope(principal_id, generation))
-            .map_err(|e| e.to_string())
+            .map_err(|e| LogError::Open(e.to_string()))
     }
 
     /// Delete generation `generation` of `principal_id`'s log, if held.
-    fn retire(&self, principal_id: &PrincipalGenesis, generation: u64) -> Result<(), String> {
+    fn retire(&self, principal_id: &PrincipalGenesis, generation: u64) -> Result<(), LogError> {
         self.scoped(principal_id, generation)?
             .drop_scope()
-            .map_err(|e| format!("retiring log generation {generation}: {e}"))
+            .map_err(|e| LogError::Retire(format!("generation {generation}: {e}")))
     }
 }
 
 impl cyphr_storage::engine::LogFactory<storage_fjall::FjallStorage> for EmlLogs {
-    fn generation(&self, principal_id: &PrincipalGenesis) -> Result<u64, String> {
+    fn generation(&self, principal_id: &PrincipalGenesis) -> Result<u64, LogError> {
         let held = self
             .generations
             .get(principal_id.to_string().as_bytes())
-            .map_err(|e| format!("reading the log generation of {principal_id}: {e}"))?;
+            .map_err(|e| {
+                LogError::Record(format!("reading the log generation of {principal_id}: {e}"))
+            })?;
         match held {
             None => Ok(0),
             Some(bytes) => <[u8; 8]>::try_from(bytes.as_ref())
                 .map(u64::from_be_bytes)
-                .map_err(|_| format!("the log generation of {principal_id} is not a u64")),
+                .map_err(|_| {
+                    LogError::Record(format!("the log generation of {principal_id} is not a u64"))
+                }),
         }
     }
 
@@ -228,7 +233,7 @@ impl cyphr_storage::engine::LogFactory<storage_fjall::FjallStorage> for EmlLogs 
         &self,
         principal_id: &PrincipalGenesis,
         generation: u64,
-    ) -> Result<storage_fjall::FjallStorage, String> {
+    ) -> Result<storage_fjall::FjallStorage, LogError> {
         let current = self.generation(principal_id)?;
         // A generation above the current one is being regenerated: what an
         // interrupted regeneration left there is discarded.
@@ -250,14 +255,22 @@ impl cyphr_storage::engine::LogFactory<storage_fjall::FjallStorage> for EmlLogs 
         self.scoped(principal_id, generation)
     }
 
-    fn retire_below(&self, principal_id: &PrincipalGenesis, generation: u64) -> Result<(), String> {
+    fn retire_below(
+        &self,
+        principal_id: &PrincipalGenesis,
+        generation: u64,
+    ) -> Result<(), LogError> {
         let retired = self.generation(principal_id)?;
         self.generations
             .insert(
                 principal_id.to_string().as_bytes(),
                 generation.to_be_bytes(),
             )
-            .map_err(|e| format!("recording the log generation of {principal_id}: {e}"))?;
+            .map_err(|e| {
+                LogError::Record(format!(
+                    "recording the log generation of {principal_id}: {e}"
+                ))
+            })?;
         // Older generations were retired when their successors became
         // current, or are swept by the next open if a crash intervened.
         if retired < generation {
