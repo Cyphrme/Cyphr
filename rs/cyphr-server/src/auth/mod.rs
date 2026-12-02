@@ -267,6 +267,23 @@ pub fn next_key_path(path: &Path) -> PathBuf {
 /// operator did not create, and the later rename carries that mode onto
 /// the live file.
 pub(crate) fn stage_key_file(path: &Path, kp: &coz::KeyPair) -> Result<(), AuthError> {
+    write_key_file(&next_key_path(path), kp, false)
+}
+
+/// Write a fresh key file for `kp` at `path`, owner-only, refusing one that
+/// exists: a key file overwritten is a key lost.
+///
+/// # Errors
+///
+/// [`AuthError::Io`] naming `AlreadyExists` when `path` exists.
+pub fn create_key_file(path: &Path, kp: &coz::KeyPair) -> Result<(), AuthError> {
+    write_key_file(path, kp, true)
+}
+
+/// Write `kp` to `path` in the on-disk [`KeyFile`] format, fsynced, created
+/// owner-only. `exclusive` refuses an existing file; otherwise one is
+/// truncated (a `.next` left by a torn run).
+fn write_key_file(path: &Path, kp: &coz::KeyPair, exclusive: bool) -> Result<(), AuthError> {
     use std::io::Write;
 
     let file = KeyFile {
@@ -275,12 +292,16 @@ pub(crate) fn stage_key_file(path: &Path, kp: &coz::KeyPair) -> Result<(), AuthE
         pub_key: kp.pub_bytes.clone(),
         prv_key: zeroize::Zeroizing::new(kp.prv_bytes.clone()),
     };
-    let next = next_key_path(path);
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true);
+    if exclusive {
+        options.create_new(true);
+    } else {
+        options.create(true).truncate(true);
+    }
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut out = options.open(&next)?;
+    let mut out = options.open(path)?;
     // `mode` applies only when the file is created; a `.next` left by a
     // torn run keeps its old mode, so narrow it explicitly too.
     #[cfg(unix)]

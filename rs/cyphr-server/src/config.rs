@@ -90,6 +90,24 @@ pub enum Command {
         #[command(subcommand)]
         action: InviteAction,
     },
+
+    /// Manage the server's signing key file.
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
+}
+
+/// `key` subcommands.
+#[derive(Subcommand, Debug)]
+pub enum KeyAction {
+    /// Write a fresh Ed25519 signing key file, owner-only, that `serve
+    /// --signing-key-path` accepts. Refuses to overwrite a file.
+    Generate {
+        /// Where to write the key file.
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 /// Arguments shared by the offline operator commands (`backup`, `restore`,

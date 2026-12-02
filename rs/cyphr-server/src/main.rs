@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 
 use clap::Parser;
-use cyphr_server::config::{AdmissionConfig, Cli, Command, InviteAction};
+use cyphr_server::config::{AdmissionConfig, Cli, Command, InviteAction, KeyAction};
 use cyphr_server::ops::{self, OpsError};
 
 mod rotate;
@@ -148,6 +148,15 @@ fn main() -> ExitCode {
         },
         Command::VerifyAll { .. } => {
             return run_verify_all(&config);
+        },
+        Command::Key { action } => {
+            let KeyAction::Generate { out } = action;
+            let keypair = coz::Alg::Ed25519.generate_keypair();
+            if let Err(e) = cyphr_server::auth::create_key_file(&out, &keypair) {
+                eprintln!("error: key generate: {}: {e}", out.display());
+                return ExitCode::FAILURE;
+            }
+            println!("wrote {}", out.display());
         },
         Command::Invite { action } => {
             let InviteAction::New { count } = action;
