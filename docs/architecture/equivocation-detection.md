@@ -96,21 +96,12 @@ it can be checked.
   (`rs/cyphr-server/src/gossip.rs`). The
   [server operating guide](../guides/operating-a-server.md) describes
   the configuration.
-- **The comparison exists as a library function.**
-  `check_equivocation` in `rs/cyphr-server/src/receipt.rs` takes two tip
-  reports, a public key for each, and the forks a witness holds for the
-  principal. It returns `Proven` only when both verify, name the same
-  principal and the same `sequence`, and differ in `commit_id` or in a
-  root, and the report signed first does not name a commit the fork rule
-  passed over. A fork settled by a valid resolution (a resync proof or a
-  commit extending one branch) is no longer a fork, so that pair returns
-  `Resolved`. Reports at different sequences return
-  `DifferentSequence`, which settles nothing: the function makes no
-  prefix check. It does not check that the two keys belong to one
-  server; the receipts specification requires the caller to have
-  established that. Only tests call it
-  (`rs/cyphr-server/tests/equivocation.rs`); no server route and no
-  `cyphr` CLI command runs it.
+- **No shipped code compares two loose tip reports.** The predicate this
+  page's requirements describe (both verify, same principal and `sequence`,
+  differing `commit_id` or root) has no implementation: no library function,
+  server route or `cyphr` command runs it. Detection that exists is the
+  verifier's: peers pulled over gossip put a principal in Error when their
+  branches diverge.
 
 The requirements below that the code does not yet meet are stated as
 requirements, not as behaviour. docket reports each one without a bound

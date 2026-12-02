@@ -40,25 +40,10 @@ Both halves have real limits. This guide says where they are.
 Two servers, one signing key. That is not a normal deployment — it is how
 you manufacture a split view later, and it costs nothing to set up now.
 
-Generate a key with Node:
+Generate a key with the server itself:
 
-```js
-const crypto = require("crypto");
-const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
-console.log(
-  JSON.stringify({
-    v: 1,
-    alg: "Ed25519",
-    pub_key: publicKey
-      .export({ format: "der", type: "spki" })
-      .subarray(12)
-      .toString("base64url"),
-    prv_key: privateKey
-      .export({ format: "der", type: "pkcs8" })
-      .subarray(16)
-      .toString("base64url"),
-  }),
-);
+```sh
+cyphr-server key generate --out ./signing-key.json
 ```
 
 Start two servers with that same key and two separate data directories:
@@ -505,10 +490,10 @@ takes.
 
 ### Verifying a receipt without trusting the server again
 
-No shipped command verifies a receipt: the `cyphr` CLI has no receipt
-or audit command and never talks to a server. The check is six steps,
-and every one of them is something you can write yourself, in any
-language.
+No shipped command takes a receipt and verifies it. (`cyphr verify` and
+`cyphr audit` replay peers' chains and report a principal's standing; they do
+not check a receipt's signature.) The check is six steps, and every one of
+them is something you can write yourself, in any language.
 
 1. Pin `pg` and the `genesis` object from `GET /server`.
 2. Re-derive the PG from that genesis key alone. If it does not match the
@@ -526,30 +511,12 @@ language.
 6. Verify the signature using the public key from that replayed chain.
 
 Steps 1, 3, and 6 you can do in any language. Step 6, for an Ed25519
-server key, is the same shape as verifying a bearer token — check the
-signature against the SHA-512 digest of the compact `pay`:
-
-```js
-const crypto = require("crypto");
-const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
-
-function verifyReceipt(coz, pubB64) {
-  const compact = Buffer.from(JSON.stringify(coz.pay), "utf8");
-  const cad = crypto.createHash("sha512").update(compact).digest();
-  const key = crypto.createPublicKey({
-    format: "der",
-    type: "spki",
-    key: Buffer.concat([SPKI_ED25519, Buffer.from(pubB64, "base64url")]),
-  });
-  return crypto.verify(null, cad, key, Buffer.from(coz.sig, "base64url"));
-}
-```
-
-That code assumes the server signs with Ed25519, which it does in every
-example here and need not in yours. An ECDSA server key changes both the
-digest — SHA-256 for ES256, SHA-384 for ES384, SHA-512 for ES512 — and the
-key construction. Read `alg` off the receipt's own `pay` and branch on it
-rather than hard-coding either.
+server key, is the same shape as verifying a bearer token: check the
+signature against the SHA-512 digest of the compact `pay`, with a maintained
+Coz implementation rather than primitives you assemble yourself. An ECDSA
+server key changes the digest (SHA-256 for ES256, SHA-384 for ES384, SHA-512
+for ES512) and the key encoding. Read `alg` off the receipt's own `pay` and
+branch on it rather than hard-coding one.
 
 Step 2 is portable for the common case and not in general. A server whose
 principal has exactly one genesis key has a PG that is just that key's
@@ -722,98 +689,53 @@ holds.
 
 ### Checking the evidence
 
-No `cyphr` command runs this check. The comparison exists as a Rust
-function, `check_equivocation` in the `cyphr-server` crate's `receipt`
-module, which returns `Proven` or the specific reason a pair is not a
-proven conflict (`WrongTyp`, `InvalidSignature`, `DifferentPrincipal`,
-`DifferentSequence`, `IdenticalClaims`, `Malformed`), or `Resolved` when the
-earlier report names a commit a valid resolution abandoned, read from the
-forks you hold. Call it from Rust,
-or write the predicate in whatever your watcher is written in. Both
-statements have to be tip reports, both signatures
-have to verify under their own key, both have to name the same
-principal and the same sequence, and they have to differ in `commit_id`
-or in any root:
+No `cyphr` command and no library function runs this check on two loose
+reports. Write the predicate in whatever your watcher is written in. It
+returns a verdict, one of `WrongTyp`, `InvalidSignature`,
+`DifferentPrincipal`, `DifferentSequence`, `IdenticalClaims` or `Proven`:
 
-```js
-function sameRoots(a, b) {
-  return (
-    a.pr === b.pr &&
-    a.sr === b.sr &&
-    a.ar === b.ar &&
-    (a.cr ?? "") === (b.cr ?? "")
-  );
-}
+1. Both statements are tip reports (`typ` `cyphr-server/receipt/tip`), else
+   `WrongTyp`.
+2. Both signatures verify, each under its own key, else `InvalidSignature`.
+3. Both name the same principal (`pg`), else `DifferentPrincipal`.
+4. Both name the same `sequence`, else `DifferentSequence`.
+5. They differ in `commit_id` or in any of `pr`, `sr`, `ar`, `cr`, else
+   `IdenticalClaims`; if they differ, the verdict is `Proven`.
 
-function checkEquivocation(a, aPub, b, bPub) {
-  const TIP = "cyphr-server/receipt/tip";
-  if (a.pay.typ !== TIP || b.pay.typ !== TIP) return "WrongTyp";
-  if (!verifyReceipt(a, aPub) || !verifyReceipt(b, bPub))
-    return "InvalidSignature";
-  if (a.pay.pg !== b.pay.pg) return "DifferentPrincipal";
-  if (a.pay.sequence !== b.pay.sequence) return "DifferentSequence";
-  if (
-    a.pay.commit_id === b.pay.commit_id &&
-    sameRoots(a.pay.roots, b.pay.roots)
-  )
-    return "IdenticalClaims";
-  return "Proven";
-}
-```
-
-`aPub` and `bPub` are the public keys those two receipts were signed with,
+The keys are the public keys those two receipts were signed with,
 established the way the previous section describes — from a replay of the
 server's chain if you did steps 4 and 5, or from `GET /server`'s `pub` if
-you did not. Run it against the two reports above:
+you did not. Run against the two reports above it gives `Proven`; run against one report
+compared with itself, which is the control worth having, it gives
+`IdenticalClaims`.
 
-```
-a signature verifies: true
-b signature verifies: true
-verdict: Proven
-```
-
-And against one report compared with itself, which is the control worth
-having:
-
-```
-verdict: IdenticalClaims
-```
-
-**Two keys, one server.** The function takes a key per report, and they
+**Two keys, one server.** The predicate takes a key per report, and they
 may differ. A server's identity is its chain, not any single key, so two
 receipts either side of a key rotation are still two statements by the
-same server. But the function does not check that both keys belong to
+same server. But the predicate does not check that both keys belong to
 one server; you must, by binding each to the same server's chain as the
 previous section describes. Two reports signed by two different servers
 that hold different branches of a forked record come out `Proven`, and
 neither server lied: each signed what it holds. That pair is evidence of
 a fork in the principal's record, not of either server equivocating.
 
-**Compare the roots one named field at a time.** A whole-object
-comparison — `JSON.stringify(a.pay.roots) === JSON.stringify(b.pay.roots)`
-— is sensitive to the order the keys happen to sit in, so two honest
-reports that serialise `roots` differently come out `Proven`: an
-accusation against a server that did nothing. The server's own predicate
-compares four separately parsed values, which no serialisation order can
-disturb. `roots.cr` is `null` on a principal with no data commit yet,
-and the `??` makes two `null` values compare equal.
+**Compare the roots one named field at a time.** A comparison of the whole
+`roots` object is sensitive to the order the keys happen to sit in, so two
+honest reports that serialise `roots` differently come out `Proven`: an
+accusation against a server that did nothing. Compare `pr`, `sr`, `ar` and
+`cr` as four separately parsed values. `roots.cr` is `null` on a principal
+with no data commit yet; two `null` values are equal.
 
-Two comparisons in that sketch are still looser than the version inside
-the server, and they fail in opposite directions. The server parses
-`sequence` from either a JSON number or a string of decimal digits, so `1`
-and `"1"` are one position; the JavaScript reads them as different and
-returns `DifferentSequence` on a genuine conflict. The server also decodes
-each digest to bytes before comparing, so two spellings of one digest
-cannot read as a difference; the JavaScript compares the strings, and two
-spellings of one root come out `Proven`.
-
-Those two costs are not the same. A missed conflict leaves you where you
+Two more comparisons fail in opposite directions if you do them on text.
+`sequence` may arrive as a JSON number or as a string of decimal digits, and
+`1` and `"1"` are one position. A digest has more than one spelling, so decode
+each to bytes before comparing. A missed conflict leaves you where you
 started. A false `Proven` is an accusation you publish about a server that
-never equivocated, which any careful reader can take apart — and which
-costs you the credit you need the next time you are right. String
-comparison holds only because a stock server emits one canonical spelling
-of every digest. Decode before comparing, and accept both spellings of
-`sequence`, if you take reports from a source you did not write.
+never equivocated, which any careful reader can take apart, and which costs
+you the credit you need the next time you are right. String comparison holds
+only because a stock server emits one canonical spelling of every digest;
+decode before comparing, and accept both spellings of `sequence`, if you take
+reports from a source you did not write.
 
 #### When the two positions differ
 
@@ -845,9 +767,12 @@ keys. That is a complete, portable, self-contained proof, and it stays
 valid for as long as the signatures do. The server can decline to explain
 it, but cannot deny making both statements.
 
-No server carries that proof to anyone. A server's answers say nothing
-about what other servers hold, and nothing in Cyphr today passes
-evidence between servers or readers: whoever gathered it holds it.
+A server's own answers say nothing about what other servers hold, and no
+server hands this pair of reports to its readers. What does move evidence
+is the verifier: servers that name each other as gossip peers pull each
+other's branches and fork evidence, and a client can carry what it verified
+to another with `cyphr gossip export` and `cyphr gossip import`. A pair of
+loose tip reports you collected yourself is held by you alone.
 
 So the answer to "what do I do with it" is an application question, and
 worth deciding before you need it rather than after:

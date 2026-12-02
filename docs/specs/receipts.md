@@ -314,10 +314,9 @@ valid resolution abandoned (SPEC 15.8: "the abandoned branch's
 transactions become permanently invalid"), read from the forks the
 witness holds for the principal.
 
-Implemented in `rs/cyphr-server/src/receipt.rs`'s
-`EquivocationVerdict` and `check_equivocation`; the arms are covered by
-`rs/cyphr-server/tests/equivocation.rs` and, for the resolved fork,
-`rs/cyphr-server/tests/equivocation_resolved.rs`.
+Not implemented: no code compares two loose tip reports, and no test pins
+these arms. The predicate is the specified check, written for a verifier to
+run on bytes it retained.
 
 ### What a verifier retains
 
@@ -347,8 +346,8 @@ tip report (`/tip`) making conflicting claims about the same
 two `typ` constants requires deciding which claims are even
 comparable between the two schemas (a tip report carries
 `commit_count`/`last_updated`; a commit receipt does not), which this
-document does not settle. `check_equivocation` rejects a mixed-`typ`
-pair outright rather than attempting a partial comparison.
+document does not settle. The predicate rejects a mixed-`typ` pair
+outright rather than attempting a partial comparison.
 
 ## Roadmap: not built here
 

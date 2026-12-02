@@ -61,26 +61,14 @@ file holding a raw keypair:
 ```
 
 Both fields are base64url without padding, over raw key bytes — for Ed25519,
-32 bytes each. Generate one with Node:
+32 bytes each. The server writes one for you:
 
-```js
-const crypto = require("crypto");
-const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
-console.log(
-  JSON.stringify({
-    v: 1,
-    alg: "Ed25519",
-    pub_key: publicKey
-      .export({ format: "der", type: "spki" })
-      .subarray(12)
-      .toString("base64url"),
-    prv_key: privateKey
-      .export({ format: "der", type: "pkcs8" })
-      .subarray(16)
-      .toString("base64url"),
-  }),
-);
+```sh
+cyphr-server key generate --out ./signing-key.json
 ```
+
+It writes the file readable only by its owner and refuses to overwrite a file
+that exists.
 
 Without a signing key the server refuses login entirely — it cannot issue a
 token it cannot sign. `POST /auth/login` and `POST /auth/challenge` both
@@ -105,9 +93,10 @@ service could take a login a user signed for _it_, replay it to _you_, and
 collect a session as that user. Pick the host your users' clients actually
 address — `login.example.com`, not `Example Inc`.
 
-Setting a signing key but forgetting `--audience` leaves the server in a state
-where `POST /auth/challenge` still hands out signed challenges but every login fails with
-a `500`. Configure both together.
+Setting a signing key but forgetting `--audience` leaves the server unable to
+bind a login to a service, so `POST /auth/challenge` and `POST /auth/login`
+both answer `501` ("this server has no configured audience; login is not
+offered"). Configure both together.
 
 Check what you got:
 
@@ -257,16 +246,21 @@ curl -s -X POST http://127.0.0.1:3999/auth/challenge
 ```
 
 A Coz the server signed over a 256-bit nonce, good for one login and 120
-seconds. The challenge is optional: the signer returns it whole beside its
-login, and the server only has to recognise its own signature on it.
+seconds. The login names the challenge and carries it whole; the server only
+has to recognise its own signature on it. Challenge-response is the default
+flow: `cyphr login --peer` fetches a challenge and answers it.
 
-There is a second flow that skips this round-trip: sign a payload with a
-current `now` timestamp and no challenge, and the server accepts it if `now`
-is within 60 seconds of its own clock. It is cheaper and it is weaker —
-**the same signed payload is accepted repeatedly for the whole window**.
-Anyone who captures one has a minute to reuse it. Use the challenge flow for
-sign-in; the timestamp flow suits a client that is re-authenticating its own
-background traffic over a channel you already trust.
+**Timestamp login is the opt-in alternative.** A client may instead sign a
+current `now` and name no challenge (`cyphr login --timestamp`), and the
+server accepts it if `now` is within 60 seconds of its own clock. It saves a
+round trip and it is weaker: the server keeps no record of timestamp logins,
+so **the same signed payload is accepted again, by anyone who captures it,
+for the whole window**. A relying party built on `cyphr_net::RelyingParty`
+remembers the logins it has accepted, but only in memory: a second relying
+party for the same audience, or a restart inside the window, accepts the same
+login once more. Use challenge-response for sign-in; consider a timestamp
+login only for a client re-authenticating its own background traffic over a
+channel you already trust.
 
 ### 2. Sign the login payload
 
@@ -305,8 +299,10 @@ audience.
 
 `cyphr login --sign-only --identity "$PG" --signer "$TMB" --audience
 localhost:3999 --challenge ./challenge.json` prints exactly this request, and
-`--peer` posts it and prints the token. The JavaScript below is what a client
-without the CLI writes.
+`--peer` fetches a challenge itself, posts the request and prints the token.
+A client written in another language should not hand-roll this signing: use a
+maintained Coz implementation (the `coz` crate in Rust, the Go Coz library), or
+call `cyphr login` and read its output. The rules a signer must meet are below.
 
 The `pg` field is the reason this looks different from OIDC. One key can be
 active in several principals at once, so the server cannot look up "who is
@@ -317,82 +313,26 @@ it is signing in as. Store it next to the key.
 
 `cyphr key generate` left your test key in `./cyphr-keys.json`, keyed by
 thumbprint, beside a top-level `"v": 1`: `{"v": 1, "<tmb>": {"alg", "pub_key", "prv_key"}}`, both key fields
-base64url without padding over raw bytes. Base64url-decode them into the
-`prv`/`pub` the signing code below expects.
+base64url without padding over raw bytes. Base64url-decode them to
+get the raw key bytes.
 
-The signing code, in full:
+The login payload is signed as follows:
 
-```js
-const crypto = require("crypto");
+1. Build `pay` with `alg`, `now` (the signer's clock, in seconds), `tmb`, `typ`
+   (your audience followed by `/user/login/request/create`) and `pg`, and add
+   `challenge` (the challenge's nonce) when answering one.
+2. Serialize `pay` once, compactly, with its fields in that order.
+3. Sign those bytes with the key (ECDSA over SHA-256 for ES256, SHA-384 for
+   ES384, SHA-512 for ES512; Ed25519 as described below), and encode the
+   signature base64url without padding.
+4. Send `{pay, sig}`, with the whole challenge Coz beside them when you
+   answered one.
 
-const b64 = (b) => Buffer.from(b).toString("base64url");
-const unb64 = (s) => Buffer.from(s, "base64url");
+The thumbprint in `tmb` is a hash of the exact canonical string
+`{"alg":"<alg>","pub":"<pub>"}`, with the algorithm's own hash: SHA-256 for
+ES256, SHA-384 for ES384, SHA-512 for ES512 and Ed25519.
 
-// P-256 group order. Coz accepts only low-S ECDSA signatures; most libraries
-// emit either half at random, so S has to be folded into the low half before
-// the signature goes on the wire.
-const N = BigInt(
-  "0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
-);
-
-function lowS(sig) {
-  const r = sig.subarray(0, 32);
-  let s = BigInt("0x" + Buffer.from(sig.subarray(32, 64)).toString("hex"));
-  if (s > N / 2n) s = N - s;
-  return Buffer.concat([
-    r,
-    Buffer.from(s.toString(16).padStart(64, "0"), "hex"),
-  ]);
-}
-
-function privateKey(prvRaw, pubRaw) {
-  return crypto.createPrivateKey({
-    format: "jwk",
-    key: {
-      kty: "EC",
-      crv: "P-256",
-      d: b64(prvRaw),
-      x: b64(pubRaw.subarray(0, 32)),
-      y: b64(pubRaw.subarray(32, 64)),
-    },
-  });
-}
-
-// A key's thumbprint is a hash of this exact canonical string — SHA-256 for
-// ES256, SHA-512 for Ed25519.
-function thumbprint(pubRaw) {
-  return b64(
-    crypto
-      .createHash("sha256")
-      .update(`{"alg":"ES256","pub":"${b64(pubRaw)}"}`)
-      .digest(),
-  );
-}
-
-// `challenge` is the Coz `POST /auth/challenge` served, or omitted for the
-// timestamp flow.
-function signLogin({ prv, pub, audience, pg, challenge }) {
-  const pay = {
-    alg: "ES256",
-    now: Math.floor(Date.now() / 1000),
-    tmb: thumbprint(pub),
-    typ: `${audience}/user/login/request/create`,
-    pg,
-  };
-  if (challenge) pay.challenge = challenge.pay.nonce;
-
-  const compact = Buffer.from(JSON.stringify(pay), "utf8");
-  const sig = crypto.sign("sha256", compact, {
-    key: privateKey(prv, pub),
-    dsaEncoding: "ieee-p1363",
-  });
-  const login = { pay, sig: b64(lowS(sig)) };
-  if (challenge) login.challenge = challenge;
-  return JSON.stringify(login);
-}
-```
-
-Three details in there will cost you an afternoon if you meet them by
+Three details will cost you an afternoon if you meet them by
 surprise:
 
 **Field order is part of the signature.** The signature covers the compact
@@ -409,13 +349,13 @@ you built the object in is genuinely free, and so is the order you send it
 in; only the bytes you signed have to be the sorted ones.
 
 **ECDSA signatures have to be low-S.** A P-256 signature `(r, s)` is equally
-valid as `(r, n − s)`, and Node picks whichever the RNG lands on. The server
+valid as `(r, n − s)`, and most libraries emit whichever the RNG lands on. The server
 rejects the high one outright. Fold it, or roughly half your logins will fail
 with `login signature is invalid` and nothing about the failure will look
 deterministic.
 
-**Signatures are raw `r ‖ s`, not DER.** That is what `dsaEncoding:
-"ieee-p1363"` is doing above.
+**Signatures are raw `r ‖ s`, not DER.** Many libraries default to DER; ask
+for the fixed-width form.
 
 Ed25519 works too, and its login payloads look identical apart from `alg`. It
 differs in two places: the thumbprint hashes with SHA-512 rather than SHA-256,
@@ -454,31 +394,17 @@ The token proves the Cyphr server vouched for this principal, so check the
 signature rather than trusting the transport. You need `payload.pub` from
 `GET /server`, fetched once at startup.
 
-```js
-const crypto = require("crypto");
-const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
+Check these, in order:
 
-function verifyToken(token, serverPubB64, now) {
-  const { pay, sig } = JSON.parse(token);
-  const compact = Buffer.from(JSON.stringify(pay), "utf8");
-  const cad = crypto.createHash("sha512").update(compact).digest();
-  const key = crypto.createPublicKey({
-    format: "der",
-    type: "spki",
-    key: Buffer.concat([SPKI_ED25519, Buffer.from(serverPubB64, "base64url")]),
-  });
+1. `payload.token` parses as a Coz `{pay, sig}`.
+2. `sig` verifies over the compact `pay` under the server's `pub`. The server's
+   key is Ed25519 by default, so the signature is over the SHA-512 digest of the
+   compact `pay`, as in step 2. Use a maintained Coz implementation for this
+   rather than assembling it from primitives.
+3. `pay.typ` is `cyphr.me/user/login/bearer/create`.
+4. `pay.exp` is still in the future.
 
-  if (!crypto.verify(null, cad, key, Buffer.from(sig, "base64url"))) {
-    throw new Error("token signature is invalid");
-  }
-  if (pay.typ !== "cyphr.me/user/login/bearer/create") {
-    throw new Error(`not a bearer token: typ=${pay.typ}`);
-  }
-  if (pay.exp <= now) throw new Error("token has expired");
-
-  return { pg: pay.pg, perms: pay.perms, exp: pay.exp };
-}
-```
+Then read `pay.pg` and `pay.perms`.
 
 Check `typ`, not just the signature. The server's key signs other things —
 commit receipts, tip reports — and every one of those is a genuine signature
@@ -500,12 +426,8 @@ session short, cut yours.
 
 ### 5. Map `pg` to an account
 
-```js
-const claims = verifyToken(token, serverPub, Math.floor(Date.now() / 1000));
-let account = await db.accountByPrincipal(claims.pg);
-if (!account) account = await db.createAccount({ principal: claims.pg });
-await session.start(account);
-```
+Look up the verified token's `pg` in your account table, create the row on
+first sight, and start your own session for that account.
 
 This is the same shape as your `sub` handling, with one difference worth
 sitting with: `pg` is derived, not chosen. A principal's identifier is the
@@ -600,7 +522,7 @@ freezes a principal.
 | 401    | `login challenge is unknown, already used, or expired`      | Nonce spent or older than 120 seconds.                | Fetch a fresh challenge and retry once.                                                                    |
 | 401    | `login timestamp is outside the acceptance window`          | `now` more than 60 seconds from server time.          | Client clock skew.                                                                                         |
 | 401    | `signing key was naked-revoked`                             | The key's holder declared it compromised out of band. | Never retry. This key is dead on this server for every purpose.                                            |
-| 500    | `server is not configured to accept logins`                 | No audience configured.                               | Fix your deployment.                                                                                       |
+| 501    | `this server has no configured audience; ...`               | No audience configured.                               | Fix your deployment.                                                                                       |
 | 501    | `this server runs without a signing identity; ...`          | No signing key.                                       | Fix your deployment.                                                                                       |
 
 The two rows that say "see below" are the ones a legitimate user hits, and
@@ -681,36 +603,23 @@ key dead on that server for every purpose.
 
 The request body is a `key/revoke` payload the dying key signs about itself,
 plus that key's public bytes so the server can check the signature without
-consulting anything. It reuses the signing helpers from step 2:
-
-```js
-function nakedRevoke({ prv, pub }) {
-  const now = Math.floor(Date.now() / 1000);
-  const pay = {
-    alg: "ES256",
-    now,
-    rvk: now,
-    tmb: thumbprint(pub),
-    typ: "cyphr.me/cyphr/key/revoke",
-  };
-  const compact = Buffer.from(JSON.stringify(pay), "utf8");
-  const sig = crypto.sign("sha256", compact, {
-    key: privateKey(prv, pub),
-    dsaEncoding: "ieee-p1363",
-  });
-  return JSON.stringify({
-    pay,
-    sig: b64(lowS(sig)),
-    key: { alg: "ES256", pub: b64(pub) },
-  });
-}
-```
-
-Save that as `revoke.js`, ending with `console.log(nakedRevoke({ prv, pub }))`,
-then run it and send the body straight through:
+consulting anything: `{pay, sig, keys: [{alg, pub}]}`, exactly one key. The CLI
+builds, signs and sends it for a key in its keystore:
 
 ```sh
-REVOKE_BODY=$(node revoke.js)
+cyphr key naked-revoke --key "$TMB" --msg "lost with the phone" \
+  --peer http://127.0.0.1:3999
+```
+
+```
+Signed a naked revoke of SHA-256:RGU9LGuknvknLrl6-kATF_y8xfYX3u6A1zy8Uj7-ZcA
+  accepted by: http://127.0.0.1:3999
+```
+
+Without `--peer`, `--format json` prints the signed envelope, for you to post
+yourself:
+
+```sh
 curl -s -X POST http://127.0.0.1:3999/revoke \
   -H 'content-type: application/json' -d "$REVOKE_BODY"
 ```
