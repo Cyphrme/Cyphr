@@ -10,8 +10,8 @@ use cyphr::replay::WireBundle;
 use cyphr::revoke::{Cutoff, NakedRevoke};
 
 use super::{
-    Blake3Hash, BlobStore, EngineError, Indexer, IndexerWrite, LockKey, REVOKE_RECORD_PREFIX,
-    RevokeRecord, StorageEngine,
+    Blake3Hash, BlobStore, EngineError, Indexer, IndexerWrite, LockKey, RecordKind, RevokeRecord,
+    StorageEngine, decode_as, encode_as,
 };
 use crate::index::IndexableCommit;
 /// A verified naked revoke and the envelope bytes it arrived in
@@ -301,9 +301,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         {
             return Ok(());
         }
-        let mut bytes = REVOKE_RECORD_PREFIX.to_vec();
-        serde_json::to_writer(&mut bytes, &RevokeRecord { wrt, evidence })
-            .map_err(|e| EngineError::MalformedBlob(format!("revoke record serialize: {e}")))?;
+        let bytes = encode_as(RecordKind::Revoke, &RevokeRecord { wrt, evidence })?;
         let record = Blake3Hash::from_bytes(*blake3::hash(&bytes).as_bytes());
         // The revoke of a key a stored principal holds is recorded whatever
         // the ceiling (SPEC 6.4); a revoke of an unheld key is held to it.
@@ -363,10 +361,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let data = self.blob_store.get(&hash).await?.ok_or_else(|| {
             EngineError::MalformedBlob(format!("revoke record {hash} is not in the blob store"))
         })?;
-        let json = data.strip_prefix(REVOKE_RECORD_PREFIX).ok_or_else(|| {
-            EngineError::MalformedBlob(format!("blob {hash} is not a revoke record"))
-        })?;
-        let record: RevokeRecord = serde_json::from_slice(json)
+        let record: RevokeRecord = decode_as(RecordKind::Revoke, &data)
             .map_err(|e| EngineError::MalformedBlob(format!("revoke record {hash}: {e}")))?;
         let revoke = verify_revoke(&record.evidence).map_err(|why| {
             EngineError::MalformedBlob(format!("revoke record {hash} does not verify: {why}"))

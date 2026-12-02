@@ -68,8 +68,10 @@ use rebuild::HealGate;
 pub use rebuild::{QuarantineReason, QuarantinedManifest, RebuildReport};
 use records::*;
 pub use records::{
-    ACTION_MANIFEST_PREFIX, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX, PIN_RECORD_PREFIX,
-    POSITION_RECORD_PREFIX, RESYNC_RECORD_PREFIX, REVOKE_RECORD_PREFIX,
+    ACTION_MANIFEST_PREFIX, ActionManifest, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX,
+    CommitManifest, EmbeddedPin, PIN_RECORD_PREFIX, POSITION_RECORD_PREFIX, PinRecord,
+    PositionRecord, RESYNC_RECORD_PREFIX, REVOKE_RECORD_PREFIX, Record, RecordKind, ResyncRecord,
+    RevokeRecord, Shape, decode_record, encode_record,
 };
 use resync::Asserted;
 pub use resync::{HeldResync, ResyncReceipt};

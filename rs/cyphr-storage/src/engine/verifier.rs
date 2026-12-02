@@ -71,51 +71,32 @@ fn evidence_text(bytes: &[u8]) -> String {
 }
 
 impl PinRecord {
-    pub(super) fn encode(&self) -> Result<Vec<u8>, EngineError> {
-        let mut bytes = PIN_RECORD_PREFIX.to_vec();
-        serde_json::to_writer(&mut bytes, self)
-            .map_err(|e| EngineError::MalformedBlob(format!("pin record serialize: {e}")))?;
-        Ok(bytes)
-    }
-
-    /// The record `json` is, with the row that names it as `record`.
-    pub(super) fn decode(json: &[u8], record: Blake3Hash) -> Result<(String, PinRow), String> {
-        let r: Self = serde_json::from_slice(json).map_err(|e| e.to_string())?;
-        Ok((
-            r.url,
+    /// The URL and the row that names `blob` as this record.
+    pub(super) fn row(self, record: Blake3Hash) -> (String, PinRow) {
+        (
+            self.url,
             PinRow {
-                pg: r.pg,
-                seq: r.seq,
+                pg: self.pg,
+                seq: self.seq,
                 record,
             },
-        ))
+        )
     }
 }
 
 impl PositionRecord {
-    pub(super) fn encode(&self) -> Result<Vec<u8>, EngineError> {
-        let mut bytes = POSITION_RECORD_PREFIX.to_vec();
-        serde_json::to_writer(&mut bytes, self)
-            .map_err(|e| EngineError::MalformedBlob(format!("position record serialize: {e}")))?;
-        Ok(bytes)
-    }
-
-    /// The record `json` is, with the row that names it as `record`.
-    pub(super) fn decode(
-        json: &[u8],
-        record: Blake3Hash,
-    ) -> Result<(PrincipalGenesis, PositionRow), String> {
-        let r: Self = serde_json::from_slice(json).map_err(|e| e.to_string())?;
-        Ok((
-            r.pg,
+    /// The principal and the row that names `blob` as this record.
+    pub(super) fn row(self, record: Blake3Hash) -> (PrincipalGenesis, PositionRow) {
+        (
+            self.pg,
             PositionRow {
-                seq: r.seq,
-                height: r.height,
-                tip: r.tip,
-                latest_now: r.latest_now,
+                seq: self.seq,
+                height: self.height,
+                tip: self.tip,
+                latest_now: self.latest_now,
                 record,
             },
-        ))
+        )
     }
 }
 
@@ -287,15 +268,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // Records first, durable, then the rows that name them (I1).
         let position_row = if moved {
             let seq = held.as_ref().map_or(1, |row| row.seq + 1);
-            let bytes = PositionRecord {
-                pg: to.pg.clone(),
-                seq,
-                height: to.height,
-                tip: to_tip,
-                latest_now: to.latest_now,
-                evidence: evidence_text(evidence),
-            }
-            .encode()?;
+            let bytes = encode_as(
+                RecordKind::Position,
+                &PositionRecord {
+                    pg: to.pg.clone(),
+                    seq,
+                    height: to.height,
+                    tip: to_tip,
+                    latest_now: to.latest_now,
+                    evidence: evidence_text(evidence),
+                },
+            )?;
             self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
             let record = self.put_counted(&bytes).await?;
             Some(PositionRow {
@@ -313,13 +296,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         };
         let pin_row = if rebind {
             let seq = pin.as_ref().map_or(1, |row| row.seq + 1);
-            let bytes = PinRecord {
-                url: url.to_owned(),
-                seq,
-                pg: Some(to.pg.clone()),
-                evidence: evidence_text(evidence),
-            }
-            .encode()?;
+            let bytes = encode_as(
+                RecordKind::Pin,
+                &PinRecord {
+                    url: url.to_owned(),
+                    seq,
+                    pg: Some(to.pg.clone()),
+                    evidence: evidence_text(evidence),
+                },
+            )?;
             self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
             let record = self.put_counted(&bytes).await?;
             Some(PinRow {
@@ -366,13 +351,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(());
         };
         let seq = held.seq + 1;
-        let bytes = PinRecord {
-            url: url.to_owned(),
-            seq,
-            pg: None,
-            evidence: String::new(),
-        }
-        .encode()?;
+        let bytes = encode_as(
+            RecordKind::Pin,
+            &PinRecord {
+                url: url.to_owned(),
+                seq,
+                pg: None,
+                evidence: String::new(),
+            },
+        )?;
         self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
         let record = self.put_counted(&bytes).await?;
         self.persist_record().await?;
@@ -432,17 +419,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if self.asserted(&pg).await?.contains(&resync.id) {
             return Ok(());
         }
-        let mut bytes = RESYNC_RECORD_PREFIX.to_vec();
-        serde_json::to_writer(
-            &mut bytes,
+        let bytes = encode_as(
+            RecordKind::Resync,
             &ResyncRecord {
                 principal_id: pg.clone(),
                 tip: resync.id.clone(),
                 evidence: pop,
                 key: crate::KeyEntry::of(key),
             },
-        )
-        .map_err(|e| EngineError::MalformedBlob(format!("resync record serialize: {e}")))?;
+        )?;
         self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
         let record = self.put_counted(&bytes).await?;
         self.persist_record().await?;

@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_storage::blob::BlobStore;
-use cyphr_storage::engine::{HeldPosition, Record, RecordKind, decode_record, encode_record};
+use cyphr_storage::engine::{HeldPosition, RecordKind, decode_record, encode_record};
 
 mod common;
 use common::*;

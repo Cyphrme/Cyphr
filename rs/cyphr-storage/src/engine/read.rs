@@ -540,13 +540,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Some(data) = self.blob_store.get(&hash).await? else {
             return Ok(None);
         };
-        let Some(json) = data
-            .strip_prefix(COMMIT_MANIFEST_PREFIX)
-            .or_else(|| data.strip_prefix(BRANCH_MANIFEST_PREFIX))
+        let Some(kind) = RecordKind::of(&data)
+            .filter(|k| matches!(k, RecordKind::CommitManifest | RecordKind::BranchManifest))
         else {
             return Ok(None);
         };
-        serde_json::from_slice(json)
+        decode_as(kind, &data)
             .map(Some)
             .map_err(|e| EngineError::MalformedBlob(format!("manifest {hash}: {e}")))
     }
@@ -829,16 +828,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     "action manifest {hash} of {principal_id} is indexed but not stored"
                 ))
             })?;
-            let manifest = data
-                .strip_prefix(ACTION_MANIFEST_PREFIX)
-                .ok_or_else(|| {
-                    EngineError::MalformedBlob(format!("blob {hash} is not an action manifest"))
-                })
-                .and_then(|json| {
-                    serde_json::from_slice::<ActionManifest>(json).map_err(|e| {
-                        EngineError::MalformedBlob(format!("action manifest {hash}: {e}"))
-                    })
-                })?;
+            let manifest = decode_as(RecordKind::ActionManifest, &data)
+                .map_err(|e| EngineError::MalformedBlob(format!("action manifest {hash}: {e}")))?;
             held.push((hash, manifest));
         }
         Ok(held)

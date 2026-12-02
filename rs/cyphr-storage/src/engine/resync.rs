@@ -257,17 +257,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 return Err(self.answer_in_error(principal_id, refusal).await);
             }
         }
-        let mut bytes = RESYNC_RECORD_PREFIX.to_vec();
-        serde_json::to_writer(
-            &mut bytes,
+        let bytes = encode_as(
+            RecordKind::Resync,
             &ResyncRecord {
                 principal_id: principal_id.clone(),
                 tip: resync.id.clone(),
                 evidence: pop.clone(),
                 key: record_key,
             },
-        )
-        .map_err(|e| EngineError::MalformedBlob(format!("resync record serialize: {e}")))?;
+        )?;
         self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
         let record = self.put_counted(&bytes).await?;
         self.persist_record().await?;
@@ -355,10 +353,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     row.record
                 ))
             })?;
-            let json = data.strip_prefix(RESYNC_RECORD_PREFIX).ok_or_else(|| {
-                EngineError::MalformedBlob(format!("blob {} is not a resync record", row.record))
-            })?;
-            let record: ResyncRecord = serde_json::from_slice(json).map_err(|e| {
+            let record: ResyncRecord = decode_as(RecordKind::Resync, &data).map_err(|e| {
                 EngineError::MalformedBlob(format!("resync record {}: {e}", row.record))
             })?;
             let resync = cyphr::resync::parse_resync(&record.evidence).map_err(|e| {

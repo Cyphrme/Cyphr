@@ -1588,14 +1588,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let seen = self.receipt_time()?;
         let principal_id = commit.principal_id.clone();
         let (stored, manifest) = self
-            .store_manifest(
-                bundle,
-                commit,
-                BRANCH_MANIFEST_PREFIX,
-                BRANCH_MANIFEST_KIND,
-                seen,
-                embedded,
-            )
+            .store_manifest(bundle, commit, RecordKind::BranchManifest, seen, embedded)
             .await?;
         // A retained rival makes the principal Error, and an attestor signs
         // a held statement over its heads (and their first-seen times) the

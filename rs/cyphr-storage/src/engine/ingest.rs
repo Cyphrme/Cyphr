@@ -585,25 +585,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         seen: i64,
         embedded: &[EmbeddedPin],
     ) -> Result<(IndexableCommit, Blake3Hash), EngineError> {
-        self.store_manifest(
-            bundle,
-            commit,
-            COMMIT_MANIFEST_PREFIX,
-            COMMIT_MANIFEST_KIND,
-            seen,
-            embedded,
-        )
-        .await
+        self.store_manifest(bundle, commit, RecordKind::CommitManifest, seen, embedded)
+            .await
     }
 
-    /// [`Self::store_blobs_and_manifest`] under a given manifest keyspace:
-    /// a chain commit, or a retained branch ([`Self::keep_branch`]).
+    /// [`Self::store_blobs_and_manifest`] under a given manifest kind: a
+    /// chain commit ([`RecordKind::CommitManifest`]), or a retained branch
+    /// ([`RecordKind::BranchManifest`], see [`Self::keep_branch`]).
     pub(super) async fn store_manifest(
         &self,
         bundle: &WireBundle,
         mut commit: IndexableCommit,
-        prefix: &[u8],
-        kind: &str,
+        kind: RecordKind,
         seen: i64,
         embedded: &[EmbeddedPin],
     ) -> Result<(IndexableCommit, Blake3Hash), EngineError> {
@@ -630,15 +623,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // cozies and how they group into transactions -- is recoverable
         // from the blob store alone.
         let manifest = CommitManifest {
-            kind: kind.to_string(),
+            kind: match kind {
+                RecordKind::BranchManifest => BRANCH_MANIFEST_KIND,
+                _ => COMMIT_MANIFEST_KIND,
+            }
+            .to_string(),
             commit: commit.clone(),
             shape: Shape::of(bundle),
             seen,
             embedded: embedded.to_vec(),
         };
-        let mut manifest_bytes = prefix.to_vec();
-        serde_json::to_writer(&mut manifest_bytes, &manifest)
-            .map_err(|e| EngineError::MalformedBlob(format!("commit manifest serialize: {e}")))?;
+        let manifest_bytes = encode_as(kind, &manifest)?;
         let manifest_hash = self.put_counted(&manifest_bytes).await?;
         commit.manifest = Some(manifest_hash);
         Ok((commit, manifest_hash))
@@ -1754,9 +1749,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             blob_hashes: blob_hashes.clone(),
             embedded: embedded.to_vec(),
         };
-        let mut bytes = ACTION_MANIFEST_PREFIX.to_vec();
-        serde_json::to_writer(&mut bytes, &manifest)
-            .map_err(|e| EngineError::MalformedBlob(format!("action manifest serialize: {e}")))?;
+        let bytes = encode_as(RecordKind::ActionManifest, &manifest)?;
         let hash = self.put_counted(&bytes).await?;
         // The push is answered 201 with these hashes, which tells the caller
         // the actions are recorded: durable before they are listed or the

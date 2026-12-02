@@ -228,6 +228,260 @@ pub(super) fn walk_chains(
     Ok(walk)
 }
 
+/// What a scan of the blob store found to index.
+#[derive(Default)]
+struct Found {
+    manifests: Vec<(Blake3Hash, CommitManifest)>,
+    branch_manifests: Vec<(Blake3Hash, CommitManifest)>,
+    action_manifests: Vec<(Blake3Hash, ActionManifest)>,
+    asserted: Asserted,
+    stored_bytes: u64,
+}
+
+/// What a rebuild left out, and where each principal's chain broke.
+#[derive(Default)]
+pub(super) struct Verdict {
+    quarantined: Vec<QuarantinedManifest>,
+    /// The earliest sequence at which a principal's chain broke, for any
+    /// reason; every later commit of that principal is orphaned, so the
+    /// indexed chain is always a gapless prefix.
+    broken_from: HashMap<PrincipalGenesis, u64>,
+}
+
+impl Verdict {
+    fn quarantine(
+        &mut self,
+        manifest: Blake3Hash,
+        principal_id: Option<PrincipalGenesis>,
+        reason: QuarantineReason,
+    ) {
+        self.quarantined.push(QuarantinedManifest {
+            manifest,
+            principal_id,
+            reason,
+        });
+    }
+
+    /// The chain broke at `sequence`, or earlier: keep the earliest.
+    fn break_chain_from(&mut self, principal_id: &PrincipalGenesis, sequence: u64) {
+        self.broken_from
+            .entry(principal_id.clone())
+            .and_modify(|from| *from = (*from).min(sequence))
+            .or_insert(sequence);
+    }
+
+    /// The chain broke at `sequence`, met in order: the first stands.
+    fn break_chain_at(&mut self, principal_id: &PrincipalGenesis, sequence: u64) {
+        self.broken_from
+            .entry(principal_id.clone())
+            .or_insert(sequence);
+    }
+
+    /// Quarantine the commits of each principal in `unbound`.
+    fn quarantine_unbound(
+        &mut self,
+        manifests: &[(Blake3Hash, CommitManifest)],
+        unbound: &HashMap<PrincipalGenesis, String>,
+    ) {
+        for (hash, manifest) in manifests {
+            if let Some(why) = unbound.get(&manifest.commit.principal_id) {
+                self.quarantine(
+                    *hash,
+                    Some(manifest.commit.principal_id.clone()),
+                    QuarantineReason::Unbound(why.clone()),
+                );
+                self.break_chain_from(&manifest.commit.principal_id, manifest.commit.sequence);
+            }
+        }
+    }
+}
+
+/// One scan of the blob store.
+#[derive(Default)]
+struct Scan {
+    found: Found,
+    verdict: Verdict,
+    verifier_rows: VerifierRows,
+}
+
+impl Scan {
+    /// A resync record that does not verify costs only itself: its tip is
+    /// not asserted.
+    async fn resync<X: Indexer + IndexerWrite>(
+        &mut self,
+        index: &X,
+        hash: Blake3Hash,
+        data: &[u8],
+    ) -> Result<(), EngineError> {
+        let checked = decode_as::<ResyncRecord>(RecordKind::Resync, data)
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.check().map(|()| r));
+        let malformed = |why: String| QuarantineReason::Malformed(format!("resync record: {why}"));
+        match checked {
+            Ok(r) => match r.tip.parse::<TaggedDigest>() {
+                Ok(pr) => {
+                    index
+                        .keep_resync(
+                            &r.principal_id,
+                            &ResyncRow { pr, record: hash },
+                            &DeriveToken::new(),
+                        )
+                        .await?;
+                    self.found
+                        .asserted
+                        .entry(r.principal_id)
+                        .or_default()
+                        .push(r.tip);
+                },
+                Err(e) => self.verdict.quarantine(
+                    hash,
+                    None,
+                    malformed(format!("its tip is not a labelled root: {e}")),
+                ),
+            },
+            Err(why) => self.verdict.quarantine(hash, None, malformed(why)),
+        }
+        Ok(())
+    }
+
+    /// A pin record is the node's own observation: no verification to
+    /// repeat, and a record that does not decode costs only itself.
+    fn pin(&mut self, hash: Blake3Hash, data: &[u8]) {
+        match decode_as::<PinRecord>(RecordKind::Pin, data) {
+            Ok(record) => {
+                let (url, row) = record.row(hash);
+                self.verifier_rows.pin(url, row);
+            },
+            Err(e) => self.verdict.quarantine(
+                hash,
+                None,
+                QuarantineReason::Malformed(format!("pin record: {e}")),
+            ),
+        }
+    }
+
+    fn position(&mut self, hash: Blake3Hash, data: &[u8]) {
+        match decode_as::<PositionRecord>(RecordKind::Position, data) {
+            Ok(record) => {
+                let (pg, row) = record.row(hash);
+                self.verifier_rows.position(pg, row);
+            },
+            Err(e) => self.verdict.quarantine(
+                hash,
+                None,
+                QuarantineReason::Malformed(format!("position record: {e}")),
+            ),
+        }
+    }
+
+    /// The revoke a record carries is re-verified, never trusted; its
+    /// receipt time is this node's own statement. One that fails costs only
+    /// itself. That includes a record an earlier build accepted that the
+    /// current rule refuses (an over-size revoke): it is quarantined here
+    /// and its key is not dead in the engine, so the warning names it.
+    async fn revoke<X: Indexer + IndexerWrite>(
+        &mut self,
+        index: &X,
+        hash: Blake3Hash,
+        data: &[u8],
+    ) -> Result<(), EngineError> {
+        let record = decode_as::<RevokeRecord>(RecordKind::Revoke, data);
+        let verified = match &record {
+            Ok(r) => verify_revoke(&r.evidence).map(|revoke| (revoke.tmb, r.wrt)),
+            Err(e) => Err(e.to_string()),
+        };
+        match verified {
+            // Live keeps one record per key, the first accepted; were there
+            // two, the earliest receipt stands.
+            Ok((tmb, wrt)) => {
+                index
+                    .note_death(&tmb, Cutoff(wrt), hash, &DeriveToken::new())
+                    .await?;
+            },
+            Err(why) => {
+                let key = record
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| serde_json::to_vec(&r.evidence).ok())
+                    .and_then(|bytes| cyphr::replay::StoredCoz::from_wire(&bytes).ok())
+                    .map_or_else(|| "unreadable".to_owned(), |coz| coz.header().tmb.to_b64());
+                tracing::warn!(
+                    key = %key,
+                    reason = %why,
+                    "revoke record quarantined on rebuild; its key is not dead in the engine"
+                );
+                self.verdict.quarantine(
+                    hash,
+                    None,
+                    QuarantineReason::Malformed(format!("revoke record: {why}")),
+                );
+            },
+        }
+        Ok(())
+    }
+
+    /// Actions are not chained: a bad action manifest costs only itself.
+    fn action(&mut self, hash: Blake3Hash, data: &[u8]) {
+        match decode_as::<ActionManifest>(RecordKind::ActionManifest, data) {
+            Ok(m) if m.kind == ACTION_MANIFEST_KIND => {
+                self.found.action_manifests.push((hash, m));
+            },
+            Ok(m) => self.verdict.quarantine(
+                hash,
+                Some(m.principal_id),
+                QuarantineReason::Malformed(format!("action manifest of kind {}", m.kind)),
+            ),
+            Err(e) => {
+                self.verdict
+                    .quarantine(hash, None, QuarantineReason::Malformed(e.to_string()));
+            },
+        }
+    }
+
+    /// A blob that is none of the engine's records of a kind this build
+    /// reads.
+    fn foreign(&mut self, hash: Blake3Hash, data: &[u8]) {
+        if data.starts_with(REVOKE_RECORD_V1_PREFIX) {
+            self.verdict.quarantine(
+                hash,
+                None,
+                QuarantineReason::Malformed("a v1 revoke record carries no receipt time".into()),
+            );
+        } else if data.starts_with(ENGINE_BLOB_NAMESPACE) {
+            // The engine's own keyspace under a version this build does not
+            // know: skipping it would report a clean store with whatever it
+            // records missing (R6), so it is quarantined.
+            self.verdict.quarantine(
+                hash,
+                None,
+                QuarantineReason::Unsupported(
+                    "an engine blob of a version this build does not know".into(),
+                ),
+            );
+        } else if is_manifest_shaped(data) {
+            // A wire blob. One shaped like a manifest cannot have been
+            // written by this engine (it stores wire cozes in canonical form
+            // only), so it is forged or foreign: never read as a manifest,
+            // and it costs only itself.
+            self.verdict.quarantine(
+                hash,
+                None,
+                QuarantineReason::Malformed("a wire blob shaped like a manifest".into()),
+            );
+        }
+    }
+}
+
+/// What a pass carries from the commits to the actions: whether it
+/// replays, the manifests the last replaying rebuild left out, each
+/// principal's replayed state, and the embedded principals' manifests.
+struct Pass<'a> {
+    replay: bool,
+    skip: HashMap<Blake3Hash, String>,
+    replays: HashMap<PrincipalGenesis, cyphr::Principal<cyphr::eml::MemoryStorage>>,
+    pins: PinSource<'a>,
+}
+
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
     /// Ensure this engine's index has no pending crash-window recovery
     /// before any of its own methods read or write against it.
@@ -346,250 +600,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         index: &X,
         replay: bool,
     ) -> Result<RebuildReport, EngineError> {
-        let iter = self.blob_store.iter().await?;
-        let hashes: Vec<Blake3Hash> = iter.collect::<Result<Vec<_>, _>>()?;
-
-        let mut quarantined = Vec::new();
-        // The earliest sequence at which a principal's chain broke, for any
-        // reason; every later commit of that principal is orphaned, so the
-        // indexed chain is always a gapless prefix.
-        let mut broken_from: HashMap<PrincipalGenesis, u64> = HashMap::new();
-        let mut manifests: Vec<(Blake3Hash, CommitManifest)> = Vec::new();
-        let mut branch_manifests: Vec<(Blake3Hash, CommitManifest)> = Vec::new();
-        let mut action_manifests: Vec<(Blake3Hash, ActionManifest)> = Vec::new();
-        let mut asserted = Asserted::new();
-        let mut verifier_rows = VerifierRows::default();
         // What was counted when the scan began: a write that lands during
         // it is kept, not overwritten by the scan's own total.
         let counted_at_start = self.stored_bytes();
-        let mut stored_bytes: u64 = 0;
-        for hash in hashes {
-            let Some(data) = self.blob_store.get(&hash).await? else {
-                continue;
-            };
-            stored_bytes =
-                stored_bytes.saturating_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
-            if let Some(json) = data.strip_prefix(RESYNC_RECORD_PREFIX) {
-                // A record that does not verify costs only itself: its tip
-                // is not asserted.
-                let checked = serde_json::from_slice::<ResyncRecord>(json)
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r.check().map(|()| r));
-                match checked {
-                    Ok(r) => match r.tip.parse::<TaggedDigest>() {
-                        Ok(pr) => {
-                            index
-                                .keep_resync(
-                                    &r.principal_id,
-                                    &ResyncRow { pr, record: hash },
-                                    &DeriveToken::new(),
-                                )
-                                .await?;
-                            asserted.entry(r.principal_id).or_default().push(r.tip);
-                        },
-                        Err(e) => quarantined.push(QuarantinedManifest {
-                            manifest: hash,
-                            principal_id: None,
-                            reason: QuarantineReason::Malformed(format!(
-                                "resync record: its tip is not a labelled root: {e}"
-                            )),
-                        }),
-                    },
-                    Err(why) => quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: None,
-                        reason: QuarantineReason::Malformed(format!("resync record: {why}")),
-                    }),
-                }
-                continue;
-            }
-            if let Some(json) = data.strip_prefix(PIN_RECORD_PREFIX) {
-                // The node's own observation: no verification to repeat,
-                // and a record that does not decode costs only itself.
-                match PinRecord::decode(json, hash) {
-                    Ok((url, row)) => verifier_rows.pin(url, row),
-                    Err(why) => quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: None,
-                        reason: QuarantineReason::Malformed(format!("pin record: {why}")),
-                    }),
-                }
-                continue;
-            }
-            if let Some(json) = data.strip_prefix(POSITION_RECORD_PREFIX) {
-                match PositionRecord::decode(json, hash) {
-                    Ok((pg, row)) => verifier_rows.position(pg, row),
-                    Err(why) => quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: None,
-                        reason: QuarantineReason::Malformed(format!("position record: {why}")),
-                    }),
-                }
-                continue;
-            }
-            if data.starts_with(REVOKE_RECORD_V1_PREFIX) {
-                quarantined.push(QuarantinedManifest {
-                    manifest: hash,
-                    principal_id: None,
-                    reason: QuarantineReason::Malformed(
-                        "a v1 revoke record carries no receipt time".into(),
-                    ),
-                });
-                continue;
-            }
-            if let Some(json) = data.strip_prefix(REVOKE_RECORD_PREFIX) {
-                // The revoke a record carries is re-verified, never
-                // trusted; its receipt time is this node's own statement.
-                // One that fails costs only itself. That includes a record
-                // an earlier build accepted that the current rule refuses
-                // (an over-size revoke): it is quarantined here and its key
-                // is not dead in the engine, so the warning below names it.
-                let record = serde_json::from_slice::<RevokeRecord>(json);
-                let verified = match &record {
-                    Ok(r) => verify_revoke(&r.evidence).map(|revoke| (revoke.tmb, r.wrt)),
-                    Err(e) => Err(e.to_string()),
-                };
-                if let Err(why) = &verified {
-                    // A record that no longer verifies (for one, a v2
-                    // record over the revoke size limit) leaves its key
-                    // alive in the engine, so the log names the key.
-                    let key = record
-                        .as_ref()
-                        .ok()
-                        .and_then(|r| serde_json::to_vec(&r.evidence).ok())
-                        .and_then(|bytes| cyphr::replay::StoredCoz::from_wire(&bytes).ok())
-                        .map_or_else(|| "unreadable".to_owned(), |coz| coz.header().tmb.to_b64());
-                    tracing::warn!(
-                        key = %key,
-                        reason = %why,
-                        "revoke record quarantined on rebuild; its key is not dead in the engine"
-                    );
-                }
-                match verified {
-                    // Live keeps one record per key, the first accepted;
-                    // were there two, the earliest receipt stands.
-                    Ok((tmb, wrt)) => {
-                        index
-                            .note_death(&tmb, Cutoff(wrt), hash, &DeriveToken::new())
-                            .await?;
-                    },
-                    Err(why) => quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: None,
-                        reason: QuarantineReason::Malformed(format!("revoke record: {why}")),
-                    }),
-                }
-                continue;
-            }
-            if let Some(json) = data.strip_prefix(ACTION_MANIFEST_PREFIX) {
-                // Actions are not chained: a bad action manifest costs only
-                // itself.
-                match serde_json::from_slice::<ActionManifest>(json) {
-                    Ok(m) if m.kind == ACTION_MANIFEST_KIND => action_manifests.push((hash, m)),
-                    Ok(m) => quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: Some(m.principal_id),
-                        reason: QuarantineReason::Malformed(format!(
-                            "action manifest of kind {}",
-                            m.kind
-                        )),
-                    }),
-                    Err(e) => quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: None,
-                        reason: QuarantineReason::Malformed(e.to_string()),
-                    }),
-                }
-                continue;
-            }
-            if let Some(json) = data.strip_prefix(BRANCH_MANIFEST_PREFIX) {
-                // Retained branches never reach the index, so a bad one
-                // costs only its own listing, never a chain position.
-                match serde_json::from_slice::<CommitManifest>(json) {
-                    Ok(mut m) if m.kind == BRANCH_MANIFEST_KIND => {
-                        m.commit.manifest = Some(hash);
-                        match self.check_manifest_supported(&hash, &m).await? {
-                            Ok(()) => branch_manifests.push((hash, m)),
-                            Err(reason) => quarantined.push(QuarantinedManifest {
-                                manifest: hash,
-                                principal_id: Some(m.commit.principal_id.clone()),
-                                reason,
-                            }),
-                        }
-                    },
-                    Ok(m) => quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: Some(m.commit.principal_id),
-                        reason: QuarantineReason::Malformed(format!(
-                            "branch manifest of kind {}",
-                            m.kind
-                        )),
-                    }),
-                    Err(e) => quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: None,
-                        reason: QuarantineReason::Malformed(e.to_string()),
-                    }),
-                }
-                continue;
-            }
-            let Some(json) = data.strip_prefix(COMMIT_MANIFEST_PREFIX) else {
-                // The engine's own keyspace under a version this build does
-                // not know: skipping it would report a clean store with
-                // whatever it records missing (R6), so it is quarantined.
-                if data.starts_with(ENGINE_BLOB_NAMESPACE) {
-                    quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: None,
-                        reason: QuarantineReason::Unsupported(
-                            "an engine blob of a version this build does not know".into(),
-                        ),
-                    });
-                    continue;
-                }
-                // A wire blob. One shaped like a manifest cannot have been
-                // written by this engine (it stores wire cozes in canonical
-                // form only), so it is forged or foreign: never read as a
-                // manifest, and it costs only itself.
-                if is_manifest_shaped(&data) {
-                    quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: None,
-                        reason: QuarantineReason::Malformed(
-                            "a wire blob shaped like a manifest".into(),
-                        ),
-                    });
-                }
-                continue;
-            };
-            let mut manifest: CommitManifest = match serde_json::from_slice(json) {
-                Ok(m) => m,
-                Err(e) => {
-                    quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: None,
-                        reason: QuarantineReason::Malformed(e.to_string()),
-                    });
-                    continue;
-                },
-            };
-            // Where a later read finds this commit's frame.
-            manifest.commit.manifest = Some(hash);
-            if let Err(reason) = self.check_manifest_supported(&hash, &manifest).await? {
-                broken_from
-                    .entry(manifest.commit.principal_id.clone())
-                    .and_modify(|from| *from = (*from).min(manifest.commit.sequence))
-                    .or_insert(manifest.commit.sequence);
-                quarantined.push(QuarantinedManifest {
-                    manifest: hash,
-                    principal_id: Some(manifest.commit.principal_id.clone()),
-                    reason,
-                });
-                continue;
-            }
-            manifests.push((hash, manifest));
-        }
+        let Scan {
+            found,
+            mut verdict,
+            verifier_rows,
+        } = self.scan_store(index).await?;
         verifier_rows.keep_in(index).await?;
+        let Found {
+            mut manifests,
+            branch_manifests,
+            action_manifests,
+            asserted,
+            stored_bytes,
+        } = found;
 
         manifests.sort_by(|(ha, a), (hb, b)| {
             (a.commit.sequence, &a.commit.principal_id, ha.as_bytes()).cmp(&(
@@ -598,31 +624,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 hb.as_bytes(),
             ))
         });
-
-        // A key a held commit revokes by its own signature is dead from the
-        // receipt of that commit, on every branch: derived from the
-        // manifests, which record when each was first seen (I1).
-        for (hash, manifest) in manifests.iter().chain(&branch_manifests) {
-            for tmb in self_revoked_keys(&manifest.commit) {
-                index
-                    .note_death(&tmb?, Cutoff(manifest.seen), *hash, &DeriveToken::new())
-                    .await?;
-            }
-        }
+        Self::note_self_revokes_of(index, manifests.iter().chain(&branch_manifests)).await?;
         let unbound = self.unbound_principals(&manifests).await?;
-        for (hash, manifest) in &manifests {
-            if let Some(why) = unbound.get(&manifest.commit.principal_id) {
-                quarantined.push(QuarantinedManifest {
-                    manifest: *hash,
-                    principal_id: Some(manifest.commit.principal_id.clone()),
-                    reason: QuarantineReason::Unbound(why.clone()),
-                });
-                broken_from
-                    .entry(manifest.commit.principal_id.clone())
-                    .and_modify(|from| *from = (*from).min(manifest.commit.sequence))
-                    .or_insert(manifest.commit.sequence);
-            }
-        }
+        verdict.quarantine_unbound(&manifests, &unbound);
 
         let Walk {
             canonical: manifests,
@@ -635,158 +639,31 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 .push(held_of(&m.commit)?);
         }
 
-        let mut indexed = 0;
         // One memo for the whole rebuild: each embedded principal is replayed
         // once, whatever number of commits and actions pin it.
-        let pins = PinSource::manifests(&manifests, &branch_manifests);
-        let mut replays: HashMap<PrincipalGenesis, cyphr::Principal<cyphr::eml::MemoryStorage>> =
-            HashMap::new();
-        // What the last replaying rebuild quarantined: a pass that does
-        // not replay cannot judge those manifests, so it keeps them out.
-        let skip: HashMap<Blake3Hash, String> = if replay {
-            HashMap::new()
-        } else {
-            index.quarantined().await?.into_iter().collect()
+        let mut pass = Pass {
+            replay,
+            pins: PinSource::manifests(&manifests, &branch_manifests),
+            replays: HashMap::new(),
+            // What the last replaying rebuild quarantined: a pass that does
+            // not replay cannot judge those manifests, so it keeps them out.
+            skip: if replay {
+                HashMap::new()
+            } else {
+                index.quarantined().await?.into_iter().collect()
+            },
         };
         let histories = self
-            .read_action_manifests(action_manifests, &skip, &mut quarantined)
+            .read_action_manifests(action_manifests, &pass.skip, &mut verdict.quarantined)
             .await?;
-        for (hash, manifest) in &manifests {
-            let hash = *hash;
-            let commit = &manifest.commit;
-            if unbound.contains_key(&commit.principal_id) {
-                continue;
-            }
-            if broken_from
-                .get(&commit.principal_id)
-                .is_some_and(|from| commit.sequence > *from)
-            {
-                quarantined.push(QuarantinedManifest {
-                    manifest: hash,
-                    principal_id: Some(commit.principal_id.clone()),
-                    reason: QuarantineReason::Orphaned(
-                        "an earlier commit of this principal was quarantined".into(),
-                    ),
-                });
-                continue;
-            }
-            let refused = match skip.get(&hash) {
-                Some(why) => Err(format!("quarantined by the last scratch rebuild: {why}")),
-                None if replay => self.replay_manifest(&mut replays, manifest, &pins).await?,
-                None => Ok(()),
-            };
-            if let Err(why) = refused {
-                quarantined.push(QuarantinedManifest {
-                    manifest: hash,
-                    principal_id: Some(commit.principal_id.clone()),
-                    reason: QuarantineReason::Unreplayable(why),
-                });
-                broken_from
-                    .entry(commit.principal_id.clone())
-                    .or_insert(commit.sequence);
-                continue;
-            }
-            let mut written = index.index_commit(commit, &DeriveToken::new()).await;
-            if let Err(crate::index::IndexerError::Consistency(_)) = written {
-                // The index holds another commit here: it was built before
-                // the fork was resolved, and the chain is re-pointed.
-                written = index
-                    .replace_chain_from(
-                        &commit.principal_id,
-                        commit.sequence,
-                        std::slice::from_ref(commit),
-                        &DeriveToken::new(),
-                    )
-                    .await;
-            }
-            match written {
-                Ok(()) => {
-                    indexed += 1;
-                },
-                Err(crate::index::IndexerError::Conflict(why)) => {
-                    quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: Some(commit.principal_id.clone()),
-                        reason: QuarantineReason::Conflict(why),
-                    });
-                    broken_from
-                        .entry(commit.principal_id.clone())
-                        .or_insert(commit.sequence);
-                },
-                Err(crate::index::IndexerError::Consistency(why)) => {
-                    quarantined.push(QuarantinedManifest {
-                        manifest: hash,
-                        principal_id: Some(commit.principal_id.clone()),
-                        reason: QuarantineReason::Fork(why),
-                    });
-                    broken_from
-                        .entry(commit.principal_id.clone())
-                        .or_insert(commit.sequence);
-                },
-                Err(e) => return Err(e.into()),
-            }
-        }
-
-        // Actions hold no chain position: each principal's are recorded
-        // once its chain is in, judged at their own `now` against the key
-        // history (SPEC 6.5). The naked revokes are not in force: a stored
-        // action was admitted when it arrived, and a revoke gates only what
-        // arrives after it (SPEC 14.12). A replaying pass keeps the ones its
-        // replay accepts; one that does not replay keeps those of a
-        // principal the index holds.
-        for (principal_id, history) in histories {
-            let mut orphaned = |bundle: ActionBundle, reason| {
-                quarantined.push(QuarantinedManifest {
-                    manifest: bundle.manifest,
-                    principal_id: Some(principal_id.clone()),
-                    reason,
-                });
-            };
-            if replay {
-                let Some(principal) = replays.get_mut(&principal_id) else {
-                    for bundle in history {
-                        orphaned(
-                            bundle,
-                            QuarantineReason::Orphaned("its principal has no chain".into()),
-                        );
-                    }
-                    continue;
-                };
-                for bundle in history {
-                    if let Err(e) = self
-                        .apply_pins(principal, &pins, &bundle.embedded, EMBED_DEPTH)
-                        .await
-                    {
-                        orphaned(bundle, QuarantineReason::Unreplayable(e.to_string()));
-                        continue;
-                    }
-                    match cyphr::replay::replay_held(principal, &bundle.bundle).await {
-                        Ok(_) => {
-                            index
-                                .keep_action(&principal_id, &bundle.manifest, &DeriveToken::new())
-                                .await?;
-                        },
-                        Err(e) => orphaned(bundle, QuarantineReason::Unreplayable(e.to_string())),
-                    }
-                }
-            } else if index.get_tip(&principal_id).await?.is_some() {
-                for bundle in history {
-                    index
-                        .keep_action(&principal_id, &bundle.manifest, &DeriveToken::new())
-                        .await?;
-                }
-            } else {
-                for bundle in history {
-                    orphaned(
-                        bundle,
-                        QuarantineReason::Orphaned("its principal has no chain".into()),
-                    );
-                }
-            }
-        }
+        let indexed = self
+            .index_chains(index, &manifests, &unbound, &mut pass, &mut verdict)
+            .await?;
+        self.index_actions(index, histories, &mut pass, &mut verdict.quarantined)
+            .await?;
 
         let branches = self
-            .classify_branches(branch_manifests, &held, &mut quarantined)
+            .classify_branches(branch_manifests, &held, &mut verdict.quarantined)
             .await?;
         self.reconcile_branches(index, branches).await?;
         let written_during = self.stored_bytes().saturating_sub(counted_at_start);
@@ -795,11 +672,282 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             std::sync::atomic::Ordering::SeqCst,
         );
 
+        let mut quarantined = verdict.quarantined;
         quarantined.sort_by_key(|q| *q.manifest.as_bytes());
         Ok(RebuildReport {
             indexed,
             quarantined,
         })
+    }
+
+    /// Read every blob of the store once, sorting each into what it is:
+    /// the records of its kinds (the verifier's rows and the death and
+    /// resync rows are written to `index` as they are met), the manifests
+    /// to index, and what is quarantined.
+    async fn scan_store<X: Indexer + IndexerWrite>(&self, index: &X) -> Result<Scan, EngineError> {
+        let hashes: Vec<Blake3Hash> = self.blob_store.iter().await?.collect::<Result<_, _>>()?;
+        let mut scan = Scan::default();
+        for hash in hashes {
+            let Some(data) = self.blob_store.get(&hash).await? else {
+                continue;
+            };
+            scan.found.stored_bytes = scan
+                .found
+                .stored_bytes
+                .saturating_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
+            self.scan_blob(&mut scan, index, hash, &data).await?;
+        }
+        Ok(scan)
+    }
+
+    /// Sort one blob of the store into `scan`.
+    async fn scan_blob<X: Indexer + IndexerWrite>(
+        &self,
+        scan: &mut Scan,
+        index: &X,
+        hash: Blake3Hash,
+        data: &[u8],
+    ) -> Result<(), EngineError> {
+        match RecordKind::of(data) {
+            Some(RecordKind::Resync) => scan.resync(index, hash, data).await?,
+            Some(RecordKind::Pin) => scan.pin(hash, data),
+            Some(RecordKind::Position) => scan.position(hash, data),
+            Some(RecordKind::Revoke) => scan.revoke(index, hash, data).await?,
+            Some(RecordKind::ActionManifest) => scan.action(hash, data),
+            Some(RecordKind::BranchManifest) => self.scan_branch(scan, hash, data).await?,
+            Some(RecordKind::CommitManifest) => self.scan_commit(scan, hash, data).await?,
+            None => scan.foreign(hash, data),
+        }
+        Ok(())
+    }
+
+    /// A retained branch's manifest: retained branches never reach the
+    /// index, so a bad one costs only its own listing, never a chain
+    /// position.
+    async fn scan_branch(
+        &self,
+        scan: &mut Scan,
+        hash: Blake3Hash,
+        data: &[u8],
+    ) -> Result<(), EngineError> {
+        match decode_as::<CommitManifest>(RecordKind::BranchManifest, data) {
+            Ok(mut m) if m.kind == BRANCH_MANIFEST_KIND => {
+                m.commit.manifest = Some(hash);
+                match self.check_manifest_supported(&hash, &m).await? {
+                    Ok(()) => scan.found.branch_manifests.push((hash, m)),
+                    Err(reason) => {
+                        scan.verdict
+                            .quarantine(hash, Some(m.commit.principal_id.clone()), reason);
+                    },
+                }
+            },
+            Ok(m) => scan.verdict.quarantine(
+                hash,
+                Some(m.commit.principal_id),
+                QuarantineReason::Malformed(format!("branch manifest of kind {}", m.kind)),
+            ),
+            Err(e) => {
+                scan.verdict
+                    .quarantine(hash, None, QuarantineReason::Malformed(e.to_string()))
+            },
+        }
+        Ok(())
+    }
+
+    /// A chain commit's manifest.
+    async fn scan_commit(
+        &self,
+        scan: &mut Scan,
+        hash: Blake3Hash,
+        data: &[u8],
+    ) -> Result<(), EngineError> {
+        let mut manifest: CommitManifest = match decode_as(RecordKind::CommitManifest, data) {
+            Ok(m) => m,
+            Err(e) => {
+                scan.verdict
+                    .quarantine(hash, None, QuarantineReason::Malformed(e.to_string()));
+                return Ok(());
+            },
+        };
+        // Where a later read finds this commit's frame.
+        manifest.commit.manifest = Some(hash);
+        if let Err(reason) = self.check_manifest_supported(&hash, &manifest).await? {
+            let principal_id = manifest.commit.principal_id;
+            scan.verdict
+                .break_chain_from(&principal_id, manifest.commit.sequence);
+            scan.verdict.quarantine(hash, Some(principal_id), reason);
+            return Ok(());
+        }
+        scan.found.manifests.push((hash, manifest));
+        Ok(())
+    }
+
+    /// Note the keys a held commit revokes by its own signature as dead
+    /// from the receipt of that commit, on every branch: derived from the
+    /// manifests, which record when each was first seen (I1).
+    async fn note_self_revokes_of<'m, X: Indexer + IndexerWrite>(
+        index: &X,
+        manifests: impl Iterator<Item = &'m (Blake3Hash, CommitManifest)>,
+    ) -> Result<(), EngineError> {
+        for (hash, manifest) in manifests {
+            for tmb in self_revoked_keys(&manifest.commit) {
+                index
+                    .note_death(&tmb?, Cutoff(manifest.seen), *hash, &DeriveToken::new())
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Index the canonical commits, in order, replaying each first when the
+    /// pass replays. A commit the index cannot take is quarantined with
+    /// every later commit of its principal, so no chain is indexed with a
+    /// gap. Returns how many were indexed.
+    async fn index_chains<X: Indexer + IndexerWrite>(
+        &self,
+        index: &X,
+        manifests: &[(Blake3Hash, CommitManifest)],
+        unbound: &HashMap<PrincipalGenesis, String>,
+        pass: &mut Pass<'_>,
+        verdict: &mut Verdict,
+    ) -> Result<usize, EngineError> {
+        let mut indexed = 0;
+        for (hash, manifest) in manifests {
+            let hash = *hash;
+            let commit = &manifest.commit;
+            if unbound.contains_key(&commit.principal_id) {
+                continue;
+            }
+            if verdict
+                .broken_from
+                .get(&commit.principal_id)
+                .is_some_and(|from| commit.sequence > *from)
+            {
+                verdict.quarantine(
+                    hash,
+                    Some(commit.principal_id.clone()),
+                    QuarantineReason::Orphaned(
+                        "an earlier commit of this principal was quarantined".into(),
+                    ),
+                );
+                continue;
+            }
+            let refused = match pass.skip.get(&hash) {
+                Some(why) => Err(format!("quarantined by the last scratch rebuild: {why}")),
+                None if pass.replay => {
+                    self.replay_manifest(&mut pass.replays, manifest, &pass.pins)
+                        .await?
+                },
+                None => Ok(()),
+            };
+            if let Err(why) = refused {
+                verdict.quarantine(
+                    hash,
+                    Some(commit.principal_id.clone()),
+                    QuarantineReason::Unreplayable(why),
+                );
+                verdict.break_chain_at(&commit.principal_id, commit.sequence);
+                continue;
+            }
+            if Self::index_manifest(index, hash, commit, verdict).await? {
+                indexed += 1;
+            }
+        }
+        Ok(indexed)
+    }
+
+    /// Write `commit` into `index`, re-pointing the chain where the index
+    /// holds another commit at its position (it was built before a fork
+    /// was resolved). `Ok(false)` is a commit the index refused, now
+    /// quarantined in `verdict`.
+    async fn index_manifest<X: Indexer + IndexerWrite>(
+        index: &X,
+        hash: Blake3Hash,
+        commit: &IndexableCommit,
+        verdict: &mut Verdict,
+    ) -> Result<bool, EngineError> {
+        let mut written = index.index_commit(commit, &DeriveToken::new()).await;
+        if let Err(crate::index::IndexerError::Consistency(_)) = written {
+            written = index
+                .replace_chain_from(
+                    &commit.principal_id,
+                    commit.sequence,
+                    std::slice::from_ref(commit),
+                    &DeriveToken::new(),
+                )
+                .await;
+        }
+        let reason = match written {
+            Ok(()) => return Ok(true),
+            Err(crate::index::IndexerError::Conflict(why)) => QuarantineReason::Conflict(why),
+            Err(crate::index::IndexerError::Consistency(why)) => QuarantineReason::Fork(why),
+            Err(e) => return Err(e.into()),
+        };
+        verdict.quarantine(hash, Some(commit.principal_id.clone()), reason);
+        verdict.break_chain_at(&commit.principal_id, commit.sequence);
+        Ok(false)
+    }
+
+    /// Record each principal's action bundles once its chain is in, judged
+    /// at their own `now` against the key history (SPEC 6.5). The naked
+    /// revokes are not in force: a stored action was admitted when it
+    /// arrived, and a revoke gates only what arrives after it (SPEC
+    /// 14.12). A replaying pass keeps the ones its replay accepts; one that
+    /// does not replay keeps those of a principal the index holds.
+    async fn index_actions<X: Indexer + IndexerWrite>(
+        &self,
+        index: &X,
+        histories: HashMap<PrincipalGenesis, ActionHistory>,
+        pass: &mut Pass<'_>,
+        quarantined: &mut Vec<QuarantinedManifest>,
+    ) -> Result<(), EngineError> {
+        let token = DeriveToken::new();
+        for (principal_id, history) in histories {
+            let mut orphaned = |bundle: ActionBundle, reason| {
+                quarantined.push(QuarantinedManifest {
+                    manifest: bundle.manifest,
+                    principal_id: Some(principal_id.clone()),
+                    reason,
+                });
+            };
+            let no_chain = || QuarantineReason::Orphaned("its principal has no chain".into());
+            if pass.replay {
+                let Some(principal) = pass.replays.get_mut(&principal_id) else {
+                    for bundle in history {
+                        orphaned(bundle, no_chain());
+                    }
+                    continue;
+                };
+                for bundle in history {
+                    if let Err(e) = self
+                        .apply_pins(principal, &pass.pins, &bundle.embedded, EMBED_DEPTH)
+                        .await
+                    {
+                        orphaned(bundle, QuarantineReason::Unreplayable(e.to_string()));
+                        continue;
+                    }
+                    match cyphr::replay::replay_held(principal, &bundle.bundle).await {
+                        Ok(_) => {
+                            index
+                                .keep_action(&principal_id, &bundle.manifest, &token)
+                                .await?;
+                        },
+                        Err(e) => orphaned(bundle, QuarantineReason::Unreplayable(e.to_string())),
+                    }
+                }
+            } else if index.get_tip(&principal_id).await?.is_some() {
+                for bundle in history {
+                    index
+                        .keep_action(&principal_id, &bundle.manifest, &token)
+                        .await?;
+                }
+            } else {
+                for bundle in history {
+                    orphaned(bundle, no_chain());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Read back the scanned action manifests' bundles by principal,
