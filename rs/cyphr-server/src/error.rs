@@ -180,6 +180,34 @@ where
     }
 }
 
+/// A query-string extractor whose rejection is the envelope, as
+/// [`AppJson`]'s is, not axum's plain text.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AppQuery<T>(pub T);
+
+impl<S, T> axum::extract::FromRequestParts<S> for AppQuery<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        match axum::extract::Query::<T>::from_request_parts(parts, state).await {
+            Ok(query) => Ok(Self(query.0)),
+            // axum's text quotes the offending value; only a fixed sentence
+            // goes back.
+            Err(_) => Err(AppError {
+                kind: Some("malformed_query"),
+                ..AppError::bad_request("query string is not of the expected shape")
+            }),
+        }
+    }
+}
+
 impl std::fmt::Display for AppError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.status, self.message)

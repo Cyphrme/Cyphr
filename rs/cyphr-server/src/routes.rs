@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use cyphr::PrincipalGenesis;
@@ -14,7 +14,7 @@ use cyphr_storage::index::types::TipState;
 use serde::{Deserialize, Serialize};
 
 use crate::envelope::Envelope;
-use crate::error::{AppError, AppJson};
+use crate::error::{AppError, AppJson, AppQuery};
 use crate::{AppState, receipt};
 
 // ========================================================================
@@ -380,7 +380,7 @@ async fn fetch_on_read(state: &Arc<AppState>, principal_id: &PrincipalGenesis) {
 #[tracing::instrument(skip(state))]
 pub async fn tip(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<TipQuery>,
+    AppQuery(query): AppQuery<TipQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
@@ -514,7 +514,7 @@ async fn held_statement(
 #[tracing::instrument(skip(state))]
 pub async fn branches(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<TipQuery>,
+    AppQuery(query): AppQuery<TipQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
@@ -636,7 +636,7 @@ fn parse_claim(raw: &str) -> Result<ProofClaim, AppError> {
 #[tracing::instrument(skip(state))]
 pub async fn proof(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<ProofQuery>,
+    AppQuery(query): AppQuery<ProofQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let size = proof_count("size", &query.size)?;
     let asked = parse_claim(&query.claim)?;
@@ -706,7 +706,7 @@ pub async fn proof(
 #[tracing::instrument(skip(state))]
 pub async fn evidence(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<TipQuery>,
+    AppQuery(query): AppQuery<TipQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
@@ -746,7 +746,7 @@ pub async fn evidence(
 #[tracing::instrument(skip(state))]
 pub async fn revoked(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<RevokedQuery>,
+    AppQuery(query): AppQuery<RevokedQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let asked: Vec<&str> = query.tmbs.split(',').filter(|s| !s.is_empty()).collect();
     if asked.len() > MAX_REVOKED_ASKS {
@@ -820,7 +820,7 @@ pub async fn resync(
 #[tracing::instrument(skip(state))]
 pub async fn resyncs(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<ResyncQuery>,
+    AppQuery(query): AppQuery<ResyncQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let mut resyncs = Vec::new();
     for held in state
@@ -1012,7 +1012,7 @@ async fn sign_patch_envelope(
 #[tracing::instrument(skip(state))]
 pub async fn patch(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<PatchQuery>,
+    AppQuery(query): AppQuery<PatchQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
