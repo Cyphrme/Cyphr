@@ -79,6 +79,8 @@ struct RawManifest<'a> {
     /// How the blobs group into the commit's bundle: here one coz, one
     /// transaction.
     shape: serde_json::Value,
+    /// When the commit was first seen: required of a manifest.
+    seen: i64,
 }
 
 /// Mirrors `cyphr-index-fjall/src/lib.rs:54-58`'s private `IndexMeta`
@@ -169,6 +171,7 @@ async fn write_manifest(blob_store: &FjallBlobStore, commit: &IndexableCommit) {
         kind: COMMIT_MANIFEST_KIND,
         commit: &commit,
         shape: serde_json::json!({"actions": 0, "txs": [1]}),
+        seen: 1_700_000_000,
     };
     let mut bytes = cyphr_storage::engine::COMMIT_MANIFEST_PREFIX.to_vec();
     serde_json::to_writer(&mut bytes, &manifest).expect("manifest serialize");

@@ -50,16 +50,6 @@ pub enum EngineError {
     #[error("malformed blob: {0}")]
     MalformedBlob(String),
 
-    /// The wire blob store holds a blob shaped like a commit manifest.
-    /// Manifests live apart from wire blobs; a manifest-shaped wire blob
-    /// is either an old shared-store manifest or a forged one, and
-    /// nothing here can tell which, so it is never indexed.
-    #[error("legacy manifest-shaped blob {hash} in the wire blob store; re-ingest from the wire")]
-    LegacyManifest {
-        /// BLAKE3 hash of the offending blob.
-        hash: crate::blob::Blake3Hash,
-    },
-
     /// A coz dated at or after its key's naked revoke is signed by that
     /// key (SPEC 6.4).
     #[error("signed by a revoked key: {key}")]

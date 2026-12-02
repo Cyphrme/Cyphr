@@ -960,12 +960,13 @@ async fn action_only_no_error_after_store() {
     assert!(result.manifest_hash.is_none());
 }
 
-/// c-i1. Claim: a manifest-shaped blob in the wire store (an old
-/// shared-store manifest, or a forged coz stored by an old engine) is
-/// never silently indexed: rebuild refuses with a typed error and indexes
-/// nothing. Turns red if: rebuild indexes it or ignores it without error.
+/// c-i1. Claim: a manifest-shaped blob in the wire store (a forged coz,
+/// or one a pushed blob could be made to be) is never read as a manifest
+/// and never halts a rebuild: it is quarantined, the rebuild continues,
+/// and nothing is indexed from it. Turns red if: rebuild indexes it,
+/// ignores it without a report, or fails whole.
 #[tokio::test]
-async fn rebuild_refuses_legacy_manifest_shaped_wire_blobs() {
+async fn rebuild_quarantines_manifest_shaped_wire_blobs() {
     let e = engine();
     let legacy = serde_json::to_vec(&serde_json::json!({
         "kind": MANIFEST_KIND,
@@ -976,8 +977,18 @@ async fn rebuild_refuses_legacy_manifest_shaped_wire_blobs() {
         .await
         .unwrap();
 
-    let err = e.rebuild_index_from_manifests().await.expect_err("refused");
-    assert!(matches!(err, EngineError::LegacyManifest { .. }), "{err:?}");
+    let report = e
+        .rebuild_index_with_report()
+        .await
+        .expect("a manifest-shaped wire blob does not fail the rebuild");
+    assert!(
+        report.quarantined.iter().any(|q| matches!(
+            q.reason,
+            cyphr_storage::engine::QuarantineReason::Malformed(_)
+        )),
+        "it is quarantined: {:?}",
+        report.quarantined
+    );
     assert!(principals(&e).await.is_empty());
     assert!(e.indexer().get_tip(&fake_pg(0x60)).await.unwrap().is_none());
 }
@@ -1140,6 +1151,7 @@ async fn plant_manifest(e: &Engine, commit: &IndexableCommit) {
             "commit": commit,
             // One coz per transaction, as the honest writer records it.
             "shape": {"actions": 0, "txs": vec![1; commit.blob_hashes.len()]},
+            "seen": 1_700_000_000,
         }),
     )
     .unwrap();

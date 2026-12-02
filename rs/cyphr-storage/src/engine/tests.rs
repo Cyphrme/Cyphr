@@ -540,7 +540,7 @@ async fn rebuild_quarantines_a_contested_pg_alias() {
             let mut meta = make_meta(who, 0, 10);
             meta.pg = pg.clone();
             engine
-                .store_blobs_and_manifest(&singles(&[blob.as_bytes()]), meta, None, &[])
+                .store_blobs_and_manifest(&singles(&[blob.as_bytes()]), meta, 1, &[])
                 .await
                 .unwrap();
         }
@@ -584,7 +584,7 @@ async fn rebuild_indexes_a_gapless_prefix_when_a_manifest_is_unsupported() {
             .store_blobs_and_manifest(
                 &singles(&[blob.as_bytes()]),
                 make_meta("alice", seq, now),
-                None,
+                1,
                 &[],
             )
             .await
@@ -604,7 +604,7 @@ async fn rebuild_indexes_a_gapless_prefix_when_a_manifest_is_unsupported() {
                 actions: 0,
                 txs: vec![1],
             },
-            seen: None,
+            seen: 1,
             embedded: Vec::new(),
         },
     )
@@ -652,7 +652,7 @@ async fn rebuild_keeps_a_rival_manifest_at_one_position_as_a_branch() {
             .store_blobs_and_manifest(
                 &singles(&[blob.as_bytes()]),
                 make_meta("alice", seq, now),
-                None,
+                1,
                 &[],
             )
             .await
@@ -662,7 +662,7 @@ async fn rebuild_keeps_a_rival_manifest_at_one_position_as_a_branch() {
     rival.commit_ids = vec![dig("commit-alice-rival")];
     rival.prs = vec![dig("pr-alice-rival")];
     engine
-        .store_blobs_and_manifest(&singles(&[b"{\"pay\":{\"now\":9}}"]), rival, None, &[])
+        .store_blobs_and_manifest(&singles(&[b"{\"pay\":{\"now\":9}}"]), rival, 1, &[])
         .await
         .unwrap();
 
@@ -698,7 +698,7 @@ async fn rebuild_with_rivals(rivals: Vec<IndexableCommit>) -> (super::RebuildRep
             .store_blobs_and_manifest(
                 &singles(&[blob.as_bytes()]),
                 make_meta("alice", seq, now),
-                None,
+                1,
                 &[],
             )
             .await
@@ -707,7 +707,7 @@ async fn rebuild_with_rivals(rivals: Vec<IndexableCommit>) -> (super::RebuildRep
     for rival in rivals {
         let blob = format!("{{\"pay\":{{\"now\":{}}}}}", rival.timestamp);
         engine
-            .store_blobs_and_manifest(&singles(&[blob.as_bytes()]), rival, None, &[])
+            .store_blobs_and_manifest(&singles(&[blob.as_bytes()]), rival, 1, &[])
             .await
             .unwrap();
     }

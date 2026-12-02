@@ -220,7 +220,7 @@ pub(super) struct Frame {
     pub(super) shape: Shape,
     pub(super) keys: Vec<KeyEntry>,
     pub(super) signed: Signed,
-    pub(super) seen: Option<i64>,
+    pub(super) seen: i64,
     pub(super) embedded: Vec<EmbeddedPin>,
 }
 
@@ -853,8 +853,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let mut history = ActionHistory::new();
         for (manifest, stored) in self.action_manifests_of(principal_id).await? {
             let blobs = self.read_blobs(&stored.blob_hashes).await?;
-            let bundle = action_bundle(blobs)
-                .map_err(|why| EngineError::MalformedBlob(format!("action manifest {manifest}: {why}")))?;
+            let bundle = action_bundle(blobs).map_err(|why| {
+                EngineError::MalformedBlob(format!("action manifest {manifest}: {why}"))
+            })?;
             history.push(ActionBundle {
                 manifest,
                 blobs: stored.blob_hashes,

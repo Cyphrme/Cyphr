@@ -310,8 +310,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// quarantined with a typed [`QuarantineReason`] (malformed, naming
     /// blobs the store lacks, not bound to its principal, contesting a
     /// PG alias, or rivalling a commit already at its chain position), and so are that principal's
-    /// later commits, so no chain is indexed with a gap. Backend failures and a manifest-shaped
-    /// wire blob ([`EngineError::LegacyManifest`]) still fail the rebuild.
+    /// later commits, so no chain is indexed with a gap. A manifest-shaped wire blob is
+    /// quarantined too; only a backend failure fails the rebuild.
     ///
     /// This does not replay: it trusts the engine-written manifests plus
     /// the blob-presence and binding checks. The replaying rebuild is
@@ -542,10 +542,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 }
                 // A wire blob. One shaped like a manifest cannot have been
                 // written by this engine (it stores wire cozes in canonical
-                // form only), so it is an old shared-store manifest or a
-                // forged coz, and nothing here can tell which.
-                if is_legacy_manifest(&data) {
-                    return Err(EngineError::LegacyManifest { hash });
+                // form only), so it is forged or foreign: never read as a
+                // manifest, and it costs only itself.
+                if is_manifest_shaped(&data) {
+                    quarantined.push(QuarantinedManifest {
+                        manifest: hash,
+                        principal_id: None,
+                        reason: QuarantineReason::Malformed(
+                            "a wire blob shaped like a manifest".into(),
+                        ),
+                    });
                 }
                 continue;
             };
@@ -592,12 +598,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         for (hash, manifest) in manifests.iter().chain(&branch_manifests) {
             for tmb in self_revoked_keys(&manifest.commit) {
                 index
-                    .note_death(
-                        &tmb?,
-                        Cutoff(manifest.seen.unwrap_or_default()),
-                        *hash,
-                        &DeriveToken::new(),
-                    )
+                    .note_death(&tmb?, Cutoff(manifest.seen), *hash, &DeriveToken::new())
                     .await?;
             }
         }

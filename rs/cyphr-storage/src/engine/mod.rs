@@ -45,7 +45,8 @@ pub use death::{HeldRevoke, RevokeOffer};
 use death::{self_revoked_keys, thumbprint_of, verify_revoke};
 pub use error::EngineError;
 pub use ingest::{
-    BundleAnswer, MAX_ACTION_BYTES, CommittedTip, IngestResult, PulledAnswers, PulledOffer, ResyncOffer,
+    BundleAnswer, CommittedTip, IngestResult, MAX_ACTION_BYTES, PulledAnswers, PulledOffer,
+    ResyncOffer,
 };
 use ingest::{
     Durability, LockKey, PrincipalLocks, StagedBuild, canonical_bundle, disclosed_genesis,
@@ -57,9 +58,8 @@ use kept::{
     Verified, VerifiedFuture,
 };
 use read::{
-    ActionBundle, ActionHistory, EMBED_DEPTH, HeldCache, HeldRead, HeldTips, NoTips,
-    PinSource, Signed, StoredChain, action_bundle, bundle_czds, replay_first, replay_order,
-    signed_of,
+    ActionBundle, ActionHistory, EMBED_DEPTH, HeldCache, HeldRead, HeldTips, NoTips, PinSource,
+    Signed, StoredChain, action_bundle, bundle_czds, replay_first, replay_order, signed_of,
 };
 pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry};
 use rebuild::HealGate;
@@ -251,6 +251,8 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     stored_bytes: std::sync::atomic::AtomicU64,
     /// The most bytes a write may leave stored; `None` is no ceiling.
     storage_ceiling: Option<u64>,
+    /// The engine's source of the time it receives a write ([`Self::with_clock`]).
+    clock: cyphr::principal::Clock,
     /// The four roots at each commit this engine admitted or derived,
     /// by principal id and commit id: a commit's roots depend on its
     /// history alone, so an entry is exact for the commit that names it.
@@ -317,6 +319,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             counters: Counters::default(),
             stored_bytes: std::sync::atomic::AtomicU64::new(0),
             storage_ceiling: None,
+            clock: cyphr::principal::system_clock,
             roots_at: BoundedCache::new(ROOTS_MEMO_CAPACITY),
             states: BoundedCache::new(DEFAULT_KEPT_CAPACITY),
             durability: Durability::new(),
@@ -332,6 +335,30 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub fn with_storage_ceiling(mut self, ceiling: Option<u64>) -> Self {
         self.storage_ceiling = ceiling;
         self
+    }
+
+    /// Read the time a write is received from `clock` instead of the system
+    /// clock. A write when it reads below 1 is refused
+    /// ([`Self::receipt_time`]).
+    #[must_use]
+    pub fn with_clock(mut self, clock: cyphr::principal::Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// When a write received now was first seen (Unix seconds): what the
+    /// manifest records as `seen` and a self-revoke takes as its cutoff.
+    ///
+    /// # Errors
+    ///
+    /// [`cyphr::Error::TimestampPast`] when the clock reads below 1, as the
+    /// core refuses such a `now`: a receipt at the epoch would make a
+    /// key's cutoff the epoch.
+    pub(super) fn receipt_time(&self) -> Result<i64, EngineError> {
+        match (self.clock)() {
+            now if now < 1 => Err(EngineError::Protocol(cyphr::Error::TimestampPast)),
+            now => Ok(now),
+        }
     }
 
     /// [`Self::with_storage_ceiling`] on an engine already built.

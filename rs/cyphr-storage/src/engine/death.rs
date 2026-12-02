@@ -11,8 +11,7 @@ use cyphr::revoke::{Cutoff, NakedRevoke};
 
 use super::{
     Blake3Hash, BlobStore, EngineError, Indexer, IndexerWrite, LockKey, REVOKE_RECORD_PREFIX,
-    RevokeRecord,
-    StorageEngine,
+    RevokeRecord, StorageEngine,
 };
 use crate::index::IndexableCommit;
 /// A verified naked revoke and the envelope bytes it arrived in
@@ -184,14 +183,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub(super) async fn note_self_revokes(
         &self,
         commit: &IndexableCommit,
-        seen: Option<i64>,
+        seen: i64,
         manifest: Blake3Hash,
     ) -> Result<(), EngineError> {
         for tmb in self_revoked_keys(commit) {
             self.indexer
                 .note_death(
                     &tmb?,
-                    Cutoff(seen.unwrap_or_default()),
+                    Cutoff(seen),
                     manifest,
                     &crate::index::DeriveToken::new(),
                 )

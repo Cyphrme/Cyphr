@@ -182,7 +182,7 @@ fn signed_thumbprints(signed: &[String]) -> Result<Vec<coz::Thumbprint>, EngineE
 /// stored at `seen`.
 pub(super) fn row_of(
     commit: &IndexableCommit,
-    seen: Option<i64>,
+    seen: i64,
     manifest: Blake3Hash,
 ) -> Result<BranchRow, EngineError> {
     let first = |what: &str, all: &[String]| -> Result<TaggedDigest, EngineError> {
@@ -199,7 +199,7 @@ pub(super) fn row_of(
         pr: first("principal root", &commit.prs)?,
         signed: signed_thumbprints(&signed_of(commit))?,
         signer: commit_signer(commit)?,
-        seen,
+        seen: Some(seen),
         blobs: commit.blob_hashes.clone(),
         manifest,
     })
@@ -1266,7 +1266,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
         // I1 order: the resolving commit is the one new record. A walk of
         // the blobs then picks the same chain this replaces.
-        let next_seen = Some(cyphr::principal::system_clock());
+        let next_seen = self.receipt_time()?;
         let next = match next {
             Some((bundle, next, embedded)) => {
                 let (next, manifest_hash) = self
@@ -1576,7 +1576,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 key: signer.to_b64(),
             });
         }
-        let seen = Some(cyphr::principal::system_clock());
+        let seen = self.receipt_time()?;
         let principal_id = commit.principal_id.clone();
         let (stored, manifest) = self
             .store_manifest(
@@ -1656,7 +1656,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .into_iter()
             .next()
             .ok_or_else(not_stored)?;
-        let seen = self.frame(&head).await?.and_then(|f| f.seen);
+        let seen = self.frame(&head).await?.map(|f| f.seen);
         let mut branches = vec![BranchTip {
             tip: head.commit_id,
             pre: head.pre,
@@ -1876,7 +1876,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     let at = head.sequence;
                     let there = self.chain(principal_id, Some(at), Some(at)).await?;
                     match there.first() {
-                        Some(c) => self.frame(c).await?.and_then(|f| f.seen),
+                        Some(c) => self.frame(c).await?.map(|f| f.seen),
                         None => None,
                     }
                 },
@@ -2158,7 +2158,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 pre: rival.tip.pre.clone(),
                 canonical: self.commit_bundle(&principal_id, canonical).await?,
                 rival: rival_bundle,
-                canonical_seen: self.frame(canonical).await?.and_then(|f| f.seen),
+                canonical_seen: self.frame(canonical).await?.map(|f| f.seen),
                 rival_seen: rival.tip.seen,
             });
         }

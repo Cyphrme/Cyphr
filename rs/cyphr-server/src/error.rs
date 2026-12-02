@@ -209,7 +209,7 @@ impl AppError {
     ///   invalid protocol)
     /// - `Errored` → 423 Locked (the principal is in Error, SPEC 15.5: nothing but a fork
     ///   resolution is processed until it is resolved)
-    /// - `BlobStore`, `Indexer`, `Load`, `LegacyManifest`, `Storage` → 500
+    /// - `BlobStore`, `Indexer`, `Load`, `Storage` → 500
     pub fn engine(err: cyphr_storage::engine::EngineError) -> Self {
         use cyphr_storage::engine::EngineError;
 
@@ -251,7 +251,7 @@ impl AppError {
                 message: err.to_string(),
                 kind: None,
             },
-            // `BlobStore`, `Indexer`, `Load`, `LegacyManifest`, `Storage`, and any
+            // `BlobStore`, `Indexer`, `Load`, `Storage`, and any
             // variant added later (the enum is non-exhaustive): an unclassified
             // engine failure is the server's, never the caller's.
             _ => {

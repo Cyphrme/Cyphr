@@ -15,7 +15,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, MemoryBlobStore};
-use cyphr_storage::engine::{EngineError, StorageEngine};
+use cyphr_storage::engine::{EngineError, QuarantineReason, StorageEngine};
 use cyphr_storage::index::{IndexableCommit, IndexableCoz, Indexer, MemoryIndexer};
 use cyphr_storage::{BundleError, CommitEntry, Genesis};
 use fjall::{Database, KeyspaceCreateOptions, PersistMode};
@@ -210,12 +210,11 @@ fn digest(tag: u8) -> String {
 }
 
 /// Claim: a blob store still in the pre-H1F shared-manifest layout (a
-/// manifest posing as a wire blob) is refused, never indexed, with a typed
-/// error that names the offline re-ingest. Characterization: the typed
-/// variant and its remedy exist at the base, and a change that dropped
-/// either would turn this red.
+/// manifest posing as a wire blob) is never read as a manifest: it is
+/// quarantined and the rebuild continues, so a blob pushed in that shape
+/// cannot halt every rebuild.
 #[tokio::test]
-async fn legacy_store_shared_manifest_is_refused_naming_reingest() {
+async fn a_manifest_posing_as_a_wire_blob_is_quarantined_not_read() {
     let hash = Blake3Hash::from_bytes([7; 32]);
     let commit = IndexableCommit {
         principal_id: cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![1; 32])
@@ -248,14 +247,18 @@ async fn legacy_store_shared_manifest_is_refused_naming_reingest() {
         .await
         .unwrap();
 
-    let err = engine
-        .rebuild_index_from_manifests()
+    let report = engine
+        .rebuild_index_with_report()
         .await
-        .expect_err("refused");
-    assert!(matches!(err, EngineError::LegacyManifest { .. }), "{err:?}");
+        .expect("a manifest-shaped blob does not fail the rebuild");
+    assert_eq!(report.indexed, 0, "it was read as a manifest");
     assert!(
-        err.to_string().contains("re-ingest"),
-        "remedy not named: {err}"
+        report
+            .quarantined
+            .iter()
+            .any(|q| matches!(q.reason, QuarantineReason::Malformed(_))),
+        "it is quarantined: {:?}",
+        report.quarantined
     );
 }
 

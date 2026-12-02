@@ -447,14 +447,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let genesis = || offer.genesis.cloned();
         let mut answers = PulledAnswers::default();
         for revoke in offer.revokes {
-            answers.revokes.push(
-                self.record_revoke(
-                    revoke.revoke,
-                    revoke.envelope,
-                    cyphr::principal::system_clock(),
-                )
-                .await,
-            );
+            let answer = match self.receipt_time() {
+                Ok(now) => {
+                    self.record_revoke(revoke.revoke, revoke.envelope, now)
+                        .await
+                },
+                Err(refused) => Err(refused),
+            };
+            answers.revokes.push(answer);
         }
         for bundle in offer.commits {
             answers.commits.push(BundleAnswer {
@@ -577,7 +577,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         bundle: &WireBundle,
         commit: IndexableCommit,
-        seen: Option<i64>,
+        seen: i64,
         embedded: &[EmbeddedPin],
     ) -> Result<(IndexableCommit, Blake3Hash), EngineError> {
         self.store_manifest(
@@ -599,7 +599,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         mut commit: IndexableCommit,
         prefix: &[u8],
         kind: &str,
-        seen: Option<i64>,
+        seen: i64,
         embedded: &[EmbeddedPin],
     ) -> Result<(IndexableCommit, Blake3Hash), EngineError> {
         // Before anything is written, so a refusal leaves no blob behind.
@@ -805,7 +805,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.indexer
             .check_commit(&commit, &DeriveToken::new())
             .await?;
-        let seen = Some(cyphr::principal::system_clock());
+        let seen = self.receipt_time()?;
         let (commit, manifest_hash) = self
             .store_blobs_and_manifest(bundle, commit, seen, embedded)
             .await?;
@@ -1899,10 +1899,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
     /// The per-alias locks guarding the PG claims of `commits`, in sorted
     /// order so contenders cannot deadlock. The caller locks each.
-    pub(super) fn alias_locks(
-        &self,
-        commits: &[&IndexableCommit],
-    ) -> Vec<Lock> {
+    pub(super) fn alias_locks(&self, commits: &[&IndexableCommit]) -> Vec<Lock> {
         let mut aliases: Vec<LockKey> = commits
             .iter()
             .flat_map(|c| &c.pg)

@@ -9,8 +9,7 @@
 //! - `a_self_revoke_without_seen_makes_no_epoch_cutoff`: the key is dead from `Cutoff(0)`, where
 //!   every signature of it ever is refused;
 //! - the clock floor is in `clock_floor.rs`, which needs an API that is missing;
-//! - `a_legacy_manifest_is_quarantined_not_read`: the rebuild fails whole with
-//!   `EngineError::LegacyManifest`.
+//! - `a_legacy_manifest_is_quarantined_not_read`: the rebuild fails whole with a typed error.
 //!
 //! Frame conflict on the last: D9 deletes the legacy-manifest branch and
 //! says "the forged-blob refusal stays", while red test 6 says a legacy
@@ -22,7 +21,7 @@
 
 use cyphr::revoke::Cutoff;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, MemoryBlobStore};
-use cyphr_storage::engine::{COMMIT_MANIFEST_PREFIX, EngineError, QuarantineReason, StorageEngine};
+use cyphr_storage::engine::{COMMIT_MANIFEST_PREFIX, QuarantineReason, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
 
 mod common;
@@ -200,13 +199,7 @@ async fn a_legacy_manifest_is_quarantined_not_read() {
     }
     let hash = store.put(&plain).await.expect("put");
     let rebuilt = StorageEngine::new(store, MemoryIndexer::new());
-    let report = match rebuilt.rebuild_index_with_report().await {
-        Ok(report) => report,
-        Err(EngineError::LegacyManifest { .. }) => {
-            panic!("a legacy manifest fails the whole rebuild instead of being quarantined")
-        },
-        Err(other) => panic!("rebuild: {other}"),
-    };
+    let report = rebuilt.rebuild_index_with_report().await.expect("rebuild");
     assert!(
         report.quarantined.iter().any(|q| q.manifest == hash),
         "the legacy manifest is not listed: {:?}",

@@ -17,8 +17,8 @@ use crate::blob::{Blake3Hash, BlobStore};
 use crate::index::{IndexableCommit, Indexer, IndexerWrite};
 /// Discriminator embedded in every [`CommitManifest`]. Since manifests
 /// moved behind [`COMMIT_MANIFEST_PREFIX`] it no longer separates them from
-/// wire blobs; it survives as the shape of the legacy manifests
-/// [`StorageEngine::rebuild_index_from_manifests`] refuses.
+/// wire blobs; it survives as the shape of a manifest-shaped wire blob,
+/// which a rebuild quarantines.
 pub(super) const COMMIT_MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v1";
 
 /// Marks a blob as a [`CommitManifest`]: every stored manifest is these
@@ -55,12 +55,11 @@ pub(super) struct CommitManifest {
     /// manifest written before grouping was recorded is malformed rather
     /// than read as one transaction per coz.
     pub(super) shape: Shape,
-    /// When this engine first stored the commit (Unix seconds; SPEC 15.9,
-    /// "I saw this at x time"), so a rebuild serves the time the commit
-    /// was seen, not the time of the rebuild. `None` in a manifest written
-    /// before it was recorded.
-    #[serde(default)]
-    pub(super) seen: Option<i64>,
+    /// When this engine first stored the commit (Unix seconds, at least 1;
+    /// SPEC 15.9, "I saw this at x time"), so a rebuild serves the time
+    /// the commit was seen, not the time of the rebuild. Required: a
+    /// manifest without it is malformed, never read as seen at the epoch.
+    pub(super) seen: i64,
     /// The embedded principals the commit's signers were authorized
     /// through, each with the state of it this engine held at admission:
     /// this node's own statement of what it authenticated against (SPEC
@@ -285,18 +284,18 @@ pub(super) struct ActionManifest {
     pub(super) embedded: Vec<EmbeddedPin>,
 }
 
-/// Whether `data` parses as the pre-keyspace manifest shape. Parsed, not
-/// searched: JSON lets any member name be spelled with escapes.
-pub(super) fn is_legacy_manifest(data: &[u8]) -> bool {
-    /// The pre-keyspace manifest's shape: a kind and a commit, whatever
-    /// else it carried (it predates the recorded transaction shape).
+/// Whether `data` parses as a manifest's shape outside the manifest
+/// keyspace. Parsed, not searched: JSON lets any member name be spelled
+/// with escapes.
+pub(super) fn is_manifest_shaped(data: &[u8]) -> bool {
+    /// A kind and a commit, whatever else the blob carries.
     #[derive(serde::Deserialize)]
-    struct Legacy {
+    struct Shaped {
         kind: String,
         #[serde(rename = "commit")]
         _commit: IndexableCommit,
     }
-    serde_json::from_slice::<Legacy>(data).is_ok_and(|m| m.kind == COMMIT_MANIFEST_KIND)
+    serde_json::from_slice::<Shaped>(data).is_ok_and(|m| m.kind == COMMIT_MANIFEST_KIND)
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
