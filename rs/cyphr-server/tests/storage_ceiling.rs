@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_app_router};
+use cyphr_storage::engine::{EngineError, FreeSpace, FreeSpaceSource};
 
 mod common;
 
@@ -59,46 +60,81 @@ async fn a_write_over_the_ceiling_is_refused_and_the_count_matches_the_disk() {
     assert_eq!(reopened.engine.stored_bytes(), live);
 }
 
-/// The filesystem figure a fraction of 1.0 stands for over `dir`, as the
-/// engine itself reads it (the seam the storage crate's ceiling tests use).
-fn whole_filesystem(dir: &std::path::Path) -> u64 {
-    cyphr_storage::engine::StorageEngine::new(
-        cyphr_storage::blob::MemoryBlobStore::new(),
-        cyphr_storage::index::MemoryIndexer::new(),
-    )
-    .with_fraction_ceiling(dir, 1.0, 1)
-    .ceiling_bytes()
-    .expect("a fraction sets a ceiling")
+/// A filesystem reporting a fixed free figure out of a fixed total.
+struct Disk {
+    free: u64,
 }
 
-/// Claim: a server started with default config holds a ceiling of 90% of
-/// the data directory's filesystem, so writes stop before the store would
-/// leave less than 10% free (D2). Turns red while the server default leaves
-/// the ceiling unset (`ceiling_bytes() == None`) or sets any other
-/// fraction. The one figure that can move between the two reads is the
-/// filesystem size, so the check allows 1% slack.
+const TOTAL: u64 = 1_000_000_000;
+
+impl FreeSpaceSource for Disk {
+    fn read(&self) -> Result<FreeSpace, EngineError> {
+        Ok(FreeSpace {
+            total: TOTAL,
+            free: self.free,
+        })
+    }
+}
+
+/// Missing API: `AppState::new_with_free_space(config, source)`, `new`
+/// with the engine's free-space source replaced (what `new` builds from
+/// the real data-directory filesystem).
+fn state_on_disk(dir: &std::path::Path, ceiling: Option<u64>, free: u64) -> Arc<AppState> {
+    let mut config = ServerConfig {
+        data_dir: dir.join("data"),
+        ..Default::default()
+    };
+    config.limits.max_stored_bytes = ceiling.and_then(std::num::NonZeroU64::new);
+    Arc::new(AppState::new_with_free_space(config, Arc::new(Disk { free })).expect("state"))
+}
+
+/// Claim (D2): a server on default config refuses a push that would leave
+/// under 10% of the filesystem free, `507` with nothing stored, and takes
+/// the same push with room to spare. Turns red while the server default
+/// sets no ceiling.
+/// End-to-end scenario: yes (the real router).
+#[tokio::test]
+async fn a_default_server_refuses_a_push_into_less_than_ten_percent_free() {
+    let pool = load_pool();
+    let pid = golden_principal_id(&pool).await;
+    let body = build_genesis_push_body(&pool, &pid, NOW).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let low = state_on_disk(&dir.path().join("low"), None, TOTAL / 20);
+    let app = build_app_router(low.clone()).expect("router");
+    let (status, json) = post_json(app, "/push", body.clone()).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{json:?}");
+    assert_eq!(low.engine.stored_bytes(), 0, "a refusal stores nothing");
+
+    let roomy = state_on_disk(&dir.path().join("roomy"), None, TOTAL / 2);
+    let app = build_app_router(roomy).expect("router");
+    let (status, json) = post_json(app, "/push", body).await;
+    assert_eq!(status, StatusCode::CREATED, "{json:?}");
+}
+
+/// Claim (D2): an explicit `max_stored_bytes` overrides the default: a
+/// generous figure accepts on a nearly full disk. Turns red if the floor
+/// outranks the operator's figure.
+#[tokio::test]
+async fn an_explicit_max_stored_bytes_overrides_the_free_space_floor() {
+    let pool = load_pool();
+    let pid = golden_principal_id(&pool).await;
+    let body = build_genesis_push_body(&pool, &pid, NOW).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let state = state_on_disk(dir.path(), Some(50_000_000), 0);
+    let app = build_app_router(state).expect("router");
+    let (status, json) = post_json(app, "/push", body).await;
+    assert_eq!(status, StatusCode::CREATED, "{json:?}");
+}
+
+/// Claim: `AppState::new` (the real filesystem) wires the default floor:
+/// 10% free, re-read every 64 writes. Missing API:
+/// `StorageEngine::free_space_floor() -> Option<(f64, u32)>`. Turns red
+/// while the default leaves the engine with no floor, or another figure.
 #[test]
-fn the_default_ceiling_is_ninety_percent_of_the_data_filesystem() {
+fn the_default_server_holds_the_default_floor() {
     let dir = tempfile::tempdir().expect("tempdir");
     let state = state_over(&dir.path().join("default"), None);
-    let held = state
-        .engine
-        .ceiling_bytes()
-        .expect("default config must hold a fraction ceiling");
-    let expected = (whole_filesystem(dir.path()) as f64 * 0.9) as u64;
-    let slack = expected / 100;
-    assert!(
-        held.abs_diff(expected) <= slack,
-        "default ceiling {held} is not 90% of the filesystem ({expected})"
-    );
-}
-
-/// Claim: an explicit `max_stored_bytes` is the ceiling in force, in place
-/// of the filesystem fraction, whatever the disk size. Turns red if the
-/// fraction default wins over the operator's fixed figure.
-#[test]
-fn an_explicit_max_stored_bytes_overrides_the_default_fraction() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let state = state_over(&dir.path().join("fixed"), Some(12_345));
-    assert_eq!(state.engine.ceiling_bytes(), Some(12_345));
+    assert_eq!(state.engine.free_space_floor(), Some((0.10, 64)));
 }
