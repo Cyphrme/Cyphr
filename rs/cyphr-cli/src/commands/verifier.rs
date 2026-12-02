@@ -1220,6 +1220,17 @@ pub fn audit(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Exit> {
     Ok(exit_of(&out))
 }
 
+/// `cyphr unpin`: forget the pin of `peer`, the one explicit way to pin it
+/// anew. A peer never pinned stores nothing.
+pub fn unpin(cli: &Cli, peer: &str) -> crate::Result<()> {
+    // Pins are kept under the URL as `verify` trims it.
+    let url = peer.trim_end_matches('/');
+    let verifier = CliStore::new(Arc::new(parse_store(cli)?));
+    block_on(verifier.forget(url))??;
+    let out = json!({"peer": url, "unpinned": true});
+    emit(cli, &out, || outln!("Unpinned {url}"))
+}
+
 /// `cyphr recover`: set, replace or clear the local branch-head choice for
 /// a principal in Error, or one whose fork was resolved fraudulently (the
 /// abandoned head is then the choice). Local only: it touches the verifier state file and

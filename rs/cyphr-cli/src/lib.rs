@@ -629,6 +629,18 @@ pub enum Commands {
         freshness_secs: Option<u64>,
     },
 
+    /// Forget the pin of a peer, so the next run pins it anew
+    ///
+    /// A peer is pinned on first use, as the principal it answers `/server`
+    /// as. One that later answers as another principal is refused until its
+    /// pin is removed here, an explicit act: the verifier never re-pins on
+    /// its own. The positions held for the principals it served stay.
+    Unpin {
+        /// The peer's URL, as `--peer` named it
+        #[arg(long)]
+        peer: String,
+    },
+
     /// Choose which branch head to trust for a principal in Error (human
     /// recovery, a last resort)
     ///

@@ -17,14 +17,15 @@ fn main() -> ExitCode {
     let exit = match outcome {
         Ok(exit) => exit,
         Err(e) => {
-        if json {
-            // One object on the last stderr line, switchable on `error.kind`.
-            let obj = serde_json::json!({"error": {"kind": e.kind(), "message": e.to_string()}});
-            eprintln!("{obj}");
-        } else {
-            eprintln!("error: {e}");
-        }
-        return ExitCode::FAILURE;
+            if json {
+                // One object on the last stderr line, switchable on `error.kind`.
+                let obj =
+                    serde_json::json!({"error": {"kind": e.kind(), "message": e.to_string()}});
+                eprintln!("{obj}");
+            } else {
+                eprintln!("error: {e}");
+            }
+            return ExitCode::FAILURE;
         },
     };
 
@@ -58,13 +59,21 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             key,
             keys,
             genesis_commit,
-        } => clean(commands::init::run(&cli, algo, key.as_deref(), keys.as_deref(), *genesis_commit)),
+        } => clean(commands::init::run(
+            &cli,
+            algo,
+            key.as_deref(),
+            keys.as_deref(),
+            *genesis_commit,
+        )),
         Commands::Upgrade { identity } => clean(commands::init::upgrade(&cli, identity)),
         Commands::Key { command } => clean(commands::key::run(&cli, command)),
         Commands::Tx { command } => clean(commands::tx::run(&cli, command)),
         Commands::Data { command } => clean(commands::data::run(&cli, command)),
         Commands::Inspect { identity } => clean(commands::inspect::run(&cli, identity)),
-        Commands::Export { identity, output } => clean(commands::io::export(&cli, identity, output)),
+        Commands::Export { identity, output } => {
+            clean(commands::io::export(&cli, identity, output))
+        },
         Commands::Import { input } => clean(commands::io::import(&cli, input)),
         Commands::Push {
             identity,
@@ -96,12 +105,22 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             identity,
             peer,
             signer,
-        } => clean(commands::network::resync(&cli, identity, peer, signer.as_deref())),
+        } => clean(commands::network::resync(
+            &cli,
+            identity,
+            peer,
+            signer.as_deref(),
+        )),
         Commands::Fetch {
             identity,
             peer,
             trust_remote,
-        } => clean(commands::network::fetch(&cli, identity, peer, *trust_remote)),
+        } => clean(commands::network::fetch(
+            &cli,
+            identity,
+            peer,
+            *trust_remote,
+        )),
         Commands::Verify {
             identity,
             peer,
@@ -154,12 +173,18 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
                 freshness: *freshness_secs,
             },
         ),
+        Commands::Unpin { peer } => clean(verifier::unpin(&cli, peer)),
         Commands::Recover {
             identity,
             head,
             reason,
             clear: _,
-        } => clean(verifier::recover(&cli, identity, head.as_deref(), reason.as_deref())),
+        } => clean(verifier::recover(
+            &cli,
+            identity,
+            head.as_deref(),
+            reason.as_deref(),
+        )),
         Commands::Gossip { command } => clean(match command {
             GossipCommands::Export { identity, file } => verifier::export(&cli, identity, file),
             GossipCommands::Import {
