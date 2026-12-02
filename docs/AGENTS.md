@@ -186,7 +186,7 @@ SPEC.md change:
 - **Obfuscation-by-digest is an intentional privacy property.** That
   reconstructing undisclosed information from digests is O(n!)-hard is the
   design working, not a smell or a DoS vector — the spec directs clients
-  to error (`TRANSACTION_ORDER_UNKNOWN`) rather than search. Nobody is
+  to error rather than search (SPEC's order-unknown error, which this implementation does not carry because its wire format always carries order). Nobody is
   obligated to brute-force; an implementation that does so volunteered.
 - **Succinctness is heavily weighted.** Do not propose new signed fields
   when an existing digest already commits to the data. Redundant fields in

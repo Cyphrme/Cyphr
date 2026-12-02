@@ -104,7 +104,7 @@ TYPE ConsensusState = Active | Pending | Resync | Offline
 
 TYPE ProofOfError   = SignedMessage                   -- retained invalid message
 TYPE ErrorCode      = INVALID_SIGNATURE | INVALID_CONSTRUCTION | UNKNOWN_KEY
-                    | UNKNOWN_ALG | TRANSACTION_ORDER_UNKNOWN | COZ_REUSE
+                    | UNKNOWN_ALG | COZ_REUSE
                     | TIMESTAMP_PAST | TIMESTAMP_FUTURE | TIMESTAMP_OUT_OF_RANGE
                     | MALFORMED_PAYLOAD | KEY_REVOKED | INVALID_PRIOR
                     | DUPLICATE_KEY | THRESHOLD_NOT_MET | MULTIHASH_MISMATCH
@@ -191,8 +191,7 @@ changes — transaction processing is atomic (§19.5).
 **[error-codes-transaction]**: Implementations MUST detect these
 transaction errors (§19, §19.1): `INVALID_SIGNATURE`, `UNKNOWN_KEY`,
 `UNKNOWN_ALG`, `TIMESTAMP_PAST`, `TIMESTAMP_FUTURE`, `MALFORMED_PAYLOAD`,
-`KEY_REVOKED`, `INVALID_PRIOR` (Level 2+), `TRANSACTION_ORDER_UNKNOWN`
-(Level 3+), `COZ_REUSE` (Level 3+), `DUPLICATE_KEY` (Level 3+),
+`KEY_REVOKED`, `INVALID_PRIOR` (Level 2+), `COZ_REUSE` (Level 3+), `DUPLICATE_KEY` (Level 3+),
 `THRESHOLD_NOT_MET` (Level 5+).
 
 **[error-codes-state]**: Implementations MUST detect: `STATE_MISMATCH`
