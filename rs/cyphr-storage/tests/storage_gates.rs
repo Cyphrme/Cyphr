@@ -17,7 +17,7 @@ use std::process::Command;
 
 /// The longest a function of the two engine files may be, in lines from
 /// its `fn` to its closing brace.
-const MAX_FN_LINES: usize = 150;
+const MAX_FN_LINES: usize = 120;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
