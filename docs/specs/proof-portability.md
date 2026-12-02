@@ -1,5 +1,14 @@
 # SPEC: Third-Party Key-Inclusion Proof Portability
 
+> **Status.** The hop builders this document describes (`KeyTree`,
+> `AuthTree`, `StateTree`, `PrincipalTree::{cr,sr}_inclusion_proof`,
+> `NodePath`, `verify_key_inclusion`, `verify_transaction_inclusion`) were
+> deleted when the state trees moved onto eml's keyed trees
+> (`rs/cyphr/src/state_trees.rs`). A hop is now the digest lists of a keyed
+> tree's opening (`ckt::Tree::opening`) rather than a `LeafProof`; the
+> verifiers are rebuilt on it by the P1b node. Read what follows as the
+> design the verifiers keep, not as the API that exists.
+
 <!--
   Implementation-domain design record closing issue #19's substance:
   making key-inclusion proof verification portable to a third party

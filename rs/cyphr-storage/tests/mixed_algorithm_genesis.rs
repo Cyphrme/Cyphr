@@ -63,7 +63,7 @@ async fn a_mixed_algorithm_genesis_is_claimed_by_any_of_its_variants() {
         .iter()
         .map(|c| serde_json::to_vec(c).expect("blob"))
         .collect();
-    let first_variant = scope.genesis_id().expect("genesis id");
+    let first_variant = scope.genesis_id().await.expect("genesis id");
     let pc_pay = serde_json::to_vec(&serde_json::json!({
         "alg": key_a.alg,
         "id": &first_variant,

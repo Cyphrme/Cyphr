@@ -355,13 +355,6 @@ impl PrincipalState {
     pub fn action_count(&self) -> usize {
         self.data.actions.len() - self.hidden().len()
     }
-
-    /// MR over the actions DT shows: the `id` a `ds/create` signed now would
-    /// name.
-    pub(crate) fn data_root_of_view(&self, algs: &[HashAlg]) -> Result<Option<DataRoot>> {
-        let actions: Vec<&Action> = self.actions().collect();
-        crate::state::compute_dr(&actions, None, algs)
-    }
 }
 
 impl<S: eml::Storage> Principal<S> {

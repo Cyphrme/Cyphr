@@ -33,7 +33,6 @@ use std::collections::BTreeSet;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::lifecycle::LifecycleState;
-use cyphr::semantic_tree::{KeyTree, key_leaf};
 use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Key, Principal};
 use proptest::prelude::*;
@@ -481,8 +480,15 @@ async fn b_deletes_a_and_itself_then_neither_can_finalize() {
 /// from thumbprints.
 fn root_of(ks: &[&Kp]) -> cyphr::state::KeyRoot {
     let keys: Vec<Key> = ks.iter().map(|k| key_of(k)).collect();
-    let leaves: Vec<_> = keys.iter().map(key_leaf).collect();
-    KeyTree::build(&leaves, &[keys[0].hash_alg()]).expect("key root")
+    let alg = keys[0].hash_alg();
+    // SPEC 3.7: sort, promote a lone digest, otherwise hash the concatenation.
+    let mut leaves: Vec<Vec<u8>> = keys.iter().map(|k| k.tmb().as_bytes().to_vec()).collect();
+    leaves.sort();
+    let root = match leaves.as_slice() {
+        [only] => only.clone(),
+        _ => alg.hash_bytes(&leaves.concat()).to_vec(),
+    };
+    cyphr::state::KeyRoot(cyphr::MultihashDigest::from_single(alg, root).expect("a key root"))
 }
 
 /// After a revoke the Key Root is the root over held and revoked

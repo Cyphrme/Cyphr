@@ -24,10 +24,10 @@ fn tmb(i: u32) -> Vec<u8> {
 /// nothing else, as a restart finds it.
 async fn stored_principal(keys: u32) -> Recording {
     let mut store = Recording::default();
-    let mut trees = StateTrees::open(&store, &FAMILIES).await.expect("open");
+    let mut trees = StateTrees::open(&mut store, &FAMILIES).await.expect("open");
     for i in 0..keys {
         trees
-            .add_key(&store, &tmb(i), HashAlg::Sha256)
+            .add_key(&mut store, &tmb(i), HashAlg::Sha256)
             .await
             .expect("add key");
         if i % 100 == 99 {
@@ -43,7 +43,10 @@ async fn stored_principal(keys: u32) -> Recording {
         )
         .expect("a commit root"),
     );
-    trees.set_commit_root(&store, &cr).await.expect("set cr");
+    trees
+        .set_commit_root(&mut store, &cr)
+        .await
+        .expect("set cr");
     trees.write(&mut store).await.expect("write");
     store
 }
@@ -53,11 +56,13 @@ async fn stored_principal(keys: u32) -> Recording {
 async fn cost_of_one_key_after_load(keys: u32) -> (u64, u64, u64) {
     let mut store = stored_principal(keys).await;
     store.reset_counts();
-    let mut trees = StateTrees::open(&store, &FAMILIES).await.expect("reopen");
+    let mut trees = StateTrees::open(&mut store, &FAMILIES)
+        .await
+        .expect("reopen");
     let opened = store.seen();
     store.reset_counts();
     trees
-        .add_key(&store, &tmb(u32::MAX), HashAlg::Sha256)
+        .add_key(&mut store, &tmb(u32::MAX), HashAlg::Sha256)
         .await
         .expect("add key");
     trees.write(&mut store).await.expect("write");

@@ -1256,6 +1256,7 @@ impl Signer {
         let mut scope = writer.begin_commit();
         let id = scope
             .data_tree_id()
+            .await
             .expect("DR")
             .expect("DT holds an action");
         let pay = serde_json::json!({

@@ -426,8 +426,14 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
     // core's own key tree over no members.
     if genesis_keys.is_empty() {
         let sha256 = [coz::HashAlg::Sha256];
-        let root = cyphr::semantic_tree::KeyTree::build_tree(&[], &sha256)
-            .and_then(|kt| kt.root(&sha256).map(|_| ()));
+        let root = futures::executor::block_on(async {
+            let mut store = cyphr::eml::MemoryStorage::new();
+            let trees = cyphr::StateTrees::open(&mut store, &sha256).await?;
+            trees
+                .root(cyphr::Component::Key, coz::HashAlg::Sha256)
+                .map(|_| ())
+                .ok_or(cyphr::Error::EmptyMultihash)
+        });
         match (root, expected_error) {
             (Err(e), Some(expected)) if e.name() == expected => {
                 println!("  ✓ {} (expected error: {})", fixture.name, expected);

@@ -74,7 +74,11 @@ async fn data_commit(p: &mut Principal, by: &Kp, now: i64) -> (Vec<u8>, Vec<u8>,
     let action = (v.clone(), sig.clone(), czd);
 
     let mut scope = p.begin_commit();
-    let dr = scope.data_tree_id().expect("dr").expect("a data action");
+    let dr = scope
+        .data_tree_id()
+        .await
+        .expect("dr")
+        .expect("a data action");
     let mut pay = json!({"id": dr, "now": now + 1, "tmb": Base64UrlUnpadded::encode_string(by.tmb.as_bytes()),
                          "alg": by.alg, "typ": format!("{AUTHORITY}/{}", cyphr::parsed_coz::typ::DS_CREATE)});
     pay.as_object_mut().expect("pay object").sort_keys();

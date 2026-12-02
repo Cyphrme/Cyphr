@@ -70,6 +70,10 @@ impl Storage for FailingStorage {
         Err(InjectedStorageFailure)
     }
 
+    async fn get_keyed(&self, _key: &[u8]) -> Result<Option<Vec<u8>>, Self::Error> {
+        Err(InjectedStorageFailure)
+    }
+
     async fn apply(&mut self, _ops: &[WriteOp<'_>]) -> Result<(), Self::Error> {
         Err(InjectedStorageFailure)
     }

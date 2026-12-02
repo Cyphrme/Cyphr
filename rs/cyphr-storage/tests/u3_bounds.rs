@@ -288,6 +288,10 @@ impl cyphr::eml::Storage for Reads {
         self.inner.append_count().await
     }
 
+    async fn get_keyed(&self, key: &[u8]) -> Result<Option<Vec<u8>>, InnerError> {
+        self.inner.get_keyed(key).await
+    }
+
     async fn apply(&mut self, ops: &[cyphr::eml::WriteOp<'_>]) -> Result<(), InnerError> {
         self.inner.apply(ops).await
     }

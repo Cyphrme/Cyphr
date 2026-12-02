@@ -118,6 +118,10 @@ impl Storage for Eml {
         lift(self.inner.append_count().await)
     }
 
+    async fn get_keyed(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Injected> {
+        lift(self.inner.get_keyed(key).await)
+    }
+
     async fn apply(&mut self, ops: &[WriteOp<'_>]) -> Result<(), Injected> {
         if self.fail_writes.load(Ordering::SeqCst) {
             return Err(Injected);

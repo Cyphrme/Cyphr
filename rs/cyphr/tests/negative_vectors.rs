@@ -223,9 +223,10 @@ async fn ed25519_non_canonical_s_is_rejected() {
 
 /// The `ds/create` (SPEC 4.8.2) golden signs at t=100 to include DR, `id`
 /// being the DT root of the scope it is applied in.
-fn ds_create(golden: &Signer, scope: &cyphr::CommitScope<'_>) -> Signed {
+async fn ds_create(golden: &Signer, scope: &mut cyphr::CommitScope<'_>) -> Signed {
     let id = scope
         .data_tree_id()
+        .await
         .expect("DT id")
         .expect("DT holds an action");
     sign(
@@ -254,7 +255,7 @@ async fn principal_with_deleted_key(golden: &Signer, key_a: &Signer) -> Principa
             "typ": "cyphr.me/cyphr/key/delete", "id": key_a.tmb.to_b64(), "now": 1_700_000_100}),
     );
     let mut scope = p.begin_commit();
-    let (ds_pay, ds_sig, ds_czd) = ds_create(golden, &scope);
+    let (ds_pay, ds_sig, ds_czd) = ds_create(golden, &mut scope).await;
     scope
         .verify_and_apply(&ds_pay, &ds_sig, ds_czd, None)
         .expect("ds/create applies");

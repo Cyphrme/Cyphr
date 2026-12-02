@@ -79,7 +79,7 @@ fn root_of(roots: &Roots, alg: HashAlg) -> Result<&[u8], ProofError> {
 
 /// The Principal Tree root over `cells` in family `alg`.
 fn fold(cells: &Cells, alg: HashAlg) -> Result<Vec<u8>, ProofError> {
-    crate::principal_tree::fold_cells(alg, &cells.raw).map_err(|_| ProofError::PtCell)
+    crate::state_trees::fold_principal_cells(alg, &cells.raw).map_err(|_| ProofError::PtCell)
 }
 
 /// The Commit Root's variants as the cells hold them: the families `of`

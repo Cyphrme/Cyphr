@@ -242,8 +242,10 @@ async fn a_read_after_a_backdated_delete_judges_exactly_the_suffix() {
         120,
         0xB2,
     );
-    principal.apply_transaction_test(cz, None).await.unwrap();
+    // The commit settles DT, which reads the view: the 20 are judged then,
+    // once, and the read after it finds them judged.
     let before = probe::view_judgments();
+    principal.apply_transaction_test(cz, None).await.unwrap();
     assert_eq!(principal.action_count(), 20);
     assert_eq!(probe::view_judgments() - before, 20);
 }

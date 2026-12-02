@@ -11,11 +11,10 @@ use super::*;
 /// while the Commit Tree/cell-1 is still empty) must equal `sr()`
 /// byte-for-byte for EVERY registered algorithm, not just one.
 ///
-/// A single-algorithm principal cannot distinguish `EpochTree::root(alg_id)`
-/// (correct) from `combined_root()` (folds every other algorithm's root
-/// in, wrong) — both coincide when only one algorithm is registered. This
-/// test's ES256 (SHA-256) + Ed25519 (SHA-512) key set is what makes the
-/// distinction observable.
+/// A single-algorithm principal cannot distinguish a tree's per-family root
+/// (correct) from a root folding every other family's in (wrong) — both
+/// coincide when only one family is registered. This test's ES256 (SHA-256)
+/// + Ed25519 (SHA-512) key set is what makes the distinction observable.
 #[tokio::test]
 async fn multi_alg_genesis_pg_equals_sr_for_every_algorithm() {
     let key_es256 = make_test_key(0x11);
@@ -45,8 +44,8 @@ async fn multi_alg_genesis_pg_equals_sr_for_every_algorithm() {
 /// not leak any state into the live principal: not the key set (already
 /// covered structurally by the borrow checker + explicit copy-back), and
 /// not PR/SR/PT, which is the new hazard this node introduces (SR now
-/// lives inside a PT cell that would be shared state if `PrincipalTree`
-/// were `Arc`-wrapped).
+/// lives inside a PT cell, and the trees' handles are shared by every copy of
+/// the state: only a copy's own staged changes may differ).
 #[tokio::test]
 async fn abandoned_commit_scope_does_not_leak_state() {
     let key1 = make_test_key(0x11);
@@ -86,13 +85,12 @@ async fn abandoned_commit_scope_does_not_leak_state() {
 /// c7/a7 — PR's variant set must track the *current* `active_algs`, not
 /// the Principal Tree's cumulative registered-algorithm set.
 ///
-/// `PrincipalTree::ensure_algorithm` only ever adds algorithms to the
-/// underlying `EpochTree` — there is no de-registration API. If PR were
-/// assembled from the tree's registered algorithms instead of being
-/// re-derived from `active_algs` on every mutation (see
-/// `stage_commit`'s `[alg-set-evolution]` comment), revoking a
+/// The trees register every family a principal can use, so a family that
+/// leaves the active set still has a root. If PR were assembled from the
+/// trees' registered families instead of `active_algs` on every mutation
+/// (see `stage_commit`'s `[alg-set-evolution]` comment), revoking a
 /// principal's only SHA-512 key would leave a stale SHA-512 entry in PR
-/// forever, since the tree itself never forgets it was once registered.
+/// forever.
 #[tokio::test]
 async fn revoked_key_algorithm_drops_from_pr_variants() {
     use crate::parsed_coz::{CozKind, ParsedCoz};
@@ -386,6 +384,7 @@ async fn establish_pg_works_for_disk_backed_storage() {
         .state_mut()
         .apply_verified_internal(vtx)
         .unwrap();
+    disk_principal.settle_own_trees().await.unwrap();
     let pg_disk = disk_principal
         .pg()
         .expect("establish_pg must set PG for a disk-backed Principal")
@@ -401,6 +400,7 @@ async fn establish_pg_works_for_disk_backed_storage() {
         .state_mut()
         .apply_verified_internal(mem_vtx)
         .unwrap();
+    mem_principal.settle_own_trees().await.unwrap();
     let pg_mem = mem_principal
         .pg()
         .expect("establish_pg must set PG for an in-memory Principal")

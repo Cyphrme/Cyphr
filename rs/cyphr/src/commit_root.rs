@@ -155,8 +155,16 @@ fn climb_collapses(
 /// right-recursive (`eml::bag_peaks`), so peak `i` collapses exactly when it
 /// equals the bag of the peaks after it; the check reuses `bag_peaks` itself.
 fn bag_collapses(hasher: &dyn eml::Hasher, peaks: &[Vec<u8>]) -> bool {
+    let Some(arity) = log_arity() else {
+        return false;
+    };
     (0..peaks.len().saturating_sub(1))
-        .any(|i| peaks[i] == eml::bag_peaks(hasher, &peaks[i + 1..], eml::LOG_ARITY))
+        .any(|i| peaks[i] == eml::bag_peaks(hasher, &peaks[i + 1..], arity))
+}
+
+/// The commit log's arity as the library's validated type.
+fn log_arity() -> Option<eml::Arity> {
+    eml::Arity::new(eml::LOG_ARITY)
 }
 
 /// Whether any of the three folds of a consistency proof (the climb from the
@@ -174,10 +182,9 @@ fn consistency_collapses(
     old_root: &[u8],
 ) -> bool {
     let climb_is_collapsed = || -> Option<bool> {
-        let &(boundary_left, boundary_height) =
-            eml::frontier_for_size(old_size, eml::LOG_ARITY).last()?;
-        let &(_, new_height) =
-            eml::frontier_for_size(new_size, eml::LOG_ARITY).get(proof.split_index)?;
+        let arity = log_arity()?;
+        let &(boundary_left, boundary_height) = eml::frontier_for_size(old_size, arity).last()?;
+        let &(_, new_height) = eml::frontier_for_size(new_size, arity).get(proof.split_index)?;
         let skeleton = eml::mountain_skeleton(eml::LOG_ARITY, new_size, boundary_left)?;
         let climb = skeleton.get(boundary_height as usize..new_height as usize)?;
         Some(climb_collapses(
@@ -199,8 +206,10 @@ fn consistency_collapses(
         old_peaks.extend_from_slice(&step.siblings[..left]);
     }
     old_peaks.push(proof.boundary_hash.clone());
-    eml::bag_peaks(hasher, &old_peaks, eml::LOG_ARITY) != old_root
-        || bag_collapses(hasher, &old_peaks)
+    let Some(arity) = log_arity() else {
+        return false;
+    };
+    eml::bag_peaks(hasher, &old_peaks, arity) != old_root || bag_collapses(hasher, &old_peaks)
 }
 
 /// Verify a consistency proof between `old_size` and `new_size`.
@@ -305,6 +314,17 @@ impl ForkStorage for eml::MemoryStorage {
 }
 
 impl<S: eml::Storage> CommitTrees<S> {
+    /// The log's store: where the state trees are kept beside the log.
+    #[must_use]
+    pub fn storage(&self) -> &S {
+        self.log.storage()
+    }
+
+    /// The log's store, mutable, for the state trees kept beside the log.
+    pub(crate) fn storage_mut(&mut self) -> &mut S {
+        self.log.storage_mut()
+    }
+
     /// Open a log over `storage`, reconstructing from whatever algorithm
     /// metadata (and leaves) are already durably present, or starting an
     /// empty log if `storage` has none.

@@ -10,6 +10,8 @@
 //! into the log. These tests are a separate target, and not cases in those
 //! files, so the files keep compiling while the owner type is missing.
 
+#![recursion_limit = "256"]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -246,6 +248,8 @@ async fn every_root_survives_a_restart() {
 struct Faulty {
     inner: FjallStorage,
     armed: Arc<AtomicU64>,
+    /// Like `armed`, for the next write of a state-tree record.
+    armed_keyed: Arc<AtomicU64>,
     fired: Arc<AtomicU64>,
 }
 
@@ -306,8 +310,15 @@ impl Storage for Faulty {
                 WriteOp::AppendLeaf { .. } | WriteOp::AppendSubtree { .. }
             )
         });
+        let keyed = ops
+            .iter()
+            .any(|op| matches!(op, WriteOp::PutKeyed { .. } | WriteOp::DeleteKeyed { .. }));
         if appends && self.armed.load(Ordering::SeqCst) > 0 {
             self.armed.fetch_sub(1, Ordering::SeqCst);
+            self.fired.fetch_add(1, Ordering::SeqCst);
+        }
+        if keyed && self.armed_keyed.load(Ordering::SeqCst) > 0 {
+            self.armed_keyed.fetch_sub(1, Ordering::SeqCst);
             self.fired.fetch_add(1, Ordering::SeqCst);
         }
         if self.fired.load(Ordering::SeqCst) > 0 {
@@ -320,6 +331,7 @@ impl Storage for Faulty {
 struct FaultyLogs {
     logs: EmlLogs,
     armed: Arc<AtomicU64>,
+    armed_keyed: Arc<AtomicU64>,
     fired: Arc<AtomicU64>,
 }
 
@@ -332,6 +344,7 @@ impl LogFactory<Faulty> for FaultyLogs {
         Ok(Faulty {
             inner: self.logs.open(id, generation)?,
             armed: self.armed.clone(),
+            armed_keyed: self.armed_keyed.clone(),
             fired: self.fired.clone(),
         })
     }
@@ -352,13 +365,45 @@ impl LogFactory<Faulty> for FaultyLogs {
 /// sequence whose last commit meets the fault.
 #[tokio::test]
 async fn a_fault_between_tree_write_and_log_append_is_regenerated() {
+    fault_then_restart(|counters| counters.armed.store(1, Ordering::SeqCst)).await;
+}
+
+/// Claim: when the store is lost after a commit's log append and before its
+/// tree records are written, the stored trees are a commit behind the
+/// chain; a restart finds they are not the chain's, regenerates the log and
+/// trees from the blobs, and every root equals a replay from the blobs.
+///
+/// Turns red if: the trees a restart reads are behind the chain's log and
+/// are trusted anyway (adopted, or written over by the next commit); the
+/// load refuses the store; or the regeneration leaves a root a replay does
+/// not derive. End-to-end fault scenario over the durable store, with the
+/// fault at the first tree write of the last commit.
+#[tokio::test]
+async fn a_fault_after_the_log_append_leaves_trees_behind_and_is_regenerated() {
+    fault_then_restart(|counters| counters.armed_keyed.store(1, Ordering::SeqCst)).await;
+}
+
+/// The fault switches a scenario arms before the last commit.
+struct Counters {
+    armed: Arc<AtomicU64>,
+    armed_keyed: Arc<AtomicU64>,
+}
+
+async fn fault_then_restart(arm: impl FnOnce(&Counters)) {
     let chain = golden("mutations", "transaction_sequence_replay.json");
-    assert!(chain.bundles.len() >= 3, "the last commit meets the fault");
+    assert!(
+        chain.bundles.len() >= 3,
+        "the commit before the last meets the fault"
+    );
     let id = principal_id(&chain).await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let armed = Arc::new(AtomicU64::new(0));
+    let counters = Counters {
+        armed: Arc::new(AtomicU64::new(0)),
+        armed_keyed: Arc::new(AtomicU64::new(0)),
+    };
     let fired = Arc::new(AtomicU64::new(0));
     let last = chain.bundles.len() - 1;
+    let faulted = last - 1;
     {
         let db = fjall::Database::builder(dir.path().join("blobs"))
             .open()
@@ -368,22 +413,23 @@ async fn a_fault_between_tree_write_and_log_append_is_regenerated() {
             FjallIndexer::open(&dir.path().join("index")).expect("index"),
             FaultyLogs {
                 logs: EmlLogs::new(db).expect("logs"),
-                armed: armed.clone(),
+                armed: counters.armed.clone(),
+                armed_keyed: counters.armed_keyed.clone(),
                 fired: fired.clone(),
             },
         );
-        for bundle in &chain.bundles[..last] {
+        for bundle in &chain.bundles[..faulted] {
             engine
                 .submit_commit(&id, Some(chain.genesis.clone()), bundle)
                 .await
                 .expect("commit before the fault");
         }
-        armed.store(1, Ordering::SeqCst);
+        arm(&counters);
         // Whether the engine acknowledges a commit whose log append failed
         // (the log is a cache; the blobs are the commit) is its own
         // contract, pinned elsewhere; what a restart finds is this test's.
         let _ = engine
-            .submit_commit(&id, Some(chain.genesis.clone()), &chain.bundles[last])
+            .submit_commit(&id, Some(chain.genesis.clone()), &chain.bundles[faulted])
             .await;
         assert_eq!(
             fired.load(Ordering::SeqCst),
@@ -403,5 +449,28 @@ async fn a_fault_between_tree_write_and_log_append_is_regenerated() {
     assert_eq!(
         loaded, replayed,
         "roots after the fault equal a replay from the blobs"
+    );
+
+    // The store is written to again: the trees it holds must be the chain's
+    // for that write to land, whatever the fault left. The faulted commit is
+    // submitted again (a client retries), then the one after it.
+    let _ = engine
+        .submit_commit(&id, Some(chain.genesis.clone()), &chain.bundles[faulted])
+        .await;
+    engine
+        .submit_commit(&id, Some(chain.genesis.clone()), &chain.bundles[last])
+        .await
+        .expect("a commit after the fault lands");
+    let after = roots_of(
+        &engine
+            .load_principal(&id, chain.genesis.clone())
+            .await
+            .expect("load after the next commit"),
+    );
+    let replayed =
+        replayed_from_blobs(copy_blobs(engine.blob_store()).await, &id, &chain.genesis).await;
+    assert_eq!(
+        after, replayed,
+        "roots after the next commit equal a replay from the blobs"
     );
 }

@@ -6,8 +6,8 @@ use super::{Principal, PrincipalState};
 use crate::commit::{Commit, CommitScope, PendingCommit};
 use crate::error::{Error, Result};
 use crate::key::Key;
-use crate::semantic_tree::derive_state_roots_with_nonces;
-use crate::state::{HashAlg, PrincipalGenesis};
+use crate::state::HashAlg;
+use crate::state_trees::{Change, Component};
 
 impl<S: eml::Storage> Principal<S> {
     /// Begin a new commit scope.
@@ -154,7 +154,8 @@ impl<S: eml::Storage> Principal<S> {
                 crate::parsed_coz::VerifiedCoz::from_transaction_unsafe(cz.clone(), key.clone()),
             )?;
         }
-        let id = AuthRoot(projected.genesis_pr()?.0);
+        projected.settle_trees(self.log.storage_mut()).await?;
+        let id = AuthRoot(projected.genesis_pr_now(self.log.storage_mut()).await?.0);
         cozies.push((coz(CozKind::PrincipalCreate { id }, 0xF1), None));
         self.commit_test(cozies).await
     }
@@ -184,12 +185,14 @@ impl<S: eml::Storage> Principal<S> {
         }
         let cz = last.ok_or(Error::EmptyCommit)?;
 
-        // KT → AR-node → SR-node from post-mutation key set (local, does not
-        // mutate self).
+        // The post-mutation state's roots, from a settled copy.
         let active_algs = self.active_algs();
-        let leaves = self.kt_leaves();
-        let (_kr, _ar, sr) =
-            derive_state_roots_with_nonces(&leaves, self.dr.as_ref(), &self.nonces, &active_algs)?;
+        self.state.settle_trees(self.log.storage_mut()).await?;
+        let sr = self
+            .state
+            .trees()
+            .multihash(Component::State, &active_algs)
+            .map(crate::state::StateRoot);
 
         // Prefer the signer's own algorithm for the arrow, but a self-revoke
         // of the last key of that algorithm retires it from active_algs —
@@ -517,6 +520,9 @@ impl PrincipalState {
                     .auth
                     .keys
                     .shift_remove(&cz.signer.to_b64());
+                self.queue(Change::RemoveKey {
+                    tmb: cz.signer.as_bytes().to_vec(),
+                });
             },
             CozKind::SelfRevoke { rvk } => {
                 self.revoke_key(&cz.signer, *rvk, None)?;
@@ -527,9 +533,18 @@ impl PrincipalState {
             // are recomputed at finalize from the nonce sets.
             CozKind::NonceCreate { level, nonce } => {
                 self.nonces_mut(*level).insert(*level, nonce)?;
+                self.queue(Change::AddNonce {
+                    level: *level,
+                    nonce: nonce.as_bytes().to_vec(),
+                    native: nonce.alg(),
+                });
             },
             CozKind::NonceDelete { level, nonce } => {
                 self.nonces_mut(*level).remove(*level, nonce)?;
+                self.queue(Change::RemoveNonce {
+                    level: *level,
+                    nonce: nonce.as_bytes().to_vec(),
+                });
             },
             CozKind::PrincipalCreate { id } => {
                 // Genesis finalization (SPEC 5.1): signed by the genesis key
@@ -546,17 +561,15 @@ impl PrincipalState {
                 // SPEC 7.6: `create` of an item that exists is `DUPLICATE`.
                 // Decided before the id is compared, which a repeat would
                 // only fail as a state mismatch.
-                if self.pg.is_some() {
+                if self.pg.is_some() || self.create_pending.is_some() {
                     return Err(Error::DuplicatePrincipal);
                 }
-                let pg = self.genesis_pr()?;
-                if !id.0.matches(&pg.0) {
-                    return Err(Error::StateMismatch);
-                }
-                // establish_pg() is the ONLY code path that transitions
-                // Nascent → Established.
-                self.establish_pg(PrincipalGenesis::from_initial(&pg)?);
-                self.core_unjudged_mut().genesis_pending = true;
+                // The trees hold that state once settled, which is when
+                // `id` is checked against it and `establish_pg()`, the ONLY
+                // code path that transitions Nascent → Established, runs.
+                let core = self.core_unjudged_mut();
+                core.create_pending = Some(id.clone());
+                core.genesis_pending = true;
             },
             // SPEC 11.5.1: a merge and its ack are each the signer's own
             // statement, accepted into the signer's chain alone. Neither
@@ -627,6 +640,7 @@ impl PrincipalState {
                 // signer's commitment to DT as it saw it, never matched
                 // against the actions held here.
                 self.core_unjudged_mut().dr = Some(id.clone());
+                self.queue(Change::SetDataRoot(Some(id.clone())));
             },
         }
 
@@ -664,6 +678,9 @@ impl PrincipalState {
         pending: PendingCommit,
         log: &mut crate::commit_root::CommitTrees<S>,
     ) -> Result<Option<polydigest::Staged<S>>> {
+        // Every change the cozies made reaches the trees before a root is
+        // read from them, and an applied `principal/create` becomes the PG.
+        self.settle_trees(log.storage_mut()).await?;
         if self.pg().is_none() {
             return Err(Error::GenesisIncomplete);
         }
@@ -720,18 +737,19 @@ impl PrincipalState {
         let tr = pending.compute_tr(&tr_algs).ok_or(Error::EmptyCommit)?;
         core.tr = Some(tr.clone());
 
-        // KT → AR-node → SR-node (post-mutation key set; DR as its
-        // `ds/create` signed it, SPEC 4.8.2).
-        // PR is computed below, after Arrow validation and CR assembly.
-        let leaves = core.kt_leaves();
-        let (kr, ar, sr) =
-            derive_state_roots_with_nonces(&leaves, core.dr.as_ref(), &core.nonces, &active_algs)?;
+        // KR, AR and SR of the post-mutation state (DR as its `ds/create`
+        // signed it, SPEC 4.8.2). PR is read below, after Arrow validation
+        // and CR assembly.
+        let root_of = |component| core.trees.multihash(component, &active_algs);
+        let kr = root_of(Component::Key).map(crate::state::KeyRoot);
+        let ar = root_of(Component::Auth).map(crate::state::AuthRoot);
+        let sr = root_of(Component::State).map(crate::state::StateRoot);
         core.kr = kr;
         core.ar = ar;
-        // core.sr/core.pt are NOT written yet — the arrow validation below
-        // uses the local `sr`, and core.pr must still hold the pre-commit
-        // value (see the comment there). Both are written together with CR
-        // at the end of this function, via write_pt_sr_cr.
+        // core.sr and core.pr are NOT written yet — the arrow validation
+        // below uses the local `sr`, and core.pr must still hold the
+        // pre-commit value (see the comment there). Both are written with
+        // CR below.
 
         // Validate arrow field matches independently computed Arrow.
         // Arrow = MR(pre, fwd_SR, TMR)
@@ -822,20 +840,25 @@ impl PrincipalState {
             (cr, Some(staged))
         };
 
-        // Write SR into cell 0 and CR into cell 1 of the Principal Tree, and
-        // recompute PR from the tree (EpochTree::root(alg_id) per algorithm).
-        core.pr = core.write_pt_sr_cr(sr.as_ref(), &cr, &active_algs)?;
+        // CR joins SR in the Principal Tree, which PR is the root of.
+        core.trees.set_commit_root(log.storage_mut(), &cr).await?;
+        core.pr = core
+            .trees
+            .multihash(Component::Principal, &active_algs)
+            .map(crate::state::PrincipalRoot)
+            .ok_or(Error::EmptyMultihash)?;
+        core.sr = sr.clone();
+        core.cr = Some(cr.clone());
         core.held_prs.push(core.pr.clone());
 
         // Finalize the pending commit with computed states
-        let commit = pending.finalize(
-            core.ar.clone(),
-            sr,
-            core.pr.clone(),
-            &core.pt,
+        let cells = crate::state_trees::principal_cells(
             &active_algs,
-            &tr_algs,
+            sr.as_ref().map(|sr| &sr.0),
+            Some(&cr.0),
+            &core.nonces.at_level(crate::nonce::NonceLevel::Pr),
         )?;
+        let commit = pending.finalize(core.ar.clone(), sr, core.pr.clone(), cells, &tr_algs)?;
 
         core.auth.commits.push(commit);
         let now = core.latest_timestamp;
@@ -862,6 +885,9 @@ impl PrincipalState {
         // future commit's CommitCreate exemption (skip_deleted_check).
         core.deleted_pending = false;
         core.genesis_pending = false;
+
+        // The timeline above can hide or show held actions: DT follows.
+        self.settle_data(log.storage_mut()).await?;
 
         Ok(staged)
     }
@@ -896,7 +922,12 @@ impl PrincipalState {
         if let Some(&signed) = self.data.last_signed.get(&tmb_b64) {
             key.set_last_used(signed);
         }
+        let change = Change::AddKey {
+            tmb: key.tmb().as_bytes().to_vec(),
+            native: key.hash_alg(),
+        };
         self.core_unjudged_mut().auth.keys.insert(tmb_b64, key);
+        self.queue(change);
         Ok(())
     }
 
@@ -914,6 +945,9 @@ impl PrincipalState {
         {
             return Err(Error::UnknownKey);
         }
+        self.queue(Change::RemoveKey {
+            tmb: tmb.as_bytes().to_vec(),
+        });
         Ok(())
     }
 

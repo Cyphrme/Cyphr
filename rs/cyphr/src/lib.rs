@@ -28,10 +28,6 @@ pub mod error;
 /// Fork resolution (SPEC 15.5-15.8): the one rule over held commits.
 pub mod fork;
 mod grown;
-/// Portable inclusion-proof verification (F9) — free functions taking proof
-/// material and a trusted root as plain parameters, with no `Principal`
-/// dependency.
-pub mod inclusion;
 pub mod key;
 /// Principal lifecycle state derivation (SPEC.md §11).
 pub mod lifecycle;
@@ -42,8 +38,6 @@ pub mod multihash;
 pub mod nonce;
 pub mod parsed_coz;
 pub mod principal;
-/// Principal Tree (PT) logic — the `EpochTree` backing the Principal Root.
-pub mod principal_tree;
 /// Work counters for tests that pin cost (U3).
 #[cfg(any(test, feature = "test-utils"))]
 pub mod probe;
@@ -57,10 +51,6 @@ pub mod replay;
 pub mod resync;
 /// Naked-revoke validity (SPEC 6.4): the one rule every consumer calls.
 pub mod revoke;
-/// Semantic Tree nodes (KT, AR-node, SR-node) — generalizes `PrincipalTree`'s
-/// pattern from "one instance at the root" to "one instance per semantic
-/// node." See module docs for the full design.
-pub mod semantic_tree;
 pub mod signer;
 pub mod state;
 /// The owner of every state-tree component, on eml keyed trees.
@@ -90,9 +80,6 @@ pub use eml;
 // Re-exported so consumers can verify proofs without depending on `eml`/`polydigest` directly.
 pub use eml::{ConsistencyProof, InclusionProof, LeafProof};
 pub use error::Error;
-pub use inclusion::{
-    TransactionHop1, TransactionHop2, verify_key_inclusion, verify_transaction_inclusion,
-};
 pub use key::Key;
 pub use merge::{MergeClaim, MergeStatus, merge_status};
 pub use multihash::MultihashDigest;
@@ -102,7 +89,6 @@ pub use principal::{Principal, PrincipalState, StateProjection};
 pub use state::compute_pr;
 pub use state::{
     AuthRoot, DataRoot, HashAlg, KeyRoot, PrincipalGenesis, PrincipalRoot, StateDigest, StateRoot,
-    compute_dr,
 };
 pub use state_trees::{Component, StateTrees};
 pub use transaction::Transaction;

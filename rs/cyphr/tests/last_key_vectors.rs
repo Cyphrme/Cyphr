@@ -13,8 +13,6 @@
 use std::path::PathBuf;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::StateDigest;
-use cyphr::semantic_tree::{KeyTree, key_leaf};
 use serde_json::Value;
 use test_fixtures::Pool;
 
@@ -140,13 +138,15 @@ fn expected_kr(pool: &Pool, names: &[&str]) -> String {
         .iter()
         .map(|n| pool.get(n).expect("pool key").key().expect("key"))
         .collect();
-    let leaves: Vec<_> = keys.iter().map(key_leaf).collect();
     let alg = keys[0].hash_alg();
-    let kr = KeyTree::build(&leaves, &[alg]).expect("key root");
-    format!(
-        "{alg}:{}",
-        Base64UrlUnpadded::encode_string(kr.get(alg).expect("variant"))
-    )
+    // SPEC 3.7: sort, promote a lone digest, otherwise hash the concatenation.
+    let mut leaves: Vec<Vec<u8>> = keys.iter().map(|k| k.tmb().as_bytes().to_vec()).collect();
+    leaves.sort();
+    let root = match leaves.as_slice() {
+        [only] => only.clone(),
+        _ => alg.hash_bytes(&leaves.concat()).to_vec(),
+    };
+    format!("{alg}:{}", Base64UrlUnpadded::encode_string(&root))
 }
 
 /// After a revoke the Key Root still contains the revoked key's thumbprint:

@@ -1770,7 +1770,7 @@ async fn s2_3_2_no_operation_changes_the_principal_genesis() {
         .create_genesis_keys(&software(&a), &[key_of(&b)], T, "cyphr.me")
         .await
         .expect("genesis key/creates");
-    let establish = json!({"alg": a.alg, "id": scope.genesis_id().expect("id"), "now": T,
+    let establish = json!({"alg": a.alg, "id": scope.genesis_id().await.expect("id"), "now": T,
                            "tmb": b64(&a.tmb), "typ": "cyphr.me/cyphr/principal/create"});
     let (pay, sig, czd) = sign(&a, establish);
     scope

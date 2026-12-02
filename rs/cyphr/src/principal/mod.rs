@@ -21,23 +21,24 @@ mod proofs;
 #[cfg(test)]
 mod tests;
 mod timeline;
+mod trees;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use coz::Thumbprint;
 use indexmap::IndexMap;
-pub(crate) use proofs::{NodePath, NodePathHop};
 
 use crate::action::Action;
 use crate::commit::Commit;
 use crate::error::{Error, Result};
 use crate::grown::Grown;
 use crate::key::Key;
+use crate::multihash::MultihashDigest;
 use crate::nonce::{NonceLevel, NonceSets};
-use crate::principal_tree::PrincipalTree;
 use crate::state::{
     AuthRoot, DataRoot, HashAlg, KeyRoot, PrincipalGenesis, PrincipalRoot, StateRoot,
 };
+use crate::state_trees::{Change, StateTrees};
 
 /// The verifier's clock: Unix seconds, injected so the core never reads
 /// ambient time on a platform that has none (wasm32-unknown-unknown).
@@ -158,16 +159,23 @@ pub struct PrincipalCore {
     pub(crate) kr: Option<KeyRoot>,
     /// Current Commit ID (Merkle root of last commit's cozies).
     pub(crate) tr: Option<crate::transaction_root::TransactionRoot>,
-    /// Principal Tree (PT): the `EpochTree` backing PR. Cell 0 = SR, cell 1 =
-    /// CR. The source of truth for PR; `sr`/`cr` below are a cache mirroring
-    /// its cell contents (kept in lockstep by
-    /// [`PrincipalCore::write_pt_sr_cr`]) so existing accessors
-    /// (`Principal::sr()`/`cr()`) don't need to deserialize a cell payload on
-    /// every call.
-    pub(crate) pt: PrincipalTree,
-    /// Current Commit Root (CR). Mirrors `pt`'s cell 1.
+    /// The state trees (KT, AT, ST, DT, PT): the source of every root.
+    /// `kr`, `ar`, `sr`, `cr` and `pr` are those roots as of the last
+    /// settle, read back so accessors need not read the trees.
+    pub(crate) trees: StateTrees,
+    /// What changed the trees since the last settle, in order: recorded
+    /// as the cozies apply, applied to the trees when there is a store.
+    pub(crate) pending: Vec<Change>,
+    /// The actions held since DT was last settled.
+    pub(crate) dt_new: Vec<(i64, Vec<u8>)>,
+    /// The held actions DT did not show when it was last settled.
+    pub(crate) dt_hidden: std::sync::Arc<BTreeSet<(i64, Vec<u8>)>>,
+    /// The `id` of an applied `principal/create`, checked against the
+    /// genesis PR once the trees are settled (SPEC 5.1 step 3).
+    pub(crate) create_pending: Option<AuthRoot>,
+    /// Current Commit Root (CR).
     pub(crate) cr: Option<crate::commit_root::CommitRoot>,
-    /// Current State Root: SR = MR(AR, DR?, embedding?). Mirrors `pt`'s cell 0.
+    /// Current State Root: SR = MR(AR, DR?, embedding?).
     pub(crate) sr: Option<StateRoot>,
     /// Current Auth Root; `None` once no key remains (see `kr`).
     pub(crate) ar: Option<AuthRoot>,
@@ -354,55 +362,15 @@ impl<S: crate::commit_root::ForkStorage> Principal<S> {
     ///
     /// `Storage` if the store cannot be copied or the copy does not reopen.
     pub async fn fork(&self) -> Result<Self> {
-        let log = self
+        let mut log = self
             .log
             .fork()
             .await
             .map_err(|e| Error::Storage(e.to_string()))?;
-        Ok(Self {
-            state: self.state.clone(),
-            log,
-        })
-    }
-}
-
-/// The roots a newly constructed principal starts from: KR, AR and SR,
-/// the Commit Root of a restored commit log (if any), and the Principal
-/// Tree built over them with its PR.
-struct StartingRoots {
-    kr: KeyRoot,
-    ar: AuthRoot,
-    sr: StateRoot,
-    cr: Option<crate::commit_root::CommitRoot>,
-    pt: PrincipalTree,
-    pr: PrincipalRoot,
-}
-
-impl StartingRoots {
-    /// Build the Principal Tree over `sr` (cell 0) and, when a commit log
-    /// was restored, `cr` (cell 1), and derive PR from it. With no CR the
-    /// tree's singleton promotion makes PR = SR.
-    fn new(
-        kr: KeyRoot,
-        ar: AuthRoot,
-        sr: StateRoot,
-        cr: Option<crate::commit_root::CommitRoot>,
-        algs: &[HashAlg],
-    ) -> Result<Self> {
-        let mut pt = PrincipalTree::new();
-        pt.set_sr(&sr, algs)?;
-        if let Some(ref cr_val) = cr {
-            pt.set_cr(cr_val, algs)?;
-        }
-        let pr = pt.pr(algs)?;
-        Ok(Self {
-            kr,
-            ar,
-            sr,
-            cr,
-            pt,
-            pr,
-        })
+        // The copy's trees are its own: handles over the copied store.
+        let mut state = self.state.clone();
+        *state.trees_mut() = self.state.trees().fork(log.storage_mut()).await?;
+        Ok(Self { state, log })
     }
 }
 
@@ -416,32 +384,29 @@ async fn open_commit_trees<S: eml::Storage>(
 }
 
 impl PrincipalCore {
-    /// Assemble a principal's state from its genesis key and starting
-    /// roots. The caller has refused a revoked key, so the
-    /// active set never holds one. Every construction ends here, so a
+    /// Assemble a principal's state from its genesis key and the root every
+    /// component of a one-key principal is (SPEC 3.2: the thumbprint). The caller has refused a
+    /// revoked key, so the active set never holds one. Every construction ends here, so a
     /// field added to `PrincipalCore` or a change to how a fresh principal
     /// is filled is made once.
-    fn new(key: Key, roots: StartingRoots) -> Self {
+    fn new(key: Key, roots: MultihashDigest) -> Self {
         let genesis_key = key.tmb().to_b64();
         let mut key_map = IndexMap::new();
         key_map.insert(genesis_key.clone(), key);
-        let StartingRoots {
-            kr,
-            ar,
-            sr,
-            cr,
-            pt,
-            pr,
-        } = roots;
+        let pr = PrincipalRoot(roots.clone());
         PrincipalCore {
             held_prs: Grown::from_vec(vec![pr.clone()]),
             pr,
-            kr: Some(kr),
+            kr: Some(KeyRoot(roots.clone())),
             tr: None,
-            pt,
-            cr,
-            sr: Some(sr),
-            ar: Some(ar),
+            trees: StateTrees::unopened(&crate::state::HASH_ALGS),
+            pending: Vec::new(),
+            dt_new: Vec::new(),
+            dt_hidden: Default::default(),
+            create_pending: None,
+            cr: None,
+            sr: Some(StateRoot(roots.clone())),
+            ar: Some(AuthRoot(roots)),
             dr: None,
             auth: AuthLedger {
                 keys: key_map,
@@ -513,50 +478,38 @@ impl PrincipalCore {
             .keys
             .get(&self.genesis_key)
             .ok_or(Error::UnknownKey)?;
-        let algs = self.active_algs();
-        let (_, _, sr) = crate::semantic_tree::derive_state_roots(
-            &[crate::semantic_tree::key_leaf(genesis)],
-            None,
-            &algs,
-        )?;
-        let mut pt = PrincipalTree::new();
-        pt.set_sr(&sr, &algs)?;
-        pt.pr(&algs)
+        // One key is every root above it, promoted: its thumbprint in each
+        // family.
+        let tmb = genesis.tmb().as_bytes();
+        let variants = self
+            .active_algs()
+            .into_iter()
+            .map(|alg| {
+                let digest = crate::state_trees::leaf_digest(tmb, genesis.hash_alg(), alg);
+                (alg, digest.into_boxed_slice())
+            })
+            .collect();
+        Ok(PrincipalRoot(MultihashDigest::new(variants)?))
     }
 
     /// The PR the principal would have if its genesis committed now: the
     /// Principal Tree over the current SR (keys, nonces, data) and the PR
     /// nonces, with no CR. This is the PG a `principal/create` establishes
     /// (SPEC 5.1 step 3: `id` is the future SR; 3.3: with no CR, SR is
-    /// promoted to PR, which is PG).
+    /// promoted to PR, which is PG). Read from the settled trees.
+    ///
+    /// # Errors
+    ///
+    /// `NoActiveKeys` for a state whose trees are not settled or hold no
+    /// root.
     pub(crate) fn genesis_pr(&self) -> Result<PrincipalRoot> {
-        let algs = self.active_algs();
-        let leaves = self.kt_leaves();
-        let (_, _, sr) = crate::semantic_tree::derive_state_roots_with_nonces(
-            &leaves,
-            self.dr.as_ref(),
-            &self.nonces,
-            &algs,
-        )?;
-        let sr = sr.ok_or(Error::NoActiveKeys)?;
-        let mut pt = PrincipalTree::new();
-        pt.set_sr(&sr, &algs)?;
-        pt.set_nonces(&self.nonces.at_level(NonceLevel::Pr), &algs)?;
-        pt.pr(&algs)
-    }
-
-    /// The leaves of the key tree: every key held and every key revoked.
-    /// A revoked key stays in KT, marked revoked, and only `key/delete`
-    /// removes a leaf (SPEC 6.2, 6.4), so this is the one place the tree's
-    /// membership is read, apart from "may sign" (`auth.keys`), which is a
-    /// different question.
-    pub(crate) fn kt_leaves(&self) -> Vec<crate::semantic_tree::Leaf<'_>> {
-        self.auth
-            .keys
-            .values()
-            .chain(self.auth.revoked.values())
-            .map(crate::semantic_tree::key_leaf)
-            .collect()
+        self.trees
+            .multihash(
+                crate::state_trees::Component::Principal,
+                &self.active_algs(),
+            )
+            .map(PrincipalRoot)
+            .ok_or(Error::NoActiveKeys)
     }
 
     pub(crate) fn active_algs(&self) -> Vec<HashAlg> {
@@ -566,29 +519,6 @@ impl PrincipalCore {
             return self.pr.0.algorithms().collect();
         }
         algs
-    }
-
-    /// Write a new State Root into cell 0 (or remove it, when the commit
-    /// left none) and Commit Root into the next cell, and return the
-    /// recomputed Principal Root. Used at commit finalization, the only
-    /// place SR changes (a data action reaches SR only through a
-    /// `ds/create`).
-    fn write_pt_sr_cr(
-        &mut self,
-        sr: Option<&StateRoot>,
-        cr: &crate::commit_root::CommitRoot,
-        algs: &[HashAlg],
-    ) -> Result<PrincipalRoot> {
-        match sr {
-            Some(sr) => self.pt.set_sr(sr, algs)?,
-            None => self.pt.clear_sr(algs)?,
-        }
-        self.pt.set_cr(cr, algs)?;
-        self.pt
-            .set_nonces(&self.nonces.at_level(NonceLevel::Pr), algs)?;
-        self.sr = sr.cloned();
-        self.cr = Some(cr.clone());
-        self.pt.pr(algs)
     }
 }
 
@@ -612,10 +542,17 @@ impl<S: eml::Storage> Principal<S> {
     /// `Storage` if the frontier cannot be read or reopened.
     pub async fn detach(self) -> Result<Principal<crate::eml::MemoryStorage>> {
         let log = self.log.detach().await?;
-        Ok(Principal {
+        let mut detached = Principal {
             state: self.state,
             log,
-        })
+        };
+        // Trees in private memory move with the state. Trees in the store
+        // being left are regenerated from the state, in memory.
+        if !detached.state.trees().is_private().await {
+            detached.state.seed_trees();
+            detached.settle_own_trees().await?;
+        }
+        Ok(detached)
     }
 
     #[cfg(any(test, feature = "test-utils"))]
@@ -638,21 +575,29 @@ impl<S: eml::Storage> Principal<S> {
     }
 
     /// Make a staged commit durable and adopt its state: the second phase
-    /// of [`crate::commit::StagedCommit::commit`]. The one log write comes
-    /// first; the state is adopted in the same poll the write returns in,
-    /// with no `.await` between, so a dropped future either wrote nothing
-    /// or has adopted. A failed write leaves both unchanged.
+    /// of [`crate::commit::StagedCommit::commit`]. The log write comes
+    /// first and the trees' after it: the two are not one write, so a fault
+    /// between them leaves the trees a commit behind the log. A retry finds
+    /// the leaf already durable and writes only the trees; a load finds the
+    /// stored trees are not the chain's and regenerates them
+    /// ([`Self::attach_trees`]). A failed write leaves the state as it was.
     pub(crate) async fn adopt(
         &mut self,
-        state: PrincipalState,
+        mut state: PrincipalState,
         staged: Option<polydigest::Staged<S>>,
     ) -> Result<&Commit> {
         if let Some(staged) = staged {
+            // Trees replayed in private memory may be written into the
+            // store only if it holds those same trees.
+            if !state.trees_mut().attach(self.log.storage_mut()).await? {
+                return Err(Error::StaleTrees);
+            }
             self.log
                 .commit(staged)
                 .await
                 .map_err(|e| Error::Storage(e.to_string()))?;
         }
+        state.trees_mut().write(self.log.storage_mut()).await?;
         self.state = state;
         self.state.settle();
         self.state.auth.commits.last().ok_or(Error::EmptyCommit)

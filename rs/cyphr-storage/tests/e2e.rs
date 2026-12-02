@@ -490,8 +490,9 @@ async fn e2e_dynamic_edge_cases() {
 /// state derivation across all supported algorithms.
 #[tokio::test]
 async fn e2e_multihash_round_trip() {
-    use cyphr::semantic_tree::{AuthTree, KeyTree, StateTree};
+    use cyphr::eml::MemoryStorage;
     use cyphr::state::compute_pr;
+    use cyphr::{Component, StateTrees};
 
     let pool = load_pool();
     let intent = load_e2e_intents("multihash_coherence.toml");
@@ -547,16 +548,22 @@ async fn e2e_multihash_round_trip() {
         }
 
         // --- Step 3: Verify each variant is coherent (recomputable) ---
-        // Get thumbprints from current keyset
-        let leaves: Vec<_> = principal
-            .active_keys()
-            .map(cyphr::semantic_tree::key_leaf)
-            .collect();
-
-        // Recompute KR via the real KT (not the demoted compute_kr oracle,
-        // which only agrees with KT for single-algorithm keysets — see
-        // cyphr::state::compute_kr's doc comment).
-        let recomputed_ks = KeyTree::build(&leaves, &active_algs).unwrap();
+        // Recompute every root from the keys and the Data Root alone, in
+        // trees built afresh: the owner type is the one rule, so a root
+        // read back after a reimport must equal one built from the state.
+        let mut store = MemoryStorage::new();
+        let mut fresh = StateTrees::open(&mut store, &active_algs).await.unwrap();
+        for key in principal.active_keys() {
+            fresh
+                .add_key(&mut store, key.tmb().as_bytes(), key.hash_alg())
+                .await
+                .unwrap();
+        }
+        fresh
+            .set_data_root(&mut store, principal.data_root())
+            .await
+            .unwrap();
+        let recomputed = |component, alg| fresh.root(component, alg);
 
         // Verify each algorithm variant matches
         for alg in active_algs.clone() {
@@ -565,12 +572,14 @@ async fn e2e_multihash_round_trip() {
                 .key_root()
                 .expect("a live principal has a KR")
                 .get(alg);
-            let recomputed_ks_variant = recomputed_ks.get(alg);
+            let recomputed_ks_variant = recomputed(Component::Key, alg);
 
             assert_eq!(
-                principal_ks, recomputed_ks_variant,
+                principal_ks,
+                recomputed_ks_variant.as_deref(),
                 "{}: KS variant {:?} mismatch - reimported != recomputed",
-                test.name, alg
+                test.name,
+                alg
             );
 
             // Verify AS variant exists
@@ -614,25 +623,32 @@ async fn e2e_multihash_round_trip() {
         }
 
         // --- Step 4: Full AS/CS/PR recomputation verification ---
-        // Recompute AS from KS via the real AR-node.
-        let recomputed_as = AuthTree::build(&recomputed_ks, &active_algs).unwrap();
-
-        for alg in active_algs.clone() {
+        for &alg in &active_algs {
             assert_eq!(
                 principal
                     .auth_root()
                     .expect("a live principal has an AR")
                     .get(alg),
-                recomputed_as.get(alg),
+                recomputed(Component::Auth, alg).as_deref(),
                 "{}: AS variant {:?} mismatch after recomputation",
                 test.name,
                 alg
             );
         }
 
-        // Recompute SR from AR + DR via the real SR-node.
-        let recomputed_sr =
-            StateTree::build(&recomputed_as, principal.data_root(), &active_algs).unwrap();
+        // SR from AR + DR.
+        let variants = active_algs
+            .iter()
+            .map(|&alg| {
+                (
+                    alg,
+                    recomputed(Component::State, alg)
+                        .expect("a live principal has an SR")
+                        .into_boxed_slice(),
+                )
+            })
+            .collect();
+        let recomputed_sr = cyphr::StateRoot(cyphr::MultihashDigest::new(variants).unwrap());
 
         // Recompute PR from SR + CR?
         let cr = principal.cr();

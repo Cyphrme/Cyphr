@@ -9,11 +9,14 @@
 //! the SHA-2 family. The factoring-trust paper (5f32fb6) has no word on
 //! the tree, so nothing in it overrides the spec here.
 //!
-//! Past 256 only the Key Tree is exercised, because its key is the digest
-//! bytes and so fixed by the corpus. The keys of the other components'
-//! roles and of Data Tree entries are not settled, and a test of their
-//! shape past one node would pin a choice nobody has made; their order
-//! is, and is checked up to 256.
+//! Every component is exercised past 256. The keys are the ones the owner
+//! type documents (SPEC 3.7: lexical unless an order is defined): a digest
+//! for KT; a role byte, then nonces after `0x02`, for AT and PT; the role
+//! byte for ST; `now` (sign bit flipped, big-endian) then the czd for DT.
+//! The reference states them again here, and shares nothing with the owner.
+//!
+//! ST's DR cell is the snapshot a `ds/create` signed, which no change to DT
+//! moves (SPEC 4.8.2), so the model keeps it apart from DT's own root.
 
 use std::collections::BTreeMap;
 
@@ -63,8 +66,11 @@ fn common_prefix(keys: &[&Vec<u8>]) -> usize {
         .count()
 }
 
+/// A key and the leaf digest under it.
+type Entry = (Vec<u8>, Vec<u8>);
+
 /// The root of entries sorted by key, each `(key, leaf digest)`.
-fn keyed_root(alg: HashAlg, entries: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>> {
+fn keyed_root(alg: HashAlg, entries: &[Entry]) -> Option<Vec<u8>> {
     if entries.len() <= 256 {
         let leaves: Vec<_> = entries.iter().map(|(_, l)| l.clone()).collect();
         return merkle_root(alg, &leaves);
@@ -72,7 +78,7 @@ fn keyed_root(alg: HashAlg, entries: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>> {
     let keys: Vec<&Vec<u8>> = entries.iter().map(|(k, _)| k).collect();
     let depth = common_prefix(&keys);
     let mut children: Vec<Vec<u8>> = Vec::new();
-    let mut groups: BTreeMap<u8, Vec<(Vec<u8>, Vec<u8>)>> = BTreeMap::new();
+    let mut groups: BTreeMap<u8, Vec<Entry>> = BTreeMap::new();
     for (key, l) in entries {
         match key.get(depth) {
             None => children.push(l.clone()),
@@ -92,6 +98,18 @@ struct Model {
     pr_nonces: BTreeMap<Vec<u8>, HashAlg>,
     actions: BTreeMap<(i64, Vec<u8>), HashAlg>,
     cr: Option<BTreeMap<HashAlg, Vec<u8>>>,
+    /// The DR a `ds/create` signed: ST's cell 1.
+    snapshot: Option<BTreeMap<HashAlg, Vec<u8>>>,
+}
+
+/// A role key, or a nonce key after the roles.
+fn nonce_key(nonce: &[u8]) -> Vec<u8> {
+    [&[2u8][..], nonce].concat()
+}
+
+/// `now` ordered as bytes: big-endian with the sign bit flipped.
+fn action_key(now: i64, czd: &[u8]) -> Vec<u8> {
+    [&((now as u64) ^ (1 << 63)).to_be_bytes()[..], czd].concat()
 }
 
 impl Model {
@@ -106,38 +124,49 @@ impl Model {
     /// The root of `component` in family `alg`, from nothing but the
     /// collections.
     fn root(&self, component: Component, alg: HashAlg) -> Option<Vec<u8>> {
-        let sorted_leaves = |set: &BTreeMap<Vec<u8>, HashAlg>| -> Vec<Vec<u8>> {
-            set.iter().map(|(b, &n)| leaf(alg, b, n)).collect()
+        let nonces = |set: &BTreeMap<Vec<u8>, HashAlg>| -> Vec<Entry> {
+            set.iter()
+                .map(|(b, &n)| (nonce_key(b), leaf(alg, b, n)))
+                .collect()
+        };
+        let sorted = |entries: Vec<Entry>| -> Vec<Entry> {
+            entries
+                .into_iter()
+                .collect::<BTreeMap<_, _>>()
+                .into_iter()
+                .collect()
         };
         let kr = || {
-            let entries: Vec<_> = self
+            let entries = self
                 .keys
                 .iter()
                 .chain(&self.kt_nonces)
                 .map(|(b, &n)| (b.clone(), leaf(alg, b, n)))
-                .collect::<BTreeMap<_, _>>()
-                .into_iter()
                 .collect();
-            keyed_root(alg, &entries)
+            keyed_root(alg, &sorted(entries))
         };
         let ar = || {
-            let cells: Vec<_> = kr()
-                .into_iter()
-                .chain(sorted_leaves(&self.at_nonces))
-                .collect();
-            merkle_root(alg, &cells)
+            let mut entries: Vec<_> = kr().into_iter().map(|kr| (vec![0u8], kr)).collect();
+            entries.extend(nonces(&self.at_nonces));
+            keyed_root(alg, &sorted(entries))
         };
         let dr = || {
-            let czds: Vec<_> = self
+            let entries = self
                 .actions
                 .iter()
-                .map(|((_, czd), &n)| leaf(alg, czd, n))
+                .map(|((now, czd), &n)| (action_key(*now, czd), leaf(alg, czd, n)))
                 .collect();
-            merkle_root(alg, &czds)
+            keyed_root(alg, &sorted(entries))
         };
         let sr = || {
-            let cells: Vec<_> = ar().into_iter().chain(dr()).collect();
-            merkle_root(alg, &cells)
+            let mut entries: Vec<_> = ar().into_iter().map(|ar| (vec![0u8], ar)).collect();
+            entries.extend(
+                self.snapshot
+                    .as_ref()
+                    .and_then(|s| s.get(&alg))
+                    .map(|dr| (vec![1u8], dr.clone())),
+            );
+            keyed_root(alg, &sorted(entries))
         };
         match component {
             Component::Key => kr(),
@@ -145,12 +174,15 @@ impl Model {
             Component::Data => dr(),
             Component::State => sr(),
             Component::Principal => {
-                let cells: Vec<_> = sr()
-                    .into_iter()
-                    .chain(self.cr.as_ref().and_then(|cr| cr.get(&alg).cloned()))
-                    .chain(sorted_leaves(&self.pr_nonces))
-                    .collect();
-                merkle_root(alg, &cells)
+                let mut entries: Vec<_> = sr().into_iter().map(|sr| (vec![0u8], sr)).collect();
+                entries.extend(
+                    self.cr
+                        .as_ref()
+                        .and_then(|cr| cr.get(&alg))
+                        .map(|cr| (vec![1u8], cr.clone())),
+                );
+                entries.extend(nonces(&self.pr_nonces));
+                keyed_root(alg, &sorted(entries))
             },
         }
     }
@@ -174,8 +206,19 @@ enum Op {
     RemoveNonce(NonceLevel, u16),
     AddAction(i64, u16, HashAlg),
     SetCr(u16),
+    /// The DR a `ds/create` signs: DT's root now.
+    SetDr,
     /// Many keys at once, to cross 256 in KT.
     Bulk(u16),
+    /// Many entries at once in AT, PT or DT, to cross 256 there.
+    BulkIn(Bulk, u16),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Bulk {
+    AtNonces,
+    PrNonces,
+    Actions,
 }
 
 fn alg() -> impl Strategy<Value = HashAlg> {
@@ -194,7 +237,13 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (level(), any::<u16>()).prop_map(|(l, i)| Op::RemoveNonce(l, i)),
         3 => (1..40i64, any::<u16>(), alg()).prop_map(|(n, i, a)| Op::AddAction(n, i, a)),
         2 => any::<u16>().prop_map(Op::SetCr),
+        2 => Just(Op::SetDr),
         1 => (250u16..=300).prop_map(Op::Bulk),
+        3 => (
+            prop::sample::select(vec![Bulk::AtNonces, Bulk::PrNonces, Bulk::Actions]),
+            250u16..=300,
+        )
+            .prop_map(|(b, n)| Op::BulkIn(b, n)),
     ]
 }
 
@@ -203,7 +252,7 @@ fn op() -> impl Strategy<Value = Op> {
 async fn apply(
     op: &Op,
     trees: &mut StateTrees,
-    store: &MemoryStorage,
+    store: &mut MemoryStorage,
     model: &mut Model,
     algs: &[HashAlg],
 ) {
@@ -269,6 +318,60 @@ async fn apply(
                 .await
                 .expect("set commit root");
         },
+        Op::SetDr => {
+            let dr: BTreeMap<HashAlg, Vec<u8>> = algs
+                .iter()
+                .filter_map(|&a| model.root(Component::Data, a).map(|d| (a, d)))
+                .collect();
+            let variants: BTreeMap<HashAlg, Box<[u8]>> = dr
+                .iter()
+                .map(|(&a, d)| (a, d.clone().into_boxed_slice()))
+                .collect();
+            let signed = MultihashDigest::new(variants).ok().map(cyphr::DataRoot);
+            model.snapshot = signed.as_ref().map(|_| dr);
+            trees
+                .set_data_root(store, signed.as_ref())
+                .await
+                .expect("set data root");
+        },
+        Op::BulkIn(kind, count) => {
+            for id in 0..count {
+                match kind {
+                    Bulk::AtNonces | Bulk::PrNonces => {
+                        let level = if matches!(kind, Bulk::AtNonces) {
+                            NonceLevel::At
+                        } else {
+                            NonceLevel::Pr
+                        };
+                        let nonce = digest_of(b"bulk-nonce", id, HashAlg::Sha256);
+                        if model
+                            .nonces(level)
+                            .insert(nonce.clone(), HashAlg::Sha256)
+                            .is_none()
+                        {
+                            trees
+                                .add_nonce(store, level, &nonce, HashAlg::Sha256)
+                                .await
+                                .expect("add nonce");
+                        }
+                    },
+                    Bulk::Actions => {
+                        let czd = digest_of(b"bulk-action", id, HashAlg::Sha256);
+                        let now = i64::from(id % 7) + 1;
+                        if model
+                            .actions
+                            .insert((now, czd.clone()), HashAlg::Sha256)
+                            .is_none()
+                        {
+                            trees
+                                .add_action(store, now, &czd, HashAlg::Sha256)
+                                .await
+                                .expect("add action");
+                        }
+                    },
+                }
+            }
+        },
         Op::Bulk(count) => {
             if model.keys.len() > 300 {
                 return;
@@ -312,7 +415,7 @@ fn check(
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 40, ..ProptestConfig::default() })]
 
     /// Claim: for any sequence of key, nonce and action changes and any
     /// set of hash families, after every commit-sized step each component's
@@ -333,18 +436,18 @@ proptest! {
     ) {
         block_on(async {
             let mut store = MemoryStorage::new();
-            let mut trees = StateTrees::open(&store, &algs).await.expect("open");
+            let mut trees = StateTrees::open(&mut store, &algs).await.expect("open");
             let mut model = Model::default();
             check(&trees, &model, &algs, "of an empty principal")?;
             for (i, step) in steps.iter().enumerate() {
                 for op in step {
-                    apply(op, &mut trees, &store, &mut model, &algs).await;
+                    apply(op, &mut trees, &mut store, &mut model, &algs).await;
                 }
                 check(&trees, &model, &algs, &format!("staged at step {i}"))?;
                 trees.write(&mut store).await.expect("write");
                 check(&trees, &model, &algs, &format!("written at step {i}"))?;
             }
-            let reopened = StateTrees::open(&store, &algs).await.expect("reopen");
+            let reopened = StateTrees::open(&mut store, &algs).await.expect("reopen");
             check(&reopened, &model, &algs, "after a reopen")
         })?;
     }

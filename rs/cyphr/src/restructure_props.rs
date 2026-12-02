@@ -196,7 +196,7 @@ proptest! {
                 .cloned()
                 .expect("commit/create carries the arrow");
             prop_assert!(
-                shadow_scope.matches_arrow(&written),
+                shadow_scope.matches_arrow(&written).await,
                 "matches_arrow refused the arrow prepare_commit wrote (finalizer {})",
                 finalizer.name
             );
@@ -358,7 +358,11 @@ async fn signer_lookup_refuses_alike_at_every_site() {
             .expect("genuine mutation applies");
         sites.push((
             "CommitScope::prepare_commit",
-            refusal(scope.prepare_commit(&software_signer(probe), now + 1, AUTHORITY)),
+            refusal(
+                scope
+                    .prepare_commit(&software_signer(probe), now + 1, AUTHORITY)
+                    .await,
+            ),
         ));
 
         for (site, got) in sites {

@@ -85,7 +85,11 @@ async fn data_commit(p: &mut Principal, by: &Kp, now: i64) {
     p.verify_and_record_action(&v, &sig, czd).expect("record");
 
     let mut scope = p.begin_commit();
-    let dr = scope.data_tree_id().expect("dr").expect("a data action");
+    let dr = scope
+        .data_tree_id()
+        .await
+        .expect("dr")
+        .expect("a data action");
     let mut pay = json!({"id": dr, "now": now + 1, "tmb": tmb, "alg": by.alg,
                          "typ": format!("{AUTHORITY}/{}", cyphr::parsed_coz::typ::DS_CREATE)});
     pay.as_object_mut().expect("pay object").sort_keys();
@@ -855,7 +859,7 @@ async fn without_a_rotation_there_is_no_stitch() {
     );
 }
 
-// The Principal Tree holds SR, CR and one cell per nonce (principal_tree.rs;
+// The Principal Tree holds SR, CR and one cell per nonce (state_trees.rs;
 // two cells for a nonce-less principal, not three). What
 // the cost argument needs is independence from n: with k nonces the same
 // opening at n = 8 and n = 64.
@@ -2123,14 +2127,14 @@ async fn an_oversized_field_is_refused_before_any_hashing() {
 
 // The implementer's probe, green: two CR cells equal in one variant give
 // equal PRs in that family and different PRs in the other.
-#[test]
-fn pr_binds_only_the_matching_variant_of_the_cr_cell() {
+#[tokio::test]
+async fn pr_binds_only_the_matching_variant_of_the_cr_cell() {
     use std::collections::BTreeMap;
 
-    use cyphr::StateRoot;
     use cyphr::commit_root::CommitRoot;
+    use cyphr::eml::MemoryStorage;
     use cyphr::multihash::MultihashDigest;
-    use cyphr::principal_tree::PrincipalTree;
+    use cyphr::{Component, StateTrees};
     let md = |a: u8, b: u8| {
         MultihashDigest::new(BTreeMap::from([
             (HashAlg::Sha256, vec![a; 32].into_boxed_slice()),
@@ -2139,15 +2143,26 @@ fn pr_binds_only_the_matching_variant_of_the_cr_cell() {
         .expect("multihash")
     };
     let algs = [HashAlg::Sha256, HashAlg::Sha512];
-    let pr = |cr: CommitRoot| {
-        let mut pt = PrincipalTree::new();
-        pt.set_sr(&StateRoot(md(1, 2)), &algs).expect("sr");
-        pt.set_cr(&cr, &algs).expect("cr");
-        pt.pr(&algs).expect("pr")
+    // One key is the State Root (every family promoted from its thumbprint).
+    let pr = async |cr: CommitRoot| {
+        let mut store = MemoryStorage::new();
+        let mut trees = StateTrees::open(&mut store, &algs).await.expect("open");
+        trees
+            .add_key(&mut store, &[7; 32], HashAlg::Sha256)
+            .await
+            .expect("key");
+        trees.set_commit_root(&mut store, &cr).await.expect("cr");
+        (
+            trees.root(Component::Principal, HashAlg::Sha256),
+            trees.root(Component::Principal, HashAlg::Sha512),
+        )
     };
-    let (x, y) = (pr(CommitRoot(md(3, 4))), pr(CommitRoot(md(3, 5))));
-    assert_eq!(x.0.get(HashAlg::Sha256), y.0.get(HashAlg::Sha256));
-    assert_ne!(x.0.get(HashAlg::Sha512), y.0.get(HashAlg::Sha512));
+    let (x, y) = (
+        pr(CommitRoot(md(3, 4))).await,
+        pr(CommitRoot(md(3, 5))).await,
+    );
+    assert_eq!(x.0, y.0);
+    assert_ne!(x.1, y.1);
 }
 
 // An embedded principal's key can sign with a family the log lacks (the

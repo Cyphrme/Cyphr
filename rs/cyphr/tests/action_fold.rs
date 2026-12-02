@@ -230,12 +230,17 @@ async fn the_data_root_a_signer_would_name_follows_the_view() {
     let mut p = genesis(&g, &a).await;
     p.verify_and_record_action(&late.pay, &late.sig, late.czd.clone())
         .expect("arrives while a is active");
-    let named = |p: &mut Principal| p.begin_commit().data_tree_id().expect("id");
-    assert!(named(&mut p).is_some(), "premise: the action is shown");
+    async fn named(p: &mut Principal) -> Option<String> {
+        p.begin_commit().data_tree_id().await.expect("id")
+    }
+    assert!(
+        named(&mut p).await.is_some(),
+        "premise: the action is shown"
+    );
     assert!(delete_key(&mut p, &g, &a, T + 50).await);
-    assert_eq!(named(&mut p), None, "voided: DT is empty");
+    assert_eq!(named(&mut p).await, None, "voided: DT is empty");
     assert!(create_key(&mut p, &g, &a, T + 60).await);
-    assert!(named(&mut p).is_some(), "restored");
+    assert!(named(&mut p).await.is_some(), "restored");
 }
 
 /// SPEC 11.4 ("no transactions or actions are possible on a closed

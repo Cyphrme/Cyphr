@@ -309,6 +309,7 @@ impl PrincipalState {
             key.set_last_used(action.now);
         }
         core.data.actions.insert(key.clone(), action);
+        core.dt_new.push(key.clone());
         if let Some((mut memo, refused)) = judged {
             if refused {
                 Arc::make_mut(&mut memo.hidden).insert(key);

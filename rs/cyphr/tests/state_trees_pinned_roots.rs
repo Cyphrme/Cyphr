@@ -67,13 +67,13 @@ async fn roots_at_pinned_counts(
     component: Component,
     alg: HashAlg,
     start: usize,
-    mut grow: impl AsyncFnMut(&mut StateTrees, &MemoryStorage, usize),
+    mut grow: impl AsyncFnMut(&mut StateTrees, &mut MemoryStorage, usize),
 ) -> Vec<Vec<u8>> {
     let mut store = MemoryStorage::new();
-    let mut trees = StateTrees::open(&store, algs).await.expect("open");
+    let mut trees = StateTrees::open(&mut store, algs).await.expect("open");
     let mut roots = Vec::new();
     for n in 1..=256usize {
-        grow(&mut trees, &store, n).await;
+        grow(&mut trees, &mut store, n).await;
         trees.write(&mut store).await.expect("write");
         if n >= start && pinned_counts().any(|p| p == n) {
             roots.push(trees.root(component, alg).expect("a root"));

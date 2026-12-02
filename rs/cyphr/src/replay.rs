@@ -904,6 +904,12 @@ impl<S: eml::Storage> StagedBundle<'_, S> {
         } = self
         {
             principal.hold_actions(prepared);
+            // DT shows what is held: its tree follows before a reader can
+            // ask for its root.
+            principal
+                .settle_own_trees()
+                .await
+                .map_err(|source| ReplayError { coz: None, source })?;
             return Ok(id);
         }
         if let Self::Commit { staged, .. } = self {

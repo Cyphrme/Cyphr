@@ -481,9 +481,9 @@ async fn not_send_suspending_signer_finalizes_exactly_once() {
 /// CLAIM (c-signer-shape, split API; scenario: yes — full genesis ->
 /// mutation -> prepare/sign/finish): the three-step API lets a caller sign
 /// on an executor of its own (here `futures::executor`) between the
-/// synchronous prepare and the finish, and the signature it returns commits.
+/// prepare and the finish, and the signature it returns commits.
 ///
-/// RED IF: prepare becomes async or mutates the scope, or finish signs
+/// RED IF: prepare needs the signer's executor or mutates the scope, or finish signs
 /// again instead of taking the caller's signature.
 #[tokio::test]
 async fn split_api_works_under_a_futures_executor() {
@@ -498,11 +498,12 @@ async fn split_api_works_under_a_futures_executor() {
         &[],
     )
     .await;
-    let scope = open_scope(&mut principal, &signer, target);
+    let mut scope = open_scope(&mut principal, &signer, target);
 
     let prepared = scope
         .prepare_commit(&signer, NOW + 1, AUTHORITY)
-        .expect("prepare is synchronous");
+        .await
+        .expect("prepare reads the store, never the signer");
     let sig = futures::executor::block_on(signer.sign(prepared.cad())).expect("sign");
     let commit = scope.finish_commit(prepared, sig).await.expect("finish");
 

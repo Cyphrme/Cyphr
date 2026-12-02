@@ -106,14 +106,12 @@ async fn fresh_client_replays_a_chain_holding_a_ds_create() {
         .expect("action records");
 
     // The ds/create commit including it.
-    let actions: Vec<&cyphr::Action> = p.actions().collect();
-    let dr = cyphr::compute_dr(&actions, None, &[cyphr::state::HashAlg::Sha256])
+    let dr = p
+        .begin_commit()
+        .data_tree_id()
+        .await
         .expect("DR")
         .expect("DT holds an action");
-    let dr = format!(
-        "SHA-256:{}",
-        Base64UrlUnpadded::encode_string(dr.0.get(cyphr::state::HashAlg::Sha256).expect("SHA-256"))
-    );
     let (pay, sig, czd) = golden_signs(
         &pool,
         serde_json::json!({"id": dr, "now": T + 2, "typ": "cyphr.me/cyphr/ds/create"}),
@@ -248,14 +246,12 @@ async fn action_only_push_of_recorded_actions_stores_nothing() {
     p.verify_and_record_action(&pay, &sig, czd)
         .expect("action records");
 
-    let actions: Vec<&cyphr::Action> = p.actions().collect();
-    let dr = cyphr::compute_dr(&actions, None, &[cyphr::state::HashAlg::Sha256])
+    let dr = p
+        .begin_commit()
+        .data_tree_id()
+        .await
         .expect("DR")
         .expect("DT holds an action");
-    let dr = format!(
-        "SHA-256:{}",
-        Base64UrlUnpadded::encode_string(dr.0.get(cyphr::state::HashAlg::Sha256).expect("SHA-256"))
-    );
     let (pay, sig, czd) = golden_signs(
         &pool,
         serde_json::json!({"id": dr, "now": T + 2, "typ": "cyphr.me/cyphr/ds/create"}),
