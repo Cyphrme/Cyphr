@@ -28,6 +28,7 @@ test-utils = []
 blake3     = { workspace = true }
 coz        = { workspace = true }
 cyphr      = { path = "../cyphr", version = "0.1.0" }
+fs4        = { workspace = true }
 serde      = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror  = { workspace = true }

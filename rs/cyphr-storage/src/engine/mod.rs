@@ -18,6 +18,7 @@
 //! - [`StorageEngine::ingest_commit`] — store blobs, build index entry
 
 mod branches;
+mod ceiling;
 mod death;
 mod error;
 mod ingest;
@@ -35,6 +36,7 @@ pub use branches::{
     ForkView, HeldHead, PatchBranch, Recovery, Review,
 };
 use branches::{BranchStore, PairKept, Retained, held_of, in_error, stays_errored};
+use ceiling::Ceiling;
 use cyphr::PrincipalGenesis;
 pub use cyphr::fork::{Assessment, Consensus, Contest, ForkPoint};
 use cyphr::fork::{Held, assessed_from, assessment};
@@ -249,8 +251,8 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// Bytes the blob store holds, as this engine counts them: set by the
     /// rebuild scan, grown by each new blob it writes.
     stored_bytes: std::sync::atomic::AtomicU64,
-    /// The most bytes a write may leave stored; `None` is no ceiling.
-    storage_ceiling: Option<u64>,
+    /// The most bytes a write may leave stored; none by default.
+    ceiling: Ceiling,
     /// The engine's source of the time it receives a write ([`Self::with_clock`]).
     clock: cyphr::principal::Clock,
     /// The four roots at each commit this engine admitted or derived,
@@ -318,7 +320,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             logs_durable,
             counters: Counters::default(),
             stored_bytes: std::sync::atomic::AtomicU64::new(0),
-            storage_ceiling: None,
+            ceiling: Ceiling::default(),
             clock: cyphr::principal::system_clock,
             roots_at: BoundedCache::new(ROOTS_MEMO_CAPACITY),
             states: BoundedCache::new(DEFAULT_KEPT_CAPACITY),
@@ -333,8 +335,37 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// overshoot it by what they add together.
     #[must_use]
     pub fn with_storage_ceiling(mut self, ceiling: Option<u64>) -> Self {
-        self.storage_ceiling = ceiling;
+        self.ceiling.set_fixed(ceiling);
         self
+    }
+
+    /// Refuse a write that would take the stored bytes past `fraction`
+    /// (0 through 1) of the filesystem holding `dir`, the data directory.
+    /// The filesystem's size is read now and again every `every_writes`
+    /// writes. A fixed ceiling ([`Self::with_storage_ceiling`]) overrides
+    /// it, whichever is set first. Otherwise as
+    /// [`Self::with_storage_ceiling`].
+    #[must_use]
+    pub fn with_fraction_ceiling(
+        mut self,
+        dir: &std::path::Path,
+        fraction: f64,
+        every_writes: u32,
+    ) -> Self {
+        self.ceiling.set_fraction(dir, fraction, every_writes);
+        self
+    }
+
+    /// The ceiling in force as last read, in bytes; `None` for no ceiling.
+    pub fn ceiling_bytes(&self) -> Option<u64> {
+        self.ceiling.bytes()
+    }
+
+    /// How often the engine has read the filesystem for a fraction
+    /// ceiling.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn filesystem_reads(&self) -> u64 {
+        self.ceiling.reads()
     }
 
     /// Read the time a write is received from `clock` instead of the system
@@ -364,7 +395,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// [`Self::with_storage_ceiling`] on an engine already built.
     #[cfg(any(test, feature = "test-utils"))]
     pub fn set_storage_ceiling(&mut self, ceiling: Option<u64>) {
-        self.storage_ceiling = ceiling;
+        self.ceiling.set_fixed(ceiling);
     }
 
     /// How many action bundles the engine holds in memory: none, since
@@ -384,7 +415,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// pass the ceiling. An upper bound: a blob already held adds nothing,
     /// which this does not credit.
     pub(super) fn ensure_room(&self, incoming: u64) -> Result<(), EngineError> {
-        let Some(ceiling) = self.storage_ceiling else {
+        let Some(ceiling) = self.ceiling.for_write()? else {
             return Ok(());
         };
         let stored = self.stored_bytes();
