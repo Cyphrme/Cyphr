@@ -15,7 +15,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, MemoryBlobStore};
-use cyphr_storage::engine::{EngineError, QuarantineReason, StorageEngine};
+use cyphr_storage::engine::{QuarantineReason, StorageEngine};
 use cyphr_storage::index::{IndexableCommit, IndexableCoz, Indexer, MemoryIndexer};
 use cyphr_storage::{BundleError, CommitEntry, Genesis};
 use fjall::{Database, KeyspaceCreateOptions, PersistMode};
