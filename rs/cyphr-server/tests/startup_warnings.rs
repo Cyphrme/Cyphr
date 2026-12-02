@@ -7,6 +7,8 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use test_fixtures::spawn::SpawnTied;
+
 mod common;
 
 /// Boot `cyphr-server serve <extra>` over `dir`, wait for it to listen, stop
@@ -24,7 +26,7 @@ fn boot_and_read_log(dir: &Path, extra: &[&str]) -> String {
         .args(extra)
         .stdout(Stdio::piped())
         .stderr(Stdio::from(log))
-        .spawn()
+        .spawn_tied()
         .expect("spawn cyphr-server");
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
     let mut line = String::new();

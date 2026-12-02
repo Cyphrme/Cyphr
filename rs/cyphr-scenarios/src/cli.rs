@@ -141,6 +141,7 @@ async fn run_bounded(mut cmd: tokio::process::Command, hung: Duration) -> Result
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     allow_tracing(&mut cmd);
+    test_fixtures::spawn::die_with_parent(cmd.as_std_mut());
     let mut child = cmd.spawn().map_err(Bounded::Spawn)?;
     let out_task = drain(child.stdout.take().expect("stdout was piped"));
     let err_task = drain(child.stderr.take().expect("stderr was piped"));

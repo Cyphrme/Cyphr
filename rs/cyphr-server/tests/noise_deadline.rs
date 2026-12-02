@@ -13,6 +13,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use cyphr_net::transport::{Channel, Role, assemble_statement, decode_ack, statement_pay};
+use test_fixtures::spawn::SpawnTied;
 
 mod common;
 
@@ -50,7 +51,7 @@ fn start() -> Server {
         .arg(common::write_signing_key(dir.path()))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_tied()
         .expect("spawn cyphr-server");
     let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
     let transport = loop {

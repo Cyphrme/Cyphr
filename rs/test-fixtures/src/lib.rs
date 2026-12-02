@@ -27,6 +27,7 @@ pub mod error;
 pub mod golden;
 pub mod intent;
 pub mod pool;
+pub mod spawn;
 
 pub use cyphr_storage::{CommitEntry, KeyEntry};
 pub use error::Error;

@@ -14,6 +14,7 @@ use cyphr_server::AppState;
 use cyphr_server::auth::principal::{RotationStep, ServerPrincipal};
 use cyphr_server::auth::{ServerIdentity, next_key_path};
 use cyphr_server::config::ServerConfig;
+use test_fixtures::spawn::SpawnTied;
 
 mod common;
 
@@ -66,7 +67,7 @@ fn boot(data_dir: &Path, key_path: &Path) -> Server {
     let child = server_cmd(data_dir, "serve", key_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .expect("spawn cyphr-server");
     // Owned by a `Server` from the start so every path reaps the child.
     let mut server = Server {

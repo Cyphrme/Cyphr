@@ -6,6 +6,8 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 
+use test_fixtures::spawn::SpawnTied;
+
 fn generate(out: &std::path::Path) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_cyphr-server"))
         .args(["key", "generate", "--out"])
@@ -57,7 +59,7 @@ async fn a_generated_key_starts_the_server_and_is_never_overwritten() {
         .arg(&key)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_tied()
         .expect("spawn serve");
     let mut stdout = BufReader::new(child.stdout.take().expect("piped"));
     let mut line = String::new();

@@ -38,6 +38,7 @@ use cyphr_net::{
 use cyphr_server::transport::{AuthenticatedPeer, ServeError, serve_noise, serve_noise_with};
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::spawn::SpawnTied;
 use tower::ServiceExt;
 
 mod common;
@@ -585,7 +586,7 @@ async fn serve_starts_the_transport_only_for_a_keyed_server() {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()
+            .spawn_tied()
             .expect("spawn cyphr-server");
         let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
         let mut addr_after = |prefix: &str| {
@@ -1291,7 +1292,7 @@ async fn the_listener_survives_running_out_of_descriptors() {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_tied()
         .expect("spawn cyphr-server");
     struct Kill(std::process::Child);
     impl Drop for Kill {

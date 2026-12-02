@@ -10,6 +10,8 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+use test_fixtures::spawn::SpawnTied;
+
 mod common;
 
 use common::write_signing_key;
@@ -53,7 +55,7 @@ fn boot(data_dir: &Path, key_path: &Path) -> Server {
     let mut child = server_cmd(data_dir, "serve", key_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .expect("spawn cyphr-server");
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
     let mut server = Server {

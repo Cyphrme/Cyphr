@@ -18,6 +18,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use serde_json::Value;
 use tempfile::TempDir;
+use test_fixtures::spawn::SpawnTied;
 
 // ---------------------------------------------------------------- harness
 
@@ -93,7 +94,7 @@ impl Server {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()
+            .spawn_tied()
             .expect("spawning cyphr-server");
         let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
         let addr = loop {

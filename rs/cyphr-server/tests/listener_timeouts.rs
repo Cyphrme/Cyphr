@@ -7,6 +7,8 @@ use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use test_fixtures::spawn::SpawnTied;
+
 /// A running `cyphr-server serve` and the address it reported.
 struct Server {
     child: Child,
@@ -31,7 +33,7 @@ fn start(limits: &str) -> Server {
         .arg(dir.path().join("data"))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_tied()
         .expect("spawn cyphr-server");
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
     let mut line = String::new();

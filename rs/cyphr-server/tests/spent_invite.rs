@@ -11,6 +11,8 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
+use test_fixtures::spawn::SpawnTied;
+
 mod common;
 
 const TOKEN: &str = "valid-invite-token-aaaaaaaaaaaaaaaaaaaa";
@@ -39,7 +41,7 @@ fn boot(dir: &Path) -> Server {
     let mut child = command(dir, &["serve"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .expect("spawn cyphr-server");
     let mut stdout = BufReader::new(child.stdout.take().expect("piped"));
     let mut line = String::new();

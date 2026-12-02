@@ -37,6 +37,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::AppState;
 use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::config::{RECORD_DIR_NAME, ServerConfig};
+use test_fixtures::spawn::SpawnTied;
 
 /// Locate the compiled `cyphr-server` binary. `CARGO_BIN_EXE_<name>` is set
 /// by cargo itself for integration tests whose package builds that binary
@@ -107,7 +108,7 @@ fn spawn_server(data_dir: &Path, key_path: &Path) -> Server {
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .expect("spawn cyphr-server");
 
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));

@@ -132,6 +132,7 @@ impl Launch {
             .append(true)
             .open(&self.log)
             .map_err(io_err("opening log"))?;
+        test_fixtures::spawn::die_with_parent(cmd.as_std_mut());
         let mut child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
