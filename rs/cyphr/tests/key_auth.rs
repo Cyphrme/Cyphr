@@ -259,7 +259,9 @@ async fn d1_key_create_rejects_victim_tmb_with_attacker_pub() {
     // End to end: the attacker cannot sign as the victim's tmb.
     let (apay, asig, aczd) = action(&attacker, &victim.tmb, T + 2, "Ed25519");
     assert!(
-        p.verify_and_record_action(&apay, &asig, aczd).is_err(),
+        p.verify_and_record_action(&apay, &asig, aczd)
+            .await
+            .is_err(),
         "attacker signed an accepted action as the victim tmb"
     );
 }
@@ -322,6 +324,7 @@ async fn d1_control_honest_key_create_activates_signer() {
     assert!(p.is_key_active(&k2.tmb));
     let (apay, asig, aczd) = action(&k2, &k2.tmb, T + 2, "Ed25519");
     p.verify_and_record_action(&apay, &asig, aczd)
+        .await
         .expect("K2 signs as K2");
 }
 
@@ -425,7 +428,7 @@ async fn d3_revoked_key_cannot_sign_after_readd_attempt() {
         "revoked key is active again after key/create"
     );
     let (apay, asig, aczd) = action(&k2, &k2.tmb, T + 6, "Ed25519");
-    let r = p.verify_and_record_action(&apay, &asig, aczd);
+    let r = p.verify_and_record_action(&apay, &asig, aczd).await;
     assert!(
         matches!(r, Err(cyphr::error::Error::KeyRevoked)),
         "a revoked key's action must fail with KeyRevoked, got {:?}",
@@ -488,7 +491,7 @@ async fn d4_action_pay_alg_must_equal_key_alg() {
     let (pay, sig, czd) = action(&g, &g.tmb, T, "ES256");
 
     let before = snapshot(&p);
-    let r = p.verify_and_record_action(&pay, &sig, czd);
+    let r = p.verify_and_record_action(&pay, &sig, czd).await;
     assert!(
         r.is_err(),
         "action with pay.alg=ES256 on an Ed25519 key accepted"
@@ -541,7 +544,7 @@ async fn d4_wrong_caller_czd_is_not_recorded_for_actions() {
     let bogus = coz::Czd::from_bytes(vec![7u8; CZD_LEN]);
     assert_ne!(bogus.as_bytes(), true_czd.as_bytes(), "premise");
 
-    let _ = p.verify_and_record_action(&pay, &sig, bogus.clone());
+    let _ = p.verify_and_record_action(&pay, &sig, bogus.clone()).await;
 
     for a in p.actions() {
         assert_ne!(
@@ -610,6 +613,7 @@ async fn d4_control_es256_matching_alg_action_accepted() {
     .await;
     let (pay, sig, czd) = action(&g, &g.tmb, T, "ES256");
     p.verify_and_record_action(&pay, &sig, czd)
+        .await
         .expect("ES256 action with matching pay.alg");
     assert_eq!(p.action_count(), 1);
 }
@@ -629,7 +633,7 @@ async fn d4_es256_action_pay_alg_must_equal_key_alg() {
     let (pay, sig, czd) = action(&g, &g.tmb, T, "Ed25519");
     let before = snapshot(&p);
 
-    let r = p.verify_and_record_action(&pay, &sig, czd);
+    let r = p.verify_and_record_action(&pay, &sig, czd).await;
     assert!(
         r.is_err(),
         "action with pay.alg=Ed25519 on an ES256 key accepted"

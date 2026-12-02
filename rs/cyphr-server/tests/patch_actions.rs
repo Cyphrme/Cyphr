@@ -103,6 +103,7 @@ async fn fresh_client_replays_a_chain_holding_a_ds_create() {
     let (s, b) = post_json(app.clone(), "/push", push_body(&id, &[wire(&pay, &sig)])).await;
     assert!(s.is_success(), "action-only push: {s} {b:?}");
     p.verify_and_record_action(&pay, &sig, czd)
+        .await
         .expect("action records");
 
     // The ds/create commit including it.
@@ -244,6 +245,7 @@ async fn action_only_push_of_recorded_actions_stores_nothing() {
     .await;
     assert!(s.is_success(), "first action-only push: {s} {b:?}");
     p.verify_and_record_action(&pay, &sig, czd)
+        .await
         .expect("action records");
 
     let dr = p

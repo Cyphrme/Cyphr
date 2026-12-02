@@ -865,7 +865,11 @@ impl PrincipalState {
                     .await?;
                 let pr = trees.multihash(Component::Principal, &active_algs);
                 let children = match &sr {
-                    Some(_) => trees.staged_pt_children(&active_algs)?,
+                    Some(_) => {
+                        trees
+                            .staged_pt_children(log.storage_mut(), &active_algs)
+                            .await?
+                    },
                     None => Default::default(),
                 };
                 (pr, children)

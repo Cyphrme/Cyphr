@@ -1553,6 +1553,7 @@ mod replay {
         let vkc = blob(&vkpb, &vksig, Some(kj(golden)));
         vclient
             .verify_and_record_action(&apb, &asig, aczd.clone())
+            .await
             .unwrap();
         let mut vs = vclient.begin_commit();
         vs.verify_and_apply(&vkpb, &vksig, vkczd, Some(dk(golden)))
@@ -1573,6 +1574,7 @@ mod replay {
         let kc = blob(&kpb, &ksig, Some(kj(golden)));
         aclient
             .verify_and_record_action(&apb, &asig, aczd.clone())
+            .await
             .unwrap();
         let mut s = aclient.begin_commit();
         s.verify_and_apply(&kpb, &ksig, kczd, Some(dk(golden)))

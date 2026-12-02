@@ -428,9 +428,9 @@ impl<'a> Generator<'a> {
             self.generate_tx_and_action(test, &mut principal).await
         } else if test.has_action() {
             if test.action.len() > 1 {
-                self.generate_multi_action(test, &mut principal)
+                self.generate_multi_action(test, &mut principal).await
             } else {
-                self.generate_single_action(test, &mut principal)
+                self.generate_single_action(test, &mut principal).await
             }
         } else if test.commit.len() > 1 {
             self.generate_multi_commit(test, &mut principal).await
@@ -1561,7 +1561,8 @@ impl<'a> Generator<'a> {
                         &action_sig_bytes,
                         action_czd.clone(),
                         &test.name,
-                    )?;
+                    )
+                    .await?;
 
                     digests.push(action_czd.to_b64());
                 },
@@ -1604,7 +1605,7 @@ impl<'a> Generator<'a> {
     }
 
     /// Generate a single-action test case (Level 4).
-    fn generate_single_action(
+    async fn generate_single_action(
         &self,
         test: &TestIntent,
         principal: &mut cyphr::Principal,
@@ -1647,7 +1648,8 @@ impl<'a> Generator<'a> {
                 &sig_bytes,
                 czd,
                 &test.name,
-            )?;
+            )
+            .await?;
         }
 
         let expected = self.build_expected_from_principal(principal, test.expected.as_ref());
@@ -1676,7 +1678,7 @@ impl<'a> Generator<'a> {
     }
 
     /// Generate a multi-action test case (Level 4).
-    fn generate_multi_action(
+    async fn generate_multi_action(
         &self,
         test: &TestIntent,
         principal: &mut cyphr::Principal,
@@ -1725,6 +1727,7 @@ impl<'a> Generator<'a> {
                     czd,
                     &test.name,
                 )
+                .await
                 .map_err(|e| Error::Generation {
                     name: test.name.clone(),
                     reason: format!("action {}: {}", i + 1, e),
@@ -1873,7 +1876,7 @@ impl<'a> Generator<'a> {
     }
 
     /// Apply an action to a principal.
-    fn apply_action_to_principal(
+    async fn apply_action_to_principal(
         &self,
         principal: &mut cyphr::Principal,
         action: &ActionIntent,
@@ -1886,6 +1889,7 @@ impl<'a> Generator<'a> {
 
         principal
             .verify_and_record_action(&pay_json, sig_bytes, czd)
+            .await
             .map_err(|e| Error::Generation {
                 name: test_name.to_string(),
                 reason: format!("failed to apply action: {}", e),

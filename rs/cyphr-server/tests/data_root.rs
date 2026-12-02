@@ -137,6 +137,7 @@ async fn bundle(
 ) -> WireBundle {
     for a in actions {
         p.verify_and_record_action(&a.pay, &a.sig, a.czd.clone())
+            .await
             .expect("action records");
     }
     let txs = txs(p).await;
@@ -227,6 +228,7 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
     let unseen = action(&pool, T + 3, "never pushed");
     elsewhere
         .verify_and_record_action(&unseen.pay, &unseen.sig, unseen.czd.clone())
+        .await
         .expect("records");
     let foreign = data_tree_id(&mut elsewhere).await;
     let signed = bundle(

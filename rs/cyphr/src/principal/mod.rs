@@ -594,6 +594,38 @@ impl<S: eml::Storage> Principal<S> {
         }
     }
 
+    /// Write to the tip's trees what the state recorded since they last
+    /// held it, apart from any commit: the Data Tree's changes as actions
+    /// are held or hidden, which have no log append to ride with. Nothing
+    /// is written for a principal that holds no trees.
+    ///
+    /// # Errors
+    ///
+    /// `Storage` if a tree cannot be read or written; the changes stay
+    /// recorded.
+    pub(crate) async fn persist_view(&mut self) -> Result<()> {
+        self.state.collect_view_changes();
+        let Some(trees) = self.trees.as_mut() else {
+            self.state.discard_changes();
+            return Ok(());
+        };
+        trees.discard_staged();
+        let changes = self.state.take_changes();
+        let store = self.log.storage_mut();
+        for change in &changes {
+            if let Err(e) = trees.stage(store, change.clone()).await {
+                trees.discard_staged();
+                self.state.restore_changes(changes);
+                return Err(e);
+            }
+        }
+        if let Err(e) = trees.persist(store).await {
+            self.state.restore_changes(changes);
+            return Err(e);
+        }
+        Ok(())
+    }
+
     /// The tip's trees, when this principal holds them.
     pub(crate) fn tip_trees(&self) -> Option<&StateTrees> {
         self.trees.as_ref()

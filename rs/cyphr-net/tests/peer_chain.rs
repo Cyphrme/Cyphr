@@ -232,7 +232,9 @@ async fn data_action_typed_like_a_freeze_follows() {
     let g = kp();
     let k1 = kp();
     let mut peer = Chain::new(&g).await;
-    let action = peer.action("cyphr.me/app/freeze/status", 1_700_000_050);
+    let action = peer
+        .action("cyphr.me/app/freeze/status", 1_700_000_050)
+        .await;
     let mut c1 = vec![action];
     c1.extend(peer.commit(&k1, 1_700_000_100).await);
     let pipe = Pipe::new(peer.patch(&[c1]));
@@ -398,8 +400,8 @@ async fn trailing_action_rewritten_is_a_fork() {
     let k1 = kp();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
-    let first = peer.action("cyphr.me/app/post/create", 1_700_000_200);
-    let rewrite = peer.action("cyphr.me/app/post/create", 1_700_000_300);
+    let first = peer.action("cyphr.me/app/post/create", 1_700_000_200).await;
+    let rewrite = peer.action("cyphr.me/app/post/create", 1_700_000_300).await;
 
     let pipe = Pipe::new(peer.patch(&[c1.clone(), vec![first.clone()]]));
     let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
@@ -580,9 +582,11 @@ async fn action_after_a_transaction_is_judged_after_the_commit() {
     let k2 = kp();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
-    let lead = peer.action("cyphr.me/app/post/create", 1_700_000_150);
+    let lead = peer.action("cyphr.me/app/post/create", 1_700_000_150).await;
     let commit = peer.commit(&k2, 1_700_000_200).await;
-    let trail = peer.action_by(&k2, "cyphr.me/app/post/create", 1_700_000_250);
+    let trail = peer
+        .action_by(&k2, "cyphr.me/app/post/create", 1_700_000_250)
+        .await;
     let mut bundle = vec![lead];
     bundle.extend(commit);
 
@@ -735,7 +739,9 @@ async fn a_served_action_its_history_no_longer_authorizes_is_ignored() {
     let k1 = kp();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
-    let action = peer.action_by(&k1, "cyphr.me/app/post/create", 1_700_000_400);
+    let action = peer
+        .action_by(&k1, "cyphr.me/app/post/create", 1_700_000_400)
+        .await;
     let revoke = peer.revoke(&k1, 1_700_000_300).await;
 
     let mut body: serde_json::Value =
@@ -796,7 +802,7 @@ async fn an_action_before_a_freeze_or_delete_follows() {
     for typ in ["freeze/create", "principal/delete"] {
         let g = kp();
         let mut peer = Chain::new(&g).await;
-        let action = peer.action("cyphr.me/app/post/create", 1_700_000_100);
+        let action = peer.action("cyphr.me/app/post/create", 1_700_000_100).await;
         let closing = lifecycle_commit(&mut peer, typ, 1_700_000_200).await;
 
         let mut body: serde_json::Value =

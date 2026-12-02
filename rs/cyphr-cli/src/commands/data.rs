@@ -124,7 +124,11 @@ fn action(
     let czd = signed.czd.to_b64();
 
     if let Some((store, mut principal)) = recorded {
-        principal.verify_and_record_action(&signed.pay_bytes, &signed.sig, signed.czd.clone())?;
+        block_on(principal.verify_and_record_action(
+            &signed.pay_bytes,
+            &signed.sig,
+            signed.czd.clone(),
+        ))??;
 
         let principal_id = get_principal_id_from_principal(&principal, &keystore)?;
         let genesis = local_genesis(&keystore, identity)?;

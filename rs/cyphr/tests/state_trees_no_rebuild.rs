@@ -159,3 +159,43 @@ fn a_commit_on_the_tip_hashes_the_path_not_the_state() {
         "hashes for one commit: {small} with 10 keys, {large} with 300"
     );
 }
+
+/// Claim: an action held after the last commit reaches the stored Data
+/// Tree when it is held, so a load that follows finds the stored trees
+/// equal to the state's and rebuilds none. Scenario: a principal with data
+/// holds two more actions between commits; a copy of its store (the load
+/// that follows a restart) attaches its trees.
+///
+/// Turns red if: a held action is only in memory, so the load finds the
+/// stored Data Tree behind the state and replaces it wholesale.
+#[test]
+fn a_load_after_held_actions_rebuilds_nothing() {
+    use inclusion_support::{Spec, hold_action, world};
+    block_on(async {
+        let mut w = world(Spec {
+            keys: 3,
+            kt_nonces: 0,
+            at_nonces: 0,
+            pr_nonces: 0,
+            data: true,
+        })
+        .await;
+        hold_action(&mut w, inclusion_support::T + 5_000, "one").await;
+        hold_action(&mut w, inclusion_support::T + 5_001, "two").await;
+        let mut loaded = w.p.fork().await.expect("a copy of the store");
+        let before = cyphr::probe::rebuilds();
+        loaded.attach_trees().await.expect("attach");
+        assert_eq!(
+            cyphr::probe::rebuilds(),
+            before,
+            "the load rebuilt a tree the held actions had left behind"
+        );
+        assert!(
+            loaded
+                .trees()
+                .root(Component::Data, HashAlg::Sha256)
+                .is_some(),
+            "positive control: the Data Tree holds the actions"
+        );
+    });
+}

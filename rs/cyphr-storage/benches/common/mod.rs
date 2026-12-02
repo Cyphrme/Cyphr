@@ -140,6 +140,7 @@ impl Chain {
         }));
         self.shadow
             .verify_and_record_action(&pay, &sig, czd)
+            .await
             .expect("action records");
         let wire = serde_json::to_vec(&serde_json::json!({
             "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),

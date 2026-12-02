@@ -1031,7 +1031,7 @@ impl Signer {
     }
 
     /// Record a data action on `writer`; returns its wire blob.
-    fn action(&self, writer: &mut cyphr::Principal, now: i64) -> Vec<u8> {
+    async fn action(&self, writer: &mut cyphr::Principal, now: i64) -> Vec<u8> {
         let pay = serde_json::json!({
             "alg": self.alg, "now": now, "tmb": self.key.tmb().to_b64(),
             "typ": "cyphr.me/app/post/create",
@@ -1039,6 +1039,7 @@ impl Signer {
         let (bytes, sig, czd) = self.sign(&pay);
         writer
             .verify_and_record_action(&bytes, &sig, czd)
+            .await
             .expect("action records");
         self.blob(&pay)
     }
@@ -1102,7 +1103,7 @@ async fn action_after_a_transaction_is_judged_after_the_commit() {
     let first = golden
         .key_create(&mut writer, &key_a.key, 1_700_000_100)
         .await;
-    let leading = golden.action(&mut writer, 1_700_000_150);
+    let leading = golden.action(&mut writer, 1_700_000_150).await;
     let with_action = WireBundle {
         actions: vec![leading],
         ..golden
@@ -1110,7 +1111,7 @@ async fn action_after_a_transaction_is_judged_after_the_commit() {
             .await
     };
     let commit_pr = writer.pr_tagged().expect("pr");
-    let after = WireBundle::actions(vec![key_b.action(&mut writer, 1_700_000_250)]);
+    let after = WireBundle::actions(vec![key_b.action(&mut writer, 1_700_000_250).await]);
 
     let genesis = Genesis::Implicit(golden.key.clone());
     let id = genesis_principal_id(&genesis).expect("id");
@@ -1287,10 +1288,11 @@ impl Signer {
 }
 
 /// Record a wire action on `writer`, as a client does after pushing it.
-fn record(writer: &mut cyphr::Principal, blob: &[u8]) {
+async fn record(writer: &mut cyphr::Principal, blob: &[u8]) {
     let coz = StoredCoz::from_wire(blob).expect("wire coz");
     writer
         .verify_and_record_action(coz.pay_json(), coz.sig(), coz.czd().clone())
+        .await
         .expect("action records");
 }
 
@@ -1342,11 +1344,11 @@ async fn actions_pushed_alone_replay_alike_on_every_path() {
         golden.unrecorded_action(t + 10, "early"),
         golden.unrecorded_action(t + 20, "late"),
     );
-    record(&mut writer, &early);
-    record(&mut writer, &late);
+    record(&mut writer, &early).await;
+    record(&mut writer, &late).await;
     let included = golden.ds_create(&mut writer, t + 30).await;
     let trailing = golden.unrecorded_action(t + 40, "after the ds/create");
-    record(&mut writer, &trailing);
+    record(&mut writer, &trailing).await;
 
     let genesis = Genesis::Implicit(golden.key.clone());
     let id = genesis_principal_id(&genesis).expect("id");
@@ -1407,7 +1409,7 @@ async fn actions_pushed_alone_replay_alike_on_every_path() {
     }
     let restarted = StorageEngine::new(copy, MemoryIndexer::new());
     let later = golden.unrecorded_action(t + 50, "after the restart");
-    record(&mut writer, &later);
+    record(&mut writer, &later).await;
     let again = golden.ds_create(&mut writer, t + 60).await;
     push(&restarted, &id, &genesis, &WireBundle::actions(vec![later])).await;
     push(&restarted, &id, &genesis, &again).await;
@@ -1490,7 +1492,7 @@ async fn forged_actions_are_quarantined_by_the_scratch_rebuild() {
     assert_eq!(history(&loaded), history(&writer));
 
     let own = golden.unrecorded_action(t + 20, "its own");
-    record(&mut writer, &own);
+    record(&mut writer, &own).await;
     let included = golden.ds_create(&mut writer, t + 30).await;
     push(&engine, &id, &genesis, &WireBundle::actions(vec![own])).await;
     push(&engine, &id, &genesis, &included).await;
@@ -1725,7 +1727,7 @@ async fn actions_at_one_position_rebuild_in_now_order() {
     };
     push_to(&commit).await;
     for a in [&early, &late] {
-        record(&mut writer, a);
+        record(&mut writer, a).await;
         push_to(&WireBundle::actions(vec![a.clone()])).await;
     }
 

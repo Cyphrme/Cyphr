@@ -48,7 +48,7 @@
 
 use std::collections::BTreeMap;
 
-use ckt::{Batch, Config, Tree};
+use ckt::{Batch, BatchSink, Config, Tree};
 use eml::Storage;
 use polydigest::Namespaced;
 
@@ -266,7 +266,8 @@ impl Built {
     /// theirs while the nonces share `0x02`, so the children are one digest
     /// per first-byte group, each the root of the group's own entries. The
     /// tip reads the same lists from its staged tree
-    /// ([`StateTrees::staged_pt_children`]); a test holds the two equal.
+    /// ([`StateTrees::staged_pt_children`]); the certificate and opening property tests hold the
+    /// two equal.
     ///
     /// # Errors
     ///
@@ -749,6 +750,8 @@ impl StateTrees {
             return Err(Error::Storage(format!("{component:?} tree is not open")));
         };
         let mut ns = Namespaced::new(&mut *store, component.namespace());
+        #[cfg(any(test, feature = "test-utils"))]
+        crate::probe::rebuilt();
         tree.rebuild(&mut ns, entries.iter().map(|(k, v)| (k, v)))
             .await
             .map_err(|e| tree_error(component, e))?;
@@ -786,34 +789,68 @@ impl StateTrees {
     }
 
     /// The Principal Tree root's children in each of `algs` as the staged
-    /// changes leave them: read from the root node's digest record in the
-    /// Principal Tree's staged batch. The root node of PT is stored at the
-    /// empty prefix because its keys begin with differing role bytes (SR
-    /// `0x00`, CR `0x01`), and a commit always rewrites it (CR moves), so
-    /// the batch holds it.
+    /// changes leave them: the last list of an opening of the State Root
+    /// cell (`0x00`, always a child of the root), read through `Tree::opening`
+    /// over a view of the store with the Principal Tree's staged batch laid
+    /// over it. Nothing is written and no record format is read here.
     ///
     /// # Errors
     ///
-    /// `Storage` if the batch holds no such record or it does not decode.
-    pub(crate) fn staged_pt_children(&self, algs: &[HashAlg]) -> Result<Children> {
+    /// `Storage` if the staged tree cannot be read or holds no SR cell.
+    pub(crate) async fn staged_pt_children<S: Storage>(
+        &self,
+        store: &mut S,
+        algs: &[HashAlg],
+    ) -> Result<Children> {
+        let component = Component::Principal;
         let batch = self
             .batches
-            .get(Component::Principal.index())
-            .ok_or_else(|| tree_error(Component::Principal, "tree is not open"))?;
-        algs.iter()
-            .map(|&alg| {
-                let key = ckt::digest_key(hash_alg_to_u64(alg), &[]);
-                let record = batch
-                    .puts()
-                    .iter()
-                    .find_map(|(k, v)| (*k == key).then_some(v))
-                    .ok_or_else(|| tree_error(Component::Principal, "no staged root node"))?;
-                Ok((
-                    alg,
-                    digest_list(record).map_err(|why| tree_error(Component::Principal, why))?,
-                ))
-            })
-            .collect()
+            .get(component.index())
+            .ok_or_else(|| tree_error(component, "tree is not open"))?;
+        let below = Namespaced::new(store, component.namespace());
+        let view = StagedView {
+            batch,
+            below: &below,
+        };
+        let mut tree = Tree::open(&view, config(), hashers(&crate::state::HASH_ALGS))
+            .await
+            .map_err(|e| tree_error(component, e))?;
+        let mut out = Children::new();
+        for &alg in algs {
+            let mut levels = tree
+                .opening(&view, &FIRST_ROLE, hash_alg_to_u64(alg))
+                .await
+                .map_err(|e| tree_error(component, e))?;
+            let children = levels
+                .pop()
+                .ok_or_else(|| tree_error(component, "an opening with no root node"))?;
+            out.insert(alg, children);
+        }
+        Ok(out)
+    }
+
+    /// Write the staged changes now, apart from any commit, and adopt them:
+    /// for what the Data Tree gains between commits, which has no log
+    /// append to ride with.
+    ///
+    /// # Errors
+    ///
+    /// `Storage` if a write is refused; the staged changes are then
+    /// dropped and the store is as it was.
+    pub(crate) async fn persist<S: Storage>(&mut self, store: &mut S) -> Result<()> {
+        for (namespace, batch) in self.staged() {
+            let component = Component::ALL
+                .into_iter()
+                .find(|c| c.namespace() == namespace)
+                .ok_or_else(|| Error::Storage("a staged batch of no component".into()))?;
+            let mut ns = Namespaced::new(&mut *store, namespace);
+            if let Err(e) = BatchSink::write(&mut ns, batch).await {
+                self.discard_staged();
+                return Err(tree_error(component, e));
+            }
+        }
+        self.applied();
+        Ok(())
     }
 
     /// The opening of `key` in `component`'s stored tree in `alg`, as
@@ -849,31 +886,25 @@ impl StateTrees {
     }
 }
 
-/// A node's digest record: a count and then each digest, length-prefixed
-/// (`canonical-kt`'s record encoding, which `digest_key` addresses).
-fn digest_list(record: &[u8]) -> std::result::Result<Vec<Vec<u8>>, &'static str> {
-    let mut rest = record;
-    let mut take = |n: usize| -> std::result::Result<&[u8], &'static str> {
-        let (head, tail) = rest
-            .split_at_checked(n)
-            .ok_or("a digest record ends early")?;
-        rest = tail;
-        Ok(head)
-    };
-    let word = |b: &[u8]| -> std::result::Result<usize, &'static str> {
-        let b: [u8; 4] = b.try_into().map_err(|_| "a digest record ends early")?;
-        Ok(u32::from_be_bytes(b) as usize)
-    };
-    let count = word(take(4)?)?;
-    let mut out = Vec::new();
-    for _ in 0..count {
-        let len = word(take(4)?)?;
-        out.push(take(len)?.to_vec());
-    }
-    if rest.is_empty() {
-        Ok(out)
-    } else {
-        Err("a digest record has trailing bytes")
+/// A tree's records as a batch would leave them: the batch's puts and
+/// deletes over what the store holds, so a staged tree can be opened and
+/// read before anything is written.
+struct StagedView<'a, R> {
+    batch: &'a Batch,
+    below: &'a R,
+}
+
+impl<R: ckt::KeyedReader + Sync> ckt::KeyedReader for StagedView<'_, R> {
+    type Error = R::Error;
+
+    async fn get_keyed(&self, key: &[u8]) -> std::result::Result<Option<Vec<u8>>, Self::Error> {
+        if let Some((_, value)) = self.batch.puts().iter().find(|(k, _)| k == key) {
+            return Ok(Some(value.clone()));
+        }
+        if self.batch.deletes().iter().any(|k| k == key) {
+            return Ok(None);
+        }
+        self.below.get_keyed(key).await
     }
 }
 

@@ -160,7 +160,7 @@ proptest! {
             if plan.action_first {
                 now += 1;
                 let (pay, sig, czd) = action_pay(genesis, now);
-                principal.verify_and_record_action(&pay, &sig, czd).expect("action records");
+                principal.verify_and_record_action(&pay, &sig, czd).await.expect("action records");
             }
             let mut shadow = principal.fork().await.expect("fork");
             let mut scope = principal.begin_commit();
@@ -284,7 +284,7 @@ async fn signer_lookup_refuses_alike_at_every_site() {
         let mut p = principal.fork().await.expect("fork");
         sites.push((
             "verify_and_record_action",
-            refusal(p.verify_and_record_action(&pay, &sig, czd.clone())),
+            refusal(p.verify_and_record_action(&pay, &sig, czd.clone()).await),
         ));
 
         let mut p = principal.fork().await.expect("fork");

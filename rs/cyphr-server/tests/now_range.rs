@@ -105,7 +105,10 @@ async fn now_outcomes(at: i64) -> (cyphr::error::Result<()>, cyphr::error::Resul
         &g,
         serde_json::json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/cyphr/data/x"}),
     );
-    let action = p.verify_and_record_action(&pay, &sig, czd).map(|_| ());
+    let action = p
+        .verify_and_record_action(&pay, &sig, czd)
+        .await
+        .map(|_| ());
     let create = (async || {
         let (pay, sig, czd) = sign(
             &g,
@@ -169,7 +172,9 @@ async fn now_bound_range_ceiling_holds_for_a_runaway_clock() {
             &g,
             serde_json::json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/cyphr/data/x"}),
         );
-        p.verify_and_record_action(&pay, &sig, czd).map(|_| ())
+        p.verify_and_record_action(&pay, &sig, czd)
+            .await
+            .map(|_| ())
     };
     outcome(MAX_SAFE)
         .await

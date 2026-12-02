@@ -133,6 +133,18 @@ impl PrincipalState {
         changes
     }
 
+    /// Take the recorded changes, to hand them to the trees at once.
+    pub(crate) fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.core.pending).0
+    }
+
+    /// Put back changes [`Self::take_changes`] took that the trees did not
+    /// take, ahead of any recorded since.
+    pub(crate) fn restore_changes(&mut self, mut changes: Vec<Change>) {
+        changes.extend(self.take_changes());
+        self.core.pending.0 = changes;
+    }
+
     /// Forget the recorded changes: no trees follow this state.
     pub(crate) fn discard_changes(&mut self) {
         self.core.pending.clear();

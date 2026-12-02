@@ -189,6 +189,7 @@ async fn a_commit_dated_before_a_held_action_removes_it_in_either_order() {
     // Arrival order 1: the action, then the commit.
     let mut p = genesis(&g, &a).await;
     p.verify_and_record_action(&late.pay, &late.sig, late.czd.clone())
+        .await
         .expect("a is active when the action arrives");
     assert_eq!(dt(&p), czds(&[&late]), "premise: authorized on arrival");
     assert!(delete_key(&mut p, &g, &a, T + 50).await, "premise");
@@ -212,6 +213,7 @@ async fn a_readded_key_restores_the_action_the_delete_voided() {
     let late = act(&a, T + 100);
     let mut p = genesis(&g, &a).await;
     p.verify_and_record_action(&late.pay, &late.sig, late.czd.clone())
+        .await
         .expect("arrives while a is active");
     assert!(delete_key(&mut p, &g, &a, T + 50).await);
     assert!(dt(&p).is_empty(), "voided by the delete");
@@ -229,6 +231,7 @@ async fn the_data_root_a_signer_would_name_follows_the_view() {
     let late = act(&a, T + 100);
     let mut p = genesis(&g, &a).await;
     p.verify_and_record_action(&late.pay, &late.sig, late.czd.clone())
+        .await
         .expect("arrives while a is active");
     async fn named(p: &mut Principal) -> Option<String> {
         p.begin_commit().data_tree_id().await.expect("id")
@@ -255,13 +258,17 @@ async fn a_new_action_is_refused_on_a_frozen_or_deleted_principal_whatever_its_n
     let mut p = genesis(&g, &a).await;
     let id = p.pr_tagged().expect("pr");
     assert!(commit(&mut p, &g, "freeze/create", Some(id), None, T + 50).await);
-    let frozen = p.verify_and_record_action(&backdated.pay, &backdated.sig, backdated.czd.clone());
+    let frozen = p
+        .verify_and_record_action(&backdated.pay, &backdated.sig, backdated.czd.clone())
+        .await;
     assert!(matches!(frozen, Err(cyphr::Error::Frozen)), "{frozen:?}");
     let id = p.pr_tagged().expect("pr");
     assert!(commit(&mut p, &g, "freeze/delete", Some(id), None, T + 60).await);
     let id = p.pr_tagged().expect("pr");
     assert!(commit(&mut p, &g, "principal/delete", Some(id), None, T + 70).await);
-    let deleted = p.verify_and_record_action(&backdated.pay, &backdated.sig, backdated.czd.clone());
+    let deleted = p
+        .verify_and_record_action(&backdated.pay, &backdated.sig, backdated.czd.clone())
+        .await;
     assert!(
         matches!(deleted, Err(cyphr::Error::AlreadyDeleted)),
         "{deleted:?}"
@@ -281,6 +288,7 @@ async fn an_action_dated_before_a_held_commit_counts() {
     assert_eq!(dt(&p), czds(&[&early]));
     let mut q = genesis(&g, &a).await;
     q.verify_and_record_action(&early.pay, &early.sig, early.czd.clone())
+        .await
         .expect("arrives first");
     assert!(delete_key(&mut q, &g, &a, T + 50).await);
     assert_eq!(dt(&p), dt(&q));
@@ -295,6 +303,7 @@ async fn an_action_dated_at_its_signers_removal_is_ignored_in_either_order() {
     let tie = act(&a, T + 50);
     let mut p = genesis(&g, &a).await;
     p.verify_and_record_action(&tie.pay, &tie.sig, tie.czd.clone())
+        .await
         .expect("arrives first");
     assert!(delete_key(&mut p, &g, &a, T + 50).await);
     let mut q = genesis(&g, &a).await;
@@ -318,6 +327,7 @@ async fn freeze_thaw_and_delete_judge_each_action_at_its_own_now() {
     let mut p = genesis(&g, &a).await;
     for x in [&before, &inside, &outside, &after_delete] {
         p.verify_and_record_action(&x.pay, &x.sig, x.czd.clone())
+            .await
             .expect("arrives while open");
     }
     for (typ, now) in [("freeze/create", T + 50), ("freeze/delete", T + 80)] {

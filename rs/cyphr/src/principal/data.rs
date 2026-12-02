@@ -486,11 +486,16 @@ impl PrincipalState {
 
 impl<S: eml::Storage> Principal<S> {
     /// Hold actions [`PrincipalState::prepare_action`] prepared.
-    pub(crate) fn hold_actions(&mut self, actions: Vec<Action>) {
+    ///
+    /// # Errors
+    ///
+    /// `Storage` if the Data Tree cannot be brought up to date.
+    pub(crate) async fn hold_actions(&mut self, actions: Vec<Action>) -> Result<()> {
         for action in actions {
             self.state.insert_action(action);
         }
         self.state.settle();
+        self.persist_view().await
     }
 
     /// Whether `tmb` was ever a key of this principal: in its key history,
@@ -530,7 +535,8 @@ impl<S: eml::Storage> Principal<S> {
     /// - `GenesisIncomplete`, `UnknownKey`, `KeyRevoked`, `AlreadyDeleted`, `Frozen`: the signer
     ///   did not authorize the action at its `now` (SPEC 6.5)
     /// - `TimestampFuture`: Action timestamp is too far in the future
-    pub fn verify_and_record_action(
+    /// - `Storage`: the Data Tree cannot be brought up to date
+    pub async fn verify_and_record_action(
         &mut self,
         pay_json: &[u8],
         sig: &[u8],
@@ -538,6 +544,7 @@ impl<S: eml::Storage> Principal<S> {
     ) -> Result<&PrincipalRoot> {
         self.state.verify_and_record_action(pay_json, sig, czd)?;
         self.state.settle();
+        self.persist_view().await?;
         Ok(&self.state.pr)
     }
 }

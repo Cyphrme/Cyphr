@@ -375,6 +375,7 @@ async fn data_commit(
         serde_json::json!({"msg": msg, "now": now, "typ": "cyphr.me/comment/create"}),
     );
     p.verify_and_record_action(&pay, &sig, czd)
+        .await
         .expect("action records");
     let wire_action = serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
@@ -1946,6 +1947,7 @@ async fn data_commit_by(
         serde_json::json!({"msg": msg, "now": now, "typ": "cyphr.me/comment/create"}),
     );
     p.verify_and_record_action(&pay, &sig, czd)
+        .await
         .expect("action records");
     let wire_action = serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),

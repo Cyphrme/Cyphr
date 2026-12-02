@@ -134,7 +134,9 @@ pub async fn world(spec: Spec) -> World {
         let pay = json!({"msg": "hello", "now": now, "tmb": tmb, "alg": by.alg,
                          "typ": format!("{AUTH}/comment/create")});
         let (v, sig, czd) = sign(by, pay);
-        p.verify_and_record_action(&v, &sig, czd).expect("record");
+        p.verify_and_record_action(&v, &sig, czd)
+            .await
+            .expect("record");
         let mut scope = p.begin_commit();
         let dr = scope
             .data_tree_id()
@@ -153,6 +155,18 @@ pub async fn world(spec: Spec) -> World {
             .expect("commit");
     }
     World { p, ks }
+}
+
+/// Key 0 signs a data action dated `now` and the principal holds it: no
+/// commit follows, so the Data Tree gains it between commits.
+pub async fn hold_action(w: &mut World, now: i64, msg: &str) {
+    let by = &w.ks[0];
+    let pay = json!({"msg": msg, "now": now, "tmb": b64(by.tmb.as_bytes()), "alg": by.alg,
+                     "typ": format!("{AUTH}/comment/create")});
+    let (v, sig, czd) = sign(by, pay);
+    w.p.verify_and_record_action(&v, &sig, czd)
+        .await
+        .expect("record");
 }
 
 /// `by` deletes the key `target` from the key tree, in one commit.

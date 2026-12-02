@@ -903,7 +903,10 @@ impl<S: eml::Storage> StagedBundle<'_, S> {
             ..
         } = self
         {
-            principal.hold_actions(prepared);
+            principal
+                .hold_actions(prepared)
+                .await
+                .map_err(|source| ReplayError { coz: None, source })?;
             return Ok(id);
         }
         if let Self::Commit { staged, .. } = self {

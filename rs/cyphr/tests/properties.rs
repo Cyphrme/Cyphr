@@ -672,12 +672,12 @@ proptest! {
             .expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
 
-        let pr_once = p.verify_and_record_action(&pay, &sig, czd.clone()).expect("first apply").clone();
+        let pr_once = p.verify_and_record_action(&pay, &sig, czd.clone()).await.expect("first apply").clone();
         let count_once = p.action_count();
         let dr_once = p.data_root().cloned();
 
         // Ignored is satisfied by Ok or Err; the property is state, not result.
-        let _ = p.verify_and_record_action(&pay, &sig, czd);
+        let _ = p.verify_and_record_action(&pay, &sig, czd).await;
 
         prop_assert!(
             p.action_count() == count_once
