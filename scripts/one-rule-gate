@@ -95,7 +95,7 @@ rule_in_memory_state() { git grep -nE 'Mutex<HashMap<PrincipalGenesis, Vec<Retai
 # Node P. Each is one grep over rs/cyphr/src that must print nothing.
 # Every hash is labelled; a bare digest is refused, never matched to a
 # family by its width.
-rule_labelled_digests() { git grep -nE 'alg_of_width|width\(a\) == czd|of_thumbprint|HASH_ALGS.*find_map' -- ':(glob)rs/*/src' "${TESTS[@]}"; }
+rule_labelled_digests() { git grep -nE 'alg_of_width|width\(a\) == czd|of_thumbprint|HASH_ALGS.*find_map' -- "$SRC" "${TESTS[@]}"; }
 # Decided cuts and the two `Cutoff` helpers only `timeline` calls.
 rule_core_cuts() { git grep -nE 'fn into_transactions|fn to_cad|pub fn runs_past|pub fn end_of_period_from' -- rs/cyphr/src; }
 # F13: `commit_tx` is a field, not `last().unwrap()`; and the genesis
