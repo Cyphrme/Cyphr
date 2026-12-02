@@ -352,6 +352,15 @@ pub trait Indexer: Send + Sync {
         thumbprint: &str,
     ) -> impl std::future::Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send;
 
+    /// Every principal that introduced the key with `thumbprint`, in id
+    /// order: empty for a key no principal introduced. An index of what
+    /// the commits introduced, not of what is active now (a rotated-out key
+    /// keeps its holder).
+    fn key_holders(
+        &self,
+        thumbprint: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<PrincipalGenesis>, IndexerError>> + Send;
+
     /// A page of principals: at most `limit`, in a fixed order (the
     /// printed principal id's bytes), those strictly after `cursor` (the
     /// last id of the previous page; `None` starts at the first). An empty

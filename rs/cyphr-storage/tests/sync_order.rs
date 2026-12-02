@@ -202,6 +202,10 @@ impl Indexer for RecIndex {
         self.inner.get_key(thumbprint).await
     }
 
+    async fn key_holders(&self, thumbprint: &str) -> R<Vec<cyphr::PrincipalGenesis>> {
+        self.inner.key_holders(thumbprint).await
+    }
+
     async fn principals_after(
         &self,
         cursor: Option<&cyphr::PrincipalGenesis>,

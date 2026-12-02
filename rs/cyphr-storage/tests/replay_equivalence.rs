@@ -712,6 +712,15 @@ impl Indexer for FailsAfterClear {
         self.inner.get_key(thumbprint)
     }
 
+    fn key_holders(
+        &self,
+        thumbprint: &str,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<cyphr::PrincipalGenesis>, cyphr_storage::index::IndexerError>,
+    > + Send {
+        self.inner.key_holders(thumbprint)
+    }
+
     fn principals_after(
         &self,
         cursor: Option<&cyphr::PrincipalGenesis>,

@@ -548,6 +548,7 @@ mod eml {
             resolve_digest(&self, d: &cyphr::state::TaggedDigest) -> R<Option<EntityRef>>;
             is_blob_indexed(&self, h: &Blake3Hash) -> R<bool>;
             get_key(&self, t: &str) -> R<Option<PublicKeyInfo>>;
+            key_holders(&self, t: &str) -> R<Vec<Pg>>;
             principals_after(&self, c: Option<&Pg>, n: usize) -> R<Vec<PrincipalSummary>>;
             branches(&self, id: &Pg) -> R<Vec<cyphr_storage::index::BranchRow>>;
             branch_count(&self, id: &Pg) -> R<usize>;

@@ -330,6 +330,12 @@ impl Indexer for CIdx {
         Ok(r)
     }
 
+    async fn key_holders(&self, t: &str) -> Result<Vec<cyphr::PrincipalGenesis>, IndexerError> {
+        let r = self.0.key_holders(t).await?;
+        self.read(r.len());
+        Ok(r)
+    }
+
     async fn principals_after(
         &self,
         cursor: Option<&cyphr::PrincipalGenesis>,

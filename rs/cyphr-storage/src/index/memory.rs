@@ -1,6 +1,6 @@
 //! In-memory [`Indexer`] implementation for testing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::RwLock;
 
 use cyphr::PrincipalGenesis;
@@ -27,6 +27,8 @@ struct MemoryState {
     digest_index: HashMap<String, Vec<EntityRef>>,
     /// Public keys keyed by thumbprint.
     public_keys: HashMap<String, PublicKeyInfo>,
+    /// The principals that introduced each key, by thumbprint.
+    key_holders: HashMap<String, BTreeSet<PrincipalGenesis>>,
     /// Alias table: Principal Root variant → the principal id it names.
     /// Derived state; see [`Indexer::get_tip`] for the resolution rule.
     aliases: HashMap<PrincipalGenesis, PrincipalGenesis>,
@@ -212,6 +214,17 @@ impl Indexer for MemoryIndexer {
                 .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
             Ok(state.public_keys.get(&thumbprint).cloned())
         }
+    }
+
+    async fn key_holders(&self, thumbprint: &str) -> Result<Vec<PrincipalGenesis>, IndexerError> {
+        let state = self
+            .state
+            .read()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        Ok(state
+            .key_holders
+            .get(thumbprint)
+            .map_or_else(Vec::new, |held| held.iter().cloned().collect()))
     }
 
     fn principals_after(
@@ -483,6 +496,11 @@ fn index_one(state: &mut MemoryState, commit: &IndexableCommit) -> Result<(), In
         state
             .public_keys
             .insert(key.thumbprint.clone(), key.clone());
+        state
+            .key_holders
+            .entry(key.thumbprint.clone())
+            .or_default()
+            .insert(commit.principal_id.clone());
     }
 
     state.written.insert(
@@ -622,6 +640,7 @@ impl IndexerWrite for MemoryIndexer {
         state.tips.clear();
         state.digest_index.clear();
         state.public_keys.clear();
+        state.key_holders.clear();
         state.aliases.clear();
         state.established.clear();
         state.written.clear();

@@ -400,6 +400,7 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
     // Initially, blob is not indexed, key is not found
     assert!(!indexer.is_blob_indexed(&blob_hash).await.unwrap());
     assert!(indexer.get_key("tmb123").await.unwrap().is_none());
+    assert!(indexer.key_holders("tmb123").await.unwrap().is_empty());
 
     // Index the commit
     indexer
@@ -411,6 +412,21 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
     assert!(indexer.is_blob_indexed(&blob_hash).await.unwrap());
     let retrieved = indexer.get_key("tmb123").await.unwrap().unwrap();
     assert_eq!(retrieved, key_info);
+    assert_eq!(
+        indexer.key_holders("tmb123").await.unwrap(),
+        vec![pid("alice")],
+        "the key names the principal that introduced it"
+    );
+    // A second principal introducing the same key is a second holder.
+    let mut other = make_commit("carol", 0, 1500);
+    other.keys.push(key_info.clone());
+    indexer
+        .index_commit(&other, &DeriveToken::for_conformance_tests())
+        .await
+        .unwrap();
+    let mut both = vec![pid("alice"), pid("carol")];
+    both.sort();
+    assert_eq!(indexer.key_holders("tmb123").await.unwrap(), both);
 
     // Let's test get_commit_chain
     for seq in 0..5 {
@@ -449,6 +465,7 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
     // After clear, blob is not indexed, key is not found, tip is None, chain is empty
     assert!(!indexer.is_blob_indexed(&blob_hash).await.unwrap());
     assert!(indexer.get_key("tmb123").await.unwrap().is_none());
+    assert!(indexer.key_holders("tmb123").await.unwrap().is_empty());
     assert!(indexer.get_tip(&pid("alice")).await.unwrap().is_none());
     assert!(
         indexer

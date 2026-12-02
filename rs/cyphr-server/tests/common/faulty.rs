@@ -170,6 +170,20 @@ impl<I: Indexer> Indexer for Faulty<I> {
         }
     }
 
+    fn key_holders(
+        &self,
+        t: &str,
+    ) -> impl Future<Output = Result<Vec<cyphr::PrincipalGenesis>, IndexerError>> + Send {
+        let down = self.down();
+        let ahead = self.inner.key_holders(t);
+        async move {
+            if down {
+                return Err(IndexerError::Backend("injected fault".into()));
+            }
+            ahead.await
+        }
+    }
+
     fn principals_after(
         &self,
         cursor: Option<&PrincipalGenesis>,
