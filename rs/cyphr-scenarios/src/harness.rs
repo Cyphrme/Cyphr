@@ -339,6 +339,24 @@ impl Harness {
         Some(held)
     }
 
+    /// How many evidence items `peer` itself serves for `p`, read from its
+    /// own `GET /evidence`. A peer serves a fork only once it holds both
+    /// branches, which a verifier's own view of the fork does not wait for.
+    pub async fn peer_evidence_items(&self, peer: &str, p: &Principal) -> usize {
+        self.pace(peer).await;
+        let body: serde_json::Value = self
+            .http
+            .get(format!("http://{}/evidence", self.upstream(peer)))
+            .query(&[("pg", p.0.as_str())])
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("peer `{peer}`: evidence request: {e}"))
+            .json()
+            .await
+            .unwrap_or_else(|e| panic!("peer `{peer}`: evidence json: {e}"));
+        body["payload"]["items"].as_array().map_or(0, Vec::len)
+    }
+
     /// How many data actions `peer` itself holds for `p`, read from its own
     /// `GET /patch`: those carried in a commit's bundle and those in
     /// action-only bundles. An action-only bundle moves no tip, root or

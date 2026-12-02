@@ -273,7 +273,8 @@ async fn gossip_a_fork(replace: bool) {
         "each peer to serve the fork as evidence",
         Duration::from_secs(20),
         || async {
-            Ok(fork_items(&h, "p1", &pr).await >= 1 && fork_items(&h, "p2", &pr).await >= 1)
+            Ok(h.peer_evidence_items("p1", &pr).await >= 1
+                && h.peer_evidence_items("p2", &pr).await >= 1)
         },
     )
     .await;
@@ -294,20 +295,6 @@ async fn gossip_a_fork(replace: bool) {
     .await;
     let v = h.ok(observer.verdict(&pr, &both).await);
     assert_eq!(v.standing, Standing::Active, "resolved by extension");
-}
-
-async fn fork_items(h: &Harness, peer: &str, p: &Principal) -> usize {
-    let body: serde_json::Value = h
-        .http
-        .get(format!("http://{}/evidence", h.peer(peer).addr()))
-        .query(&[("pg", p.0.as_str())])
-        .send()
-        .await
-        .expect("evidence request")
-        .json()
-        .await
-        .expect("evidence json");
-    body["payload"]["items"].as_array().map_or(0, Vec::len)
 }
 
 // The control: the same fork and resolution with data commits only.
