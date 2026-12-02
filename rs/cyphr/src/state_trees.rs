@@ -20,7 +20,7 @@
 //!
 //! | Component | Key | Order |
 //! | :-- | :-- | :-- |
-//! | KT | the digest bytes of a thumbprint or a KT nonce | lexical |
+//! | KT | the digest bytes, then `0x00` for a thumbprint or `0x01` for a KT nonce | by digest |
 //! | AT | `0x00` KR; `0x02` then the nonce | roles first, then nonces lexical |
 //! | ST | `0x00` AR; `0x01` DR | role order |
 //! | DT | `now` as 8 big-endian bytes with the sign bit flipped, then the czd | `now`, then czd |
@@ -55,7 +55,7 @@ use eml::{MemoryStorage, Storage};
 use futures::lock::Mutex;
 use polydigest::Namespaced;
 
-use crate::commit_root::{CommitRoot, MaltHasher, hash_alg_to_u64};
+use crate::commit_root::{CommitRoot, MaltHasher, hash_alg_to_u64, variants_payload};
 use crate::error::{Error, Result};
 use crate::multihash::MultihashDigest;
 use crate::nonce::NonceLevel;
@@ -127,6 +127,19 @@ const CHAIN: [(Component, Component); 3] = [
     (Component::Principal, Component::State),
 ];
 
+/// A KT member: its digest, then its class, so a thumbprint and a nonce of
+/// equal bytes are two members. The class byte comes last, so members sort
+/// by digest as SPEC 3.7 has it (equal digests aside).
+fn kt_key(digest: &[u8], class: u8) -> Vec<u8> {
+    let mut key = Vec::with_capacity(digest.len() + 1);
+    key.extend_from_slice(digest);
+    key.push(class);
+    key
+}
+
+const KT_KEY: u8 = 0x00;
+const KT_NONCE: u8 = 0x01;
+
 fn nonce_key(nonce: &[u8]) -> Vec<u8> {
     let mut key = Vec::with_capacity(1 + nonce.len());
     key.push(NONCE_CLASS);
@@ -151,47 +164,41 @@ pub(crate) fn leaf_digest(raw: &[u8], native: HashAlg, alg: HashAlg) -> Vec<u8> 
     }
 }
 
-fn payload_of(variants: BTreeMap<u64, Box<[u8]>>) -> Result<Vec<u8>> {
-    serde_json::to_vec(&variants).map_err(|_| Error::MalformedPayload)
-}
-
 /// An entry's payload: `raw`, a digest in `native`, as a leaf of every
 /// family of `algs`.
 fn leaf_payload(raw: &[u8], native: HashAlg, algs: &[HashAlg]) -> Result<Vec<u8>> {
-    payload_of(
-        algs.iter()
-            .map(|&alg| {
-                (
-                    hash_alg_to_u64(alg),
-                    leaf_digest(raw, native, alg).into_boxed_slice(),
-                )
-            })
-            .collect(),
-    )
+    let variants: BTreeMap<u64, Box<[u8]>> = algs
+        .iter()
+        .map(|&alg| {
+            (
+                hash_alg_to_u64(alg),
+                leaf_digest(raw, native, alg).into_boxed_slice(),
+            )
+        })
+        .collect();
+    variants_payload(&variants)
 }
 
 /// A cell's payload: `md`'s variants in the families of `algs` that it has.
 pub(crate) fn cell_payload(md: &MultihashDigest, algs: &[HashAlg]) -> Result<Vec<u8>> {
-    payload_of(
-        algs.iter()
-            .filter_map(|&alg| md.get(alg).map(|d| (hash_alg_to_u64(alg), d.into())))
-            .collect(),
-    )
+    let variants: BTreeMap<u64, Box<[u8]>> = algs
+        .iter()
+        .filter_map(|&alg| md.get(alg).map(|d| (hash_alg_to_u64(alg), d.into())))
+        .collect();
+    variants_payload(&variants)
 }
 
-/// The cells PR folds, as a proof must show them: SR when held, CR, then
-/// the PR nonces, each carrying a variant for every family of `algs` and no
-/// other.
+/// The cells PR folds, as a proof must show them: SR (cell 0), CR (cell 1),
+/// then the PR nonces, each carrying a variant for every family of `algs`
+/// and no other. A principal with no SR has no cells a proof could read
+/// (cell 1 is CR by position), so the caller gives none.
 pub(crate) fn principal_cells(
     algs: &[HashAlg],
-    sr: Option<&MultihashDigest>,
-    cr: Option<&MultihashDigest>,
+    sr: &MultihashDigest,
+    cr: &MultihashDigest,
     nonces: &[(&[u8], HashAlg)],
 ) -> Result<Vec<Vec<u8>>> {
-    let mut cells = Vec::new();
-    for md in sr.into_iter().chain(cr) {
-        cells.push(cell_payload(md, algs)?);
-    }
+    let mut cells = vec![cell_payload(sr, algs)?, cell_payload(cr, algs)?];
     for &(nonce, native) in nonces {
         cells.push(leaf_payload(nonce, native, algs)?);
     }
@@ -413,7 +420,7 @@ impl<T: Storage> Ctx<'_, T> {
     /// `child`'s root in every family, as the cell above it holds it.
     fn cell(&self, child: Component) -> Result<Option<Vec<u8>>> {
         let Some(batch) = self.batches.get(child.index()) else {
-            return Ok(None);
+            return Err(Error::StaleTrees);
         };
         let variants: BTreeMap<u64, Box<[u8]>> = self
             .algs
@@ -426,7 +433,7 @@ impl<T: Storage> Ctx<'_, T> {
         if variants.is_empty() {
             return Ok(None);
         }
-        payload_of(variants).map(Some)
+        variants_payload(&variants).map(Some)
     }
 
     /// Carry a change of `from` up through every cell above it.
@@ -446,11 +453,12 @@ impl<T: Storage> Ctx<'_, T> {
         match change {
             Change::AddKey { tmb, native } => {
                 let payload = leaf_payload(&tmb, native, algs)?;
-                self.set(Component::Key, &tmb, &payload).await?;
+                self.set(Component::Key, &kt_key(&tmb, KT_KEY), &payload)
+                    .await?;
                 self.cascade(Component::Key).await
             },
             Change::RemoveKey { tmb } => {
-                self.remove(Component::Key, &tmb).await?;
+                self.remove(Component::Key, &kt_key(&tmb, KT_KEY)).await?;
                 self.cascade(Component::Key).await
             },
             Change::AddNonce {
@@ -519,9 +527,9 @@ impl<T: Storage> Ctx<'_, T> {
 /// PT after their role cells.
 fn nonce_slot(level: NonceLevel, nonce: &[u8]) -> (Component, Vec<u8>) {
     match level {
-        NonceLevel::Kt => (Component::Key, nonce.to_vec()),
+        NonceLevel::Kt => (Component::Key, kt_key(nonce, KT_NONCE)),
         NonceLevel::At => (Component::Auth, nonce_key(nonce)),
-        _ => (Component::Principal, nonce_key(nonce)),
+        NonceLevel::Pr => (Component::Principal, nonce_key(nonce)),
     }
 }
 
@@ -906,12 +914,29 @@ impl StateTrees {
     }
 }
 
-impl PrincipalState {
-    /// The principal's state trees. Roots are those of the last
-    /// [`PrincipalState`] settle: a state not yet settled over a store
-    /// (genesis) holds none.
+/// A read-only view of a state's trees: every root of every component and
+/// family, and nothing that changes a record.
+#[cfg(any(test, feature = "test-utils"))]
+#[derive(Debug, Clone, Copy)]
+pub struct TreeRoots<'a>(&'a StateTrees);
+
+#[cfg(any(test, feature = "test-utils"))]
+impl TreeRoots<'_> {
+    /// `component`'s root under `alg`; see [`StateTrees::root`].
     #[must_use]
-    pub fn trees(&self) -> &StateTrees {
-        &self.trees
+    pub fn root(&self, component: Component, alg: HashAlg) -> Option<Vec<u8>> {
+        self.0.root(component, alg)
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl PrincipalState {
+    /// The roots of the state's trees, for tests that cross-check them
+    /// against the accessors (`kr`, `ar`, `sr`, `pr`), the one reader in
+    /// production. They agree for every settled state; a genesis state not
+    /// yet settled over a store has none here.
+    #[must_use]
+    pub fn trees(&self) -> TreeRoots<'_> {
+        TreeRoots(&self.trees)
     }
 }

@@ -190,7 +190,7 @@ impl<S: eml::Storage> Principal<S> {
         self.state.settle_trees(self.log.storage_mut()).await?;
         let sr = self
             .state
-            .trees()
+            .trees
             .multihash(Component::State, &active_algs)
             .map(crate::state::StateRoot);
 
@@ -852,12 +852,15 @@ impl PrincipalState {
         core.held_prs.push(core.pr.clone());
 
         // Finalize the pending commit with computed states
-        let cells = crate::state_trees::principal_cells(
-            &active_algs,
-            sr.as_ref().map(|sr| &sr.0),
-            Some(&cr.0),
-            &core.nonces.at_level(crate::nonce::NonceLevel::Pr),
-        )?;
+        let cells = match &sr {
+            Some(sr) => crate::state_trees::principal_cells(
+                &active_algs,
+                &sr.0,
+                &cr.0,
+                &core.nonces.at_level(crate::nonce::NonceLevel::Pr),
+            )?,
+            None => Vec::new(),
+        };
         let commit = pending.finalize(core.ar.clone(), sr, core.pr.clone(), cells, &tr_algs)?;
 
         core.auth.commits.push(commit);

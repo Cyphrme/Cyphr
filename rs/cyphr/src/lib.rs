@@ -54,7 +54,7 @@ pub mod revoke;
 pub mod signer;
 pub mod state;
 /// The owner of every state-tree component, on eml keyed trees.
-pub mod state_trees;
+mod state_trees;
 // ...
 /// Transaction structure definitions.
 pub mod transaction;
@@ -90,7 +90,9 @@ pub use state::compute_pr;
 pub use state::{
     AuthRoot, DataRoot, HashAlg, KeyRoot, PrincipalGenesis, PrincipalRoot, StateDigest, StateRoot,
 };
-pub use state_trees::{Component, StateTrees};
+pub use state_trees::Component;
+#[cfg(any(test, feature = "test-utils"))]
+pub use state_trees::{StateTrees, TreeRoots};
 pub use transaction::Transaction;
 pub use transaction_root::{TransactionCommitRoot, TransactionMutationRoot, TransactionRoot};
 

@@ -78,6 +78,14 @@ impl eml::Hasher for MaltHasher {
     }
 }
 
+/// The one serialization of a map of per-family digests: a commit-log leaf
+/// and every state-tree payload are this.
+pub(crate) fn variants_payload(
+    variants: &BTreeMap<u64, Box<[u8]>>,
+) -> crate::error::Result<Vec<u8>> {
+    serde_json::to_vec(variants).map_err(|_| crate::error::Error::MalformedPayload)
+}
+
 /// Serialize a commit's TR as the commit-log leaf, requiring a variant for
 /// every active algorithm. EML hashes each leaf under every active
 /// algorithm, and a missing variant would hash to a constant (`H("null")`),
@@ -98,7 +106,7 @@ pub(crate) fn commit_leaf(
         .iter()
         .map(|(&alg, digest)| (hash_alg_to_u64(alg), digest.clone()))
         .collect();
-    serde_json::to_vec(&mapped).map_err(|_| crate::error::Error::MalformedPayload)
+    variants_payload(&mapped)
 }
 
 /// Verify an inclusion proof for the leaf at `index` in a tree of size

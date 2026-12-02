@@ -369,7 +369,7 @@ impl<S: crate::commit_root::ForkStorage> Principal<S> {
             .map_err(|e| Error::Storage(e.to_string()))?;
         // The copy's trees are its own: handles over the copied store.
         let mut state = self.state.clone();
-        *state.trees_mut() = self.state.trees().fork(log.storage_mut()).await?;
+        *state.trees_mut() = self.state.trees.fork(log.storage_mut()).await?;
         Ok(Self { state, log })
     }
 }
@@ -548,7 +548,7 @@ impl<S: eml::Storage> Principal<S> {
         };
         // Trees in private memory move with the state. Trees in the store
         // being left are regenerated from the state, in memory.
-        if !detached.state.trees().is_private().await {
+        if !detached.state.trees.is_private().await {
             detached.state.seed_trees();
             detached.settle_own_trees().await?;
         }

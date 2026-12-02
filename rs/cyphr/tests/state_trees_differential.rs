@@ -11,8 +11,8 @@
 //!
 //! Every component is exercised past 256. The keys are the ones the owner
 //! type documents (SPEC 3.7: lexical unless an order is defined): a digest
-//! for KT; a role byte, then nonces after `0x02`, for AT and PT; the role
-//! byte for ST; `now` (sign bit flipped, big-endian) then the czd for DT.
+//! for KT (then a class byte, `0` thumbprint and `1` nonce); a role byte, then nonces after `0x02`,
+//! for AT and PT; the role byte for ST; `now` (sign bit flipped, big-endian) then the czd for DT.
 //! The reference states them again here, and shares nothing with the owner.
 //!
 //! ST's DR cell is the snapshot a `ds/create` signed, which no change to DT
@@ -137,11 +137,16 @@ impl Model {
                 .collect()
         };
         let kr = || {
+            // A thumbprint and a nonce of one value are two members.
             let entries = self
                 .keys
                 .iter()
-                .chain(&self.kt_nonces)
-                .map(|(b, &n)| (b.clone(), leaf(alg, b, n)))
+                .map(|(b, &n)| ([b.as_slice(), &[0]].concat(), leaf(alg, b, n)))
+                .chain(
+                    self.kt_nonces
+                        .iter()
+                        .map(|(b, &n)| ([b.as_slice(), &[1]].concat(), leaf(alg, b, n))),
+                )
                 .collect();
             keyed_root(alg, &sorted(entries))
         };

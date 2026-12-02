@@ -426,7 +426,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         let algs = self.projected.active_algs();
         Ok(self
             .projected
-            .trees()
+            .trees
             .multihash(crate::state_trees::Component::State, &algs)
             .map(crate::state::StateRoot))
     }
