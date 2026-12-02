@@ -85,6 +85,7 @@ pub use merge::{MergeClaim, MergeStatus, merge_status};
 pub use multihash::MultihashDigest;
 pub use parsed_coz::{CozKind, ParsedCoz, VerifiedCoz, compute_cad, compute_czd, verify_coz};
 pub use principal::{Principal, PrincipalState, StateProjection};
+pub use proof::{KeyOpening, verify_key_inclusion, verify_transaction_inclusion};
 #[cfg(any(test, feature = "test-utils"))]
 pub use state::compute_pr;
 pub use state::{

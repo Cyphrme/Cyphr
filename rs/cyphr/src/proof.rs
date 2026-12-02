@@ -62,9 +62,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::replay::WireBundle;
 use crate::{PrincipalRoot, PrincipalState, TransactionRoot};
 
+mod inclusion;
 mod prove;
 mod verify;
 mod wire;
+
+pub use inclusion::{KeyOpening, verify_key_inclusion, verify_transaction_inclusion};
 
 /// Defines [`Cause`] public under `test-utils` and crate-private
 /// otherwise: no production caller may match on a cause, so it is not part
