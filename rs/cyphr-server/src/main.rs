@@ -154,7 +154,7 @@ fn main() -> ExitCode {
         },
         Command::Key { action } => {
             let KeyAction::Generate { out } = action;
-            let keypair = coz::Alg::Ed25519.generate_keypair();
+            let keypair = cyphr_server::auth::FreshKey::generate(coz::Alg::Ed25519);
             if let Err(e) = cyphr_server::auth::create_key_file(&out, &keypair) {
                 eprintln!("error: key generate: {}: {e}", out.display());
                 return ExitCode::FAILURE;

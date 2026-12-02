@@ -270,6 +270,32 @@ pub(crate) fn stage_key_file(path: &Path, kp: &coz::KeyPair) -> Result<(), AuthE
     write_key_file(&next_key_path(path), kp, false)
 }
 
+/// A freshly generated signing key whose private half is wiped when it
+/// drops, so a key made to be written to a file or rotated in does not
+/// linger in freed memory.
+pub struct FreshKey(coz::KeyPair);
+
+impl FreshKey {
+    /// Generate a key of `alg`.
+    pub fn generate(alg: coz::Alg) -> Self {
+        Self(alg.generate_keypair())
+    }
+}
+
+impl std::ops::Deref for FreshKey {
+    type Target = coz::KeyPair;
+
+    fn deref(&self) -> &coz::KeyPair {
+        &self.0
+    }
+}
+
+impl Drop for FreshKey {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0.prv_bytes);
+    }
+}
+
 /// Write a fresh key file for `kp` at `path`, owner-only, refusing one that
 /// exists: a key file overwritten is a key lost.
 ///

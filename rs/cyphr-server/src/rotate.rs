@@ -9,8 +9,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cyphr_server::auth::ServerIdentity;
 use cyphr_server::auth::principal::{ServerPrincipal, ServerPrincipalError};
+use cyphr_server::auth::{FreshKey, ServerIdentity};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, reconcile_key_rotation};
 
@@ -37,7 +37,7 @@ pub async fn rotate_key(config: ServerConfig) -> Result<String, BoxError> {
         .identity
         .clone()
         .ok_or("server has no signing identity")?;
-    let new_keypair = identity.alg().generate_keypair();
+    let new_keypair = FreshKey::generate(identity.alg());
     // Rotating a never-booted data directory would mint a genesis as a side
     // effect of an offline command; refuse instead.
     let principal = ServerPrincipal::find(&state.engine, &identity, &path)
