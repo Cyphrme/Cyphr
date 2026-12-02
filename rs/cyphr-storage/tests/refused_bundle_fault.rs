@@ -17,7 +17,7 @@ use cyphr_storage::blob::{Blake3Hash, MemoryBlobStore};
 use cyphr_storage::engine::{EngineError, StorageEngine};
 use cyphr_storage::index::{
     BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
-    IndexerWrite, MemoryIndexer, PrincipalSummary, PublicKeyInfo, ResyncRow, TipState,
+    IndexerWrite, MemoryIndexer, PrincipalSummary, ResyncRow, TipState,
 };
 
 mod common;
@@ -76,11 +76,8 @@ impl Indexer for BranchesFaultOnce {
         self.inner.is_blob_indexed(h)
     }
 
-    fn get_key(
-        &self,
-        t: &str,
-    ) -> impl Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send {
-        self.inner.get_key(t)
+    fn is_key_held(&self, t: &str) -> impl Future<Output = Result<bool, IndexerError>> + Send {
+        self.inner.is_key_held(t)
     }
 
     fn key_holders(

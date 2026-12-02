@@ -215,8 +215,8 @@ pub trait Indexer: Send + Sync {
     fn is_blob_indexed(&self, hash: &Blake3Hash)
         -> impl Future<Output = Result<bool, IndexerError>> + Send;
 
-    fn get_key(&self, thumbprint: &str)
-        -> impl Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send;
+    fn is_key_held(&self, thumbprint: &str)
+        -> impl Future<Output = Result<bool, IndexerError>> + Send;
 }
 ```
 

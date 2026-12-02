@@ -102,10 +102,6 @@ impl DeriveToken {
 /// Errors from [`Indexer`] operations.
 #[derive(Debug, thiserror::Error)]
 pub enum IndexerError {
-    /// Requested entity was not found.
-    #[error("not found: {0}")]
-    NotFound(String),
-
     /// Backend-specific error (fjall, etc.).
     #[error("indexer backend error: {0}")]
     Backend(String),
@@ -346,11 +342,13 @@ pub trait Indexer: Send + Sync {
         hash: &Blake3Hash,
     ) -> impl std::future::Future<Output = Result<bool, IndexerError>> + Send;
 
-    /// Retrieve public key metadata by thumbprint.
-    fn get_key(
+    /// Whether any principal introduced the key with `thumbprint`: the
+    /// same index as [`key_holders`](Indexer::key_holders), asked as a
+    /// yes or no. Rotated-out keys stay held.
+    fn is_key_held(
         &self,
         thumbprint: &str,
-    ) -> impl std::future::Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send;
+    ) -> impl std::future::Future<Output = Result<bool, IndexerError>> + Send;
 
     /// Every principal that introduced the key with `thumbprint`, in id
     /// order: empty for a key no principal introduced. An index of what

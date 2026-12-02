@@ -25,8 +25,6 @@ struct MemoryState {
     tips: HashMap<PrincipalGenesis, TipState>,
     /// Digest → entity reference lookup.
     digest_index: HashMap<String, Vec<EntityRef>>,
-    /// Public keys keyed by thumbprint.
-    public_keys: HashMap<String, PublicKeyInfo>,
     /// The principals that introduced each key, by thumbprint.
     key_holders: HashMap<String, BTreeSet<PrincipalGenesis>>,
     /// Alias table: Principal Root variant → the principal id it names.
@@ -202,17 +200,20 @@ impl Indexer for MemoryIndexer {
         }
     }
 
-    fn get_key(
+    fn is_key_held(
         &self,
         thumbprint: &str,
-    ) -> impl std::future::Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send {
+    ) -> impl std::future::Future<Output = Result<bool, IndexerError>> + Send {
         let thumbprint = thumbprint.to_string();
         async move {
             let state = self
                 .state
                 .read()
                 .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-            Ok(state.public_keys.get(&thumbprint).cloned())
+            Ok(state
+                .key_holders
+                .get(&thumbprint)
+                .is_some_and(|held| !held.is_empty()))
         }
     }
 
@@ -494,9 +495,6 @@ fn index_one(state: &mut MemoryState, commit: &IndexableCommit) -> Result<(), In
     // Index public keys.
     for key in &commit.keys {
         state
-            .public_keys
-            .insert(key.thumbprint.clone(), key.clone());
-        state
             .key_holders
             .entry(key.thumbprint.clone())
             .or_default()
@@ -639,7 +637,6 @@ impl IndexerWrite for MemoryIndexer {
         state.commits.clear();
         state.tips.clear();
         state.digest_index.clear();
-        state.public_keys.clear();
         state.key_holders.clear();
         state.aliases.clear();
         state.established.clear();

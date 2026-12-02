@@ -109,8 +109,8 @@ struct Write<'a> {
 /// lock, so another keyed lock (revoke, log generation, alias) cannot stand
 /// for it.
 pub(super) struct WriteLock<'a> {
-    pub(super) principal: PrincipalGenesis,
-    pub(super) _guard: tokio::sync::MutexGuard<'a, ()>,
+    principal: PrincipalGenesis,
+    _guard: tokio::sync::MutexGuard<'a, ()>,
 }
 
 impl WriteLock<'_> {

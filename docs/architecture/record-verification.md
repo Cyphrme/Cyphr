@@ -212,7 +212,7 @@ This is narrower than a general "timestamp in range" rule. SPEC §4.1 states no
 range for the `now` of other cozies, and the code bounds only the revoke
 (`ParsedCoz::from_pay`). SPEC §15.9 gives a default tolerance of 360 seconds
 against witness time; the implementation applies it by default
-(`max_clock_skew` is 360, and 0 means no tolerance, not "off"). Every coz and
+(`DEFAULT_MAX_CLOCK_SKEW` is 360). Every coz and
 action `now` is also bounded to `1..2^53-1` and by the verifier clock, covered
 in `spec_conformance.rs` and `rs/cyphr-server/tests/now_range.rs`.
 
@@ -686,7 +686,7 @@ Unbound. Tests exercise the refusal at the default skew
 (`s15_9_future_dated_message_is_rejected_by_default` in
 `rs/cyphr/tests/spec_conformance.rs`, and the extremes in
 `rs/cyphr-server/tests/now_range.rs`), but this claim has no evaluator
-registered. The skew is fixed at `DEFAULT_MAX_CLOCK_SKEW`; nothing sets it.
+registered. The skew is the constant `DEFAULT_MAX_CLOCK_SKEW`.
 
 #### [rv-lifecycle-transitions]
 

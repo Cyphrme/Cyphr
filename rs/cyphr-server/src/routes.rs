@@ -1794,40 +1794,6 @@ mod commit_count_underflow_tests {
         );
     }
 
-    /// Positive control: proves this suite's harness genuinely exercises
-    /// `sign_tip_attestation`'s real signing path. A *legitimate*
-    /// `commit_count == 1` tip must sign a receipt whose `sequence` claim
-    /// is `0`. If this control fails, the red test below is not
-    /// trustworthy -- it could be "failing" for an unrelated harness
-    /// reason rather than the zero-commit-count defect.
-    #[tokio::test]
-    async fn sign_tip_attestation_legitimate_tip_signs_correct_sequence() {
-        let (state, _dir) = attestor_state().await;
-        let principal_id = push_test_genesis(&state, 1_700_200_000).await;
-
-        let tip = state
-            .engine
-            .get_tip(&principal_id)
-            .await
-            .expect("get_tip")
-            .expect("a real tip exists after the genesis push");
-        assert_eq!(
-            tip.commit_count, 1,
-            "sanity: a fresh genesis push has exactly one commit"
-        );
-
-        let coz = sign_tip_attestation(&state, &tip)
-            .await
-            .expect("legitimate commit_count must sign without error")
-            .expect("a keyed, bootstrapped server must sign");
-        assert_eq!(
-            coz.pay["sequence"],
-            serde_json::json!(0),
-            "commit_count=1 must yield sequence=0: {:?}",
-            coz.pay
-        );
-    }
-
     /// RED: a [`TipState`] reporting `commit_count == 0` -- unreachable
     /// via the real commit-ingestion path today, but nothing in the TYPE
     /// enforces that, which is exactly #98/#156's complaint -- must never

@@ -281,6 +281,15 @@ pub(super) struct Attached {
     pub(super) commits: Vec<(IndexableCommit, Vec<EmbeddedPin>)>,
 }
 
+/// A pair's two commits as one candidate state built them, with the
+/// embedded principals each was authorized through.
+struct BuiltPair {
+    root: IndexableCommit,
+    root_embedded: Vec<EmbeddedPin>,
+    ext: IndexableCommit,
+    ext_embedded: Vec<EmbeddedPin>,
+}
+
 /// What `retain_pair` did with an offered pair.
 pub(super) enum PairKept {
     /// Neither commit was kept: the pair verifies as no fork participant,
@@ -901,15 +910,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         bundle: &WireBundle,
         tip: &cyphr::PrincipalState,
     ) -> Result<PairKept, EngineError> {
-        let hashes: Vec<Blake3Hash> = parent
-            .cozies()
-            .map(|b| Blake3Hash::from_bytes(*blake3::hash(b).as_bytes()))
-            .collect();
-        if self
-            .is_retained(principal_id, &hashes, &Shape::of(parent))
-            .await?
-            || self.is_already_stored(principal_id, parent).await?
-        {
+        if self.pair_root_held(principal_id, parent).await? {
             return Ok(PairKept::No);
         }
         // The root is signed by keys of the principal or of a retained
@@ -936,101 +937,183 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             }
             self.counters.bump(Counter::RetentionTrials);
             let mut candidate = at.fork().await?;
-            let Some(root_embedded) = refusal_or_fault(
-                self.follow_held(principal_id, &mut candidate, parent, &mut held)
-                    .await,
-            )?
+            let Some(pair) = self
+                .build_pair(
+                    principal_id,
+                    &mut candidate,
+                    (parent, bundle),
+                    position as u64,
+                    &mut held,
+                )
+                .await?
             else {
                 continue;
             };
-            if let Some(Some(root)) = refusal_or_fault(
-                Self::build_commit(&mut candidate, parent, principal_id, position as u64).await,
-            )? {
-                let root_commit = root.commit.clone();
-                let staged = root
-                    .staged
-                    .commit()
-                    .await
-                    .map_err(|e| EngineError::Protocol(e.source));
-                if refusal_or_fault(staged)?.is_none() {
-                    continue;
-                }
-                let Some(ext_embedded) = refusal_or_fault(
-                    self.follow_held(principal_id, &mut candidate, bundle, &mut held)
-                        .await,
-                )?
-                else {
-                    continue;
-                };
-                let Some(Some(ext)) = refusal_or_fault(
-                    Self::build_commit(&mut candidate, bundle, principal_id, position as u64 + 1)
-                        .await,
-                )?
-                else {
-                    continue;
-                };
-                let ext_commit = ext.commit;
-                let signer = commit_signer(&root_commit)?;
-                let allowed = has_slot(
-                    &self.retained_rows(&root_commit.principal_id).await?,
-                    &held_of(&root_commit)?,
-                    &signer,
-                );
-                if !allowed
-                    && !self
-                        .changes_verdict(principal_id, &[&root_commit, &ext_commit])
-                        .await?
-                {
-                    return Err(EngineError::BranchLimit {
-                        key: signer.to_b64(),
-                    });
-                }
-                // Whether the fork rule over the held commits plus the
-                // pair selects the extension: the same two commits
-                // pushed one by one would promote it, so the pair does
-                // too (the served tip is the assessment's head).
-                let selects_extension = {
-                    let lowest = Some(root_commit.sequence);
-                    let mut after = self.held_with(principal_id, lowest).await?;
-                    after.push(held_of(&root_commit)?);
-                    after.push(held_of(&ext_commit)?);
-                    let after = self.assessed(principal_id, &after).await?;
-                    after.consensus == Consensus::Active
-                        && after.heads == [ext_commit.primary()?.commit_id.to_string()]
-                };
-                let written = async {
-                    self.keep_branch_with(parent, root_commit, &root_embedded, true)
-                        .await?;
-                    if selects_extension
-                        && let Some(resolved) =
-                            self.resolve_fork(principal_id, genesis, bundle).await?
-                    {
-                        return Ok(PairKept::Promoted(Box::new(resolved)));
-                    }
-                    self.keep_branch_with(bundle, ext_commit, &ext_embedded, true)
-                        .await?;
-                    Ok(PairKept::Kept)
-                }
+            self.admit_pair(principal_id, &pair).await?;
+            let selects_extension = self.pair_selects_extension(principal_id, &pair).await?;
+            return self
+                .write_pair(
+                    principal_id,
+                    genesis,
+                    (parent, bundle),
+                    pair,
+                    selects_extension,
+                )
                 .await;
-                // Writing the evidence is best-effort, as for a single
-                // rival: only a refusal of the pair itself is an error.
-                return match written {
-                    Ok(kept) => Ok(kept),
-                    Err(
-                        refusal @ (EngineError::BranchLimit { .. } | EngineError::Errored { .. }),
-                    ) => Err(refusal),
-                    Err(err) => {
-                        tracing::warn!(
-                            principal = %principal_id,
-                            error = %err,
-                            "could not retain an offered pair; answering the original refusal"
-                        );
-                        Ok(PairKept::No)
-                    },
-                };
-            }
         }
         Ok(PairKept::No)
+    }
+
+    /// Whether the pair's root is already held, retained or on the chain.
+    async fn pair_root_held(
+        &self,
+        principal_id: &PrincipalGenesis,
+        parent: &WireBundle,
+    ) -> Result<bool, EngineError> {
+        let hashes: Vec<Blake3Hash> = parent
+            .cozies()
+            .map(|b| Blake3Hash::from_bytes(*blake3::hash(b).as_bytes()))
+            .collect();
+        Ok(self
+            .is_retained(principal_id, &hashes, &Shape::of(parent))
+            .await?
+            || self.is_already_stored(principal_id, parent).await?)
+    }
+
+    /// The pair's root, then its extension, verified as commits on
+    /// `candidate` at `position` and the next. `None` when either does not
+    /// verify there: the pair is tried at the next position.
+    async fn build_pair(
+        &self,
+        principal_id: &PrincipalGenesis,
+        candidate: &mut cyphr::Principal,
+        (parent, bundle): (&WireBundle, &WireBundle),
+        position: u64,
+        held: &mut HeldCache<S>,
+    ) -> Result<Option<BuiltPair>, EngineError> {
+        let Some(root_embedded) = refusal_or_fault(
+            self.follow_held(principal_id, candidate, parent, held)
+                .await,
+        )?
+        else {
+            return Ok(None);
+        };
+        let Some(Some(root)) =
+            refusal_or_fault(Self::build_commit(candidate, parent, principal_id, position).await)?
+        else {
+            return Ok(None);
+        };
+        let root_commit = root.commit.clone();
+        let staged = root
+            .staged
+            .commit()
+            .await
+            .map_err(|e| EngineError::Protocol(e.source));
+        if refusal_or_fault(staged)?.is_none() {
+            return Ok(None);
+        }
+        let Some(ext_embedded) = refusal_or_fault(
+            self.follow_held(principal_id, candidate, bundle, held)
+                .await,
+        )?
+        else {
+            return Ok(None);
+        };
+        let Some(Some(ext)) = refusal_or_fault(
+            Self::build_commit(candidate, bundle, principal_id, position + 1).await,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(BuiltPair {
+            root: root_commit,
+            root_embedded,
+            ext: ext.commit,
+            ext_embedded,
+        }))
+    }
+
+    /// The caps' answer to a built pair: allowed when a slot is free, and
+    /// otherwise only when the pair moves the principal's consensus or fork
+    /// point (rule X); a pair that changes nothing is refused whole.
+    async fn admit_pair(
+        &self,
+        principal_id: &PrincipalGenesis,
+        pair: &BuiltPair,
+    ) -> Result<(), EngineError> {
+        let signer = commit_signer(&pair.root)?;
+        let allowed = has_slot(
+            &self.retained_rows(&pair.root.principal_id).await?,
+            &held_of(&pair.root)?,
+            &signer,
+        );
+        if !allowed
+            && !self
+                .changes_verdict(principal_id, &[&pair.root, &pair.ext])
+                .await?
+        {
+            return Err(EngineError::BranchLimit {
+                key: signer.to_b64(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether the fork rule over the held commits plus the pair selects the
+    /// extension: the same two commits pushed one by one would promote it,
+    /// so the pair does too (the served tip is the assessment's head).
+    async fn pair_selects_extension(
+        &self,
+        principal_id: &PrincipalGenesis,
+        pair: &BuiltPair,
+    ) -> Result<bool, EngineError> {
+        let lowest = Some(pair.root.sequence);
+        let mut after = self.held_with(principal_id, lowest).await?;
+        after.push(held_of(&pair.root)?);
+        after.push(held_of(&pair.ext)?);
+        let after = self.assessed(principal_id, &after).await?;
+        Ok(after.consensus == Consensus::Active
+            && after.heads == [pair.ext.primary()?.commit_id.to_string()])
+    }
+
+    /// Write the pair: the root, then the extension, or the resolved fork
+    /// when the extension is selected. Writing the evidence is best-effort,
+    /// as for a single rival: only a refusal of the pair itself is an error.
+    async fn write_pair(
+        &self,
+        principal_id: &PrincipalGenesis,
+        genesis: &crate::Genesis,
+        (parent, bundle): (&WireBundle, &WireBundle),
+        pair: BuiltPair,
+        selects_extension: bool,
+    ) -> Result<PairKept, EngineError> {
+        let written = async {
+            self.keep_branch_with(parent, pair.root, &pair.root_embedded, true)
+                .await?;
+            if selects_extension
+                && let Some(resolved) = self.resolve_fork(principal_id, genesis, bundle).await?
+            {
+                return Ok(PairKept::Promoted(Box::new(resolved)));
+            }
+            self.keep_branch_with(bundle, pair.ext, &pair.ext_embedded, true)
+                .await?;
+            Ok(PairKept::Kept)
+        }
+        .await;
+        match written {
+            Ok(kept) => Ok(kept),
+            Err(refusal @ (EngineError::BranchLimit { .. } | EngineError::Errored { .. })) => {
+                Err(refusal)
+            },
+            Err(err) => {
+                tracing::warn!(
+                    principal = %principal_id,
+                    error = %err,
+                    "could not retain an offered pair; answering the original refusal"
+                );
+                Ok(PairKept::No)
+            },
+        }
     }
 
     /// The principal after the first `through` commits of the stored chain

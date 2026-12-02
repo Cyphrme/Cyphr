@@ -345,6 +345,20 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
     let fixture: Golden = serde_json::from_str(&content)
         .unwrap_or_else(|e| panic!("failed to parse {:?}: {}", fixture_path, e));
 
+    // A naked revoke (SPEC 6.4) is judged by core's one validity rule and
+    // must revoke a key the vector's genesis introduces.
+    for envelope in fixture.naked_revokes.iter().flatten() {
+        let envelope = serde_json::to_value(envelope).expect("an envelope is JSON");
+        let revoke = cyphr::revoke::verify_naked_revoke(&envelope)
+            .unwrap_or_else(|e| panic!("{}: a naked revoke does not verify: {e}", fixture.name));
+        let tmb = revoke.tmb.to_string();
+        assert!(
+            fixture.genesis_keys.iter().flatten().any(|k| k.tmb == tmb),
+            "{}: the naked revoke names {tmb}, not a genesis key",
+            fixture.name
+        );
+    }
+
     // Check if this is an error test
     let expected_error = fixture
         .expected
@@ -720,4 +734,109 @@ async fn test_golden_merge() {
 #[tokio::test]
 async fn test_golden_embedding() {
     run_golden_dir("embedding").await;
+}
+
+// ============================================================================
+// The naked-revoke vector (SPEC 6.4; R2)
+// ============================================================================
+
+const NAKED_REVOKE_VECTOR: &str = "last_key_ends_with_naked_revoke";
+
+fn naked_revoke_golden_path() -> PathBuf {
+    golden_dir()
+        .join("last_key")
+        .join(format!("{NAKED_REVOKE_VECTOR}.json"))
+}
+
+fn read_naked_revoke_vector() -> serde_json::Value {
+    let path = naked_revoke_golden_path();
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "the naked-revoke vector is missing ({}): add the intent to \
+             tests/intents/last_key.toml and regenerate with fixture-gen: {e}",
+            path.display()
+        )
+    });
+    serde_json::from_str(&text).expect("the vector is JSON")
+}
+
+/// The corpus pins a naked revoke: an intent states it, and the golden
+/// carries it as `naked_revokes`, each entry a `{pay, sig, keys}` envelope
+/// that core's one validity rule accepts and that revokes a genesis key.
+///
+/// Red at bfba830a: neither the intent nor the golden exists.
+#[test]
+fn the_corpus_holds_a_naked_revoke_vector() {
+    let intents = fs::read_to_string(tests_dir().join("intents").join("last_key.toml"))
+        .expect("intents/last_key.toml");
+    assert!(
+        intents.contains(&format!("\"{NAKED_REVOKE_VECTOR}\"")),
+        "intents/last_key.toml has no test named {NAKED_REVOKE_VECTOR}"
+    );
+
+    let vector = read_naked_revoke_vector();
+    let revokes = vector["naked_revokes"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .expect("the golden carries a non-empty `naked_revokes` array");
+    let genesis: Vec<&str> = vector["genesis_keys"]
+        .as_array()
+        .expect("genesis_keys")
+        .iter()
+        .filter_map(|k| k["tmb"].as_str())
+        .collect();
+    for envelope in revokes {
+        let verified = cyphr::revoke::verify_naked_revoke(envelope)
+            .unwrap_or_else(|e| panic!("the vector's revoke does not verify: {e}"));
+        let tmb = verified.tmb.to_string();
+        assert!(
+            genesis.contains(&tmb.as_str()),
+            "the revoke names {tmb}, not a genesis key"
+        );
+    }
+}
+
+/// Flip one byte of a revoke's signature: the one validity rule refuses it
+/// as a bad signature, and the golden loader, which replays the vector,
+/// refuses the vector. The untouched copy replays, so the flip is the only
+/// difference between the two runs.
+///
+/// Red at bfba830a: the vector does not exist. Once it does, the loader leg
+/// is red while the loader reads no `naked_revokes`, because the tampered
+/// copy is then accepted.
+#[tokio::test]
+async fn a_flipped_signature_byte_fails_the_naked_revoke_vector() {
+    use coz::base64ct::{Base64UrlUnpadded, Encoding};
+
+    let vector = read_naked_revoke_vector();
+    let mut tampered = vector.clone();
+    let sig = tampered["naked_revokes"][0]["sig"]
+        .as_str()
+        .expect("the first revoke has a sig")
+        .to_owned();
+    let mut bytes = Base64UrlUnpadded::decode_vec(&sig).expect("sig is base64url");
+    bytes[0] ^= 0x01;
+    tampered["naked_revokes"][0]["sig"] = Base64UrlUnpadded::encode_string(&bytes).into();
+
+    assert_eq!(
+        cyphr::revoke::verify_naked_revoke(&tampered["naked_revokes"][0]),
+        Err(cyphr::revoke::RevokeFailure::BadSignature),
+        "core must refuse the flipped signature"
+    );
+
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let good = dir.path().join("good.json");
+    let bad = dir.path().join("bad.json");
+    fs::write(&good, serde_json::to_vec(&vector).unwrap()).unwrap();
+    fs::write(&bad, serde_json::to_vec(&tampered).unwrap()).unwrap();
+
+    // A spawned task, so a panic in the loader comes back as an error.
+    async fn replay(path: PathBuf) -> Result<(), tokio::task::JoinError> {
+        tokio::spawn(async move { run_golden_test(&path, &load_pool()).await }).await
+    }
+    replay(good).await.expect("the untouched vector replays");
+    assert!(
+        replay(bad).await.is_err(),
+        "the loader accepted a vector whose naked revoke has a flipped signature"
+    );
 }

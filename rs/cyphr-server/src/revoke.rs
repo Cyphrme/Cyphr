@@ -138,13 +138,12 @@ pub async fn record_everywhere(
             let held = state
                 .engine
                 .indexer()
-                .get_key(&tmb_b64)
+                .is_key_held(&tmb_b64)
                 .await
                 .map_err(|e| {
                     tracing::error!(error = %e, "naked-revoke presence lookup failed");
                     AppError::internal("key index lookup failed")
-                })?
-                .is_some();
+                })?;
             if !held {
                 return Err(AppError::death_set_full(ceiling));
             }

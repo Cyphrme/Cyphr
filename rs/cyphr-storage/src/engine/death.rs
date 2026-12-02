@@ -305,7 +305,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let record = Blake3Hash::from_bytes(*blake3::hash(&bytes).as_bytes());
         // The revoke of a key a stored principal holds is recorded whatever
         // the ceiling (SPEC 6.4); a revoke of an unheld key is held to it.
-        if self.indexer.get_key(&tmb.to_b64()).await?.is_none() {
+        if !self.indexer.is_key_held(&tmb.to_b64()).await? {
             self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
         }
         self.put_counted(&bytes).await?;

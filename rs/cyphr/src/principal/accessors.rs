@@ -2,7 +2,7 @@
 
 use coz::Thumbprint;
 
-use super::{Clock, Level, MAX_NOW, Principal, PrincipalState};
+use super::{Clock, DEFAULT_MAX_CLOCK_SKEW, Level, MAX_NOW, Principal, PrincipalState};
 use crate::action::Action;
 use crate::commit::Commit;
 use crate::error::{Error, Result};
@@ -336,8 +336,8 @@ impl PrincipalState {
         if now < 1 {
             return Err(Error::TimestampPast);
         }
-        // Saturating: `now` can be up to i64::MAX and the skew is caller-set.
-        let ceiling = ((self.clock)().saturating_add_unsigned(self.max_clock_skew)).min(MAX_NOW);
+        // Saturating: the verifier clock can be up to i64::MAX.
+        let ceiling = ((self.clock)().saturating_add_unsigned(DEFAULT_MAX_CLOCK_SKEW)).min(MAX_NOW);
         if now > ceiling {
             return Err(Error::TimestampFuture);
         }

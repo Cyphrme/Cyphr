@@ -385,6 +385,54 @@ pub async fn principal_summary_tracks_creation_time<I: Indexer + IndexerWrite>(i
     assert_eq!(alice.last_updated, 5000, "last_updated should be latest");
 }
 
+/// `is_key_held` answers whether any principal introduced the key: false
+/// before it is introduced, true after, true while a second principal also
+/// holds it, and still true after its introducer moves on to another key
+/// (the index records introductions, not what is active now).
+///
+/// Red at bfba830a: the method does not exist (the one-row reader it
+/// replaces is still the only key query), so the suite does not compile.
+pub async fn is_key_held_tracks_introductions<I: Indexer + IndexerWrite>(indexer: &I) {
+    let token = DeriveToken::for_conformance_tests();
+    let held = PublicKeyInfo {
+        thumbprint: "tmb-held".to_string(),
+        algorithm: "ED25519".to_string(),
+        public_key: "pub-held".to_string(),
+    };
+    let successor = PublicKeyInfo {
+        thumbprint: "tmb-next".to_string(),
+        algorithm: "ED25519".to_string(),
+        public_key: "pub-next".to_string(),
+    };
+
+    assert!(!indexer.is_key_held("tmb-held").await.unwrap());
+
+    let mut first = make_commit("alice", 0, 1000);
+    first.keys.push(held.clone());
+    indexer.index_commit(&first, &token).await.unwrap();
+    assert!(indexer.is_key_held("tmb-held").await.unwrap());
+    assert!(
+        !indexer.is_key_held("tmb-next").await.unwrap(),
+        "a key nobody introduced is not held"
+    );
+
+    let mut other = make_commit("carol", 0, 1500);
+    other.keys.push(held.clone());
+    indexer.index_commit(&other, &token).await.unwrap();
+    assert!(indexer.is_key_held("tmb-held").await.unwrap());
+
+    // alice rotates to a successor; the earlier key is still held, by her
+    // history and by carol's.
+    let mut rotate = make_commit("alice", 1, 2000);
+    rotate.keys.push(successor);
+    indexer.index_commit(&rotate, &token).await.unwrap();
+    assert!(indexer.is_key_held("tmb-held").await.unwrap());
+    assert!(indexer.is_key_held("tmb-next").await.unwrap());
+
+    indexer.clear(&token).await.unwrap();
+    assert!(!indexer.is_key_held("tmb-held").await.unwrap());
+}
+
 pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
     let key_info = PublicKeyInfo {
         thumbprint: "tmb123".to_string(),
@@ -399,7 +447,7 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
 
     // Initially, blob is not indexed, key is not found
     assert!(!indexer.is_blob_indexed(&blob_hash).await.unwrap());
-    assert!(indexer.get_key("tmb123").await.unwrap().is_none());
+    assert!(!indexer.is_key_held("tmb123").await.unwrap());
     assert!(indexer.key_holders("tmb123").await.unwrap().is_empty());
 
     // Index the commit
@@ -410,8 +458,7 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
 
     // Now, blob is indexed, key is found
     assert!(indexer.is_blob_indexed(&blob_hash).await.unwrap());
-    let retrieved = indexer.get_key("tmb123").await.unwrap().unwrap();
-    assert_eq!(retrieved, key_info);
+    assert!(indexer.is_key_held("tmb123").await.unwrap());
     assert_eq!(
         indexer.key_holders("tmb123").await.unwrap(),
         vec![pid("alice")],
@@ -464,7 +511,7 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
 
     // After clear, blob is not indexed, key is not found, tip is None, chain is empty
     assert!(!indexer.is_blob_indexed(&blob_hash).await.unwrap());
-    assert!(indexer.get_key("tmb123").await.unwrap().is_none());
+    assert!(!indexer.is_key_held("tmb123").await.unwrap());
     assert!(indexer.key_holders("tmb123").await.unwrap().is_empty());
     assert!(indexer.get_tip(&pid("alice")).await.unwrap().is_none());
     assert!(
@@ -1388,6 +1435,7 @@ pub async fn run_all<I: Indexer + IndexerWrite, G>(fresh: impl Fn() -> (I, G)) {
     list_principals_returns_all(&fresh().0).await;
     principal_summary_tracks_creation_time(&fresh().0).await;
     new_indexer_methods(&fresh().0).await;
+    is_key_held_tracks_introductions(&fresh().0).await;
     alias_pg_variants_resolve_to_the_principal(&fresh().0).await;
     pg_established_marker_tracks_the_pg_commit(&fresh().0).await;
     a_mixed_algorithm_id_is_one_principal_by_value_or_printed_form(&fresh().0).await;

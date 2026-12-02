@@ -7,6 +7,7 @@
 //! any of it costs a recomputation, never an answer.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cyphr::PrincipalGenesis;
 
@@ -287,15 +288,39 @@ pub(super) enum Counter {
     StateCacheHits,
 }
 
-/// The engine's counters, each only ever added to.
+/// The engine's counters, each only ever added to. One named cell per
+/// [`Counter`], so a new variant is a compile error in [`Counters::cell`]
+/// until it has one.
 #[derive(Debug, Default)]
 pub(super) struct Counters {
-    cells: [std::sync::atomic::AtomicU64; 9],
+    retention_replays: AtomicU64,
+    retention_trials: AtomicU64,
+    log_append_failures: AtomicU64,
+    kept_hits: AtomicU64,
+    kept_misses: AtomicU64,
+    kept_divergences: AtomicU64,
+    commits_replayed: AtomicU64,
+    chain_rows_read: AtomicU64,
+    state_cache_hits: AtomicU64,
 }
 
 impl Counters {
+    fn cell(&self, counter: Counter) -> &AtomicU64 {
+        match counter {
+            Counter::RetentionReplays => &self.retention_replays,
+            Counter::RetentionTrials => &self.retention_trials,
+            Counter::LogAppendFailures => &self.log_append_failures,
+            Counter::KeptHits => &self.kept_hits,
+            Counter::KeptMisses => &self.kept_misses,
+            Counter::KeptDivergences => &self.kept_divergences,
+            Counter::CommitsReplayed => &self.commits_replayed,
+            Counter::ChainRowsRead => &self.chain_rows_read,
+            Counter::StateCacheHits => &self.state_cache_hits,
+        }
+    }
+
     pub(super) fn add(&self, counter: Counter, n: u64) {
-        self.cells[counter as usize].fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        self.cell(counter).fetch_add(n, Ordering::Relaxed);
     }
 
     pub(super) fn bump(&self, counter: Counter) {
@@ -303,6 +328,6 @@ impl Counters {
     }
 
     pub(super) fn get(&self, counter: Counter) -> u64 {
-        self.cells[counter as usize].load(std::sync::atomic::Ordering::Relaxed)
+        self.cell(counter).load(Ordering::Relaxed)
     }
 }

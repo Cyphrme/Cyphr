@@ -700,16 +700,12 @@ impl Indexer for FailsAfterClear {
         self.inner.is_blob_indexed(hash)
     }
 
-    fn get_key(
+    fn is_key_held(
         &self,
         thumbprint: &str,
-    ) -> impl std::future::Future<
-        Output = Result<
-            Option<cyphr_storage::index::PublicKeyInfo>,
-            cyphr_storage::index::IndexerError,
-        >,
-    > + Send {
-        self.inner.get_key(thumbprint)
+    ) -> impl std::future::Future<Output = Result<bool, cyphr_storage::index::IndexerError>> + Send
+    {
+        self.inner.is_key_held(thumbprint)
     }
 
     fn key_holders(

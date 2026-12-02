@@ -1,11 +1,12 @@
-//! Source gates of node S: no `unwrap_or_default()` hides a missing digest
-//! in the indexers, no `first().cloned().unwrap_or_default()` remains in
-//! the engine, and no function of `engine/ingest.rs` or
-//! `engine/rebuild.rs` is longer than the gate's limit.
+//! Source gate of node S: no function under `engine/` is longer than the
+//! gate's limit. The greps that sat beside it are rules of
+//! `scripts/one-rule-gate`; this one stays a cargo test because it is a
+//! brace-aware scanner with its own self-test, and a shell copy would be a
+//! second, worse one.
 //!
-//! Red at eefca3e8: the first two find the 12 and 9 sites REWEIGH 6
-//! names; the third finds `submit_commit_with` and `rebuild_pass_on`,
-//! each several hundred lines.
+//! Red at eefca3e8 on `submit_commit_with` and `rebuild_pass_on`, each
+//! several hundred lines; widened to every file under `engine/`, red at
+//! bfba830a on `submit_resync` (254 lines) and `retain_pair` (139).
 //!
 //! `MAX_FN_LINES` is a placeholder. The frame names no number ("the
 //! length the lead-maintainer's gate sets"); the lead-maintainer sets it
@@ -13,74 +14,24 @@
 //! splits, so the red result does not depend on the choice.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-/// The longest a function of the two engine files may be, in lines from
+/// The longest a function under `engine/` may be, in lines from
 /// its `fn` to its closing brace.
 const MAX_FN_LINES: usize = 120;
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("the crate is two levels below the repository root")
-        .to_path_buf()
-}
-
-/// The lines `git grep -n -F pattern` finds under `paths` (repository
-/// relative); an empty result is no match.
-fn git_grep(pattern: &str, paths: &[&str]) -> Vec<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo_root())
-        .args(["grep", "-n", "-F", pattern, "--"])
-        .args(paths)
-        .output()
-        .expect("git runs");
-    match out.status.code() {
-        Some(0) => String::from_utf8(out.stdout)
-            .expect("utf-8")
-            .lines()
-            .map(str::to_owned)
-            .collect(),
-        Some(1) => Vec::new(),
-        _ => panic!("git grep failed: {}", String::from_utf8_lossy(&out.stderr)),
-    }
-}
-
-#[test]
-fn no_unwrap_or_default_in_the_indexers() {
-    let hits = git_grep(
-        "unwrap_or_default()",
-        &["rs/cyphr-storage/src/index", "rs/cyphr-index-fjall/src"],
-    );
-    assert!(
-        hits.is_empty(),
-        "{} site(s):\n{}",
-        hits.len(),
-        hits.join("\n")
-    );
-}
-
-#[test]
-fn no_first_cloned_unwrap_or_default_in_the_engine() {
-    let hits = git_grep(
-        "first().cloned().unwrap_or_default()",
-        &["rs/cyphr-storage/src/engine"],
-    );
-    assert!(
-        hits.is_empty(),
-        "{} site(s):\n{}",
-        hits.len(),
-        hits.join("\n")
-    );
-}
-
 #[test]
 fn no_engine_function_is_longer_than_the_limit() {
+    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine");
+    let files = engine_sources(&engine);
+    assert!(
+        files.len() > 2,
+        "the walk found {} file(s) under {}",
+        files.len(),
+        engine.display()
+    );
     let mut long = Vec::new();
-    for file in ["engine/ingest.rs", "engine/rebuild.rs"] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file);
+    for path in files {
+        let file = path.strip_prefix(&engine).expect("under engine/").display();
         let src = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
         for f in functions(&src) {
@@ -94,6 +45,25 @@ fn no_engine_function_is_longer_than_the_limit() {
         "functions over {MAX_FN_LINES} lines:\n{}",
         long.join("\n")
     );
+}
+
+/// Every `.rs` file under `dir`, in path order, so a file added to the
+/// engine is measured without a list to keep.
+fn engine_sources(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap_or_else(|e| panic!("{}: {e}", d.display())) {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -44,7 +44,7 @@ use crate::state::{
 pub type Clock = fn() -> i64;
 
 /// Default tolerance for a `now` ahead of the verifier clock: the +-360 s of
-/// SPEC 15.9. A `now` past `clock() + max_clock_skew` is `TimestampFuture`.
+/// SPEC 15.9. A `now` past `clock() + DEFAULT_MAX_CLOCK_SKEW` is `TimestampFuture`.
 pub const DEFAULT_MAX_CLOCK_SKEW: u64 = 360;
 
 /// Largest valid `now`, 2^53 - 1 (SPEC 6.4: an integer in `1..2^53-1`, the
@@ -190,8 +190,6 @@ pub struct PrincipalCore {
     pub(crate) nonces: NonceSets,
     /// Latest timestamp of the chain (SPEC §14.1): its commits' cozies.
     pub(crate) latest_timestamp: i64,
-    /// Maximum allowed future timestamp (seconds from verifier time).
-    pub(crate) max_clock_skew: u64,
     /// Verifier time source for the future-timestamp bound.
     pub(crate) clock: Clock,
     /// Base64 thumbprint of the genesis key, the key the principal was
@@ -454,7 +452,6 @@ impl PrincipalCore {
             included_czds: Grown::default(),
             nonces: NonceSets::default(),
             latest_timestamp: 0,
-            max_clock_skew: DEFAULT_MAX_CLOCK_SKEW,
             clock: system_clock,
             genesis_key,
             genesis_created: false,

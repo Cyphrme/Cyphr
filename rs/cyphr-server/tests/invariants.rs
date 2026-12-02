@@ -17,6 +17,7 @@ mod common;
 
 use common::multi::MultiServer;
 use common::{build_genesis_push_body, load_pool};
+use cyphr_server::build_app_router;
 
 /// Helper: current wall clock time in Unix seconds.
 fn current_unix_timestamp() -> i64 {
@@ -287,22 +288,13 @@ async fn no_standing_honesty_claim() {
         "N0.4 / I7 invariant failure: keyless server must declare tier 'repository'"
     );
 
-    // 2. Keyless server MUST NOT contain any identity or attestation claims
-    assert!(
-        server_resp["payload"]["pg"].is_null(),
-        "N0.4 / I7 invariant failure: keyless server must not publish 'pg'"
-    );
-    assert!(
-        server_resp["payload"]["pub"].is_null(),
-        "N0.4 / I7 invariant failure: keyless server must not publish 'pub'"
-    );
-    assert!(
-        server_resp["payload"]["tmb"].is_null(),
-        "N0.4 / I7 invariant failure: keyless server must not publish 'tmb'"
-    );
-    assert!(
-        server_resp["payload"]["genesis"].is_null(),
-        "N0.4 / I7 invariant failure: keyless server must not publish 'genesis'"
+    // 2. Keyless server MUST NOT contain any identity or attestation claims.
+    // The whole payload is compared, not a list of field names: a claim under
+    // a name the test does not know would pass a check for absent fields.
+    assert_eq!(
+        server_resp["payload"],
+        serde_json::json!({ "tier": "repository" }),
+        "N0.4 / I7 invariant failure: keyless server must publish the tier and nothing else"
     );
 
     // 3. Response statement MUST be unsigned
@@ -311,4 +303,24 @@ async fn no_standing_honesty_claim() {
         serde_json::json!("unsigned"),
         "N0.4 / I7 invariant failure: keyless discovery statement must be unsigned"
     );
+}
+
+/// N0.4, the keyed half: a server with a signing key whose principal is not
+/// yet bootstrapped has nothing to attest, so it too states the `repository`
+/// tier and nothing else, and leaves its answer unsigned.
+#[tokio::test]
+async fn a_keyed_server_not_yet_bootstrapped_makes_no_standing_claim() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key_path = common::write_signing_key(dir.path());
+    let state = common::keyed_appstate(&dir.path().join("data"), &key_path);
+    let app = build_app_router(std::sync::Arc::new(state)).expect("router");
+
+    let (status, resp) = common::get_json(app, "/server").await;
+    assert_eq!(status, StatusCode::OK, "{resp:?}");
+    assert_eq!(
+        resp["payload"],
+        serde_json::json!({ "tier": "repository" }),
+        "N0.4 / I7 invariant failure: an unbootstrapped keyed server must publish the tier only"
+    );
+    assert_eq!(resp["statement"]["kind"], serde_json::json!("unsigned"));
 }

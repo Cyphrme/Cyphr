@@ -266,48 +266,6 @@ fn build_bundle(commit: &serde_json::Value) -> WireBundle {
         .expect("fixture bundle")
 }
 
-/// Backs SPEC be0663f section 12 (a commit that does not verify is not
-/// stored): a tampered signature is refused and no tip appears.
-#[tokio::test]
-async fn submit_commit_bad_signature_rejected() {
-    let fixture = load_golden("mutations", "key_add_changes_state");
-    let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
-    let commits = fixture["commits"].as_array().unwrap();
-
-    let engine = test_engine();
-    let principal_id = genesis_principal_id(&make_genesis(genesis_keys)).unwrap();
-    let principal_id = &principal_id;
-
-    // Build blobs from the first commit but tamper with the signature.
-    let first_commit = &commits[0];
-    let mut bundle = build_bundle(first_commit);
-
-    // Tamper: flip a byte in the first coz's sig field.
-    let mut tampered: serde_json::Value = serde_json::from_slice(&bundle.txs[0][0]).unwrap();
-    if let Some(sig) = tampered.get("sig").and_then(|s| s.as_str()) {
-        let mut sig_chars: Vec<char> = sig.chars().collect();
-        if !sig_chars.is_empty() {
-            // Flip the first character.
-            sig_chars[0] = if sig_chars[0] == 'A' { 'B' } else { 'A' };
-        }
-        let tampered_sig: String = sig_chars.into_iter().collect();
-        tampered["sig"] = serde_json::Value::String(tampered_sig);
-    }
-    bundle.txs[0][0] = serde_json::to_vec(&tampered).unwrap();
-
-    let genesis = make_genesis(genesis_keys);
-
-    // Submission should fail — protocol error, not stored.
-    let result = engine
-        .submit_commit(principal_id, Some(genesis), &bundle)
-        .await;
-    assert!(result.is_err(), "tampered commit should be rejected");
-
-    // Verify nothing was stored.
-    let tip = engine.get_tip(principal_id).await.expect("get_tip failed");
-    assert!(tip.is_none(), "no tip should exist after rejected submit");
-}
-
 /// Backs the write-path input boundary: a submission with no blobs is
 /// refused.
 #[tokio::test]

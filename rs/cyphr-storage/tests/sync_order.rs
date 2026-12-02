@@ -27,7 +27,7 @@ use cyphr_storage::blob::{Blake3Hash, BlobStore, BlobStoreError};
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::{
     CommitRef, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError, IndexerWrite,
-    MemoryIndexer, PrincipalSummary, PublicKeyInfo, TipState,
+    MemoryIndexer, PrincipalSummary, TipState,
 };
 use proptest::prelude::*;
 
@@ -198,8 +198,8 @@ impl Indexer for RecIndex {
         self.inner.is_blob_indexed(h).await
     }
 
-    async fn get_key(&self, thumbprint: &str) -> R<Option<PublicKeyInfo>> {
-        self.inner.get_key(thumbprint).await
+    async fn is_key_held(&self, thumbprint: &str) -> R<bool> {
+        self.inner.is_key_held(thumbprint).await
     }
 
     async fn key_holders(&self, thumbprint: &str) -> R<Vec<cyphr::PrincipalGenesis>> {

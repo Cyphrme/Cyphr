@@ -37,12 +37,12 @@ use crate::gossip::{
 use crate::login::{self, Issuer, LoginRequest, SignError, SpentChallenges, VerifyError};
 
 /// How many commits off the record's chain a relying party keeps (rivals
-/// and the commits past them). It is the storage engine's `BRANCH_LIMIT`
-/// (16 retained non-canonical commits per principal, `cyphr-storage`
-/// `engine/mod.rs`), restated here because this crate does not depend on
-/// storage; the unit is the same, one per commit kept off the chain. A
-/// holder of one key can sign any number of rivals, so without a bound
-/// that key grows a relying party's memory without limit.
+/// and the commits past them). This is the relying party's own bound, in
+/// commits. The storage engine's `BRANCH_LIMIT` is a different quantity,
+/// retained rival lines per principal, each of up to `BRANCH_DEPTH` commits;
+/// the two are not restatements of one number and this crate does not
+/// depend on storage. A holder of one key can sign any number of rivals, so
+/// without a bound that key grows a relying party's memory without limit.
 ///
 /// The engine refuses a rival it has no slot for and tells the sender.
 /// A relying party has no sender to tell, so its bound fails closed: when
@@ -52,12 +52,12 @@ use crate::login::{self, Issuer, LoginRequest, SignError, SpentChallenges, Verif
 /// read as no fork.
 pub const BRANCH_COMMIT_LIMIT: usize = 16;
 
-/// How many of those commits one signing key may hold: the engine's
-/// `BRANCH_PER_KEY` (2). A key that forked once is already proven to
-/// equivocate, so a small quota loses no evidence. A key that floods
-/// rivals can fill its own quota, so the quota bounds what is kept as
-/// junk; a commit that changes the standing is still kept by the engine,
-/// and here it fails closed ([`Refusal::Forked`]).
+/// How many of those commits one signing key may hold. A key that forked
+/// once is already proven to equivocate, so a small quota loses no
+/// evidence. A key that floods rivals can fill its own quota, so the quota
+/// bounds what is kept as junk; a commit that changes the standing is still
+/// kept, and here it fails closed ([`Refusal::Forked`]). The engine's
+/// `BRANCH_PER_KEY` counts lines a signer opens, not commits.
 pub const BRANCH_COMMITS_PER_KEY: usize = 2;
 
 /// A relying party's own settings.
