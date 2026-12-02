@@ -39,7 +39,7 @@ use tower::ServiceExt;
 
 /// How long after the exchange limit a connection is still let write: the
 /// time a `408` has to leave.
-const DELIVERY_GRACE: Duration = Duration::from_secs(1);
+pub(crate) const DELIVERY_GRACE: Duration = Duration::from_secs(1);
 
 /// The listener's bounds, from `[limits]`.
 #[derive(Debug, Clone, Copy)]

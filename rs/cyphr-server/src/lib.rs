@@ -398,10 +398,6 @@ pub fn build_app_router(state: Arc<AppState>) -> Result<axum::Router, Box<dyn st
         app = app.layer(gate);
     }
     app = app.layer(rate_limit::layer(&limits, count_probe));
-    app = app.layer(tower_http::timeout::TimeoutLayer::with_status_code(
-        axum::http::StatusCode::REQUEST_TIMEOUT,
-        std::time::Duration::from_secs(limits.request_timeout_secs.get()),
-    ));
     app = app.layer(axum::extract::DefaultBodyLimit::max(
         limits.max_body_bytes.get() as usize,
     ));

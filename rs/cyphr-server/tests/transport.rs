@@ -1223,14 +1223,19 @@ async fn an_oversize_message_is_refused_by_its_declared_length() {
 
 /// Claim: a write that cannot complete is cut off. A client with a tiny
 /// receive buffer asks for a 12 MiB response and never reads; after the
-/// write deadline the server drops the session, so the client's later read
+/// exchange's deadline the server drops the session, so the client's later read
 /// ends in an error, not in the whole response.
 ///
 /// Turns red if: the server's write waits forever on a peer that does not
 /// read (the late read then receives all 12 MiB). End-to-end scenario: yes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_peer_that_never_reads_is_cut_off() {
-    let (state, _dir) = attestor_with(|_| {}).await;
+    // The write shares the exchange's one deadline (`request_timeout_secs`),
+    // which a short one makes shorter than the wait below.
+    let (state, _dir) = attestor_with(|c| {
+        c.limits.request_timeout_secs = std::num::NonZeroU64::new(5).expect("non-zero");
+    })
+    .await;
     let huge = Router::new().fallback(|| async { vec![b'x'; 12 * 1024 * 1024] });
     let (listener, addr) = listen().await;
     tokio::spawn(async move {
