@@ -1969,10 +1969,11 @@ fn refuse_oversize_actions(bundle: &WireBundle) -> Result<(), EngineError> {
         .position(|action| action.len() > MAX_ACTION_BYTES)
     {
         None => Ok(()),
-        Some(i) => Err(EngineError::InvalidInput(format!(
-            "action {i} is {} bytes, over the {MAX_ACTION_BYTES}-byte limit",
-            bundle.actions[i].len()
-        ))),
+        Some(index) => Err(EngineError::ActionTooLarge {
+            index,
+            size: bundle.actions[index].len(),
+            max: MAX_ACTION_BYTES,
+        }),
     }
 }
 

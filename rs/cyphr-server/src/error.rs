@@ -207,6 +207,8 @@ impl AppError {
     ///   surface through the protocol layer, not a genuine protocol violation)
     /// - `Protocol` (any other wrapped [`cyphr::Error`]) → 422 Unprocessable Entity (valid JSON,
     ///   invalid protocol)
+    /// - `InviteSpent` → 409 Conflict (the token was already spent)
+    /// - `ActionTooLarge` → 413 Payload Too Large (a data action over the per-action limit)
     /// - `Errored` → 423 Locked (the principal is in Error, SPEC 15.5: nothing but a fork
     ///   resolution is processed until it is resolved)
     /// - `BlobStore`, `Indexer`, `Load`, `Storage` → 500
@@ -228,6 +230,14 @@ impl AppError {
                 Self::internal("internal storage error")
             },
             EngineError::BranchLimit { .. } => Self::conflict(err.to_string()),
+            // A token is good for one admission: presenting it again
+            // conflicts with the spend already recorded.
+            EngineError::InviteSpent => Self::conflict(err.to_string()),
+            EngineError::ActionTooLarge { .. } => Self {
+                status: StatusCode::PAYLOAD_TOO_LARGE,
+                message: err.to_string(),
+                kind: None,
+            },
             // The operator's storage ceiling: pressure relieved by refusal,
             // as the dead-key ceiling is (507).
             EngineError::StorageFull { .. } => {
@@ -276,6 +286,8 @@ impl AppError {
             EngineError::MalformedBlob(_) => Some("malformed_blob"),
             EngineError::BranchLimit { .. } => Some("branch_limit"),
             EngineError::StorageFull { .. } => Some("storage_full"),
+            EngineError::InviteSpent => Some("invite_spent"),
+            EngineError::ActionTooLarge { .. } => Some("action_too_large"),
             EngineError::Errored { .. } => Some("errored"),
             EngineError::Protocol(cyphr::Error::Storage(_)) => None,
             EngineError::Protocol(cyphr::Error::StateMismatch) => Some("state_mismatch"),
@@ -302,5 +314,27 @@ mod tests {
         let resp =
             AppError::engine(EngineError::Protocol(cyphr::Error::StateMismatch)).into_response();
         assert_eq!(resp.status(), StatusCode::CONFLICT);
+    }
+
+    /// Backs: a spent invite presented again is a 409 of kind `invite_spent`,
+    /// not the 500 catch-all.
+    #[test]
+    fn a_spent_invite_maps_to_conflict() {
+        let mapped = AppError::engine(EngineError::InviteSpent);
+        assert_eq!(mapped.status, StatusCode::CONFLICT);
+        assert_eq!(mapped.kind, Some("invite_spent"));
+    }
+
+    /// Backs: a data action over the per-action limit is a 413 of kind
+    /// `action_too_large`, not the 500 catch-all.
+    #[test]
+    fn an_oversize_action_maps_to_payload_too_large() {
+        let mapped = AppError::engine(EngineError::ActionTooLarge {
+            index: 0,
+            size: 70_000,
+            max: 65_536,
+        });
+        assert_eq!(mapped.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(mapped.kind, Some("action_too_large"));
     }
 }

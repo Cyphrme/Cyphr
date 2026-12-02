@@ -102,6 +102,18 @@ pub enum EngineError {
         principal_id: cyphr::PrincipalGenesis,
     },
 
+    /// A data action is over [`MAX_ACTION_BYTES`](super::MAX_ACTION_BYTES):
+    /// nothing of the bundle is stored.
+    #[error("action {index} is {size} bytes, over the {max}-byte limit")]
+    ActionTooLarge {
+        /// The action's position in the bundle.
+        index: usize,
+        /// Its size in bytes.
+        size: usize,
+        /// The limit.
+        max: usize,
+    },
+
     /// The invite was already spent: a token is good for one admission.
     #[error("the invite is already spent")]
     InviteSpent,
