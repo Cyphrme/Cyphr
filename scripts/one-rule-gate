@@ -33,6 +33,7 @@
 #   core-cuts           P            (cyphr only)
 #   commit-shape        P1a          (cyphr only)
 #   no-panic-sites      P            (cyphr only)
+#   state-trees         ST           (every crate's src)
 #
 # Excluded everywhere: tests/, tests.rs, benches/, cyphr-scenarios,
 # test-fixtures, fuzz, and any hit after a line-start `#[cfg(test)]` in
@@ -81,6 +82,8 @@ PLANTS=(
   'deleted_copies|rs/cyphr-cli/src/r.rs|fn latest_now() {}'
   'deleted_copies|rs/cyphr-server/src/s.rs|struct PeerEntry;'
   'deleted_copies|rs/cyphr-cli/src/s.rs|struct PullPeer;'
+  'state_trees|rs/cyphr/src/p.rs|fn compute_dr() {}'
+  'state_trees|rs/cyphr/src/q.rs|type T = polydigest::EpochTree;'
   'dead_names|rs/cyphr-index-fjall/src/p.rs|fn get_key() {}'
   'dead_names|rs/cyphr-storage/src/index/mod.rs|NotFound(String),'
   'dead_names|rs/cyphr/src/p.rs|max_clock_skew'
@@ -246,11 +249,19 @@ rule_dead_names() {
   git grep -n 'max_clock_skew' -- "$SRC"
 }
 
+# ST. No state tree outside eml: every root of KT, AT, ST, DT and PT is read
+# from `state_trees::StateTrees`, which holds them as eml keyed trees. The
+# positional tree type, the flat root formulas, the cell fold and the
+# derive-everything function are gone, and none comes back.
+rule_state_trees() {
+  git grep -nE 'EpochTree|fn compute_dr|fn compute_kr|fn compute_ar|fn compute_sr|fn fold_cells|fn derive_state_roots' -- ':(glob)rs/*/src/**'
+}
+
 RULES=(signature key_authority revoke_cutoff lifecycle parent_walk
   wire_decoding czd error_names wall_clock id_spelling unsigned_claims
   crate_name principal_id_type pg_private in_memory_state labelled_digests core_cuts
   commit_shape no_panic_sites paged_principals netsim_text_digests orphan_spawns cli_stdout
-  indexer_defaults engine_first_default deleted_copies dead_names)
+  indexer_defaults engine_first_default deleted_copies dead_names state_trees)
 
 crate=''; list=0; sel=()
 while [ $# -gt 0 ]; do
