@@ -15,13 +15,12 @@
 //! ambiguity); it has no path that admits, validates, or mutates protocol
 //! state.
 
-use std::collections::HashSet;
 use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::Json;
@@ -52,14 +51,19 @@ pub type ResidentProbe = Arc<dyn Fn(PrincipalGenesis) -> BoxFuture<'static, bool
 pub type LedgerError = Box<dyn std::error::Error + Send + Sync>;
 
 /// The record of spent invites, kept by the storage engine: this module
-/// holds none of its own. A hash is spent once, for good.
+/// holds none of its own, and never writes it. The engine spends a token
+/// inside the write that admits the principal ([`InviteToken`] carries it
+/// there); this only reads, to refuse a spent one before the push is read.
 pub trait InviteLedger: Send + Sync {
     /// Whether the invite whose token hashes to `hash` was spent.
     fn is_spent(&self, hash: [u8; 32]) -> BoxFuture<'_, Result<bool, LedgerError>>;
-
-    /// Spend the invite, durably, before this returns.
-    fn spend(&self, hash: [u8; 32]) -> BoxFuture<'_, Result<(), LedgerError>>;
 }
+
+/// The hash of the invite token a request presented and admission accepted,
+/// attached to the request for the push route to hand the engine, which
+/// spends it with the principal it admits.
+#[derive(Debug, Clone, Copy)]
+pub struct InviteToken(pub [u8; 32]);
 
 /// Failures constructing or operating the admission fence.
 #[derive(Debug, thiserror::Error)]
@@ -103,11 +107,7 @@ pub fn layer(
         AdmissionConfig::Open => return Ok(None),
         AdmissionConfig::Invite { tokens_path } => {
             let hashes = load_token_hashes(tokens_path)?;
-            Policy::Invite {
-                hashes,
-                ledger,
-                in_flight: Mutex::default(),
-            }
+            Policy::Invite { hashes, ledger }
         },
     };
     let gate = Gate {
@@ -180,10 +180,6 @@ enum Policy {
         hashes: Vec<[u8; 32]>,
         /// The record of spent tokens.
         ledger: Arc<dyn InviteLedger>,
-        /// Tokens whose admission is under way: a second use of one is
-        /// refused before it can create a second principal. Holds one entry
-        /// per request in flight, never more.
-        in_flight: Mutex<HashSet<[u8; 32]>>,
     },
 }
 
@@ -225,11 +221,9 @@ impl Gate {
 
         // (4) A new principal -- apply the active policy.
         match &self.policy {
-            Policy::Invite {
-                hashes,
-                ledger,
-                in_flight,
-            } => admit_invite(hashes, ledger.as_ref(), in_flight, req, inner).await,
+            Policy::Invite { hashes, ledger } => {
+                admit_invite(hashes, ledger.as_ref(), req, inner).await
+            },
         }
     }
 }
@@ -245,44 +239,15 @@ fn is_known(hashes: &[[u8; 32]], hash: &[u8; 32]) -> bool {
     bool::from(found)
 }
 
-/// Forgets a token's in-flight mark when the admission under way ends, however
-/// it ends.
-struct InFlight<'a> {
-    set: &'a Mutex<HashSet<[u8; 32]>>,
-    hash: [u8; 32],
-}
-
-impl<'a> InFlight<'a> {
-    /// Mark `hash` in flight, or `None` when it already is.
-    fn mark(set: &'a Mutex<HashSet<[u8; 32]>>, hash: [u8; 32]) -> Option<Self> {
-        // The mutex guards a set that every step leaves consistent, so a
-        // poisoned lock is recovered.
-        let fresh = set
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(hash);
-        fresh.then_some(Self { set, hash })
-    }
-}
-
-impl Drop for InFlight<'_> {
-    fn drop(&mut self) {
-        self.set
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.hash);
-    }
-}
-
 /// Invite policy for a new principal: a valid, unspent token admits; anything
-/// else is a 403 naming the policy. The token is spent on an observed 2xx, so
-/// a genesis the protocol refuses does not burn it; a second use while the
-/// first is under way is refused by the in-flight mark.
+/// else is a 403 naming the policy. The admitted request carries its token's
+/// hash on to the push route, and the engine spends it in the write that
+/// creates the principal: a genesis the protocol refuses burns nothing, and
+/// two uses of one token admit one.
 async fn admit_invite<S>(
     hashes: &[[u8; 32]],
     ledger: &dyn InviteLedger,
-    in_flight: &Mutex<HashSet<[u8; 32]>>,
-    req: Request,
+    mut req: Request,
     inner: &mut S,
 ) -> Response
 where
@@ -314,23 +279,8 @@ where
             );
         },
     }
-    let Some(_mark) = InFlight::mark(in_flight, hash) else {
-        return denied_invite();
-    };
-
-    let response = call_inner(inner, req).await;
-    if response.status().is_success()
-        && let Err(e) = ledger.spend(hash).await
-    {
-        // The principal is admitted but the token is not recorded spent:
-        // say so, so the caller and the operator both see the fault.
-        tracing::error!(error = %e, "admission could not record a spent invite");
-        return refuse(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "admission recorded no spent invite; retry",
-        );
-    }
-    response
+    req.extensions_mut().insert(InviteToken(hash));
+    call_inner(inner, req).await
 }
 
 /// Drive the inner service. Its error is `Infallible`, so the match is total.

@@ -344,13 +344,6 @@ impl admission::InviteLedger for EngineInvites {
     ) -> futures::future::BoxFuture<'_, Result<bool, admission::LedgerError>> {
         Box::pin(async move { Ok(self.0.engine.is_invite_spent(&hash).await?) })
     }
-
-    fn spend(
-        &self,
-        hash: [u8; 32],
-    ) -> futures::future::BoxFuture<'_, Result<(), admission::LedgerError>> {
-        Box::pin(async move { Ok(self.0.engine.spend_invite(&hash).await?) })
-    }
 }
 
 /// Build the full application router with all routes, admission layer, rate-limiting layer, and

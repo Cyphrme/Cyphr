@@ -1173,6 +1173,7 @@ pub async fn push(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     peer: Option<axum::Extension<crate::transport::AuthenticatedPeer>>,
+    invite: Option<axum::Extension<crate::admission::InviteToken>>,
     AppJson(request): AppJson<PushRequest>,
 ) -> Result<impl IntoResponse, AppError> {
     if request.bundle.is_empty() {
@@ -1200,17 +1201,34 @@ pub async fn push(
         Some(parent) if parent.is_empty() => {
             return Err(AppError::bad_request("empty parent bundle"));
         },
+        // A genesis has no parent; the pair path would admit a principal
+        // without spending its invite.
+        Some(_) if invite.is_some() => {
+            return Err(AppError::bad_request(
+                "a genesis admitted by an invite has no parent bundle",
+            ));
+        },
         Some(parent) => {
             state
                 .engine
                 .submit_pair(&request.principal_id, None, parent, &request.bundle)
                 .await
         },
-        None => {
-            state
-                .engine
-                .submit_commit(&request.principal_id, None, &request.bundle)
-                .await
+        // An invite admission accepted travels with the write that creates
+        // the principal, which spends it.
+        None => match invite {
+            Some(axum::Extension(crate::admission::InviteToken(hash))) => {
+                state
+                    .engine
+                    .submit_invited_commit(&request.principal_id, None, &request.bundle, &hash)
+                    .await
+            },
+            None => {
+                state
+                    .engine
+                    .submit_commit(&request.principal_id, None, &request.bundle)
+                    .await
+            },
         },
     }
     .map_err(AppError::engine)?;
