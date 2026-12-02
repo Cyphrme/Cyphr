@@ -1218,12 +1218,56 @@ async fn poison_index_directly(
     victim_tmb_b64: &str,
     attacker_key_name: &str,
 ) {
+    poison_index_as(
+        state,
+        pool,
+        victim_tmb_b64,
+        attacker_key_name,
+        first_introducer(),
+    )
+    .await;
+    let attacker = pool.get(attacker_key_name).expect("attacker key in pool");
+    let indexed = state
+        .engine
+        .indexer()
+        .get_key(victim_tmb_b64)
+        .await
+        .expect("index lookup succeeds")
+        .expect("the poisoned entry is indexed");
+    assert_eq!(
+        indexed.public_key, attacker.pub_key,
+        "precondition: index[V] must now resolve to the attacker's pub"
+    );
+}
+
+/// The principal id that sorts before every other: its text is all `-`,
+/// the lowest character of the alphabet ids are spelled in. The index
+/// keeps a row per (key, introducing principal) and answers a lookup from
+/// the first row in principal order, so a poisoned row is only the answer
+/// when its introducer is first.
+fn first_introducer() -> PrincipalGenesis {
+    let bytes: Vec<u8> = [0xFB, 0xEF, 0xBE]
+        .iter()
+        .copied()
+        .cycle()
+        .take(32)
+        .collect();
+    PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, bytes).expect("32-byte digest")
+}
+
+/// [`poison_index_directly`], introduced by `introducer`.
+async fn poison_index_as(
+    state: &Arc<AppState>,
+    pool: &Pool,
+    victim_tmb_b64: &str,
+    attacker_key_name: &str,
+    introducer: PrincipalGenesis,
+) {
     let attacker = pool.get(attacker_key_name).expect("attacker key in pool");
     let poison = IndexableCommit {
         pg: Vec::new(),
         manifest: None,
-        principal_id: PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![0x99; 32])
-            .expect("32-byte digest"),
+        principal_id: introducer,
         commit_ids: vec![
             "SHA-256:UE9JU09OX0NPTU1JVF9fX19fX19fX19fX19fX19fX18"
                 .parse()
@@ -1266,16 +1310,37 @@ async fn poison_index_directly(
         .index_commit(&poison, &DeriveToken::for_conformance_tests())
         .await
         .expect("direct index poisoning");
-    let indexed = state
+}
+
+/// Claim: a second principal introducing a key does not replace the row the
+/// first left: the index answers from the first introducer, and both are
+/// holders. Turns red if a later introducer overwrites the key's row.
+#[tokio::test]
+async fn a_second_introducer_does_not_replace_the_first_row() {
+    let (state, _dir) = common::keyless_server();
+    let pool = common::load_pool();
+    let tmb = tmb_b64(&pool, "key_a");
+    let late = PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![0x99; 32])
+        .expect("32-byte digest");
+    poison_index_as(&state, &pool, &tmb, "alice", first_introducer()).await;
+    poison_index_as(&state, &pool, &tmb, "bob", late.clone()).await;
+    let row = state
         .engine
         .indexer()
-        .get_key(victim_tmb_b64)
+        .get_key(&tmb)
         .await
-        .expect("index lookup succeeds")
-        .expect("the poisoned entry is indexed");
+        .expect("lookup")
+        .expect("indexed");
     assert_eq!(
-        indexed.public_key, attacker.pub_key,
-        "precondition: index[V] must now resolve to the attacker's pub"
+        row.public_key,
+        pool.get("alice").expect("alice").pub_key,
+        "the first introducer's row stands"
+    );
+    let holders = state.engine.key_holders(&tmb).await.expect("holders");
+    assert_eq!(
+        holders,
+        vec![first_introducer(), late],
+        "both introduced it"
     );
 }
 
