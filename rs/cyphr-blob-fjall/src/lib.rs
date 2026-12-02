@@ -164,7 +164,11 @@ impl EmlLogs {
     /// How many principals the sweep record holds now, at most
     /// [`Self::swept_capacity`].
     pub fn swept_len(&self) -> usize {
-        self.swept.lock().unwrap_or_else(|e| e.into_inner()).held.len()
+        self.swept
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .held
+            .len()
     }
 
     /// The most principals the sweep record holds.
