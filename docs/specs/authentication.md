@@ -45,18 +45,21 @@ revisions apply after the login work:
   `build_router`), bearer token issuance/verification with a bound `typ`
   (`rs/cyphr-server/src/auth/token.rs`), the audience+principal binding
   and lifecycle gate (rejects Frozen/Deleted/unknown principals), replay
-  prevention (single-use challenge store, timestamp window) -- all tested
+  prevention (a single-use challenge store; for a timestamp login only the
+  60-second window, with no record of the logins accepted) -- all tested
   end to end with real signed HTTP requests in
   `rs/cyphr-server/tests/login.rs` (12 tests). Also: signature-based PoP
   and chain-replay verification. There is no checkpoint restore: a
   principal is rebuilt by replaying history (`rs/cyphr/src/principal/mod.rs`),
   so [checkpoint-self-contained] and [checkpoint-genesis-foundational]
   have no code behind them.
-- **Still unimplemented (out of scope for the login work)**: MSS push,
-  Principal Embedding -- `rs/cyphr/src/state.rs`'s own doc comments say
-  embedding "is reserved for future use; pass `None`," confirming
-  [embedding-weight-default] through [embedding-pinning] (5 constraints)
-  have no working code behind them. There is no `checkpoint/create`
+- **Implemented elsewhere**: Principal Embedding. A principal can embed
+  another and accept its keys (`rs/cyphr/src/embedded.rs`,
+  `rs/cyphr/src/principal/embedded.rs`); three cases are refused, listed in
+  the [known limits](../guides/known-limits.md) under "Embedded principals".
+  The constraints [embedding-weight-default] through [embedding-pinning] are
+  not re-audited here.
+- **Still unimplemented**: MSS push. There is no `checkpoint/create`
   declarative transaction `typ`, so [checkpoint-declarative] specifically
   remains unimplemented.
 

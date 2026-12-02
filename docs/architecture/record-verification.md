@@ -79,10 +79,11 @@ Each rule carries a **class** that names the shape of its check:
 
 Rules 8 and 9 read the state that rule 7 recomputes, and each names a
 distinct way a record can be dishonest, so each has its own claim and its own
-test. A principal whose last key is revoked is Dead (SPEC §11.2). The code has
-no gate for that state; replay reaches it, because revoking the last key is
-accepted (SPEC §3.1). A Dead principal's coz is refused by rule 8, because its
-only signer is revoked. Error names are
+test. A principal whose last key is revoked is Dead (SPEC §11.2). A commit cannot
+reach that state, because the commit transaction needs a still-active signer;
+only a naked revoke of the last key does. The code has no gate for the Dead
+state: a Dead principal's coz is refused by rule 8, because its only signer is
+revoked. Error names are
 variants of `cyphr::Error` (`rs/cyphr/src/error.rs`).
 
 ### Reading a claim
@@ -381,11 +382,14 @@ The bound runner also runs
 `rs/cyphr/tests/spec_conformance.rs`, which is about Dead, not Deleted, and has
 two limits. There is no Dead gate: a Dead principal's coz is refused by the
 revoked-signer check of rule 8 (`active_signer` returns `KeyRevoked`). The
-test builds the state with `pre_revoke_key`, which exists only for tests; the
-dying commit itself, and the Dead principal's refusal of a further commit, are
-covered by `dead_principal_roots_are_final_no_further_commit` in the same file.
-The test has no control, and it asserts only that the `key/create` and the
-data action are refused, not which error.
+test builds the state with `pre_revoke_key`, which exists only for tests,
+because a commit cannot end the principal: the commit transaction must be
+signed by a key that is still active, so a commit that revokes or deletes the
+only key is refused. A principal reaches Dead only through a naked revoke of
+its last key; `s3_1_last_key_ends_with_a_naked_revoke_and_a_dead_principal_records_no_action`
+in the same file covers that refusal and a Dead principal's refusal of a data
+action. The test has no control, and it asserts only that the `key/create` and
+the data action are refused, not which error.
 
 #### [rv-genesis-immutable]
 
@@ -516,9 +520,10 @@ elsewhere are named.
 A `key/create` of a key already in the key set is refused with `DuplicateKey`,
 as is a `key/replace` naming a key already in the set, the signer included
 (SPEC 6.3, 7.6); `key_set_refusals.rs` in `rs/cyphr/tests` pins it.
-Revoking or deleting the last key is accepted and leaves the principal Dead
-(SPEC §3.1, §11.2), so a replay can empty the key set; a genesis with no key is
-still refused with `NoActiveKeys`. Deleting or revoking a key outside the
+A commit that revokes or deletes the only key is refused: the closing commit
+transaction needs an active signer (SPEC §3.1). The last key ends only by a
+naked revoke (SPEC §6.4, §11.2); a genesis with no key is refused with
+`NoActiveKeys`. Deleting or revoking a key outside the
 active set is refused with `UnknownKey`.
 
 ```claim
@@ -529,9 +534,10 @@ evaluator: test
 Backed by the golden vectors `duplicate_key_fails` and
 `delete_unknown_key_fails` in `tests/golden/errors/`. They cover a duplicate
 create and deleting an unknown key; none covers revoking an unknown key,
-though the code refuses it with `UnknownKey`. The accepted removal of the last
-key is pinned by `last_key_revoke_leaves_dead` and `last_key_delete_leaves_dead`
-in `tests/golden/lifecycle/`.
+though the code refuses it with `UnknownKey`. The refusal of a commit that
+removes the only key is pinned by `only_key_self_revoke_is_refused` and
+`only_key_self_delete_is_refused`, and the naked revoke that ends the principal
+by `last_key_ends_with_naked_revoke`, all in `tests/golden/last_key/`.
 The marker sits at `test_golden_errors` in
 `rs/cyphr/tests/golden_fixtures.rs` and the runner entry runs that whole test,
 which runs every vector in the directory, so the binding fails if any error

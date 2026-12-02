@@ -103,12 +103,14 @@ whose server cannot be caught.
 **Compare them yourself.** The comparison is yours to run; no server
 runs it for you and no `cyphr` command does it today. The publication
 and audit guide, section "Checking the evidence", walks the check by
-hand. Two limits apply to the check as it exists:
+hand. What does ship is the verifier: `cyphr verify --peer A --peer B` replays
+each peer's chain and reports a fork between them, and `cyphr audit` prints
+the evidence it holds. Two limits apply to the check as it exists:
 
-- `check_equivocation`, the comparison in the server library, decides
-  only reports at the same sequence. For reports at different sequences
-  it answers `DifferentSequence`, which settles nothing. Settling that
-  case takes the prefix check the architecture page describes.
+- The comparison decides only reports at the same sequence. For reports at
+  different sequences it answers `DifferentSequence`, which settles
+  nothing. Settling that case takes the prefix check the architecture page
+  describes.
 - It takes a key for each report and does not check that both keys
   belong to the same server. Feed it reports from two different servers
   and it can call a record fork a server's lie. Establish both keys from

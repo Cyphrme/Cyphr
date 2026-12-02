@@ -55,10 +55,24 @@ A revoke stops a key from now on. It does not reach back.
   a commit the key made before that node learned of the revoke counts
   there. Convergence is guaranteed only for a revoked key being introduced
   to a principal, which is never refused.
+- **Processes sharing one verifier store learn a revoke at their next
+  refresh.** Verifiers that share a store each keep accepting a key until
+  their own next refresh reloads the store's cutoffs, so a freshly revoked
+  key is still accepted by the others for up to one refresh interval.
 - **A wrong clock is permanent.** A verifier fixes a key's cutoff at its
   own clock on the first revoke it accepts for that key
   (`PeerChain::observe_naked_revoke`). A wrong clock at that moment sets
   the cutoff for good. Run NTP on every server and verifier.
+- **A timestamp login can be replayed inside its window.** A login that
+  names no challenge (`cyphr login --timestamp`) is accepted if its `now`
+  is within 60 seconds of the receiving clock. `cyphr-server` keeps no
+  record of such logins, so anyone who captures one can present it again
+  until the window closes. A relying party built on
+  `cyphr_net::RelyingParty` remembers the timestamp logins it accepted, but
+  only in memory: a second relying party for the same audience, or a
+  restart inside the window, accepts the same login once more. A login
+  that answers a challenge is single-use and is the default. Prefer
+  challenge-response wherever replay matters.
 - **Data actions are judged at their own `now`.** An action counts if its
   signer was authorized at the action's `now` in the key history (SPEC
   6.2, 6.5). A key that can remove another key K2 dates the removal, so
@@ -230,6 +244,15 @@ without their recorded state. Do not run an older binary on such a store.
   engine then treats that key as alive until the owner posts a fresh
   revoke. Look for `revoke record quarantined on rebuild` after an
   upgrade.
+- **A store is not migrated across a rule change.** A chain the current rule
+  refuses is refused on replay and its objects are quarantined on rebuild.
+  Two such cases exist for stores written by an earlier build: a chain whose
+  commit revoked or deleted the principal's last key (the commit transaction
+  must now be signed by a key that is still active, so the last key ends only
+  by a naked revoke), and a naked-revoke record written with the retired
+  `key` field instead of `keys: [{alg, pub}]`. The second leaves the key
+  alive in the engine until its holder sends a fresh revoke. Re-create such
+  a store and have its principals push again.
 - **A failed disk sync stops all writes until restart.** See "Durability"
   in the [operating guide](operating-a-server.md).
 - **Reads and writes of one principal queue behind one lock.** The engine

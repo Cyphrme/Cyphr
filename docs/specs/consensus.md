@@ -62,12 +62,12 @@ inferable from SPEC.md at `be0663f`," not "implemented in `rs/` or
 - **Partly implemented:** the consensus states. `cyphr::fork::Consensus`
   has only `Active` and `Error` (`rs/cyphr/src/fork.rs:12`), and the
   storage engine reads it from the held commits
-  (`rs/cyphr-storage/src/engine/mod.rs:6275` (`assess`)). Pending, Resync, Offline,
+  (`assess` in `rs/cyphr-storage/src/engine/branches.rs`). Pending, Resync, Offline,
   Ignore and Client Mismatch have no counterpart: `git grep` over `rs/`
   finds no `ConsensusState`.
 - **Implemented:** retention of both branches of a fork. The engine keeps
   a verified rival as a retained branch (`retain_rival`,
-  `rs/cyphr-storage/src/engine/mod.rs:4873`; `list_branches`, `:6222`),
+  `rs/cyphr-storage/src/engine/branches.rs`; `list_branches`, same file),
   within caps, and `GET /branches` lists them.
 - **Implemented:** proof-of-error retention and service. A held rival is
   the proof of error, and `GET /evidence` serves each principal fork
@@ -104,7 +104,7 @@ TYPE ConsensusState = Active | Pending | Resync | Offline
 
 TYPE ProofOfError   = SignedMessage                   -- retained invalid message
 TYPE ErrorCode      = INVALID_SIGNATURE | INVALID_CONSTRUCTION | UNKNOWN_KEY
-                    | UNKNOWN_ALG | TRANSACTION_ORDER_UNKNOWN | COZ_REUSE
+                    | UNKNOWN_ALG | COZ_REUSE
                     | TIMESTAMP_PAST | TIMESTAMP_FUTURE | TIMESTAMP_OUT_OF_RANGE
                     | MALFORMED_PAYLOAD | KEY_REVOKED | INVALID_PRIOR
                     | DUPLICATE_KEY | THRESHOLD_NOT_MET | MULTIHASH_MISMATCH
@@ -191,8 +191,7 @@ changes — transaction processing is atomic (§19.5).
 **[error-codes-transaction]**: Implementations MUST detect these
 transaction errors (§19, §19.1): `INVALID_SIGNATURE`, `UNKNOWN_KEY`,
 `UNKNOWN_ALG`, `TIMESTAMP_PAST`, `TIMESTAMP_FUTURE`, `MALFORMED_PAYLOAD`,
-`KEY_REVOKED`, `INVALID_PRIOR` (Level 2+), `TRANSACTION_ORDER_UNKNOWN`
-(Level 3+), `COZ_REUSE` (Level 3+), `DUPLICATE_KEY` (Level 3+),
+`KEY_REVOKED`, `INVALID_PRIOR` (Level 2+), `COZ_REUSE` (Level 3+), `DUPLICATE_KEY` (Level 3+),
 `THRESHOLD_NOT_MET` (Level 5+).
 
 **[error-codes-state]**: Implementations MUST detect: `STATE_MISMATCH`

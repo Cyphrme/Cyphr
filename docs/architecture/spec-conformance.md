@@ -442,9 +442,9 @@ SPEC 5.1, line 860. Disposition: `not-testable`.
 - spec-line: 860
 - source: supplement
 - disposition: not-testable
-- spec-text: order is not provided, clients should throw error `TRANSACTION_ORDER_UNKNOWN`.
+- spec-text: order is not provided, clients should throw an order-unknown error (the error's name is in SPEC line 860).
 - tests: none
-- reason: `TRANSACTION_ORDER_UNKNOWN` is a 'should throw' for a wire format that omits order; the core wire format always carries order and no error variant of that name exists. The storage engine's order retention (forge U1) is pinned by arrow verification on replay (`corpus_chains_agree_across_core_ingest_and_rebuild`), a different sentence. Open point O3.
+- reason: the order-unknown error is a 'should throw' for a wire format that omits order; the core wire format always carries order and no such error variant exists; it is dropped here because no input can reach it. The storage engine's order retention (forge U1) is pinned by arrow verification on replay (`corpus_chains_agree_across_core_ingest_and_rebuild`), a different sentence. Open point O3.
 
 ```claim
 kind: requirement
@@ -1446,7 +1446,7 @@ Open points this node raised that the resolved set did not cover:
   `sc-l1287`). Implicit genesis (Levels 1 and 2) makes no commit; an
   implicit principal's first commit is its genesis commit.
 - **O3 (lines 535 and 860).** `seq` for multi-coz commit transactions and
-  `TRANSACTION_ORDER_UNKNOWN` have no counterpart in the Rust wire format; are
+  the order-unknown error have no counterpart in the Rust wire format; are
   they still wanted at Levels 1-4?
 
 ## Drift in the in-tree SPEC.md
@@ -1481,5 +1481,5 @@ KT and DR ordering note. No mapped test depends on them.
   genesis key and every key needs a `key/create`, but implicit and explicit
   genesis both hold keys with no `key/create`.
 - **Q11 (lines 535 and 860).** `seq` for multi-coz commit transactions and
-  `TRANSACTION_ORDER_UNKNOWN` have no counterpart in the Rust wire format;
+  the order-unknown error have no counterpart in the Rust wire format;
   are they still wanted at Levels 1-4?

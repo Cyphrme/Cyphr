@@ -9,7 +9,10 @@ data you can delete and data you cannot get back.
 [ADR-0002](../adr/0002-storage-layering-by-authority.md), including one
 correction to this document's own authority classification in §4 and
 §5 — read the ADR alongside this proposal, not instead of it. This
-document itself is unedited from the version accepted: a proposal, not
+document itself is unedited from the version accepted, so its
+`engine/mod.rs:<line>` citations are to that file as it stood on
+2026-08-19; the engine has since been split into several files
+(`rs/cyphr-storage/src/engine/`) and the line numbers no longer apply. It is a proposal, not
 a specification, that adds no requirements and asks for three yes/no
 answers (§6). Scope: the server's on-disk layout and the index's write
 discipline; nothing here touches the wire format, protocol semantics,
