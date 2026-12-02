@@ -40,6 +40,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rs
+      # Every protocol rule has one owner, and the gate prints a line for
+      # each place that has another copy. The self-test plants each rule's
+      # pattern in a scratch repository and fails if a rule cannot fire.
+      - name: One-rule source gate
+        working-directory: .
+        run: scripts/one-rule-gate
+      - name: One-rule gate self-test
+        working-directory: .
+        run: scripts/one-rule-gate --self-test
       # Every ignored test must say why: a RED( marker, a
       # QUARANTINE(#issue) marker, or a "large:" reason (a test too slow
       # for the default run). A bare #[ignore] hides failures. Only

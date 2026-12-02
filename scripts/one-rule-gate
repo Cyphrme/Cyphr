@@ -2,10 +2,13 @@
 # One implementation per protocol rule: each rule below is a grep that must
 # print nothing once the rule has a single owner in rs/cyphr.
 #
-# usage: scripts/one-rule-gate [--crate NAME] [--list] [RULE...]
+# usage: scripts/one-rule-gate [--crate NAME] [--list] [--self-test] [RULE...]
 #   --crate NAME  keep only hits under rs/NAME/ (judge one node's lane:
 #                 K1 is `--crate cyphr`, K2 `--crate cyphr-storage`, ...)
 #   --list        print each rule with the node(s) that turn it green
+#   --self-test   plant each rule's pattern in a scratch git repository and
+#                 assert the rule fires there (and that a clean tree is
+#                 silent); a rule that cannot fire is decoration
 #   RULE...       run only the named rules (default: all)
 # Exit 0 when every selected rule is empty, 1 when any prints a hit.
 #
@@ -37,7 +40,85 @@
 # Pathspecs use `:(glob)` because plain `rs/*/src` matches only the
 # directory entry itself and so silently selects no file.
 set -u
-cd "$(git rev-parse --show-toplevel)" || exit 2
+
+# PLANTS: `rule|path|body`, one per pattern a rule matches. `--self-test`
+# writes each body at its path in a scratch repository and asks that rule
+# alone; it must exit 1 and name the path. Bodies are single lines of text
+# the rule's grep matches, not compilable Rust.
+PLANTS=(
+  'signature|rs/cyphr-storage/src/p.rs|fn f() { verify_json(x); }'
+  'key_authority|rs/cyphr-server/src/p.rs|key_ever_held'
+  'revoke_cutoff|rs/cyphr-net/src/p.rs|if now >= cutoff {}'
+  'lifecycle|rs/cyphr-cli/src/p.rs|LifecycleState::Active'
+  'parent_walk|rs/cyphr-server/src/p.rs|x.checked_sub(1)'
+  'wire_decoding|rs/cyphr-server/src/p.rs|let a = v["pay"];'
+  'czd|rs/cyphr-cli/src/p.rs|fn canonicalize'
+  'error_names|rs/cyphr-storage/tests/p.rs|"UnknownError"'
+  'wall_clock|rs/cyphr-server/src/p.rs|SystemTime::now'
+  "id_spelling|rs/cyphr-cli/src/p.rs|split_once(':')"
+  'unsigned_claims|rs/cyphr-net/src/p.rs|fn fetch_payload'
+  'crate_name|rs/cyphr-cli/src/p.rs|cyphr_client'
+  'principal_id_type|rs/cyphr-cli/src/p.rs|fn f(principal_id: &str) {}'
+  'pg_private|rs/cyphr/src/state.rs|struct PrincipalGenesis(pub String);'
+  'pg_private|rs/cyphr-cli/src/p.rs|let g = PrincipalGenesis(s);'
+  'in_memory_state|rs/cyphr-storage/src/p.rs|struct Resyncs(HashMap<u8, u8>);'
+  'labelled_digests|rs/cyphr-net/src/p.rs|alg_of_width'
+  'core_cuts|rs/cyphr/src/p.rs|fn to_cad'
+  'commit_shape|rs/cyphr/src/commit.rs|Error::MissingCommit'
+  'no_panic_sites|rs/cyphr/src/commit.rs|let t = v.last().unwrap();'
+  'paged_principals|rs/cyphr-server/src/p.rs|list_principals'
+  "netsim_text_digests|rs/cyphr-scenarios/src/netsim/p.rs|split_once(':')"
+  'orphan_spawns|rs/cyphr-server/tests/p.rs|cmd.spawn()'
+  'cli_stdout|rs/cyphr-cli/src/p.rs|println!("x");'
+  'indexer_defaults|rs/cyphr-index-fjall/src/p.rs|let _ = x.unwrap_or_default();'
+  'indexer_defaults|rs/cyphr-storage/src/index/p.rs|let _ = x.unwrap_or_default();'
+  'engine_first_default|rs/cyphr-storage/src/engine/p.rs|v.first().cloned().unwrap_or_default()'
+  'deleted_copies|rs/cyphr-server/src/p.rs|fn head_is_bound() {}'
+  'deleted_copies|rs/cyphr-server/src/q.rs|fn tip_matches_report() {}'
+  'deleted_copies|rs/cyphr-cli/src/p.rs|fn check_equivocation() {}'
+  'deleted_copies|rs/cyphr-cli/src/q.rs|fn receipt_signature_verifies() {}'
+  'deleted_copies|rs/cyphr-server/src/r.rs|fn abandoned() {}'
+  'deleted_copies|rs/cyphr-cli/src/r.rs|fn latest_now() {}'
+  'deleted_copies|rs/cyphr-server/src/s.rs|struct PeerEntry;'
+  'deleted_copies|rs/cyphr-cli/src/s.rs|struct PullPeer;'
+)
+
+self_test() {
+  local self scratch bad=0 entry rule path body out code
+  self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+  scratch=$(mktemp -d) || exit 2
+  trap 'rm -rf "$scratch"' EXIT
+  git -C "$scratch" init -q || exit 2
+  mkdir -p "$scratch/scripts" "$scratch/rs/cyphr-server/src"
+  cp "$self" "$scratch/scripts/one-rule-gate"
+  printf 'fn ok() {}\n' >"$scratch/rs/cyphr-server/src/ok.rs"
+  git -C "$scratch" add -A
+  out=$(cd "$scratch" && bash scripts/one-rule-gate); code=$?
+  if [ $code -ne 0 ] || [ -n "$out" ]; then
+    echo "self-test: the clean tree is not silent (exit $code): $out" >&2; bad=1
+  fi
+  for entry in "${PLANTS[@]}"; do
+    IFS='|' read -r rule path body <<<"$entry"
+    mkdir -p "$scratch/$(dirname "$path")"
+    printf '%s\n' "$body" >"$scratch/$path"
+    git -C "$scratch" add -A
+    out=$(cd "$scratch" && bash scripts/one-rule-gate "$rule"); code=$?
+    if [ $code -ne 1 ] || ! grep -qF "$path:" <<<"$out"; then
+      echo "self-test: rule $rule does not fire on $path (exit $code)" >&2; bad=1
+    fi
+    git -C "$scratch" rm -qf --cached "$path"; rm -f "$scratch/$path"
+  done
+  # Every rule has a plant, or it could be decoration.
+  for rule in "${RULES[@]}"; do
+    case "$(printf '%s\n' "${PLANTS[@]}")" in
+      *"$rule|"*) ;;
+      *) echo "self-test: rule $rule has no plant" >&2; bad=1 ;;
+    esac
+  done
+  exit $bad
+}
+
+if [ "${1:-}" = "--self-test" ]; then SELF_TEST=1; else SELF_TEST=0; cd "$(git rev-parse --show-toplevel)" || exit 2; fi
 
 SRC=':(glob)rs/*/src/**'
 TESTS=(':(exclude,glob)**/tests/**' ':(exclude,glob)**/tests.rs'
@@ -133,19 +214,41 @@ rule_cli_stdout() {
   git grep -nE '(^|[^a-z_])(println|print)!\(' -- ':(glob)rs/cyphr-cli/src/**' ':(exclude)rs/cyphr-cli/src/output.rs'
 }
 
+# A missing value is an error, never a default: `unwrap_or_default()` in the
+# indexers would turn an absent digest into an empty one, and
+# `first().cloned().unwrap_or_default()` in the engine does the same for a
+# list head.
+rule_indexer_defaults() {
+  git grep -nF 'unwrap_or_default()' -- rs/cyphr-storage/src/index rs/cyphr-index-fjall/src
+}
+rule_engine_first_default() {
+  git grep -nF 'first().cloned().unwrap_or_default()' -- rs/cyphr-storage/src/engine
+}
+
+# Copies the server and the CLI deleted in favour of the core, the network
+# library and the engine; each pattern is a definition or a type that must
+# not return. (`PeerEntry` was the optional-`pg` branch of the configuration.)
+rule_deleted_copies() {
+  git grep -nE 'fn (head_is_bound|tip_matches_report|check_equivocation|receipt_signature_verifies|abandoned|latest_now)\b|PeerEntry|PullPeer' \
+    -- rs/cyphr-server/src rs/cyphr-cli/src
+}
+
 RULES=(signature key_authority revoke_cutoff lifecycle parent_walk
   wire_decoding czd error_names wall_clock id_spelling unsigned_claims
   crate_name principal_id_type pg_private in_memory_state labelled_digests core_cuts
-  commit_shape no_panic_sites paged_principals netsim_text_digests orphan_spawns cli_stdout)
+  commit_shape no_panic_sites paged_principals netsim_text_digests orphan_spawns cli_stdout
+  indexer_defaults engine_first_default deleted_copies)
 
 crate=''; list=0; sel=()
 while [ $# -gt 0 ]; do
   case $1 in
     --crate) crate=$2; shift 2 ;;
     --list) list=1; shift ;;
+    --self-test) shift ;;
     *) sel+=("${1//-/_}"); shift ;;
   esac
 done
+[ $SELF_TEST -eq 1 ] && self_test
 [ ${#sel[@]} -eq 0 ] && sel=("${RULES[@]}")
 if [ $list -eq 1 ]; then sed -n '/^# Which node/,/^#   no-panic-sites/p' "$0"; exit 0; fi
 
