@@ -21,6 +21,16 @@ use crate::config::ServerConfig;
 /// Write every stored principal's chain under `out` (created if absent);
 /// returns the principal ids written.
 pub async fn export(config: &ServerConfig, out: &Path) -> Result<Vec<PrincipalGenesis>, OpsError> {
+    // Files of an earlier export left beside the new ones would read as part
+    // of it.
+    if let Ok(mut entries) = std::fs::read_dir(out)
+        && entries.next().is_some()
+    {
+        return Err(OpsError::Refused(format!(
+            "{} is not empty; export into a new or empty directory",
+            out.display()
+        )));
+    }
     let state = open(config)?;
     std::fs::create_dir_all(out).map_err(OpsError::io("creating", out))?;
     let mut written = Vec::new();
