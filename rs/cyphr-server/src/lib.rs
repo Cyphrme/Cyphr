@@ -691,28 +691,13 @@ async fn shutdown_signal() {
     tracing::info!("shutdown signal received, draining connections");
 }
 
-/// A filesystem with room to spare, so a unit test's writes never depend on
-/// the free space of the machine that runs it.
-#[cfg(test)]
-struct RoomyDisk;
-
-#[cfg(test)]
-impl cyphr_storage::engine::FreeSpaceSource for RoomyDisk {
-    fn read(&self) -> Result<cyphr_storage::engine::FreeSpace, cyphr_storage::engine::EngineError> {
-        Ok(cyphr_storage::engine::FreeSpace {
-            total: 1 << 40,
-            free: 1 << 39,
-        })
-    }
-}
-
 /// [`AppState::new`] over a roomy fake disk: the one way a unit test builds
 /// an `AppState`.
 #[cfg(test)]
 pub(crate) fn open_roomy(
     config: config::ServerConfig,
 ) -> Result<AppState, Box<dyn std::error::Error>> {
-    AppState::new_with_free_space(config, Arc::new(RoomyDisk))
+    AppState::new_with_free_space(config, Arc::new(cyphr_storage::engine::FixedSpace::roomy()))
 }
 
 #[cfg(test)]

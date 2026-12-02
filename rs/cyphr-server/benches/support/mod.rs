@@ -21,23 +21,8 @@ use crate::common::Chain;
 
 pub const AUDIENCE: &str = "cyphr.me";
 
-/// An attestor server (keyed, bootstrapped, audience set): the shape the
-/// production authority has.
-/// A filesystem with room to spare: a run's writes must not depend on the
-/// free space of the machine that runs it.
-struct RoomyDisk;
-
-impl cyphr_storage::engine::FreeSpaceSource for RoomyDisk {
-    fn read(&self) -> Result<cyphr_storage::engine::FreeSpace, cyphr_storage::engine::EngineError> {
-        Ok(cyphr_storage::engine::FreeSpace {
-            total: 1 << 40,
-            free: 1 << 39,
-        })
-    }
-}
-
 fn open(config: ServerConfig) -> Result<AppState, Box<dyn std::error::Error>> {
-    AppState::new_with_free_space(config, Arc::new(RoomyDisk))
+    AppState::new_with_free_space(config, Arc::new(cyphr_storage::engine::FixedSpace::roomy()))
 }
 
 pub async fn attestor() -> (Arc<AppState>, tempfile::TempDir) {

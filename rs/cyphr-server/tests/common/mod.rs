@@ -33,19 +33,6 @@ use http_body_util::BodyExt;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-/// A filesystem with room to spare, so a test's writes never depend on the
-/// free space of the machine that runs it.
-struct RoomyDisk;
-
-impl cyphr_storage::engine::FreeSpaceSource for RoomyDisk {
-    fn read(&self) -> Result<cyphr_storage::engine::FreeSpace, cyphr_storage::engine::EngineError> {
-        Ok(cyphr_storage::engine::FreeSpace {
-            total: 1 << 40,
-            free: 1 << 39,
-        })
-    }
-}
-
 /// The `[limits]` line a spawned server needs for the same reason: the
 /// binary reads the real filesystem, so a fixed ceiling replaces the
 /// default floor.
@@ -56,7 +43,7 @@ pub const ROOMY_STORAGE: &str = "max_stored_bytes = 1099511627776";
 /// reads the real data-directory filesystem, which a full host disk would
 /// turn into refused writes.
 pub fn app_state(config: ServerConfig) -> Result<AppState, Box<dyn std::error::Error>> {
-    AppState::new_with_free_space(config, Arc::new(RoomyDisk))
+    AppState::new_with_free_space(config, Arc::new(cyphr_storage::engine::FixedSpace::roomy()))
 }
 
 // ========================================================================

@@ -44,6 +44,27 @@ pub trait FreeSpaceSource: Send + Sync {
     fn read(&self) -> Result<FreeSpace, EngineError>;
 }
 
+/// A filesystem of a fixed size and free space: what a test or a bench
+/// reads in place of the machine's disk.
+#[derive(Debug, Clone, Copy)]
+pub struct FixedSpace(pub FreeSpace);
+
+impl FixedSpace {
+    /// A disk with room to spare: 1 TiB, half of it free.
+    pub fn roomy() -> Self {
+        Self(FreeSpace {
+            total: 1 << 40,
+            free: 1 << 39,
+        })
+    }
+}
+
+impl FreeSpaceSource for FixedSpace {
+    fn read(&self) -> Result<FreeSpace, EngineError> {
+        Ok(self.0)
+    }
+}
+
 /// The filesystem that holds a directory, read from the operating system.
 #[derive(Debug, Clone)]
 pub struct FilesystemSpace {

@@ -39,8 +39,8 @@ pub use branches::{
 use branches::{BranchStore, PairKept, Retained, held_of, in_error, stays_errored};
 use ceiling::Ceiling;
 pub use ceiling::{
-    DEFAULT_MIN_FREE_FRACTION, DEFAULT_RECHECK_EVERY_WRITES, FilesystemSpace, FreeSpace,
-    FreeSpaceSource,
+    DEFAULT_MIN_FREE_FRACTION, DEFAULT_RECHECK_EVERY_WRITES, FilesystemSpace, FixedSpace,
+    FreeSpace, FreeSpaceSource,
 };
 use cyphr::PrincipalGenesis;
 pub use cyphr::fork::{Assessment, Consensus, Contest, ForkPoint};
