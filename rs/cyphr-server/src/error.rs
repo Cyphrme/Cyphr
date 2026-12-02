@@ -208,6 +208,7 @@ impl AppError {
     /// - `Protocol` (any other wrapped [`cyphr::Error`]) → 422 Unprocessable Entity (valid JSON,
     ///   invalid protocol)
     /// - `InviteSpent` → 409 Conflict (the token was already spent)
+    /// - `DataActionsOff` → 501 Not Implemented (the server is set to take only the chain)
     /// - `ActionTooLarge` → 413 Payload Too Large (a data action over the per-action limit)
     /// - `Errored` → 423 Locked (the principal is in Error, SPEC 15.5: nothing but a fork
     ///   resolution is processed until it is resolved)
@@ -233,6 +234,8 @@ impl AppError {
             // A token is good for one admission: presenting it again
             // conflicts with the spend already recorded.
             EngineError::InviteSpent => Self::conflict(err.to_string()),
+            // A capability this server is configured not to offer.
+            EngineError::DataActionsOff => Self::not_implemented(err.to_string()),
             EngineError::ActionTooLarge { .. } => Self {
                 status: StatusCode::PAYLOAD_TOO_LARGE,
                 message: err.to_string(),
@@ -287,6 +290,7 @@ impl AppError {
             EngineError::BranchLimit { .. } => Some("branch_limit"),
             EngineError::StorageFull { .. } => Some("storage_full"),
             EngineError::InviteSpent => Some("invite_spent"),
+            EngineError::DataActionsOff => Some("data_actions_off"),
             EngineError::ActionTooLarge { .. } => Some("action_too_large"),
             EngineError::Errored { .. } => Some("errored"),
             EngineError::Protocol(cyphr::Error::Storage(_)) => None,

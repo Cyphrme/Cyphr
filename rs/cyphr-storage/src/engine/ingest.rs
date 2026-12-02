@@ -1015,6 +1015,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let canonical = canonical_bundle(bundle)?;
         let bundle = &canonical;
         let parent = pair.map(canonical_bundle).transpose()?;
+        self.refuse_unaccepted_actions(bundle)?;
         refuse_oversize_actions(bundle)?;
 
         let (genesis, canonical) = self
@@ -1961,6 +1962,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         aliases.into_iter().map(|a| self.named_lock(a)).collect()
     }
 }
+impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
+    /// Refuse a bundle carrying data actions when the engine takes only the
+    /// chain.
+    fn refuse_unaccepted_actions(&self, bundle: &WireBundle) -> Result<(), EngineError> {
+        if self.data_actions || bundle.actions.is_empty() {
+            Ok(())
+        } else {
+            Err(EngineError::DataActionsOff)
+        }
+    }
+}
+
 /// Refuse a bundle carrying a data action over [`MAX_ACTION_BYTES`].
 fn refuse_oversize_actions(bundle: &WireBundle) -> Result<(), EngineError> {
     match bundle

@@ -124,12 +124,14 @@ impl AppState {
         let indexer = FjallIndexer::open(&config.index_dir())?;
         let logs = cyphr_blob_fjall::EmlLogs::new(db)?;
         let engine = Arc::new(
-            StorageEngine::with_log_factory(blob_store, indexer, logs).with_storage_ceiling(
-                config
-                    .limits
-                    .max_stored_bytes
-                    .map(std::num::NonZeroU64::get),
-            ),
+            StorageEngine::with_log_factory(blob_store, indexer, logs)
+                .with_storage_ceiling(
+                    config
+                        .limits
+                        .max_stored_bytes
+                        .map(std::num::NonZeroU64::get),
+                )
+                .with_data_actions(config.accept_data_actions),
         );
 
         let identity = match &config.signing_key_path {

@@ -258,6 +258,12 @@ pub struct ServerConfig {
     #[serde(default)]
     pub gossip: GossipConfig,
 
+    /// Whether the server accepts data actions (SPEC 16: optional and
+    /// application-specific). Off, it takes only the chain and refuses a
+    /// bundle carrying an action with a named error. On by default.
+    #[serde(default = "default_accept_data_actions")]
+    pub accept_data_actions: bool,
+
     /// Server-side admission policy (the `[admission]` TOML table). Gates
     /// new-principal residency only; defaults to `Open` (permissionless).
     #[serde(default)]
@@ -592,10 +598,15 @@ impl Default for ServerConfig {
             session_ttl_secs: default_session_ttl_secs(),
             allow_cleartext_upstream: false,
             gossip: GossipConfig::default(),
+            accept_data_actions: default_accept_data_actions(),
             admission: AdmissionConfig::default(),
             limits: LimitsConfig::default(),
         }
     }
+}
+
+fn default_accept_data_actions() -> bool {
+    true
 }
 
 /// Log output format.
