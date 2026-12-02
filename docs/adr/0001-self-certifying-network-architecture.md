@@ -392,7 +392,7 @@ intent — the next implementation step, not a status claim.
    | G5  | Proof wire format undefined                                         | §4.4             |
    | G6  | Client proof generation obligation (SHOULD vs MUST)                 | —                |
 
-   These are forwarded to Zami for SPEC augmentation.
+   These are forwarded to the spec author for SPEC augmentation.
 
 ### Negative
 

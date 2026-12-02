@@ -62,12 +62,12 @@ inferable from SPEC.md at `be0663f`," not "implemented in `rs/` or
 - **Partly implemented:** the consensus states. `cyphr::fork::Consensus`
   has only `Active` and `Error` (`rs/cyphr/src/fork.rs:12`), and the
   storage engine reads it from the held commits
-  (`rs/cyphr-storage/src/engine/mod.rs:6275` (`assess`)). Pending, Resync, Offline,
+  (`assess` in `rs/cyphr-storage/src/engine/branches.rs`). Pending, Resync, Offline,
   Ignore and Client Mismatch have no counterpart: `git grep` over `rs/`
   finds no `ConsensusState`.
 - **Implemented:** retention of both branches of a fork. The engine keeps
   a verified rival as a retained branch (`retain_rival`,
-  `rs/cyphr-storage/src/engine/mod.rs:4873`; `list_branches`, `:6222`),
+  `rs/cyphr-storage/src/engine/branches.rs`; `list_branches`, same file),
   within caps, and `GET /branches` lists them.
 - **Implemented:** proof-of-error retention and service. A held rival is
   the proof of error, and `GET /evidence` serves each principal fork
