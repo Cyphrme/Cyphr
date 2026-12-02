@@ -2,20 +2,18 @@
 //!
 //! **Export layout.** One file per principal, `<n>.jsonl`: a header line
 //! `{"principal":"<id>"}`, then the chain as bundle lines (the push wire
-//! shape, [`cyphr_storage::export_commits`]). [`import`] reads the files
-//! back by submitting each line through the engine's admission path,
-//! which re-verifies every signature, so an export is re-pushed rather
-//! than trusted.
+//! shape, [`cyphr_storage::export_commits`]). A file is read back by
+//! submitting each line through the engine's admission path, which
+//! re-verifies every signature, so an export is re-pushed rather than
+//! trusted.
 
 use std::fmt;
 use std::path::Path;
 
 use cyphr::PrincipalGenesis;
-use cyphr_storage::CommitEntry;
 use cyphr_storage::engine::QuarantineReason;
 
 use super::{OpsError, PrincipalWalk, open};
-use crate::AppState;
 use crate::config::ServerConfig;
 
 /// Write every stored principal's chain under `out` (created if absent);
@@ -56,41 +54,6 @@ pub async fn export(config: &ServerConfig, out: &Path) -> Result<usize, OpsError
         written += 1;
     }
     Ok(written)
-}
-
-/// Submit every chain of an [`export`] directory to `state`; returns the
-/// principal ids read.
-pub async fn import(state: &AppState, dir: &Path) -> Result<Vec<PrincipalGenesis>, OpsError> {
-    let mut read = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(OpsError::io("reading", dir))? {
-        let path = entry.map_err(OpsError::io("reading", dir))?.path();
-        let text = std::fs::read_to_string(&path).map_err(OpsError::io("reading", &path))?;
-        let mut lines = text.lines();
-        let header: serde_json::Value = serde_json::from_str(lines.next().unwrap_or_default())
-            .map_err(OpsError::store("parsing an export header"))?;
-        let id: PrincipalGenesis = header["principal"]
-            .as_str()
-            .ok_or_else(|| {
-                OpsError::Refused(format!("{}: no principal in the header", path.display()))
-            })?
-            .parse()
-            .map_err(|e| {
-                OpsError::Refused(format!("{}: the header's principal: {e}", path.display()))
-            })?;
-        for line in lines {
-            let bundle = CommitEntry::from_json(line)
-                .map_err(OpsError::store("parsing a bundle line"))?
-                .bundle()
-                .map_err(OpsError::store("rebuilding a bundle"))?;
-            state
-                .engine
-                .submit_commit(&id, None, &bundle)
-                .await
-                .map_err(OpsError::store("importing a bundle"))?;
-        }
-        read.push(id);
-    }
-    Ok(read)
 }
 
 /// A chain (or manifest) the replay could not reproduce.

@@ -83,3 +83,41 @@ pub async fn tips(data: &Path) -> Vec<(cyphr::PrincipalGenesis, u64, String)> {
     out.sort();
     out
 }
+
+/// Submit every chain of an [`export`] directory to `state`; returns the
+/// principal ids read.
+pub async fn import(
+    state: &cyphr_server::AppState,
+    dir: &std::path::Path,
+) -> Result<Vec<cyphr::PrincipalGenesis>, String> {
+    let mut read = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("reading {}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| format!("reading {}: {e}", dir.display()))?.path();
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        let mut lines = text.lines();
+        let header: serde_json::Value = serde_json::from_str(lines.next().unwrap_or_default())
+            .map_err(|e| format!("parsing an export header: {e}"))?;
+        let id: cyphr::PrincipalGenesis = header["principal"]
+            .as_str()
+            .ok_or_else(|| {
+                format!("{}: no principal in the header", path.display())
+            })?
+            .parse()
+            .map_err(|e| {
+                format!("{}: the header's principal: {e}", path.display())
+            })?;
+        for line in lines {
+            let bundle = cyphr_storage::CommitEntry::from_json(line)
+                .map_err(|e| format!("parsing a bundle line: {e}"))?
+                .bundle()
+                .map_err(|e| format!("rebuilding a bundle: {e}"))?;
+            state
+                .engine
+                .submit_commit(&id, None, &bundle)
+                .await
+                .map_err(|e| format!("importing a bundle: {e}"))?;
+        }
+        read.push(id);
+    }
+    Ok(read)
+}
