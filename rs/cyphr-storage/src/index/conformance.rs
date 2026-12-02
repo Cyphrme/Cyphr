@@ -447,7 +447,7 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
 
     // Initially, blob is not indexed, key is not found
     assert!(!indexer.is_blob_indexed(&blob_hash).await.unwrap());
-    assert!(indexer.get_key("tmb123").await.unwrap().is_none());
+    assert!(!indexer.is_key_held("tmb123").await.unwrap());
     assert!(indexer.key_holders("tmb123").await.unwrap().is_empty());
 
     // Index the commit
@@ -458,8 +458,7 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
 
     // Now, blob is indexed, key is found
     assert!(indexer.is_blob_indexed(&blob_hash).await.unwrap());
-    let retrieved = indexer.get_key("tmb123").await.unwrap().unwrap();
-    assert_eq!(retrieved, key_info);
+    assert!(indexer.is_key_held("tmb123").await.unwrap());
     assert_eq!(
         indexer.key_holders("tmb123").await.unwrap(),
         vec![pid("alice")],
@@ -512,7 +511,7 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
 
     // After clear, blob is not indexed, key is not found, tip is None, chain is empty
     assert!(!indexer.is_blob_indexed(&blob_hash).await.unwrap());
-    assert!(indexer.get_key("tmb123").await.unwrap().is_none());
+    assert!(!indexer.is_key_held("tmb123").await.unwrap());
     assert!(indexer.key_holders("tmb123").await.unwrap().is_empty());
     assert!(indexer.get_tip(&pid("alice")).await.unwrap().is_none());
     assert!(

@@ -20,7 +20,7 @@ use cyphr::state::TaggedDigest;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, BlobStoreError};
 use cyphr_storage::index::{
     BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
-    IndexerWrite, PinRow, PositionRow, PrincipalSummary, PublicKeyInfo, ResyncRow, TipState,
+    IndexerWrite, PinRow, PositionRow, PrincipalSummary, ResyncRow, TipState,
 };
 
 /// Whether the stores are down: shared by every wrapper of one engine.
@@ -156,12 +156,9 @@ impl<I: Indexer> Indexer for Faulty<I> {
         }
     }
 
-    fn get_key(
-        &self,
-        t: &str,
-    ) -> impl Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send {
+    fn is_key_held(&self, t: &str) -> impl Future<Output = Result<bool, IndexerError>> + Send {
         let down = self.down();
-        let ahead = self.inner.get_key(t);
+        let ahead = self.inner.is_key_held(t);
         async move {
             if down {
                 return Err(IndexerError::Backend("injected fault".into()));

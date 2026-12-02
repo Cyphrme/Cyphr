@@ -324,9 +324,9 @@ impl Indexer for CIdx {
         self.0.is_blob_indexed(h).await
     }
 
-    async fn get_key(&self, t: &str) -> Result<Option<PublicKeyInfo>, IndexerError> {
-        let r = self.0.get_key(t).await?;
-        self.read(usize::from(r.is_some()));
+    async fn is_key_held(&self, t: &str) -> Result<bool, IndexerError> {
+        let r = self.0.is_key_held(t).await?;
+        self.read(usize::from(r));
         Ok(r)
     }
 

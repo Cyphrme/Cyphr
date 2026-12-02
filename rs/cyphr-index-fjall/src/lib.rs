@@ -63,8 +63,8 @@ use cyphr::state::TaggedDigest;
 use cyphr_storage::blob::Blake3Hash;
 use cyphr_storage::index::{
     BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
-    IndexerWrite, PinRow, PositionRow, PrincipalSummary, PublicKeyInfo, ResyncRow, TipState,
-    check_replacement, digest_entries, earlier, merge_holder,
+    IndexerWrite, PinRow, PositionRow, PrincipalSummary, ResyncRow, TipState, check_replacement,
+    digest_entries, earlier, merge_holder,
 };
 use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 
@@ -595,19 +595,16 @@ impl Indexer for FjallIndexer {
         }
     }
 
-    fn get_key(
+    fn is_key_held(
         &self,
         thumbprint: &str,
-    ) -> impl std::future::Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send {
+    ) -> impl std::future::Future<Output = Result<bool, IndexerError>> + Send {
         let prefix = key_prefix(thumbprint);
         let public_keys = self.public_keys.clone();
         async move {
-            tokio::task::spawn_blocking(move || match public_keys.prefix(&prefix).next() {
-                Some(guard) => Ok(Some(de(&guard.value().map_err(to_backend_err)?)?)),
-                None => Ok(None),
-            })
-            .await
-            .map_err(join_err)?
+            tokio::task::spawn_blocking(move || Ok(public_keys.prefix(&prefix).next().is_some()))
+                .await
+                .map_err(join_err)?
         }
     }
 

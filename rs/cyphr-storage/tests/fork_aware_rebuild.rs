@@ -523,7 +523,7 @@ mod eml {
     use cyphr::revoke::Cutoff;
     use cyphr_storage::index::{
         CommitRef, Death, DeriveToken as Tok, EntityRef, IndexableCommit, Indexer, IndexerError,
-        IndexerWrite, PrincipalSummary, PublicKeyInfo, TipState,
+        IndexerWrite, PrincipalSummary, TipState,
     };
 
     type R<T> = Result<T, IndexerError>;
@@ -547,7 +547,7 @@ mod eml {
             get_commit_chain(&self, id: &Pg, a: Option<u64>, b: Option<u64>) -> R<Vec<CommitRef>>;
             resolve_digest(&self, d: &cyphr::state::TaggedDigest) -> R<Option<EntityRef>>;
             is_blob_indexed(&self, h: &Blake3Hash) -> R<bool>;
-            get_key(&self, t: &str) -> R<Option<PublicKeyInfo>>;
+            is_key_held(&self, t: &str) -> R<bool>;
             key_holders(&self, t: &str) -> R<Vec<Pg>>;
             principals_after(&self, c: Option<&Pg>, n: usize) -> R<Vec<PrincipalSummary>>;
             branches(&self, id: &Pg) -> R<Vec<cyphr_storage::index::BranchRow>>;

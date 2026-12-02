@@ -34,7 +34,7 @@ use cyphr_storage::blob::{Blake3Hash, MemoryBlobStore};
 use cyphr_storage::engine::{EngineError, QuarantineReason, StorageEngine, genesis_principal_id};
 use cyphr_storage::index::{
     CommitRef, DeriveToken, EntityRef, IndexableCommit, IndexableCoz, Indexer, IndexerError,
-    IndexerWrite, MemoryIndexer, PrincipalSummary, PublicKeyInfo, TipState,
+    IndexerWrite, MemoryIndexer, PrincipalSummary, TipState,
 };
 use proptest::prelude::*;
 
@@ -713,11 +713,11 @@ impl Indexer for TipFailsAfterStore {
         self.inner.is_blob_indexed(hash)
     }
 
-    fn get_key(
+    fn is_key_held(
         &self,
         thumbprint: &str,
-    ) -> impl Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send {
-        self.inner.get_key(thumbprint)
+    ) -> impl Future<Output = Result<bool, IndexerError>> + Send {
+        self.inner.is_key_held(thumbprint)
     }
 
     fn key_holders(

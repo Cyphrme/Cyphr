@@ -202,17 +202,20 @@ impl Indexer for MemoryIndexer {
         }
     }
 
-    fn get_key(
+    fn is_key_held(
         &self,
         thumbprint: &str,
-    ) -> impl std::future::Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send {
+    ) -> impl std::future::Future<Output = Result<bool, IndexerError>> + Send {
         let thumbprint = thumbprint.to_string();
         async move {
             let state = self
                 .state
                 .read()
                 .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-            Ok(state.public_keys.get(&thumbprint).cloned())
+            Ok(state
+                .key_holders
+                .get(&thumbprint)
+                .is_some_and(|held| !held.is_empty()))
         }
     }
 
