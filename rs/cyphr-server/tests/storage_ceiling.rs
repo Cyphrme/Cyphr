@@ -21,7 +21,10 @@ fn state_over(dir: &std::path::Path, ceiling: Option<u64>) -> Arc<AppState> {
         ..Default::default()
     };
     config.limits.max_stored_bytes = ceiling.and_then(std::num::NonZeroU64::new);
-    Arc::new(AppState::new(config).expect("state"))
+    // A disk with room, so the default floor does not depend on the host.
+    Arc::new(
+        AppState::new_with_free_space(config, Arc::new(Disk { free: TOTAL / 2 })).expect("state"),
+    )
 }
 
 /// Claim: over a ceiling a push is refused 507 and adds nothing; with no

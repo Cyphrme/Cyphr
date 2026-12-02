@@ -133,12 +133,25 @@ impl AppState {
     /// successfully or construction fails -- a configured-but-broken key
     /// is a startup error, not a silent fallback to no identity.
     pub fn new(config: config::ServerConfig) -> Result<Self, Box<dyn std::error::Error>> {
+        let source = Arc::new(cyphr_storage::engine::FilesystemSpace::new(
+            &config.data_dir,
+        ));
+        Self::new_with_free_space(config, source)
+    }
+
+    /// [`Self::new`] reading free space from `source` instead of the
+    /// data directory's filesystem.
+    pub fn new_with_free_space(
+        config: config::ServerConfig,
+        source: Arc<dyn cyphr_storage::engine::FreeSpaceSource>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let db = fjall::Database::builder(config.blobs_dir()).open()?;
         let blob_store = FjallBlobStore::from_database(db.clone())?;
         let indexer = FjallIndexer::open(&config.index_dir())?;
         let logs = cyphr_blob_fjall::EmlLogs::new(db)?;
         let engine = Arc::new(
             StorageEngine::with_log_factory(blob_store, indexer, logs)
+                .with_default_free_space_floor(source)
                 .with_storage_ceiling(
                     config
                         .limits

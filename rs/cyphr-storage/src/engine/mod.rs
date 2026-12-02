@@ -38,6 +38,10 @@ pub use branches::{
 };
 use branches::{BranchStore, PairKept, Retained, held_of, in_error, stays_errored};
 use ceiling::Ceiling;
+pub use ceiling::{
+    DEFAULT_MIN_FREE_FRACTION, DEFAULT_RECHECK_EVERY_WRITES, FilesystemSpace, FreeSpace,
+    FreeSpaceSource,
+};
 use cyphr::PrincipalGenesis;
 pub use cyphr::fork::{Assessment, Consensus, Contest, ForkPoint};
 use cyphr::fork::{Held, assessed_from, assessment};
@@ -284,7 +288,8 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// Bytes the blob store holds, as this engine counts them: set by the
     /// rebuild scan, grown by each new blob it writes.
     stored_bytes: std::sync::atomic::AtomicU64,
-    /// The most bytes a write may leave stored; none by default.
+    /// When a write is refused for want of room: a fixed figure or a
+    /// free-space floor; neither until one is set.
     ceiling: Ceiling,
     /// Whether a bundle carrying data actions is accepted
     /// ([`Self::with_data_actions`]).
@@ -386,33 +391,38 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self
     }
 
-    /// Refuse a write that would take the stored bytes past `fraction`
-    /// (0 through 1) of the filesystem holding `dir`, the data directory.
-    /// The filesystem's size is read now and again every `every_writes`
-    /// writes. A fixed ceiling ([`Self::with_storage_ceiling`]) overrides
-    /// it, whichever is set first. Otherwise as
-    /// [`Self::with_storage_ceiling`].
+    /// Refuse a write that would leave less than `min_free_fraction` (0
+    /// through 1) of the filesystem `source` reads free
+    /// ([`EngineError::StorageFull`]). The source is read now and again every
+    /// `every_writes` writes, so the store can overshoot the floor by what
+    /// the writes between reads add. A fixed ceiling
+    /// ([`Self::with_storage_ceiling`]) overrides it, whichever is set first.
     #[must_use]
-    pub fn with_fraction_ceiling(
+    pub fn with_free_space_floor(
         mut self,
-        dir: &std::path::Path,
-        fraction: f64,
+        source: Arc<dyn FreeSpaceSource>,
+        min_free_fraction: f64,
         every_writes: u32,
     ) -> Self {
-        self.ceiling.set_fraction(dir, fraction, every_writes);
+        self.ceiling
+            .set_floor(source, min_free_fraction, every_writes);
         self
     }
 
-    /// The ceiling in force as last read, in bytes; `None` for no ceiling.
-    pub fn ceiling_bytes(&self) -> Option<u64> {
-        self.ceiling.bytes()
+    /// [`Self::with_free_space_floor`] with [`DEFAULT_MIN_FREE_FRACTION`]
+    /// read every [`DEFAULT_RECHECK_EVERY_WRITES`] writes.
+    #[must_use]
+    pub fn with_default_free_space_floor(self, source: Arc<dyn FreeSpaceSource>) -> Self {
+        self.with_free_space_floor(
+            source,
+            DEFAULT_MIN_FREE_FRACTION,
+            DEFAULT_RECHECK_EVERY_WRITES,
+        )
     }
 
-    /// How often the engine has read the filesystem for a fraction
-    /// ceiling.
-    #[cfg(any(test, feature = "test-utils"))]
-    pub fn filesystem_reads(&self) -> u64 {
-        self.ceiling.reads()
+    /// The free-space floor's fraction and re-read interval, if one is set.
+    pub fn free_space_floor(&self) -> Option<(f64, u32)> {
+        self.ceiling.floor()
     }
 
     /// Read the time a write is received from `clock` instead of the system
@@ -459,21 +469,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// Refuse before anything is written when `incoming` more bytes would
-    /// pass the ceiling. An upper bound: a blob already held adds nothing,
+    /// pass the ceiling or the floor. An upper bound: a blob already held adds nothing,
     /// which this does not credit.
     pub(super) fn ensure_room(&self, incoming: u64) -> Result<(), EngineError> {
-        let Some(ceiling) = self.ceiling.for_write()? else {
-            return Ok(());
-        };
-        let stored = self.stored_bytes();
-        if stored.saturating_add(incoming) > ceiling {
-            return Err(EngineError::StorageFull {
-                ceiling,
-                stored,
-                incoming,
-            });
-        }
-        Ok(())
+        self.ceiling.admit(self.stored_bytes(), incoming)
     }
 
     /// `put`, counting the bytes of a blob the store did not hold.
