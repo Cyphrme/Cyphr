@@ -190,8 +190,11 @@ Procedure when a contradiction surfaces during any work:
   every verdict reports; that is an admission, not a defect to hide. A
   hardware claim counts as backed only where an attestation supports it,
   and each key slot records whether it is securely shreddable so the
-  claim stays falsifiable. Grounding: forge issue #201. Signpost: any
-  verdict or label stronger than its evidence.
+  claim stays falsifiable. Custody reporting and the per-slot shred flag
+  apply once the keychain (R14) lands; until then every key is a
+  software-held file (the CLI keystore, the server's key file) and is
+  reported as such. Grounding: forge issue #201. Signpost: any verdict or
+  label stronger than its evidence.
 - **R10 — Append-only keychain and principal chain.** Keys are
   destroyed; entries are never deleted. Removals and retirements are new
   entries. Retiring a device is the same as losing one: a removal entry
@@ -227,7 +230,7 @@ Procedure when a contradiction surfaces during any work:
   meaningful scenarios from end to end are what the protocol needs).
   Signpost: a test whose failing state you cannot describe, or a unit test
   with no stated reason.
-- **R14 — Keychain direction.** Keys live in hardware wherever it is
+- **R14 — Keychain direction (planned, post-MVP).** Keys live in hardware wherever it is
   available (Secure Enclave, TPM 2.0, PKCS#11 tokens) by default, and the
   keychain holds any Coz algorithm a backend can hold, each backend
   reporting what it supports. The fallback for hosts without hardware is
@@ -242,7 +245,8 @@ Procedure when a contradiction surfaces during any work:
   to follow when it is). Grounding: forge issue Cyphrme/Cyphr#201 (design
   and requirements); the Coz encryption proposal Cyphrme/Coz#41 (entry
   format). Signpost: a keystore design that makes private-key bytes
-  reachable to Cyphr code, or hard-codes one root type.
+  reachable to Cyphr code, or hard-codes one root type. Nothing here is
+  built: today all keys are software-held files.
 
 ## Invariants
 
@@ -301,13 +305,13 @@ resolved unilaterally.
   that is a storage bug, not a spec gap (the spec author's answer, closed
   PR #39; tenets in `docs/AGENTS.md`). Fix: retain order at ingest,
   verify against `arrow` on replay, error on absent order, delete the
-  permutation search (`rs/cyphr-storage/src/engine/mod.rs`). Sequential
+  permutation search (`rs/cyphr-storage/src/engine/ingest.rs`). Sequential
   visibility within a commit is ratified (`docs/AGENTS.md`
   two-authorization-contexts tenet), and per-mutation `pre` in signed pays
   is a rejected old draft slated for removal (`rs/AGENTS.md` traps).
 - **U2 — Live-principal concurrency.** The rule is one writer per
   principal log. Inside one process the engine enforces it with a lock
-  per principal (`principal_locks` in `rs/cyphr-storage/src/engine/mod.rs`):
+  per principal (`PrincipalLocks` in `rs/cyphr-storage/src/engine/ingest.rs`):
   writers to the same principal queue, writers to different principals do
   not contend. A second process on the same data directory is refused by
   the store's exclusive lock; the cross-process per-principal lease
@@ -315,7 +319,7 @@ resolved unilaterally.
   behind that principal's lock. Grounding: the same file. Signpost: a
   requirement for more than one server process on one data directory.
 - **U3 — Replay cost: RESOLVED for the write path.** The engine keeps each
-  principal's verified state between uses (`Kept` in the same file) and
+  principal's verified state between uses (`Kept` in `rs/cyphr-storage/src/engine/kept.rs`) and
   checks only what arrives, so a write no longer replays full history on
   every push; losing the kept state costs one replay (I1). Commit logs
   share one fixed keyspace triplet scoped by principal and generation, so
@@ -384,6 +388,40 @@ resolved unilaterally.
   Error; the forge issue #200 text fixes and the "active by position"
   sentence; moving timestamp monotonicity into §4; the semantics of §7.6
   reuse. Signpost: the author's answer on the `zami` branch PR.
+- **U12 — Waiting on the SPEC author: forge issue #220.** Open, with
+  eight comments from this side and no reply from the author as of
+  2026-12-02. Until he answers, the behavior below is deliberate and
+  provisional, and no digest or acceptance rule it touches is final.
+  Asked in the body: whether the roots' children are sorted or kept in
+  formula order and whether a leaf from another algorithm stays null in a
+  variant tree (changes every PR digest); whether a Level 2 key
+  replacement carries a commit (we make it unreachable); whether a
+  verifier accepts a bare digest `id` as well as the labelled form (we
+  refuse the bare form); and whether any key may revoke another (§3.3)
+  or only the key itself (§6.4) (we accept only the self-signed form).
+  Asked in the comments: the last-key and revoke cases, namely when an
+  action counts as "signed after" a removal, whether a data action by a
+  self-revoked key that reaches a witness after its revoke is refused
+  whatever `now` it carries, how a key deleted by another key earlier in
+  a commit may still sign that commit, and whether a proof of possession
+  first received after a revoke of its signer is refused whatever date it
+  carries (the known limits record what the code does today); how several cozies make a commit
+  transaction (§4.3) and whether a commit with no mutations is valid
+  (§3.7.5); what "latest `now`" means across forks and whether data
+  actions count toward it (§15.9); which value is the PG when keys are
+  added before `principal/create`; which `typ` the bearer token carries
+  (we keep `cyphr.me/user/login/bearer/create`); and whether nonces are
+  meant to give cross-site unlinkability at login (we document that
+  accounts correlate). We announced, with no answer needed, that a key
+  deleting itself signs nothing after that coz, so a last key ends only
+  by a naked revoke, and that we follow §11.2's table rather than its
+  Nuked prose. Grounding: forge issue #220. Signpost: the author's answer
+  on #220 or on the `zami` branch PR.
+- **U13 — Post-MVP SPEC scope.** The explicit fork transaction (§11.5.2)
+  and checkpoints (§8.3) are not built and are out of scope for the MVP;
+  the SPEC's order-unknown error is dropped because the wire format
+  always carries order, so no input reaches it. Grounding: maintainer decision.
+  Signpost: a requirement for either feature.
 
 ## Spec Pointers
 

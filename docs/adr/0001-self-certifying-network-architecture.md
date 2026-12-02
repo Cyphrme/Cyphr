@@ -171,7 +171,7 @@ reinforces it and adds two supplementary terms for the proof boundary:
 | Role          | Definition                                                                                                                                                              | Source             |
 | :------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------- |
 | **Principal** | The identity itself — the cryptographic state tree rooted at PG. Sole source of truth for its own state.                                                                | SPEC §2.2.1        |
-| **Witness**   | An infrastructure node that stores, verifies, and propagates principal state. Zero cryptographic authority. May hold partial history.                                   | SPEC §2.2.11       |
+| **Witness**   | An infrastructure server that stores, verifies, and propagates principal state. Zero cryptographic authority. May hold partial history.                                 | SPEC §2.2.11       |
 | **Oracle**    | A witness with delegated trust — the client trusts the oracle to have correctly processed commits it hasn't verified itself. Trust is explicitly granted, not inherent. | SPEC §2.2.11       |
 | **Prover**    | The entity that generates MALT proofs. Typically the principal (on push) or a fat witness (on sync). Requires access to the tree's leaf data.                           | Adopted (this ADR) |
 | **Verifier**  | The entity that checks MALT proofs against stored trust anchors. Requires only roots + proof paths. Any witness can be a verifier.                                      | Adopted (this ADR) |
@@ -394,7 +394,7 @@ intent — the next implementation step, not a status claim.
    | G5  | Proof wire format undefined                                         | §4.4             |
    | G6  | Client proof generation obligation (SHOULD vs MUST)                 | —                |
 
-   These are forwarded to Zami for SPEC augmentation.
+   These are forwarded to the spec author for SPEC augmentation.
 
 ### Negative
 

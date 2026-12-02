@@ -94,26 +94,18 @@ without padding over raw key bytes:
 }
 ```
 
-Generate one with Node:
+Generate one with the server itself:
 
-```js
-const crypto = require("crypto");
-const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
-console.log(
-  JSON.stringify({
-    v: 1,
-    alg: "Ed25519",
-    pub_key: publicKey
-      .export({ format: "der", type: "spki" })
-      .subarray(12)
-      .toString("base64url"),
-    prv_key: privateKey
-      .export({ format: "der", type: "pkcs8" })
-      .subarray(16)
-      .toString("base64url"),
-  }),
-);
+```sh
+cyphr-server key generate --out ./signing-key.json
 ```
+
+```
+wrote ./signing-key.json
+```
+
+It writes an Ed25519 key file readable only by its owner and refuses to
+overwrite a file that exists.
 
 A configured-but-broken key path is a startup failure, not a quiet
 downgrade to keyless. That is deliberate: a server that silently ran
@@ -144,7 +136,7 @@ override them. Pass `--config` explicitly in anything you automate.
 | `audience`                 | `--audience`                                    | `CYPHR_AUDIENCE`                 | The name clients must sign into. Absent means logins are refused.                                                                                                                                                                                          |
 | `mode`                     | `--mode`                                        | `CYPHR_MODE`                     | `service` (accepts principals' writes; the default) or `witness` (refuses writes, keeps copies and follows its peers).                                                                                                                                     |
 | `log_format`               | `--log-format`                                  | `CYPHR_LOG_FORMAT`               | `pretty` for a terminal, `json` for a log pipeline.                                                                                                                                                                                                        |
-| `session_ttl_secs`         | `--session-ttl-secs`                            | `CYPHR_SESSION_TTL_SECS`         | Lifetime of a login session's bearer token, in seconds. Default 900 (15 minutes), clamped to `1..=3600`. A session is never extended; the user signs in again.                                                                                             |
+| `session_ttl_secs`         | `--session-ttl-secs`                            | `CYPHR_SESSION_TTL_SECS`         | Lifetime of a login session's bearer token, in seconds. Default 900 (15 minutes), a value outside `1..=3600` is refused at startup. A session is never extended; the user signs in again.                                                                  |
 | `allow_cleartext_upstream` | `--allow-cleartext-upstream`                    | `CYPHR_ALLOW_CLEARTEXT_UPSTREAM` | Lets the server dial a non-loopback upstream (a witness's authority, a gossip peer) over plain `http://`. Off by default, because a tip report or a patch could be rewritten in transit; `https://` and loopback never need it.                            |
 | `[gossip] peers`           | `--gossip-peer` (repeatable or comma-separated) | `CYPHR_GOSSIP_PEERS`             | The peers to pull from, each a base URL or, in TOML, a `{ url, pg }` table. The `pg` is the peer's server principal, so its signed tip reports are checked against that chain; it is **TOML only**. Empty keeps gossip off. A flag replaces the TOML list. |
 | `[gossip] interval_secs`   | `--gossip-interval-secs`                        | `CYPHR_GOSSIP_INTERVAL_SECS`     | Seconds between gossip rounds. Default 60. Every round makes a request per peer, so a short interval costs requests even when nothing changed.                                                                                                             |
@@ -285,8 +277,10 @@ makes a rebuild survivable.
 **The audience is separate from the key and equally required for login.**
 Every login signature names the service the user believes they are signing
 in to, and the server rejects anything naming something else. A keyed
-server with no `--audience` still hands out challenges but fails every
-login with a `500`. Configure both or neither.
+server with no `--audience` cannot bind a login to a service, so
+`POST /auth/challenge` and `POST /auth/login` both answer `501` ("this server
+has no configured audience; login is not offered"). Configure both or
+neither.
 
 Pick the host your users' clients actually address — `login.example.com`,
 not `Example Inc`.
@@ -428,7 +422,7 @@ command below:
 ERROR cyphr_server: server exited with error error=FjallError: Locked
 ```
 
-Four commands work on the data directory of a **stopped** server:
+Five commands work on the data directory of a **stopped** server:
 
 - `cyphr-server backup <dest>` copies `record/` to a directory that does not
   exist yet. It leaves `index/` behind, since that is derived, and it never
@@ -443,6 +437,8 @@ Four commands work on the data directory of a **stopped** server:
 - `cyphr-server verify-all` replays every stored chain from the blob store,
   exits non-zero and names each chain that fails, and rebuilds the index
   from the replay.
+- `cyphr-server unpin <url>` forgets the pin of a gossip peer; see "Peers are
+  pinned on first use" below.
 
 ```sh
 cyphr-server backup ./bk1 --data-dir ./data --signing-key-path ./signing-key.json
@@ -472,7 +468,7 @@ cyphr-server verify-all --data-dir ./data
 2 principal(s) replayed, 0 failure(s)
 ```
 
-There is no online backup: all four need the server stopped, so a
+There is no online backup: all five need the server stopped, so a
 consistent backup means stopping it, running `backup`, and starting it
 again. Say that out loud when you plan your maintenance window, because it
 is the one operation that needs downtime. The invite tokens file is not
@@ -673,7 +669,7 @@ with an `error` and a `now` and no `limit_bytes` field. Same code, same
 cap, one field short. Most clients send `Content-Length`, so this is the
 uncommon path — but do not key a client on that field always being there.
 
-**Commit quota**, per principal:
+**Write quota**, per principal:
 
 ```json
 {
@@ -687,9 +683,13 @@ uncommon path — but do not key a client on that field always being there.
 ```
 
 `402` — an unusual code, chosen so it is distinguishable from the other
-refusals in a log. The default is 1,000,000 commits, high enough to bound
-runaway growth without touching real use. It reads durable commit count, so
-garbage pushes that never commit cannot inflate it. Concurrent pushes from
+refusals in a log. The unit is one stored write: a commit, or one action
+bundle. A commit counts once however many transactions it holds, and a bundle
+counts once however many actions it holds. The default is 1,000,000, high
+enough to bound runaway growth without touching real use. It reads the
+durable count of stored writes, so garbage pushes that store nothing cannot
+inflate it. If the store cannot be read, the write is refused with `503`,
+never counted as zero. Concurrent pushes from
 one principal can overshoot the cap by the in-flight burst; the fence bounds
 growth, it does not enforce an exact ceiling.
 
@@ -703,7 +703,7 @@ monitoring; it is covered below.
 ## TLS and reverse proxies
 
 There is no TLS in the server itself -- no certificate configuration, and
-`axum::serve` runs on a bare `TcpListener`. A real deployment terminates TLS
+the HTTP listener is a bare `TcpListener`. A real deployment terminates TLS
 in front of it, in nginx, Caddy, an ALB, or similar, and forwards plain HTTP
 to `cyphr-server`.
 
@@ -718,6 +718,14 @@ are invisible to request logging at any level, as covered above -- no
 traffic, not for a single client, and count them at the proxy: it is the
 one component in front of the server that actually sees the status codes
 returned.
+
+**Probes share that bucket.** `GET /healthz` and `GET /metrics` are held by
+the per-IP fence alone: they spend no `read` allowance, but they are refused
+with `429` once the per-IP bucket for their peer address is empty. A monitor
+that reaches the server through the proxy shares the proxy's bucket with every
+client, so a flood of ordinary requests can blind it. Nothing exempts a probe
+from the per-IP fence, and the server has no setting that names a trusted
+proxy; where that matters, watch the proxy's own health check as well.
 
 ## Witness mode
 
@@ -839,6 +847,50 @@ the payload above, because witness mode decides the tier before it looks
 at any key. Clients get signatures with no published key to check them
 against. Run witnesses keyless and let clients that need a verifiable
 receipt ask a keyed peer.
+
+### Peers are pinned on first use
+
+Every gossip peer, on a witness or a service, is pinned the first time it
+answers. The server asks the peer's `GET /server` which principal it is,
+checks the answer is signed by a key of that principal's own chain, and
+records the principal's genesis under the peer's URL. From then on that URL
+must answer as the same principal. The pin is the genesis, not a key, so the
+peer rotating its signing key changes nothing.
+
+Two consequences follow.
+
+- **A peer must be a keyed server.** A keyless peer's `/server` carries no
+  signed statement, so there is no principal to pin: the peer is refused for
+  the round, and the log carries an `ERROR` line `gossip: peer refused for the
+round` naming the URL and `answered /server without a signed statement`.
+- **A changed identity is refused, never re-pinned.** If the URL later
+  answers as another principal (a rebuilt peer with a new key file, or a
+  different machine behind the same address), every round logs `peer <url> is
+not the principal pinned for it: pinned <old pg>, offered <new pg>`, and
+  nothing is taken from it. The server does not decide which is right. Decide
+  that out of band; if the new principal is the one you mean to follow, stop
+  the server and forget the old pin:
+
+  ```sh
+  cyphr-server unpin http://127.0.0.1:3000 --data-dir ./data
+  ```
+
+  ```
+  unpinned http://127.0.0.1:3000
+  ```
+
+  The URL must be written exactly as it is configured. The next round pins
+  whatever answers there. Unpinning a URL that was never pinned changes
+  nothing.
+
+The `cyphr` CLI's verifier (`verify`, `watch`, `audit`) pins peers the same
+way, and `cyphr unpin --peer <url>` is its counterpart. Its pins live in the
+store it was pointed at, and they and the revokes it has noted are shared by
+every process that uses that store. A revoke that one process notes reaches
+another at the other's next refresh, when it reloads the store's cutoffs. Until
+then the second process still accepts the key, so several processes on one
+verifier store each have a deployment window of up to one refresh interval in
+which a freshly revoked key is still accepted there.
 
 ## The key death-set
 

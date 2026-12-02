@@ -477,7 +477,7 @@ Query: `tmbs` (string, required): comma-separated base64url thumbprints, at
 most 128; empty elements are ignored.
 
 **200**, always `unsigned`: `{"revoked": [<envelope>, …]}`. Each element is
-the stored self-signed `{pay, sig, key}`; a key with no revoke on record is
+the stored self-signed `{pay, sig, keys: [{alg, pub}]}`; a key with no revoke on record is
 absent from the list. The reader re-verifies each element
 (`cyphr_net::verify_naked_revoke`); the server is a mirror, not the
 authority.
@@ -708,13 +708,13 @@ server verifies it against the disclosed key (no principal load, no chain
 replay), records it in the engine and the death set, and refuses the key
 globally thereafter. It names no principal and touches no chain.
 
-Body: JSON `{pay, sig, key}`.
+Body: JSON `{pay, sig, keys: [{alg, pub}]}`.
 
-| Field | Type         | Meaning                                                                                                    |
-| :---- | :----------- | :--------------------------------------------------------------------------------------------------------- |
-| `pay` | object       | The `key/revoke` payload, signed verbatim (`typ` `cyphr.me/cyphr/key/revoke`, `tmb`, `rvk`, `alg`, `now`). |
-| `sig` | string       | Detached signature over `pay`, base64url.                                                                  |
-| `key` | `{alg, pub}` | The disclosed public key (`pub` base64url). Required.                                                      |
+| Field  | Type           | Meaning                                                                                                    |
+| :----- | :------------- | :--------------------------------------------------------------------------------------------------------- |
+| `pay`  | object         | The `key/revoke` payload, signed verbatim (`typ` `cyphr.me/cyphr/key/revoke`, `tmb`, `rvk`, `alg`, `now`). |
+| `sig`  | string         | Detached signature over `pay`, base64url.                                                                  |
+| `keys` | `[{alg, pub}]` | Exactly one disclosed public key (`pub` base64url). Required; the retired field `key` is refused.          |
 
 **200**, always `unsigned` (the death record is server-local truth, not a
 trust object a client replays):
@@ -727,12 +727,12 @@ trust object a client replays):
 }
 ```
 
-| Status | When                                                                                                                                                                 |
-| :----- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `400`  | Body not JSON of the expected shape; `key` missing; malformed payload, bad `rvk`, oversize payload, wrong `typ`, or a disclosed key that does not hash to its `tmb`. |
-| `401`  | The signature does not verify against the disclosed key.                                                                                                             |
-| `500`  | The observation store failed, or the engine's record sync failed (every later write then answers `500` until restart).                                               |
-| `507`  | The death set is at its ceiling (`[limits] max_dead_keys`) and no stored principal holds the key. A revoke of a held key is still recorded.                          |
+| Status | When                                                                                                                                                                                         |
+| :----- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | Body not JSON of the expected shape; `keys` missing or not exactly one key; malformed payload, bad `rvk`, oversize payload, wrong `typ`, or a disclosed key that does not hash to its `tmb`. |
+| `401`  | The signature does not verify against the disclosed key.                                                                                                                                     |
+| `500`  | The observation store failed, or the engine's record sync failed (every later write then answers `500` until restart).                                                                       |
+| `507`  | The death set is at its ceiling (`[limits] max_dead_keys`) and no stored principal holds the key. A revoke of a held key is still recorded.                                                  |
 
 Engine refusals while recording map as in "Engine error mapping".
 
@@ -853,7 +853,7 @@ Timestamp flow: `now` must be within 60 seconds of server time.
 
 **200:** payload `{"token": "<signed coz>"}`, `unsigned`. The token carries
 the permissions the service's login policy returns (none by default), names the principal (`pg`) and the login key, and expires after
-`session_ttl_secs` (clamped to 1 through 3600 seconds). Over Noise it is
+`session_ttl_secs` (1 through 3600 seconds; a value outside that range is refused when the server starts). Over Noise it is
 bound to that session's handshake hash; over HTTP it is bound to the key.
 
 | Status | When                                                                                                                                                                                                                                                                                                    |
@@ -890,7 +890,7 @@ credential; no header is read.
   "v": 1,
   "payload": {
     "pg": "<PG, labelled>",
-    "key": "<login key tmb>",
+    "tmb": "<login key tmb>",
     "binding": "key",
     "exp": 1700000900
   },

@@ -119,9 +119,10 @@ Any docket shortfall a fixture reveals is filed upstream against
 Two static sites built with **sukr** (https://sukr.io), deployed via
 Netlify; each site's `netlify.toml` is the build authority:
 
-- `sites/docs/` → docs.cyphr.me. **Injects `/SPEC.md` at build time**
-  (prepends front matter, writes `content/specification.md`) — the spec
-  page is generated, never edited in `content/`.
+- `sites/docs/` → docs.cyphr.me. **Fetches the spec author's
+  `SPEC.md` at a pinned commit at build time** (`netlify.toml`; prepends front
+  matter, writes `content/specification.md`), not the in-tree reference copy —
+  the spec page is generated, never edited in `content/`.
 - `sites/blog/` → the blog; posts live in `content/posts/`.
 - `sites/theme/` — shared CSS copied into each site's `public/theme/` at
   build; edit theme here, not per-site.
@@ -186,7 +187,7 @@ SPEC.md change:
 - **Obfuscation-by-digest is an intentional privacy property.** That
   reconstructing undisclosed information from digests is O(n!)-hard is the
   design working, not a smell or a DoS vector — the spec directs clients
-  to error (`TRANSACTION_ORDER_UNKNOWN`) rather than search. Nobody is
+  to error rather than search (SPEC's order-unknown error, which this implementation does not carry because its wire format always carries order). Nobody is
   obligated to brute-force; an implementation that does so volunteered.
 - **Succinctness is heavily weighted.** Do not propose new signed fields
   when an existing digest already commits to the data. Redundant fields in

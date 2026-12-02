@@ -97,11 +97,9 @@ bearer tokens already apply.
   `sr`, `ar` and `cr` are tagged digest strings when present and MAY
   instead be JSON `null`. `cr` (the Commit Root) is `null` for a
   genesis-stage report: a principal that is key-established but has not
-  yet finalized a data commit has no commit root to attest. `ar` (the Auth
-  Root) is `null` for a Dead principal (SPEC §11: every key revoked or
-  deleted), which has no key tree left to root, unless a nonce remains
-  (SPEC §3.7, §10.2); its `sr` (the State Root) is then the Data Root
-  alone, or `null` when the principal holds no data. `null` means ABSENCE,
+  yet finalized a data commit has no commit root to attest. `sr` and `ar` are `null` only for a state that has no such root; a
+  Dead principal is not one, because a revoked key stays in the key tree
+  (SPEC §6.4), so its `ar` is a tagged digest. `null` means ABSENCE,
   not an unknown value or an error -- a verifier MUST accept it as "no
   such root," never refuse the receipt over it. A claim that omits `sr`,
   `ar` or `cr` altogether is malformed, not an absent root, and the
@@ -114,9 +112,7 @@ bearer tokens already apply.
   `rs/cyphr-server/tests/receipts.rs`'s
   `commit_receipt_with_sentinel_empty_cr_signs_typed_absence_not_empty_string`
   and `rs/cyphr-server/tests/receipt_typed_domain.rs`'s
-  `genesis_commit_root_is_accepted`; the Dead-principal case by
-  `rs/cyphr-server/tests/dead_attestation.rs`'s
-  `dying_commit_push_and_tip_attest_absent_roots_as_null` and
+  `genesis_commit_root_is_accepted`; the typed-absence encoding by
   `receipt_typed_domain.rs`'s
   `null_sr_and_ar_are_absent_roots_but_a_missing_field_is_malformed`.
 
@@ -318,10 +314,9 @@ valid resolution abandoned (SPEC 15.8: "the abandoned branch's
 transactions become permanently invalid"), read from the forks the
 witness holds for the principal.
 
-Implemented in `rs/cyphr-server/src/receipt.rs`'s
-`EquivocationVerdict` and `check_equivocation`; the arms are covered by
-`rs/cyphr-server/tests/equivocation.rs` and, for the resolved fork,
-`rs/cyphr-server/tests/equivocation_resolved.rs`.
+Not implemented: no code compares two loose tip reports, and no test pins
+these arms. The predicate is the specified check, written for a verifier to
+run on bytes it retained.
 
 ### What a verifier retains
 
@@ -351,8 +346,8 @@ tip report (`/tip`) making conflicting claims about the same
 two `typ` constants requires deciding which claims are even
 comparable between the two schemas (a tip report carries
 `commit_count`/`last_updated`; a commit receipt does not), which this
-document does not settle. `check_equivocation` rejects a mixed-`typ`
-pair outright rather than attempting a partial comparison.
+document does not settle. The predicate rejects a mixed-`typ` pair
+outright rather than attempting a partial comparison.
 
 ## Roadmap: not built here
 
