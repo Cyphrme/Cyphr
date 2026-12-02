@@ -390,8 +390,8 @@ pub async fn principal_summary_tracks_creation_time<I: Indexer + IndexerWrite>(i
 /// holds it, and still true after its introducer moves on to another key
 /// (the index records introductions, not what is active now).
 ///
-/// Red at bfba830a: the method does not exist (`get_key` is the one-row
-/// reader it replaces), so the conformance suite does not compile.
+/// Red at bfba830a: the method does not exist (the one-row reader it
+/// replaces is still the only key query), so the suite does not compile.
 pub async fn is_key_held_tracks_introductions<I: Indexer + IndexerWrite>(indexer: &I) {
     let token = DeriveToken::for_conformance_tests();
     let held = PublicKeyInfo {
