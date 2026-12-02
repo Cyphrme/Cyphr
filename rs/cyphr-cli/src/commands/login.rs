@@ -93,15 +93,15 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
         },
     };
     match cli.format {
-        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&out)?),
+        OutputFormat::Json => outln!("{}", serde_json::to_string_pretty(&out)?),
         OutputFormat::Table => match req.peer {
             Some(peer_url) => {
-                println!("Signed in to {peer_url} as audience {}", req.audience);
-                println!("  token: {}", out["token"].as_str().unwrap_or_default());
+                outln!("Signed in to {peer_url} as audience {}", req.audience);
+                outln!("  token: {}", out["token"].as_str().unwrap_or_default());
             },
             None => {
-                println!("Signed a login for audience {}", req.audience);
-                println!("{}", serde_json::to_string_pretty(&out["login"])?);
+                outln!("Signed a login for audience {}", req.audience);
+                outln!("{}", serde_json::to_string_pretty(&out["login"])?);
             },
         },
     }

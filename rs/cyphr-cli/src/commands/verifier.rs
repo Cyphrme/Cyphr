@@ -192,7 +192,7 @@ pub struct Inputs<'a> {
 
 fn emit(cli: &Cli, value: &Value, table: impl FnOnce()) -> crate::Result<()> {
     match cli.format {
-        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(value)?),
+        OutputFormat::Json => outln!("{}", serde_json::to_string_pretty(value)?),
         OutputFormat::Table => table(),
     }
     Ok(())
@@ -978,34 +978,35 @@ fn no_answer(
 }
 
 fn print_table(v: &Value) {
-    println!("Standing: {}", v["verdict"].as_str().unwrap_or(""));
-    println!("  tip: {}", v["tip"].as_str().unwrap_or(""));
-    println!(
+    outln!("Standing: {}", v["verdict"].as_str().unwrap_or(""));
+    outln!("  tip: {}", v["tip"].as_str().unwrap_or(""));
+    outln!(
         "  anchor: {} ({})",
         v["anchor"]["value"].as_str().unwrap_or(""),
         v["anchor"]["source"].as_str().unwrap_or("")
     );
     for p in v["peers"].as_array().into_iter().flatten() {
-        println!(
+        outln!(
             "  peer {}: {} (answered {})",
             p["peer"].as_str().unwrap_or(""),
             p["standing"].as_str().unwrap_or(""),
             p["answered_at"]
         );
     }
-    println!(
+    outln!(
         "  freshness: newest pull {}s ago; principal's newest now {}s ago (verifier clock)",
-        v["freshness"]["pull_age_secs"], v["freshness"]["principal_now_age_secs"]
+        v["freshness"]["pull_age_secs"],
+        v["freshness"]["principal_now_age_secs"]
     );
-    println!("  branches: {}", v["branches"]);
+    outln!("  branches: {}", v["branches"]);
     if let Some(by) = v["resolved_by"].as_str() {
-        println!("  resolved by key: {by}");
+        outln!("  resolved by key: {by}");
     }
     if let Some(note) = v["recovery"]["note"].as_str() {
-        println!("  {note}");
+        outln!("  {note}");
     }
     if let Some(e) = v.get("evidence") {
-        println!("  evidence: {e}");
+        outln!("  evidence: {e}");
     }
 }
 
@@ -1161,15 +1162,15 @@ pub fn watch(
     loop {
         match verify_once(cli, inputs) {
             Ok(out) => match cli.format {
-                OutputFormat::Json => println!("{}", serde_json::to_string(&out)?),
+                OutputFormat::Json => outln!("{}", serde_json::to_string(&out)?),
                 OutputFormat::Table => print_table(&out),
             },
             Err(e) => match cli.format {
-                OutputFormat::Json => println!(
+                OutputFormat::Json => outln!(
                     "{}",
                     json!({"error": {"kind": e.kind(), "message": e.to_string()}})
                 ),
-                OutputFormat::Table => println!("error: {e}"),
+                OutputFormat::Table => outln!("error: {e}"),
             },
         }
         done += 1;
@@ -1200,7 +1201,7 @@ pub fn audit(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<()> {
     });
     emit(cli, &out, || {
         print_table(&out);
-        println!("  held: {}", out["held"]);
+        outln!("  held: {}", out["held"]);
     })
 }
 
@@ -1249,8 +1250,8 @@ pub fn recover(
     let out = json!({"identity": identity, "recovery": entry.recovery});
     state.save(&path)?;
     emit(cli, &out, || match &out["recovery"] {
-        Value::Null => println!("recovery choice cleared: no branch chosen"),
-        c => println!("recovery choice: trusting {}", c["head"]),
+        Value::Null => outln!("recovery choice cleared: no branch chosen"),
+        c => outln!("recovery choice: trusting {}", c["head"]),
     })
 }
 
@@ -1286,7 +1287,7 @@ pub fn export(cli: &Cli, identity: &PrincipalGenesis, file: &std::path::Path) ->
     let out = json!({"identity": identity, "file": file.display().to_string(),
         "chains": bundle.chains.len(), "revoked": bundle.revoked.len()});
     emit(cli, &out, || {
-        println!(
+        outln!(
             "Exported {} chain(s) to {}",
             bundle.chains.len(),
             file.display()

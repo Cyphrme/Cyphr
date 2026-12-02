@@ -25,7 +25,7 @@ use crate::{Cli, Error, OutputFormat};
 
 fn emit(cli: &Cli, value: &Value, table: impl FnOnce()) -> crate::Result<()> {
     match cli.format {
-        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(value)?),
+        OutputFormat::Json => outln!("{}", serde_json::to_string_pretty(value)?),
         OutputFormat::Table => table(),
     }
     Ok(())
@@ -293,7 +293,7 @@ pub fn push(
     let out = json!({"identity": identity, "peer": peer_url, "pushed": count,
         "actions": actions, "tip": tip, "status": status});
     emit(cli, &out, || {
-        println!("Push {status}: {count} commit(s), {actions} action(s) sent to {peer_url}");
+        outln!("Push {status}: {count} commit(s), {actions} action(s) sent to {peer_url}");
     })
 }
 
@@ -397,7 +397,7 @@ pub fn resync(
     let out = json!({"identity": identity, "peer": peer_url, "tip": tip, "signer": super::common::labelled_tmb(&keystore, &tmb)?,
         "line": sent, "stored": answer["stored"], "promoted": answer["promoted"]});
     emit(cli, &out, || {
-        println!("Resync of {tip} sent to {peer_url} ({sent} commit(s) of line)");
+        outln!("Resync of {tip} sent to {peer_url} ({sent} commit(s) of line)");
     })
 }
 
@@ -466,7 +466,7 @@ pub fn fetch(
 
     let out = json!({"identity": identity, "peer": peer_url, "fetched": fetched});
     emit(cli, &out, || {
-        println!("Fetched {fetched} commit(s) from {peer_url}");
+        outln!("Fetched {fetched} commit(s) from {peer_url}");
     })
 }
 
@@ -776,17 +776,17 @@ fn adopt_remote(
         "discarded": discarded, "backup": backup.display().to_string(),
         "dropped_actions": dropped});
     emit(cli, &out, || {
-        println!("Fetched {fetched} commit(s) from {peer_url}");
-        println!(
+        outln!("Fetched {fetched} commit(s) from {peer_url}");
+        outln!(
             "Discarded {} local commit(s) after the parting point (old store kept at {}):",
             discarded.len(),
             backup.display()
         );
         for id in &discarded {
-            println!("  {id}");
+            outln!("  {id}");
         }
         if !dropped.is_empty() {
-            println!(
+            outln!(
                 "Dropped {} recorded action(s) the adopted history does not accept as signed \
                  (sign them again explicitly if wanted): {}",
                 dropped.len(),

@@ -71,11 +71,11 @@ pub fn request(
 
     match file {
         Some(path) => std::fs::write(path, serde_json::to_string_pretty(&envelope)?)?,
-        None => println!("{}", serde_json::to_string_pretty(&envelope)?),
+        None => outln!("{}", serde_json::to_string_pretty(&envelope)?),
     }
     if file.is_some() {
         match cli.format {
-            OutputFormat::Json => println!(
+            OutputFormat::Json => outln!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "tmb": labelled_tmb(&keystore, &tmb)?,
@@ -84,9 +84,9 @@ pub fn request(
                 }))?
             ),
             OutputFormat::Table => {
-                println!("Pairing request signed by the new key");
-                println!("  key: {}", labelled_tmb(&keystore, &tmb)?);
-                println!("  for: {identity}");
+                outln!("Pairing request signed by the new key");
+                outln!("  key: {}", labelled_tmb(&keystore, &tmb)?);
+                outln!("  for: {identity}");
             },
         }
     }
@@ -223,7 +223,7 @@ pub fn accept(
     save_principal_to_engine(&store, &keystore, &principal)?;
 
     match cli.format {
-        OutputFormat::Json => println!(
+        OutputFormat::Json => outln!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "identity": identity,
@@ -232,10 +232,10 @@ pub fn accept(
             }))?
         ),
         OutputFormat::Table => {
-            println!("Accepted pairing request");
-            println!("  identity: {identity}");
-            println!("  key: {}", labelled_key(&key)?);
-            println!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
+            outln!("Accepted pairing request");
+            outln!("  identity: {identity}");
+            outln!("  key: {}", labelled_key(&key)?);
+            outln!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
         },
     }
     Ok(())

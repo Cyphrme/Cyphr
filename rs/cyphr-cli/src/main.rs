@@ -10,7 +10,8 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let json = matches!(cli.format, OutputFormat::Json);
-    if let Err(e) = run_on_runtime(cli) {
+    let outcome = run_on_runtime(cli).and_then(|()| Ok(cyphr_cli::output::finish()?));
+    if let Err(e) = outcome {
         if json {
             // One object on the last stderr line, switchable on `error.kind`.
             let obj = serde_json::json!({"error": {"kind": e.kind(), "message": e.to_string()}});

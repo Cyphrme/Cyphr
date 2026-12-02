@@ -10,6 +10,21 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+pub mod output;
+
+/// Print a line to the command's standard output through [`output`]: a
+/// closed reader (`cyphr inspect | head -1`) ends the command cleanly
+/// instead of panicking the way `println!` does.
+#[macro_export]
+macro_rules! outln {
+    () => {
+        $crate::output::line(::std::format_args!(""))
+    };
+    ($($arg:tt)*) => {
+        $crate::output::line(::std::format_args!($($arg)*))
+    };
+}
+
 pub mod choices;
 pub mod commands;
 pub use cyphr_keystore as keystore;

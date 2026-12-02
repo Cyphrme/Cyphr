@@ -59,15 +59,15 @@ pub fn upgrade(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
         .map(|l| l.commit_id)
         .ok_or_else(|| Error::EmptyHistory(identity.to_string()))?;
     match cli.format {
-        OutputFormat::Json => println!(
+        OutputFormat::Json => outln!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "identity": identity, "commit_id": commit_id,
             }))?
         ),
         OutputFormat::Table => {
-            println!("Upgraded identity {identity} with a genesis commit");
-            println!("  commit: {commit_id}");
+            outln!("Upgraded identity {identity} with a genesis commit");
+            outln!("  commit: {commit_id}");
         },
     }
     Ok(())
@@ -148,17 +148,17 @@ pub fn run(
                 "pg": identity,
                 "keys": keys,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Created identity");
-            println!("  pg: {identity}");
-            println!("  keys:");
+            outln!("Created identity");
+            outln!("  pg: {identity}");
+            outln!("  keys:");
             for key in principal.active_keys() {
                 let tag_str = key.tag().unwrap_or("-");
-                println!("    {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);
+                outln!("    {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);
             }
-            println!("  stored: {}", cli.store);
+            outln!("  stored: {}", cli.store);
         },
     }
 

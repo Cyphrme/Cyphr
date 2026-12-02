@@ -76,15 +76,15 @@ fn generate(cli: &Cli, algo: &str, tag: Option<&str>) -> crate::Result<()> {
                 "alg": algo,
                 "tag": tag,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Generated {algo} key");
-            println!("  tmb: {}", labelled_key(&key)?);
+            outln!("Generated {algo} key");
+            outln!("  tmb: {}", labelled_key(&key)?);
             if let Some(t) = tag {
-                println!("  tag: {t}");
+                outln!("  tag: {t}");
             }
-            println!("  stored: {}", cli.keystore.display());
+            outln!("  stored: {}", cli.keystore.display());
         },
     }
 
@@ -147,13 +147,13 @@ fn add(
                 "added_key": labelled_key(&new_key)?,
                 "signed_by": labelled_tmb(&keystore, signer_tmb)?,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Added key to identity");
-            println!("  identity: {identity}");
-            println!("  key: {}", labelled_key(&new_key)?);
-            println!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
+            outln!("Added key to identity");
+            outln!("  identity: {identity}");
+            outln!("  key: {}", labelled_key(&new_key)?);
+            outln!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
         },
     }
 
@@ -184,13 +184,13 @@ fn revoke(
                 "revoked_key": labelled_held(&principal, key_tmb)?,
                 "signed_by": labelled_tmb(&keystore, signer_tmb)?,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Revoked key from identity");
-            println!("  identity: {identity}");
-            println!("  key: {}", labelled_held(&principal, key_tmb)?);
-            println!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
+            outln!("Revoked key from identity");
+            outln!("  identity: {identity}");
+            outln!("  key: {}", labelled_held(&principal, key_tmb)?);
+            outln!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
         },
     }
 
@@ -219,13 +219,13 @@ fn delete(
                 "deleted_key": labelled_held(&principal, key_tmb)?,
                 "signed_by": labelled_tmb(&keystore, signer_tmb)?,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Deleted key from identity");
-            println!("  identity: {identity}");
-            println!("  key: {}", labelled_held(&principal, key_tmb)?);
-            println!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
+            outln!("Deleted key from identity");
+            outln!("  identity: {identity}");
+            outln!("  key: {}", labelled_held(&principal, key_tmb)?);
+            outln!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
         },
     }
     Ok(())
@@ -270,13 +270,13 @@ fn replace(
                 "replaced_key": labelled_tmb(&keystore, signer_tmb)?,
                 "new_key": labelled_key(&new_key)?,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Replaced key of identity");
-            println!("  identity: {identity}");
-            println!("  old key: {}", labelled_tmb(&keystore, signer_tmb)?);
-            println!("  new key: {}", labelled_key(&new_key)?);
+            outln!("Replaced key of identity");
+            outln!("  identity: {identity}");
+            outln!("  old key: {}", labelled_tmb(&keystore, signer_tmb)?);
+            outln!("  new key: {}", labelled_key(&new_key)?);
         },
     }
     Ok(())
@@ -353,15 +353,15 @@ fn naked_revoke(
                 "peers": accepted,
                 "revoke": envelope,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!(
+            outln!(
                 "Signed a naked revoke of {}",
                 labelled_tmb(&keystore, key_tmb)?
             );
             for url in &accepted {
-                println!("  accepted by: {url}");
+                outln!("  accepted by: {url}");
             }
         },
     }
@@ -581,8 +581,8 @@ fn list_keystore(cli: &Cli) -> crate::Result<()> {
 
     if keys.is_empty() {
         match cli.format {
-            OutputFormat::Json => println!("[]"),
-            OutputFormat::Table => println!("No keys in keystore"),
+            OutputFormat::Json => outln!("[]"),
+            OutputFormat::Table => outln!("No keys in keystore"),
         }
         return Ok(());
     }
@@ -600,13 +600,13 @@ fn list_keystore(cli: &Cli) -> crate::Result<()> {
                     }))
                 })
                 .collect::<crate::Result<_>>()?;
-            println!("{}", serde_json::to_string_pretty(&keys)?);
+            outln!("{}", serde_json::to_string_pretty(&keys)?);
         },
         OutputFormat::Table => {
-            println!("Keys in keystore:");
+            outln!("Keys in keystore:");
             for key in keys {
                 let tag_str = key.tag.as_deref().unwrap_or("-");
-                println!(
+                outln!(
                     "  {} ({}) [{}] {}",
                     labelled_tmb(&keystore, &key.tmb)?,
                     key.alg,
@@ -644,13 +644,13 @@ fn list_identity(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                 "identity": identity,
                 "active_keys": keys,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Active keys for {identity}:");
+            outln!("Active keys for {identity}:");
             for key in active {
                 let tag_str = key.tag().unwrap_or("-");
-                println!("  {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);
+                outln!("  {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);
             }
         },
     }

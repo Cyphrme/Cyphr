@@ -38,28 +38,28 @@ pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                     .rfind(|l| !l.commit_id.is_empty())
                     .map(|l| l.commit_id),
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Identity: {}", format_pg(&principal));
-            println!();
-            println!("State:");
-            println!("  PR: {}", format_pr(&principal));
-            println!("  PG: {}", format_pg(&principal));
-            println!("  KS: {}", format_ks(&principal));
-            println!("  AS: {}", format_as(&principal));
-            println!();
+            outln!("Identity: {}", format_pg(&principal));
+            outln!();
+            outln!("State:");
+            outln!("  PR: {}", format_pr(&principal));
+            outln!("  PG: {}", format_pg(&principal));
+            outln!("  KS: {}", format_ks(&principal));
+            outln!("  AS: {}", format_as(&principal));
+            outln!();
 
             let active: Vec<_> = principal.active_keys().collect();
 
-            println!("Active Keys ({}):", active.len());
+            outln!("Active Keys ({}):", active.len());
             for key in active {
                 let tag_str = key.tag().unwrap_or("-");
-                println!("  {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);
+                outln!("  {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);
             }
 
-            println!();
-            println!("Commits: {}", principal.commits().count());
+            outln!();
+            outln!("Commits: {}", principal.commits().count());
         },
     }
 
