@@ -402,26 +402,44 @@ impl ServerPrincipal {
     }
 }
 
-/// How many principals introduced the key `tmb`, and which of them have it
-/// active at their own tip, judged at the time the chain last moved, not the
-/// wall clock, since a commit may be dated after it (a rotation is dated one
-/// second past the tip it extends).
+/// The principals the key `tmb` is the server's own in: how many of the
+/// principals that list it have it closing one of their commits, and which
+/// of those have it active at their own tip, judged at the time the chain
+/// last moved, not the wall clock, since a commit may be dated after it (a
+/// rotation is dated one second past the tip it extends).
+///
+/// Listing a key proves nothing: `key/create` is signed by an existing key
+/// and names the new one only by `id`, so anyone can add the server's public
+/// key to a principal of their own. A commit is closed by a coz signed by
+/// its signer, which takes the private key, so only a principal the key has
+/// closed a commit of can be the server's.
 async fn active_holders(
     engine: &ServerEngine,
     tmb: &coz::Thumbprint,
 ) -> Result<(usize, Vec<PrincipalGenesis>), ServerPrincipalError> {
-    let held = engine.key_holders(&tmb.to_b64()).await?;
+    let mut candidates = 0;
     let mut active = Vec::new();
-    for pg in &held {
-        let (Some(principal), Some(tip)) = (engine.at_tip(pg).await?, engine.get_tip(pg).await?)
+    for pg in engine.key_holders(&tmb.to_b64()).await? {
+        let (Some(principal), Some(tip)) = (engine.at_tip(&pg).await?, engine.get_tip(&pg).await?)
         else {
-            return Err(ServerPrincipalError::ChainMissing(pg.clone()));
+            return Err(ServerPrincipalError::ChainMissing(pg));
         };
+        let closed = principal.commits().any(|commit| {
+            commit
+                .commit_tx()
+                .0
+                .iter()
+                .any(|coz| coz.arrow().is_some() && coz.coz().signer() == tmb)
+        });
+        if !closed {
+            continue;
+        }
+        candidates += 1;
         if principal.authorize(tmb, tip.last_updated).is_ok() {
-            active.push(pg.clone());
+            active.push(pg);
         }
     }
-    Ok((held.len(), active))
+    Ok((candidates, active))
 }
 
 /// Sign a canonical pay with `identity`, returning the signature and its
