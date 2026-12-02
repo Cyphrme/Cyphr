@@ -96,6 +96,19 @@ pub enum Command {
         #[command(subcommand)]
         action: KeyAction,
     },
+
+    /// Remove the pin of a gossip peer (offline: the server must be
+    /// stopped). A peer is pinned on first use; one that answers as another
+    /// principal is refused until its pin is removed here, after which the
+    /// next gossip round pins it anew.
+    Unpin {
+        /// The peer's URL, exactly as configured.
+        url: String,
+
+        /// Data directory of the stopped server.
+        #[arg(long, env = "CYPHR_DATA_DIR")]
+        data_dir: Option<PathBuf>,
+    },
 }
 
 /// `key` subcommands.
@@ -690,6 +703,13 @@ pub fn resolve_config(cli: &Cli) -> Result<ServerConfig, ConfigError> {
         if let Some(ref signing_key_path) = args.signing_key_path {
             config.signing_key_path = Some(signing_key_path.clone());
         }
+    }
+    if let Command::Unpin {
+        data_dir: Some(ref data_dir),
+        ..
+    } = cli.command
+    {
+        config.data_dir = data_dir.clone();
     }
     if let Command::Backup { ref ops, .. }
     | Command::Restore { ref ops, .. }

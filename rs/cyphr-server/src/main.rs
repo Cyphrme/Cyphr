@@ -149,6 +149,9 @@ fn main() -> ExitCode {
         Command::VerifyAll { .. } => {
             return run_verify_all(&config);
         },
+        Command::Unpin { ref url, .. } => {
+            return run_op(ops::pins::unpin(&config, url));
+        },
         Command::Key { action } => {
             let KeyAction::Generate { out } = action;
             let keypair = coz::Alg::Ed25519.generate_keypair();
