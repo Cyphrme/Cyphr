@@ -10,7 +10,8 @@ use cyphr::replay::WireBundle;
 use cyphr::revoke::{Cutoff, NakedRevoke};
 
 use super::{
-    Blake3Hash, BlobStore, EngineError, Indexer, IndexerWrite, REVOKE_RECORD_PREFIX, RevokeRecord,
+    Blake3Hash, BlobStore, EngineError, Indexer, IndexerWrite, LockKey, REVOKE_RECORD_PREFIX,
+    RevokeRecord,
     StorageEngine,
 };
 use crate::index::IndexableCommit;
@@ -294,7 +295,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.writable()?;
         self.ensure_healed().await?;
         // Held across the write, so two revokes of one key store one record.
-        let lock = self.named_lock(&format!("revoke\0{tmb}"));
+        let lock = self.named_lock(LockKey::Revoke(tmb.to_string()));
         let _one_record = lock.lock().await;
         if let Some((held, _)) = self.indexer.cutoff(tmb).await?
             && !replaces(held)

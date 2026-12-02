@@ -48,7 +48,7 @@ pub use ingest::{
     BundleAnswer, CommittedTip, IngestResult, PulledAnswers, PulledOffer, ResyncOffer,
 };
 use ingest::{
-    Durability, PrincipalLocks, StagedBuild, canonical_bundle, disclosed_genesis,
+    Durability, LockKey, PrincipalLocks, StagedBuild, canonical_bundle, disclosed_genesis,
     no_disclosed_genesis, record_key,
 };
 pub use kept::AtTip;

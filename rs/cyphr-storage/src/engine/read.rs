@@ -773,7 +773,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // regenerated into a fresh generation from the blobs, one
             // regeneration at a time (the write lock may already be held by
             // this caller, so this one is separate).
-            let lock = self.named_lock(&format!("eml-generation\0{principal_id}"));
+            let lock = self.named_lock(LockKey::EmlGeneration(principal_id.to_string()));
             let _regenerating = lock.lock().await;
             let current = self
                 .logs

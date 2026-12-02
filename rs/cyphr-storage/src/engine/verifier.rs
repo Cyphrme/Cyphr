@@ -251,9 +251,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.writable()?;
         self.ensure_healed().await?;
         // The URL first, then the principal, everywhere both are taken.
-        let url_lock = self.named_lock(&format!("pin\0{url}"));
+        let url_lock = self.named_lock(LockKey::Pin(url.to_string()));
         let _url = url_lock.lock().await;
-        let pg_lock = self.named_lock(&format!("position\0{}", to.pg));
+        let pg_lock = self.named_lock(LockKey::Position(to.pg.to_string()));
         let _principal = pg_lock.lock().await;
 
         let held = self.indexer.position_of(&to.pg).await?;
@@ -355,7 +355,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub async fn forget_pin(&self, url: &str) -> Result<(), EngineError> {
         self.writable()?;
         self.ensure_healed().await?;
-        let lock = self.named_lock(&format!("pin\0{url}"));
+        let lock = self.named_lock(LockKey::Pin(url.to_string()));
         let _url = lock.lock().await;
         let Some(held) = self
             .indexer
@@ -427,7 +427,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             EngineError::InvalidInput(format!("the proof's id is not a labelled root: {e}"))
         })?;
         let pg = self.canonical_principal_id(pg).await?;
-        let lock = self.named_lock(&format!("resync\0{pg}\0{}", resync.id));
+        let lock = self.named_lock(LockKey::Resync(pg.to_string(), resync.id.to_string()));
         let _one_record = lock.lock().await;
         if self.asserted(&pg).await?.contains(&resync.id) {
             return Ok(());

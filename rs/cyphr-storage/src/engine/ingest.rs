@@ -288,54 +288,100 @@ pub struct PulledAnswers {
     pub resyncs: Vec<Result<crate::engine::ResyncReceipt, EngineError>>,
 }
 
-/// Per-principal serialization points for [`StorageEngine::submit_commit`].
+/// What a serialization point is for: a principal's writes, or one of the
+/// named points that are not any one principal's. A type, so no spelling
+/// of one can collide with another's.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum LockKey {
+    /// A principal's chain: its commits, resyncs and reads that must not
+    /// race them.
+    Principal(String),
+    /// The regeneration of a principal's commit log.
+    EmlGeneration(String),
+    /// The one record of a revoked key (its thumbprint).
+    Revoke(String),
+    /// A pinned peer, by URL.
+    Pin(String),
+    /// A pinned position of a principal, by PG.
+    Position(String),
+    /// The one record of a resync assertion: PG, resync id.
+    Resync(String, String),
+    /// The exclusive claim of a PG alias.
+    PgAlias(String),
+}
+
+type LockMap = std::sync::Mutex<std::collections::HashMap<LockKey, Arc<tokio::sync::Mutex<()>>>>;
+
+/// Serialization points, one per [`LockKey`], for
+/// [`StorageEngine::submit_commit`] and the other writes.
 ///
-/// Keyed-mutex map: each `principal_id` gets its own
-/// `tokio::sync::Mutex`, so concurrent writers for the *same* principal
-/// serialize (each submit opens the principal's one durable log, so two
-/// at once would be two writers of it) while writers for *different*
-/// principals never contend. The outer
-/// `std::sync::Mutex` only ever guards the fast, non-blocking
-/// get-or-insert into the map itself, never the write critical section.
+/// Keyed-mutex map: concurrent writers for the *same* key serialize (each
+/// submit opens the principal's one durable log, so two at once would be
+/// two writers of it) while writers for different keys never contend. The
+/// map's own `std::sync::Mutex` only ever guards the fast, non-blocking
+/// get-or-insert and remove, never a critical section.
 ///
-/// Entries are never removed: the map's memory footprint grows with the
-/// number of distinct principals ever written to over the engine's
-/// lifetime. Acceptable for this in-process precursor (see root
-/// `AGENTS.md` I2); bounding it is future work alongside the
-/// cross-process write serialization this node explicitly defers.
+/// An entry lives only while a [`Lock`] to it does: the last one dropped
+/// removes it, so the map is bounded by what is in flight, not by what was
+/// ever written.
 #[derive(Debug, Default)]
-pub(super) struct PrincipalLocks(
-    std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-);
+pub(super) struct PrincipalLocks(Arc<LockMap>);
+
+/// A handle to one serialization point; dereferences to its mutex. The
+/// last handle dropped removes the entry from the map.
+#[derive(Debug)]
+pub(super) struct Lock {
+    map: Arc<LockMap>,
+    key: LockKey,
+    mutex: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl std::ops::Deref for Lock {
+    type Target = tokio::sync::Mutex<()>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.mutex
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Handles are only cloned under the map's lock, so with it held a
+        // count of two (the map's and this one) means no other holder or
+        // waiter exists and none can appear before the entry is gone.
+        let mut locks = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::strong_count(&self.mutex) == 2 {
+            locks.remove(&self.key);
+        }
+    }
+}
 
 impl PrincipalLocks {
     pub(super) fn new() -> Self {
         Self::default()
     }
 
-    /// Fetch (or create) `principal_id`'s lock.
-    pub(super) fn get(&self, principal_id: &PrincipalGenesis) -> Arc<tokio::sync::Mutex<()>> {
-        self.keyed(principal_id.to_string())
-    }
-
-    /// Fetch (or create) the lock of a serialization point that is not a
-    /// principal's: `name` carries a NUL, which no parsed principal id can.
-    pub(super) fn named(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.keyed(name.to_owned())
-    }
-
-    fn keyed(&self, key: String) -> Arc<tokio::sync::Mutex<()>> {
-        // A poisoned std Mutex means some prior holder of THIS lock panicked
-        // while holding it. The critical section below is only a HashMap
-        // entry/insert/clone on an owned String key -- no `.await`, no
-        // user-controlled Hash/Eq impl, nothing that can panic -- so
-        // poisoning here would imply a bug already crashing the server
-        // elsewhere, not a condition adversarial request input can trigger.
-        let mut locks = self.0.lock().expect("principal lock map poisoned");
-        locks
-            .entry(key)
+    /// Fetch (or create) the lock of `key`.
+    pub(super) fn get(&self, key: LockKey) -> Lock {
+        // A poisoned map holds a usable map: the critical sections here
+        // are a lookup, an insert and a remove, none of which leaves it
+        // half-changed.
+        let mut locks = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mutex = locks
+            .entry(key.clone())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
+            .clone();
+        Lock {
+            map: self.0.clone(),
+            key,
+            mutex,
+        }
+    }
+
+    /// How many entries the map holds.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(super) fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 
@@ -472,23 +518,27 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ///
     /// Never blocks on a write: only ever holds the map's own lock for the
     /// duration of a `HashMap` lookup/insert, not across any `.await`.
-    pub(super) fn principal_lock(
-        &self,
-        principal_id: &PrincipalGenesis,
-    ) -> Arc<tokio::sync::Mutex<()>> {
-        self.principal_locks.get(principal_id)
+    pub(super) fn principal_lock(&self, principal_id: &PrincipalGenesis) -> Lock {
+        self.principal_locks
+            .get(LockKey::Principal(principal_id.to_string()))
     }
 
-    /// Fetch (or create) the serialization point named `name`, for work
-    /// that is not one principal's ([`PrincipalLocks::named`]).
-    pub(super) fn named_lock(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.principal_locks.named(name)
+    /// Fetch (or create) the serialization point `key`, for work that is
+    /// not one principal's chain ([`LockKey`]).
+    pub(super) fn named_lock(&self, key: LockKey) -> Lock {
+        self.principal_locks.get(key)
+    }
+
+    /// Entries in the lock map: what is in flight.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn lock_entries(&self) -> usize {
+        self.principal_locks.len()
     }
 
     /// Take `principal_id`'s write lock, `lock` being its own entry of
     /// [`Self::principal_lock`].
     pub(super) async fn lock_writes<'a>(
-        lock: &'a Arc<tokio::sync::Mutex<()>>,
+        lock: &'a Lock,
         principal_id: &PrincipalGenesis,
     ) -> WriteLock<'a> {
         WriteLock {
@@ -499,7 +549,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
     /// [`Self::lock_writes`] if the lock is free now, `None` if it is held.
     pub(super) fn try_lock_writes<'a>(
-        lock: &'a Arc<tokio::sync::Mutex<()>>,
+        lock: &'a Lock,
         principal_id: &PrincipalGenesis,
     ) -> Option<WriteLock<'a>> {
         Some(WriteLock {
@@ -1847,15 +1897,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub(super) fn alias_locks(
         &self,
         commits: &[&IndexableCommit],
-    ) -> Vec<Arc<tokio::sync::Mutex<()>>> {
-        let mut aliases: Vec<String> = commits
+    ) -> Vec<Lock> {
+        let mut aliases: Vec<LockKey> = commits
             .iter()
             .flat_map(|c| &c.pg)
-            .map(|pg| format!("pg-alias\0{pg}"))
+            .map(|pg| LockKey::PgAlias(pg.to_string()))
             .collect();
         aliases.sort_unstable();
         aliases.dedup();
-        aliases.iter().map(|a| self.named_lock(a)).collect()
+        aliases.into_iter().map(|a| self.named_lock(a)).collect()
     }
 }
 /// The genesis a principal's first commit discloses, in wire order: every
