@@ -86,6 +86,21 @@ impl CommittedTip {
     }
 }
 
+/// One write as [`StorageEngine::submit_commit_with`] has settled it before
+/// it is admitted.
+struct Write<'a> {
+    principal_id: &'a PrincipalGenesis,
+    /// The genesis the principal stands on.
+    genesis: crate::Genesis,
+    bundle: &'a WireBundle,
+    /// The root of a rival line the bundle extends, when offered as a pair.
+    parent: Option<&'a WireBundle>,
+    /// The tip the write extends, `None` for a principal with no commit.
+    tip_before: &'a Option<TipState>,
+    /// The chain position the write's commit would take.
+    next_seq: u64,
+}
+
 /// Proof that the caller holds the write lock of one named principal:
 /// built only by [`StorageEngine::lock_writes`] from that principal's own
 /// lock, so another keyed lock (revoke, log generation, alias) cannot stand
@@ -1002,15 +1017,99 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let parent = pair.map(canonical_bundle).transpose()?;
         refuse_oversize_actions(bundle)?;
 
-        // 1. Resolve the principal's storage key.
-        //
-        // The key is a function of the record, never of the spelling the
-        // caller used, so a rebuild from blobs reproduces it (I1): it is
-        // [`record_key`] of the principal's first commit, its genesis
-        // commit (SPEC 5.1). The key is also the id a response reports. An
-        // id addresses a stored principal by its key or its PG (any
-        // variant).
-        let claimed = principal_id;
+        let (genesis, canonical) = self
+            .resolve_write_key(principal_id, genesis, bundle)
+            .await?;
+        let principal_id = &canonical;
+
+        // Serialize the whole sequence-resolution-through-ingest critical
+        // section per principal_id: two concurrent callers for the SAME
+        // principal must never both resolve `next_seq` before either has
+        // ingested. Held for the remainder of this function; a concurrent
+        // caller for a DIFFERENT principal_id never contends on this lock.
+        let lock = self.principal_lock(principal_id);
+        let write = Self::lock_writes(&lock, principal_id).await;
+
+        // 2. Determine the tip this write extends, then take the verified
+        // principal at it ([`Self::verified`]), or construct a new one
+        // from its genesis.
+        let tip_before = self.indexer.get_tip(principal_id).await?;
+        let next_seq = tip_before.as_ref().map_or(0, |tip| tip.commit_count);
+        let (mut principal, embeds) = match &tip_before {
+            Some(tip) => {
+                let v = self
+                    .verified(principal_id, Some(&genesis), tip, &write)
+                    .await?;
+                (v.principal, v.embeds)
+            },
+            None => (
+                self.replay_stored(principal_id, genesis.clone()).await?,
+                false,
+            ),
+        };
+        // The state as verified, for a principal the write's follow of its
+        // embedded principals changes whether or not the bundle is admitted.
+        let pristine = embeds.then(|| principal.state().clone());
+        // Set once the write has stored anything of the bundle.
+        let mut stored_any = false;
+
+        // The write itself. Its refusals leave the stored chain as it was,
+        // so the verified state goes back to the cache, whether it was read
+        // from there or replayed, and the next write is served from it: a
+        // refused bundle is free to send, and must cost no replay.
+        let ctx = Write {
+            principal_id,
+            genesis,
+            bundle,
+            parent: parent.as_ref(),
+            tip_before: &tip_before,
+            next_seq,
+        };
+        let written = self.admit(&ctx, &mut principal, &mut stored_any).await;
+
+        match written {
+            Ok((result, remember)) => {
+                // A write that followed an embedded principal leaves a
+                // state the replay does not build ([`Kept::embeds`]).
+                if remember
+                    && !embeds
+                    && let Some(tip) = &result.tip
+                    && let Some(count) = tip.sequence.checked_add(1)
+                {
+                    let embeds = principal.has_kt_digests();
+                    self.keep(
+                        principal.into_state(),
+                        &tip.commit_id,
+                        count,
+                        embeds,
+                        &write,
+                    );
+                }
+                Ok(result)
+            },
+            Err(refused) => {
+                if let (false, Some(tip)) = (stored_any, &tip_before) {
+                    let state = pristine.unwrap_or_else(|| principal.into_state());
+                    self.keep(state, &tip.commit_id, tip.commit_count, embeds, &write);
+                }
+                Err(refused)
+            },
+        }
+    }
+
+    /// Resolve which principal a write is for and the genesis it stands on.
+    ///
+    /// The key is a function of the record, never of the spelling the
+    /// caller used, so a rebuild from blobs reproduces it (I1): it is
+    /// [`record_key`] of the principal's first commit, its genesis commit
+    /// (SPEC 5.1). The key is also the id a response reports. An id
+    /// addresses a stored principal by its key or its PG (any variant).
+    async fn resolve_write_key(
+        &self,
+        claimed: &PrincipalGenesis,
+        genesis: Option<crate::Genesis>,
+        bundle: &WireBundle,
+    ) -> Result<(crate::Genesis, PrincipalGenesis), EngineError> {
         let stored = self.stored_id(claimed).await?;
         let not_genesis_id = || {
             EngineError::InvalidInput(format!(
@@ -1058,324 +1157,294 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             },
         };
         let canonical = stored.or(new_key).ok_or_else(not_genesis_id)?;
-        let principal_id = &canonical;
+        Ok((genesis, canonical))
+    }
 
-        // Serialize the whole sequence-resolution-through-ingest critical
-        // section per principal_id: two concurrent callers for the SAME
-        // principal must never both resolve `next_seq` before either has
-        // ingested. Held for the remainder of this function; a concurrent
-        // caller for a DIFFERENT principal_id never contends on this lock.
-        let lock = self.principal_lock(principal_id);
-        let write = Self::lock_writes(&lock, principal_id).await;
-
-        // 2. Determine the tip this write extends, then take the verified
-        // principal at it ([`Self::verified`]), or construct a new one
-        // from its genesis.
-        let tip_before = self.indexer.get_tip(principal_id).await?;
-        let next_seq = tip_before.as_ref().map_or(0, |tip| tip.commit_count);
-        let (mut principal, embeds) = match &tip_before {
-            Some(tip) => {
-                let v = self
-                    .verified(principal_id, Some(&genesis), tip, &write)
-                    .await?;
-                (v.principal, v.embeds)
-            },
-            None => (
-                self.replay_stored(principal_id, genesis.clone()).await?,
-                false,
-            ),
+    /// Admit the bundle `w` describes on top of `principal`, the verified
+    /// state at the tip it extends: the gates it must pass, then its commit
+    /// or its actions stored. `stored_any` is set once anything of it is.
+    async fn admit(
+        &self,
+        w: &Write<'_>,
+        principal: &mut cyphr::Principal<S>,
+        stored_any: &mut bool,
+    ) -> Result<(IngestResult, bool), EngineError> {
+        let (principal_id, bundle, next_seq) = (w.principal_id, w.bundle, w.next_seq);
+        // Key death (SPEC 6.4), read under the lock. A revoke recorded
+        // concurrently is not serialized with it (it takes no principal
+        // lock), so it acts as one that arrived just after this bundle.
+        // A bundle the principal already holds is a repeat, judged by
+        // nothing that arrived since (SPEC 14.12), so a revoke received
+        // after the first push cannot change the answer to it: an
+        // action repeat is ignored (SPEC 7.6), a commit repeat is
+        // refused as the reuse it is. Held means every action's czd is included (an
+        // action-only bundle) or the bundle is, blob for blob and in its
+        // grouping, a commit already stored; anything else, or a bundle
+        // that does not decode, runs the gate.
+        let repeat = if bundle.txs.is_empty() {
+            !bundle.actions.is_empty()
+                && bundle_czds(bundle)
+                    .is_ok_and(|czds| czds.iter().all(|c| principal.has_included(c)))
+        } else {
+            self.is_already_stored(principal_id, bundle).await?
         };
-        // The state as verified, for a principal the write's follow of its
-        // embedded principals changes whether or not the bundle is admitted.
-        let pristine = embeds.then(|| principal.state().clone());
-        // Set once the write has stored anything of the bundle.
-        let mut stored_any = false;
+        if !repeat {
+            self.refuse_dead(bundle).await?;
+        }
 
-        // The write itself. Its refusals leave the stored chain as it was,
-        // so the verified state goes back to the cache, whether it was read
-        // from there or replayed, and the next write is served from it: a
-        // refused bundle is free to send, and must cost no replay.
-        let written: Result<(IngestResult, bool), EngineError> = async {
-            // Key death (SPEC 6.4), read under the lock. A revoke recorded
-            // concurrently is not serialized with it (it takes no principal
-            // lock), so it acts as one that arrived just after this bundle.
-            // A bundle the principal already holds is a repeat, judged by
-            // nothing that arrived since (SPEC 14.12), so a revoke received
-            // after the first push cannot change the answer to it: an
-            // action repeat is ignored (SPEC 7.6), a commit repeat is
-            // refused as the reuse it is. Held means every action's czd is included (an
-            // action-only bundle) or the bundle is, blob for blob and in its
-            // grouping, a commit already stored; anything else, or a bundle
-            // that does not decode, runs the gate.
-            let repeat = if bundle.txs.is_empty() {
-                !bundle.actions.is_empty()
-                    && bundle_czds(bundle)
-                        .is_ok_and(|czds| czds.iter().all(|c| principal.has_included(c)))
-            } else {
-                self.is_already_stored(principal_id, bundle).await?
-            };
-            if !repeat {
-                self.refuse_dead(bundle).await?;
-            }
+        // Whether every action the bundle carries is one the principal
+        // already holds, before the bundle is applied to it: a client
+        // cannot tell which actions a peer holds, so a push repeats them.
+        let repeats =
+            bundle_czds(bundle).map(|czds| czds.iter().all(|c| principal.has_included(c)));
+        // A bundle may be signed through an embedded principal this node
+        // holds (SPEC 10.3, 10.5); the manifest of what it forms, a commit
+        // or the actions alone, records the state it was judged against.
+        let embedded = self
+            .follow_held(principal_id, principal, bundle, &mut HeldCache::new())
+            .await?;
+        let built = Self::build_staged(principal, bundle, principal_id, next_seq).await;
+        // SPEC 15.5: while the principal is in Error, only a bundle that
+        // leaves Error is processed; what it would leave is `in_error` of
+        // the held commits plus the candidate. A fixed protocol rule, never
+        // a recovery strategy's. The fork state is read only for a bundle
+        // that verified on the chain: it costs the depth of the fork (the
+        // canonical chain from one below the lowest retained commit), and
+        // a bundle no key of the principal signed is refused before it,
+        // so a stranger's push costs the victim nothing of its length.
+        let held = if built.is_ok() {
+            self.held(principal_id).await?
+        } else {
+            Vec::new()
+        };
+        let asserted = self.asserted(principal_id).await?;
+        let errored = (built.is_ok() && in_error(&held, &asserted)).then_some(held.as_slice());
+        let mut build = match built {
+            Ok(Built::Commit(build))
+                if match errored {
+                    Some(e) => stays_errored(e, &asserted, &build.commit)?,
+                    None => false,
+                } =>
+            {
+                // Refused, and kept as evidence: it verifies on the chain.
+                self.keep_evidence(bundle, build.commit, &embedded).await;
+                return Err(EngineError::Errored {
+                    principal_id: principal_id.clone(),
+                });
+            },
+            Ok(Built::Commit(build)) => build,
+            Ok(Built::Actions(_)) if errored.is_some() => {
+                return Err(EngineError::Errored {
+                    principal_id: principal_id.clone(),
+                });
+            },
+            Ok(Built::Actions(staged)) => {
+                return self
+                    .admit_actions(w, staged, repeats, &embedded, stored_any)
+                    .await;
+            },
+            Err(refused) => return self.answer_refusal(w, principal, refused).await,
+        };
+        let remembered = embedded.is_empty();
+        build.embedded = embedded;
+        *stored_any = true;
+        let result = self.ingest_commit(bundle, *build).await?;
+        Ok((result, remembered))
+    }
 
-            // Whether every action the bundle carries is one the principal
-            // already holds, before the bundle is applied to it: a client
-            // cannot tell which actions a peer holds, so a push repeats them.
-            let repeats =
-                bundle_czds(bundle).map(|czds| czds.iter().all(|c| principal.has_included(c)));
-            // A bundle may be signed through an embedded principal this node
-            // holds (SPEC 10.3, 10.5); the manifest of what it forms, a commit
-            // or the actions alone, records the state it was judged against.
-            let embedded = self
-                .follow_held(principal_id, &mut principal, bundle, &mut HeldCache::new())
+    /// Record an action-only bundle (SPEC 4.8.1): no commit is formed and
+    /// nothing is indexed, but its actions are in DT from now on, so every
+    /// later replay records them.
+    async fn admit_actions(
+        &self,
+        w: &Write<'_>,
+        staged: cyphr::replay::StagedBundle<'_, S>,
+        repeats: Result<bool, EngineError>,
+        embedded: &[EmbeddedPin],
+        stored_any: &mut bool,
+    ) -> Result<(IngestResult, bool), EngineError> {
+        let (principal_id, bundle, tip_before) = (w.principal_id, w.bundle, w.tip_before);
+        // An action is included only by a commit of its principal,
+        // and a principal's commits start at its genesis commit
+        // (be0663f 2.3.2): actions pushed ahead of it would be
+        // recorded under a key no chain includes.
+        if tip_before.is_none() {
+            return Err(EngineError::Protocol(cyphr::Error::GenesisIncomplete));
+        }
+        // Action-only bundle: no commit is formed and nothing is
+        // indexed, but its actions are in DT from now on, so every
+        // later replay records them. One whose every action DT
+        // already held is the same push repeated (a client cannot
+        // tell which actions a peer holds): it stores nothing
+        // (SPEC 7.6).
+        let blob_hashes = if repeats? {
+            bundle
+                .actions
+                .iter()
+                .map(|blob| Blake3Hash::from_bytes(*blake3::hash(blob).as_bytes()))
+                .collect()
+        } else {
+            *stored_any = true;
+            let hashes = self
+                .store_actions(principal_id, &bundle.actions, embedded)
                 .await?;
-            let built = Self::build_staged(&mut principal, bundle, principal_id, next_seq).await;
-            // SPEC 15.5: while the principal is in Error, only a bundle that
-            // leaves Error is processed; what it would leave is `in_error` of
-            // the held commits plus the candidate. A fixed protocol rule, never
-            // a recovery strategy's. The fork state is read only for a bundle
-            // that verified on the chain: it costs the depth of the fork (the
-            // canonical chain from one below the lowest retained commit), and
-            // a bundle no key of the principal signed is refused before it,
-            // so a stranger's push costs the victim nothing of its length.
-            let held = if built.is_ok() {
-                self.held(principal_id).await?
-            } else {
-                Vec::new()
+            // Held on the state only once stored, so no refusal
+            // before this point leaves it holding an action the
+            // store does not. Verified when staged, so holding
+            // them checks nothing again, and holding actions in
+            // memory has no failure path: this `?` is the Commit
+            // variant's, which this one never takes.
+            staged
+                .commit()
+                .await
+                .map_err(|e| EngineError::Protocol(e.source))?;
+            hashes
+        };
+        // Built from the tip read before any write: once the blobs are
+        // durable this response cannot fail (an error would report a
+        // stored bundle as not stored).
+        let tip = tip_before.clone().and_then(|t| {
+            let last = match t.commit_count {
+                0 => return None,
+                count => count - 1,
             };
-            let asserted = self.asserted(principal_id).await?;
-            let errored = (built.is_ok() && in_error(&held, &asserted)).then_some(held.as_slice());
-            let mut build = match built {
-                Ok(Built::Commit(build))
-                    if match errored {
-                        Some(e) => stays_errored(e, &asserted, &build.commit)?,
-                        None => false,
-                    } =>
-                {
-                    // Refused, and kept as evidence: it verifies on the chain.
-                    self.keep_evidence(bundle, build.commit, &embedded).await;
-                    return Err(EngineError::Errored {
-                        principal_id: principal_id.clone(),
-                    });
-                },
-                Ok(Built::Commit(build)) => build,
-                Ok(Built::Actions(_)) if errored.is_some() => {
-                    return Err(EngineError::Errored {
-                        principal_id: principal_id.clone(),
-                    });
-                },
-                Ok(Built::Actions(staged)) => {
-                    // An action is included only by a commit of its principal,
-                    // and a principal's commits start at its genesis commit
-                    // (be0663f 2.3.2): actions pushed ahead of it would be
-                    // recorded under a key no chain includes.
-                    if tip_before.is_none() {
-                        return Err(EngineError::Protocol(cyphr::Error::GenesisIncomplete));
-                    }
-                    // Action-only bundle: no commit is formed and nothing is
-                    // indexed, but its actions are in DT from now on, so every
-                    // later replay records them. One whose every action DT
-                    // already held is the same push repeated (a client cannot
-                    // tell which actions a peer holds): it stores nothing
-                    // (SPEC 7.6).
-                    let blob_hashes = if repeats? {
-                        bundle
-                            .actions
-                            .iter()
-                            .map(|blob| Blake3Hash::from_bytes(*blake3::hash(blob).as_bytes()))
-                            .collect()
-                    } else {
-                        stored_any = true;
-                        let hashes = self
-                            .store_actions(principal_id, &bundle.actions, &embedded)
-                            .await?;
-                        // Held on the state only once stored, so no refusal
-                        // before this point leaves it holding an action the
-                        // store does not. Verified when staged, so holding
-                        // them checks nothing again, and holding actions in
-                        // memory has no failure path: this `?` is the Commit
-                        // variant's, which this one never takes.
-                        staged
-                            .commit()
-                            .await
-                            .map_err(|e| EngineError::Protocol(e.source))?;
-                        hashes
-                    };
-                    // Built from the tip read before any write: once the blobs are
-                    // durable this response cannot fail (an error would report a
-                    // stored bundle as not stored).
-                    let tip = tip_before.clone().and_then(|t| {
-                        let last = match t.commit_count {
-                            0 => return None,
-                            count => count - 1,
-                        };
-                        Some(CommittedTip {
-                            sequence: last,
-                            commit_id: t.commit_id,
-                            pr: t.pr,
-                            sr: t.sr,
-                            ar: t.ar,
-                            cr: t.cr,
-                        })
-                    });
-                    // The actions are held on the state already: it is the
-                    // kept state of the next write.
-                    return Ok((
-                        IngestResult {
-                            principal_id: principal_id.clone(),
-                            blob_hashes,
-                            manifest_hash: None,
-                            tip,
-                        },
-                        embedded.is_empty(),
-                    ));
-                },
-                Err(refused) => {
-                    // A genesis commit pushed to a principal that has one is a
-                    // rival at position 0: its arrow binds the genesis key, not
-                    // this tip (SPEC 5.1 step 4), whatever transaction of it the
-                    // replay happened to refuse first. A replay of the stored
-                    // genesis itself stays the reuse it is (SPEC 7.6).
-                    let reuse = matches!(refused, EngineError::Protocol(cyphr::Error::CozReuse));
-                    let refused = if tip_before.is_some() && !reuse && is_genesis_bundle(bundle) {
-                        EngineError::Protocol(cyphr::Error::CommitMismatch)
-                    } else {
-                        refused
-                    };
-                    // Who signed it, asked of the core before any replay: a
-                    // bundle no key of the principal signed is refused as it
-                    // was, and costs nothing of the stored chain.
-                    let signers = if matches!(refused, EngineError::Protocol(_)) {
-                        let extra = parent.as_ref().map_or(&[][..], |p| p.keys.as_slice());
-                        // A store fault reading the retained keys is this
-                        // write's error, not a refusal in its place.
-                        self.tx_signers(principal_id, principal.state(), bundle, extra)
-                            .await?
-                    } else {
-                        None
-                    };
-                    // Only a verification failure can be a fork; a malformed
-                    // or unreadable bundle is nothing to keep.
-                    if let Some(signers) = &signers {
-                        // A bundle that extends a retained rival resolves the
-                        // fork (SPEC 15.8) or, below the head, forks anew.
-                        match self.resolve_fork(principal_id, &genesis, bundle).await {
-                            Ok(Some(resolved)) => return Ok((resolved, false)),
-                            Ok(None) => {},
-                            Err(
-                                refusal @ (EngineError::BranchLimit { .. }
-                                | EngineError::Errored { .. }),
-                            ) => return Err(self.answer_in_error(principal_id, refusal).await),
-                            Err(err) => tracing::warn!(
-                                principal = %principal_id,
-                                error = %err,
-                                "could not test a refused bundle as a resolution; retaining it"
-                            ),
-                        }
-                        if let Some(parent) = &parent {
-                            // Boxed: this future's type is already deep, and
-                            // the auto-trait check of a spawned push would
-                            // otherwise overflow the compiler's limit.
-                            match Box::pin(self.retain_pair(
-                                principal_id,
-                                &genesis,
-                                parent,
-                                bundle,
-                                principal.state(),
-                            ))
-                            .await
-                            {
-                                Ok(PairKept::Promoted(resolved)) => {
-                                    return Ok((*resolved, false));
-                                },
-                                Ok(PairKept::Kept) => {
-                                    return Err(EngineError::Protocol(
-                                        cyphr::Error::CommitMismatch,
-                                    ));
-                                },
-                                Ok(PairKept::No) => {},
-                                Err(
-                                    refusal @ (EngineError::BranchLimit { .. }
-                                    | EngineError::Errored { .. }),
-                                ) => {
-                                    return Err(self.answer_in_error(principal_id, refusal).await);
-                                },
-                                Err(fault) => return Err(fault),
-                            }
-                        }
-                        match self
-                            .retain_rival(principal_id, genesis, bundle, signers)
-                            .await
-                        {
-                            // Held as a fork participant: the answer says so
-                            // (the arrow does not fit the tip), whichever
-                            // tip-state refusal the replay hit first, a
-                            // duplicate key among them.
-                            Ok(true) => {
-                                return Err(EngineError::Protocol(cyphr::Error::CommitMismatch));
-                            },
-                            Ok(false) => {},
-                            // The one retention outcome that is a refusal in
-                            // its own right: no slot left for this key.
-                            Err(full @ EngineError::BranchLimit { .. }) => {
-                                return Err(self.answer_in_error(principal_id, full).await);
-                            },
-                            // A store fault is the write's error: answering
-                            // the fork's refusal would drop the evidence
-                            // without a word.
-                            Err(fault) => return Err(fault),
-                        }
-                    }
-                    // In Error a write the core authenticates (it is signed by
-                    // keys of the principal) is answered by the Error, whether
-                    // or not it could be kept: a commit over a parent the
-                    // engine does not hold, one past a cap, cannot be
-                    // verified, and the answer does not depend on that. One
-                    // it does not authenticate keeps its own refusal.
-                    if signers.is_some() && self.is_errored(principal_id).await? {
-                        return Err(EngineError::Errored {
-                            principal_id: principal_id.clone(),
-                        });
-                    }
-                    return Err(refused);
-                },
-            };
-            let remembered = embedded.is_empty();
-            build.embedded = embedded;
-            stored_any = true;
-            let result = self.ingest_commit(bundle, *build).await?;
-            Ok((result, remembered))
-        }
-        .await;
+            Some(CommittedTip {
+                sequence: last,
+                commit_id: t.commit_id,
+                pr: t.pr,
+                sr: t.sr,
+                ar: t.ar,
+                cr: t.cr,
+            })
+        });
+        // The actions are held on the state already: it is the
+        // kept state of the next write.
+        Ok((
+            IngestResult {
+                principal_id: principal_id.clone(),
+                blob_hashes,
+                manifest_hash: None,
+                tip,
+            },
+            embedded.is_empty(),
+        ))
+    }
 
-        match written {
-            Ok((result, remember)) => {
-                // A write that followed an embedded principal leaves a
-                // state the replay does not build ([`Kept::embeds`]).
-                if remember
-                    && !embeds
-                    && let Some(tip) = &result.tip
-                    && let Some(count) = tip.sequence.checked_add(1)
+    /// The answer to a bundle that did not verify at the tip: a fork
+    /// resolution it may be, a rival to keep as evidence, or the plain
+    /// refusal.
+    async fn answer_refusal(
+        &self,
+        w: &Write<'_>,
+        principal: &mut cyphr::Principal<S>,
+        refused: EngineError,
+    ) -> Result<(IngestResult, bool), EngineError> {
+        let (principal_id, bundle, parent, tip_before) =
+            (w.principal_id, w.bundle, w.parent, w.tip_before);
+        let genesis = &w.genesis;
+        // A genesis commit pushed to a principal that has one is a
+        // rival at position 0: its arrow binds the genesis key, not
+        // this tip (SPEC 5.1 step 4), whatever transaction of it the
+        // replay happened to refuse first. A replay of the stored
+        // genesis itself stays the reuse it is (SPEC 7.6).
+        let reuse = matches!(refused, EngineError::Protocol(cyphr::Error::CozReuse));
+        let refused = if tip_before.is_some() && !reuse && is_genesis_bundle(bundle) {
+            EngineError::Protocol(cyphr::Error::CommitMismatch)
+        } else {
+            refused
+        };
+        // Who signed it, asked of the core before any replay: a
+        // bundle no key of the principal signed is refused as it
+        // was, and costs nothing of the stored chain.
+        let signers = if matches!(refused, EngineError::Protocol(_)) {
+            let extra = parent.as_ref().map_or(&[][..], |p| p.keys.as_slice());
+            // A store fault reading the retained keys is this
+            // write's error, not a refusal in its place.
+            self.tx_signers(principal_id, principal.state(), bundle, extra)
+                .await?
+        } else {
+            None
+        };
+        // Only a verification failure can be a fork; a malformed
+        // or unreadable bundle is nothing to keep.
+        if let Some(signers) = &signers {
+            // A bundle that extends a retained rival resolves the
+            // fork (SPEC 15.8) or, below the head, forks anew.
+            match self.resolve_fork(principal_id, &genesis, bundle).await {
+                Ok(Some(resolved)) => return Ok((resolved, false)),
+                Ok(None) => {},
+                Err(refusal @ (EngineError::BranchLimit { .. } | EngineError::Errored { .. })) => {
+                    return Err(self.answer_in_error(principal_id, refusal).await);
+                },
+                Err(err) => tracing::warn!(
+                    principal = %principal_id,
+                    error = %err,
+                    "could not test a refused bundle as a resolution; retaining it"
+                ),
+            }
+            if let Some(parent) = &parent {
+                // Boxed: this future's type is already deep, and
+                // the auto-trait check of a spawned push would
+                // otherwise overflow the compiler's limit.
+                match Box::pin(self.retain_pair(
+                    principal_id,
+                    &genesis,
+                    parent,
+                    bundle,
+                    principal.state(),
+                ))
+                .await
                 {
-                    let embeds = principal.has_kt_digests();
-                    self.keep(
-                        principal.into_state(),
-                        &tip.commit_id,
-                        count,
-                        embeds,
-                        &write,
-                    );
+                    Ok(PairKept::Promoted(resolved)) => {
+                        return Ok((*resolved, false));
+                    },
+                    Ok(PairKept::Kept) => {
+                        return Err(EngineError::Protocol(cyphr::Error::CommitMismatch));
+                    },
+                    Ok(PairKept::No) => {},
+                    Err(
+                        refusal @ (EngineError::BranchLimit { .. } | EngineError::Errored { .. }),
+                    ) => {
+                        return Err(self.answer_in_error(principal_id, refusal).await);
+                    },
+                    Err(fault) => return Err(fault),
                 }
-                Ok(result)
-            },
-            Err(refused) => {
-                if let (false, Some(tip)) = (stored_any, &tip_before) {
-                    let state = pristine.unwrap_or_else(|| principal.into_state());
-                    self.keep(state, &tip.commit_id, tip.commit_count, embeds, &write);
-                }
-                Err(refused)
-            },
+            }
+            match self
+                .retain_rival(principal_id, genesis.clone(), bundle, signers)
+                .await
+            {
+                // Held as a fork participant: the answer says so
+                // (the arrow does not fit the tip), whichever
+                // tip-state refusal the replay hit first, a
+                // duplicate key among them.
+                Ok(true) => {
+                    return Err(EngineError::Protocol(cyphr::Error::CommitMismatch));
+                },
+                Ok(false) => {},
+                // The one retention outcome that is a refusal in
+                // its own right: no slot left for this key.
+                Err(full @ EngineError::BranchLimit { .. }) => {
+                    return Err(self.answer_in_error(principal_id, full).await);
+                },
+                // A store fault is the write's error: answering the
+                // fork's refusal would drop the evidence without a
+                // word.
+                Err(fault) => return Err(fault),
+            }
         }
+        // In Error a write the core authenticates (it is signed by
+        // keys of the principal) is answered by the Error, whether
+        // or not it could be kept: a commit over a parent the
+        // engine does not hold, one past a cap, cannot be
+        // verified, and the answer does not depend on that. One
+        // it does not authenticate keeps its own refusal.
+        if signers.is_some() && self.is_errored(principal_id).await? {
+            return Err(EngineError::Errored {
+                principal_id: principal_id.clone(),
+            });
+        }
+        Err(refused)
     }
 
     /// The stored principal `principal_id` at `tip`, verified: the one way
