@@ -50,7 +50,7 @@ use crate::choices::Choices;
 use crate::keystore::KeyBackend;
 use crate::net::PeerError;
 use crate::state::{PeerSeen, PrincipalState, RecoveryChoice, VerifierState, path_for};
-use crate::{Cli, Error, OutputFormat};
+use crate::{Cli, Error, Exit, OutputFormat};
 
 /// The CLI's verifier state: the engine beside the state file, behind the
 /// network library's [`VerifierStore`]. The logic is the engine's (pins and
@@ -413,7 +413,8 @@ fn standing_of(s: &PeerStanding) -> (&'static str, Option<String>) {
         PeerStanding::Behind { .. } => ("behind", None),
         PeerStanding::Forked => ("forked", None),
         PeerStanding::Failed(f) => ("failed", Some(f.to_string())),
-        _ => ("current", None),
+        // A standing this build does not know is not a clean one.
+        _ => ("unknown", None),
     }
 }
 
@@ -1143,10 +1144,23 @@ async fn genesis_hint(
     None
 }
 
+/// Whether a round's printed verdict is the clean one: the principal is
+/// Active, no peer failed, and no peer is behind or forked.
+fn exit_of(out: &Value) -> Exit {
+    let peers_ok = out["peers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .all(|p| matches!(p["standing"].as_str(), Some("current" | "extended")));
+    let none_failed = out["peers_failed"].as_array().is_some_and(Vec::is_empty);
+    Exit::from_clean(out["verdict"] == "Active" && peers_ok && none_failed)
+}
+
 /// `cyphr verify`.
-pub fn verify(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<()> {
+pub fn verify(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Exit> {
     let out = verify_once(cli, inputs)?;
-    emit(cli, &out, || print_table(&out))
+    emit(cli, &out, || print_table(&out))?;
+    Ok(exit_of(&out))
 }
 
 /// `cyphr watch`: `verify` every `interval_secs`, `rounds` times (forever
@@ -1182,7 +1196,7 @@ pub fn watch(
 }
 
 /// `cyphr audit`: `verify`, with the evidence held printed in full.
-pub fn audit(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<()> {
+pub fn audit(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Exit> {
     let mut out = verify_once(cli, inputs)?;
     let round = Round::open(
         cli,
@@ -1202,7 +1216,8 @@ pub fn audit(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<()> {
     emit(cli, &out, || {
         print_table(&out);
         outln!("  held: {}", out["held"]);
-    })
+    })?;
+    Ok(exit_of(&out))
 }
 
 /// `cyphr recover`: set, replace or clear the local branch-head choice for

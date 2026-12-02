@@ -77,7 +77,12 @@ impl Device {
                 dump.describe()
             )),
         })?;
-        if out.status.success() {
+        // A command that reports a verdict (`verify`, `audit`, `push`) exits 1
+        // after printing it when the verdict is not clean; an error prints
+        // nothing on stdout. So an answer on stdout is the command's whatever
+        // its exit.
+        let answered = out.status.code() == Some(1) && !out.stdout.is_empty();
+        if out.status.success() || answered {
             return serde_json::from_slice(&out.stdout).map_err(|e| {
                 ActionError::Failed(format!(
                     "cyphr {args:?} printed no JSON ({e}): {}",

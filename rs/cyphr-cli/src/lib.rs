@@ -263,6 +263,27 @@ impl Error {
 /// CLI result type alias.
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// How a command that ran to the end says whether what it found was clean.
+/// A command that reports a verdict (`verify`, `audit`, `push`) ends
+/// `Unclean` when the verdict is not the clean one, and the process exits 1
+/// after printing it; this is the one place that mapping lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum Exit {
+    /// Nothing to report: the process exits 0.
+    Clean,
+    /// A peer is behind or forked, the principal is in Error, or a peer
+    /// failed: the process exits 1.
+    Unclean,
+}
+
+impl Exit {
+    /// `Clean` when `clean`, else `Unclean`.
+    pub fn from_clean(clean: bool) -> Self {
+        if clean { Self::Clean } else { Self::Unclean }
+    }
+}
+
 /// Cyphr identity protocol CLI.
 #[derive(Parser)]
 #[command(name = "cyphr", version, about, long_about = None)]

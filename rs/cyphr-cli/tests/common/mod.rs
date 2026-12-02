@@ -206,10 +206,14 @@ impl User {
         }
     }
 
-    /// Run a command that exists today; failure is a setup bug.
+    /// Run a command that exists today; failure is a setup bug. A command
+    /// that reports a verdict (`verify`, `audit`, `push`) exits 1 after
+    /// printing it when the verdict is not clean, and that printed answer is
+    /// what a setup wants.
     pub fn setup(&self, args: &[&str]) -> Value {
         let r = self.run(args);
-        assert!(r.ok, "setup `{args:?}` failed: {}", r.stderr);
+        let answered = r.code == Some(1) && !r.stdout.is_empty();
+        assert!(r.ok || answered, "setup `{args:?}` failed: {}", r.stderr);
         r.json()
     }
 

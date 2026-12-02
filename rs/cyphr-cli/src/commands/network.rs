@@ -21,7 +21,7 @@ use super::common::{
 use super::verifier::CliStore;
 use crate::keystore::KeyBackend;
 use crate::net::{Peer, PeerError, PeerHistory};
-use crate::{Cli, Error, OutputFormat};
+use crate::{Cli, Error, Exit, OutputFormat};
 
 /// The `kind` a server gives the refusal of a commit it already holds.
 const COZ_REUSE: &str = "coz_reuse";
@@ -120,7 +120,7 @@ pub fn push(
     identity: &PrincipalGenesis,
     peer_url: &str,
     assert_local: bool,
-) -> crate::Result<()> {
+) -> crate::Result<Exit> {
     let store = Arc::new(parse_store(cli)?);
     let verifier = CliStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
@@ -297,7 +297,10 @@ pub fn push(
         "actions": actions, "tip": tip, "status": status});
     emit(cli, &out, || {
         outln!("Push {status}: {count} commit(s), {actions} action(s) sent to {peer_url}");
-    })
+    })?;
+    // A peer left in Error by the push is the verdict of `verify` and
+    // `audit`, and ends the process the same way.
+    Ok(Exit::from_clean(!in_error))
 }
 
 /// `cyphr resync`: sign a proof of possession of the local tip and send it
