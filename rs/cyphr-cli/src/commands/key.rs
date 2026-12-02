@@ -16,7 +16,7 @@ use crate::{Cli, KeyCommands, OutputFormat};
 /// Run a key subcommand.
 pub fn run(cli: &Cli, command: &KeyCommands) -> crate::Result<()> {
     match command {
-        KeyCommands::Generate { algo, tag } => generate(cli, algo, tag.as_deref()),
+        KeyCommands::Generate { algo, tag } => generate(cli, algo.name(), tag.as_deref()),
         KeyCommands::Add {
             identity,
             key,
@@ -52,7 +52,7 @@ pub fn run(cli: &Cli, command: &KeyCommands) -> crate::Result<()> {
             algo,
             tag,
             file,
-        } => super::pair::request(cli, identity, algo, tag.as_deref(), file.as_deref()),
+        } => super::pair::request(cli, identity, algo.name(), tag.as_deref(), file.as_deref()),
         KeyCommands::Accept {
             identity,
             signer,

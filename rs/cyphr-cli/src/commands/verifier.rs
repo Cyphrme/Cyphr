@@ -1231,16 +1231,24 @@ pub fn unpin(cli: &Cli, peer: &str) -> crate::Result<()> {
     emit(cli, &out, || outln!("Unpinned {url}"))
 }
 
+/// What `cyphr recover` was asked to do.
+pub enum Recover<'a> {
+    /// Drop the choice: no branch is trusted.
+    Clear,
+    /// Trust the branch head `head`, with the reason recorded beside it.
+    Choose {
+        /// The head to trust.
+        head: &'a str,
+        /// Why.
+        reason: Option<&'a str>,
+    },
+}
+
 /// `cyphr recover`: set, replace or clear the local branch-head choice for
 /// a principal in Error, or one whose fork was resolved fraudulently (the
 /// abandoned head is then the choice). Local only: it touches the verifier state file and
 /// nothing a server or a commit sees.
-pub fn recover(
-    cli: &Cli,
-    identity: &PrincipalGenesis,
-    head: Option<&str>,
-    reason: Option<&str>,
-) -> crate::Result<()> {
+pub fn recover(cli: &Cli, identity: &PrincipalGenesis, action: &Recover<'_>) -> crate::Result<()> {
     let path = path_for(store_path(cli)?);
     let mut state = VerifierState::load(&path)?;
     let round = Round::open(
@@ -1253,9 +1261,9 @@ pub fn recover(
     )?;
     let (forks, _) = block_on(held_of(&round))??;
     let entry = state.principals.entry(identity.clone()).or_default();
-    entry.recovery = match head {
-        None => None,
-        Some(head) => {
+    entry.recovery = match *action {
+        Recover::Clear => None,
+        Recover::Choose { head, reason } => {
             if !fork_views(&forks)
                 .iter()
                 .any(|f| f.alternatives().contains(&head))

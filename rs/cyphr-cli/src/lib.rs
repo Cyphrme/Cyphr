@@ -31,6 +31,13 @@ pub use cyphr_keystore as keystore;
 pub mod net;
 pub mod state;
 
+/// An algorithm named on the command line, refused at parse time when it is
+/// not one the keystore generates.
+fn parse_alg(name: &str) -> std::result::Result<coz::Alg, String> {
+    coz::Alg::from_str(name)
+        .ok_or_else(|| format!("unknown algorithm `{name}` (ES256, ES384, ES512, Ed25519)"))
+}
+
 /// CLI error type. Replaces `Box<dyn Error>` throughout the CLI crate.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -337,8 +344,8 @@ pub enum Commands {
     /// Create a new identity
     Init {
         /// Algorithm for genesis key (ES256, ES384, ES512, Ed25519)
-        #[arg(long, default_value = "ES256")]
-        algo: String,
+        #[arg(long, default_value = "ES256", value_parser = parse_alg)]
+        algo: coz::Alg,
 
         /// Use existing key from keystore (by thumbprint)
         #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
@@ -717,8 +724,8 @@ pub enum KeyCommands {
     /// Generate a new keypair
     Generate {
         /// Algorithm (ES256, ES384, ES512, Ed25519)
-        #[arg(long, default_value = "ES256")]
-        algo: String,
+        #[arg(long, default_value = "ES256", value_parser = parse_alg)]
+        algo: coz::Alg,
 
         /// Optional tag for the key
         #[arg(long)]
@@ -823,8 +830,8 @@ pub enum KeyCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Algorithm (ES256, ES384, ES512, Ed25519)
-        #[arg(long, default_value = "ES256")]
-        algo: String,
+        #[arg(long, default_value = "ES256", value_parser = parse_alg)]
+        algo: coz::Alg,
 
         /// Optional tag for the key
         #[arg(long)]

@@ -61,7 +61,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             genesis_commit,
         } => clean(commands::init::run(
             &cli,
-            algo,
+            algo.name(),
             key.as_deref(),
             keys.as_deref(),
             *genesis_commit,
@@ -178,13 +178,20 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             identity,
             head,
             reason,
-            clear: _,
-        } => clean(verifier::recover(
-            &cli,
-            identity,
-            head.as_deref(),
-            reason.as_deref(),
-        )),
+            clear,
+        } => {
+            let action = match (clear, head) {
+                (true, _) => Ok(verifier::Recover::Clear),
+                (false, Some(head)) => Ok(verifier::Recover::Choose {
+                    head,
+                    reason: reason.as_deref(),
+                }),
+                (false, None) => Err(cyphr_cli::Error::InvalidArgument(
+                    "recover needs --head or --clear".into(),
+                )),
+            };
+            clean(action.and_then(|action| verifier::recover(&cli, identity, &action)))
+        },
         Commands::Gossip { command } => clean(match command {
             GossipCommands::Export { identity, file } => verifier::export(&cli, identity, file),
             GossipCommands::Import {
