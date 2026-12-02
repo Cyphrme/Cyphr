@@ -197,7 +197,7 @@ pub(super) fn row_of(
         pr: primary.pr.clone(),
         signed: signed_thumbprints(&signed_of(commit))?,
         signer: commit_signer(commit)?,
-        seen: Some(seen),
+        seen,
         blobs: commit.blob_hashes.clone(),
         manifest,
     })
@@ -307,9 +307,9 @@ pub struct ForkEvidence {
     /// The retained rival's bundle.
     pub rival: WireBundle,
     /// When this engine first stored the canonical commit, if recorded.
-    pub canonical_seen: Option<i64>,
+    pub canonical_seen: i64,
     /// When this engine first stored the rival, if recorded.
-    pub rival_seen: Option<i64>,
+    pub rival_seen: i64,
 }
 
 /// One branch head of a principal: its canonical chain's tip or a
@@ -327,7 +327,7 @@ pub struct BranchTip {
     pub canonical: bool,
     /// When this engine first stored the commit (Unix seconds), if
     /// recorded: kept across a rebuild (I1).
-    pub seen: Option<i64>,
+    pub seen: i64,
 }
 
 /// One fork as a viewer sees it: two commits over one `pre`.
@@ -393,7 +393,7 @@ pub struct HeldHead {
     pub sequence: u64,
     /// When this engine first stored the commit (Unix seconds), if
     /// recorded: kept across a rebuild (I1). SPEC 13.6 "first seen".
-    pub held_since: Option<i64>,
+    pub held_since: i64,
 }
 
 /// A principal in Error as a reader is told of it: the fork point and
@@ -1722,7 +1722,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .into_iter()
             .next()
             .ok_or_else(not_stored)?;
-        let seen = self.frame(&head).await?.map(|f| f.seen);
+        let seen = self.seen_of(&head).await?;
         let mut branches = vec![BranchTip {
             tip: head.commit_id,
             pre: head.pre,
@@ -1941,10 +1941,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 None => {
                     let at = head.sequence;
                     let there = self.chain(principal_id, Some(at), Some(at)).await?;
-                    match there.first() {
-                        Some(c) => self.frame(c).await?.map(|f| f.seen),
-                        None => None,
-                    }
+                    let c = there.first().ok_or_else(|| {
+                        EngineError::NotFound(format!("no commit of {principal_id} at {at}"))
+                    })?;
+                    self.seen_of(c).await?
                 },
             };
             heads.push(HeldHead {
@@ -2224,7 +2224,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 pre: rival.tip.pre.clone(),
                 canonical: self.commit_bundle(&principal_id, canonical).await?,
                 rival: rival_bundle,
-                canonical_seen: self.frame(canonical).await?.map(|f| f.seen),
+                canonical_seen: self.seen_of(canonical).await?,
                 rival_seen: rival.tip.seen,
             });
         }

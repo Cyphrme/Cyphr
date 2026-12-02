@@ -279,7 +279,7 @@ pub struct BranchRow {
     pub signer: coz::Thumbprint,
     /// When this engine first stored the commit (Unix seconds), if
     /// recorded.
-    pub seen: Option<i64>,
+    pub seen: i64,
     /// The commit's coz blobs, in bundle order.
     pub blobs: Vec<Blake3Hash>,
     /// The branch manifest blob that records the commit: where its

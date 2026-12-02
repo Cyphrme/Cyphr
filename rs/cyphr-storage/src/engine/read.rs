@@ -530,6 +530,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         }))
     }
 
+    /// When this engine first stored `commit`, from its manifest.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::NotFound`] when the index entry names no manifest the
+    /// blob store holds: an inconsistent index, never a commit seen at no
+    /// time.
+    pub(super) async fn seen_of(&self, commit: &CommitRef) -> Result<i64, EngineError> {
+        self.frame(commit).await?.map(|f| f.seen).ok_or_else(|| {
+            EngineError::NotFound(format!(
+                "the manifest of commit {} is not held",
+                commit.commit_id
+            ))
+        })
+    }
+
     /// The commit manifest (a chain commit's or a retained branch's) the
     /// blob `hash` holds, or `None` when the store holds no such blob or it
     /// is no commit manifest.

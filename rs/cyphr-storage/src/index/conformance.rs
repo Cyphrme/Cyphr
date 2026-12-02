@@ -1163,7 +1163,7 @@ fn branch_row(name: &str, sequence: u64) -> BranchRow {
         pr: digest("pr"),
         signed: vec![death_tmb(1)],
         signer: death_tmb(1),
-        seen: Some(1000 + sequence as i64),
+        seen: 1000 + sequence as i64,
         blobs: vec![crate::blob::Blake3Hash::from_bytes(
             *blake3::hash(name.as_bytes()).as_bytes(),
         )],

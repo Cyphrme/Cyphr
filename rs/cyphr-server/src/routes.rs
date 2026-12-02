@@ -191,7 +191,7 @@ pub struct HeldHeadResponse {
     pub commit_id: String,
     pub sequence: u64,
     /// When this server first stored the commit (Unix seconds).
-    pub held_since: Option<i64>,
+    pub held_since: i64,
 }
 
 /// Response for `GET /branches`.
