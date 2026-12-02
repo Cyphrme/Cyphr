@@ -260,6 +260,17 @@ pub struct PositionRecord {
     pub evidence: String,
 }
 
+/// Marks a blob as the record of a spent invite: these bytes followed by
+/// the SHA-256 of the invite's token, raw. The record is a function of the
+/// token hash alone, so its blob address is too: whether an invite is
+/// spent is whether that blob is held, and no index names it.
+pub const SPENT_INVITE_PREFIX: &[u8] = b"\0cyphr-storage/spent-invite/v1\0";
+
+/// The bytes of the record that `token_hash` is spent.
+pub(super) fn spent_invite_record(token_hash: &[u8; 32]) -> Vec<u8> {
+    [SPENT_INVITE_PREFIX, token_hash].concat()
+}
+
 /// Discriminator of an [`ActionManifest`].
 pub(super) const ACTION_MANIFEST_KIND: &str = "cyphr-storage/action-manifest/v1";
 

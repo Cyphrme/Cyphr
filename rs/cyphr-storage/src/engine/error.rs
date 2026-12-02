@@ -102,6 +102,10 @@ pub enum EngineError {
         principal_id: cyphr::PrincipalGenesis,
     },
 
+    /// The invite was already spent: a token is good for one admission.
+    #[error("the invite is already spent")]
+    InviteSpent,
+
     /// The engine's commit-tree storage factory failed to produce a fresh
     /// storage instance for a `Principal`.
     #[error("storage: {0}")]

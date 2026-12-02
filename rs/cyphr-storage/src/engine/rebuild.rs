@@ -447,6 +447,20 @@ impl Scan {
                 None,
                 QuarantineReason::Malformed("a v1 revoke record carries no receipt time".into()),
             );
+        } else if let Some(token_hash) = data.strip_prefix(SPENT_INVITE_PREFIX) {
+            // A spent invite is held as a blob and read by its address: a
+            // rebuild has nothing to index, only a record that is not one
+            // to refuse.
+            if token_hash.len() != 32 {
+                self.verdict.quarantine(
+                    hash,
+                    None,
+                    QuarantineReason::Malformed(format!(
+                        "a spent-invite record names {} bytes, not a 32-byte token hash",
+                        token_hash.len()
+                    )),
+                );
+            }
         } else if data.starts_with(ENGINE_BLOB_NAMESPACE) {
             // The engine's own keyspace under a version this build does not
             // know: skipping it would report a clean store with whatever it

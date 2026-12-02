@@ -1,0 +1,44 @@
+//! # Spent invites
+//!
+//! An invite is good for one admission. Spending it writes one record, whose
+//! blob address is a function of the invite's token hash, so that the blob
+//! store alone says whether it is spent: no index row, no second store to
+//! disagree with it, and a rebuild has nothing to restore (I1).
+
+use super::*;
+
+impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
+    /// Spend the invite whose token hashes (SHA-256) to `token_hash`, once:
+    /// durable before this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::InviteSpent`] for a hash already spent, however long
+    /// ago and across restarts; [`EngineError::StorageFull`] when the record
+    /// would pass the ceiling; a storage error otherwise.
+    pub async fn spend_invite(&self, token_hash: &[u8; 32]) -> Result<(), EngineError> {
+        let bytes = spent_invite_record(token_hash);
+        // Held across the check and the write, so two spends of one token
+        // cannot both find it unspent.
+        let lock = self.named_lock(LockKey::Invite(*token_hash));
+        let _one_spend = lock.lock().await;
+        let address = Blake3Hash::from_bytes(*blake3::hash(&bytes).as_bytes());
+        if self.blob_store.exists(&address).await? {
+            return Err(EngineError::InviteSpent);
+        }
+        self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
+        self.put_counted(&bytes).await?;
+        self.persist_record().await
+    }
+
+    /// Whether the invite whose token hashes to `token_hash` was spent.
+    ///
+    /// # Errors
+    ///
+    /// A storage error reading the blob store.
+    pub async fn is_invite_spent(&self, token_hash: &[u8; 32]) -> Result<bool, EngineError> {
+        let address =
+            Blake3Hash::from_bytes(*blake3::hash(&spent_invite_record(token_hash)).as_bytes());
+        Ok(self.blob_store.exists(&address).await?)
+    }
+}

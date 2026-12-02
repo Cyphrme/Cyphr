@@ -22,6 +22,7 @@ mod ceiling;
 mod death;
 mod error;
 mod ingest;
+mod invites;
 mod kept;
 mod read;
 mod rebuild;
@@ -71,7 +72,7 @@ pub use records::{
     ACTION_MANIFEST_PREFIX, ActionManifest, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX,
     CommitManifest, EmbeddedPin, PIN_RECORD_PREFIX, POSITION_RECORD_PREFIX, PinRecord,
     PositionRecord, RESYNC_RECORD_PREFIX, REVOKE_RECORD_PREFIX, Record, RecordKind, ResyncRecord,
-    RevokeRecord, Shape, decode_record, encode_record,
+    RevokeRecord, SPENT_INVITE_PREFIX, Shape, decode_record, encode_record,
 };
 use resync::Asserted;
 pub use resync::{HeldResync, ResyncReceipt};
