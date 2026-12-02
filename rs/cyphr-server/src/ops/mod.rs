@@ -16,7 +16,6 @@ pub mod chains;
 pub mod pins;
 pub mod snapshot;
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use cyphr::PrincipalGenesis;
@@ -89,29 +88,85 @@ pub(crate) fn open(config: &ServerConfig) -> Result<AppState, OpsError> {
 /// principals pages, so none holds the whole set at once.
 pub(crate) const PRINCIPAL_PAGE: usize = 256;
 
-/// Commit counts per stored principal, after healing the index from the
-/// durable manifests (the index is a cache, I1).
-pub(crate) async fn commit_counts(
-    state: &AppState,
-) -> Result<BTreeMap<PrincipalGenesis, u64>, OpsError> {
-    state
-        .engine
-        .rebuild_index_from_manifests()
-        .await
-        .map_err(OpsError::store("healing the index"))?;
-    let mut counts = BTreeMap::new();
-    let mut after: Option<PrincipalGenesis> = None;
-    loop {
-        let page = state
+/// The stored principals and their commit counts, read in id order a page at
+/// a time after healing the index from the durable manifests (the index is a
+/// cache, I1). It holds one page, however many principals are stored.
+pub(crate) struct PrincipalWalk<'a> {
+    state: &'a AppState,
+    after: Option<PrincipalGenesis>,
+    page: std::vec::IntoIter<cyphr_storage::index::PrincipalSummary>,
+    done: bool,
+}
+
+impl<'a> PrincipalWalk<'a> {
+    /// Heal the index and start at the first principal.
+    pub(crate) async fn start(state: &'a AppState) -> Result<Self, OpsError> {
+        state
             .engine
-            .indexer()
-            .principals_after(after.as_ref(), PRINCIPAL_PAGE)
+            .rebuild_index_from_manifests()
             .await
-            .map_err(OpsError::store("listing principals"))?;
-        let Some(last) = page.last() else {
-            return Ok(counts);
-        };
-        after = Some(last.principal_id.clone());
-        counts.extend(page.into_iter().map(|p| (p.principal_id, p.commit_count)));
+            .map_err(OpsError::store("healing the index"))?;
+        Ok(Self {
+            state,
+            after: None,
+            page: Vec::new().into_iter(),
+            done: false,
+        })
+    }
+
+    /// The next principal and its commit count, or `None` at the end.
+    pub(crate) async fn next(&mut self) -> Result<Option<(PrincipalGenesis, u64)>, OpsError> {
+        loop {
+            if let Some(p) = self.page.next() {
+                return Ok(Some((p.principal_id, p.commit_count)));
+            }
+            if self.done {
+                return Ok(None);
+            }
+            let page = self
+                .state
+                .engine
+                .indexer()
+                .principals_after(self.after.as_ref(), PRINCIPAL_PAGE)
+                .await
+                .map_err(OpsError::store("listing principals"))?;
+            match page.last() {
+                Some(last) => self.after = Some(last.principal_id.clone()),
+                None => self.done = true,
+            }
+            self.page = page.into_iter();
+        }
+    }
+}
+
+/// What a store holds, as a fixed-size summary: how many principals and
+/// commits, and a digest of every principal's id and count in order. Two
+/// stores with equal tallies hold the same counts, with nothing kept per
+/// principal.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Tally {
+    pub(crate) principals: usize,
+    pub(crate) commits: u64,
+    digest: [u8; 32],
+}
+
+impl Tally {
+    /// Walk the store of `state`.
+    pub(crate) async fn of(state: &AppState) -> Result<Self, OpsError> {
+        let mut walk = PrincipalWalk::start(state).await?;
+        let (mut principals, mut commits) = (0usize, 0u64);
+        let mut hasher = blake3::Hasher::new();
+        while let Some((id, count)) = walk.next().await? {
+            principals += 1;
+            commits += count;
+            hasher.update(id.to_string().as_bytes());
+            hasher.update(&[0]);
+            hasher.update(&count.to_be_bytes());
+        }
+        Ok(Self {
+            principals,
+            commits,
+            digest: *hasher.finalize().as_bytes(),
+        })
     }
 }

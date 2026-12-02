@@ -138,10 +138,9 @@ fn main() -> ExitCode {
         },
         Command::Export { out, .. } => {
             return run_op(async {
-                let ids = ops::chains::export(&config, &out).await?;
+                let count = ops::chains::export(&config, &out).await?;
                 Ok(format!(
-                    "exported {} principal(s) to {}",
-                    ids.len(),
+                    "exported {count} principal(s) to {}",
                     out.display()
                 ))
             });

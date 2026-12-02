@@ -14,13 +14,13 @@ use cyphr::PrincipalGenesis;
 use cyphr_storage::CommitEntry;
 use cyphr_storage::engine::QuarantineReason;
 
-use super::{OpsError, commit_counts, open};
+use super::{OpsError, PrincipalWalk, open};
 use crate::AppState;
 use crate::config::ServerConfig;
 
 /// Write every stored principal's chain under `out` (created if absent);
-/// returns the principal ids written.
-pub async fn export(config: &ServerConfig, out: &Path) -> Result<Vec<PrincipalGenesis>, OpsError> {
+/// returns how many principals were written.
+pub async fn export(config: &ServerConfig, out: &Path) -> Result<usize, OpsError> {
     // Files of an earlier export left beside the new ones would read as part
     // of it.
     if let Ok(mut entries) = std::fs::read_dir(out)
@@ -33,8 +33,10 @@ pub async fn export(config: &ServerConfig, out: &Path) -> Result<Vec<PrincipalGe
     }
     let state = open(config)?;
     std::fs::create_dir_all(out).map_err(OpsError::io("creating", out))?;
-    let mut written = Vec::new();
-    for (n, id) in commit_counts(&state).await?.into_keys().enumerate() {
+    let mut written = 0usize;
+    let mut walk = PrincipalWalk::start(&state).await?;
+    while let Some((id, _)) = walk.next().await? {
+        let n = written;
         let principal = state
             .engine
             .at_tip(&id)
@@ -51,7 +53,7 @@ pub async fn export(config: &ServerConfig, out: &Path) -> Result<Vec<PrincipalGe
         body.push('\n');
         let path = out.join(format!("{n}.jsonl"));
         std::fs::write(&path, body).map_err(OpsError::io("writing", &path))?;
-        written.push(id);
+        written += 1;
     }
     Ok(written)
 }
@@ -148,8 +150,11 @@ pub async fn verify_all(config: &ServerConfig) -> Result<VerifyReport, OpsError>
             why: format!("manifest {:?} left out: {:?}", q.manifest, q.reason),
         })
         .collect();
-    let counts = commit_counts(&state).await?;
-    for id in counts.keys() {
+    let mut principals = 0usize;
+    let mut walk = PrincipalWalk::start(&state).await?;
+    while let Some((id, _)) = walk.next().await? {
+        let id = &id;
+        principals += 1;
         // The replay itself is what is being checked, so this asks for it
         // outright, where every other reader takes the kept state.
         let replayed = async {
@@ -165,7 +170,7 @@ pub async fn verify_all(config: &ServerConfig) -> Result<VerifyReport, OpsError>
         }
     }
     Ok(VerifyReport {
-        principals: counts.len(),
+        principals,
         failures,
     })
 }
