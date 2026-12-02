@@ -305,10 +305,13 @@ impl Record {
     pub fn unrevoked_keys(&self) -> Vec<TaggedDigest> {
         self.held.as_ref().map_or_else(Vec::new, |h| {
             h.principal
-                .ever_held_keys()
+                .ever_held_tagged()
                 .into_iter()
-                .filter(|t| !self.dead.contains_key(&t.to_b64()))
-                .filter_map(|t| h.principal.key_ever_held(&t)?.tmb_tagged().ok())
+                .filter(|t| {
+                    !self
+                        .dead
+                        .contains_key(&Thumbprint::from_bytes(t.as_bytes().to_vec()).to_b64())
+                })
                 .collect()
         })
     }

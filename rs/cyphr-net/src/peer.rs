@@ -404,15 +404,8 @@ impl PeerChain {
 
     /// Every key the held chain ever held, once each.
     pub(crate) fn ever_held_keys(&self) -> Vec<TaggedDigest> {
-        self.chain().map_or_else(
-            |_| Vec::new(),
-            |c| {
-                c.ever_held_keys()
-                    .into_iter()
-                    .filter_map(|t| c.key_ever_held(&t)?.tmb_tagged().ok())
-                    .collect()
-            },
-        )
+        self.chain()
+            .map_or_else(|_| Vec::new(), |c| c.ever_held_tagged())
     }
 
     /// How many commits the held chain has.
