@@ -1,7 +1,7 @@
 //! Server-side resource FENCES (orthogonal to the protocol).
 //!
 //! Three refuse-only fences, keyed on transport facts (request rate, request
-//! size) and one storage fact (per-principal commit count), composed only in
+//! size) and one storage fact (per-principal held count), composed only in
 //! [`crate::serve`] -- never in `build_router`, which stays the standing strip
 //! test and never sees a limiter. They only ever REFUSE service (`429` rate /
 //! `413` size / `402` quota); they never admit, validate, or mutate protocol
@@ -9,7 +9,7 @@
 //!
 //! Orthogonality is compiler-checked: this module imports NO `cyphr::*` or
 //! `coz::*` protocol type. The one storage fact a fence needs -- a principal's
-//! commit count -- crosses the boundary as a `u64` through the [`CountProbe`]
+//! held count -- crosses the boundary as a `u64` through the [`CountProbe`]
 //! closure defined in `serve()`, exactly as admission's residency probe does,
 //! so no engine type enters here.
 //!
@@ -30,8 +30,8 @@
 //!   policy is ADDITIONALLY buffered by admission itself (to peek `principal_id` before this fence
 //!   ever runs), but that buffer is bounded by the SAME configured `max_body_bytes` value (see
 //!   [`crate::admission::layer`]), never a separate constant.
-//! - **Count quota**: a principal already at or over `count_quota` commits is refused a further
-//!   commit with a distinct `402`, via the [`CountProbe`]. The check reads `commit_count` before
+//! - **Count quota**: a principal already at or over `count_quota` commits and actions is refused a
+//!   further write with a distinct `402`, via the [`CountProbe`]. The check reads the count before
 //!   the handler's own increment, so concurrent same-principal pushes can overshoot the cap by up
 //!   to the in-flight burst -- a bounded soft overshoot; strict atomic enforcement belongs to the
 //!   storage engine, not this fence.
@@ -92,13 +92,17 @@ use crate::envelope::Envelope;
 /// limiter's resident set past a bounded, predictable footprint.
 const KEY_CEILING: usize = 100_000;
 
-/// A commit-count probe: given a principal id, resolve how many commits it
-/// currently has. The sole storage fact the quota fence reads, reduced to a
-/// `u64` so no protocol type crosses into this module. A probe failure
-/// resolves to `0` (under any quota) -- an index blip never fabricates a quota
-/// refusal of legitimate traffic; the fence only ever refuses on a *known*
-/// over-cap count.
-pub type CountProbe = Arc<dyn Fn(PrincipalGenesis) -> BoxFuture<'static, u64> + Send + Sync>;
+/// Why a count probe could not read a principal's count: the store's own
+/// error, which this module never inspects.
+pub type ProbeError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A held-count probe: given a principal id, resolve how many commits and
+/// data actions it currently holds. The sole storage fact the quota fence
+/// reads, reduced to a `u64` so no protocol type crosses into this module. A
+/// probe fault is an error, never a count: the write is refused, since a
+/// fence that reads a fault as 0 admits whatever the fault hid.
+pub type CountProbe =
+    Arc<dyn Fn(PrincipalGenesis) -> BoxFuture<'static, Result<u64, ProbeError>> + Send + Sync>;
 
 /// A single-key `governor` DIRECT (un-keyed) rate limiter -- the per-key cell
 /// [`BoundedLimiter`] stores one of per resident key.
@@ -354,7 +358,13 @@ where
         // storage-engine concern: it needs a transactional read-then-write
         // over `commit_count`, which this fence -- reduced to a stateless
         // `u64` probe by design (see the module doc) -- cannot provide.
-        let count = (count_probe)(id).await;
+        let count = match (count_probe)(id).await {
+            Ok(count) => count,
+            Err(err) => {
+                tracing::error!(error = %err, "quota count unavailable; write refused");
+                return quota_unreadable();
+            },
+        };
         if count >= fences.count_quota {
             return quota_exceeded(fences.count_quota);
         }
@@ -409,6 +419,18 @@ fn quota_exceeded(limit: u64) -> Response {
         Json(Envelope::unsigned(serde_json::json!({
             "error": "per-principal commit quota exhausted",
             "limit_commits": limit,
+        }))),
+    )
+        .into_response()
+}
+
+/// The count could not be read: `503`, since the write was not judged, not
+/// judged too large.
+fn quota_unreadable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(Envelope::unsigned(serde_json::json!({
+            "error": "per-principal quota unavailable",
         }))),
     )
         .into_response()

@@ -358,12 +358,14 @@ pub fn build_app_router(state: Arc<AppState>) -> Result<axum::Router, Box<dyn st
     let count_probe: rate_limit::CountProbe = Arc::new(move |id: cyphr::PrincipalGenesis| {
         let state = count_state.clone();
         Box::pin(async move {
-            state
+            let commits = state
                 .engine
                 .get_tip(&id)
-                .await
-                .map(|tip| tip.map(|t| t.commit_count).unwrap_or(0))
-                .unwrap_or(0)
+                .await?
+                .map_or(0, |tip| tip.commit_count);
+            let actions =
+                cyphr_storage::index::Indexer::action_count(state.engine.indexer(), &id).await?;
+            Ok(commits.saturating_add(actions))
         })
     });
 

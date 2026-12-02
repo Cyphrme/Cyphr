@@ -1267,11 +1267,14 @@ pub async fn actions_are_kept_per_principal_once_each<I: Indexer + IndexerWrite>
     let mut want = vec![a, b];
     want.sort_by_key(|h| *h.as_bytes());
     assert_eq!(held, want, "each manifest once");
+    assert_eq!(fresh.action_count(&alice).await.expect("count"), 2);
+    assert_eq!(fresh.action_count(&pid("carol")).await.expect("count"), 0);
     assert_eq!(fresh.actions(&bob).await.expect("rows"), vec![a]);
     assert!(fresh.actions(&pid("carol")).await.expect("rows").is_empty());
 
     fresh.clear(&token).await.expect("clear");
     assert!(fresh.actions(&alice).await.expect("rows").is_empty());
+    assert_eq!(fresh.action_count(&alice).await.expect("count"), 0);
 }
 
 /// Pins are held per URL and positions per principal, each the last row

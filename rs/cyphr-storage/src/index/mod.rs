@@ -401,6 +401,16 @@ pub trait Indexer: Send + Sync {
         principal_id: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send;
 
+    /// How many manifests [`Self::actions`] lists, counted without loading
+    /// them: a quota reads this on every write.
+    fn action_count(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<u64, IndexerError>> + Send {
+        let held = self.actions(principal_id);
+        async move { Ok(held.await?.len() as u64) }
+    }
+
     /// What the verifier's `url` is pinned to, or `None` for a URL never
     /// pinned. A cache of the pin records in the blob store (I1).
     fn pin_of(

@@ -736,6 +736,24 @@ impl Indexer for FjallIndexer {
         }
     }
 
+    fn action_count(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<u64, IndexerError>> + Send {
+        let prefix = principal_prefix(principal_id);
+        let actions = self.actions.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                actions.prefix(&prefix).try_fold(0u64, |n, guard| {
+                    guard.key().map_err(to_backend_err)?;
+                    Ok(n + 1)
+                })
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
     fn pin_of(
         &self,
         url: &str,

@@ -327,9 +327,9 @@ pub struct LimitsConfig {
     /// any handler work. Defaults to 2 MiB (the historical push-body bound).
     pub max_body_bytes: NonZeroU64,
 
-    /// Per-principal hard commit-count cap. A principal already at or over
-    /// this many commits is refused a further commit with a distinct quota
-    /// `4xx`. Generous by default so it bounds runaway growth without
+    /// Per-principal hard cap on commits and data actions held. A principal
+    /// already at or over this many is refused a further write with a
+    /// distinct quota `4xx`. Generous by default so it bounds runaway growth without
     /// impeding ordinary use.
     pub count_quota: NonZeroU64,
 
