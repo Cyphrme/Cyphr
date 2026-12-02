@@ -102,10 +102,6 @@ impl DeriveToken {
 /// Errors from [`Indexer`] operations.
 #[derive(Debug, thiserror::Error)]
 pub enum IndexerError {
-    /// Requested entity was not found.
-    #[error("not found: {0}")]
-    NotFound(String),
-
     /// Backend-specific error (fjall, etc.).
     #[error("indexer backend error: {0}")]
     Backend(String),

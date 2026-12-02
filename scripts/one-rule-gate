@@ -82,6 +82,8 @@ PLANTS=(
   'deleted_copies|rs/cyphr-server/src/s.rs|struct PeerEntry;'
   'deleted_copies|rs/cyphr-cli/src/s.rs|struct PullPeer;'
   'dead_names|rs/cyphr-index-fjall/src/p.rs|fn get_key() {}'
+  'dead_names|rs/cyphr-storage/src/index/mod.rs|NotFound(String),'
+  'dead_names|rs/cyphr/src/p.rs|max_clock_skew'
 )
 
 self_test() {
@@ -235,9 +237,13 @@ rule_deleted_copies() {
 }
 
 # The one-row key reader the indexers dropped for `is_key_held` (`-w` spares
-# the map method `get_key_value`; `get_key` on a `Principal` is core's).
+# the map method `get_key_value`; `get_key` on a `Principal` is core's), the
+# never-built `IndexerError` variant, and the clock-skew field that only ever
+# held its default.
 rule_dead_names() {
   git grep -nw 'get_key' -- ':(glob)rs/cyphr-storage/src/index/**' ':(glob)rs/cyphr-index-fjall/src/**'
+  git grep -n 'NotFound' -- rs/cyphr-storage/src/index/mod.rs
+  git grep -n 'max_clock_skew' -- "$SRC"
 }
 
 RULES=(signature key_authority revoke_cutoff lifecycle parent_walk
