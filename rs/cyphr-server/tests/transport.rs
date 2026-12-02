@@ -38,6 +38,7 @@ use cyphr_net::{
 use cyphr_server::transport::{AuthenticatedPeer, ServeError, serve_noise, serve_noise_with};
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::spawn::SpawnTied;
 use tower::ServiceExt;
 
 mod common;
@@ -585,7 +586,7 @@ async fn serve_starts_the_transport_only_for_a_keyed_server() {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()
+            .spawn_tied()
             .expect("spawn cyphr-server");
         let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
         let mut addr_after = |prefix: &str| {
@@ -1011,16 +1012,7 @@ async fn attestor_with(
     let key_path = common::write_signing_key(dir.path());
     let mut state = common::keyed_appstate(&dir.path().join("data"), &key_path);
     tweak(&mut state.config);
-    let identity = state.identity.clone().expect("keyed state has identity");
-    let principal = cyphr_server::auth::principal::ServerPrincipal::bootstrap(
-        &state.engine,
-        identity,
-        &key_path,
-        &state.config.data_dir,
-    )
-    .await
-    .expect("bootstrap the server principal");
-    state.principal = Some(Arc::new(principal));
+    common::establish_server_principal(&mut state, &key_path).await;
     (Arc::new(state), dir)
 }
 
@@ -1223,14 +1215,19 @@ async fn an_oversize_message_is_refused_by_its_declared_length() {
 
 /// Claim: a write that cannot complete is cut off. A client with a tiny
 /// receive buffer asks for a 12 MiB response and never reads; after the
-/// write deadline the server drops the session, so the client's later read
+/// exchange's deadline the server drops the session, so the client's later read
 /// ends in an error, not in the whole response.
 ///
 /// Turns red if: the server's write waits forever on a peer that does not
 /// read (the late read then receives all 12 MiB). End-to-end scenario: yes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_peer_that_never_reads_is_cut_off() {
-    let (state, _dir) = attestor_with(|_| {}).await;
+    // The write shares the exchange's one deadline (`request_timeout_secs`),
+    // which a short one makes shorter than the wait below.
+    let (state, _dir) = attestor_with(|c| {
+        c.limits.request_timeout_secs = std::num::NonZeroU64::new(5).expect("non-zero");
+    })
+    .await;
     let huge = Router::new().fallback(|| async { vec![b'x'; 12 * 1024 * 1024] });
     let (listener, addr) = listen().await;
     tokio::spawn(async move {
@@ -1291,7 +1288,7 @@ async fn the_listener_survives_running_out_of_descriptors() {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_tied()
         .expect("spawn cyphr-server");
     struct Kill(std::process::Child);
     impl Drop for Kill {

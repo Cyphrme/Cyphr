@@ -635,8 +635,11 @@ fn assert_local_pushes_the_fork() {
             &format!("--peer={}", server.url),
             "--assert-local",
         ]);
-        assert!(
-            sent.ok,
+        // A lone commit leaves the peer in Error, which `push` reports as
+        // `verify` does: the answer is printed and the exit is 1.
+        assert_eq!(
+            sent.code,
+            Some(i32::from(diverged == 1)),
             "the asserted fork of {diverged} commit(s) is pushed: {}",
             sent.stderr
         );
@@ -961,9 +964,11 @@ fn verify_forked_principal_is_error_with_evidence() {
     let p1 = format!("--peer={}", s1.url);
     let p2 = format!("--peer={}", s2.url);
     let r = a.run(&verify_args(&format!("--identity={id}"), &[&p1, &p2]));
-    assert!(
-        r.ok,
-        "a fork is an answer (standing Error), not a failure: {}",
+    // The answer is printed, and the exit is 1 for the verdict (D6).
+    assert_eq!(
+        r.code,
+        Some(1),
+        "a fork is an answer (standing Error) with a verdict exit: {}",
         r.stderr
     );
     let v = r.json();
@@ -1159,7 +1164,7 @@ fn login_signs_in_to_a_server_by_timestamp_and_by_challenge() {
         a.run(&args.iter().map(String::as_str).collect::<Vec<_>>())
     };
 
-    let by_time = login(&["--audience=svc.example"]);
+    let by_time = login(&["--audience=svc.example", "--timestamp"]);
     assert!(by_time.ok, "timestamp login: {}", by_time.stderr);
     let answer = by_time.json();
     let token: Value = serde_json::from_str(answer["token"].as_str().expect("token")).expect("coz");

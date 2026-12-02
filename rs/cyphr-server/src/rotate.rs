@@ -9,8 +9,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cyphr_server::auth::ServerIdentity;
-use cyphr_server::auth::principal::ServerPrincipal;
+use cyphr_server::auth::principal::{ServerPrincipal, ServerPrincipalError};
+use cyphr_server::auth::{FreshKey, ServerIdentity};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, reconcile_key_rotation};
 
@@ -30,20 +30,21 @@ fn key_path(config: &ServerConfig) -> Result<PathBuf, BoxError> {
 pub async fn rotate_key(config: ServerConfig) -> Result<String, BoxError> {
     let path = key_path(&config)?;
     reconcile_key_rotation(&config).await?;
-    // Rotating a never-booted data directory would mint a genesis as a side
-    // effect of an offline command; refuse instead.
-    ServerPrincipal::require_established(&config.data_dir)?;
 
+    let data_dir = config.data_dir.display().to_string();
     let mut state = AppState::new(config)?;
     let identity: Arc<ServerIdentity> = state
-        .identity
-        .clone()
+        .identity()
+        .cloned()
         .ok_or("server has no signing identity")?;
-    let new_keypair = identity.alg().generate_keypair();
-    let principal =
-        ServerPrincipal::bootstrap(&state.engine, identity, &path, &state.config.data_dir).await?;
+    let new_keypair = FreshKey::generate(identity.alg());
+    // Rotating a never-booted data directory would mint a genesis as a side
+    // effect of an offline command; refuse instead.
+    let principal = ServerPrincipal::find(&state.engine, &identity, &path)
+        .await?
+        .ok_or(ServerPrincipalError::NotEstablished(data_dir))?;
     let pg = principal.pg().to_string();
-    state.principal = Some(Arc::new(principal));
+    state.establish(Arc::new(principal))?;
     state.rotate_signing_key(&new_keypair).await?;
 
     let tmb = new_keypair

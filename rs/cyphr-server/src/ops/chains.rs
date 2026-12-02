@@ -2,29 +2,39 @@
 //!
 //! **Export layout.** One file per principal, `<n>.jsonl`: a header line
 //! `{"principal":"<id>"}`, then the chain as bundle lines (the push wire
-//! shape, [`cyphr_storage::export_commits`]). [`import`] reads the files
-//! back by submitting each line through the engine's admission path,
-//! which re-verifies every signature, so an export is re-pushed rather
-//! than trusted.
+//! shape, [`cyphr_storage::export_commits`]). A file is read back by
+//! submitting each line through the engine's admission path, which
+//! re-verifies every signature, so an export is re-pushed rather than
+//! trusted.
 
 use std::fmt;
 use std::path::Path;
 
 use cyphr::PrincipalGenesis;
-use cyphr_storage::CommitEntry;
 use cyphr_storage::engine::QuarantineReason;
 
-use super::{OpsError, commit_counts, open};
-use crate::AppState;
+use super::{OpsError, PrincipalWalk, open};
 use crate::config::ServerConfig;
 
 /// Write every stored principal's chain under `out` (created if absent);
-/// returns the principal ids written.
-pub async fn export(config: &ServerConfig, out: &Path) -> Result<Vec<PrincipalGenesis>, OpsError> {
+/// returns how many principals were written.
+pub async fn export(config: &ServerConfig, out: &Path) -> Result<usize, OpsError> {
+    // Files of an earlier export left beside the new ones would read as part
+    // of it.
+    if let Ok(mut entries) = std::fs::read_dir(out)
+        && entries.next().is_some()
+    {
+        return Err(OpsError::Refused(format!(
+            "{} is not empty; export into a new or empty directory",
+            out.display()
+        )));
+    }
     let state = open(config)?;
     std::fs::create_dir_all(out).map_err(OpsError::io("creating", out))?;
-    let mut written = Vec::new();
-    for (n, id) in commit_counts(&state).await?.into_keys().enumerate() {
+    let mut written = 0usize;
+    let mut walk = PrincipalWalk::start(&state).await?;
+    while let Some((id, _)) = walk.next().await? {
+        let n = written;
         let principal = state
             .engine
             .at_tip(&id)
@@ -41,44 +51,9 @@ pub async fn export(config: &ServerConfig, out: &Path) -> Result<Vec<PrincipalGe
         body.push('\n');
         let path = out.join(format!("{n}.jsonl"));
         std::fs::write(&path, body).map_err(OpsError::io("writing", &path))?;
-        written.push(id);
+        written += 1;
     }
     Ok(written)
-}
-
-/// Submit every chain of an [`export`] directory to `state`; returns the
-/// principal ids read.
-pub async fn import(state: &AppState, dir: &Path) -> Result<Vec<PrincipalGenesis>, OpsError> {
-    let mut read = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(OpsError::io("reading", dir))? {
-        let path = entry.map_err(OpsError::io("reading", dir))?.path();
-        let text = std::fs::read_to_string(&path).map_err(OpsError::io("reading", &path))?;
-        let mut lines = text.lines();
-        let header: serde_json::Value = serde_json::from_str(lines.next().unwrap_or_default())
-            .map_err(OpsError::store("parsing an export header"))?;
-        let id: PrincipalGenesis = header["principal"]
-            .as_str()
-            .ok_or_else(|| {
-                OpsError::Refused(format!("{}: no principal in the header", path.display()))
-            })?
-            .parse()
-            .map_err(|e| {
-                OpsError::Refused(format!("{}: the header's principal: {e}", path.display()))
-            })?;
-        for line in lines {
-            let bundle = CommitEntry::from_json(line)
-                .map_err(OpsError::store("parsing a bundle line"))?
-                .bundle()
-                .map_err(OpsError::store("rebuilding a bundle"))?;
-            state
-                .engine
-                .submit_commit(&id, None, &bundle)
-                .await
-                .map_err(OpsError::store("importing a bundle"))?;
-        }
-        read.push(id);
-    }
-    Ok(read)
 }
 
 /// A chain (or manifest) the replay could not reproduce.
@@ -138,8 +113,11 @@ pub async fn verify_all(config: &ServerConfig) -> Result<VerifyReport, OpsError>
             why: format!("manifest {:?} left out: {:?}", q.manifest, q.reason),
         })
         .collect();
-    let counts = commit_counts(&state).await?;
-    for id in counts.keys() {
+    let mut principals = 0usize;
+    let mut walk = PrincipalWalk::start(&state).await?;
+    while let Some((id, _)) = walk.next().await? {
+        let id = &id;
+        principals += 1;
         // The replay itself is what is being checked, so this asks for it
         // outright, where every other reader takes the kept state.
         let replayed = async {
@@ -155,7 +133,7 @@ pub async fn verify_all(config: &ServerConfig) -> Result<VerifyReport, OpsError>
         }
     }
     Ok(VerifyReport {
-        principals: counts.len(),
+        principals,
         failures,
     })
 }

@@ -16,7 +16,6 @@
 pub mod admission;
 pub mod auth;
 pub mod config;
-pub mod durable;
 pub mod envelope;
 pub mod error;
 pub mod gossip;
@@ -68,11 +67,12 @@ pub struct AppState {
         StorageEngine<FjallBlobStore, FjallIndexer, cyphr_blob_fjall::storage_fjall::FjallStorage>,
     >,
 
-    /// The server's own signing identity, if `config.signing_key_path` is
-    /// set. `None` means the server holds no signing key -- callers that
-    /// require one (e.g. bearer-token issuance) must handle that case
-    /// explicitly rather than assume presence.
-    pub identity: Option<Arc<auth::ServerIdentity>>,
+    /// What the server signs with: nothing, a key whose principal is not
+    /// yet established, or both ([`Signing`]). Read through
+    /// [`AppState::identity`], [`AppState::principal`] and
+    /// [`AppState::attestor`]; a principal without its key cannot be
+    /// represented.
+    signing: Signing,
 
     /// Overrides the backend every receipt and tip attestation
     /// signs through; `None` signs with `identity`. A field, not
@@ -80,13 +80,6 @@ pub struct AppState {
     /// can never leave receipts signing with the retired key. Set with
     /// [`AppState::with_receipt_signer`].
     receipt_signer: Option<Arc<dyn receipt::ReceiptSigner>>,
-
-    /// The server's own Cyphr principal, established on a keyed boot from
-    /// the same signing key as `identity`. `None` in keyless mode, and also
-    /// `None` until [`serve`] has bootstrapped it (construction via
-    /// [`AppState::new`] stays synchronous; the chain is created or loaded
-    /// in the async startup path).
-    pub principal: Option<Arc<auth::principal::ServerPrincipal>>,
 
     /// Single-use challenge store backing the challenge-response login
     /// flow. In-memory and per-process (ruling R8's spirit: no durable
@@ -113,6 +106,26 @@ pub struct AppState {
     pub health: metrics::HealthProbe,
 }
 
+/// What the server signs with. A principal exists only with the key it was
+/// established from, so there is no state holding one without the other.
+enum Signing {
+    /// No signing key (`config.signing_key_path` unset).
+    Keyless,
+    /// A signing key; its principal is not established yet.
+    Keyed(Arc<auth::ServerIdentity>),
+    /// A signing key and the principal established from it.
+    Attestor {
+        identity: Arc<auth::ServerIdentity>,
+        principal: Arc<auth::principal::ServerPrincipal>,
+    },
+}
+
+/// [`AppState::establish`] was asked for a principal on a server with no
+/// signing key.
+#[derive(Debug, thiserror::Error)]
+#[error("the server holds no signing key, so it has no principal to establish")]
+pub struct Keyless;
+
 impl AppState {
     /// Construct application state from resolved configuration.
     ///
@@ -125,12 +138,14 @@ impl AppState {
         let indexer = FjallIndexer::open(&config.index_dir())?;
         let logs = cyphr_blob_fjall::EmlLogs::new(db)?;
         let engine = Arc::new(
-            StorageEngine::with_log_factory(blob_store, indexer, logs).with_storage_ceiling(
-                config
-                    .limits
-                    .max_stored_bytes
-                    .map(std::num::NonZeroU64::get),
-            ),
+            StorageEngine::with_log_factory(blob_store, indexer, logs)
+                .with_storage_ceiling(
+                    config
+                        .limits
+                        .max_stored_bytes
+                        .map(std::num::NonZeroU64::get),
+                )
+                .with_data_actions(config.accept_data_actions),
         );
 
         let identity = match &config.signing_key_path {
@@ -151,9 +166,8 @@ impl AppState {
         Ok(Self {
             config,
             engine,
-            identity,
+            signing: identity.map_or(Signing::Keyless, Signing::Keyed),
             receipt_signer: None,
-            principal: None,
             challenges: auth::login::ChallengeStore::new(),
             login_policy: Arc::new(auth::policy::NoPermissions),
             revoke_gate: tokio::sync::Mutex::new(()),
@@ -205,8 +219,8 @@ impl AppState {
         new_keypair: &coz::KeyPair,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let principal = self
-            .principal
-            .clone()
+            .principal()
+            .cloned()
             .ok_or("server has no principal to rotate (keyless or not yet bootstrapped)")?;
         principal.rotate(&self.engine, new_keypair).await?;
 
@@ -218,29 +232,72 @@ impl AppState {
             .signing_key_path
             .clone()
             .ok_or("server has no signing key path to rewrite")?;
-        self.identity = Some(Arc::new(auth::ServerIdentity::load_from_path(&key_path)?));
+        let fresh = Arc::new(auth::ServerIdentity::load_from_path(&key_path)?);
+        if let Signing::Attestor { identity, .. } = &mut self.signing {
+            *identity = fresh;
+        }
+        Ok(())
+    }
+
+    /// The server's signing identity, when it is keyed: before its principal
+    /// is established as well as after. `None` means the server holds no
+    /// signing key; callers that require one must handle that case rather
+    /// than assume presence.
+    pub fn identity(&self) -> Option<&Arc<auth::ServerIdentity>> {
+        match &self.signing {
+            Signing::Keyless => None,
+            Signing::Keyed(identity) | Signing::Attestor { identity, .. } => Some(identity),
+        }
+    }
+
+    /// The server's own Cyphr principal, once [`AppState::establish`] has
+    /// recorded it: `None` in keyless mode and until [`serve`] has
+    /// bootstrapped it (construction via [`AppState::new`] stays
+    /// synchronous; the chain is created or found in the async startup
+    /// path).
+    pub fn principal(&self) -> Option<&Arc<auth::principal::ServerPrincipal>> {
+        match &self.signing {
+            Signing::Attestor { principal, .. } => Some(principal),
+            Signing::Keyless | Signing::Keyed(_) => None,
+        }
+    }
+
+    /// Record the server's established `principal`, which makes a keyed
+    /// server an attestor.
+    ///
+    /// # Errors
+    ///
+    /// [`Keyless`] when the server holds no signing key: a principal needs
+    /// the key it signs with.
+    pub fn establish(
+        &mut self,
+        principal: Arc<auth::principal::ServerPrincipal>,
+    ) -> Result<(), Keyless> {
+        let identity = self.identity().cloned().ok_or(Keyless)?;
+        self.signing = Signing::Attestor {
+            identity,
+            principal,
+        };
         Ok(())
     }
 
     /// This server's attestor capability -- the principal and signing
-    /// identity together, present if and only if both a bootstrapped
-    /// principal AND a live signing identity are present.
-    ///
-    /// This is the single implementation of that spec-level rule (a
-    /// bootstrapped principal without a signing key, or vice versa, is not
-    /// an attestor); every call site that decides whether to sign a
-    /// response goes through this or [`AppState::attestor_identity`] rather
-    /// than re-matching the two fields, so the rule can never drift out of
-    /// sync between call sites.
+    /// identity together, present exactly when the principal is
+    /// established. The single implementation of that spec-level rule:
+    /// every call site that decides whether to sign a response goes through
+    /// this or [`AppState::attestor_identity`].
     pub fn attestor(
         &self,
     ) -> Option<(
         &Arc<auth::principal::ServerPrincipal>,
         &Arc<auth::ServerIdentity>,
     )> {
-        match (&self.principal, &self.identity) {
-            (Some(principal), Some(identity)) => Some((principal, identity)),
-            _ => None,
+        match &self.signing {
+            Signing::Attestor {
+                identity,
+                principal,
+            } => Some((principal, identity)),
+            Signing::Keyless | Signing::Keyed(_) => None,
         }
     }
 
@@ -333,14 +390,25 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
     )
 }
 
+/// The engine's record of spent invites, as admission reads and writes it.
+struct EngineInvites(Arc<AppState>);
+
+impl admission::InviteLedger for EngineInvites {
+    fn is_spent(
+        &self,
+        hash: [u8; 32],
+    ) -> futures::future::BoxFuture<'_, Result<bool, admission::LedgerError>> {
+        Box::pin(async move { Ok(self.0.engine.is_invite_spent(&hash).await?) })
+    }
+}
+
 /// Build the full application router with all routes, admission layer, rate-limiting layer, and
 /// body limit layer.
 pub fn build_app_router(state: Arc<AppState>) -> Result<axum::Router, Box<dyn std::error::Error>> {
     let metrics_state = state.clone();
     let admission_config = state.config.admission.clone();
-    let admission_record_dir = state.config.record_dir();
     let probe_state = state.clone();
-    let health_state = state.clone();
+    let ledger = Arc::new(EngineInvites(state.clone()));
     let resident: admission::ResidentProbe = Arc::new(move |id: cyphr::PrincipalGenesis| {
         let state = probe_state.clone();
         Box::pin(async move {
@@ -358,30 +426,27 @@ pub fn build_app_router(state: Arc<AppState>) -> Result<axum::Router, Box<dyn st
     let count_probe: rate_limit::CountProbe = Arc::new(move |id: cyphr::PrincipalGenesis| {
         let state = count_state.clone();
         Box::pin(async move {
-            state
+            let commits = state
                 .engine
                 .get_tip(&id)
-                .await
-                .map(|tip| tip.map(|t| t.commit_count).unwrap_or(0))
-                .unwrap_or(0)
+                .await?
+                .map_or(0, |tip| tip.commit_count);
+            let actions =
+                cyphr_storage::index::Indexer::action_count(state.engine.indexer(), &id).await?;
+            Ok(commits.saturating_add(actions))
         })
     });
 
     let mut app = build_router(state);
     if let Some(gate) = admission::layer(
         &admission_config,
-        &admission_record_dir,
         resident,
+        ledger,
         limits.max_body_bytes.get() as usize,
-        &health_state.health,
     )? {
         app = app.layer(gate);
     }
     app = app.layer(rate_limit::layer(&limits, count_probe));
-    app = app.layer(tower_http::timeout::TimeoutLayer::with_status_code(
-        axum::http::StatusCode::REQUEST_TIMEOUT,
-        std::time::Duration::from_secs(limits.request_timeout_secs.get()),
-    ));
     app = app.layer(axum::extract::DefaultBodyLimit::max(
         limits.max_body_bytes.get() as usize,
     ));
@@ -410,12 +475,8 @@ pub async fn reconcile_key_rotation(
     // `state` holds the store open; it is dropped on return so `serve`
     // (or the rotation) can take the data directory afterwards.
     let state = AppState::new(config.clone())?;
-    let outcome = auth::principal::ServerPrincipal::reconcile_key_file(
-        &state.engine,
-        &path,
-        &config.data_dir,
-    )
-    .await?;
+    let outcome =
+        auth::principal::ServerPrincipal::reconcile_key_file(&state.engine, &path).await?;
     match outcome {
         auth::principal::KeyReconciliation::Adopted => {
             tracing::warn!(path = %path.display(), "completed an interrupted key rotation");
@@ -470,18 +531,13 @@ pub async fn serve(config: config::ServerConfig) -> Result<(), Box<dyn std::erro
     // key path is retained so a later rotation can rewrite the key file;
     // an identity is present exactly when a signing key path is configured.
     if let (Some(identity), Some(key_path)) = (
-        state.identity.clone(),
+        state.identity().cloned(),
         state.config.signing_key_path.clone(),
     ) {
-        let principal = auth::principal::ServerPrincipal::bootstrap(
-            &state.engine,
-            identity,
-            &key_path,
-            &state.config.data_dir,
-        )
-        .await?;
+        let principal =
+            auth::principal::ServerPrincipal::bootstrap(&state.engine, identity, &key_path).await?;
         tracing::info!(pg = %principal.pg(), "server principal established");
-        state.principal = Some(Arc::new(principal));
+        state.establish(Arc::new(principal))?;
     }
 
     let state = Arc::new(state);
@@ -661,71 +717,54 @@ mod tests {
     }
 
     /// Backs: attestor tier needs both identity and a bootstrapped principal.
-    /// Unit: these identity/principal combinations are unreachable through real startup.
+    /// Unit: each state a server can be in answers the attestor accessors as
+    /// that state says; the impossible fourth (a principal with no key) has
+    /// no value to test.
     #[tokio::test]
-    async fn attestor_reflects_all_four_principal_identity_combinations() {
+    async fn attestor_reflects_each_signing_state() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let key_path = write_signing_key_file(temp_dir.path());
-        let config = config::ServerConfig {
-            data_dir: temp_dir.path().join("data"),
-            signing_key_path: Some(key_path),
+
+        // Keyless.
+        let keyless = AppState::new(config::ServerConfig {
+            data_dir: temp_dir.path().join("keyless"),
             ..Default::default()
-        };
-        let mut state = AppState::new(config).expect("AppState::new with a valid key");
+        })
+        .expect("keyless AppState::new");
+        assert!(keyless.identity().is_none());
+        assert!(keyless.attestor().is_none());
+        assert!(keyless.attestor_identity().is_none());
+
+        // Keyed, not yet bootstrapped.
+        let mut state = AppState::new(config::ServerConfig {
+            data_dir: temp_dir.path().join("data"),
+            signing_key_path: Some(key_path.clone()),
+            ..Default::default()
+        })
+        .expect("AppState::new with a valid key");
         state
             .engine
             .rebuild_index_from_manifests()
             .await
             .expect("rebuild index");
+        let identity = state.identity().cloned().expect("a keyed server");
+        assert!(state.principal().is_none());
+        assert!(state.attestor().is_none());
+        assert!(state.attestor_identity().is_none());
 
-        let identity = state
-            .identity
-            .clone()
-            .expect("configured signing key loads identity");
+        // Attestor.
         let principal = Arc::new(
-            auth::principal::ServerPrincipal::bootstrap(
-                &state.engine,
-                identity.clone(),
-                state
-                    .config
-                    .signing_key_path
-                    .as_ref()
-                    .expect("key path set"),
-                &state.config.data_dir,
-            )
-            .await
-            .expect("bootstrap succeeds"),
+            auth::principal::ServerPrincipal::bootstrap(&state.engine, identity.clone(), &key_path)
+                .await
+                .expect("bootstrap succeeds"),
         );
-
-        // (None, None) -- keyless, unbootstrapped.
-        state.identity = None;
-        state.principal = None;
-        assert!(state.attestor().is_none());
-        assert!(state.attestor_identity().is_none());
-
-        // (None, Some) -- keyed but not yet bootstrapped.
-        state.identity = Some(identity.clone());
-        state.principal = None;
-        assert!(state.attestor().is_none());
-        assert!(state.attestor_identity().is_none());
-
-        // (Some, None) -- would not arise from real startup (bootstrap
-        // itself requires an identity), but the predicate must still
-        // require both fields rather than being satisfiable by either alone.
-        state.identity = None;
-        state.principal = Some(principal.clone());
-        assert!(state.attestor().is_none());
-        assert!(state.attestor_identity().is_none());
-
-        // (Some, Some) -- attestor.
-        state.identity = Some(identity.clone());
-        state.principal = Some(principal.clone());
-        let (p, i) = state.attestor().expect("both present -> attestor");
+        state.establish(principal.clone()).expect("keyed");
+        let (p, i) = state.attestor().expect("established -> attestor");
         assert!(Arc::ptr_eq(p, &principal));
         assert!(Arc::ptr_eq(i, &identity));
-        assert!(Arc::ptr_eq(
-            state.attestor_identity().expect("both present -> attestor"),
-            &identity
-        ));
+
+        // A principal cannot be established without a key.
+        let mut keyless = keyless;
+        assert!(keyless.establish(principal).is_err());
     }
 }

@@ -194,16 +194,16 @@ impl Indexer for RecIndex {
         self.inner.resolve_digest_holders(d).await
     }
 
-    async fn list_principals(&self) -> R<Vec<PrincipalSummary>> {
-        self.inner.list_principals().await
-    }
-
     async fn is_blob_indexed(&self, h: &Blake3Hash) -> R<bool> {
         self.inner.is_blob_indexed(h).await
     }
 
     async fn get_key(&self, thumbprint: &str) -> R<Option<PublicKeyInfo>> {
         self.inner.get_key(thumbprint).await
+    }
+
+    async fn key_holders(&self, thumbprint: &str) -> R<Vec<cyphr::PrincipalGenesis>> {
+        self.inner.key_holders(thumbprint).await
     }
 
     async fn principals_after(

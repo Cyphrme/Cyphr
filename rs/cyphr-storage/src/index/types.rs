@@ -241,7 +241,7 @@ pub enum EntityType {
 
 /// Summary of a principal for listing.
 ///
-/// Returned by [`super::Indexer::list_principals`]. Lightweight
+/// Returned by [`super::Indexer::principals_after`]. Lightweight
 /// overview without full state details.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct PrincipalSummary {

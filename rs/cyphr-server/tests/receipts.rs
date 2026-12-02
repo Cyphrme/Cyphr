@@ -252,9 +252,9 @@ async fn keyed_but_unbootstrapped_push_and_tip_responses_stay_unsigned() {
     let dir = tempfile::tempdir().expect("tempdir");
     let key_path = write_signing_key(dir.path());
     let state = keyed_appstate(&dir.path().join("data"), &key_path);
-    assert!(state.identity.is_some(), "state is keyed");
+    assert!(state.identity().is_some(), "state is keyed");
     assert!(
-        state.principal.is_none(),
+        state.principal().is_none(),
         "principal was never bootstrapped"
     );
 

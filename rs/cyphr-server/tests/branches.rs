@@ -3268,7 +3268,7 @@ async fn sync_over_cap(mode: Cap) -> Result<(), String> {
     );
     // The witness already follows the authority's server principal: the
     // proxy serves only the patch the test rewrites.
-    let pg = astate.principal.as_ref().expect("principal").pg().clone();
+    let pg = astate.principal().as_ref().expect("principal").pg().clone();
     for entry in &astate
         .engine
         .get_patch(&pg, None, None)

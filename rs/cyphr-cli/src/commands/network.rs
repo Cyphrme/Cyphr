@@ -21,11 +21,14 @@ use super::common::{
 use super::verifier::CliStore;
 use crate::keystore::KeyBackend;
 use crate::net::{Peer, PeerError, PeerHistory};
-use crate::{Cli, Error, OutputFormat};
+use crate::{Cli, Error, Exit, OutputFormat};
+
+/// The `kind` a server gives the refusal of a commit it already holds.
+const COZ_REUSE: &str = "coz_reuse";
 
 fn emit(cli: &Cli, value: &Value, table: impl FnOnce()) -> crate::Result<()> {
     match cli.format {
-        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(value)?),
+        OutputFormat::Json => outln!("{}", serde_json::to_string_pretty(value)?),
         OutputFormat::Table => table(),
     }
     Ok(())
@@ -117,7 +120,7 @@ pub fn push(
     identity: &PrincipalGenesis,
     peer_url: &str,
     assert_local: bool,
-) -> crate::Result<()> {
+) -> crate::Result<Exit> {
     let store = Arc::new(parse_store(cli)?);
     let verifier = CliStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
@@ -215,8 +218,8 @@ pub fn push(
                 // held (COZ_REUSE), and a commit above it is kept as a
                 // rival, or refused by the caps or the Error state (409,
                 // 423), so the next one goes with this as its `parent`.
-                Err(PeerError::Refused { message, .. })
-                    if forking.is_some() && message.contains("COZ_REUSE") => {},
+                Err(PeerError::Refused { kind, .. })
+                    if forking.is_some() && kind.as_deref() == Some(COZ_REUSE) => {},
                 // A pair the peer answers 409 is kept as a fork there.
                 Err(PeerError::Stale { .. }) if forking.is_some() && offered_pair => {},
                 Err(PeerError::Stale { .. }) if forking.is_some() && i + 1 < local.len() => {
@@ -253,8 +256,8 @@ pub fn push(
                 // The peer took this commit from another peer (gossip) between
                 // the tip read and the send, so it already holds it: the
                 // push's goal is met, and the next commits still go.
-                Err(PeerError::Refused { message, .. })
-                    if message.contains("COZ_REUSE")
+                Err(PeerError::Refused { kind, .. })
+                    if kind.as_deref() == Some(COZ_REUSE)
                         && peer
                             .tip(identity)
                             .await?
@@ -293,8 +296,11 @@ pub fn push(
     let out = json!({"identity": identity, "peer": peer_url, "pushed": count,
         "actions": actions, "tip": tip, "status": status});
     emit(cli, &out, || {
-        println!("Push {status}: {count} commit(s), {actions} action(s) sent to {peer_url}");
-    })
+        outln!("Push {status}: {count} commit(s), {actions} action(s) sent to {peer_url}");
+    })?;
+    // A peer left in Error by the push is the verdict of `verify` and
+    // `audit`, and ends the process the same way.
+    Ok(Exit::from_clean(!in_error))
 }
 
 /// `cyphr resync`: sign a proof of possession of the local tip and send it
@@ -397,7 +403,7 @@ pub fn resync(
     let out = json!({"identity": identity, "peer": peer_url, "tip": tip, "signer": super::common::labelled_tmb(&keystore, &tmb)?,
         "line": sent, "stored": answer["stored"], "promoted": answer["promoted"]});
     emit(cli, &out, || {
-        println!("Resync of {tip} sent to {peer_url} ({sent} commit(s) of line)");
+        outln!("Resync of {tip} sent to {peer_url} ({sent} commit(s) of line)");
     })
 }
 
@@ -466,7 +472,7 @@ pub fn fetch(
 
     let out = json!({"identity": identity, "peer": peer_url, "fetched": fetched});
     emit(cli, &out, || {
-        println!("Fetched {fetched} commit(s) from {peer_url}");
+        outln!("Fetched {fetched} commit(s) from {peer_url}");
     })
 }
 
@@ -776,17 +782,17 @@ fn adopt_remote(
         "discarded": discarded, "backup": backup.display().to_string(),
         "dropped_actions": dropped});
     emit(cli, &out, || {
-        println!("Fetched {fetched} commit(s) from {peer_url}");
-        println!(
+        outln!("Fetched {fetched} commit(s) from {peer_url}");
+        outln!(
             "Discarded {} local commit(s) after the parting point (old store kept at {}):",
             discarded.len(),
             backup.display()
         );
         for id in &discarded {
-            println!("  {id}");
+            outln!("  {id}");
         }
         if !dropped.is_empty() {
-            println!(
+            outln!(
                 "Dropped {} recorded action(s) the adopted history does not accept as signed \
                  (sign them again explicitly if wanted): {}",
                 dropped.len(),

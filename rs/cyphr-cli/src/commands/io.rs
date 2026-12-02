@@ -51,12 +51,12 @@ pub fn export(cli: &Cli, identity: &PrincipalGenesis, output: &Path) -> crate::R
                 "output": output.display().to_string(),
                 "commits": commits.len(),
             });
-            println!("{}", serde_json::to_string_pretty(&result)?);
+            outln!("{}", serde_json::to_string_pretty(&result)?);
         },
         OutputFormat::Table => {
-            println!("Exported identity to {}", output.display());
-            println!("  identity: {identity}");
-            println!("  commits: {}", commits.len());
+            outln!("Exported identity to {}", output.display());
+            outln!("  identity: {identity}");
+            outln!("  commits: {}", commits.len());
         },
     }
 
@@ -129,13 +129,13 @@ pub fn import(cli: &Cli, input: &Path) -> crate::Result<()> {
                 "commits": commits.len(),
                 "verified": true,
             });
-            println!("{}", serde_json::to_string_pretty(&result)?);
+            outln!("{}", serde_json::to_string_pretty(&result)?);
         },
         OutputFormat::Table => {
-            println!("Imported identity from {}", input.display());
-            println!("  identity: {pg}");
-            println!("  commits: {}", commits.len());
-            println!("  verified: OK");
+            outln!("Imported identity from {}", input.display());
+            outln!("  identity: {pg}");
+            outln!("  commits: {}", commits.len());
+            outln!("  verified: OK");
         },
     }
 

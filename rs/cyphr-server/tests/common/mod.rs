@@ -77,6 +77,18 @@ pub fn keyed_appstate(data_dir: &Path, key_path: &Path) -> AppState {
     AppState::new(config).expect("keyed AppState opens")
 }
 
+/// Bootstrap `state`'s server principal from `key_path` and establish it,
+/// which makes a keyed state an attestor: the one way a test builds one.
+pub async fn establish_server_principal(state: &mut AppState, key_path: &Path) {
+    let identity = state.identity().cloned().expect("keyed state has identity");
+    let principal = ServerPrincipal::bootstrap(&state.engine, identity, key_path)
+        .await
+        .expect("bootstrap the server principal");
+    state
+        .establish(Arc::new(principal))
+        .expect("a keyed state establishes");
+}
+
 /// A keyed, bootstrapped `AppState` -- the attestor condition -- plus the
 /// live identity handle used to check receipt claims against, and the
 /// `TempDir` guard backing its store. Hold the guard for the test's
@@ -85,17 +97,8 @@ pub async fn attestor_server() -> (Arc<AppState>, Arc<ServerIdentity>, TempDir) 
     let dir = tempfile::tempdir().expect("tempdir");
     let key_path = write_signing_key(dir.path());
     let mut state = keyed_appstate(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("keyed state has identity");
-
-    let sp = ServerPrincipal::bootstrap(
-        &state.engine,
-        identity.clone(),
-        &key_path,
-        &state.config.data_dir,
-    )
-    .await
-    .expect("bootstrap the server principal");
-    state.principal = Some(Arc::new(sp));
+    establish_server_principal(&mut state, &key_path).await;
+    let identity = state.identity().cloned().expect("keyed state has identity");
 
     (Arc::new(state), identity, dir)
 }

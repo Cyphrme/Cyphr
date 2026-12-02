@@ -18,17 +18,19 @@
 //! lives at `signing_key_path`; a backup refuses to run if that file sits
 //! inside `record/`, so a backup never copies private key material.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use cyphr::PrincipalGenesis;
 
-use super::{OpsError, commit_counts, open};
+use super::{OpsError, PrincipalWalk, Tally, open};
 use crate::config::ServerConfig;
 
 /// Where a displaced `record/` goes on restore.
 const DISPLACED: &str = "record.pre-restore";
+
+/// The live counts a restore sets aside to compare the restored store with.
+const SPILL: &str = "restore-counts.tmp";
 
 /// A finished backup.
 #[derive(Debug)]
@@ -133,7 +135,7 @@ pub async fn backup_with(
     }
     let counts = {
         let state = open(config)?;
-        commit_counts(&state).await?
+        Tally::of(&state).await?
     };
     between.await;
     let mut partial = dest.as_os_str().to_owned();
@@ -148,8 +150,8 @@ pub async fn backup_with(
     std::fs::rename(&partial, dest).map_err(OpsError::io("publishing the backup at", dest))?;
     Ok(BackupReport {
         dest: dest.to_owned(),
-        principals: counts.len(),
-        commits: counts.values().sum(),
+        principals: counts.principals,
+        commits: counts.commits,
     })
 }
 
@@ -170,14 +172,14 @@ fn discard_partial(partial: &Path) {
 async fn verify_copy(
     config: &ServerConfig,
     partial: &Path,
-    expected: &BTreeMap<PrincipalGenesis, u64>,
+    expected: &Tally,
 ) -> Result<(), OpsError> {
     copy_tree(&config.record_dir(), &partial.join("record"))?;
     let mut probe = config.clone();
     probe.data_dir = partial.to_owned();
     let held = {
         let state = open(&probe)?;
-        commit_counts(&state).await?
+        Tally::of(&state).await?
     };
     // Opening built a derived index inside the backup; it is not part of it.
     let _ = std::fs::remove_dir_all(probe.index_dir());
@@ -205,21 +207,25 @@ pub async fn restore(config: &ServerConfig, from: &Path) -> Result<RestoreReport
     }
     let record = config.record_dir();
     let displaced = config.data_dir.join(DISPLACED);
-    let (before, kept) = if record.exists() {
+    let (before, kept): (Option<Spill>, Option<PathBuf>) = if record.exists() {
         if displaced.exists() {
             return Err(OpsError::Refused(format!(
                 "{} exists from an earlier restore; remove it first",
                 displaced.display()
             )));
         }
-        let before = {
+        // The live counts are spilled to a file in id order, so the walk of
+        // the restored store below can be compared against them with one
+        // entry of each in memory.
+        let spill = Spill::new(config.data_dir.join(SPILL));
+        {
             let state = open(config)?;
-            commit_counts(&state).await?
-        };
+            spill.write(&state).await?;
+        }
         std::fs::rename(&record, &displaced).map_err(OpsError::io("setting aside", &record))?;
-        (before, Some(displaced.clone()))
+        (Some(spill), Some(displaced.clone()))
     } else {
-        (BTreeMap::new(), None)
+        (None, None)
     };
 
     // A failed rollback is part of the error: the operator must know where
@@ -259,27 +265,89 @@ pub async fn restore(config: &ServerConfig, from: &Path) -> Result<RestoreReport
             e,
         )));
     }
-    let after = match open(config) {
-        Ok(state) => commit_counts(&state).await,
-        Err(e) => Err(e),
-    }
-    .map_err(put_back)?;
-
-    let lost = before
-        .into_iter()
-        .filter_map(|(principal, had)| {
-            let restored = after.get(&principal).copied().unwrap_or(0);
-            (restored < had).then_some(Lost {
-                principal,
-                had,
-                restored,
-            })
-        })
-        .collect();
+    let lost = match &before {
+        None => Vec::new(),
+        Some(spill) => match open(config) {
+            Ok(state) => spill.lost_against(&state).await,
+            Err(e) => Err(e),
+        }
+        .map_err(put_back)?,
+    };
     Ok(RestoreReport {
         displaced: kept,
         lost,
     })
+}
+
+/// The live store's counts, written one `<id> <count>` line per principal in
+/// id order to a file beside the data directory, and removed when this drops.
+struct Spill(PathBuf);
+
+impl Spill {
+    fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    async fn write(&self, state: &crate::AppState) -> Result<(), OpsError> {
+        use std::io::Write;
+        let file = std::fs::File::create(&self.0).map_err(OpsError::io("creating", &self.0))?;
+        let mut out = std::io::BufWriter::new(file);
+        let mut walk = PrincipalWalk::start(state).await?;
+        while let Some((id, count)) = walk.next().await? {
+            writeln!(out, "{id} {count}").map_err(OpsError::io("writing", &self.0))?;
+        }
+        out.flush().map_err(OpsError::io("writing", &self.0))
+    }
+
+    /// The principals of this spill whose count in `state` is lower, by one
+    /// pass over both in id order.
+    async fn lost_against(&self, state: &crate::AppState) -> Result<Vec<Lost>, OpsError> {
+        use std::io::BufRead;
+        let bad = |why: String| OpsError::Refused(format!("{}: {why}", self.0.display()));
+        let file = std::fs::File::open(&self.0).map_err(OpsError::io("reading", &self.0))?;
+        let mut walk = PrincipalWalk::start(state).await?;
+        let mut held = walk.next().await?;
+        let mut lost = Vec::new();
+        for line in std::io::BufReader::new(file).lines() {
+            let line = line.map_err(OpsError::io("reading", &self.0))?;
+            let (id, had) = line
+                .split_once(' ')
+                .ok_or_else(|| bad("a line without a count".into()))?;
+            let principal: PrincipalGenesis = id.parse().map_err(|e| bad(format!("{e}")))?;
+            let had: u64 = had.parse().map_err(|e| bad(format!("{e}")))?;
+            // The restored store lists principals in the same order; those
+            // before this one are new to it.
+            while held
+                .as_ref()
+                .is_some_and(|(id, _)| id.to_string() < principal.to_string())
+            {
+                held = walk.next().await?;
+            }
+            let restored = match &held {
+                Some((id, count)) if *id == principal => *count,
+                _ => 0,
+            };
+            if restored < had {
+                lost.push(Lost {
+                    principal,
+                    had,
+                    restored,
+                });
+            }
+        }
+        Ok(lost)
+    }
+}
+
+impl Drop for Spill {
+    fn drop(&mut self) {
+        // A leftover file holds counts only and the next restore truncates it.
+        if let Err(e) = std::fs::remove_file(&self.0)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %self.0.display(), error = %e, "could not remove a restore spill");
+        }
+    }
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), OpsError> {

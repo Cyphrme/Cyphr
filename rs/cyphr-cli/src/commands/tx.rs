@@ -43,17 +43,17 @@ fn list(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                 "transaction_count": cozies.len(),
                 "cozies": tx_list,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Transactions for: {identity}");
-            println!();
+            outln!("Transactions for: {identity}");
+            outln!();
 
             if cozies.is_empty() {
-                println!("  (no cozies - genesis state)");
+                outln!("  (no cozies - genesis state)");
             } else {
                 for (i, tx) in cozies.iter().enumerate() {
-                    println!(
+                    outln!(
                         "  [{}] {} by {} @ {}",
                         i,
                         tx.kind(),
@@ -63,8 +63,8 @@ fn list(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                 }
             }
 
-            println!();
-            println!("Total: {} cozies", cozies.len());
+            outln!();
+            outln!("Total: {} cozies", cozies.len());
         },
     }
 
@@ -102,13 +102,13 @@ pub fn verify(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                     "transactions_verified": 0,
                     "message": "genesis state verified",
                 });
-                println!("{}", serde_json::to_string_pretty(&output)?);
+                outln!("{}", serde_json::to_string_pretty(&output)?);
             },
             OutputFormat::Table => {
-                println!("Verification: OK");
-                println!("  Identity: {identity}");
-                println!("  Commits: 0 (genesis state)");
-                println!("  Transactions: 0");
+                outln!("Verification: OK");
+                outln!("  Identity: {identity}");
+                outln!("  Commits: 0 (genesis state)");
+                outln!("  Transactions: 0");
             },
         }
 
@@ -160,14 +160,14 @@ pub fn verify(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                 "transactions_verified": tx_count,
                 "computed_pr": computed_pr,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Verification: OK");
-            println!("  Identity: {identity}");
-            println!("  Commits: {} verified", commits.len());
-            println!("  Transactions: {} verified", tx_count);
-            println!("  PR: {}", computed_pr);
+            outln!("Verification: OK");
+            outln!("  Identity: {identity}");
+            outln!("  Commits: {} verified", commits.len());
+            outln!("  Transactions: {} verified", tx_count);
+            outln!("  PR: {}", computed_pr);
         },
     }
 

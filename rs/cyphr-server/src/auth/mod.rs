@@ -267,6 +267,49 @@ pub fn next_key_path(path: &Path) -> PathBuf {
 /// operator did not create, and the later rename carries that mode onto
 /// the live file.
 pub(crate) fn stage_key_file(path: &Path, kp: &coz::KeyPair) -> Result<(), AuthError> {
+    write_key_file(&next_key_path(path), kp, false)
+}
+
+/// A freshly generated signing key whose private half is wiped when it
+/// drops, so a key made to be written to a file or rotated in does not
+/// linger in freed memory.
+pub struct FreshKey(coz::KeyPair);
+
+impl FreshKey {
+    /// Generate a key of `alg`.
+    pub fn generate(alg: coz::Alg) -> Self {
+        Self(alg.generate_keypair())
+    }
+}
+
+impl std::ops::Deref for FreshKey {
+    type Target = coz::KeyPair;
+
+    fn deref(&self) -> &coz::KeyPair {
+        &self.0
+    }
+}
+
+impl Drop for FreshKey {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0.prv_bytes);
+    }
+}
+
+/// Write a fresh key file for `kp` at `path`, owner-only, refusing one that
+/// exists: a key file overwritten is a key lost.
+///
+/// # Errors
+///
+/// [`AuthError::Io`] naming `AlreadyExists` when `path` exists.
+pub fn create_key_file(path: &Path, kp: &coz::KeyPair) -> Result<(), AuthError> {
+    write_key_file(path, kp, true)
+}
+
+/// Write `kp` to `path` in the on-disk [`KeyFile`] format, fsynced, created
+/// owner-only. `exclusive` refuses an existing file; otherwise one is
+/// truncated (a `.next` left by a torn run).
+fn write_key_file(path: &Path, kp: &coz::KeyPair, exclusive: bool) -> Result<(), AuthError> {
     use std::io::Write;
 
     let file = KeyFile {
@@ -275,12 +318,16 @@ pub(crate) fn stage_key_file(path: &Path, kp: &coz::KeyPair) -> Result<(), AuthE
         pub_key: kp.pub_bytes.clone(),
         prv_key: zeroize::Zeroizing::new(kp.prv_bytes.clone()),
     };
-    let next = next_key_path(path);
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true);
+    if exclusive {
+        options.create_new(true);
+    } else {
+        options.create(true).truncate(true);
+    }
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut out = options.open(&next)?;
+    let mut out = options.open(path)?;
     // `mode` applies only when the file is created; a `.next` left by a
     // torn run keeps its old mode, so narrow it explicitly too.
     #[cfg(unix)]
@@ -303,43 +350,6 @@ pub(crate) fn discard_staged_key(path: &Path) -> Result<(), AuthError> {
     std::fs::remove_file(next_key_path(path))?;
     sync_parent_dir(path)?;
     Ok(())
-}
-
-/// Replace the file at `path` with `bytes` so a crash leaves either the old
-/// contents or the new, never a torn file: write a sibling temp file, fsync
-/// it, rename it over `path`, fsync the directory. A plain `fs::write`
-/// truncates in place, so a crash mid-write leaves a file that parses as
-/// nothing and a server that refuses to boot.
-pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    // A name no other writer shares (process and call), created exclusively,
-    // so two writers never truncate one temp file under each other.
-    static CALLS: AtomicU64 = AtomicU64::new(0);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(
-        ".tmp{}.{}",
-        std::process::id(),
-        CALLS.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = PathBuf::from(tmp);
-    let written = (|| {
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        out.write_all(bytes)?;
-        out.sync_all()?;
-        drop(out);
-        std::fs::rename(&tmp, path)?;
-        sync_parent_dir(path)
-    })();
-    if written.is_err() {
-        // After a rename the temp name is gone and this is a no-op.
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
 }
 
 /// fsync the directory holding `path`, making a rename or unlink in it

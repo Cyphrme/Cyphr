@@ -69,12 +69,6 @@ impl Indexer for TipFaultOnce {
         self.inner.resolve_digest(d)
     }
 
-    fn list_principals(
-        &self,
-    ) -> impl Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send {
-        self.inner.list_principals()
-    }
-
     fn is_blob_indexed(
         &self,
         h: &Blake3Hash,
@@ -87,6 +81,15 @@ impl Indexer for TipFaultOnce {
         t: &str,
     ) -> impl Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send {
         self.inner.get_key(t)
+    }
+
+    fn key_holders(
+        &self,
+        thumbprint: &str,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<cyphr::PrincipalGenesis>, cyphr_storage::index::IndexerError>,
+    > + Send {
+        self.inner.key_holders(thumbprint)
     }
 
     fn principals_after(

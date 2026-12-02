@@ -90,6 +90,37 @@ pub enum Command {
         #[command(subcommand)]
         action: InviteAction,
     },
+
+    /// Manage the server's signing key file.
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
+
+    /// Remove the pin of a gossip peer (offline: the server must be
+    /// stopped). A peer is pinned on first use; one that answers as another
+    /// principal is refused until its pin is removed here, after which the
+    /// next gossip round pins it anew.
+    Unpin {
+        /// The peer's URL, exactly as configured.
+        url: String,
+
+        /// Data directory of the stopped server.
+        #[arg(long, env = "CYPHR_DATA_DIR")]
+        data_dir: Option<PathBuf>,
+    },
+}
+
+/// `key` subcommands.
+#[derive(Subcommand, Debug)]
+pub enum KeyAction {
+    /// Write a fresh Ed25519 signing key file, owner-only, that `serve
+    /// --signing-key-path` accepts. Refuses to overwrite a file.
+    Generate {
+        /// Where to write the key file.
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 /// Arguments shared by the offline operator commands (`backup`, `restore`,
@@ -174,8 +205,8 @@ pub struct ServeArgs {
     pub audience: Option<String>,
 
     /// Lifetime of a login session's bearer token, in seconds (at most
-    /// [`MAX_SESSION_TTL_SECS`]). A session is never extended; a client
-    /// that wants a longer one signs in again.
+    /// [`MAX_SESSION_TTL_SECS`]; out of range is refused at startup). A session is never extended;
+    /// a client that wants a longer one signs in again.
     #[arg(long, env = "CYPHR_SESSION_TTL_SECS")]
     pub session_ttl_secs: Option<i64>,
 
@@ -241,7 +272,7 @@ pub struct ServerConfig {
     #[serde(default)]
     pub audience: Option<String>,
 
-    /// Lifetime of a login session's bearer token, in seconds, clamped to
+    /// Lifetime of a login session's bearer token, in seconds, in
     /// `1..=`[`MAX_SESSION_TTL_SECS`]. Short because a bearer token is
     /// good for whoever holds it until it expires (see `auth::token`).
     #[serde(default = "default_session_ttl_secs")]
@@ -257,6 +288,12 @@ pub struct ServerConfig {
     /// Peer-side anti-entropy (the `[gossip]` TOML table).
     #[serde(default)]
     pub gossip: GossipConfig,
+
+    /// Whether the server accepts data actions (SPEC 16: optional and
+    /// application-specific). Off, it takes only the chain and refuses a
+    /// bundle carrying an action with a named error. On by default.
+    #[serde(default = "default_accept_data_actions")]
+    pub accept_data_actions: bool,
 
     /// Server-side admission policy (the `[admission]` TOML table). Gates
     /// new-principal residency only; defaults to `Open` (permissionless).
@@ -327,9 +364,9 @@ pub struct LimitsConfig {
     /// any handler work. Defaults to 2 MiB (the historical push-body bound).
     pub max_body_bytes: NonZeroU64,
 
-    /// Per-principal hard commit-count cap. A principal already at or over
-    /// this many commits is refused a further commit with a distinct quota
-    /// `4xx`. Generous by default so it bounds runaway growth without
+    /// Per-principal hard cap on commits and action bundles held (a bundle counts one, however
+    /// many actions it holds). A principal already at or over this many is refused a further write
+    /// with a distinct quota `4xx`. Generous by default so it bounds runaway growth without
     /// impeding ordinary use.
     pub count_quota: NonZeroU64,
 
@@ -592,10 +629,15 @@ impl Default for ServerConfig {
             session_ttl_secs: default_session_ttl_secs(),
             allow_cleartext_upstream: false,
             gossip: GossipConfig::default(),
+            accept_data_actions: default_accept_data_actions(),
             admission: AdmissionConfig::default(),
             limits: LimitsConfig::default(),
         }
     }
+}
+
+fn default_accept_data_actions() -> bool {
+    true
 }
 
 /// Log output format.
@@ -662,6 +704,13 @@ pub fn resolve_config(cli: &Cli) -> Result<ServerConfig, ConfigError> {
             config.signing_key_path = Some(signing_key_path.clone());
         }
     }
+    if let Command::Unpin {
+        data_dir: Some(ref data_dir),
+        ..
+    } = cli.command
+    {
+        config.data_dir = data_dir.clone();
+    }
     if let Command::Backup { ref ops, .. }
     | Command::Restore { ref ops, .. }
     | Command::Export { ref ops, .. }
@@ -717,6 +766,11 @@ pub fn resolve_config(cli: &Cli) -> Result<ServerConfig, ConfigError> {
     // startup, rather than discovered as a stalled sync.
     if config.gossip.interval_secs == 0 {
         return Err(ConfigError::GossipIntervalZero);
+    }
+    // A session lifetime out of range is refused, not quietly bent to the
+    // nearest one the operator did not ask for.
+    if !(1..=MAX_SESSION_TTL_SECS).contains(&config.session_ttl_secs) {
+        return Err(ConfigError::SessionTtl(config.session_ttl_secs));
     }
     for url in &config.gossip.peers {
         cyphr_net::HttpConnector::check_url(url, config.allow_cleartext_upstream).map_err(
@@ -776,6 +830,10 @@ pub enum ConfigError {
     /// gossip loop.
     #[error("gossip.interval_secs is 0 -- set it to the seconds between gossip rounds")]
     GossipIntervalZero,
+
+    /// The session lifetime is outside `1..=`[`MAX_SESSION_TTL_SECS`].
+    #[error("session_ttl_secs {0} is outside 1..={MAX_SESSION_TTL_SECS}")]
+    SessionTtl(i64),
 }
 
 #[cfg(test)]

@@ -247,8 +247,8 @@ async fn rebuild_replays_the_server_principal_and_the_server_signs_after() {
         ..Default::default()
     };
     let state = AppState::new(config).unwrap();
-    let identity = state.identity.clone().unwrap();
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let identity = state.identity().cloned().unwrap();
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
 

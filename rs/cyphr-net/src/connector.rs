@@ -72,11 +72,15 @@ pub enum ConnectError {
     #[error("peer answered with status {0}")]
     NonSuccess(u16),
     /// The peer refused the request (HTTP 422, 401 or 403); `message` is the
-    /// error text of its answer envelope.
+    /// error text of its answer envelope, and `kind` the stable name it
+    /// gives the refusal, when it gives one.
     #[error("peer refused with status {status}: {message}")]
     Refused {
         /// The HTTP status.
         status: u16,
+        /// The peer's machine-readable refusal kind (`coz_reuse`, ...), to
+        /// match on instead of the message.
+        kind: Option<String>,
         /// The peer's own error text.
         message: String,
     },

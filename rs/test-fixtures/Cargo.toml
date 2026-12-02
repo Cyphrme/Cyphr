@@ -11,6 +11,7 @@ coz.workspace       = true
 cyphr               = { path = "../cyphr", features = ["test-utils"] }
 cyphr-storage       = { path = "../cyphr-storage" }
 indexmap.workspace  = true
+libc                = "0.2"
 serde.workspace     = true
 serde_json          = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true

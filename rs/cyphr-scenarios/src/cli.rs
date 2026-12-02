@@ -77,7 +77,12 @@ impl Device {
                 dump.describe()
             )),
         })?;
-        if out.status.success() {
+        // A command that reports a verdict (`verify`, `audit`, `push`) exits 1
+        // after printing it when the verdict is not clean; an error prints
+        // nothing on stdout. So an answer on stdout is the command's whatever
+        // its exit.
+        let answered = out.status.code() == Some(1) && !out.stdout.is_empty();
+        if out.status.success() || answered {
             return serde_json::from_slice(&out.stdout).map_err(|e| {
                 ActionError::Failed(format!(
                     "cyphr {args:?} printed no JSON ({e}): {}",
@@ -141,6 +146,7 @@ async fn run_bounded(mut cmd: tokio::process::Command, hung: Duration) -> Result
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     allow_tracing(&mut cmd);
+    test_fixtures::spawn::die_with_parent(cmd.as_std_mut());
     let mut child = cmd.spawn().map_err(Bounded::Spawn)?;
     let out_task = drain(child.stdout.take().expect("stdout was piped"));
     let err_task = drain(child.stderr.take().expect("stderr was piped"));

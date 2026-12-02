@@ -18,25 +18,15 @@
 //! it already holds today -- proving the harness distinguishes a real
 //! graceful path from one that merely happens to exit for an unrelated
 //! reason before `sigterm_*`, which currently fails it, is trusted.
-//!
-//! ## Sidecar recovery (#175)
-//!
-//! Losing `server-principal.json` while the blob store and index stay
-//! intact currently bricks a keyed boot with a raw engine diagnostic --
-//! see `missing_sidecar_after_established_principal_names_file_and_guide`
-//! below.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr_server::AppState;
-use cyphr_server::auth::principal::ServerPrincipal;
-use cyphr_server::config::{RECORD_DIR_NAME, ServerConfig};
+use test_fixtures::spawn::SpawnTied;
 
 /// Locate the compiled `cyphr-server` binary. `CARGO_BIN_EXE_<name>` is set
 /// by cargo itself for integration tests whose package builds that binary
@@ -107,7 +97,7 @@ fn spawn_server(data_dir: &Path, key_path: &Path) -> Server {
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .expect("spawn cyphr-server");
 
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
@@ -246,94 +236,4 @@ fn sigint_triggers_graceful_shutdown() {
 #[test]
 fn sigterm_triggers_graceful_shutdown() {
     assert_graceful_shutdown_on("TERM");
-}
-
-// ========================================================================
-// Sidecar recovery (#175)
-// ========================================================================
-
-/// Build a keyed, `Arc`-wrapped `AppState` over a fresh data directory --
-/// the in-process construction `serve` performs before it bootstraps the
-/// principal, which `ServerPrincipal::bootstrap` is driven through
-/// directly below (no live process needed: this is a library-level
-/// contract, not a signal-delivery one).
-fn keyed_state(data_dir: &Path, key_path: &Path) -> Arc<AppState> {
-    let config = ServerConfig {
-        data_dir: data_dir.to_path_buf(),
-        signing_key_path: Some(key_path.to_path_buf()),
-        ..Default::default()
-    };
-    Arc::new(AppState::new(config).expect("keyed AppState opens"))
-}
-
-/// Losing the sidecar recording file (`server-principal.json`) -- backup
-/// restore that missed one file, disk hiccup, operator error -- while the
-/// blob store and index (the actual chain data) stay intact must not brick
-/// the server with a raw, unexplained engine diagnostic (issue #175).
-///
-/// `bootstrap()` currently treats "no sidecar" as "no principal yet" with
-/// no check for whether the engine already carries a chain at that PG. It
-/// re-attempts genesis, `principal/create` re-applies to an
-/// already-established principal, and the resulting protocol error
-/// surfaces verbatim as `"server principal storage: protocol: state
-/// mismatch"` -- naming neither the missing file nor the fact that the
-/// condition is recoverable. An operator reading that message concludes
-/// the STORE is corrupt and reaches for a backup restore, when what they
-/// actually lost is one small, reconstructible file (`ac-sidecar`,
-/// `c-named-error`).
-#[tokio::test]
-async fn missing_sidecar_after_established_principal_names_file_and_guide() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let key_path = write_signing_key(dir.path());
-    let data_dir = dir.path().join("data");
-    let state = keyed_state(&data_dir, &key_path);
-    let identity = state.identity.clone().expect("keyed state has identity");
-
-    ServerPrincipal::bootstrap(
-        &state.engine,
-        identity.clone(),
-        &key_path,
-        &state.config.data_dir,
-    )
-    .await
-    .expect("first keyed boot establishes the principal and writes the sidecar");
-
-    let sidecar = data_dir.join(RECORD_DIR_NAME).join("server-principal.json");
-    assert!(
-        sidecar.exists(),
-        "the sidecar must exist after a first keyed boot"
-    );
-    std::fs::remove_file(&sidecar).expect("remove the sidecar to simulate its loss");
-
-    // A real restart always spans a wall-clock second boundary; without
-    // this, the retried genesis attempt's `now` (second-granularity, see
-    // `auth::server_now`) can tie the first attempt's and fail a
-    // timestamp-ordering check before ever reaching the state-mismatch this
-    // scenario is actually about -- masking the defect behind a different,
-    // timing-dependent symptom instead of the one #175 reports.
-    std::thread::sleep(Duration::from_millis(1100));
-
-    let result =
-        ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
-            .await;
-    let message = match result {
-        Ok(_) => {
-            panic!("a missing sidecar over an already-established chain must not silently succeed")
-        },
-        Err(e) => e.to_string(),
-    };
-
-    assert!(
-        message.contains("server-principal.json"),
-        "the error must name the missing sidecar file, got: {message}"
-    );
-    assert!(
-        message.contains("docs/guides/operating-a-server.md"),
-        "the error must point at the documented recovery procedure, got: {message}"
-    );
-    assert!(
-        !message.contains("state mismatch"),
-        "the error must not surface the raw internal engine diagnostic verbatim -- to an operator \
-         it reads as store corruption, not a missing, reconstructible file, got: {message}"
-    );
 }

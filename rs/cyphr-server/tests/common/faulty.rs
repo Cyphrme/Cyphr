@@ -142,19 +142,6 @@ impl<I: Indexer> Indexer for Faulty<I> {
         }
     }
 
-    fn list_principals(
-        &self,
-    ) -> impl Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send {
-        let down = self.down();
-        let ahead = self.inner.list_principals();
-        async move {
-            if down {
-                return Err(IndexerError::Backend("injected fault".into()));
-            }
-            ahead.await
-        }
-    }
-
     fn is_blob_indexed(
         &self,
         h: &Blake3Hash,
@@ -175,6 +162,20 @@ impl<I: Indexer> Indexer for Faulty<I> {
     ) -> impl Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send {
         let down = self.down();
         let ahead = self.inner.get_key(t);
+        async move {
+            if down {
+                return Err(IndexerError::Backend("injected fault".into()));
+            }
+            ahead.await
+        }
+    }
+
+    fn key_holders(
+        &self,
+        t: &str,
+    ) -> impl Future<Output = Result<Vec<cyphr::PrincipalGenesis>, IndexerError>> + Send {
+        let down = self.down();
+        let ahead = self.inner.key_holders(t);
         async move {
             if down {
                 return Err(IndexerError::Backend("injected fault".into()));

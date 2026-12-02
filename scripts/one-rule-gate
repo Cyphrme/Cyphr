@@ -109,10 +109,34 @@ rule_no_panic_sites() { git grep -nE '\.last\(\)\.unwrap\(\)' -- rs/cyphr/src/co
 # commit path calls it.
 rule_commit_shape() { git grep -nE 'Error::MissingCommit' -- rs/cyphr/src/commit.rs; }
 
+# Node V. No caller loads every principal at once: the two whole-set loads
+# (the gossip round, `commit_counts`) page through `principals_after`, and
+# `list_principals` leaves the `Indexer`. The conformance suite is the one
+# place the history of the old method may stay named.
+rule_paged_principals() { git grep -n 'list_principals' -- rs ':(exclude)rs/cyphr-storage/src/index/conformance.rs'; }
+# The netsim compares a peer's digests with the owner's as typed values, not
+# as text after the label is cut off. (`cli.rs` and `oracle.rs` read the text
+# the programs print and keep their own splits.)
+rule_netsim_text_digests() { git grep -n "split_once(':')" -- rs/cyphr-scenarios/src/netsim; }
+# Every spawned test server is tied to its parent by one helper, so a test
+# that spawns a process outside `common/` is a harness that does not use it.
+# The two `orphaned_server.rs` tests spawn a helper process on purpose.
+rule_orphan_spawns() {
+  git grep -nE '\.spawn\(\)' -- ':(glob)rs/cyphr-server/tests/*.rs' ':(glob)rs/cyphr-cli/tests/*.rs' \
+    ':(exclude)rs/cyphr-cli/tests/orphaned_server.rs'
+}
+
+# The CLI writes stdout through `outln!`/`output::line`, which keeps a closed
+# reader from panicking the command; `println!`/`print!` anywhere else in its
+# source brings that back. (`eprintln!` is stderr and not matched.)
+rule_cli_stdout() {
+  git grep -nE '(^|[^a-z_])(println|print)!\(' -- ':(glob)rs/cyphr-cli/src/**' ':(exclude)rs/cyphr-cli/src/output.rs'
+}
+
 RULES=(signature key_authority revoke_cutoff lifecycle parent_walk
   wire_decoding czd error_names wall_clock id_spelling unsigned_claims
   crate_name principal_id_type pg_private in_memory_state labelled_digests core_cuts
-  commit_shape no_panic_sites)
+  commit_shape no_panic_sites paged_principals netsim_text_digests orphan_spawns cli_stdout)
 
 crate=''; list=0; sel=()
 while [ $# -gt 0 ]; do

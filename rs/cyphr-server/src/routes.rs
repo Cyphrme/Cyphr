@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use cyphr::PrincipalGenesis;
@@ -14,7 +14,7 @@ use cyphr_storage::index::types::TipState;
 use serde::{Deserialize, Serialize};
 
 use crate::envelope::Envelope;
-use crate::error::{AppError, AppJson};
+use crate::error::{AppError, AppJson, AppQuery};
 use crate::{AppState, receipt};
 
 // ========================================================================
@@ -380,7 +380,7 @@ async fn fetch_on_read(state: &Arc<AppState>, principal_id: &PrincipalGenesis) {
 #[tracing::instrument(skip(state))]
 pub async fn tip(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<TipQuery>,
+    AppQuery(query): AppQuery<TipQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
@@ -514,7 +514,7 @@ async fn held_statement(
 #[tracing::instrument(skip(state))]
 pub async fn branches(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<TipQuery>,
+    AppQuery(query): AppQuery<TipQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
@@ -636,7 +636,7 @@ fn parse_claim(raw: &str) -> Result<ProofClaim, AppError> {
 #[tracing::instrument(skip(state))]
 pub async fn proof(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<ProofQuery>,
+    AppQuery(query): AppQuery<ProofQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let size = proof_count("size", &query.size)?;
     let asked = parse_claim(&query.claim)?;
@@ -706,7 +706,7 @@ pub async fn proof(
 #[tracing::instrument(skip(state))]
 pub async fn evidence(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<TipQuery>,
+    AppQuery(query): AppQuery<TipQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
@@ -746,7 +746,7 @@ pub async fn evidence(
 #[tracing::instrument(skip(state))]
 pub async fn revoked(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<RevokedQuery>,
+    AppQuery(query): AppQuery<RevokedQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let asked: Vec<&str> = query.tmbs.split(',').filter(|s| !s.is_empty()).collect();
     if asked.len() > MAX_REVOKED_ASKS {
@@ -820,7 +820,7 @@ pub async fn resync(
 #[tracing::instrument(skip(state))]
 pub async fn resyncs(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<ResyncQuery>,
+    AppQuery(query): AppQuery<ResyncQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let mut resyncs = Vec::new();
     for held in state
@@ -1012,7 +1012,7 @@ async fn sign_patch_envelope(
 #[tracing::instrument(skip(state))]
 pub async fn patch(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<PatchQuery>,
+    AppQuery(query): AppQuery<PatchQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
@@ -1173,6 +1173,7 @@ pub async fn push(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     peer: Option<axum::Extension<crate::transport::AuthenticatedPeer>>,
+    invite: Option<axum::Extension<crate::admission::InviteToken>>,
     AppJson(request): AppJson<PushRequest>,
 ) -> Result<impl IntoResponse, AppError> {
     if request.bundle.is_empty() {
@@ -1183,7 +1184,7 @@ pub async fn push(
         // A header wins over the body's token (the Noise transport has no
         // headers).
         crate::auth::middleware::bearer_token(&headers).or(request.token.as_deref()),
-        state.identity.as_deref(),
+        state.identity().map(|i| &**i),
         &state.engine,
         &request.principal_id,
         crate::auth::server_now(),
@@ -1200,17 +1201,34 @@ pub async fn push(
         Some(parent) if parent.is_empty() => {
             return Err(AppError::bad_request("empty parent bundle"));
         },
+        // A genesis has no parent; the pair path would admit a principal
+        // without spending its invite.
+        Some(_) if invite.is_some() => {
+            return Err(AppError::bad_request(
+                "a genesis admitted by an invite has no parent bundle",
+            ));
+        },
         Some(parent) => {
             state
                 .engine
                 .submit_pair(&request.principal_id, None, parent, &request.bundle)
                 .await
         },
-        None => {
-            state
-                .engine
-                .submit_commit(&request.principal_id, None, &request.bundle)
-                .await
+        // An invite admission accepted travels with the write that creates
+        // the principal, which spends it.
+        None => match invite {
+            Some(axum::Extension(crate::admission::InviteToken(hash))) => {
+                state
+                    .engine
+                    .submit_invited_commit(&request.principal_id, None, &request.bundle, &hash)
+                    .await
+            },
+            None => {
+                state
+                    .engine
+                    .submit_commit(&request.principal_id, None, &request.bundle)
+                    .await
+            },
         },
     }
     .map_err(AppError::engine)?;
@@ -1458,7 +1476,7 @@ mod commit_count_underflow_tests {
             ..Default::default()
         };
         let mut state = AppState::new(config).expect("keyed AppState opens");
-        let identity = state.identity.clone().expect("keyed state has identity");
+        let identity = state.identity().cloned().expect("keyed state has identity");
 
         // `state.attestor_identity()` (what `sign_tip_attestation` gates
         // on) requires BOTH `identity` and `principal` to be `Some` --
@@ -1468,11 +1486,10 @@ mod commit_count_underflow_tests {
         // not the server's own chain, so it goes through the same
         // blob-only genesis read (`submit_commit` with no `Genesis`) a
         // real client request does.
-        let sp =
-            ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
-                .await
-                .expect("bootstrap the server principal");
-        state.principal = Some(Arc::new(sp));
+        let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
+            .await
+            .expect("bootstrap the server principal");
+        state.establish(Arc::new(sp)).expect("keyed");
 
         (Arc::new(state), dir)
     }
@@ -2004,13 +2021,10 @@ mod push_response_tests {
 /// `GET /healthz` -- can this peer serve? Unauthenticated; the body names
 /// no principal, path, or error text (causes go to the log, not the wire).
 pub async fn healthz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    // A failed sync of the record or the spent set leaves that store
-    // refusing every write until restart, and the sentinel
-    // probe may still succeed (it is not their sync).
-    if !state.engine.durability_lost()
-        && state.health.stores_writable()
-        && state.health.storage_writable().await
-    {
+    // A failed sync of the record leaves it refusing every write until
+    // restart, and the sentinel probe may still succeed (it is not that
+    // sync).
+    if !state.engine.durability_lost() && state.health.storage_writable().await {
         (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
     } else {
         (

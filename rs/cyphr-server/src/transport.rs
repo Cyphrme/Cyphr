@@ -124,9 +124,6 @@ impl Drop for Slot {
 /// Pause after a failed `accept` before trying again.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
-/// How long writing one response may take before the session is dropped.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// Why the transport listener did not run.
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
@@ -273,7 +270,16 @@ async fn session(
     let max_request = usize::try_from(state.config.limits.max_body_bytes.get())
         .unwrap_or(usize::MAX)
         .saturating_add(64 * 1024);
-    serve_requests(&mut channel, peer, &identity, &router, max_request).await
+    let request_timeout = Duration::from_secs(state.config.limits.request_timeout_secs.get());
+    serve_requests(
+        &mut channel,
+        peer,
+        &identity,
+        &router,
+        max_request,
+        request_timeout,
+    )
+    .await
 }
 
 /// Handshake, both statements and the ack: everything before a request.
@@ -306,30 +312,45 @@ async fn authenticate(
 }
 
 /// Serve requests on an authenticated channel until it closes or idles out.
+/// An exchange has one deadline, `request_timeout_secs` from the first byte
+/// of the request to the last byte of its response, as on the HTTP listener.
 async fn serve_requests(
     channel: &mut Channel<TcpStream>,
     peer: SocketAddr,
     identity: &AuthenticatedPeer,
     router: &Router,
     max_request: usize,
+    request_timeout: Duration,
 ) -> Result<(), SessionError> {
     loop {
-        let message =
-            match tokio::time::timeout(IDLE_TIMEOUT, channel.recv_message(max_request)).await {
+        let started =
+            match tokio::time::timeout(IDLE_TIMEOUT, channel.recv_message_start(max_request)).await
+            {
                 Err(_) => return Ok(()),
                 Ok(Err(TransportError::Io(e))) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                     return Ok(());
                 },
-                Ok(message) => message?,
+                Ok(started) => started?,
             };
+        let deadline = tokio::time::Instant::now() + request_timeout;
+        let message = tokio::time::timeout_at(deadline, channel.recv_message_rest(started))
+            .await
+            .map_err(|_| TransportError::Timeout)??;
         let (status, body) = match decode_request(&message) {
-            Ok(request) => dispatch(router, peer, identity, request).await,
+            Ok(request) => {
+                match tokio::time::timeout_at(deadline, dispatch(router, peer, identity, request))
+                    .await
+                {
+                    Ok(answer) => answer,
+                    Err(_) => (408, b"request timed out".to_vec()),
+                }
+            },
             Err(_) => (400, b"malformed request".to_vec()),
         };
         // A peer that stops reading must not hold the session, and the
-        // buffer behind this write, for the idle timeout or longer.
-        tokio::time::timeout(
-            WRITE_TIMEOUT,
+        // buffer behind this write, past the exchange's deadline.
+        tokio::time::timeout_at(
+            deadline + crate::http_serve::DELIVERY_GRACE,
             channel.send_message(&encode_response(status, &body)),
         )
         .await

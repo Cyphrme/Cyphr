@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::config::{GossipConfig, ServerConfig};
 use cyphr_server::{AppState, build_app_router};
 use test_fixtures::Pool;
@@ -75,12 +74,7 @@ async fn register_route_is_gone_and_push_never_dials_out() {
         ..ServerConfig::default()
     })
     .expect("state");
-    let identity = state.identity.clone().expect("keyed state has identity");
-    let principal =
-        ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
-            .await
-            .expect("bootstrap the server principal");
-    state.principal = Some(Arc::new(principal));
+    common::establish_server_principal(&mut state, &key_path).await;
     let app = build_app_router(Arc::new(state)).expect("router");
 
     let pool = load_pool();

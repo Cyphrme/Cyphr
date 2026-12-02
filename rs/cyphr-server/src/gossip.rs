@@ -254,22 +254,32 @@ impl Gossip {
     /// a principal every peer is idle on.
     pub async fn round(&mut self, state: &Arc<AppState>, peers: &[Peer]) {
         let pinned = pin_peers(state, peers).await;
-        let principals = match state.engine.indexer().list_principals().await {
-            Ok(principals) => principals,
-            Err(err) => {
-                warn!(%err, "gossip: cannot list principals");
-                return;
-            },
-        };
-        for summary in principals {
-            let id = &summary.principal_id;
-            if let Some(keys) = self.idle_keys(state, &pinned, id).await {
-                probe_revokes(state, &pinned, &keys).await;
-                continue;
-            }
-            match round_principal(state, &pinned, id).await {
-                Ok(memo) => self.keys.insert(id.clone(), memo),
-                Err(err) => warn!(principal = %id, %err, "gossip: round skipped"),
+        let mut after: Option<PrincipalGenesis> = None;
+        loop {
+            let page = match state
+                .engine
+                .indexer()
+                .principals_after(after.as_ref(), crate::ops::PRINCIPAL_PAGE)
+                .await
+            {
+                Ok(page) => page,
+                Err(err) => {
+                    warn!(%err, "gossip: cannot list principals");
+                    return;
+                },
+            };
+            let Some(last) = page.last() else { break };
+            after = Some(last.principal_id.clone());
+            for summary in page {
+                let id = &summary.principal_id;
+                if let Some(keys) = self.idle_keys(state, &pinned, id).await {
+                    probe_revokes(state, &pinned, &keys).await;
+                    continue;
+                }
+                match round_principal(state, &pinned, id).await {
+                    Ok(memo) => self.keys.insert(id.clone(), memo),
+                    Err(err) => warn!(principal = %id, %err, "gossip: round skipped"),
+                }
             }
         }
         state.metrics.gossip_round();
@@ -794,14 +804,22 @@ async fn apply_fetched(
 }
 
 /// A read asked for `principal_id`: fetch it from the configured peers when
-/// the setting says so (`[gossip] fetch_on_read`, on for a witness). A
-/// principal this node holds is pulled as the gossip timer pulls it; one it
-/// does not hold is fetched from genesis, from the peers in order, stopping
-/// at the first that yields it. A refusal or a failure leaves the local
-/// answer as it was.
+/// the setting says so (`[gossip] fetch_on_read`, on for a witness) and this
+/// node does not hold it. A principal it holds is kept current by the gossip
+/// timer, so a read of one makes no request to a peer; one it does not hold
+/// is fetched from genesis, from the peers in order, stopping at the first
+/// that yields it. A refusal or a failure leaves the local answer as it was.
 pub(crate) async fn fetch_on_read(state: &Arc<AppState>, principal_id: &PrincipalGenesis) {
-    if state.config.fetches_on_read() {
-        fetch_from_peers(state, principal_id).await;
+    if !state.config.fetches_on_read() {
+        return;
+    }
+    match state.engine.get_tip(principal_id).await {
+        Ok(None) => fetch_from_peers(state, principal_id).await,
+        Ok(Some(_)) => {},
+        // The read itself looks the principal up and answers the same fault.
+        Err(err) => {
+            warn!(principal = %principal_id, %err, "fetch on read: local tip lookup failed")
+        },
     }
 }
 

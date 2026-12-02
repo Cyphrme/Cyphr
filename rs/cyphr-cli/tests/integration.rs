@@ -263,8 +263,8 @@ fn test_exported_commits_carry_real_auth_root_and_state_root() {
     );
 }
 
-/// Backs: inspect at genesis shows PG unset and PR/KS/AS equal to the sole key thumbprint (SPEC
-/// 2.2.10 singleton promotion, 2.3.2 PG).
+/// Backs: inspect at genesis shows PG unset and PR/KS/AS equal to the sole key's labelled
+/// thumbprint (SPEC 2.2.10 singleton promotion, 2.3.2 PG).
 #[test]
 fn test_inspect_genesis() {
     let cli = CliTest::new();
@@ -280,18 +280,9 @@ fn test_inspect_genesis() {
 
     // At genesis, PG is not yet established
     assert_eq!(inspect["pg"].as_str().unwrap(), "<none>");
-    assert_eq!(
-        inspect["pr"].as_str().unwrap(),
-        genesis_tmb.rsplit(':').next().unwrap()
-    );
-    assert_eq!(
-        inspect["ks"].as_str().unwrap(),
-        genesis_tmb.rsplit(':').next().unwrap()
-    );
-    assert_eq!(
-        inspect["as"].as_str().unwrap(),
-        genesis_tmb.rsplit(':').next().unwrap()
-    );
+    assert_eq!(inspect["pr"].as_str().unwrap(), genesis_tmb);
+    assert_eq!(inspect["ks"].as_str().unwrap(), genesis_tmb);
+    assert_eq!(inspect["as"].as_str().unwrap(), genesis_tmb);
     assert_eq!(inspect["commit_count"], 0);
 
     let keys = inspect["active_keys"].as_array().unwrap();
@@ -321,10 +312,7 @@ fn test_inspect_after_transactions() {
 
     // The genesis commit's principal/create established the PG; for a
     // single-key genesis it is that key's thumbprint.
-    assert_eq!(
-        inspect["pg"].as_str().unwrap(),
-        genesis_tmb.rsplit(':').next().unwrap()
-    );
+    assert_eq!(inspect["pg"].as_str().unwrap(), genesis_tmb);
     assert_ne!(
         inspect["ks"].as_str().unwrap(),
         genesis_tmb,

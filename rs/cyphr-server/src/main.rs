@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 
 use clap::Parser;
-use cyphr_server::config::{AdmissionConfig, Cli, Command, InviteAction};
+use cyphr_server::config::{AdmissionConfig, Cli, Command, InviteAction, KeyAction};
 use cyphr_server::ops::{self, OpsError};
 
 mod rotate;
@@ -138,16 +138,27 @@ fn main() -> ExitCode {
         },
         Command::Export { out, .. } => {
             return run_op(async {
-                let ids = ops::chains::export(&config, &out).await?;
+                let count = ops::chains::export(&config, &out).await?;
                 Ok(format!(
-                    "exported {} principal(s) to {}",
-                    ids.len(),
+                    "exported {count} principal(s) to {}",
                     out.display()
                 ))
             });
         },
         Command::VerifyAll { .. } => {
             return run_verify_all(&config);
+        },
+        Command::Unpin { ref url, .. } => {
+            return run_op(ops::pins::unpin(&config, url));
+        },
+        Command::Key { action } => {
+            let KeyAction::Generate { out } = action;
+            let keypair = cyphr_server::auth::FreshKey::generate(coz::Alg::Ed25519);
+            if let Err(e) = cyphr_server::auth::create_key_file(&out, &keypair) {
+                eprintln!("error: key generate: {}: {e}", out.display());
+                return ExitCode::FAILURE;
+            }
+            println!("wrote {}", out.display());
         },
         Command::Invite { action } => {
             let InviteAction::New { count } = action;

@@ -13,8 +13,8 @@
 //! it has produced (S3a, c-registry-generated — see [`FjallIndexer::registry`]):
 //!
 //! - `tips` — `principal_id` bytes → [`TipState`] (point lookup only)
-//! - `principals` — `principal_id` bytes → [`PrincipalSummary`] (point lookup only,
-//!   `list_principals` does a full scan)
+//! - `principals` — `principal_id` bytes → [`PrincipalSummary`] (point lookup, and
+//!   `principals_after` ranges over it)
 //! - `commits` — [`commit_key`] (length-prefixed `principal_id` + big-endian sequence) →
 //!   [`CommitRow`]: the [`CommitRef`] plus what the commit wrote elsewhere, so a chain replacement
 //!   can withdraw it (ordered range scan by sequence)
@@ -23,7 +23,8 @@
 //!   blob hashes and czds, mirroring [`MemoryIndexer`]'s single `digest_index` map, since no
 //!   `Indexer` method exposes per-coz metadata directly and a separate per-coz table would serve
 //!   nothing)
-//! - `public_keys` — thumbprint bytes → [`PublicKeyInfo`] (point lookup)
+//! - `public_keys` — [`key_row`] (length-prefixed thumbprint + the `principal_id` that introduced
+//!   it) → [`PublicKeyInfo`] (range scan by thumbprint: the key, and every principal holding it)
 //!
 //! `tips` and `principals` key on the raw `principal_id` bytes directly:
 //! safe because they're only ever read by exact-key lookup, and distinct
@@ -85,8 +86,10 @@ use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 /// in: an older index holds none of it and is rebuilt, which fills them.
 /// Version 10 adds the `index_pins` and `index_positions` tables of a
 /// verifier's state, rebuilt from its records the same way. Version 11
-/// adds the `index_actions` table of accepted action bundles.
-const SCHEMA_VERSION: u32 = 11;
+/// adds the `index_actions` table of accepted action bundles. Version 12
+/// keys `index_public_keys` by thumbprint and principal, so a key names the
+/// principals that introduced it.
+const SCHEMA_VERSION: u32 = 12;
 
 /// Fixed key under which the `meta` partition stores its single tracking
 /// record.
@@ -204,6 +207,22 @@ fn branch_key(principal_id: &PrincipalGenesis, sequence: u64, id: &TaggedDigest)
 fn resync_key(principal_id: &PrincipalGenesis, pr: &TaggedDigest) -> Vec<u8> {
     let mut key = principal_prefix(principal_id);
     key.extend_from_slice(pr.to_string().as_bytes());
+    key
+}
+
+/// The prefix of every `index_public_keys` row of the key `thumbprint`.
+fn key_prefix(thumbprint: &str) -> Vec<u8> {
+    let mut key = Vec::with_capacity(4 + thumbprint.len());
+    key.extend_from_slice(&(thumbprint.len() as u32).to_be_bytes());
+    key.extend_from_slice(thumbprint.as_bytes());
+    key
+}
+
+/// The `index_public_keys` row of a key and the principal that introduced
+/// it.
+fn key_row(thumbprint: &str, principal_id: &PrincipalGenesis) -> Vec<u8> {
+    let mut key = key_prefix(thumbprint);
+    key.extend_from_slice(principal_id.to_string().as_bytes());
     key
 }
 
@@ -561,24 +580,6 @@ impl Indexer for FjallIndexer {
         }
     }
 
-    fn list_principals(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send {
-        let principals = self.principals.clone();
-        async move {
-            tokio::task::spawn_blocking(move || {
-                let mut out = Vec::new();
-                for guard in principals.iter() {
-                    let value = guard.value().map_err(to_backend_err)?;
-                    out.push(de(&value)?);
-                }
-                Ok(out)
-            })
-            .await
-            .map_err(join_err)?
-        }
-    }
-
     fn is_blob_indexed(
         &self,
         hash: &Blake3Hash,
@@ -598,14 +599,41 @@ impl Indexer for FjallIndexer {
         &self,
         thumbprint: &str,
     ) -> impl std::future::Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send {
-        let key = thumbprint.to_string();
+        let prefix = key_prefix(thumbprint);
+        let public_keys = self.public_keys.clone();
+        async move {
+            tokio::task::spawn_blocking(move || match public_keys.prefix(&prefix).next() {
+                Some(guard) => Ok(Some(de(&guard.value().map_err(to_backend_err)?)?)),
+                None => Ok(None),
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
+    fn key_holders(
+        &self,
+        thumbprint: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<PrincipalGenesis>, IndexerError>> + Send {
+        let prefix = key_prefix(thumbprint);
         let public_keys = self.public_keys.clone();
         async move {
             tokio::task::spawn_blocking(move || {
-                match public_keys.get(key.as_bytes()).map_err(to_backend_err)? {
-                    Some(bytes) => Ok(Some(de(&bytes)?)),
-                    None => Ok(None),
-                }
+                public_keys
+                    .prefix(&prefix)
+                    .map(|guard| {
+                        let key = guard.key().map_err(to_backend_err)?;
+                        let tail = key.get(prefix.len()..).unwrap_or(&[]);
+                        std::str::from_utf8(tail)
+                            .map_err(|e| {
+                                IndexerError::Backend(format!("a key row's principal: {e}"))
+                            })?
+                            .parse()
+                            .map_err(|e| {
+                                IndexerError::Backend(format!("a key row's principal: {e}"))
+                            })
+                    })
+                    .collect()
             })
             .await
             .map_err(join_err)?
@@ -748,6 +776,24 @@ impl Indexer for FjallIndexer {
                             })
                     })
                     .collect()
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
+    fn action_count(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<u64, IndexerError>> + Send {
+        let prefix = principal_prefix(principal_id);
+        let actions = self.actions.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                actions.prefix(&prefix).try_fold(0u64, |n, guard| {
+                    guard.key().map_err(to_backend_err)?;
+                    Ok(n + 1)
+                })
             })
             .await
             .map_err(join_err)?
@@ -1366,8 +1412,10 @@ impl Staged {
         }
 
         for key_info in &commit.keys {
-            self.keys
-                .insert(key_info.thumbprint.as_bytes().to_vec(), ser(key_info)?);
+            self.keys.insert(
+                key_row(&key_info.thumbprint, &commit.principal_id),
+                ser(key_info)?,
+            );
         }
 
         let row = CommitRow {

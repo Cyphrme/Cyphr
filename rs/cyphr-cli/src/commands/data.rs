@@ -82,7 +82,7 @@ pub(super) fn sign(
 
 fn emit(cli: &Cli, value: &Value, table: impl FnOnce()) -> crate::Result<()> {
     match cli.format {
-        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(value)?),
+        OutputFormat::Json => outln!("{}", serde_json::to_string_pretty(value)?),
         OutputFormat::Table => table(),
     }
     Ok(())
@@ -136,8 +136,8 @@ fn action(
     let out = json!({"identity": identity, "czd": czd, "recorded": !sign_only,
         "coz": signed.wire()});
     emit(cli, &out, || {
-        println!("Signed data action {czd}");
-        println!("  recorded: {}", !sign_only);
+        outln!("Signed data action {czd}");
+        outln!("  recorded: {}", !sign_only);
     })
 }
 
@@ -191,8 +191,8 @@ fn commit(
         .ok_or_else(|| Error::EmptyHistory(identity.to_string()))?;
     let out = json!({"identity": identity, "dr": dr, "commit_id": commit_id});
     emit(cli, &out, || {
-        println!("Included DR {dr} by ds/create");
-        println!("  commit: {commit_id}");
+        outln!("Included DR {dr} by ds/create");
+        outln!("  commit: {commit_id}");
     })
 }
 
@@ -220,5 +220,5 @@ fn submit(
         Some(TipAnswer::Error { .. }) | None => None,
     };
     let out = json!({"identity": identity, "peer": peer_url, "status": "accepted", "tip": tip});
-    emit(cli, &out, || println!("Action accepted by {peer_url}"))
+    emit(cli, &out, || outln!("Action accepted by {peer_url}"))
 }

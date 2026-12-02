@@ -14,6 +14,7 @@ use cyphr_server::AppState;
 use cyphr_server::auth::principal::{RotationStep, ServerPrincipal};
 use cyphr_server::auth::{ServerIdentity, next_key_path};
 use cyphr_server::config::ServerConfig;
+use test_fixtures::spawn::SpawnTied;
 
 mod common;
 
@@ -66,7 +67,7 @@ fn boot(data_dir: &Path, key_path: &Path) -> Server {
     let child = server_cmd(data_dir, "serve", key_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .expect("spawn cyphr-server");
     // Owned by a `Server` from the start so every path reaps the child.
     let mut server = Server {
@@ -283,11 +284,10 @@ async fn crash_after_each_rotation_step_boots_with_the_chains_active_key() {
                 ..Default::default()
             })
             .expect("open the stopped server's store");
-            let identity = state.identity.clone().expect("keyed");
-            let principal =
-                ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &data_dir)
-                    .await
-                    .expect("load the server principal");
+            let identity = state.identity().cloned().expect("keyed");
+            let principal = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
+                .await
+                .expect("load the server principal");
             principal
                 .rotate_through(&state.engine, &new_kp, stop)
                 .await
@@ -351,7 +351,7 @@ fn rotation_leaves_the_key_file_owner_only() {
 /// effect of an offline command).
 ///
 /// Turns red if: it succeeds, or refuses without the instruction, or
-/// leaves a server principal record behind.
+/// leaves a server chain behind.
 /// End-to-end scenario: yes (real binary).
 #[tokio::test]
 async fn rotate_key_refuses_a_never_booted_data_dir() {
@@ -367,11 +367,18 @@ async fn rotate_key_refuses_a_never_booted_data_dir() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("start the server once"), "stderr: {stderr}");
     assert_eq!(key_file_pub(&key_path), before, "key file untouched");
-    assert!(
-        !data_dir
-            .join(cyphr_server::config::RECORD_DIR_NAME)
-            .join("server-principal.json")
-            .exists(),
+    let state = AppState::new(ServerConfig {
+        data_dir,
+        ..Default::default()
+    })
+    .expect("open the refused data directory");
+    assert_eq!(
+        state
+            .engine
+            .rebuild_index_from_manifests()
+            .await
+            .expect("heal"),
+        0,
         "no server chain may be minted"
     );
 }

@@ -18,6 +18,7 @@ use cyphr_server::AppState;
 use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::config::ServerConfig;
 use cyphr_storage::Genesis;
+use test_fixtures::spawn::SpawnTied;
 
 fn write_signing_key(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("signing-key.json");
@@ -51,8 +52,8 @@ async fn a_rotation_is_closed_by_the_new_key() {
         ..Default::default()
     })
     .expect("keyed AppState opens");
-    let identity = state.identity.clone().expect("identity");
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let identity = state.identity().cloned().expect("identity");
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
 
@@ -124,7 +125,7 @@ fn boot_once(data_dir: &std::path::Path, key_path: &std::path::Path) {
     let mut child = server_cmd(data_dir, "serve", key_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .expect("spawn cyphr-server");
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
     let mut line = String::new();
@@ -151,8 +152,8 @@ async fn closing_signer(data_dir: &std::path::Path, key_path: &std::path::Path) 
         ..Default::default()
     })
     .expect("open the stopped server's store");
-    let identity = state.identity.clone().expect("identity");
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, key_path, data_dir)
+    let identity = state.identity().cloned().expect("identity");
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity, key_path)
         .await
         .expect("load the server principal");
     let chain = state

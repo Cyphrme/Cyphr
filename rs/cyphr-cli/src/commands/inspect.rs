@@ -38,28 +38,28 @@ pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                     .rfind(|l| !l.commit_id.is_empty())
                     .map(|l| l.commit_id),
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Identity: {}", format_pg(&principal));
-            println!();
-            println!("State:");
-            println!("  PR: {}", format_pr(&principal));
-            println!("  PG: {}", format_pg(&principal));
-            println!("  KS: {}", format_ks(&principal));
-            println!("  AS: {}", format_as(&principal));
-            println!();
+            outln!("Identity: {}", format_pg(&principal));
+            outln!();
+            outln!("State:");
+            outln!("  PR: {}", format_pr(&principal));
+            outln!("  PG: {}", format_pg(&principal));
+            outln!("  KS: {}", format_ks(&principal));
+            outln!("  AS: {}", format_as(&principal));
+            outln!();
 
             let active: Vec<_> = principal.active_keys().collect();
 
-            println!("Active Keys ({}):", active.len());
+            outln!("Active Keys ({}):", active.len());
             for key in active {
                 let tag_str = key.tag().unwrap_or("-");
-                println!("  {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);
+                outln!("  {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);
             }
 
-            println!();
-            println!("Commits: {}", principal.commits().count());
+            outln!();
+            outln!("Commits: {}", principal.commits().count());
         },
     }
 
@@ -70,60 +70,50 @@ pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
 // Display helpers (unique to inspect)
 // ============================================================================
 
+/// A root's bytes as the labelled digest every hash is printed as
+/// (`ALG:digest`): a bare one names no algorithm.
+fn labelled(alg: cyphr::HashAlg, bytes: &[u8]) -> String {
+    cyphr::state::TaggedDigest::new(alg, bytes.to_vec())
+        .map_or_else(|_| "<malformed digest>".to_string(), |d| d.to_string())
+}
+
 /// Format KeyRoot for display.
 fn format_ks(principal: &CliPrincipal) -> String {
-    use base64ct::{Base64UrlUnpadded, Encoding};
-
-    let ks = principal.key_root();
-    let hash_alg = principal.hash_alg();
-
+    let alg = principal.hash_alg();
     // A Dead principal has no KR (SPEC 3.7).
-    let Some(ks) = ks else {
+    let Some(ks) = principal.key_root() else {
         return "<none>".to_string();
     };
-    ks.get(hash_alg)
-        .map(Base64UrlUnpadded::encode_string)
-        .unwrap_or_else(|| "<no variant>".to_string())
+    ks.get(alg)
+        .map_or_else(|| "<no variant>".to_string(), |b| labelled(alg, b))
 }
 
 /// Format AuthRoot for display.
 fn format_as(principal: &CliPrincipal) -> String {
-    use base64ct::{Base64UrlUnpadded, Encoding};
-
-    let auth_root = principal.auth_root();
-    let hash_alg = principal.hash_alg();
-
+    let alg = principal.hash_alg();
     // A Dead principal has no AR (SPEC 3.7).
-    let Some(auth_root) = auth_root else {
+    let Some(auth_root) = principal.auth_root() else {
         return "<none>".to_string();
     };
     auth_root
-        .get(hash_alg)
-        .map(Base64UrlUnpadded::encode_string)
-        .unwrap_or_else(|| "<no variant>".to_string())
+        .get(alg)
+        .map_or_else(|| "<no variant>".to_string(), |b| labelled(alg, b))
 }
 
 /// Format PrincipalRoot for display.
 fn format_pr(principal: &CliPrincipal) -> String {
-    use base64ct::{Base64UrlUnpadded, Encoding};
-
-    let pr = principal.pr();
-    let hash_alg = principal.hash_alg();
-
-    pr.get(hash_alg)
-        .map(Base64UrlUnpadded::encode_string)
-        .unwrap_or_else(|| "<no variant>".to_string())
+    let alg = principal.hash_alg();
+    principal
+        .pr()
+        .get(alg)
+        .map_or_else(|| "<no variant>".to_string(), |b| labelled(alg, b))
 }
 
 /// Format PrincipalGenesis for display.
 fn format_pg(principal: &CliPrincipal) -> String {
-    use base64ct::{Base64UrlUnpadded, Encoding};
-
-    let hash_alg = principal.hash_alg();
-
+    let alg = principal.hash_alg();
     principal
         .pg()
-        .and_then(|pg| pg.get(hash_alg))
-        .map(Base64UrlUnpadded::encode_string)
+        .and_then(|pg| pg.get(alg).map(|b| labelled(alg, b)))
         .unwrap_or_else(|| "<none>".to_string())
 }

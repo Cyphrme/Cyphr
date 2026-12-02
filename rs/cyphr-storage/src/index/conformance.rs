@@ -31,6 +31,23 @@ pub fn pid(name: &str) -> PrincipalGenesis {
         .expect("a 32-byte digest is a SHA-256 width")
 }
 
+/// Every principal `indexer` holds, read a page at a time. A test reads a
+/// small store whole; the server never does.
+pub async fn all_principals<I: Indexer>(
+    indexer: &I,
+) -> Result<Vec<PrincipalSummary>, IndexerError> {
+    const PAGE: usize = 256;
+    let mut all: Vec<PrincipalSummary> = Vec::new();
+    loop {
+        let after = all.last().map(|p| p.principal_id.clone());
+        let page = indexer.principals_after(after.as_ref(), PAGE).await?;
+        if page.is_empty() {
+            return Ok(all);
+        }
+        all.extend(page);
+    }
+}
+
 /// A tagged SHA-256 digest derived from `seed`.
 fn tagged_digest(seed: &str) -> String {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
@@ -335,7 +352,7 @@ pub async fn list_principals_returns_all<I: Indexer + IndexerWrite>(indexer: &I)
         .await
         .expect("bob");
 
-    let principals = indexer.list_principals().await.expect("list failed");
+    let principals = all_principals(indexer).await.expect("list failed");
     assert_eq!(principals.len(), 2);
 
     let ids: Vec<&PrincipalGenesis> = principals.iter().map(|p| &p.principal_id).collect();
@@ -359,7 +376,7 @@ pub async fn principal_summary_tracks_creation_time<I: Indexer + IndexerWrite>(i
         .await
         .expect("second");
 
-    let principals = indexer.list_principals().await.expect("list");
+    let principals = all_principals(indexer).await.expect("list");
     let alice = principals
         .iter()
         .find(|p| p.principal_id == pid("alice"))
@@ -383,6 +400,7 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
     // Initially, blob is not indexed, key is not found
     assert!(!indexer.is_blob_indexed(&blob_hash).await.unwrap());
     assert!(indexer.get_key("tmb123").await.unwrap().is_none());
+    assert!(indexer.key_holders("tmb123").await.unwrap().is_empty());
 
     // Index the commit
     indexer
@@ -394,6 +412,21 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
     assert!(indexer.is_blob_indexed(&blob_hash).await.unwrap());
     let retrieved = indexer.get_key("tmb123").await.unwrap().unwrap();
     assert_eq!(retrieved, key_info);
+    assert_eq!(
+        indexer.key_holders("tmb123").await.unwrap(),
+        vec![pid("alice")],
+        "the key names the principal that introduced it"
+    );
+    // A second principal introducing the same key is a second holder.
+    let mut other = make_commit("carol", 0, 1500);
+    other.keys.push(key_info.clone());
+    indexer
+        .index_commit(&other, &DeriveToken::for_conformance_tests())
+        .await
+        .unwrap();
+    let mut both = vec![pid("alice"), pid("carol")];
+    both.sort();
+    assert_eq!(indexer.key_holders("tmb123").await.unwrap(), both);
 
     // Let's test get_commit_chain
     for seq in 0..5 {
@@ -432,6 +465,7 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
     // After clear, blob is not indexed, key is not found, tip is None, chain is empty
     assert!(!indexer.is_blob_indexed(&blob_hash).await.unwrap());
     assert!(indexer.get_key("tmb123").await.unwrap().is_none());
+    assert!(indexer.key_holders("tmb123").await.unwrap().is_empty());
     assert!(indexer.get_tip(&pid("alice")).await.unwrap().is_none());
     assert!(
         indexer
@@ -553,7 +587,7 @@ pub async fn alias_pg_variants_resolve_to_the_principal<I: Indexer + IndexerWrit
         assert!(indexer.get_tip(forged).await.unwrap().is_none());
     }
     assert_eq!(
-        indexer.list_principals().await.unwrap().len(),
+        all_principals(indexer).await.unwrap().len(),
         1,
         "an alias must not appear as a second principal"
     );
@@ -619,7 +653,7 @@ pub async fn a_mixed_algorithm_id_is_one_principal_by_value_or_printed_form<
         assert_eq!(chain.len(), 2, "one chain under {id}");
     }
     assert_eq!(
-        indexer.list_principals().await.unwrap().len(),
+        all_principals(indexer).await.unwrap().len(),
         1,
         "the two forms are one principal"
     );
@@ -1092,7 +1126,7 @@ pub async fn clear_empties_the_deaths<I: Indexer + IndexerWrite>(fresh: &I) {
 
 /// Paging in pages of `limit` lists the same principals in the same order
 /// whatever `limit` is, none twice, none longer than `limit`, and the
-/// concatenation is every principal `list_principals` returns.
+/// concatenation is every principal indexed.
 pub async fn paging_is_independent_of_the_page_size<I: Indexer + IndexerWrite>(
     fresh: &I,
     n: usize,
@@ -1136,13 +1170,7 @@ pub async fn paging_is_independent_of_the_page_size<I: Indexer + IndexerWrite>(
     let whole = walk(n + 1).await;
     assert_eq!(by_limit, whole, "the order depends on the page size");
 
-    let mut listed: Vec<_> = fresh
-        .list_principals()
-        .await
-        .expect("list")
-        .into_iter()
-        .map(|p| p.principal_id)
-        .collect();
+    let mut listed: Vec<_> = (0..n).map(|i| pid(&format!("p{i}"))).collect();
     let mut paged = by_limit;
     listed.sort();
     paged.sort();
@@ -1256,11 +1284,14 @@ pub async fn actions_are_kept_per_principal_once_each<I: Indexer + IndexerWrite>
     let mut want = vec![a, b];
     want.sort_by_key(|h| *h.as_bytes());
     assert_eq!(held, want, "each manifest once");
+    assert_eq!(fresh.action_count(&alice).await.expect("count"), 2);
+    assert_eq!(fresh.action_count(&pid("carol")).await.expect("count"), 0);
     assert_eq!(fresh.actions(&bob).await.expect("rows"), vec![a]);
     assert!(fresh.actions(&pid("carol")).await.expect("rows").is_empty());
 
     fresh.clear(&token).await.expect("clear");
     assert!(fresh.actions(&alice).await.expect("rows").is_empty());
+    assert_eq!(fresh.action_count(&alice).await.expect("count"), 0);
 }
 
 /// Pins are held per URL and positions per principal, each the last row

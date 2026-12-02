@@ -328,7 +328,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     /// [`MAX_MESSAGE`]) or bytes beyond the declared length; I/O and Noise
     /// errors otherwise.
     pub async fn recv_message(&mut self, max: usize) -> Result<Vec<u8>, TransportError> {
-        let mut buf = self.recv_one().await?;
+        let started = self.recv_message_start(max).await?;
+        self.recv_message_rest(started).await
+    }
+
+    /// Wait for the first chunk of the next logical message and check its
+    /// declared length against `max`. Returns once a peer has begun a
+    /// message, which is the moment a caller starts its own deadline for the
+    /// rest ([`Self::recv_message_rest`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::recv_message`].
+    pub async fn recv_message_start(
+        &mut self,
+        max: usize,
+    ) -> Result<StartedMessage, TransportError> {
+        let buf = self.recv_one().await?;
         let head: [u8; 4] = buf
             .get(..4)
             .and_then(|h| h.try_into().ok())
@@ -338,6 +354,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         if len > max.min(MAX_MESSAGE) {
             return Err(malformed("message exceeds the size limit"));
         }
+        Ok(StartedMessage { buf, len })
+    }
+
+    /// Read the rest of a message [`Self::recv_message_start`] began.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::recv_message`].
+    pub async fn recv_message_rest(
+        &mut self,
+        started: StartedMessage,
+    ) -> Result<Vec<u8>, TransportError> {
+        let StartedMessage { mut buf, len } = started;
         while buf.len() < 4 + len {
             buf.extend(self.recv_one().await?);
         }
@@ -347,6 +376,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         buf.drain(..4);
         Ok(buf)
     }
+}
+
+/// A logical message whose first chunk has arrived: what
+/// [`Channel::recv_message_start`] read, until [`Channel::recv_message_rest`]
+/// reads the remainder.
+#[derive(Debug)]
+pub struct StartedMessage {
+    buf: Vec<u8>,
+    len: usize,
 }
 
 // ---- requests and responses over a channel ------------------------------

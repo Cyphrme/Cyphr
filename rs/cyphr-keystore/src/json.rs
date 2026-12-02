@@ -304,8 +304,6 @@ impl JsonKeyStore {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let tmp = dir.join(format!(".{name}.tmp{}", std::process::id()));
-
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -313,9 +311,26 @@ impl JsonKeyStore {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(FILE_MODE);
         }
-        // Not inside the cleanup scope: if `create_new` fails because the
-        // name exists, that file is not ours to remove.
-        let mut f = opts.open(&tmp).map_err(io_at("creating temp file", &tmp))?;
+        // A crash leaves its temp file behind, and a name that repeats (the
+        // process id alone does) would then refuse every later save. Each
+        // attempt takes a fresh name; one that exists is not ours to
+        // remove, so it is skipped, not overwritten.
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mut attempts = 0u32;
+        let (tmp, mut f) = loop {
+            let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // The standard library's per-process random seed, so a restarted
+            // process does not walk the same names as the one that crashed.
+            let stamp = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), n);
+            let tmp = dir.join(format!(".{name}.tmp{}.{n}.{stamp:x}", std::process::id()));
+            match opts.open(&tmp) {
+                Ok(f) => break (tmp, f),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => {
+                    attempts += 1;
+                },
+                Err(e) => return Err(io_at("creating temp file", &tmp)(e)),
+            }
+        };
         let written = (|| -> Result<(), Error> {
             f.write_all(&body).map_err(io_at("writing", &tmp))?;
             #[cfg(unix)]

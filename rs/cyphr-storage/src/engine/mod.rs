@@ -286,6 +286,9 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     stored_bytes: std::sync::atomic::AtomicU64,
     /// The most bytes a write may leave stored; none by default.
     ceiling: Ceiling,
+    /// Whether a bundle carrying data actions is accepted
+    /// ([`Self::with_data_actions`]).
+    data_actions: bool,
     /// The engine's source of the time it receives a write ([`Self::with_clock`]).
     clock: cyphr::principal::Clock,
     /// The four roots at each commit this engine admitted or derived,
@@ -354,6 +357,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             counters: Counters::default(),
             stored_bytes: std::sync::atomic::AtomicU64::new(0),
             ceiling: Ceiling::default(),
+            data_actions: true,
             clock: cyphr::principal::system_clock,
             roots_at: BoundedCache::new(ROOTS_MEMO_CAPACITY),
             states: BoundedCache::new(DEFAULT_KEPT_CAPACITY),
@@ -369,6 +373,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[must_use]
     pub fn with_storage_ceiling(mut self, ceiling: Option<u64>) -> Self {
         self.ceiling.set_fixed(ceiling);
+        self
+    }
+
+    /// Whether a bundle carrying data actions is accepted; the default is
+    /// that it is. Off, such a bundle is refused whole
+    /// ([`EngineError::DataActionsOff`]) and the engine takes only the
+    /// chain.
+    #[must_use]
+    pub fn with_data_actions(mut self, accept: bool) -> Self {
+        self.data_actions = accept;
         self
     }
 

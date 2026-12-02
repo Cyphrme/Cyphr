@@ -10,11 +10,33 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+pub mod output;
+
+/// Print a line to the command's standard output through [`output`]: a
+/// closed reader (`cyphr inspect | head -1`) ends the command cleanly
+/// instead of panicking the way `println!` does.
+#[macro_export]
+macro_rules! outln {
+    () => {
+        $crate::output::line(::std::format_args!(""))
+    };
+    ($($arg:tt)*) => {
+        $crate::output::line(::std::format_args!($($arg)*))
+    };
+}
+
 pub mod choices;
 pub mod commands;
 pub use cyphr_keystore as keystore;
 pub mod net;
 pub mod state;
+
+/// An algorithm named on the command line, refused at parse time when it is
+/// not one the keystore generates.
+fn parse_alg(name: &str) -> std::result::Result<coz::Alg, String> {
+    coz::Alg::from_str(name)
+        .ok_or_else(|| format!("unknown algorithm `{name}` (ES256, ES384, ES512, Ed25519)"))
+}
 
 /// CLI error type. Replaces `Box<dyn Error>` throughout the CLI crate.
 #[derive(Debug, thiserror::Error)]
@@ -248,6 +270,27 @@ impl Error {
 /// CLI result type alias.
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// How a command that ran to the end says whether what it found was clean.
+/// A command that reports a verdict (`verify`, `audit`, `push`) ends
+/// `Unclean` when the verdict is not the clean one, and the process exits 1
+/// after printing it; this is the one place that mapping lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum Exit {
+    /// Nothing to report: the process exits 0.
+    Clean,
+    /// A peer is behind or forked, the principal is in Error, or a peer
+    /// failed: the process exits 1.
+    Unclean,
+}
+
+impl Exit {
+    /// `Clean` when `clean`, else `Unclean`.
+    pub fn from_clean(clean: bool) -> Self {
+        if clean { Self::Clean } else { Self::Unclean }
+    }
+}
+
 /// Cyphr identity protocol CLI.
 #[derive(Parser)]
 #[command(name = "cyphr", version, about, long_about = None)]
@@ -301,8 +344,8 @@ pub enum Commands {
     /// Create a new identity
     Init {
         /// Algorithm for genesis key (ES256, ES384, ES512, Ed25519)
-        #[arg(long, default_value = "ES256")]
-        algo: String,
+        #[arg(long, default_value = "ES256", value_parser = parse_alg)]
+        algo: coz::Alg,
 
         /// Use existing key from keystore (by thumbprint)
         #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
@@ -415,9 +458,10 @@ pub enum Commands {
     /// named by `--audience` (SPEC 17.2). With `--peer` the login is posted
     /// to that Cyphr server's `/auth/login` and the bearer token it issues
     /// is printed; with `--sign-only` the signed login is printed for any
-    /// other service to take. A login carries no challenge unless asked
-    /// (`--challenge`): a timestamp inside the service's window is enough
-    /// for most uses. The principal's `pg` and the key's `tmb` are the same
+    /// other service to take. A login answers a challenge: with `--peer`,
+    /// one fetched from that server; otherwise the file named by
+    /// `--challenge`. `--timestamp` signs the clock's time instead, for a
+    /// service that accepts one. The principal's `pg` and the key's `tmb` are the same
     /// at every service, so accounts can be correlated across sites. To
     /// sign out, delete the token.
     #[command(group(clap::ArgGroup::new("delivery").required(true).multiple(false).args(["peer", "sign_only"])))]
@@ -445,9 +489,15 @@ pub enum Commands {
         sign_only: bool,
 
         /// A challenge the service signed (the JSON it served), answered
-        /// instead of a timestamp
+        /// instead of fetching one from `--peer`
         #[arg(long)]
         challenge: Option<std::path::PathBuf>,
+
+        /// Sign the current time instead of a challenge: the service
+        /// accepts a timestamp inside its window, with no challenge to
+        /// fetch or answer
+        #[arg(long, conflicts_with = "challenge")]
+        timestamp: bool,
 
         /// Handshake hash (base64url) of the authenticated channel the
         /// login will be sent over, signed into the login
@@ -586,6 +636,18 @@ pub enum Commands {
         freshness_secs: Option<u64>,
     },
 
+    /// Forget the pin of a peer, so the next run pins it anew
+    ///
+    /// A peer is pinned on first use, as the principal it answers `/server`
+    /// as. One that later answers as another principal is refused until its
+    /// pin is removed here, an explicit act: the verifier never re-pins on
+    /// its own. The positions held for the principals it served stay.
+    Unpin {
+        /// The peer's URL, as `--peer` named it
+        #[arg(long)]
+        peer: String,
+    },
+
     /// Choose which branch head to trust for a principal in Error (human
     /// recovery, a last resort)
     ///
@@ -662,8 +724,8 @@ pub enum KeyCommands {
     /// Generate a new keypair
     Generate {
         /// Algorithm (ES256, ES384, ES512, Ed25519)
-        #[arg(long, default_value = "ES256")]
-        algo: String,
+        #[arg(long, default_value = "ES256", value_parser = parse_alg)]
+        algo: coz::Alg,
 
         /// Optional tag for the key
         #[arg(long)]
@@ -768,8 +830,8 @@ pub enum KeyCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Algorithm (ES256, ES384, ES512, Ed25519)
-        #[arg(long, default_value = "ES256")]
-        algo: String,
+        #[arg(long, default_value = "ES256", value_parser = parse_alg)]
+        algo: coz::Alg,
 
         /// Optional tag for the key
         #[arg(long)]

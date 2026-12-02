@@ -9,11 +9,9 @@
 //! ```text
 //! data_dir/
 //! ├── record/                 what the server was told
-//! │   ├── blobs/                  (+ every principal's EML commit-tree
-//! │   │                            keyspaces -- record, not derived: see
-//! │   │                            Decision 6)
-//! │   ├── admission/
-//! │   └── server-principal.json
+//! │   └── blobs/                  (+ every principal's EML commit-tree
+//! │                                keyspaces -- record, not derived: see
+//! │                                Decision 6)
 //! └── index/                  what the server works out; the sole
 //!                             derived-class member; the only directory an
 //!                             operator may ever `rm -rf`
@@ -57,7 +55,7 @@ mod common;
 /// Construct an `AppState` and run it through the same startup sequence
 /// `serve()` runs (`lib.rs`'s `serve` function): open storage, run
 /// manifest heal, and -- when keyed and asked for -- bootstrap the
-/// server's own principal (the `record/server-principal.json` sidecar).
+/// server's own principal.
 ///
 /// `bootstrap_own_principal` is a separate knob from "keyed" because two of
 /// the three tests below deliberately skip it: bootstrapping makes the
@@ -76,7 +74,7 @@ async fn boot(config: ServerConfig, bootstrap_own_principal: bool) -> Arc<AppSta
 
     if bootstrap_own_principal
         && let (Some(identity), Some(key_path)) = (
-            state.identity.clone(),
+            state.identity().cloned(),
             state.config.signing_key_path.clone(),
         )
     {
@@ -84,11 +82,10 @@ async fn boot(config: ServerConfig, bootstrap_own_principal: bool) -> Arc<AppSta
             &state.engine,
             identity,
             &key_path,
-            &state.config.data_dir,
         )
         .await
         .expect("bootstrap server principal failed");
-        state.principal = Some(Arc::new(sp));
+        state.establish(Arc::new(sp)).expect("keyed");
     }
 
     Arc::new(state)
@@ -131,15 +128,9 @@ async fn get_bytes(app: axum::Router, uri: &str) -> (StatusCode, Vec<u8>) {
 // ========================================================================
 
 /// A fresh keyed boot under `policy = "invite"` must create exactly
-/// `record/{blobs,admission,server-principal.json}` plus
-/// `index/`, and nothing else, at either level of the data directory.
-///
-/// Every one of the three stores under `record/` is only created by a
-/// distinct construction site (`AppState::new` for `blobs`;
-/// `admission::layer`, wired only inside `build_app_router`, for
-/// `admission` -- and only under the invite policy; `ServerPrincipal::
-/// bootstrap` for `server-principal.json`), so this test exercises the
-/// full startup sequence, not just `AppState::new`.
+/// `record/blobs` plus `index/`, and nothing else, at
+/// either level of the data directory. Admission keeps no store of its own
+/// (spent invites are the engine's records).
 #[tokio::test]
 async fn fresh_boot_creates_exact_record_and_index_tree() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -156,8 +147,8 @@ async fn fresh_boot_creates_exact_record_and_index_tree() {
     };
 
     let state = boot(config, true).await;
-    // `admission::layer` (and therefore `record/admission`, under the
-    // invite policy) is composed only here, never in `AppState::new`.
+    // Admission is composed only here, never in `AppState::new`; it keeps no
+    // store of its own, so it adds nothing to `record/`.
     let _app = build_app_router(state.clone()).expect("failed to build app router");
 
     let top_level = read_dir_names(&data_dir);
@@ -171,27 +162,18 @@ async fn fresh_boot_creates_exact_record_and_index_tree() {
 
     let record_dir = data_dir.join("record");
     let record_entries = read_dir_names(&record_dir);
-    let expected_record_entries: BTreeSet<String> = ["blobs", "admission", "server-principal.json"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let expected_record_entries: BTreeSet<String> =
+        ["blobs"].iter().map(|s| s.to_string()).collect();
     assert_eq!(
         record_entries, expected_record_entries,
-        "record/ must hold exactly the three told stores (ADR-0002 Decision 1), got: \
+        "record/ must hold exactly the one told store (ADR-0002 Decision 1), got: \
          {record_entries:?}"
     );
 
-    for name in ["blobs", "admission"] {
-        let p = record_dir.join(name);
-        assert!(
-            p.is_dir(),
-            "record/{name} must be a directory (its own fjall database), got {p:?}"
-        );
-    }
+    let blobs = record_dir.join("blobs");
     assert!(
-        record_dir.join("server-principal.json").is_file(),
-        "record/server-principal.json must be a plain file, matching the genesis-record sidecar \
-         `ServerPrincipal::bootstrap` writes"
+        blobs.is_dir(),
+        "record/blobs must be a directory (its own fjall database), got {blobs:?}"
     );
     assert!(
         data_dir.join("index").is_dir(),
@@ -370,7 +352,10 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
         .as_str()
         .expect("login payload carries token")
         .to_string();
-    let identity_before = state.identity.clone().expect("keyed server has identity");
+    let identity_before = state
+        .identity()
+        .cloned()
+        .expect("keyed server has identity");
     let claims_before = identity_before
         .verify_token(&token_before, now_secs())
         .expect("token issued before deletion must verify");
@@ -438,7 +423,10 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
         .as_str()
         .expect("login payload carries token")
         .to_string();
-    let identity_after = state.identity.clone().expect("keyed server has identity");
+    let identity_after = state
+        .identity()
+        .cloned()
+        .expect("keyed server has identity");
     let claims_after = identity_after
         .verify_token(&token_after, now_secs())
         .expect("token issued after the index rebuild must verify");

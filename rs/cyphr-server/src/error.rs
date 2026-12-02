@@ -180,6 +180,34 @@ where
     }
 }
 
+/// A query-string extractor whose rejection is the envelope, as
+/// [`AppJson`]'s is, not axum's plain text.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AppQuery<T>(pub T);
+
+impl<S, T> axum::extract::FromRequestParts<S> for AppQuery<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        match axum::extract::Query::<T>::from_request_parts(parts, state).await {
+            Ok(query) => Ok(Self(query.0)),
+            // The rejection's text names the field and carries its own parse
+            // message, which is how a bare id shows the labelled form.
+            Err(rejection) => Err(AppError {
+                kind: Some("malformed_query"),
+                ..AppError::bad_request(rejection.body_text())
+            }),
+        }
+    }
+}
+
 impl std::fmt::Display for AppError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.status, self.message)
@@ -208,6 +236,7 @@ impl AppError {
     /// - `Protocol` (any other wrapped [`cyphr::Error`]) → 422 Unprocessable Entity (valid JSON,
     ///   invalid protocol)
     /// - `InviteSpent` → 409 Conflict (the token was already spent)
+    /// - `DataActionsOff` → 501 Not Implemented (the server is set to take only the chain)
     /// - `ActionTooLarge` → 413 Payload Too Large (a data action over the per-action limit)
     /// - `Errored` → 423 Locked (the principal is in Error, SPEC 15.5: nothing but a fork
     ///   resolution is processed until it is resolved)
@@ -233,6 +262,8 @@ impl AppError {
             // A token is good for one admission: presenting it again
             // conflicts with the spend already recorded.
             EngineError::InviteSpent => Self::conflict(err.to_string()),
+            // A capability this server is configured not to offer.
+            EngineError::DataActionsOff => Self::not_implemented(err.to_string()),
             EngineError::ActionTooLarge { .. } => Self {
                 status: StatusCode::PAYLOAD_TOO_LARGE,
                 message: err.to_string(),
@@ -287,6 +318,7 @@ impl AppError {
             EngineError::BranchLimit { .. } => Some("branch_limit"),
             EngineError::StorageFull { .. } => Some("storage_full"),
             EngineError::InviteSpent => Some("invite_spent"),
+            EngineError::DataActionsOff => Some("data_actions_off"),
             EngineError::ActionTooLarge { .. } => Some("action_too_large"),
             EngineError::Errored { .. } => Some("errored"),
             EngineError::Protocol(cyphr::Error::Storage(_)) => None,

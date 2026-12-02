@@ -445,7 +445,7 @@ async fn login_timestamp_flow_issues_valid_token() {
     let token = payload["token"].as_str().expect("token in response");
 
     let claims = state
-        .identity
+        .identity()
         .as_ref()
         .unwrap()
         .verify_token(token, now_secs())
@@ -1151,7 +1151,7 @@ async fn token_subject_is_one_whatever_flow_logged_in() {
         );
         let token = envelope_payload(&json)["token"].as_str().expect("token");
         let claims = state
-            .identity
+            .identity()
             .as_ref()
             .unwrap()
             .verify_token(token, now_secs())
@@ -1430,7 +1430,7 @@ async fn login_role_is_not_interchangeable_with_other_statements() {
         "a key/revoke statement must not be accepted as a login: {status} {json:?}"
     );
     let token = state
-        .identity
+        .identity()
         .as_ref()
         .unwrap()
         .issue_login_token(
@@ -1525,7 +1525,7 @@ async fn login_claims_the_labelled_id_and_the_subject_is_that_id() {
         );
         let token = envelope_payload(&json)["token"].as_str().expect("token");
         let claims = state
-            .identity
+            .identity()
             .as_ref()
             .unwrap()
             .verify_token(token, now_secs())

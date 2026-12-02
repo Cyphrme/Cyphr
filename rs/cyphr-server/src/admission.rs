@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::Json;
@@ -29,7 +29,6 @@ use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use cyphr::PrincipalGenesis;
-use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode};
 use futures::future::BoxFuture;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -37,23 +36,34 @@ use subtle::ConstantTimeEq;
 use tower::{Layer, Service};
 
 use crate::config::AdmissionConfig;
-use crate::durable::{
-    DurabilityLost, STORE_FORMAT_VERSION, StampError, SyncLatch, check_store_version,
-};
 use crate::envelope::Envelope;
 
 /// Header carrying the opaque, out-of-band invite token.
 const INVITE_HEADER: &str = "x-cyphr-invite";
 
-/// Spent-set marker for a reserved (in-flight) token hash.
-const STATE_RESERVED: &[u8] = b"R";
-/// Spent-set marker for a consumed (observed-2xx) token hash.
-const STATE_CONSUMED: &[u8] = b"C";
-
 /// A residency probe: given a principal id, resolve whether it already has a
 /// resident tip. The sole protocol fact admission reads, reduced to a `bool`
 /// so no protocol type crosses into this module.
 pub type ResidentProbe = Arc<dyn Fn(PrincipalGenesis) -> BoxFuture<'static, bool> + Send + Sync>;
+
+/// Why the invite ledger could not answer: the store's own error, which this
+/// module never inspects.
+pub type LedgerError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The record of spent invites, kept by the storage engine: this module
+/// holds none of its own, and never writes it. The engine spends a token
+/// inside the write that admits the principal ([`InviteToken`] carries it
+/// there); this only reads, to refuse a spent one before the push is read.
+pub trait InviteLedger: Send + Sync {
+    /// Whether the invite whose token hashes to `hash` was spent.
+    fn is_spent(&self, hash: [u8; 32]) -> BoxFuture<'_, Result<bool, LedgerError>>;
+}
+
+/// The hash of the invite token a request presented and admission accepted,
+/// attached to the request for the push route to hand the engine, which
+/// spends it with the principal it admits.
+#[derive(Debug, Clone, Copy)]
+pub struct InviteToken(pub [u8; 32]);
 
 /// Failures constructing or operating the admission fence.
 #[derive(Debug, thiserror::Error)]
@@ -75,49 +85,6 @@ pub enum AdmissionError {
     /// A line in the tokens file is not a 64-hex-char sha256 hash.
     #[error("invite tokens file {path} line {line}: expected 64 hex chars (a sha256 token hash)")]
     TokensParse { path: PathBuf, line: usize },
-
-    /// The spent-set fjall store failed.
-    #[error("admission store backend: {0}")]
-    Backend(String),
-
-    /// A `spawn_blocking` store task failed to join.
-    #[error("admission store task join: {0}")]
-    Join(String),
-
-    /// A sync of the spent set failed; it refuses every write until restart.
-    #[error("admission store durability lost: {0}")]
-    DurabilityLost(String),
-
-    /// The spent-set store records a format version this build does not
-    /// read. Nothing was read from it: a mis-decoded spent set would let a
-    /// consumed single-use token be spent again.
-    #[error("spent set format version {found} is not the supported {supported}")]
-    UnsupportedVersion { found: u64, supported: u32 },
-}
-
-impl From<DurabilityLost> for AdmissionError {
-    fn from(e: DurabilityLost) -> Self {
-        Self::DurabilityLost(e.0)
-    }
-}
-
-impl From<StampError> for AdmissionError {
-    fn from(e: StampError) -> Self {
-        match e {
-            StampError::Backend(m) => Self::Backend(m),
-            StampError::NotANumber(t) => {
-                Self::Backend(format!("recorded format version is not a number: {t:?}"))
-            },
-            StampError::Unsupported { found } => Self::UnsupportedVersion {
-                found,
-                supported: STORE_FORMAT_VERSION,
-            },
-        }
-    }
-}
-
-fn backend(e: fjall::Error) -> AdmissionError {
-    AdmissionError::Backend(e.to_string())
 }
 
 /// Build the admission layer for `config`, or `Ok(None)` for `Open` (the
@@ -129,25 +96,18 @@ fn backend(e: fjall::Error) -> AdmissionError {
 /// so a genesis push is bounded by the deployer's own knob, never a private
 /// admission constant.
 ///
-/// `record_dir` is the `record/` subtree (ADR-0002 Decision 1), not the bare
-/// data directory: the spent-set is told state the server cannot recover if
-/// lost, so it lives beside `blobs/` and
-/// `server-principal.json` under `record/`, never beside the disposable
-/// `index/`.
+/// `ledger` is the engine's record of spent invites.
 pub fn layer(
     config: &AdmissionConfig,
-    record_dir: &Path,
     resident: ResidentProbe,
+    ledger: Arc<dyn InviteLedger>,
     max_body_bytes: usize,
-    health: &crate::metrics::HealthProbe,
 ) -> Result<Option<AdmissionLayer>, AdmissionError> {
     let policy = match config {
         AdmissionConfig::Open => return Ok(None),
         AdmissionConfig::Invite { tokens_path } => {
             let hashes = load_token_hashes(tokens_path)?;
-            let spent = SpentSet::open(&record_dir.join("admission"))?;
-            health.watch(spent.latch.clone());
-            Policy::Invite { hashes, spent }
+            Policy::Invite { hashes, ledger }
         },
     };
     let gate = Gate {
@@ -214,12 +174,12 @@ struct Gate {
 /// The active admission policy. `Open` installs no layer, so it never reaches
 /// here; only the enforcing policies carry runtime state.
 enum Policy {
-    /// Single-use invite tokens over a durable spent-set.
+    /// Single-use invite tokens over the engine's record of spent ones.
     Invite {
         /// `sha256(token)` for every deployment-issued token.
         hashes: Vec<[u8; 32]>,
-        /// Durable single-use spent-set.
-        spent: SpentSet,
+        /// The record of spent tokens.
+        ledger: Arc<dyn InviteLedger>,
     },
 }
 
@@ -261,7 +221,9 @@ impl Gate {
 
         // (4) A new principal -- apply the active policy.
         match &self.policy {
-            Policy::Invite { hashes, spent } => admit_invite(hashes, spent, req, inner).await,
+            Policy::Invite { hashes, ledger } => {
+                admit_invite(hashes, ledger.as_ref(), req, inner).await
+            },
         }
     }
 }
@@ -278,12 +240,14 @@ fn is_known(hashes: &[[u8; 32]], hash: &[u8; 32]) -> bool {
 }
 
 /// Invite policy for a new principal: a valid, unspent token admits; anything
-/// else is a 403 naming the policy. Reserve on admit, consume on an observed
-/// 2xx, refund on a non-2xx.
+/// else is a 403 naming the policy. The admitted request carries its token's
+/// hash on to the push route, and the engine spends it in the write that
+/// creates the principal: a genesis the protocol refuses burns nothing, and
+/// two uses of one token admit one.
 async fn admit_invite<S>(
     hashes: &[[u8; 32]],
-    spent: &SpentSet,
-    req: Request,
+    ledger: &dyn InviteLedger,
+    mut req: Request,
     inner: &mut S,
 ) -> Response
 where
@@ -302,34 +266,21 @@ where
         return denied_invite();
     }
 
-    match spent.reserve(hash).await {
-        Ok(true) => {},
-        // Already reserved or consumed: single-use is spent.
-        Ok(false) => return denied_invite(),
-        // A store failure must never admit; refuse honestly (infra fault,
-        // not a missing invite).
+    // A store failure must never admit; refuse honestly (infra fault, not a
+    // missing invite).
+    match ledger.is_spent(hash).await {
+        Ok(false) => {},
+        Ok(true) => return denied_invite(),
         Err(e) => {
-            tracing::error!(error = %e, "admission spent-set reserve failed");
+            tracing::error!(error = %e, "admission could not read the spent invites");
             return refuse(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "admission store unavailable",
             );
         },
     }
-
-    let response = call_inner(inner, req).await;
-    if response.status().is_success() {
-        if let Err(e) = spent.consume(hash).await {
-            // The token is already durably reserved, so it stays spent;
-            // only the audit refinement to `consumed` was lost.
-            tracing::error!(error = %e, "admission spent-set consume failed");
-        }
-    } else if let Err(e) = spent.refund(hash).await {
-        // Refund failed: the token stays reserved (stranded spent). Safe
-        // direction -- it can never be double-spent, only lost.
-        tracing::error!(error = %e, "admission spent-set refund failed");
-    }
-    response
+    req.extensions_mut().insert(InviteToken(hash));
+    call_inner(inner, req).await
 }
 
 /// Drive the inner service. Its error is `Infallible`, so the match is total.
@@ -428,104 +379,6 @@ where
         let ready = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, ready);
         Box::pin(async move { Ok(gate.handle(req, &mut inner).await) })
-    }
-}
-
-// ========================================================================
-// Durable single-use spent-set
-// ========================================================================
-
-/// A durable set of spent (reserved or consumed) token hashes, backed by a
-/// dedicated fjall database beside the blob store and index (own failure
-/// domain; a reindex cannot touch it). Keyed by `sha256(token)`.
-struct SpentSet {
-    db: Database,
-    tokens: Keyspace,
-    /// Serializes the reserve check-and-set so concurrent double-submits of
-    /// one token cannot both reserve it.
-    reserve_lock: Arc<Mutex<()>>,
-    /// Closes the store to writes after a failed sync.
-    latch: Arc<SyncLatch>,
-}
-
-impl SpentSet {
-    fn open(path: &Path) -> Result<Self, AdmissionError> {
-        let db = Database::builder(path).open().map_err(backend)?;
-        check_store_version(&db)?;
-        let tokens = db
-            .keyspace("admission", KeyspaceCreateOptions::default)
-            .map_err(backend)?;
-        Ok(Self {
-            db,
-            tokens,
-            reserve_lock: Arc::new(Mutex::new(())),
-            latch: Arc::default(),
-        })
-    }
-
-    /// Atomically reserve `hash`: `Ok(true)` if newly reserved, `Ok(false)` if
-    /// already reserved or consumed (single-use is spent). The insert is
-    /// fsynced so a reservation survives a crash (stranding the token spent --
-    /// the documented, not-defended failure mode).
-    async fn reserve(&self, hash: [u8; 32]) -> Result<bool, AdmissionError> {
-        let tokens = self.tokens.clone();
-        let db = self.db.clone();
-        let lock = self.reserve_lock.clone();
-        let latch = self.latch.clone();
-        tokio::task::spawn_blocking(move || {
-            // The mutex guards no data, only mutual exclusion of the
-            // contains/insert pair below, which leaves the store consistent
-            // at every step: a panicked prior holder poisons the lock
-            // without invalidating anything, so recover the guard.
-            let _guard = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            latch.writable()?;
-            if tokens.contains_key(hash).map_err(backend)? {
-                return Ok(false);
-            }
-            tokens.insert(hash, STATE_RESERVED).map_err(backend)?;
-            latch.sync(|| db.persist(PersistMode::SyncAll))?;
-            Ok(true)
-        })
-        .await
-        .map_err(|e| AdmissionError::Join(e.to_string()))?
-    }
-
-    /// Refine a reserved hash to consumed on an observed 2xx.
-    async fn consume(&self, hash: [u8; 32]) -> Result<(), AdmissionError> {
-        let tokens = self.tokens.clone();
-        let db = self.db.clone();
-        let latch = self.latch.clone();
-        tokio::task::spawn_blocking(move || {
-            latch.writable()?;
-            tokens.insert(hash, STATE_CONSUMED).map_err(backend)?;
-            latch.sync(|| db.persist(PersistMode::SyncAll))?;
-            Ok(())
-        })
-        .await
-        .map_err(|e| AdmissionError::Join(e.to_string()))?
-    }
-
-    /// Release a reservation on a non-2xx so the token remains usable (a
-    /// protocol-rejected genesis does not burn an invite).
-    ///
-    /// Deliberately NOT fsynced: unlike reserve/consume, the refund carries no
-    /// durability barrier. A refund lost to a crash only strands a token spent
-    /// -- the already-documented safe failure direction (single-use is never
-    /// violated, only under-counted). Fsyncing here would instead let one valid
-    /// token drive unbounded durable syncs on the refund path (a rejected push
-    /// costs a reserve fsync plus a refund fsync), so the barrier is pure
-    /// amplification with no integrity gain.
-    async fn refund(&self, hash: [u8; 32]) -> Result<(), AdmissionError> {
-        let tokens = self.tokens.clone();
-        let latch = self.latch.clone();
-        tokio::task::spawn_blocking(move || {
-            latch.writable()?;
-            tokens.remove(hash).map_err(backend)
-        })
-        .await
-        .map_err(|e| AdmissionError::Join(e.to_string()))?
     }
 }
 

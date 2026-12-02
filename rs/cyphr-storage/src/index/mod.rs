@@ -340,11 +340,6 @@ pub trait Indexer: Send + Sync {
         async move { Ok(single.await?.into_iter().collect()) }
     }
 
-    /// List all known principals with summary metadata.
-    fn list_principals(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send;
-
     /// Verify if a specific raw blob hash has already been indexed.
     fn is_blob_indexed(
         &self,
@@ -356,6 +351,15 @@ pub trait Indexer: Send + Sync {
         &self,
         thumbprint: &str,
     ) -> impl std::future::Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send;
+
+    /// Every principal that introduced the key with `thumbprint`, in id
+    /// order: empty for a key no principal introduced. An index of what
+    /// the commits introduced, not of what is active now (a rotated-out key
+    /// keeps its holder).
+    fn key_holders(
+        &self,
+        thumbprint: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<PrincipalGenesis>, IndexerError>> + Send;
 
     /// A page of principals: at most `limit`, in a fixed order (the
     /// printed principal id's bytes), those strictly after `cursor` (the
@@ -405,6 +409,16 @@ pub trait Indexer: Send + Sync {
         &self,
         principal_id: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send;
+
+    /// How many manifests [`Self::actions`] lists, counted without loading
+    /// them: a quota reads this on every write.
+    fn action_count(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<u64, IndexerError>> + Send {
+        let held = self.actions(principal_id);
+        async move { Ok(held.await?.len() as u64) }
+    }
 
     /// What the verifier's `url` is pinned to, or `None` for a URL never
     /// pinned. A cache of the pin records in the blob store (I1).

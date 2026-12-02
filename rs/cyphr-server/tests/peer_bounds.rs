@@ -130,7 +130,7 @@ async fn counting_authority() -> (String, Arc<AtomicUsize>, tokio::task::JoinHan
         url
     };
     let own = state
-        .principal
+        .principal()
         .as_ref()
         .expect("a keyed authority")
         .pg()

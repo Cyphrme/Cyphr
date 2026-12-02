@@ -319,12 +319,6 @@ impl Indexer for CIdx {
         Ok(r)
     }
 
-    async fn list_principals(&self) -> Result<Vec<PrincipalSummary>, IndexerError> {
-        let r = self.0.list_principals().await?;
-        self.read(r.len());
-        Ok(r)
-    }
-
     async fn is_blob_indexed(&self, h: &Blake3Hash) -> Result<bool, IndexerError> {
         self.read(1);
         self.0.is_blob_indexed(h).await
@@ -333,6 +327,12 @@ impl Indexer for CIdx {
     async fn get_key(&self, t: &str) -> Result<Option<PublicKeyInfo>, IndexerError> {
         let r = self.0.get_key(t).await?;
         self.read(usize::from(r.is_some()));
+        Ok(r)
+    }
+
+    async fn key_holders(&self, t: &str) -> Result<Vec<cyphr::PrincipalGenesis>, IndexerError> {
+        let r = self.0.key_holders(t).await?;
+        self.read(r.len());
         Ok(r)
     }
 

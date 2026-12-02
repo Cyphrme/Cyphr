@@ -38,6 +38,9 @@ pub enum PeerError {
         peer: String,
         /// The HTTP status: 422, or 401/403 for a key the peer will not take.
         status: u16,
+        /// The peer's machine-readable refusal kind, to match on instead of
+        /// its message.
+        kind: Option<String>,
         /// The peer's own error text.
         message: String,
     },
@@ -344,6 +347,23 @@ impl Peer {
         Ok(doc["payload"].clone())
     }
 
+    /// Ask the peer for a login challenge (`POST /auth/challenge`): the
+    /// service's signed challenge, to be answered once.
+    ///
+    /// # Errors
+    ///
+    /// [`PeerError`] when the peer is unreachable, refuses, or answers
+    /// without a challenge.
+    pub async fn challenge(&self) -> Result<coz::CozJson, PeerError> {
+        let answer = self
+            .send(&Request::post("/auth/challenge", Vec::new()))
+            .await?;
+        let doc: Value =
+            serde_json::from_slice(&answer).map_err(|e| self.malformed(e.to_string()))?;
+        serde_json::from_value(doc["payload"]["challenge"].clone())
+            .map_err(|e| self.malformed(format!("the answer carries no challenge: {e}")))
+    }
+
     /// Post a signed login (`POST /auth/login`) and return the bearer
     /// token the peer issued.
     ///
@@ -394,9 +414,14 @@ impl Peer {
         let peer = peer.to_owned();
         match err {
             ConnectError::NonSuccess(status) => PeerError::Status { peer, status },
-            ConnectError::Refused { status, message } => PeerError::Refused {
+            ConnectError::Refused {
+                status,
+                kind,
+                message,
+            } => PeerError::Refused {
                 peer,
                 status,
+                kind,
                 message,
             },
             ConnectError::TooLarge { limit } => PeerError::TooLarge { peer, limit },

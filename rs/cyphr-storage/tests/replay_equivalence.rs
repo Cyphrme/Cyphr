@@ -692,17 +692,6 @@ impl Indexer for FailsAfterClear {
         self.inner.resolve_digest(digest)
     }
 
-    fn list_principals(
-        &self,
-    ) -> impl std::future::Future<
-        Output = Result<
-            Vec<cyphr_storage::index::PrincipalSummary>,
-            cyphr_storage::index::IndexerError,
-        >,
-    > + Send {
-        self.inner.list_principals()
-    }
-
     fn is_blob_indexed(
         &self,
         hash: &cyphr_storage::blob::Blake3Hash,
@@ -721,6 +710,15 @@ impl Indexer for FailsAfterClear {
         >,
     > + Send {
         self.inner.get_key(thumbprint)
+    }
+
+    fn key_holders(
+        &self,
+        thumbprint: &str,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<cyphr::PrincipalGenesis>, cyphr_storage::index::IndexerError>,
+    > + Send {
+        self.inner.key_holders(thumbprint)
     }
 
     fn principals_after(

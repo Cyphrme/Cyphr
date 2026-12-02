@@ -236,9 +236,7 @@ async fn submit_honest(
 }
 
 async fn principals(engine: &Engine) -> Vec<(cyphr::PrincipalGenesis, String, u64)> {
-    let mut p: Vec<_> = engine
-        .indexer()
-        .list_principals()
+    let mut p: Vec<_> = cyphr_storage::index::conformance::all_principals(engine.indexer())
         .await
         .unwrap()
         .into_iter()
@@ -708,12 +706,6 @@ impl Indexer for TipFailsAfterStore {
         self.inner.resolve_digest(digest)
     }
 
-    fn list_principals(
-        &self,
-    ) -> impl Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send {
-        self.inner.list_principals()
-    }
-
     fn is_blob_indexed(
         &self,
         hash: &Blake3Hash,
@@ -726,6 +718,15 @@ impl Indexer for TipFailsAfterStore {
         thumbprint: &str,
     ) -> impl Future<Output = Result<Option<PublicKeyInfo>, IndexerError>> + Send {
         self.inner.get_key(thumbprint)
+    }
+
+    fn key_holders(
+        &self,
+        thumbprint: &str,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<cyphr::PrincipalGenesis>, cyphr_storage::index::IndexerError>,
+    > + Send {
+        self.inner.key_holders(thumbprint)
     }
 
     fn principals_after(
@@ -1789,7 +1790,9 @@ mod replay {
     ) -> String {
         let mut out = Vec::new();
         let mut probes = vec![czd.clone()];
-        let mut principals = e.indexer().list_principals().await.unwrap();
+        let mut principals = cyphr_storage::index::conformance::all_principals(e.indexer())
+            .await
+            .unwrap();
         principals.sort_by(|a, b| a.principal_id.cmp(&b.principal_id));
         for p in &principals {
             out.push(format!(

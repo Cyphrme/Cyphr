@@ -102,7 +102,7 @@ async fn witness_refuses_an_hour_old_tip_report() {
     );
     // The relay carries only the one body, so the witness already holds the
     // authority's server principal.
-    let pg = astate.principal.as_ref().expect("principal").pg().clone();
+    let pg = astate.principal().as_ref().expect("principal").pg().clone();
     for entry in &astate
         .engine
         .get_patch(&pg, None, None)

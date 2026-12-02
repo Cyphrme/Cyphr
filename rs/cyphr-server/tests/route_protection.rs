@@ -319,7 +319,7 @@ async fn push_with_mismatched_token_pr_rejected() {
 
     let state = state_with_identity();
     let token = state
-        .identity
+        .identity()
         .as_ref()
         .unwrap()
         .issue_login_token(
@@ -353,7 +353,7 @@ async fn push_with_matching_token_pr_succeeds() {
 
     let state = state_with_identity();
     let token = state
-        .identity
+        .identity()
         .as_ref()
         .unwrap()
         .issue_login_token(
@@ -768,7 +768,7 @@ async fn bearer_refuses_server_signed_non_token() {
     let pool = load_pool();
     let pid = golden_principal_id(&pool).await;
     let state = state_with_login();
-    let identity = state.identity.as_ref().unwrap();
+    let identity = state.identity().unwrap();
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(identity.alg().name().to_string());
@@ -811,7 +811,7 @@ async fn token_key_absent_or_missing_is_refused_at_push() {
     let pool = load_pool();
     // A token's subject is the canonical labelled id.
     let pid = golden_principal_id(&pool).await;
-    let identity = state.identity.as_ref().unwrap();
+    let identity = state.identity().unwrap();
     let stranger = coz::Alg::Ed25519
         .compute_thumbprint(&coz::Alg::Ed25519.generate_keypair().pub_bytes)
         .expect("thumbprint");

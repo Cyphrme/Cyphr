@@ -48,9 +48,13 @@ struct Expected<'a> {
     view: LocalView,
 }
 
-/// Strip the algorithm tag: peers and the CLI spell one digest differently.
-fn bare(s: &str) -> &str {
-    s.split_once(':').map_or(s, |(_, d)| d)
+/// Whether two labelled digests are the same typed value. Text that does not
+/// parse as a labelled digest agrees with nothing.
+fn same_digest(a: &str, b: &str) -> bool {
+    match (a.parse::<cyphr::state::TaggedDigest>(), b.parse()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// How `got` (a peer's `/tip`) falls short of `want` (the owner's chain),
@@ -65,10 +69,10 @@ pub(crate) fn tip_diff(want: &LocalView, got: Option<&PeerTip>) -> Option<String
     if got.height != want.height {
         return Some(format!("height {}, owner {}", got.height, want.height));
     }
-    if bare(&got.pr) != bare(&want.pr) {
+    if !same_digest(&got.pr, &want.pr) {
         return Some(format!("pr {}, owner {}", got.pr, want.pr));
     }
-    if bare(&got.ar) != bare(&want.ar) {
+    if !same_digest(&got.ar, &want.ar) {
         return Some(format!("ar {}, owner {}", got.ar, want.ar));
     }
     None
@@ -790,5 +794,58 @@ async fn wait_quiet_rounds(h: &Harness, size: &Size, names: &[String]) -> Result
             ));
         }
         tokio::time::sleep(POLL).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::Standing;
+
+    const LABELLED: &str = "SHA-256:jhNcGzDHW0GmtGhlH3Kd_NfJpFIoHDeqK-PfJ3FmO9E";
+
+    fn agree(pr: &str, ar: &str) -> Option<String> {
+        let tip = Tip("SHA-256:tip".into());
+        let want = LocalView {
+            tip: tip.clone(),
+            height: 3,
+            pr: LABELLED.into(),
+            ar: LABELLED.into(),
+        };
+        let got = PeerTip {
+            principal_id: LABELLED.parse().expect("a labelled id"),
+            tip: tip.clone(),
+            heads: vec![tip],
+            head_heights: vec![3],
+            standing: Standing::Active,
+            fork_point: None,
+            height: 3,
+            pr: pr.into(),
+            ar: ar.into(),
+        };
+        tip_diff(&want, Some(&got))
+    }
+
+    // Claim: a peer's `pr` and `ar` agree with the owner's only as the same
+    // labelled digests, compared as typed values. Control: the same labelled
+    // digests agree. Turns red if the label is stripped and the rest compared
+    // as text, which accepts a bare digest (every hash is labelled; a bare
+    // one is refused, never matched by its text).
+    #[test]
+    fn a_bare_digest_is_not_agreement() {
+        assert_eq!(
+            agree(LABELLED, LABELLED),
+            None,
+            "premise: identical labelled digests agree"
+        );
+        let bare = LABELLED.split_once(':').expect("labelled").1;
+        assert!(
+            agree(bare, LABELLED).is_some(),
+            "a bare `pr` must not agree"
+        );
+        assert!(
+            agree(LABELLED, bare).is_some(),
+            "a bare `ar` must not agree"
+        );
     }
 }

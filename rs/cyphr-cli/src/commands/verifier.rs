@@ -50,7 +50,7 @@ use crate::choices::Choices;
 use crate::keystore::KeyBackend;
 use crate::net::PeerError;
 use crate::state::{PeerSeen, PrincipalState, RecoveryChoice, VerifierState, path_for};
-use crate::{Cli, Error, OutputFormat};
+use crate::{Cli, Error, Exit, OutputFormat};
 
 /// The CLI's verifier state: the engine beside the state file, behind the
 /// network library's [`VerifierStore`]. The logic is the engine's (pins and
@@ -192,7 +192,7 @@ pub struct Inputs<'a> {
 
 fn emit(cli: &Cli, value: &Value, table: impl FnOnce()) -> crate::Result<()> {
     match cli.format {
-        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(value)?),
+        OutputFormat::Json => outln!("{}", serde_json::to_string_pretty(value)?),
         OutputFormat::Table => table(),
     }
     Ok(())
@@ -413,7 +413,8 @@ fn standing_of(s: &PeerStanding) -> (&'static str, Option<String>) {
         PeerStanding::Behind { .. } => ("behind", None),
         PeerStanding::Forked => ("forked", None),
         PeerStanding::Failed(f) => ("failed", Some(f.to_string())),
-        _ => ("current", None),
+        // A standing this build does not know is not a clean one.
+        _ => ("unknown", None),
     }
 }
 
@@ -978,34 +979,35 @@ fn no_answer(
 }
 
 fn print_table(v: &Value) {
-    println!("Standing: {}", v["verdict"].as_str().unwrap_or(""));
-    println!("  tip: {}", v["tip"].as_str().unwrap_or(""));
-    println!(
+    outln!("Standing: {}", v["verdict"].as_str().unwrap_or(""));
+    outln!("  tip: {}", v["tip"].as_str().unwrap_or(""));
+    outln!(
         "  anchor: {} ({})",
         v["anchor"]["value"].as_str().unwrap_or(""),
         v["anchor"]["source"].as_str().unwrap_or("")
     );
     for p in v["peers"].as_array().into_iter().flatten() {
-        println!(
+        outln!(
             "  peer {}: {} (answered {})",
             p["peer"].as_str().unwrap_or(""),
             p["standing"].as_str().unwrap_or(""),
             p["answered_at"]
         );
     }
-    println!(
+    outln!(
         "  freshness: newest pull {}s ago; principal's newest now {}s ago (verifier clock)",
-        v["freshness"]["pull_age_secs"], v["freshness"]["principal_now_age_secs"]
+        v["freshness"]["pull_age_secs"],
+        v["freshness"]["principal_now_age_secs"]
     );
-    println!("  branches: {}", v["branches"]);
+    outln!("  branches: {}", v["branches"]);
     if let Some(by) = v["resolved_by"].as_str() {
-        println!("  resolved by key: {by}");
+        outln!("  resolved by key: {by}");
     }
     if let Some(note) = v["recovery"]["note"].as_str() {
-        println!("  {note}");
+        outln!("  {note}");
     }
     if let Some(e) = v.get("evidence") {
-        println!("  evidence: {e}");
+        outln!("  evidence: {e}");
     }
 }
 
@@ -1142,10 +1144,23 @@ async fn genesis_hint(
     None
 }
 
+/// Whether a round's printed verdict is the clean one: the principal is
+/// Active, no peer failed, and no peer is behind or forked.
+fn exit_of(out: &Value) -> Exit {
+    let peers_ok = out["peers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .all(|p| matches!(p["standing"].as_str(), Some("current" | "extended")));
+    let none_failed = out["peers_failed"].as_array().is_some_and(Vec::is_empty);
+    Exit::from_clean(out["verdict"] == "Active" && peers_ok && none_failed)
+}
+
 /// `cyphr verify`.
-pub fn verify(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<()> {
+pub fn verify(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Exit> {
     let out = verify_once(cli, inputs)?;
-    emit(cli, &out, || print_table(&out))
+    emit(cli, &out, || print_table(&out))?;
+    Ok(exit_of(&out))
 }
 
 /// `cyphr watch`: `verify` every `interval_secs`, `rounds` times (forever
@@ -1161,15 +1176,15 @@ pub fn watch(
     loop {
         match verify_once(cli, inputs) {
             Ok(out) => match cli.format {
-                OutputFormat::Json => println!("{}", serde_json::to_string(&out)?),
+                OutputFormat::Json => outln!("{}", serde_json::to_string(&out)?),
                 OutputFormat::Table => print_table(&out),
             },
             Err(e) => match cli.format {
-                OutputFormat::Json => println!(
+                OutputFormat::Json => outln!(
                     "{}",
                     json!({"error": {"kind": e.kind(), "message": e.to_string()}})
                 ),
-                OutputFormat::Table => println!("error: {e}"),
+                OutputFormat::Table => outln!("error: {e}"),
             },
         }
         done += 1;
@@ -1181,7 +1196,7 @@ pub fn watch(
 }
 
 /// `cyphr audit`: `verify`, with the evidence held printed in full.
-pub fn audit(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<()> {
+pub fn audit(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Exit> {
     let mut out = verify_once(cli, inputs)?;
     let round = Round::open(
         cli,
@@ -1200,20 +1215,40 @@ pub fn audit(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<()> {
     });
     emit(cli, &out, || {
         print_table(&out);
-        println!("  held: {}", out["held"]);
-    })
+        outln!("  held: {}", out["held"]);
+    })?;
+    Ok(exit_of(&out))
+}
+
+/// `cyphr unpin`: forget the pin of `peer`, the one explicit way to pin it
+/// anew. A peer never pinned stores nothing.
+pub fn unpin(cli: &Cli, peer: &str) -> crate::Result<()> {
+    // Pins are kept under the URL as `verify` trims it.
+    let url = peer.trim_end_matches('/');
+    let verifier = CliStore::new(Arc::new(parse_store(cli)?));
+    block_on(verifier.forget(url))??;
+    let out = json!({"peer": url, "unpinned": true});
+    emit(cli, &out, || outln!("Unpinned {url}"))
+}
+
+/// What `cyphr recover` was asked to do.
+pub enum Recover<'a> {
+    /// Drop the choice: no branch is trusted.
+    Clear,
+    /// Trust the branch head `head`, with the reason recorded beside it.
+    Choose {
+        /// The head to trust.
+        head: &'a str,
+        /// Why.
+        reason: Option<&'a str>,
+    },
 }
 
 /// `cyphr recover`: set, replace or clear the local branch-head choice for
 /// a principal in Error, or one whose fork was resolved fraudulently (the
 /// abandoned head is then the choice). Local only: it touches the verifier state file and
 /// nothing a server or a commit sees.
-pub fn recover(
-    cli: &Cli,
-    identity: &PrincipalGenesis,
-    head: Option<&str>,
-    reason: Option<&str>,
-) -> crate::Result<()> {
+pub fn recover(cli: &Cli, identity: &PrincipalGenesis, action: &Recover<'_>) -> crate::Result<()> {
     let path = path_for(store_path(cli)?);
     let mut state = VerifierState::load(&path)?;
     let round = Round::open(
@@ -1226,9 +1261,9 @@ pub fn recover(
     )?;
     let (forks, _) = block_on(held_of(&round))??;
     let entry = state.principals.entry(identity.clone()).or_default();
-    entry.recovery = match head {
-        None => None,
-        Some(head) => {
+    entry.recovery = match *action {
+        Recover::Clear => None,
+        Recover::Choose { head, reason } => {
             if !fork_views(&forks)
                 .iter()
                 .any(|f| f.alternatives().contains(&head))
@@ -1249,8 +1284,8 @@ pub fn recover(
     let out = json!({"identity": identity, "recovery": entry.recovery});
     state.save(&path)?;
     emit(cli, &out, || match &out["recovery"] {
-        Value::Null => println!("recovery choice cleared: no branch chosen"),
-        c => println!("recovery choice: trusting {}", c["head"]),
+        Value::Null => outln!("recovery choice cleared: no branch chosen"),
+        c => outln!("recovery choice: trusting {}", c["head"]),
     })
 }
 
@@ -1286,7 +1321,7 @@ pub fn export(cli: &Cli, identity: &PrincipalGenesis, file: &std::path::Path) ->
     let out = json!({"identity": identity, "file": file.display().to_string(),
         "chains": bundle.chains.len(), "revoked": bundle.revoked.len()});
     emit(cli, &out, || {
-        println!(
+        outln!(
             "Exported {} chain(s) to {}",
             bundle.chains.len(),
             file.display()

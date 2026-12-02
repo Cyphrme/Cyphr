@@ -102,6 +102,11 @@ pub enum EngineError {
         principal_id: cyphr::PrincipalGenesis,
     },
 
+    /// The engine takes only the chain and the bundle carries data actions:
+    /// nothing of it is stored.
+    #[error("this server does not accept data actions")]
+    DataActionsOff,
+
     /// A data action is over [`MAX_ACTION_BYTES`](super::MAX_ACTION_BYTES):
     /// nothing of the bundle is stored.
     #[error("action {index} is {size} bytes, over the {max}-byte limit")]

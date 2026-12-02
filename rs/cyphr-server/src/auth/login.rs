@@ -40,7 +40,6 @@ use serde::Serialize;
 
 use super::{ServerIdentity, server_now};
 use crate::AppState;
-use crate::config::MAX_SESSION_TTL_SECS;
 use crate::envelope::Envelope;
 use crate::error::AppError;
 
@@ -287,8 +286,8 @@ fn audienceless_rejection() -> AppError {
 /// never issues a nonce that a login cannot redeem.
 fn login_capability(state: &AppState) -> Result<(&ServerIdentity, &str), AppError> {
     let identity = state
-        .identity
-        .as_deref()
+        .identity()
+        .map(|i| &**i)
         .ok_or_else(keyless_identity_rejection)?;
     let audience = state
         .config
@@ -436,7 +435,7 @@ pub async fn login(
             parsed.tmb(),
             perms,
             now,
-            state.config.session_ttl_secs.clamp(1, MAX_SESSION_TTL_SECS),
+            state.config.session_ttl_secs,
             // Bound to the channel the login committed to; over HTTP (a
             // browser edge) there is none, and the session is bound to the
             // key alone. `channel` is the session's own hash, checked above.

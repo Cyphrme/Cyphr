@@ -27,6 +27,8 @@ pub struct Request<'a> {
     pub peer: Option<&'a str>,
     /// A file holding the service's signed challenge.
     pub challenge: Option<&'a std::path::Path>,
+    /// Sign the clock instead of a challenge (`--timestamp`).
+    pub timestamp: bool,
     /// The channel hash to commit to, base64url.
     pub channel_hash: Option<&'a str>,
 }
@@ -36,9 +38,14 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
     let signer = keystore.signer(req.signer)?;
 
-    let challenge: Option<coz::CozJson> = req
-        .challenge
-        .map(|path| -> crate::Result<coz::CozJson> {
+    // A login answers a challenge unless asked for the clock's time: the
+    // peer's own, or a file when the login is only signed here.
+    let peer = req
+        .peer
+        .map(|url| Peer::new(url, cli.peer_timeout_secs, cli.allow_cleartext))
+        .transpose()?;
+    let challenge: Option<coz::CozJson> = match (req.challenge, &peer, req.timestamp) {
+        (Some(path), ..) => {
             let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
             // A server's answer wraps it as `payload.challenge`; accept the
             // bare Coz too.
@@ -46,9 +53,16 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
                 .get("payload")
                 .and_then(|p| p.get("challenge"))
                 .unwrap_or(&doc);
-            Ok(serde_json::from_value(coz.clone())?)
-        })
-        .transpose()?;
+            Some(serde_json::from_value(coz.clone())?)
+        },
+        (None, _, true) => None,
+        (None, Some(peer), false) => Some(block_on(peer.challenge())??),
+        (None, None, false) => {
+            return Err(Error::InvalidArgument(
+                "--sign-only needs a challenge to sign: --challenge FILE, or --timestamp".into(),
+            ));
+        },
+    };
     let channel = req
         .channel_hash
         .map(|h| {
@@ -67,28 +81,27 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
     ))?
     .map_err(|e| Error::Signing(e.to_string()))?;
 
-    let out = match req.peer {
-        Some(peer_url) => {
-            let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
+    let out = match (&peer, req.peer) {
+        (Some(peer), Some(peer_url)) => {
             let token = block_on(peer.login(&request))??;
             json!({"identity": req.identity, "tmb": labelled_tmb(&keystore, req.signer)?, "audience": req.audience,
                 "peer": peer_url, "token": token})
         },
-        None => {
+        _ => {
             json!({"identity": req.identity, "tmb": labelled_tmb(&keystore, req.signer)?, "audience": req.audience,
             "login": request})
         },
     };
     match cli.format {
-        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&out)?),
+        OutputFormat::Json => outln!("{}", serde_json::to_string_pretty(&out)?),
         OutputFormat::Table => match req.peer {
             Some(peer_url) => {
-                println!("Signed in to {peer_url} as audience {}", req.audience);
-                println!("  token: {}", out["token"].as_str().unwrap_or_default());
+                outln!("Signed in to {peer_url} as audience {}", req.audience);
+                outln!("  token: {}", out["token"].as_str().unwrap_or_default());
             },
             None => {
-                println!("Signed a login for audience {}", req.audience);
-                println!("{}", serde_json::to_string_pretty(&out["login"])?);
+                outln!("Signed a login for audience {}", req.audience);
+                outln!("{}", serde_json::to_string_pretty(&out["login"])?);
             },
         },
     }

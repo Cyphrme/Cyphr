@@ -353,7 +353,10 @@ async fn run_engine_recovery_test<B, I>(
         );
         assert_eq!(recovered_tip.cr, original_tip.cr);
 
-        let recovered_principals = engine.indexer().list_principals().await.unwrap();
+        let recovered_principals =
+            cyphr_storage::index::conformance::all_principals(engine.indexer())
+                .await
+                .unwrap();
         assert_eq!(recovered_principals.len(), 1);
 
         let recovered_entity = engine
