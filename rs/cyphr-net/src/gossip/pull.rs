@@ -3,6 +3,7 @@
 use cyphr::fork::Held as HeldCommit;
 use cyphr::proof::Root;
 use cyphr::replay::WireBundle;
+use cyphr::state::TaggedDigest;
 use serde_json::Value;
 
 use super::fork::*;
@@ -36,7 +37,7 @@ pub async fn pull<C: Connector, S: VerifierStore>(
     // so one that fails does not silence an honest URL of its principal.
     let mut kept: Vec<(&cyphr::PrincipalGenesis, &str)> = Vec::new();
     // The keys of each peer's principal, for the revokes asked after.
-    let mut peer_keys: Vec<Vec<coz::Thumbprint>> = Vec::with_capacity(peers.len());
+    let mut peer_keys: Vec<Vec<TaggedDigest>> = Vec::with_capacity(peers.len());
     for peer in peers {
         let mut outcome = PeerOutcome {
             peer: peer.peer.url.clone(),
@@ -107,7 +108,7 @@ pub(super) async fn pull_commits<C: Connector, S: VerifierStore>(
     record: &mut Record,
     peer: &PinnedPeer<'_, C>,
     pins: &S,
-    peer_keys: &mut Vec<coz::Thumbprint>,
+    peer_keys: &mut Vec<TaggedDigest>,
     outcome: &mut PeerOutcome,
     sink: &mut Sink<'_>,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {

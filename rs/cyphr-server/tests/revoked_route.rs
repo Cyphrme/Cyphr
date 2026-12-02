@@ -3,6 +3,7 @@
 //! revoke "does not mutate PR" and so cannot travel on the chain).
 
 use axum::http::StatusCode;
+use coz::base64ct::Encoding;
 use cyphr_server::build_app_router;
 
 mod common;
@@ -29,13 +30,25 @@ async fn revoked_serves_the_accepted_naked_revoke_verifiably() {
             .expect("golden vector");
     let tmb = golden["pay"]["tmb"].as_str().expect("tmb").to_owned();
 
+    let labelled = cyphr::Key::from_pub_key(
+        golden["keys"][0]["alg"].as_str().expect("alg"),
+        coz::base64ct::Base64UrlUnpadded::decode_vec(
+            golden["keys"][0]["pub"].as_str().expect("pub"),
+        )
+        .expect("pub b64"),
+    )
+    .expect("key")
+    .tmb_tagged()
+    .expect("labelled")
+    .to_string();
+
     let (status, body) = post_json(app.clone(), "/revoke", golden.to_string()).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
 
-    let unknown = common::labelled_tmb(&"A".repeat(43));
+    let unknown = format!("SHA-256:{}", "A".repeat(43));
     let (status, body) = get_json(
         app.clone(),
-        &format!("/revoked?tmbs={},{unknown}", common::labelled_tmb(&tmb)),
+        &format!("/revoked?tmbs={},{unknown}", labelled),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body:?}");

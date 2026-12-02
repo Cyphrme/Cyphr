@@ -37,6 +37,7 @@ use cyphr::parsed_coz::CozHeader;
 use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{Bundle, BundleId, WireBundle, WireError, replay_held};
 use cyphr::revoke::Cutoff;
+use cyphr::state::TaggedDigest;
 use cyphr::{Key, Principal, PrincipalGenesis};
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -402,9 +403,16 @@ impl PeerChain {
     }
 
     /// Every key the held chain ever held, once each.
-    pub(crate) fn ever_held_keys(&self) -> Vec<coz::Thumbprint> {
-        self.chain()
-            .map_or_else(|_| Vec::new(), |c| c.ever_held_keys())
+    pub(crate) fn ever_held_keys(&self) -> Vec<TaggedDigest> {
+        self.chain().map_or_else(
+            |_| Vec::new(),
+            |c| {
+                c.ever_held_keys()
+                    .into_iter()
+                    .filter_map(|t| c.key_ever_held(&t)?.tmb_tagged().ok())
+                    .collect()
+            },
+        )
     }
 
     /// How many commits the held chain has.

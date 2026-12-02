@@ -13,6 +13,7 @@ use cyphr::fork::Held as HeldCommit;
 use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::WireBundle;
 use cyphr::revoke::Cutoff;
+use cyphr::state::TaggedDigest;
 use cyphr::{Commit, Key, Principal, PrincipalGenesis, StateDigest as _};
 use serde_json::Value;
 
@@ -301,12 +302,13 @@ impl Record {
     /// [`pull`](super::pull::pull) asks each peer about, and what a holder that skips a pull
     /// must ask about instead.
     #[must_use]
-    pub fn unrevoked_keys(&self) -> Vec<Thumbprint> {
+    pub fn unrevoked_keys(&self) -> Vec<TaggedDigest> {
         self.held.as_ref().map_or_else(Vec::new, |h| {
             h.principal
                 .ever_held_keys()
                 .into_iter()
                 .filter(|t| !self.dead.contains_key(&t.to_b64()))
+                .filter_map(|t| h.principal.key_ever_held(&t)?.tmb_tagged().ok())
                 .collect()
         })
     }

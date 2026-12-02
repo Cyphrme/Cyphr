@@ -50,9 +50,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use coz::Thumbprint;
 use cyphr::PrincipalGenesis;
 use cyphr::principal::system_clock;
+use cyphr::state::TaggedDigest;
 use cyphr_net::gossip::PinError;
 use cyphr_net::{
     Attested, ChainSource, Connector, HttpConnector, PatchEntry, PeerAddr, PeerHeads, PinnedPeer,
@@ -245,7 +245,7 @@ impl KeyMemos {
 
 struct KeyMemo {
     tip: String,
-    keys: Vec<Thumbprint>,
+    keys: Vec<TaggedDigest>,
 }
 
 impl Gossip {
@@ -286,7 +286,7 @@ impl Gossip {
         state: &Arc<AppState>,
         pinned: &[Pinned<'_>],
         principal_id: &PrincipalGenesis,
-    ) -> Option<Vec<Thumbprint>> {
+    ) -> Option<Vec<TaggedDigest>> {
         let tip = state.engine.get_tip(principal_id).await.ok()??;
         let ours = state.engine.assess(principal_id).await.ok()?;
         if ours.consensus == cyphr_storage::engine::Consensus::Error {
@@ -322,7 +322,12 @@ impl Gossip {
         // A key revoked since the memo was read is no longer worth asking about.
         let mut live = Vec::with_capacity(memo.keys.len());
         for tmb in &memo.keys {
-            if !state.engine.is_revoked(&tmb.to_b64()).await.ok()? {
+            if !state
+                .engine
+                .is_revoked(&coz::Thumbprint::from_bytes(tmb.as_bytes().to_vec()).to_b64())
+                .await
+                .ok()?
+            {
                 live.push(tmb.clone());
             }
         }
@@ -332,7 +337,7 @@ impl Gossip {
 
 /// Ask every peer for the naked revokes of `keys`, as a full pull's last
 /// step does, and record what verified.
-async fn probe_revokes(state: &Arc<AppState>, pinned: &[Pinned<'_>], keys: &[Thumbprint]) {
+async fn probe_revokes(state: &Arc<AppState>, pinned: &[Pinned<'_>], keys: &[TaggedDigest]) {
     let mut seen = BTreeSet::new();
     let mut revoked = Vec::new();
     for Pinned { peer, connector } in pinned {
@@ -665,7 +670,7 @@ async fn apply_fetched(
     // The peer's verified revokes of the keys these commits name go to the
     // engine first, so its admission refuses what a dead key signed after
     // its death (SPEC 6.4).
-    let mut keys: Vec<Thumbprint> = Vec::new();
+    let mut keys: Vec<TaggedDigest> = Vec::new();
     for named in commits
         .iter()
         .chain(&branches)

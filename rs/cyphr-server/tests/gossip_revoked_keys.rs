@@ -78,10 +78,10 @@ async fn serve(app: axum::Router) -> String {
     format!("http://{addr}")
 }
 
-async fn revoked_at(app: &axum::Router, tmb: &str) -> usize {
+async fn revoked_at(app: &axum::Router, key: &str) -> usize {
     let (status, body) = get_json(
         app.clone(),
-        &format!("/revoked?tmbs={}", common::labelled_tmb(tmb)),
+        &format!("/revoked?tmbs={}", common::labelled_pool_key(key)),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
@@ -136,11 +136,6 @@ async fn a_removed_keys_naked_revoke_is_still_heard() {
     gossip.round(&p1, &peers).await;
     gossip.round(&p1, &peers).await;
 
-    let carol = pool
-        .get("carol")
-        .expect("carol")
-        .compute_tmb_b64()
-        .expect("tmb");
     let (status, body) = post_json(
         app2.clone(),
         "/revoke",
@@ -148,12 +143,12 @@ async fn a_removed_keys_naked_revoke_is_still_heard() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "revoke: {body:?}");
-    assert_eq!(revoked_at(&app1, &carol).await, 0, "P1 starts ignorant");
+    assert_eq!(revoked_at(&app1, "carol").await, 0, "P1 starts ignorant");
 
     gossip.round(&p1, &peers).await;
 
     assert_eq!(
-        revoked_at(&app1, &carol).await,
+        revoked_at(&app1, "carol").await,
         1,
         "P1 heard the revoke of a key the chain removed"
     );

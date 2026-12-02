@@ -29,21 +29,12 @@ pub(super) const REVOKE_BATCH: usize = 64;
 /// the envelope shape.
 pub async fn fetch_revoked<C: Connector>(
     connector: &C,
-    tmbs: &[Thumbprint],
+    tmbs: &[TaggedDigest],
 ) -> Result<Vec<Value>, PatchFailure> {
     let list = tmbs
         .iter()
-        .map(|tmb| {
-            TaggedDigest::of_thumbprint(tmb)
-                .map(|labelled| labelled.to_string())
-                .ok_or_else(|| {
-                    PatchFailure::MalformedResponse(format!(
-                        "thumbprint {} is no supported hash's width",
-                        tmb.to_b64()
-                    ))
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?
+        .map(TaggedDigest::to_string)
+        .collect::<Vec<_>>()
         .join(",");
     let target = format!("/revoked?tmbs={}", percent_encode_query_value(&list));
     payload_of(connector, &target)
@@ -86,7 +77,7 @@ pub(super) async fn pull_revokes<C: Connector, S: VerifierStore>(
     record: &mut Record,
     peer: &PinnedPeer<'_, C>,
     pins: &S,
-    peer_keys: &[Thumbprint],
+    peer_keys: &[TaggedDigest],
     outcome: &mut PeerOutcome,
     revoked: &mut Vec<RevokedKey>,
 ) {
@@ -104,7 +95,10 @@ pub(super) async fn pull_revokes<C: Connector, S: VerifierStore>(
         .cloned()
         .collect::<Vec<_>>()
     {
-        match pins.cutoff(&key).await {
+        match pins
+            .cutoff(&Thumbprint::from_bytes(key.as_bytes().to_vec()))
+            .await
+        {
             Ok(None) => asked.push(key),
             Ok(Some(_)) => {},
             Err(fault) => {
@@ -134,7 +128,9 @@ pub(super) async fn pull_revokes<C: Connector, S: VerifierStore>(
             outcome.standing = PeerStanding::Failed(PeerFailure::Pin(fault));
             return;
         }
-        if record_keys.contains(&revoke.tmb)
+        if record_keys
+            .iter()
+            .any(|k| k.as_bytes() == revoke.tmb.as_bytes())
             && let std::collections::btree_map::Entry::Vacant(slot) =
                 record.dead.entry(revoke.tmb.to_b64())
         {
@@ -156,7 +152,7 @@ pub(super) async fn pull_revokes<C: Connector, S: VerifierStore>(
 pub async fn verified_revokes<C: Connector>(
     connector: &C,
     peer: &str,
-    keys: &[Thumbprint],
+    keys: &[TaggedDigest],
 ) -> Result<(Vec<RevokedKey>, Vec<RevokeFailure>), PatchFailure> {
     let mut found: Vec<RevokedKey> = Vec::new();
     let mut rejected = Vec::new();
@@ -172,7 +168,7 @@ pub async fn verified_revokes<C: Connector>(
 /// revoke adds nothing.
 pub(super) fn verify_served(
     served: &[Value],
-    asked: &[Thumbprint],
+    asked: &[TaggedDigest],
     peer: &str,
     found: &mut Vec<RevokedKey>,
     rejected: &mut Vec<RevokeFailure>,
@@ -180,7 +176,8 @@ pub(super) fn verify_served(
     for envelope in served {
         match verify_naked_revoke(envelope) {
             Ok(revoke)
-                if asked.contains(&revoke.tmb) && !found.iter().any(|f| f.tmb == revoke.tmb) =>
+                if asked.iter().any(|a| a.as_bytes() == revoke.tmb.as_bytes())
+                    && !found.iter().any(|f| f.tmb == revoke.tmb) =>
             {
                 found.push(RevokedKey {
                     tmb: revoke.tmb,

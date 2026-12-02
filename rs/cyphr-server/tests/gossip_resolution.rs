@@ -535,11 +535,6 @@ async fn a_relayed_future_revoke_is_accepted_and_kept() {
         .expect("clock")
         .as_secs() as i64;
     let future = common::eve_revoke(clock + 3600);
-    let eve = load_pool()
-        .get("eve_ed25519")
-        .expect("eve")
-        .compute_tmb()
-        .expect("tmb");
     p2.engine
         .record_revoke_json(&future, clock)
         .await
@@ -549,7 +544,7 @@ async fn a_relayed_future_revoke_is_accepted_and_kept() {
 
     let (status, body) = get_json(
         app1.clone(),
-        &format!("/revoked?tmbs={}", common::labelled_tmb(&eve.to_b64())),
+        &format!("/revoked?tmbs={}", common::labelled_pool_key("eve_ed25519")),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body:?}");

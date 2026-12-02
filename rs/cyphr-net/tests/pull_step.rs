@@ -567,9 +567,12 @@ async fn naked_revoked_peer_key_is_refused_from_receipt() {
         naked_revoke(&k1, &g, T0 + 500),
         naked_revoke(&k1, &k1, T0 + 1_000_000_000),
     ];
-    let served = fetch_revoked(&serving, std::slice::from_ref(&k1.tmb))
-        .await
-        .expect("served revokes");
+    let served = fetch_revoked(
+        &serving,
+        &[k1.domain_key(T0).tmb_tagged().expect("labelled")],
+    )
+    .await
+    .expect("served revokes");
     assert_eq!(served.len(), 2);
     let outcomes: Vec<_> = served
         .iter()
@@ -618,9 +621,12 @@ async fn first_accepted_revoke_sets_the_cutoff() {
     let main = line(&g, &[(&k1, T0 + 100)]).await;
     let mut serving = Fake::new(&subject().0, &main);
     serving.revoked = vec![naked_revoke(&k1, &k1, T0 + 50), naked_revoke(&k1, &k1, 1)];
-    let served = fetch_revoked(&serving, std::slice::from_ref(&k1.tmb))
-        .await
-        .expect("served revokes");
+    let served = fetch_revoked(
+        &serving,
+        &[k1.domain_key(T0).tmb_tagged().expect("labelled")],
+    )
+    .await
+    .expect("served revokes");
 
     // The tip statement is dated 1_700_000_500: after the first receipt.
     RECEIPT.store(T0 + 400, Ordering::SeqCst);

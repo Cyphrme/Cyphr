@@ -56,10 +56,10 @@ async fn serve_counting(app: axum::Router) -> (String, Arc<Mutex<Vec<String>>>) 
     (format!("http://{addr}"), seen)
 }
 
-async fn revoked_at(app: &axum::Router, tmb: &str) -> usize {
+async fn revoked_at(app: &axum::Router, key: &str) -> usize {
     let (status, body) = get_json(
         app.clone(),
-        &format!("/revoked?tmbs={}", common::labelled_tmb(tmb)),
+        &format!("/revoked?tmbs={}", common::labelled_pool_key(key)),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
@@ -139,7 +139,6 @@ async fn an_idle_pair_replays_nothing_and_still_hears_revokes() {
     );
 
     // A revoke moves no head: the probe still runs when idle.
-    let eve_tmb = eve.compute_tmb_b64().expect("tmb");
     let (status, body) = post_json(
         app2.clone(),
         "/revoke",
@@ -147,10 +146,18 @@ async fn an_idle_pair_replays_nothing_and_still_hears_revokes() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "revoke: {body:?}");
-    assert_eq!(revoked_at(&app1, &eve_tmb).await, 0, "P1 starts ignorant");
+    assert_eq!(
+        revoked_at(&app1, "eve_ed25519").await,
+        0,
+        "P1 starts ignorant"
+    );
     gossip.round(&p1, &peers).await;
     assert_eq!(replayed(&p1), 0, "the probe needs no replay");
-    assert_eq!(revoked_at(&app1, &eve_tmb).await, 1, "P1 heard the revoke");
+    assert_eq!(
+        revoked_at(&app1, "eve_ed25519").await,
+        1,
+        "P1 heard the revoke"
+    );
 
     // A new head opens the gate.
     let second = common::key_commit_by(&mut owner, "golden", "carol", T + 9).await;
@@ -262,11 +269,6 @@ async fn a_key_added_while_idle_is_probed_for_revokes() {
             StatusCode::CREATED
         );
     }
-    let carol = pool
-        .get("carol")
-        .expect("carol")
-        .compute_tmb_b64()
-        .expect("tmb");
     let (status, body) = post_json(
         app2.clone(),
         "/revoke",
@@ -274,7 +276,7 @@ async fn a_key_added_while_idle_is_probed_for_revokes() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "revoke: {body:?}");
-    assert_eq!(revoked_at(&app1, &carol).await, 0, "P1 starts ignorant");
+    assert_eq!(revoked_at(&app1, "carol").await, 0, "P1 starts ignorant");
 
     gossip.round(&p1, &peers).await;
 
@@ -284,7 +286,7 @@ async fn a_key_added_while_idle_is_probed_for_revokes() {
         "the kept state already covers the added commit"
     );
     assert_eq!(
-        revoked_at(&app1, &carol).await,
+        revoked_at(&app1, "carol").await,
         1,
         "P1 heard the new key's revoke"
     );

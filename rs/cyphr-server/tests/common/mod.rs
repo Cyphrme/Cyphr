@@ -588,11 +588,15 @@ pub fn plain_gossip(url: impl Into<String>) -> cyphr_server::config::GossipConfi
     }
 }
 
-/// The labelled spelling (`ALG:digest`) of a bare base64url thumbprint, as
-/// `/revoked` takes one.
-pub fn labelled_tmb(tmb: &str) -> String {
-    let bytes = Base64UrlUnpadded::decode_vec(tmb).expect("a base64url thumbprint");
-    cyphr::state::TaggedDigest::of_thumbprint(&coz::Thumbprint::from_bytes(bytes))
-        .expect("a supported width")
+/// The labelled spelling (`ALG:digest`) of the pool key `name`'s thumbprint,
+/// as `/revoked` takes one: labelled by the key's own hash algorithm.
+pub fn labelled_pool_key(name: &str) -> String {
+    load_pool()
+        .get(name)
+        .expect("a pool key")
+        .key()
+        .expect("a key")
+        .tmb_tagged()
+        .expect("a labelled thumbprint")
         .to_string()
 }
