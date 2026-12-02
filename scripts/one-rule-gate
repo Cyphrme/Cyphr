@@ -249,10 +249,10 @@ rule_dead_names() {
   git grep -n 'max_clock_skew' -- "$SRC"
 }
 
-# ST. No state tree outside eml: every root of KT, AT, ST, DT and PT is read
-# from `state_trees::StateTrees`, which holds them as eml keyed trees. The
-# positional tree type, the flat root formulas, the cell fold and the
-# derive-everything function are gone, and none comes back.
+# ST. The names of the deleted hand-built tree code stay deleted: the
+# positional tree type `EpochTree` and the flat root, cell-fold and
+# derive-everything functions. This checks those names only; that no other
+# tree has been written is for review.
 rule_state_trees() {
   git grep -nE 'EpochTree|fn compute_dr|fn compute_kr|fn compute_ar|fn compute_sr|fn fold_cells|fn derive_state_roots' -- ':(glob)rs/*/src/**'
 }

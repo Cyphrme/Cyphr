@@ -609,8 +609,7 @@ which expects `UnknownAlg`, not `UnsupportedAlgorithm`. The marker sits at
 entry runs that whole test, so the binding fails if any error vector fails;
 this vector is the part that backs the claim. Not checked: the
 `UnsupportedAlgorithm` refusal. Only unit tests outside the core paths reach
-it: `tagged_digest_unknown_algorithm` and
-`compute_dr_errors_on_ambiguous_component_length` in `rs/cyphr/src/state.rs`.
+it: `tagged_digest_unknown_algorithm` in `rs/cyphr/src/state.rs`.
 No bound test does, so the second sentence of the claim has no backing.
 
 #### [rv-digest-wellformed]
