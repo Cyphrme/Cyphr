@@ -84,6 +84,10 @@ pub(crate) fn open(config: &ServerConfig) -> Result<AppState, OpsError> {
     })
 }
 
+/// Principals read per page of the index. Every walk over the stored
+/// principals pages, so none holds the whole set at once.
+pub(crate) const PRINCIPAL_PAGE: usize = 256;
+
 /// Commit counts per stored principal, after healing the index from the
 /// durable manifests (the index is a cache, I1).
 pub(crate) async fn commit_counts(
@@ -94,14 +98,19 @@ pub(crate) async fn commit_counts(
         .rebuild_index_from_manifests()
         .await
         .map_err(OpsError::store("healing the index"))?;
-    let principals = state
-        .engine
-        .indexer()
-        .list_principals()
-        .await
-        .map_err(OpsError::store("listing principals"))?;
-    Ok(principals
-        .into_iter()
-        .map(|p| (p.principal_id, p.commit_count))
-        .collect())
+    let mut counts = BTreeMap::new();
+    let mut after: Option<PrincipalGenesis> = None;
+    loop {
+        let page = state
+            .engine
+            .indexer()
+            .principals_after(after.as_ref(), PRINCIPAL_PAGE)
+            .await
+            .map_err(OpsError::store("listing principals"))?;
+        let Some(last) = page.last() else {
+            return Ok(counts);
+        };
+        after = Some(last.principal_id.clone());
+        counts.extend(page.into_iter().map(|p| (p.principal_id, p.commit_count)));
+    }
 }

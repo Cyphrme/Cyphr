@@ -629,7 +629,9 @@ async fn rekey_divergent_no_nonce_commit_0_is_refused_as_a_fork() {
         let got = submit(&engine, claim, &rival).await;
         assert!(got.is_err(), "rival accepted under {claim}: {got:?}");
     }
-    let principals = engine.indexer().list_principals().await.expect("list");
+    let principals = crate::index::conformance::all_principals(engine.indexer())
+        .await
+        .expect("list");
     assert_eq!(principals.len(), 1, "a sibling was stored: {principals:?}");
     let after = engine.get_tip(&tmb).await.expect("tip").expect("stored");
     assert_eq!(
@@ -651,9 +653,7 @@ async fn rekey_nonce_principal_claimed_by_bare_tmb_is_refused() {
     let got = submit(&engine, &tmb, &wire_blobs(&p, 0)).await;
     assert!(got.is_err(), "accepted: {got:?}");
     assert!(
-        engine
-            .indexer()
-            .list_principals()
+        crate::index::conformance::all_principals(engine.indexer())
             .await
             .expect("list")
             .is_empty()

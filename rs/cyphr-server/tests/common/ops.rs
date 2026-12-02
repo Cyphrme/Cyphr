@@ -68,17 +68,13 @@ pub fn server(data: &Path, args: &[&str], tail: &[&str]) -> Output {
 
 /// `(commit_count, pr)` of every principal in the store at `data`.
 pub async fn tips(data: &Path) -> Vec<(cyphr::PrincipalGenesis, u64, String)> {
-    use cyphr_storage::index::Indexer;
     let state = AppState::new(config_at(data)).expect("open store");
     state
         .engine
         .rebuild_index_from_manifests()
         .await
         .expect("heal");
-    let mut out: Vec<_> = state
-        .engine
-        .indexer()
-        .list_principals()
+    let mut out: Vec<_> = cyphr_storage::index::conformance::all_principals(state.engine.indexer())
         .await
         .expect("list")
         .into_iter()

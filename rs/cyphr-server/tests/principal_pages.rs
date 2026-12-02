@@ -1,9 +1,8 @@
 //! The gossip round and the operator commands walk the stored principals a
 //! page at a time and still visit every one, with more principals than any
-//! page holds. Both used to load the whole set (`list_principals`) into
-//! memory, which grows with data held.
+//! page holds. Both used to load the whole set into memory, which grows with data held.
 //!
-//! This is a regression, not a red test: `list_principals` returns every
+//! This is a regression, not a red test: the old whole-set method returned every
 //! principal, so both assertions hold at 34c5bb67. The defect (the whole set
 //! in memory) is not observable from outside; the gate `paged-principals` in
 //! `scripts/one-rule-gate` is what is red there.

@@ -80,12 +80,6 @@ impl Indexer for TipFaultAt {
         self.inner.resolve_digest(d)
     }
 
-    fn list_principals(
-        &self,
-    ) -> impl Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send {
-        self.inner.list_principals()
-    }
-
     fn is_blob_indexed(
         &self,
         h: &Blake3Hash,

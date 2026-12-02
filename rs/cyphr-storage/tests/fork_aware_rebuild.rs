@@ -546,7 +546,6 @@ mod eml {
             is_pg_established(&self, id: &Pg) -> R<bool>;
             get_commit_chain(&self, id: &Pg, a: Option<u64>, b: Option<u64>) -> R<Vec<CommitRef>>;
             resolve_digest(&self, d: &cyphr::state::TaggedDigest) -> R<Option<EntityRef>>;
-            list_principals(&self) -> R<Vec<PrincipalSummary>>;
             is_blob_indexed(&self, h: &Blake3Hash) -> R<bool>;
             get_key(&self, t: &str) -> R<Option<PublicKeyInfo>>;
             principals_after(&self, c: Option<&Pg>, n: usize) -> R<Vec<PrincipalSummary>>;

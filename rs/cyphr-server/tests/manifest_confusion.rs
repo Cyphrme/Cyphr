@@ -132,10 +132,7 @@ fn with_forged_manifest(body: &str, forge: &Forge) -> String {
 
 /// Principal summaries as comparable `(id, pr, commit_count)` triples.
 async fn principals(state: &AppState) -> Vec<(PrincipalGenesis, String, u64)> {
-    let mut p: Vec<_> = state
-        .engine
-        .indexer()
-        .list_principals()
+    let mut p: Vec<_> = cyphr_storage::index::conformance::all_principals(state.engine.indexer())
         .await
         .unwrap()
         .into_iter()

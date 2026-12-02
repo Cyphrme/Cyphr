@@ -13,8 +13,8 @@
 //! it has produced (S3a, c-registry-generated — see [`FjallIndexer::registry`]):
 //!
 //! - `tips` — `principal_id` bytes → [`TipState`] (point lookup only)
-//! - `principals` — `principal_id` bytes → [`PrincipalSummary`] (point lookup only,
-//!   `list_principals` does a full scan)
+//! - `principals` — `principal_id` bytes → [`PrincipalSummary`] (point lookup, and
+//!   `principals_after` ranges over it)
 //! - `commits` — [`commit_key`] (length-prefixed `principal_id` + big-endian sequence) →
 //!   [`CommitRow`]: the [`CommitRef`] plus what the commit wrote elsewhere, so a chain replacement
 //!   can withdraw it (ordered range scan by sequence)
@@ -558,24 +558,6 @@ impl Indexer for FjallIndexer {
             tokio::task::spawn_blocking(move || all_holders(&digests, &key))
                 .await
                 .map_err(join_err)?
-        }
-    }
-
-    fn list_principals(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send {
-        let principals = self.principals.clone();
-        async move {
-            tokio::task::spawn_blocking(move || {
-                let mut out = Vec::new();
-                for guard in principals.iter() {
-                    let value = guard.value().map_err(to_backend_err)?;
-                    out.push(de(&value)?);
-                }
-                Ok(out)
-            })
-            .await
-            .map_err(join_err)?
         }
     }
 

@@ -340,11 +340,6 @@ pub trait Indexer: Send + Sync {
         async move { Ok(single.await?.into_iter().collect()) }
     }
 
-    /// List all known principals with summary metadata.
-    fn list_principals(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send;
-
     /// Verify if a specific raw blob hash has already been indexed.
     fn is_blob_indexed(
         &self,

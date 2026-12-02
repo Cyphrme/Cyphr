@@ -194,10 +194,6 @@ impl Indexer for RecIndex {
         self.inner.resolve_digest_holders(d).await
     }
 
-    async fn list_principals(&self) -> R<Vec<PrincipalSummary>> {
-        self.inner.list_principals().await
-    }
-
     async fn is_blob_indexed(&self, h: &Blake3Hash) -> R<bool> {
         self.inner.is_blob_indexed(h).await
     }

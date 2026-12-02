@@ -31,6 +31,23 @@ pub fn pid(name: &str) -> PrincipalGenesis {
         .expect("a 32-byte digest is a SHA-256 width")
 }
 
+/// Every principal `indexer` holds, read a page at a time. A test reads a
+/// small store whole; the server never does.
+pub async fn all_principals<I: Indexer>(
+    indexer: &I,
+) -> Result<Vec<PrincipalSummary>, IndexerError> {
+    const PAGE: usize = 256;
+    let mut all: Vec<PrincipalSummary> = Vec::new();
+    loop {
+        let after = all.last().map(|p| p.principal_id.clone());
+        let page = indexer.principals_after(after.as_ref(), PAGE).await?;
+        if page.is_empty() {
+            return Ok(all);
+        }
+        all.extend(page);
+    }
+}
+
 /// A tagged SHA-256 digest derived from `seed`.
 fn tagged_digest(seed: &str) -> String {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
@@ -335,7 +352,7 @@ pub async fn list_principals_returns_all<I: Indexer + IndexerWrite>(indexer: &I)
         .await
         .expect("bob");
 
-    let principals = indexer.list_principals().await.expect("list failed");
+    let principals = all_principals(indexer).await.expect("list failed");
     assert_eq!(principals.len(), 2);
 
     let ids: Vec<&PrincipalGenesis> = principals.iter().map(|p| &p.principal_id).collect();
@@ -359,7 +376,7 @@ pub async fn principal_summary_tracks_creation_time<I: Indexer + IndexerWrite>(i
         .await
         .expect("second");
 
-    let principals = indexer.list_principals().await.expect("list");
+    let principals = all_principals(indexer).await.expect("list");
     let alice = principals
         .iter()
         .find(|p| p.principal_id == pid("alice"))
@@ -553,7 +570,7 @@ pub async fn alias_pg_variants_resolve_to_the_principal<I: Indexer + IndexerWrit
         assert!(indexer.get_tip(forged).await.unwrap().is_none());
     }
     assert_eq!(
-        indexer.list_principals().await.unwrap().len(),
+        all_principals(indexer).await.unwrap().len(),
         1,
         "an alias must not appear as a second principal"
     );
@@ -619,7 +636,7 @@ pub async fn a_mixed_algorithm_id_is_one_principal_by_value_or_printed_form<
         assert_eq!(chain.len(), 2, "one chain under {id}");
     }
     assert_eq!(
-        indexer.list_principals().await.unwrap().len(),
+        all_principals(indexer).await.unwrap().len(),
         1,
         "the two forms are one principal"
     );
@@ -1092,7 +1109,7 @@ pub async fn clear_empties_the_deaths<I: Indexer + IndexerWrite>(fresh: &I) {
 
 /// Paging in pages of `limit` lists the same principals in the same order
 /// whatever `limit` is, none twice, none longer than `limit`, and the
-/// concatenation is every principal `list_principals` returns.
+/// concatenation is every principal indexed.
 pub async fn paging_is_independent_of_the_page_size<I: Indexer + IndexerWrite>(
     fresh: &I,
     n: usize,
@@ -1136,13 +1153,7 @@ pub async fn paging_is_independent_of_the_page_size<I: Indexer + IndexerWrite>(
     let whole = walk(n + 1).await;
     assert_eq!(by_limit, whole, "the order depends on the page size");
 
-    let mut listed: Vec<_> = fresh
-        .list_principals()
-        .await
-        .expect("list")
-        .into_iter()
-        .map(|p| p.principal_id)
-        .collect();
+    let mut listed: Vec<_> = (0..n).map(|i| pid(&format!("p{i}"))).collect();
     let mut paged = by_limit;
     listed.sort();
     paged.sort();

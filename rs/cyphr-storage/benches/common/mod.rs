@@ -319,12 +319,6 @@ impl Indexer for CIdx {
         Ok(r)
     }
 
-    async fn list_principals(&self) -> Result<Vec<PrincipalSummary>, IndexerError> {
-        let r = self.0.list_principals().await?;
-        self.read(r.len());
-        Ok(r)
-    }
-
     async fn is_blob_indexed(&self, h: &Blake3Hash) -> Result<bool, IndexerError> {
         self.read(1);
         self.0.is_blob_indexed(h).await

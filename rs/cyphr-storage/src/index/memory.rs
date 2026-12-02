@@ -186,14 +186,6 @@ impl Indexer for MemoryIndexer {
         }
     }
 
-    async fn list_principals(&self) -> Result<Vec<PrincipalSummary>, IndexerError> {
-        let state = self
-            .state
-            .read()
-            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-        Ok(state.principals.values().cloned().collect())
-    }
-
     fn is_blob_indexed(
         &self,
         hash: &Blake3Hash,
