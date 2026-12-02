@@ -55,7 +55,10 @@ fn ci_runs_the_one_rule_gate() {
         let l = l.trim_start();
         (l.starts_with("run:") || l.starts_with("- run:")) && l.contains("scripts/one-rule-gate")
     });
-    assert!(runs_it, "no `run:` step of ci.yml invokes scripts/one-rule-gate");
+    assert!(
+        runs_it,
+        "no `run:` step of ci.yml invokes scripts/one-rule-gate"
+    );
 }
 
 /// Gate 2, the deletions: the keystore's gate test is gone, and the two
@@ -103,8 +106,14 @@ fn each_moved_rule_fires_on_its_pattern() {
         ),
         // keystore one_rule_gate.rs, the deleted copies.
         ("rs/cyphr-server/src/p_head.rs", "fn head_is_bound() {}\n"),
-        ("rs/cyphr-server/src/p_tip.rs", "fn tip_matches_report() {}\n"),
-        ("rs/cyphr-cli/src/p_equiv.rs", "fn check_equivocation() {}\n"),
+        (
+            "rs/cyphr-server/src/p_tip.rs",
+            "fn tip_matches_report() {}\n",
+        ),
+        (
+            "rs/cyphr-cli/src/p_equiv.rs",
+            "fn check_equivocation() {}\n",
+        ),
         (
             "rs/cyphr-cli/src/p_receipt.rs",
             "fn receipt_signature_verifies() {}\n",
@@ -148,7 +157,11 @@ fn each_moved_rule_fires_on_its_pattern() {
 
     // Control: a clean tree with a benign source file.
     std::fs::create_dir_all(repo.path().join("rs/cyphr-server/src")).unwrap();
-    std::fs::write(repo.path().join("rs/cyphr-server/src/ok.rs"), "fn ok() {}\n").unwrap();
+    std::fs::write(
+        repo.path().join("rs/cyphr-server/src/ok.rs"),
+        "fn ok() {}\n",
+    )
+    .unwrap();
     let (code, stdout, err) = gate("control");
     assert!(
         code == Some(0) && stdout.is_empty(),
@@ -184,7 +197,11 @@ fn the_dead_names_are_gone_from_source() {
             ":(glob)rs/cyphr-index-fjall/src/**",
         ],
     );
-    assert!(get_key.is_empty(), "get_key remains:\n{}", get_key.join("\n"));
+    assert!(
+        get_key.is_empty(),
+        "get_key remains:\n{}",
+        get_key.join("\n")
+    );
 }
 
 /// Gate 4, the F22 leftovers.
