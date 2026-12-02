@@ -58,3 +58,47 @@ async fn a_write_over_the_ceiling_is_refused_and_the_count_matches_the_disk() {
         .expect("rebuild");
     assert_eq!(reopened.engine.stored_bytes(), live);
 }
+
+/// The filesystem figure a fraction of 1.0 stands for over `dir`, as the
+/// engine itself reads it (the seam the storage crate's ceiling tests use).
+fn whole_filesystem(dir: &std::path::Path) -> u64 {
+    cyphr_storage::engine::StorageEngine::new(
+        cyphr_storage::blob::MemoryBlobStore::new(),
+        cyphr_storage::index::MemoryIndexer::new(),
+    )
+    .with_fraction_ceiling(dir, 1.0, 1)
+    .ceiling_bytes()
+    .expect("a fraction sets a ceiling")
+}
+
+/// Claim: a server started with default config holds a ceiling of 90% of
+/// the data directory's filesystem, so writes stop before the store would
+/// leave less than 10% free (D2). Turns red while the server default leaves
+/// the ceiling unset (`ceiling_bytes() == None`) or sets any other
+/// fraction. The one figure that can move between the two reads is the
+/// filesystem size, so the check allows 1% slack.
+#[test]
+fn the_default_ceiling_is_ninety_percent_of_the_data_filesystem() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = state_over(&dir.path().join("default"), None);
+    let held = state
+        .engine
+        .ceiling_bytes()
+        .expect("default config must hold a fraction ceiling");
+    let expected = (whole_filesystem(dir.path()) as f64 * 0.9) as u64;
+    let slack = expected / 100;
+    assert!(
+        held.abs_diff(expected) <= slack,
+        "default ceiling {held} is not 90% of the filesystem ({expected})"
+    );
+}
+
+/// Claim: an explicit `max_stored_bytes` is the ceiling in force, in place
+/// of the filesystem fraction, whatever the disk size. Turns red if the
+/// fraction default wins over the operator's fixed figure.
+#[test]
+fn an_explicit_max_stored_bytes_overrides_the_default_fraction() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = state_over(&dir.path().join("fixed"), Some(12_345));
+    assert_eq!(state.engine.ceiling_bytes(), Some(12_345));
+}
