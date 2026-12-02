@@ -37,6 +37,8 @@ fn command(dir: &Path, sub: &[&str]) -> Command {
     cmd
 }
 
+// `Server`'s `Drop` kills and waits the child; the lint cannot see through it.
+#[allow(clippy::zombie_processes)]
 fn boot(dir: &Path) -> Server {
     let mut child = command(dir, &["serve"])
         .stdout(Stdio::piped())
