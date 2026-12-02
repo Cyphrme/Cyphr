@@ -50,16 +50,6 @@ pub enum EngineError {
     #[error("malformed blob: {0}")]
     MalformedBlob(String),
 
-    /// The wire blob store holds a blob shaped like a commit manifest.
-    /// Manifests live apart from wire blobs; a manifest-shaped wire blob
-    /// is either an old shared-store manifest or a forged one, and
-    /// nothing here can tell which, so it is never indexed.
-    #[error("legacy manifest-shaped blob {hash} in the wire blob store; re-ingest from the wire")]
-    LegacyManifest {
-        /// BLAKE3 hash of the offending blob.
-        hash: crate::blob::Blake3Hash,
-    },
-
     /// A coz dated at or after its key's naked revoke is signed by that
     /// key (SPEC 6.4).
     #[error("signed by a revoked key: {key}")]
@@ -111,6 +101,22 @@ pub enum EngineError {
         /// The principal's storage key.
         principal_id: cyphr::PrincipalGenesis,
     },
+
+    /// A data action is over [`MAX_ACTION_BYTES`](super::MAX_ACTION_BYTES):
+    /// nothing of the bundle is stored.
+    #[error("action {index} is {size} bytes, over the {max}-byte limit")]
+    ActionTooLarge {
+        /// The action's position in the bundle.
+        index: usize,
+        /// Its size in bytes.
+        size: usize,
+        /// The limit.
+        max: usize,
+    },
+
+    /// The invite was already spent: a token is good for one admission.
+    #[error("the invite is already spent")]
+    InviteSpent,
 
     /// The engine's commit-tree storage factory failed to produce a fresh
     /// storage instance for a `Principal`.

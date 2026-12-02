@@ -232,7 +232,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let held = self.held_with(principal_id, lowest).await?;
         let before = assessment(&held, &asserted);
         let mut with_line = held;
-        with_line.extend(carried.iter().map(|(c, _)| held_of(c)));
+        for (commit, _) in &carried {
+            with_line.push(held_of(commit)?);
+        }
         asserted.push(resync.id.clone());
         let after = assessment(&with_line, &asserted);
         let chain_tip = self
@@ -255,17 +257,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 return Err(self.answer_in_error(principal_id, refusal).await);
             }
         }
-        let mut bytes = RESYNC_RECORD_PREFIX.to_vec();
-        serde_json::to_writer(
-            &mut bytes,
+        let bytes = encode_as(
+            RecordKind::Resync,
             &ResyncRecord {
                 principal_id: principal_id.clone(),
                 tip: resync.id.clone(),
                 evidence: pop.clone(),
                 key: record_key,
             },
-        )
-        .map_err(|e| EngineError::MalformedBlob(format!("resync record serialize: {e}")))?;
+        )?;
         self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
         let record = self.put_counted(&bytes).await?;
         self.persist_record().await?;
@@ -283,7 +283,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(receipt(true, false));
         }
 
-        let head = after.heads.first().cloned().unwrap_or_default();
+        let head = after.heads.first().cloned().ok_or_else(|| {
+            EngineError::Indexer(crate::index::IndexerError::Consistency(format!(
+                "the resync of {principal_id} promotes with no head"
+            )))
+        })?;
         let rivals = self.retained(principal_id).await?;
         let rival = rivals.iter().find(|r| r.tip.tip == head).ok_or_else(|| {
             EngineError::Indexer(crate::index::IndexerError::Consistency(format!(
@@ -296,7 +300,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // reaches back into commits already retained is replayed.
         let retained_line = retained_line(&rivals, rival);
         let (line, mut line_commits) = if built.len() == retained_line.len()
-            && built.last().and_then(|c| c.commit_ids.first()) == Some(&head)
+            && built
+                .last()
+                .and_then(|c| c.commit_ids.first())
+                .is_some_and(|c| c.to_string() == head)
         {
             (retained_line, built)
         } else {
@@ -346,10 +353,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     row.record
                 ))
             })?;
-            let json = data.strip_prefix(RESYNC_RECORD_PREFIX).ok_or_else(|| {
-                EngineError::MalformedBlob(format!("blob {} is not a resync record", row.record))
-            })?;
-            let record: ResyncRecord = serde_json::from_slice(json).map_err(|e| {
+            let record: ResyncRecord = decode_as(RecordKind::Resync, &data).map_err(|e| {
                 EngineError::MalformedBlob(format!("resync record {}: {e}", row.record))
             })?;
             let resync = cyphr::resync::parse_resync(&record.evidence).map_err(|e| {

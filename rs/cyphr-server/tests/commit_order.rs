@@ -133,11 +133,18 @@ struct Logs {
 }
 
 impl LogFactory<Eml> for Logs {
-    fn generation(&self, principal_id: &cyphr::PrincipalGenesis) -> Result<u64, String> {
+    fn generation(
+        &self,
+        principal_id: &cyphr::PrincipalGenesis,
+    ) -> Result<u64, cyphr_storage::engine::LogError> {
         self.inner.generation(principal_id)
     }
 
-    fn open(&self, principal_id: &cyphr::PrincipalGenesis, generation: u64) -> Result<Eml, String> {
+    fn open(
+        &self,
+        principal_id: &cyphr::PrincipalGenesis,
+        generation: u64,
+    ) -> Result<Eml, cyphr_storage::engine::LogError> {
         Ok(Eml {
             inner: self.inner.open(principal_id, generation)?,
             fail_writes: self.fail_writes.clone(),
@@ -148,7 +155,7 @@ impl LogFactory<Eml> for Logs {
         &self,
         principal_id: &cyphr::PrincipalGenesis,
         generation: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), cyphr_storage::engine::LogError> {
         self.inner.retire_below(principal_id, generation)
     }
 }

@@ -14,6 +14,10 @@ use super::*;
 /// is estimated.
 const MANIFEST_SLACK_BYTES: u64 = 4096;
 
+/// The most bytes one stored data action may take (its wire blob). A push
+/// carrying a larger one is refused before anything is stored.
+pub const MAX_ACTION_BYTES: usize = 64 * 1024;
+
 /// Result from [`StorageEngine::ingest_commit`] and
 /// [`StorageEngine::submit_commit`].
 #[derive(Debug, Clone)]
@@ -64,17 +68,37 @@ impl CommittedTip {
     /// The tip `commit` leaves: the first (primary-algorithm) variant of
     /// each digest, the same selection every [`Indexer`] applies when it
     /// writes its tip, so this equals what a `get_tip` would then return.
-    pub(super) fn of(commit: &IndexableCommit) -> Self {
-        let first = |v: &[String]| v.first().cloned().unwrap_or_default();
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// The commit lacks a digest every indexed commit carries
+    /// ([`IndexableCommit::primary`]).
+    pub(super) fn of(commit: &IndexableCommit) -> Result<Self, EngineError> {
+        let primary = commit.primary()?;
+        Ok(Self {
             sequence: commit.sequence,
-            commit_id: first(&commit.commit_ids),
-            pr: first(&commit.prs),
-            sr: commit.srs.first().cloned(),
-            ar: commit.ars.first().cloned(),
-            cr: first(&commit.crs),
-        }
+            commit_id: primary.commit_id.to_string(),
+            pr: primary.pr.to_string(),
+            sr: commit.srs.first().map(ToString::to_string),
+            ar: commit.ars.first().map(ToString::to_string),
+            cr: primary.cr.map_or_else(String::new, ToString::to_string),
+        })
     }
+}
+
+/// One write as [`StorageEngine::submit_commit_with`] has settled it before
+/// it is admitted.
+struct Write<'a> {
+    principal_id: &'a PrincipalGenesis,
+    /// The genesis the principal stands on.
+    genesis: crate::Genesis,
+    bundle: &'a WireBundle,
+    /// The root of a rival line the bundle extends, when offered as a pair.
+    parent: Option<&'a WireBundle>,
+    /// The tip the write extends, `None` for a principal with no commit.
+    tip_before: &'a Option<TipState>,
+    /// The chain position the write's commit would take.
+    next_seq: u64,
 }
 
 /// Proof that the caller holds the write lock of one named principal:
@@ -288,54 +312,102 @@ pub struct PulledAnswers {
     pub resyncs: Vec<Result<crate::engine::ResyncReceipt, EngineError>>,
 }
 
-/// Per-principal serialization points for [`StorageEngine::submit_commit`].
+/// What a serialization point is for: a principal's writes, or one of the
+/// named points that are not any one principal's. A type, so no spelling
+/// of one can collide with another's.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum LockKey {
+    /// A principal's chain: its commits, resyncs and reads that must not
+    /// race them.
+    Principal(String),
+    /// The regeneration of a principal's commit log.
+    EmlGeneration(String),
+    /// The one record of a revoked key (its thumbprint).
+    Revoke(String),
+    /// A pinned peer, by URL.
+    Pin(String),
+    /// A pinned position of a principal, by PG.
+    Position(String),
+    /// The one record of a resync assertion: PG, resync id.
+    Resync(String, String),
+    /// The exclusive claim of a PG alias.
+    PgAlias(String),
+    /// The one record of a spent invite, by the hash of its token.
+    Invite([u8; 32]),
+}
+
+type LockMap = std::sync::Mutex<std::collections::HashMap<LockKey, Arc<tokio::sync::Mutex<()>>>>;
+
+/// Serialization points, one per [`LockKey`], for
+/// [`StorageEngine::submit_commit`] and the other writes.
 ///
-/// Keyed-mutex map: each `principal_id` gets its own
-/// `tokio::sync::Mutex`, so concurrent writers for the *same* principal
-/// serialize (each submit opens the principal's one durable log, so two
-/// at once would be two writers of it) while writers for *different*
-/// principals never contend. The outer
-/// `std::sync::Mutex` only ever guards the fast, non-blocking
-/// get-or-insert into the map itself, never the write critical section.
+/// Keyed-mutex map: concurrent writers for the *same* key serialize (each
+/// submit opens the principal's one durable log, so two at once would be
+/// two writers of it) while writers for different keys never contend. The
+/// map's own `std::sync::Mutex` only ever guards the fast, non-blocking
+/// get-or-insert and remove, never a critical section.
 ///
-/// Entries are never removed: the map's memory footprint grows with the
-/// number of distinct principals ever written to over the engine's
-/// lifetime. Acceptable for this in-process precursor (see root
-/// `AGENTS.md` I2); bounding it is future work alongside the
-/// cross-process write serialization this node explicitly defers.
+/// An entry lives only while a [`Lock`] to it does: the last one dropped
+/// removes it, so the map is bounded by what is in flight, not by what was
+/// ever written.
 #[derive(Debug, Default)]
-pub(super) struct PrincipalLocks(
-    std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-);
+pub(super) struct PrincipalLocks(Arc<LockMap>);
+
+/// A handle to one serialization point; dereferences to its mutex. The
+/// last handle dropped removes the entry from the map.
+#[derive(Debug)]
+pub(super) struct Lock {
+    map: Arc<LockMap>,
+    key: LockKey,
+    mutex: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl std::ops::Deref for Lock {
+    type Target = tokio::sync::Mutex<()>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.mutex
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Handles are only cloned under the map's lock, so with it held a
+        // count of two (the map's and this one) means no other holder or
+        // waiter exists and none can appear before the entry is gone.
+        let mut locks = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::strong_count(&self.mutex) == 2 {
+            locks.remove(&self.key);
+        }
+    }
+}
 
 impl PrincipalLocks {
     pub(super) fn new() -> Self {
         Self::default()
     }
 
-    /// Fetch (or create) `principal_id`'s lock.
-    pub(super) fn get(&self, principal_id: &PrincipalGenesis) -> Arc<tokio::sync::Mutex<()>> {
-        self.keyed(principal_id.to_string())
-    }
-
-    /// Fetch (or create) the lock of a serialization point that is not a
-    /// principal's: `name` carries a NUL, which no parsed principal id can.
-    pub(super) fn named(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.keyed(name.to_owned())
-    }
-
-    fn keyed(&self, key: String) -> Arc<tokio::sync::Mutex<()>> {
-        // A poisoned std Mutex means some prior holder of THIS lock panicked
-        // while holding it. The critical section below is only a HashMap
-        // entry/insert/clone on an owned String key -- no `.await`, no
-        // user-controlled Hash/Eq impl, nothing that can panic -- so
-        // poisoning here would imply a bug already crashing the server
-        // elsewhere, not a condition adversarial request input can trigger.
-        let mut locks = self.0.lock().expect("principal lock map poisoned");
-        locks
-            .entry(key)
+    /// Fetch (or create) the lock of `key`.
+    pub(super) fn get(&self, key: LockKey) -> Lock {
+        // A poisoned map holds a usable map: the critical sections here
+        // are a lookup, an insert and a remove, none of which leaves it
+        // half-changed.
+        let mut locks = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mutex = locks
+            .entry(key.clone())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
+            .clone();
+        Lock {
+            map: self.0.clone(),
+            key,
+            mutex,
+        }
+    }
+
+    /// How many entries the map holds.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(super) fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 
@@ -397,14 +469,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let genesis = || offer.genesis.cloned();
         let mut answers = PulledAnswers::default();
         for revoke in offer.revokes {
-            answers.revokes.push(
-                self.record_revoke(
-                    revoke.revoke,
-                    revoke.envelope,
-                    cyphr::principal::system_clock(),
-                )
-                .await,
-            );
+            let answer = match self.receipt_time() {
+                Ok(now) => {
+                    self.record_revoke(revoke.revoke, revoke.envelope, now)
+                        .await
+                },
+                Err(refused) => Err(refused),
+            };
+            answers.revokes.push(answer);
         }
         for bundle in offer.commits {
             answers.commits.push(BundleAnswer {
@@ -472,23 +544,27 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ///
     /// Never blocks on a write: only ever holds the map's own lock for the
     /// duration of a `HashMap` lookup/insert, not across any `.await`.
-    pub(super) fn principal_lock(
-        &self,
-        principal_id: &PrincipalGenesis,
-    ) -> Arc<tokio::sync::Mutex<()>> {
-        self.principal_locks.get(principal_id)
+    pub(super) fn principal_lock(&self, principal_id: &PrincipalGenesis) -> Lock {
+        self.principal_locks
+            .get(LockKey::Principal(principal_id.to_string()))
     }
 
-    /// Fetch (or create) the serialization point named `name`, for work
-    /// that is not one principal's ([`PrincipalLocks::named`]).
-    pub(super) fn named_lock(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.principal_locks.named(name)
+    /// Fetch (or create) the serialization point `key`, for work that is
+    /// not one principal's chain ([`LockKey`]).
+    pub(super) fn named_lock(&self, key: LockKey) -> Lock {
+        self.principal_locks.get(key)
+    }
+
+    /// Entries in the lock map: what is in flight.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn lock_entries(&self) -> usize {
+        self.principal_locks.len()
     }
 
     /// Take `principal_id`'s write lock, `lock` being its own entry of
     /// [`Self::principal_lock`].
     pub(super) async fn lock_writes<'a>(
-        lock: &'a Arc<tokio::sync::Mutex<()>>,
+        lock: &'a Lock,
         principal_id: &PrincipalGenesis,
     ) -> WriteLock<'a> {
         WriteLock {
@@ -499,7 +575,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
     /// [`Self::lock_writes`] if the lock is free now, `None` if it is held.
     pub(super) fn try_lock_writes<'a>(
-        lock: &'a Arc<tokio::sync::Mutex<()>>,
+        lock: &'a Lock,
         principal_id: &PrincipalGenesis,
     ) -> Option<WriteLock<'a>> {
         Some(WriteLock {
@@ -523,29 +599,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         bundle: &WireBundle,
         commit: IndexableCommit,
-        seen: Option<i64>,
+        seen: i64,
         embedded: &[EmbeddedPin],
     ) -> Result<(IndexableCommit, Blake3Hash), EngineError> {
-        self.store_manifest(
-            bundle,
-            commit,
-            COMMIT_MANIFEST_PREFIX,
-            COMMIT_MANIFEST_KIND,
-            seen,
-            embedded,
-        )
-        .await
+        self.store_manifest(bundle, commit, RecordKind::CommitManifest, seen, embedded)
+            .await
     }
 
-    /// [`Self::store_blobs_and_manifest`] under a given manifest keyspace:
-    /// a chain commit, or a retained branch ([`Self::keep_branch`]).
+    /// [`Self::store_blobs_and_manifest`] under a given manifest kind: a
+    /// chain commit ([`RecordKind::CommitManifest`]), or a retained branch
+    /// ([`RecordKind::BranchManifest`], see [`Self::keep_branch`]).
     pub(super) async fn store_manifest(
         &self,
         bundle: &WireBundle,
         mut commit: IndexableCommit,
-        prefix: &[u8],
-        kind: &str,
-        seen: Option<i64>,
+        kind: RecordKind,
+        seen: i64,
         embedded: &[EmbeddedPin],
     ) -> Result<(IndexableCommit, Blake3Hash), EngineError> {
         // Before anything is written, so a refusal leaves no blob behind.
@@ -571,15 +640,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // cozies and how they group into transactions -- is recoverable
         // from the blob store alone.
         let manifest = CommitManifest {
-            kind: kind.to_string(),
+            kind: match kind {
+                RecordKind::BranchManifest => BRANCH_MANIFEST_KIND,
+                _ => COMMIT_MANIFEST_KIND,
+            }
+            .to_string(),
             commit: commit.clone(),
             shape: Shape::of(bundle),
             seen,
             embedded: embedded.to_vec(),
         };
-        let mut manifest_bytes = prefix.to_vec();
-        serde_json::to_writer(&mut manifest_bytes, &manifest)
-            .map_err(|e| EngineError::MalformedBlob(format!("commit manifest serialize: {e}")))?;
+        let manifest_bytes = encode_as(kind, &manifest)?;
         let manifest_hash = self.put_counted(&manifest_bytes).await?;
         commit.manifest = Some(manifest_hash);
         Ok((commit, manifest_hash))
@@ -743,6 +814,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // principals contend for one alias without sharing a principal
         // lock, so the check and the write it admits are held under a lock
         // per alias (in sorted order, so contenders cannot deadlock).
+        // Before anything is written: a commit lacking a digest the index
+        // needs is refused here, not after its blobs are stored.
+        let admitted = CommittedTip::of(&commit)?;
         let alias_locks = self.alias_locks(&[&commit]);
         let mut _alias_guards = Vec::with_capacity(alias_locks.len());
         for lock in &alias_locks {
@@ -751,7 +825,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.indexer
             .check_commit(&commit, &DeriveToken::new())
             .await?;
-        let seen = Some(cyphr::principal::system_clock());
+        let seen = self.receipt_time()?;
         let (commit, manifest_hash) = self
             .store_blobs_and_manifest(bundle, commit, seen, embedded)
             .await?;
@@ -787,7 +861,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
         // The roots of a commit this process just verified, by the commit
         // that names them, before the index can show the commit to a reader.
-        let admitted = CommittedTip::of(&commit);
         self.roots_at.insert(
             (commit.principal_id.clone(), admitted.commit_id),
             DerivedRoots {
@@ -804,13 +877,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // evidence is now canonical: it is listed once, as the chain.
         if let Some(id) = commit.commit_ids.first() {
             self.indexer
-                .drop_branch(
-                    &commit.principal_id,
-                    &id.parse::<TaggedDigest>().map_err(|e| {
-                        EngineError::MalformedBlob(format!("commit id `{id}`: {e}"))
-                    })?,
-                    &DeriveToken::new(),
-                )
+                .drop_branch(&commit.principal_id, id, &DeriveToken::new())
                 .await?;
         }
 
@@ -818,7 +885,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             principal_id: commit.principal_id.clone(),
             blob_hashes,
             manifest_hash: Some(manifest_hash),
-            tip: Some(CommittedTip::of(&commit)),
+            tip: Some(CommittedTip::of(&commit)?),
         })
     }
 
@@ -948,16 +1015,101 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let canonical = canonical_bundle(bundle)?;
         let bundle = &canonical;
         let parent = pair.map(canonical_bundle).transpose()?;
+        refuse_oversize_actions(bundle)?;
 
-        // 1. Resolve the principal's storage key.
-        //
-        // The key is a function of the record, never of the spelling the
-        // caller used, so a rebuild from blobs reproduces it (I1): it is
-        // [`record_key`] of the principal's first commit, its genesis
-        // commit (SPEC 5.1). The key is also the id a response reports. An
-        // id addresses a stored principal by its key or its PG (any
-        // variant).
-        let claimed = principal_id;
+        let (genesis, canonical) = self
+            .resolve_write_key(principal_id, genesis, bundle)
+            .await?;
+        let principal_id = &canonical;
+
+        // Serialize the whole sequence-resolution-through-ingest critical
+        // section per principal_id: two concurrent callers for the SAME
+        // principal must never both resolve `next_seq` before either has
+        // ingested. Held for the remainder of this function; a concurrent
+        // caller for a DIFFERENT principal_id never contends on this lock.
+        let lock = self.principal_lock(principal_id);
+        let write = Self::lock_writes(&lock, principal_id).await;
+
+        // 2. Determine the tip this write extends, then take the verified
+        // principal at it ([`Self::verified`]), or construct a new one
+        // from its genesis.
+        let tip_before = self.indexer.get_tip(principal_id).await?;
+        let next_seq = tip_before.as_ref().map_or(0, |tip| tip.commit_count);
+        let (mut principal, embeds) = match &tip_before {
+            Some(tip) => {
+                let v = self
+                    .verified(principal_id, Some(&genesis), tip, &write)
+                    .await?;
+                (v.principal, v.embeds)
+            },
+            None => (
+                self.replay_stored(principal_id, genesis.clone()).await?,
+                false,
+            ),
+        };
+        // The state as verified, for a principal the write's follow of its
+        // embedded principals changes whether or not the bundle is admitted.
+        let pristine = embeds.then(|| principal.state().clone());
+        // Set once the write has stored anything of the bundle.
+        let mut stored_any = false;
+
+        // The write itself. Its refusals leave the stored chain as it was,
+        // so the verified state goes back to the cache, whether it was read
+        // from there or replayed, and the next write is served from it: a
+        // refused bundle is free to send, and must cost no replay.
+        let ctx = Write {
+            principal_id,
+            genesis,
+            bundle,
+            parent: parent.as_ref(),
+            tip_before: &tip_before,
+            next_seq,
+        };
+        let written = self.admit(&ctx, &mut principal, &mut stored_any).await;
+
+        match written {
+            Ok((result, remember)) => {
+                // A write that followed an embedded principal leaves a
+                // state the replay does not build ([`Kept::embeds`]).
+                if remember
+                    && !embeds
+                    && let Some(tip) = &result.tip
+                    && let Some(count) = tip.sequence.checked_add(1)
+                {
+                    let embeds = principal.has_kt_digests();
+                    self.keep(
+                        principal.into_state(),
+                        &tip.commit_id,
+                        count,
+                        embeds,
+                        &write,
+                    );
+                }
+                Ok(result)
+            },
+            Err(refused) => {
+                if let (false, Some(tip)) = (stored_any, &tip_before) {
+                    let state = pristine.unwrap_or_else(|| principal.into_state());
+                    self.keep(state, &tip.commit_id, tip.commit_count, embeds, &write);
+                }
+                Err(refused)
+            },
+        }
+    }
+
+    /// Resolve which principal a write is for and the genesis it stands on.
+    ///
+    /// The key is a function of the record, never of the spelling the
+    /// caller used, so a rebuild from blobs reproduces it (I1): it is
+    /// [`record_key`] of the principal's first commit, its genesis commit
+    /// (SPEC 5.1). The key is also the id a response reports. An id
+    /// addresses a stored principal by its key or its PG (any variant).
+    async fn resolve_write_key(
+        &self,
+        claimed: &PrincipalGenesis,
+        genesis: Option<crate::Genesis>,
+        bundle: &WireBundle,
+    ) -> Result<(crate::Genesis, PrincipalGenesis), EngineError> {
         let stored = self.stored_id(claimed).await?;
         let not_genesis_id = || {
             EngineError::InvalidInput(format!(
@@ -1005,334 +1157,294 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             },
         };
         let canonical = stored.or(new_key).ok_or_else(not_genesis_id)?;
-        let principal_id = &canonical;
+        Ok((genesis, canonical))
+    }
 
-        // Serialize the whole sequence-resolution-through-ingest critical
-        // section per principal_id: two concurrent callers for the SAME
-        // principal must never both resolve `next_seq` before either has
-        // ingested. Held for the remainder of this function; a concurrent
-        // caller for a DIFFERENT principal_id never contends on this lock.
-        let lock = self.principal_lock(principal_id);
-        let write = Self::lock_writes(&lock, principal_id).await;
-
-        // 2. Determine the tip this write extends, then take the verified
-        // principal at it ([`Self::verified`]), or construct a new one
-        // from its genesis.
-        let tip_before = self.indexer.get_tip(principal_id).await?;
-        let next_seq = tip_before.as_ref().map_or(0, |tip| tip.commit_count);
-        let (mut principal, embeds) = match &tip_before {
-            Some(tip) => {
-                let v = self
-                    .verified(principal_id, Some(&genesis), tip, &write)
-                    .await?;
-                (v.principal, v.embeds)
-            },
-            None => (
-                self.replay_stored(principal_id, genesis.clone()).await?,
-                false,
-            ),
+    /// Admit the bundle `w` describes on top of `principal`, the verified
+    /// state at the tip it extends: the gates it must pass, then its commit
+    /// or its actions stored. `stored_any` is set once anything of it is.
+    async fn admit(
+        &self,
+        w: &Write<'_>,
+        principal: &mut cyphr::Principal<S>,
+        stored_any: &mut bool,
+    ) -> Result<(IngestResult, bool), EngineError> {
+        let (principal_id, bundle, next_seq) = (w.principal_id, w.bundle, w.next_seq);
+        // Key death (SPEC 6.4), read under the lock. A revoke recorded
+        // concurrently is not serialized with it (it takes no principal
+        // lock), so it acts as one that arrived just after this bundle.
+        // A bundle the principal already holds is a repeat, judged by
+        // nothing that arrived since (SPEC 14.12), so a revoke received
+        // after the first push cannot change the answer to it: an
+        // action repeat is ignored (SPEC 7.6), a commit repeat is
+        // refused as the reuse it is. Held means every action's czd is included (an
+        // action-only bundle) or the bundle is, blob for blob and in its
+        // grouping, a commit already stored; anything else, or a bundle
+        // that does not decode, runs the gate.
+        let repeat = if bundle.txs.is_empty() {
+            !bundle.actions.is_empty()
+                && bundle_czds(bundle)
+                    .is_ok_and(|czds| czds.iter().all(|c| principal.has_included(c)))
+        } else {
+            self.is_already_stored(principal_id, bundle).await?
         };
-        // The state as verified, for a principal the write's follow of its
-        // embedded principals changes whether or not the bundle is admitted.
-        let pristine = embeds.then(|| principal.state().clone());
-        // Set once the write has stored anything of the bundle.
-        let mut stored_any = false;
+        if !repeat {
+            self.refuse_dead(bundle).await?;
+        }
 
-        // The write itself. Its refusals leave the stored chain as it was,
-        // so the verified state goes back to the cache, whether it was read
-        // from there or replayed, and the next write is served from it: a
-        // refused bundle is free to send, and must cost no replay.
-        let written: Result<(IngestResult, bool), EngineError> = async {
-            // Key death (SPEC 6.4), read under the lock. A revoke recorded
-            // concurrently is not serialized with it (it takes no principal
-            // lock), so it acts as one that arrived just after this bundle.
-            // A bundle the principal already holds is a repeat, judged by
-            // nothing that arrived since (SPEC 14.12), so a revoke received
-            // after the first push cannot change the answer to it: an
-            // action repeat is ignored (SPEC 7.6), a commit repeat is
-            // refused as the reuse it is. Held means every action's czd is included (an
-            // action-only bundle) or the bundle is, blob for blob and in its
-            // grouping, a commit already stored; anything else, or a bundle
-            // that does not decode, runs the gate.
-            let repeat = if bundle.txs.is_empty() {
-                !bundle.actions.is_empty()
-                    && bundle_czds(bundle)
-                        .is_ok_and(|czds| czds.iter().all(|c| principal.has_included(c)))
-            } else {
-                self.is_already_stored(principal_id, bundle).await?
-            };
-            if !repeat {
-                self.refuse_dead(bundle).await?;
-            }
+        // Whether every action the bundle carries is one the principal
+        // already holds, before the bundle is applied to it: a client
+        // cannot tell which actions a peer holds, so a push repeats them.
+        let repeats =
+            bundle_czds(bundle).map(|czds| czds.iter().all(|c| principal.has_included(c)));
+        // A bundle may be signed through an embedded principal this node
+        // holds (SPEC 10.3, 10.5); the manifest of what it forms, a commit
+        // or the actions alone, records the state it was judged against.
+        let embedded = self
+            .follow_held(principal_id, principal, bundle, &mut HeldCache::new())
+            .await?;
+        let built = Self::build_staged(principal, bundle, principal_id, next_seq).await;
+        // SPEC 15.5: while the principal is in Error, only a bundle that
+        // leaves Error is processed; what it would leave is `in_error` of
+        // the held commits plus the candidate. A fixed protocol rule, never
+        // a recovery strategy's. The fork state is read only for a bundle
+        // that verified on the chain: it costs the depth of the fork (the
+        // canonical chain from one below the lowest retained commit), and
+        // a bundle no key of the principal signed is refused before it,
+        // so a stranger's push costs the victim nothing of its length.
+        let held = if built.is_ok() {
+            self.held(principal_id).await?
+        } else {
+            Vec::new()
+        };
+        let asserted = self.asserted(principal_id).await?;
+        let errored = (built.is_ok() && in_error(&held, &asserted)).then_some(held.as_slice());
+        let mut build = match built {
+            Ok(Built::Commit(build))
+                if match errored {
+                    Some(e) => stays_errored(e, &asserted, &build.commit)?,
+                    None => false,
+                } =>
+            {
+                // Refused, and kept as evidence: it verifies on the chain.
+                self.keep_evidence(bundle, build.commit, &embedded).await;
+                return Err(EngineError::Errored {
+                    principal_id: principal_id.clone(),
+                });
+            },
+            Ok(Built::Commit(build)) => build,
+            Ok(Built::Actions(_)) if errored.is_some() => {
+                return Err(EngineError::Errored {
+                    principal_id: principal_id.clone(),
+                });
+            },
+            Ok(Built::Actions(staged)) => {
+                return self
+                    .admit_actions(w, staged, repeats, &embedded, stored_any)
+                    .await;
+            },
+            Err(refused) => return self.answer_refusal(w, principal, refused).await,
+        };
+        let remembered = embedded.is_empty();
+        build.embedded = embedded;
+        *stored_any = true;
+        let result = self.ingest_commit(bundle, *build).await?;
+        Ok((result, remembered))
+    }
 
-            // Whether every action the bundle carries is one the principal
-            // already holds, before the bundle is applied to it: a client
-            // cannot tell which actions a peer holds, so a push repeats them.
-            let repeats =
-                bundle_czds(bundle).map(|czds| czds.iter().all(|c| principal.has_included(c)));
-            // A bundle may be signed through an embedded principal this node
-            // holds (SPEC 10.3, 10.5); the manifest of what it forms, a commit
-            // or the actions alone, records the state it was judged against.
-            let embedded = self
-                .follow_held(principal_id, &mut principal, bundle, &mut HeldCache::new())
+    /// Record an action-only bundle (SPEC 4.8.1): no commit is formed and
+    /// nothing is indexed, but its actions are in DT from now on, so every
+    /// later replay records them.
+    async fn admit_actions(
+        &self,
+        w: &Write<'_>,
+        staged: cyphr::replay::StagedBundle<'_, S>,
+        repeats: Result<bool, EngineError>,
+        embedded: &[EmbeddedPin],
+        stored_any: &mut bool,
+    ) -> Result<(IngestResult, bool), EngineError> {
+        let (principal_id, bundle, tip_before) = (w.principal_id, w.bundle, w.tip_before);
+        // An action is included only by a commit of its principal,
+        // and a principal's commits start at its genesis commit
+        // (be0663f 2.3.2): actions pushed ahead of it would be
+        // recorded under a key no chain includes.
+        if tip_before.is_none() {
+            return Err(EngineError::Protocol(cyphr::Error::GenesisIncomplete));
+        }
+        // Action-only bundle: no commit is formed and nothing is
+        // indexed, but its actions are in DT from now on, so every
+        // later replay records them. One whose every action DT
+        // already held is the same push repeated (a client cannot
+        // tell which actions a peer holds): it stores nothing
+        // (SPEC 7.6).
+        let blob_hashes = if repeats? {
+            bundle
+                .actions
+                .iter()
+                .map(|blob| Blake3Hash::from_bytes(*blake3::hash(blob).as_bytes()))
+                .collect()
+        } else {
+            *stored_any = true;
+            let hashes = self
+                .store_actions(principal_id, &bundle.actions, embedded)
                 .await?;
-            let built = Self::build_staged(&mut principal, bundle, principal_id, next_seq).await;
-            // SPEC 15.5: while the principal is in Error, only a bundle that
-            // leaves Error is processed; what it would leave is `in_error` of
-            // the held commits plus the candidate. A fixed protocol rule, never
-            // a recovery strategy's. The fork state is read only for a bundle
-            // that verified on the chain: it costs the depth of the fork (the
-            // canonical chain from one below the lowest retained commit), and
-            // a bundle no key of the principal signed is refused before it,
-            // so a stranger's push costs the victim nothing of its length.
-            let held = if built.is_ok() {
-                self.held(principal_id).await?
-            } else {
-                Vec::new()
+            // Held on the state only once stored, so no refusal
+            // before this point leaves it holding an action the
+            // store does not. Verified when staged, so holding
+            // them checks nothing again, and holding actions in
+            // memory has no failure path: this `?` is the Commit
+            // variant's, which this one never takes.
+            staged
+                .commit()
+                .await
+                .map_err(|e| EngineError::Protocol(e.source))?;
+            hashes
+        };
+        // Built from the tip read before any write: once the blobs are
+        // durable this response cannot fail (an error would report a
+        // stored bundle as not stored).
+        let tip = tip_before.clone().and_then(|t| {
+            let last = match t.commit_count {
+                0 => return None,
+                count => count - 1,
             };
-            let asserted = self.asserted(principal_id).await?;
-            let errored = (built.is_ok() && in_error(&held, &asserted)).then_some(held.as_slice());
-            let mut build = match built {
-                Ok(Built::Commit(build))
-                    if errored.is_some_and(|e| stays_errored(e, &asserted, &build.commit)) =>
-                {
-                    // Refused, and kept as evidence: it verifies on the chain.
-                    self.keep_evidence(bundle, build.commit, &embedded).await;
-                    return Err(EngineError::Errored {
-                        principal_id: principal_id.clone(),
-                    });
-                },
-                Ok(Built::Commit(build)) => build,
-                Ok(Built::Actions(_)) if errored.is_some() => {
-                    return Err(EngineError::Errored {
-                        principal_id: principal_id.clone(),
-                    });
-                },
-                Ok(Built::Actions(staged)) => {
-                    // An action is included only by a commit of its principal,
-                    // and a principal's commits start at its genesis commit
-                    // (be0663f 2.3.2): actions pushed ahead of it would be
-                    // recorded under a key no chain includes.
-                    if tip_before.is_none() {
-                        return Err(EngineError::Protocol(cyphr::Error::GenesisIncomplete));
-                    }
-                    // Action-only bundle: no commit is formed and nothing is
-                    // indexed, but its actions are in DT from now on, so every
-                    // later replay records them. One whose every action DT
-                    // already held is the same push repeated (a client cannot
-                    // tell which actions a peer holds): it stores nothing
-                    // (SPEC 7.6).
-                    let blob_hashes = if repeats? {
-                        bundle
-                            .actions
-                            .iter()
-                            .map(|blob| Blake3Hash::from_bytes(*blake3::hash(blob).as_bytes()))
-                            .collect()
-                    } else {
-                        stored_any = true;
-                        let hashes = self
-                            .store_actions(principal_id, &bundle.actions, &embedded)
-                            .await?;
-                        // Held on the state only once stored, so no refusal
-                        // before this point leaves it holding an action the
-                        // store does not. Verified when staged, so holding
-                        // them checks nothing again, and holding actions in
-                        // memory has no failure path: this `?` is the Commit
-                        // variant's, which this one never takes.
-                        staged
-                            .commit()
-                            .await
-                            .map_err(|e| EngineError::Protocol(e.source))?;
-                        hashes
-                    };
-                    // Built from the tip read before any write: once the blobs are
-                    // durable this response cannot fail (an error would report a
-                    // stored bundle as not stored).
-                    let tip = tip_before.clone().and_then(|t| {
-                        let last = match t.commit_count {
-                            0 => return None,
-                            count => count - 1,
-                        };
-                        Some(CommittedTip {
-                            sequence: last,
-                            commit_id: t.commit_id,
-                            pr: t.pr,
-                            sr: t.sr,
-                            ar: t.ar,
-                            cr: t.cr,
-                        })
-                    });
-                    // The actions are held on the state already: it is the
-                    // kept state of the next write.
-                    return Ok((
-                        IngestResult {
-                            principal_id: principal_id.clone(),
-                            blob_hashes,
-                            manifest_hash: None,
-                            tip,
-                        },
-                        embedded.is_empty(),
-                    ));
-                },
-                Err(refused) => {
-                    // A genesis commit pushed to a principal that has one is a
-                    // rival at position 0: its arrow binds the genesis key, not
-                    // this tip (SPEC 5.1 step 4), whatever transaction of it the
-                    // replay happened to refuse first. A replay of the stored
-                    // genesis itself stays the reuse it is (SPEC 7.6).
-                    let reuse = matches!(refused, EngineError::Protocol(cyphr::Error::CozReuse));
-                    let refused = if tip_before.is_some() && !reuse && is_genesis_bundle(bundle) {
-                        EngineError::Protocol(cyphr::Error::CommitMismatch)
-                    } else {
-                        refused
-                    };
-                    // Who signed it, asked of the core before any replay: a
-                    // bundle no key of the principal signed is refused as it
-                    // was, and costs nothing of the stored chain.
-                    let signers = if matches!(refused, EngineError::Protocol(_)) {
-                        let extra = parent.as_ref().map_or(&[][..], |p| p.keys.as_slice());
-                        // A store fault reading the retained keys is this
-                        // write's error, not a refusal in its place.
-                        self.tx_signers(principal_id, principal.state(), bundle, extra)
-                            .await?
-                    } else {
-                        None
-                    };
-                    // Only a verification failure can be a fork; a malformed
-                    // or unreadable bundle is nothing to keep.
-                    if let Some(signers) = &signers {
-                        // A bundle that extends a retained rival resolves the
-                        // fork (SPEC 15.8) or, below the head, forks anew.
-                        match self
-                            .resolve_fork(principal_id, &genesis, bundle)
-                            .await
-                        {
-                            Ok(Some(resolved)) => return Ok((resolved, false)),
-                            Ok(None) => {},
-                            Err(
-                                refusal @ (EngineError::BranchLimit { .. }
-                                | EngineError::Errored { .. }),
-                            ) => return Err(self.answer_in_error(principal_id, refusal).await),
-                            Err(err) => tracing::warn!(
-                                principal = %principal_id,
-                                error = %err,
-                                "could not test a refused bundle as a resolution; retaining it"
-                            ),
-                        }
-                        if let Some(parent) = &parent {
-                            // Boxed: this future's type is already deep, and
-                            // the auto-trait check of a spawned push would
-                            // otherwise overflow the compiler's limit.
-                            match Box::pin(self.retain_pair(
-                                principal_id,
-                                &genesis,
-                                parent,
-                                bundle,
-                                principal.state(),
-                            ))
-                            .await
-                            {
-                                Ok(PairKept::Promoted(resolved)) => {
-                                    return Ok((*resolved, false));
-                                },
-                                Ok(PairKept::Kept) => {
-                                    return Err(EngineError::Protocol(
-                                        cyphr::Error::CommitMismatch,
-                                    ));
-                                },
-                                Ok(PairKept::No) => {},
-                                Err(
-                                    refusal @ (EngineError::BranchLimit { .. }
-                                    | EngineError::Errored { .. }),
-                                ) => {
-                                    return Err(
-                                        self.answer_in_error(principal_id, refusal).await
-                                    );
-                                },
-                                Err(err) => tracing::warn!(
-                                    principal = %principal_id,
-                                    error = %err,
-                                    "could not retain an offered pair; answering the original refusal"
-                                ),
-                            }
-                        }
-                        match self
-                            .retain_rival(principal_id, genesis, bundle, signers)
-                            .await
-                        {
-                            // Held as a fork participant: the answer says so
-                            // (the arrow does not fit the tip), whichever
-                            // tip-state refusal the replay hit first, a
-                            // duplicate key among them.
-                            Ok(true) => {
-                                return Err(EngineError::Protocol(cyphr::Error::CommitMismatch));
-                            },
-                            Ok(false) => {},
-                            // The one retention outcome that is a refusal in
-                            // its own right: no slot left for this key.
-                            Err(full @ EngineError::BranchLimit { .. }) => {
-                                return Err(self.answer_in_error(principal_id, full).await);
-                            },
-                            // Retention is best-effort evidence keeping: a
-                            // storage fault must not turn the fork's own
-                            // refusal (409/422) into a 500.
-                            Err(err) => tracing::warn!(
-                                principal = %principal_id,
-                                error = %err,
-                                "could not retain a refused rival; answering the original refusal"
-                            ),
-                        }
-                    }
-                    // In Error a write the core authenticates (it is signed by
-                    // keys of the principal) is answered by the Error, whether
-                    // or not it could be kept: a commit over a parent the
-                    // engine does not hold, one past a cap, cannot be
-                    // verified, and the answer does not depend on that. One
-                    // it does not authenticate keeps its own refusal.
-                    if signers.is_some() && self.is_errored(principal_id).await? {
-                        return Err(EngineError::Errored {
-                            principal_id: principal_id.clone(),
-                        });
-                    }
-                    return Err(refused);
-                },
-            };
-            let remembered = embedded.is_empty();
-            build.embedded = embedded;
-            stored_any = true;
-            let result = self.ingest_commit(bundle, *build).await?;
-            Ok((result, remembered))
-        }
-        .await;
+            Some(CommittedTip {
+                sequence: last,
+                commit_id: t.commit_id,
+                pr: t.pr,
+                sr: t.sr,
+                ar: t.ar,
+                cr: t.cr,
+            })
+        });
+        // The actions are held on the state already: it is the
+        // kept state of the next write.
+        Ok((
+            IngestResult {
+                principal_id: principal_id.clone(),
+                blob_hashes,
+                manifest_hash: None,
+                tip,
+            },
+            embedded.is_empty(),
+        ))
+    }
 
-        match written {
-            Ok((result, remember)) => {
-                // A write that followed an embedded principal leaves a
-                // state the replay does not build ([`Kept::embeds`]).
-                if remember
-                    && !embeds
-                    && let Some(tip) = &result.tip
-                    && let Some(count) = tip.sequence.checked_add(1)
+    /// The answer to a bundle that did not verify at the tip: a fork
+    /// resolution it may be, a rival to keep as evidence, or the plain
+    /// refusal.
+    async fn answer_refusal(
+        &self,
+        w: &Write<'_>,
+        principal: &mut cyphr::Principal<S>,
+        refused: EngineError,
+    ) -> Result<(IngestResult, bool), EngineError> {
+        let (principal_id, bundle, parent, tip_before) =
+            (w.principal_id, w.bundle, w.parent, w.tip_before);
+        let genesis = &w.genesis;
+        // A genesis commit pushed to a principal that has one is a
+        // rival at position 0: its arrow binds the genesis key, not
+        // this tip (SPEC 5.1 step 4), whatever transaction of it the
+        // replay happened to refuse first. A replay of the stored
+        // genesis itself stays the reuse it is (SPEC 7.6).
+        let reuse = matches!(refused, EngineError::Protocol(cyphr::Error::CozReuse));
+        let refused = if tip_before.is_some() && !reuse && is_genesis_bundle(bundle) {
+            EngineError::Protocol(cyphr::Error::CommitMismatch)
+        } else {
+            refused
+        };
+        // Who signed it, asked of the core before any replay: a
+        // bundle no key of the principal signed is refused as it
+        // was, and costs nothing of the stored chain.
+        let signers = if matches!(refused, EngineError::Protocol(_)) {
+            let extra = parent.as_ref().map_or(&[][..], |p| p.keys.as_slice());
+            // A store fault reading the retained keys is this
+            // write's error, not a refusal in its place.
+            self.tx_signers(principal_id, principal.state(), bundle, extra)
+                .await?
+        } else {
+            None
+        };
+        // Only a verification failure can be a fork; a malformed
+        // or unreadable bundle is nothing to keep.
+        if let Some(signers) = &signers {
+            // A bundle that extends a retained rival resolves the
+            // fork (SPEC 15.8) or, below the head, forks anew.
+            match self.resolve_fork(principal_id, genesis, bundle).await {
+                Ok(Some(resolved)) => return Ok((resolved, false)),
+                Ok(None) => {},
+                Err(refusal @ (EngineError::BranchLimit { .. } | EngineError::Errored { .. })) => {
+                    return Err(self.answer_in_error(principal_id, refusal).await);
+                },
+                Err(err) => tracing::warn!(
+                    principal = %principal_id,
+                    error = %err,
+                    "could not test a refused bundle as a resolution; retaining it"
+                ),
+            }
+            if let Some(parent) = &parent {
+                // Boxed: this future's type is already deep, and
+                // the auto-trait check of a spawned push would
+                // otherwise overflow the compiler's limit.
+                match Box::pin(self.retain_pair(
+                    principal_id,
+                    genesis,
+                    parent,
+                    bundle,
+                    principal.state(),
+                ))
+                .await
                 {
-                    let embeds = principal.has_kt_digests();
-                    self.keep(
-                        principal.into_state(),
-                        &tip.commit_id,
-                        count,
-                        embeds,
-                        &write,
-                    );
+                    Ok(PairKept::Promoted(resolved)) => {
+                        return Ok((*resolved, false));
+                    },
+                    Ok(PairKept::Kept) => {
+                        return Err(EngineError::Protocol(cyphr::Error::CommitMismatch));
+                    },
+                    Ok(PairKept::No) => {},
+                    Err(
+                        refusal @ (EngineError::BranchLimit { .. } | EngineError::Errored { .. }),
+                    ) => {
+                        return Err(self.answer_in_error(principal_id, refusal).await);
+                    },
+                    Err(fault) => return Err(fault),
                 }
-                Ok(result)
-            },
-            Err(refused) => {
-                if let (false, Some(tip)) = (stored_any, &tip_before) {
-                    let state = pristine.unwrap_or_else(|| principal.into_state());
-                    self.keep(state, &tip.commit_id, tip.commit_count, embeds, &write);
-                }
-                Err(refused)
-            },
+            }
+            match self
+                .retain_rival(principal_id, genesis.clone(), bundle, signers)
+                .await
+            {
+                // Held as a fork participant: the answer says so
+                // (the arrow does not fit the tip), whichever
+                // tip-state refusal the replay hit first, a
+                // duplicate key among them.
+                Ok(true) => {
+                    return Err(EngineError::Protocol(cyphr::Error::CommitMismatch));
+                },
+                Ok(false) => {},
+                // The one retention outcome that is a refusal in
+                // its own right: no slot left for this key.
+                Err(full @ EngineError::BranchLimit { .. }) => {
+                    return Err(self.answer_in_error(principal_id, full).await);
+                },
+                // A store fault is the write's error: answering the
+                // fork's refusal would drop the evidence without a
+                // word.
+                Err(fault) => return Err(fault),
+            }
         }
+        // In Error a write the core authenticates (it is signed by
+        // keys of the principal) is answered by the Error, whether
+        // or not it could be kept: a commit over a parent the
+        // engine does not hold, one past a cap, cannot be
+        // verified, and the answer does not depend on that. One
+        // it does not authenticate keeps its own refusal.
+        if signers.is_some() && self.is_errored(principal_id).await? {
+            return Err(EngineError::Errored {
+                principal_id: principal_id.clone(),
+            });
+        }
+        Err(refused)
     }
 
     /// The stored principal `principal_id` at `tip`, verified: the one way
@@ -1474,7 +1586,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
     ) -> Result<bool, EngineError> {
-        if self.actions.has_pins(principal_id) {
+        if self
+            .action_manifests_of(principal_id)
+            .await?
+            .iter()
+            .any(|(_, m)| !m.embedded.is_empty())
+        {
             return Ok(true);
         }
         let chain = self.chain(principal_id, None, None).await?;
@@ -1690,22 +1807,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             blob_hashes: blob_hashes.clone(),
             embedded: embedded.to_vec(),
         };
-        let mut bytes = ACTION_MANIFEST_PREFIX.to_vec();
-        serde_json::to_writer(&mut bytes, &manifest)
-            .map_err(|e| EngineError::MalformedBlob(format!("action manifest serialize: {e}")))?;
+        let bytes = encode_as(RecordKind::ActionManifest, &manifest)?;
         let hash = self.put_counted(&bytes).await?;
         // The push is answered 201 with these hashes, which tells the caller
         // the actions are recorded: durable before they are listed or the
         // answer is built.
         self.persist_record().await?;
-        self.actions.add(
-            principal_id,
-            StoredActions {
-                manifest: hash,
-                blobs: blob_hashes.clone(),
-                embedded: embedded.to_vec(),
-            },
-        );
+        self.indexer
+            .keep_action(principal_id, &hash, &DeriveToken::new())
+            .await?;
         Ok(blob_hashes)
     }
 
@@ -1779,15 +1889,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .commits()
             .last()
             .ok_or(EngineError::Protocol(cyphr::Error::MissingCommit))?;
-        let commit_ids = format_multihash_all(&commit.tr().0)?;
-        let ar = format_multihash_opt(commit.auth_root().map(|a| a.as_multihash()))?;
-        let sr = format_multihash_opt(commit.sr().map(|s| s.as_multihash()))?;
-        let pr = format_multihash_all(commit.pr().as_multihash())?;
-        let cr = principal
-            .cr()
-            .map(|c| format_multihash_all(c.as_multihash()))
-            .transpose()?
-            .unwrap_or_default();
+        let commit_ids = multihash_all(&commit.tr().0)?;
+        let ar = multihash_opt(commit.auth_root().map(|a| a.as_multihash()))?;
+        let sr = multihash_opt(commit.sr().map(|s| s.as_multihash()))?;
+        let pr = multihash_all(commit.pr().as_multihash())?;
+        let cr = multihash_opt(principal.cr().map(|c| c.as_multihash()))?;
 
         let pg = match principal.pg() {
             Some(pg) if !had_pg => variant_ids(pg.as_multihash())?,
@@ -1844,20 +1950,33 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
     /// The per-alias locks guarding the PG claims of `commits`, in sorted
     /// order so contenders cannot deadlock. The caller locks each.
-    pub(super) fn alias_locks(
-        &self,
-        commits: &[&IndexableCommit],
-    ) -> Vec<Arc<tokio::sync::Mutex<()>>> {
-        let mut aliases: Vec<String> = commits
+    pub(super) fn alias_locks(&self, commits: &[&IndexableCommit]) -> Vec<Lock> {
+        let mut aliases: Vec<LockKey> = commits
             .iter()
             .flat_map(|c| &c.pg)
-            .map(|pg| format!("pg-alias\0{pg}"))
+            .map(|pg| LockKey::PgAlias(pg.to_string()))
             .collect();
         aliases.sort_unstable();
         aliases.dedup();
-        aliases.iter().map(|a| self.named_lock(a)).collect()
+        aliases.into_iter().map(|a| self.named_lock(a)).collect()
     }
 }
+/// Refuse a bundle carrying a data action over [`MAX_ACTION_BYTES`].
+fn refuse_oversize_actions(bundle: &WireBundle) -> Result<(), EngineError> {
+    match bundle
+        .actions
+        .iter()
+        .position(|action| action.len() > MAX_ACTION_BYTES)
+    {
+        None => Ok(()),
+        Some(index) => Err(EngineError::ActionTooLarge {
+            index,
+            size: bundle.actions[index].len(),
+            max: MAX_ACTION_BYTES,
+        }),
+    }
+}
+
 /// The genesis a principal's first commit discloses, in wire order: every
 /// key a `key/create` transaction before the `principal/create` introduces
 /// (the bundle's `keys` entry its `id` names), the genesis key first (SPEC

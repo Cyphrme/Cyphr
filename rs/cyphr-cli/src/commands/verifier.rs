@@ -450,7 +450,7 @@ struct HeldFork {
     /// The commit the record does not follow.
     rival: WireBundle,
     /// When the store first held the rival, if it recorded it.
-    first_seen: Option<i64>,
+    first_seen: i64,
     /// Set once a chain continued past one branch.
     resolution: Option<Resolution>,
 }

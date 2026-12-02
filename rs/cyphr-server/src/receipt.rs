@@ -240,7 +240,7 @@ pub async fn server_report(
 pub struct HeldClaim {
     pub commit_id: String,
     pub sequence: u64,
-    pub held_since: Option<i64>,
+    pub held_since: i64,
 }
 
 /// Compose and sign the statement `/tip` carries while the principal is in

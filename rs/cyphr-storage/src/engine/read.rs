@@ -220,55 +220,8 @@ pub(super) struct Frame {
     pub(super) shape: Shape,
     pub(super) keys: Vec<KeyEntry>,
     pub(super) signed: Signed,
-    pub(super) seen: Option<i64>,
+    pub(super) seen: i64,
     pub(super) embedded: Vec<EmbeddedPin>,
-}
-
-/// Accepted action-only bundles per principal id: a cache of the action
-/// manifests in the blob store (I1), filled by the rebuild scan and by
-/// ingest.
-#[derive(Debug, Default)]
-pub(super) struct ActionStore(std::sync::Mutex<HashMap<PrincipalGenesis, Vec<StoredActions>>>);
-
-impl ActionStore {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    /// Replace every held bundle with `actions`: a rebuild re-derives them
-    /// from the blobs.
-    pub(super) fn replace(&self, actions: HashMap<PrincipalGenesis, Vec<StoredActions>>) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = actions;
-    }
-
-    /// The bundles held for `principal_id`, in acceptance order.
-    pub(super) fn of(&self, principal_id: &PrincipalGenesis) -> Vec<StoredActions> {
-        self.0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(principal_id)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// Whether any held bundle of `principal_id` was admitted through an
-    /// embedded principal.
-    pub(super) fn has_pins(&self, principal_id: &PrincipalGenesis) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(principal_id)
-            .is_some_and(|held| held.iter().any(|a| !a.embedded.is_empty()))
-    }
-
-    /// List `stored` for `principal_id`, unless its manifest is listed.
-    pub(super) fn add(&self, principal_id: &PrincipalGenesis, stored: StoredActions) {
-        let mut held = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        let of_principal = held.entry(principal_id.clone()).or_default();
-        if !of_principal.iter().any(|a| a.manifest == stored.manifest) {
-            of_principal.push(stored);
-        }
-    }
 }
 
 /// The thumbprints that signed a commit's cozies, in coz order: who
@@ -285,17 +238,6 @@ pub(super) struct ActionBundle {
     pub(super) blobs: Vec<Blake3Hash>,
     pub(super) embedded: Vec<EmbeddedPin>,
     pub(super) bundle: cyphr::replay::Bundle,
-}
-
-impl ActionBundle {
-    /// The engine's record of this bundle.
-    pub(super) fn stored(self) -> StoredActions {
-        StoredActions {
-            manifest: self.manifest,
-            blobs: self.blobs,
-            embedded: self.embedded,
-        }
-    }
 }
 
 /// A principal's action-only bundles, in replay order ([`replay_order`]).
@@ -328,7 +270,7 @@ pub(super) fn manifest_principal(source: &PinSource<'_>, member: &str) -> Option
         .chain(rest)
         .filter(|(_, m)| {
             Some(&m.commit.principal_id) == as_id.as_ref()
-                || m.commit.prs.iter().any(|d| d == member)
+                || m.commit.prs.iter().any(|d| d.to_string() == member)
                 || as_id.as_ref().is_some_and(|id| m.commit.pg.contains(id))
         })
         .map(|(_, m)| &m.commit.principal_id)
@@ -588,6 +530,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         }))
     }
 
+    /// When this engine first stored `commit`, from its manifest.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::NotFound`] when the index entry names no manifest the
+    /// blob store holds: an inconsistent index, never a commit seen at no
+    /// time.
+    pub(super) async fn seen_of(&self, commit: &CommitRef) -> Result<i64, EngineError> {
+        self.frame(commit).await?.map(|f| f.seen).ok_or_else(|| {
+            EngineError::NotFound(format!(
+                "the manifest of commit {} is not held",
+                commit.commit_id
+            ))
+        })
+    }
+
     /// The commit manifest (a chain commit's or a retained branch's) the
     /// blob `hash` holds, or `None` when the store holds no such blob or it
     /// is no commit manifest.
@@ -598,13 +556,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Some(data) = self.blob_store.get(&hash).await? else {
             return Ok(None);
         };
-        let Some(json) = data
-            .strip_prefix(COMMIT_MANIFEST_PREFIX)
-            .or_else(|| data.strip_prefix(BRANCH_MANIFEST_PREFIX))
+        let Some(kind) = RecordKind::of(&data)
+            .filter(|k| matches!(k, RecordKind::CommitManifest | RecordKind::BranchManifest))
         else {
             return Ok(None);
         };
-        serde_json::from_slice(json)
+        decode_as(kind, &data)
             .map(Some)
             .map_err(|e| EngineError::MalformedBlob(format!("manifest {hash}: {e}")))
     }
@@ -757,10 +714,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // it, and the compiler's auto-trait check would cycle through the
         // two otherwise.
         Box::pin(async move {
-            let generation = self
-                .logs
-                .generation(principal_id)
-                .map_err(EngineError::Storage)?;
+            let generation = self.logs.generation(principal_id)?;
             let replayed = self
                 .replay_generation(principal_id, genesis.clone(), generation)
                 .await;
@@ -773,26 +727,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // regenerated into a fresh generation from the blobs, one
             // regeneration at a time (the write lock may already be held by
             // this caller, so this one is separate).
-            let lock = self.named_lock(&format!("eml-generation\0{principal_id}"));
+            let lock = self.named_lock(LockKey::EmlGeneration(principal_id.to_string()));
             let _regenerating = lock.lock().await;
-            let current = self
-                .logs
-                .generation(principal_id)
-                .map_err(EngineError::Storage)?;
+            let current = self.logs.generation(principal_id)?;
             if current != generation {
                 return self.replay_generation(principal_id, genesis, current).await;
             }
             let next = generation + 1;
-            let storage = self
-                .logs
-                .open(principal_id, next)
-                .map_err(EngineError::Storage)?;
+            let storage = self.logs.open(principal_id, next)?;
             let regenerated = self
                 .replay_onto(principal_id, genesis, storage, None)
                 .await?;
-            self.logs
-                .retire_below(principal_id, next)
-                .map_err(EngineError::Storage)?;
+            self.logs.retire_below(principal_id, next)?;
             Ok(regenerated)
         })
     }
@@ -805,10 +751,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         genesis: crate::Genesis,
         generation: u64,
     ) -> Result<cyphr::Principal<S>, EngineError> {
-        let storage = self
-            .logs
-            .open(principal_id, generation)
-            .map_err(EngineError::Storage)?;
+        let storage = self.logs.open(principal_id, generation)?;
         self.replay_onto(principal_id, genesis, storage, None).await
     }
 
@@ -873,22 +816,42 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(principal)
     }
 
+    /// The action manifests the index holds for `principal_id`, read back
+    /// from the blob store. A manifest the index names that the store does
+    /// not hold or cannot read is damage, never an absent bundle.
+    pub(super) async fn action_manifests_of(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> Result<Vec<(Blake3Hash, ActionManifest)>, EngineError> {
+        let mut held = Vec::new();
+        for hash in self.indexer.actions(principal_id).await? {
+            let data = self.blob_store.get(&hash).await?.ok_or_else(|| {
+                EngineError::NotFound(format!(
+                    "action manifest {hash} of {principal_id} is indexed but not stored"
+                ))
+            })?;
+            let manifest = decode_as(RecordKind::ActionManifest, &data)
+                .map_err(|e| EngineError::MalformedBlob(format!("action manifest {hash}: {e}")))?;
+            held.push((hash, manifest));
+        }
+        Ok(held)
+    }
+
     /// The action-only bundles accepted for `principal_id`, read back from
-    /// the blob store, in replay order.
+    /// storage, in replay order.
     pub(super) async fn action_history(
         &self,
         principal_id: &PrincipalGenesis,
     ) -> Result<ActionHistory, EngineError> {
-        let held = self.actions.of(principal_id);
         let mut history = ActionHistory::new();
-        for stored in held {
-            let blobs = self.read_blobs(&stored.blobs).await?;
+        for (manifest, stored) in self.action_manifests_of(principal_id).await? {
+            let blobs = self.read_blobs(&stored.blob_hashes).await?;
             let bundle = action_bundle(blobs).map_err(|why| {
-                EngineError::MalformedBlob(format!("action manifest {}: {why}", stored.manifest))
+                EngineError::MalformedBlob(format!("action manifest {manifest}: {why}"))
             })?;
             history.push(ActionBundle {
-                manifest: stored.manifest,
-                blobs: stored.blobs,
+                manifest,
+                blobs: stored.blob_hashes,
                 embedded: stored.embedded,
                 bundle,
             });
@@ -1202,14 +1165,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         manifest: &CommitManifest,
     ) -> Result<(crate::CommitEntry, Vec<EmbeddedPin>), EngineError> {
         let bundle = self.manifest_bundle(manifest).await?;
+        let primary = manifest.commit.primary()?;
         let entry = replay_entry(
             &bundle,
-            manifest
-                .commit
-                .commit_ids
-                .first()
-                .map_or("", String::as_str),
-            manifest.commit.prs.first().map_or("", String::as_str),
+            &primary.commit_id.to_string(),
+            &primary.pr.to_string(),
         )?;
         Ok((entry, manifest.embedded.clone()))
     }
@@ -1242,13 +1202,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     .iter()
                     .chain(rest)
                     .filter(|(_, m)| m.commit.principal_id == id)
-                    .map(|(_, m)| HeldCommit {
-                        sequence: m.commit.sequence,
-                        pr: m.commit.prs.first().cloned().unwrap_or_default(),
-                        pre: m.commit.pre.clone(),
-                        origin: HeldOrigin::Manifest(m),
+                    .map(|(_, m)| {
+                        Ok(HeldCommit {
+                            sequence: m.commit.sequence,
+                            pr: m.commit.primary()?.pr.to_string(),
+                            pre: m.commit.pre.clone(),
+                            origin: HeldOrigin::Manifest(m),
+                        })
                     })
-                    .collect::<Vec<_>>();
+                    .collect::<Result<Vec<_>, EngineError>>()?;
                 (id, held)
             },
             None => {

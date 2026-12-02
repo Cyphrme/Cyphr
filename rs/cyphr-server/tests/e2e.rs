@@ -405,7 +405,10 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
     }
 
     impl LogFactory<cyphr_blob_fjall::storage_fjall::FjallStorage> for GatedLogs {
-        fn generation(&self, principal_id: &cyphr::PrincipalGenesis) -> Result<u64, String> {
+        fn generation(
+            &self,
+            principal_id: &cyphr::PrincipalGenesis,
+        ) -> Result<u64, cyphr_storage::engine::LogError> {
             self.inner.generation(principal_id)
         }
 
@@ -413,7 +416,8 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
             &self,
             principal_id: &cyphr::PrincipalGenesis,
             generation: u64,
-        ) -> Result<cyphr_blob_fjall::storage_fjall::FjallStorage, String> {
+        ) -> Result<cyphr_blob_fjall::storage_fjall::FjallStorage, cyphr_storage::engine::LogError>
+        {
             if principal_id == &self.parked_id {
                 let mut s = self.gate.state.lock().unwrap();
                 if s.0 {
@@ -431,7 +435,7 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
             &self,
             principal_id: &cyphr::PrincipalGenesis,
             generation: u64,
-        ) -> Result<(), String> {
+        ) -> Result<(), cyphr_storage::engine::LogError> {
             self.inner.retire_below(principal_id, generation)
         }
     }

@@ -43,6 +43,8 @@ struct MemoryState {
     deaths: HashMap<String, (Cutoff, Blake3Hash)>,
     /// Resync proofs held per principal.
     resyncs: HashMap<PrincipalGenesis, Vec<ResyncRow>>,
+    /// Action manifests held per principal.
+    actions: HashMap<PrincipalGenesis, std::collections::HashSet<Blake3Hash>>,
     /// What each verifier URL is pinned to.
     pins: HashMap<String, PinRow>,
     /// How far each principal's chain was verified.
@@ -177,7 +179,10 @@ impl Indexer for MemoryIndexer {
                 .state
                 .read()
                 .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-            Ok(state.digest_index.get(&key).cloned().unwrap_or_default())
+            Ok(state
+                .digest_index
+                .get(&key)
+                .map_or_else(Vec::new, Clone::clone))
         }
     }
 
@@ -253,8 +258,7 @@ impl Indexer for MemoryIndexer {
             let mut rows = state
                 .branches
                 .get(&principal_id)
-                .cloned()
-                .unwrap_or_default();
+                .map_or_else(Vec::new, Clone::clone);
             rows.sort_by_key(|r| (r.sequence, r.id.to_string()));
             Ok(rows)
         }
@@ -309,11 +313,26 @@ impl Indexer for MemoryIndexer {
             let mut rows = state
                 .resyncs
                 .get(&principal_id)
-                .cloned()
-                .unwrap_or_default();
+                .map_or_else(Vec::new, Clone::clone);
             rows.sort_by_key(|r| r.pr.to_string());
             Ok(rows)
         }
+    }
+
+    async fn actions(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> Result<Vec<Blake3Hash>, IndexerError> {
+        let state = self
+            .state
+            .read()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        let mut held: Vec<Blake3Hash> = state
+            .actions
+            .get(principal_id)
+            .map_or_else(Vec::new, |held| held.iter().copied().collect());
+        held.sort_by_key(|h| *h.as_bytes());
+        Ok(held)
     }
 
     async fn pin_of(&self, url: &str) -> Result<Option<PinRow>, IndexerError> {
@@ -347,7 +366,7 @@ fn is_indexed(state: &MemoryState, commit: &IndexableCommit) -> Result<bool, Ind
     else {
         return Ok(false);
     };
-    if commit.commit_ids.first().map_or("", String::as_str) == held.commit_id {
+    if commit.primary()?.commit_id.to_string() == held.commit_id {
         return Ok(true);
     }
     Err(IndexerError::Consistency(format!(
@@ -377,14 +396,15 @@ fn claims_conflict(state: &MemoryState, commit: &IndexableCommit) -> Result<(), 
 
 /// Index `commit`, which no indexed commit holds the position of.
 fn index_one(state: &mut MemoryState, commit: &IndexableCommit) -> Result<(), IndexerError> {
+    let primary = commit.primary()?;
     claims_conflict(state, commit)?;
     let entries = digest_entries(commit)?;
 
-    let primary_cid = commit.commit_ids.first().cloned().unwrap_or_default();
-    let primary_pr = commit.prs.first().cloned().unwrap_or_default();
-    let primary_sr = commit.srs.first().cloned();
-    let primary_ar = commit.ars.first().cloned();
-    let primary_cr = commit.crs.first().cloned().unwrap_or_default();
+    let primary_cid = primary.commit_id.to_string();
+    let primary_pr = primary.pr.to_string();
+    let primary_sr = commit.srs.first().map(ToString::to_string);
+    let primary_ar = commit.ars.first().map(ToString::to_string);
+    let primary_cr = primary.cr.map_or_else(String::new, ToString::to_string);
 
     // Build CommitRef.
     let commit_ref = CommitRef {
@@ -616,6 +636,7 @@ impl IndexerWrite for MemoryIndexer {
         state.branches.clear();
         state.deaths.clear();
         state.resyncs.clear();
+        state.actions.clear();
         state.pins.clear();
         state.positions.clear();
         Ok(())
@@ -706,6 +727,24 @@ impl IndexerWrite for MemoryIndexer {
         let rows = state.resyncs.entry(principal_id.clone()).or_default();
         rows.retain(|r| r.pr != row.pr);
         rows.push(row.clone());
+        Ok(())
+    }
+
+    async fn keep_action(
+        &self,
+        principal_id: &PrincipalGenesis,
+        manifest: &Blake3Hash,
+        _token: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        state
+            .actions
+            .entry(principal_id.clone())
+            .or_default()
+            .insert(*manifest);
         Ok(())
     }
 

@@ -17,8 +17,8 @@ use crate::blob::{Blake3Hash, BlobStore};
 use crate::index::{IndexableCommit, Indexer, IndexerWrite};
 /// Discriminator embedded in every [`CommitManifest`]. Since manifests
 /// moved behind [`COMMIT_MANIFEST_PREFIX`] it no longer separates them from
-/// wire blobs; it survives as the shape of the legacy manifests
-/// [`StorageEngine::rebuild_index_from_manifests`] refuses.
+/// wire blobs; it survives as the shape of a manifest-shaped wire blob,
+/// which a rebuild quarantines.
 pub(super) const COMMIT_MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v1";
 
 /// Marks a blob as a [`CommitManifest`]: every stored manifest is these
@@ -47,20 +47,19 @@ pub const COMMIT_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/commit-manifest/v1\0
 /// the manifest is itself blob-store content, not a new index-only source of truth.
 ///
 /// Stored as [`COMMIT_MANIFEST_PREFIX`] followed by this struct's JSON.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct CommitManifest {
-    pub(super) kind: String,
-    pub(super) commit: IndexableCommit,
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CommitManifest {
+    pub kind: String,
+    pub commit: IndexableCommit,
     /// How the commit's blobs group into its bundle; required, so a
     /// manifest written before grouping was recorded is malformed rather
     /// than read as one transaction per coz.
-    pub(super) shape: Shape,
-    /// When this engine first stored the commit (Unix seconds; SPEC 15.9,
-    /// "I saw this at x time"), so a rebuild serves the time the commit
-    /// was seen, not the time of the rebuild. `None` in a manifest written
-    /// before it was recorded.
-    #[serde(default)]
-    pub(super) seen: Option<i64>,
+    pub shape: Shape,
+    /// When this engine first stored the commit (Unix seconds, at least 1;
+    /// SPEC 15.9, "I saw this at x time"), so a rebuild serves the time
+    /// the commit was seen, not the time of the rebuild. Required: a
+    /// manifest without it is malformed, never read as seen at the epoch.
+    pub seen: i64,
     /// The embedded principals the commit's signers were authorized
     /// through, each with the state of it this engine held at admission:
     /// this node's own statement of what it authenticated against (SPEC
@@ -72,16 +71,16 @@ pub(super) struct CommitManifest {
     /// objects is not readable by an earlier build: it quarantines them as
     /// unreplayable rather than judging them without their pin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) embedded: Vec<EmbeddedPin>,
+    pub embedded: Vec<EmbeddedPin>,
 }
 
 /// An embedded principal B at the state an admitted commit of A was
 /// judged against: `member` is the digest in A's Key Tree (B's PG or a PR
 /// it held), `b` the PR B had at admission, tagged `ALG:digest`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(super) struct EmbeddedPin {
-    pub(super) member: String,
-    pub(super) b: String,
+pub struct EmbeddedPin {
+    pub member: String,
+    pub b: String,
 }
 
 /// How a commit's blobs (`IndexableCommit::blob_hashes`, in bundle order)
@@ -89,9 +88,9 @@ pub(super) struct EmbeddedPin {
 /// each entry of `txs` is the coz count of one transaction (SPEC 4.6.2).
 /// The bundle's order is retained at ingest, never recovered (root U1).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(super) struct Shape {
-    pub(super) actions: usize,
-    pub(super) txs: Vec<usize>,
+pub struct Shape {
+    pub actions: usize,
+    pub txs: Vec<usize>,
 }
 
 impl Shape {
@@ -160,15 +159,15 @@ pub(super) const REVOKE_RECORD_V1_PREFIX: &[u8] = b"\0cyphr-storage/revoke-recor
 
 /// A naked revoke this node accepted, and when: the record of a key's
 /// death (SPEC 6.4).
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub(super) struct RevokeRecord {
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RevokeRecord {
     /// This node's Witness Receipt Timestamp of the revoke, Unix seconds:
     /// the key's cutoff (the spec author on #203: "honor it from the
     /// witness's own receipt time"). The node's own statement in its own
     /// store, not something the revoke's signature proves.
-    pub(super) wrt: i64,
+    pub wrt: i64,
     /// The verified `{pay, sig, key}` envelope as received.
-    pub(super) evidence: serde_json::Value,
+    pub evidence: serde_json::Value,
 }
 
 /// Marks a blob as a resync record: these bytes followed by the JSON of a
@@ -179,17 +178,17 @@ pub const RESYNC_RECORD_PREFIX: &[u8] = b"\0cyphr-storage/resync-record/v1\0";
 /// A resync PoP this engine accepted (SPEC 13, 15.8 item 2): the one
 /// record per asserted tip. The blob is the record (I1): the in-memory set
 /// of asserted PRs is rebuilt from these.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub(super) struct ResyncRecord {
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ResyncRecord {
     /// The canonical id of the principal whose tip the PoP asserts.
-    pub(super) principal_id: cyphr::PrincipalGenesis,
+    pub principal_id: cyphr::PrincipalGenesis,
     /// The asserted tip's PR: the coz's `id`.
-    pub(super) tip: String,
+    pub tip: String,
     /// The verified `{pay, sig}` coz as received.
-    pub(super) evidence: serde_json::Value,
+    pub evidence: serde_json::Value,
     /// The signer's key as the asserted state holds it, so a rebuild can
     /// re-check the signature without replaying to the tip.
-    pub(super) key: KeyEntry,
+    pub key: KeyEntry,
 }
 
 impl ResyncRecord {
@@ -216,18 +215,18 @@ pub const PIN_RECORD_PREFIX: &[u8] = b"\0cyphr-storage/pin-record/v1\0";
 /// time is: the signed statement names no URL, so the binding cannot
 /// follow from it. A forgetting is a record with no `pg`, since the blob
 /// store has no delete.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub(super) struct PinRecord {
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PinRecord {
     /// The URL, as the verifier was configured with it.
-    pub(super) url: String,
+    pub url: String,
     /// How many pin records the URL has had, this one included, from 1: a
     /// rebuild takes the greatest.
-    pub(super) seq: u64,
+    pub seq: u64,
     /// The principal the URL answered as; `None` once forgotten.
-    pub(super) pg: Option<cyphr::PrincipalGenesis>,
+    pub pg: Option<cyphr::PrincipalGenesis>,
     /// The verified statement the pin rests on, as received, base64url;
     /// empty for a forgetting.
-    pub(super) evidence: String,
+    pub evidence: String,
 }
 
 /// Marks a blob as a position record: these bytes followed by the JSON of
@@ -241,24 +240,35 @@ pub const POSITION_RECORD_PREFIX: &[u8] = b"\0cyphr-storage/position-record/v1\0
 /// the height or the tip changes; the date of a statement that moves
 /// neither is a row value alone, since blobs are never deleted and a
 /// record per statement would grow the store for ever.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub(super) struct PositionRecord {
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PositionRecord {
     /// The principal whose chain was verified.
-    pub(super) pg: cyphr::PrincipalGenesis,
+    pub pg: cyphr::PrincipalGenesis,
     /// How many position records the principal has had, this one included,
     /// from 1: a rebuild takes the greatest, since a verifier's heights
     /// are not promised to only rise.
-    pub(super) seq: u64,
+    pub seq: u64,
     /// The commits verified.
-    pub(super) height: u64,
+    pub height: u64,
     /// The Principal Root after commit `height - 1`, one digest per variant.
-    pub(super) tip: Vec<TaggedDigest>,
+    pub tip: Vec<TaggedDigest>,
     /// The newest statement `now` accepted when this record was written: a
     /// lower bound of the row's after a rebuild, which is safe.
-    pub(super) latest_now: i64,
+    pub latest_now: i64,
     /// The verified statement the move rests on, as received, base64url;
     /// empty when the replayed chain alone did.
-    pub(super) evidence: String,
+    pub evidence: String,
+}
+
+/// Marks a blob as the record of a spent invite: these bytes followed by
+/// the SHA-256 of the invite's token, raw. The record is a function of the
+/// token hash alone, so its blob address is too: whether an invite is
+/// spent is whether that blob is held, and no index names it.
+pub const SPENT_INVITE_PREFIX: &[u8] = b"\0cyphr-storage/spent-invite/v1\0";
+
+/// The bytes of the record that `token_hash` is spent.
+pub(super) fn spent_invite_record(token_hash: &[u8; 32]) -> Vec<u8> {
+    [SPENT_INVITE_PREFIX, token_hash].concat()
 }
 
 /// Discriminator of an [`ActionManifest`].
@@ -273,39 +283,188 @@ pub const ACTION_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/action-manifest/v1\0
 /// actions are recorded in DT, not chained (SPEC 4.8.1), so they form no
 /// commit and hold no chain position. Every replay records them once the
 /// commits are in, each judged at its own `now` (SPEC 6.5).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct ActionManifest {
-    pub(super) kind: String,
-    pub(super) principal_id: cyphr::PrincipalGenesis,
-    pub(super) blob_hashes: Vec<Blake3Hash>,
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ActionManifest {
+    pub kind: String,
+    pub principal_id: cyphr::PrincipalGenesis,
+    pub blob_hashes: Vec<Blake3Hash>,
     /// As on [`CommitManifest`]: the embedded principals the actions were
     /// judged through, absent (and the manifest byte-identical to one
     /// written before this field) when none was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) embedded: Vec<EmbeddedPin>,
+    pub embedded: Vec<EmbeddedPin>,
 }
 
-/// An accepted action-only bundle as the engine tracks it: a cache of its
-/// [`ActionManifest`] (I1).
-#[derive(Debug, Clone)]
-pub(super) struct StoredActions {
-    pub(super) manifest: Blake3Hash,
-    pub(super) blobs: Vec<Blake3Hash>,
-    pub(super) embedded: Vec<EmbeddedPin>,
+/// One kind of record the engine writes into the blob store beside the wire
+/// blobs, each behind its own prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RecordKind {
+    /// A chain commit's manifest ([`CommitManifest`]).
+    CommitManifest,
+    /// A retained rival's manifest ([`CommitManifest`] of the branch kind).
+    BranchManifest,
+    /// An accepted action-only bundle's manifest ([`ActionManifest`]).
+    ActionManifest,
+    /// A naked revoke ([`RevokeRecord`]).
+    Revoke,
+    /// A resync proof of possession ([`ResyncRecord`]).
+    Resync,
+    /// What a verifier URL was pinned to ([`PinRecord`]).
+    Pin,
+    /// How far a verifier verified a principal's chain ([`PositionRecord`]).
+    Position,
 }
 
-/// Whether `data` parses as the pre-keyspace manifest shape. Parsed, not
-/// searched: JSON lets any member name be spelled with escapes.
-pub(super) fn is_legacy_manifest(data: &[u8]) -> bool {
-    /// The pre-keyspace manifest's shape: a kind and a commit, whatever
-    /// else it carried (it predates the recorded transaction shape).
+impl RecordKind {
+    /// Every kind, in a fixed order.
+    pub const ALL: [Self; 7] = [
+        Self::CommitManifest,
+        Self::BranchManifest,
+        Self::ActionManifest,
+        Self::Revoke,
+        Self::Resync,
+        Self::Pin,
+        Self::Position,
+    ];
+
+    /// The bytes every blob of this kind begins with.
+    pub fn prefix(self) -> &'static [u8] {
+        match self {
+            Self::CommitManifest => COMMIT_MANIFEST_PREFIX,
+            Self::BranchManifest => BRANCH_MANIFEST_PREFIX,
+            Self::ActionManifest => ACTION_MANIFEST_PREFIX,
+            Self::Revoke => REVOKE_RECORD_PREFIX,
+            Self::Resync => RESYNC_RECORD_PREFIX,
+            Self::Pin => PIN_RECORD_PREFIX,
+            Self::Position => POSITION_RECORD_PREFIX,
+        }
+    }
+
+    /// The kind `blob` is, by its prefix; `None` for a blob that is none
+    /// of them (a wire blob, or a record of a version this build does not
+    /// know).
+    pub fn of(blob: &[u8]) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| blob.starts_with(k.prefix()))
+    }
+}
+
+/// A record of any kind, decoded.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Record {
+    /// See [`RecordKind::CommitManifest`].
+    CommitManifest(CommitManifest),
+    /// See [`RecordKind::BranchManifest`].
+    BranchManifest(CommitManifest),
+    /// See [`RecordKind::ActionManifest`].
+    ActionManifest(ActionManifest),
+    /// See [`RecordKind::Revoke`].
+    Revoke(RevokeRecord),
+    /// See [`RecordKind::Resync`].
+    Resync(ResyncRecord),
+    /// See [`RecordKind::Pin`].
+    Pin(PinRecord),
+    /// See [`RecordKind::Position`].
+    Position(PositionRecord),
+}
+
+impl Record {
+    /// The kind this record is.
+    pub fn kind(&self) -> RecordKind {
+        match self {
+            Self::CommitManifest(_) => RecordKind::CommitManifest,
+            Self::BranchManifest(_) => RecordKind::BranchManifest,
+            Self::ActionManifest(_) => RecordKind::ActionManifest,
+            Self::Revoke(_) => RecordKind::Revoke,
+            Self::Resync(_) => RecordKind::Resync,
+            Self::Pin(_) => RecordKind::Pin,
+            Self::Position(_) => RecordKind::Position,
+        }
+    }
+}
+
+/// The one decode of every kind: `blob`'s prefix must be `kind`'s, and
+/// what follows its JSON of `T`.
+///
+/// # Errors
+///
+/// [`EngineError::MalformedBlob`] for a blob of another kind, or whose JSON
+/// is not a `T`.
+pub(super) fn decode_as<T: serde::de::DeserializeOwned>(
+    kind: RecordKind,
+    blob: &[u8],
+) -> Result<T, EngineError> {
+    let json = blob
+        .strip_prefix(kind.prefix())
+        .ok_or_else(|| EngineError::MalformedBlob(format!("the blob is not a {kind:?} record")))?;
+    serde_json::from_slice(json)
+        .map_err(|e| EngineError::MalformedBlob(format!("{kind:?} record: {e}")))
+}
+
+/// The one encode of every kind: `kind`'s prefix, then `value`'s JSON.
+///
+/// # Errors
+///
+/// [`EngineError::MalformedBlob`] when `value` does not serialize.
+pub(super) fn encode_as<T: serde::Serialize>(
+    kind: RecordKind,
+    value: &T,
+) -> Result<Vec<u8>, EngineError> {
+    let mut bytes = kind.prefix().to_vec();
+    serde_json::to_writer(&mut bytes, value)
+        .map_err(|e| EngineError::MalformedBlob(format!("{kind:?} record serialize: {e}")))?;
+    Ok(bytes)
+}
+
+/// Decode `blob` as a record of `kind`.
+///
+/// # Errors
+///
+/// [`EngineError::MalformedBlob`] for a blob of another kind (every other
+/// kind's decoder refuses it) or one that does not parse.
+pub fn decode_record(kind: RecordKind, blob: &[u8]) -> Result<Record, EngineError> {
+    Ok(match kind {
+        RecordKind::CommitManifest => Record::CommitManifest(decode_as(kind, blob)?),
+        RecordKind::BranchManifest => Record::BranchManifest(decode_as(kind, blob)?),
+        RecordKind::ActionManifest => Record::ActionManifest(decode_as(kind, blob)?),
+        RecordKind::Revoke => Record::Revoke(decode_as(kind, blob)?),
+        RecordKind::Resync => Record::Resync(decode_as(kind, blob)?),
+        RecordKind::Pin => Record::Pin(decode_as(kind, blob)?),
+        RecordKind::Position => Record::Position(decode_as(kind, blob)?),
+    })
+}
+
+/// The stored form of `record`: decoding it as its kind gives the record
+/// back.
+///
+/// # Errors
+///
+/// [`EngineError::MalformedBlob`] when the record does not serialize.
+pub fn encode_record(record: &Record) -> Result<Vec<u8>, EngineError> {
+    let kind = record.kind();
+    match record {
+        Record::CommitManifest(r) | Record::BranchManifest(r) => encode_as(kind, r),
+        Record::ActionManifest(r) => encode_as(kind, r),
+        Record::Revoke(r) => encode_as(kind, r),
+        Record::Resync(r) => encode_as(kind, r),
+        Record::Pin(r) => encode_as(kind, r),
+        Record::Position(r) => encode_as(kind, r),
+    }
+}
+
+/// Whether `data` parses as a manifest's shape outside the manifest
+/// keyspace. Parsed, not searched: JSON lets any member name be spelled
+/// with escapes.
+pub(super) fn is_manifest_shaped(data: &[u8]) -> bool {
+    /// A kind and a commit, whatever else the blob carries.
     #[derive(serde::Deserialize)]
-    struct Legacy {
+    struct Shaped {
         kind: String,
         #[serde(rename = "commit")]
         _commit: IndexableCommit,
     }
-    serde_json::from_slice::<Legacy>(data).is_ok_and(|m| m.kind == COMMIT_MANIFEST_KIND)
+    serde_json::from_slice::<Shaped>(data).is_ok_and(|m| m.kind == COMMIT_MANIFEST_KIND)
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
@@ -319,6 +478,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         manifest: &CommitManifest,
     ) -> Result<Result<(), QuarantineReason>, EngineError> {
         let commit = &manifest.commit;
+        if let Err(why) = commit.primary() {
+            return Ok(Err(QuarantineReason::Malformed(format!(
+                "commit manifest {manifest_hash}: {why}"
+            ))));
+        }
         if manifest.shape.len() != commit.blob_hashes.len() {
             return Ok(Err(QuarantineReason::Malformed(format!(
                 "commit manifest {manifest_hash}: its shape groups a different number of blobs"

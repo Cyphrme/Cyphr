@@ -40,6 +40,18 @@ fn tagged_digest(seed: &str) -> String {
     )
 }
 
+/// The tagged digest derived from `seed`, typed.
+fn labelled(seed: &str) -> TaggedDigest {
+    tagged_digest(seed)
+        .parse()
+        .expect("a derived SHA-256 digest parses")
+}
+
+/// A well-formed digest spelling, typed.
+fn typed(text: &str) -> TaggedDigest {
+    text.parse().expect("a labelled digest")
+}
+
 /// Build a test commit of the principal `name` for indexing.
 pub fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
     let principal_id = &pid(name);
@@ -49,13 +61,13 @@ pub fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
 
     IndexableCommit {
         principal_id: principal_id.clone(),
-        commit_ids: vec![format!("SHA-256:commit-{name}-{seq}")],
+        commit_ids: vec![labelled(&format!("commit-{name}-{seq}"))],
         sequence: seq,
         pre: None,
-        prs: vec![tagged_digest(&format!("pr-{name}-{seq}"))],
-        srs: vec![format!("SHA-256:sr-{name}-{seq}")],
-        ars: vec![format!("SHA-256:ar-{name}-{seq}")],
-        crs: vec![format!("SHA-256:cr-{name}-{seq}")],
+        prs: vec![labelled(&format!("pr-{name}-{seq}"))],
+        srs: vec![labelled(&format!("sr-{name}-{seq}"))],
+        ars: vec![labelled(&format!("ar-{name}-{seq}"))],
+        crs: vec![labelled(&format!("cr-{name}-{seq}"))],
         blob_hashes: vec![blob_hash],
         cozies: vec![IndexableCoz {
             blob_hash,
@@ -89,9 +101,15 @@ pub async fn index_commit_and_get_tip<I: Indexer + IndexerWrite>(indexer: &I) {
 
     assert_eq!(tip.principal_id, pid("alice"));
     assert_eq!(tip.pr, tagged_digest("pr-alice-0"));
-    assert_eq!(tip.sr.as_deref(), Some("SHA-256:sr-alice-0"));
-    assert_eq!(tip.ar.as_deref(), Some("SHA-256:ar-alice-0"));
-    assert_eq!(tip.commit_id, "SHA-256:commit-alice-0");
+    assert_eq!(
+        tip.sr.as_deref(),
+        Some(labelled("sr-alice-0").to_string().as_str())
+    );
+    assert_eq!(
+        tip.ar.as_deref(),
+        Some(labelled("ar-alice-0").to_string().as_str())
+    );
+    assert_eq!(tip.commit_id, labelled("commit-alice-0").to_string());
     assert_eq!(tip.commit_count, 1);
     assert_eq!(tip.last_updated, 1000);
 }
@@ -262,7 +280,7 @@ pub async fn resolve_digest_returns_indexed_position<I: Indexer + IndexerWrite>(
         .expect("parse tagged digest");
 
     let mut commit = make_commit("alice", 2, 3000);
-    commit.prs = vec![real_pr.to_string()];
+    commit.prs = vec![real_pr.clone()];
 
     indexer
         .index_commit(&commit, &DeriveToken::for_conformance_tests())
@@ -755,10 +773,10 @@ pub async fn digest_conflict_same_principal_repeat_is_allowed<I: Indexer + Index
     let a = "alice-id";
     let sr = format!("SHA-256:{}", "C".repeat(42) + "A");
     let mut first = make_commit(a, 0, 1000);
-    first.srs = vec![sr.clone()];
+    first.srs = vec![typed(&sr)];
     indexer.index_commit(&first, &token).await.unwrap();
     let mut next = make_commit(a, 1, 2000);
-    next.srs = vec![sr.clone()];
+    next.srs = vec![typed(&sr)];
     indexer.index_commit(&next, &token).await.expect("repeat");
     let digest: TaggedDigest = sr.parse().unwrap();
     let e = indexer.resolve_digest(&digest).await.unwrap().unwrap();
@@ -777,8 +795,8 @@ fn sharing_commit(id: &str, czd: &str, blob_seed: u8, sr: &str) -> IndexableComm
     c.blob_hashes = vec![blob];
     c.cozies[0].blob_hash = blob;
     c.cozies[0].czd = czd.to_string();
-    c.srs = vec![sr.to_string()];
-    c.ars = vec![sr.to_string()];
+    c.srs = vec![typed(sr)];
+    c.ars = vec![typed(sr)];
     c
 }
 
@@ -867,7 +885,7 @@ pub async fn index_commit_idempotency_is_keyed_by_chain_position<I: Indexer + In
     let token = DeriveToken::for_conformance_tests();
     let first = make_commit("alice", 0, 1000);
     let mut rival = make_commit("alice", 0, 2000);
-    rival.commit_ids = vec!["SHA-256:commit-rival".to_string()];
+    rival.commit_ids = vec![labelled("commit-rival")];
     indexer.index_commit(&first, &token).await.unwrap();
     indexer
         .index_commit(&first, &token)
@@ -884,7 +902,7 @@ pub async fn index_commit_idempotency_is_keyed_by_chain_position<I: Indexer + In
         .await
         .unwrap();
     assert_eq!(chain.len(), 1, "one chain position, one entry: {chain:?}");
-    assert_eq!(chain[0].commit_id, "SHA-256:commit-alice-0");
+    assert_eq!(chain[0].commit_id, labelled("commit-alice-0").to_string());
     let tip = indexer.get_tip(&pid("alice")).await.unwrap().unwrap();
     assert_eq!(tip.commit_count, 1);
     assert_eq!(tip.last_updated, 1000, "a rival position moved the tip");
@@ -893,7 +911,7 @@ pub async fn index_commit_idempotency_is_keyed_by_chain_position<I: Indexer + In
 /// A commit of `id` at `seq` whose state root is the shared `sr`.
 fn state_root_commit(id: &str, seq: u64, sr: &str) -> IndexableCommit {
     let mut c = make_commit(id, seq, 1000 + seq as i64);
-    c.srs = vec![sr.to_string()];
+    c.srs = vec![typed(sr)];
     c
 }
 
@@ -949,7 +967,7 @@ pub async fn replace_chain_from_repoints_the_chain<I: Indexer + IndexerWrite>(in
         state_root_commit("alice", 1, &sr),
         make_commit("alice", 2, 1002),
     ];
-    held[2].prs = vec![gone.clone()];
+    held[2].prs = vec![typed(&gone)];
     for c in &held {
         indexer.index_commit(c, &token).await.unwrap();
     }
@@ -994,15 +1012,15 @@ pub async fn replace_chain_from_repoints_the_chain<I: Indexer + IndexerWrite>(in
     assert_eq!(
         ids,
         [
-            "SHA-256:commit-alice-0",
-            "SHA-256:commit-alice-rival-1",
-            "SHA-256:commit-alice-rival-2"
+            labelled("commit-alice-0").to_string(),
+            labelled("commit-alice-rival-1").to_string(),
+            labelled("commit-alice-rival-2").to_string()
         ]
     );
     let tip = indexer.get_tip(&pid("alice")).await.unwrap().unwrap();
     assert_eq!(
-        (tip.commit_id.as_str(), tip.commit_count, tip.last_updated),
-        ("SHA-256:commit-alice-rival-2", 3, 2002)
+        (tip.commit_id, tip.commit_count, tip.last_updated),
+        (labelled("commit-alice-rival-2").to_string(), 3, 2002)
     );
     let gone: TaggedDigest = gone.parse().unwrap();
     assert!(
@@ -1145,7 +1163,7 @@ fn branch_row(name: &str, sequence: u64) -> BranchRow {
         pr: digest("pr"),
         signed: vec![death_tmb(1)],
         signer: death_tmb(1),
-        seen: Some(1000 + sequence as i64),
+        seen: 1000 + sequence as i64,
         blobs: vec![crate::blob::Blake3Hash::from_bytes(
             *blake3::hash(name.as_bytes()).as_bytes(),
         )],
@@ -1221,6 +1239,28 @@ pub async fn resyncs_are_kept_per_principal_and_asserted_root<I: Indexer + Index
 
     fresh.clear(&token).await.expect("clear");
     assert!(fresh.resyncs(&alice).await.expect("rows").is_empty());
+}
+
+/// Action manifests are kept per principal, once each, and `clear` empties
+/// them.
+pub async fn actions_are_kept_per_principal_once_each<I: Indexer + IndexerWrite>(fresh: &I) {
+    let token = DeriveToken::for_conformance_tests();
+    let (alice, bob) = (pid("alice"), pid("bob"));
+    let (a, b) = (death_record(1), death_record(2));
+    for (pg, m) in [(&alice, &a), (&alice, &b), (&bob, &a)] {
+        fresh.keep_action(pg, m, &token).await.expect("keep");
+    }
+    fresh.keep_action(&alice, &a, &token).await.expect("again");
+    let mut held = fresh.actions(&alice).await.expect("rows");
+    held.sort_by_key(|h| *h.as_bytes());
+    let mut want = vec![a, b];
+    want.sort_by_key(|h| *h.as_bytes());
+    assert_eq!(held, want, "each manifest once");
+    assert_eq!(fresh.actions(&bob).await.expect("rows"), vec![a]);
+    assert!(fresh.actions(&pid("carol")).await.expect("rows").is_empty());
+
+    fresh.clear(&token).await.expect("clear");
+    assert!(fresh.actions(&alice).await.expect("rows").is_empty());
 }
 
 /// Pins are held per URL and positions per principal, each the last row
@@ -1335,5 +1375,6 @@ pub async fn run_all<I: Indexer + IndexerWrite, G>(fresh: impl Fn() -> (I, G)) {
     paging_is_independent_of_the_page_size(&fresh().0, 7, 3).await;
     branches_are_kept_per_principal_and_dropped_by_id(&fresh().0).await;
     resyncs_are_kept_per_principal_and_asserted_root(&fresh().0).await;
+    actions_are_kept_per_principal_once_each(&fresh().0).await;
     pins_and_positions_are_held_as_last_written(&fresh().0).await;
 }

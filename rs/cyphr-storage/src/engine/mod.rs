@@ -18,9 +18,11 @@
 //! - [`StorageEngine::ingest_commit`] — store blobs, build index entry
 
 mod branches;
+mod ceiling;
 mod death;
 mod error;
 mod ingest;
+mod invites;
 mod kept;
 mod read;
 mod rebuild;
@@ -35,6 +37,7 @@ pub use branches::{
     ForkView, HeldHead, PatchBranch, Recovery, Review,
 };
 use branches::{BranchStore, PairKept, Retained, held_of, in_error, stays_errored};
+use ceiling::Ceiling;
 use cyphr::PrincipalGenesis;
 pub use cyphr::fork::{Assessment, Consensus, Contest, ForkPoint};
 use cyphr::fork::{Held, assessed_from, assessment};
@@ -45,10 +48,11 @@ pub use death::{HeldRevoke, RevokeOffer};
 use death::{self_revoked_keys, thumbprint_of, verify_revoke};
 pub use error::EngineError;
 pub use ingest::{
-    BundleAnswer, CommittedTip, IngestResult, PulledAnswers, PulledOffer, ResyncOffer,
+    BundleAnswer, CommittedTip, IngestResult, MAX_ACTION_BYTES, PulledAnswers, PulledOffer,
+    ResyncOffer,
 };
 use ingest::{
-    Durability, PrincipalLocks, StagedBuild, canonical_bundle, disclosed_genesis,
+    Durability, LockKey, PrincipalLocks, StagedBuild, canonical_bundle, disclosed_genesis,
     no_disclosed_genesis, record_key,
 };
 pub use kept::AtTip;
@@ -57,17 +61,18 @@ use kept::{
     Verified, VerifiedFuture,
 };
 use read::{
-    ActionBundle, ActionHistory, ActionStore, EMBED_DEPTH, HeldCache, HeldRead, HeldTips, NoTips,
-    PinSource, Signed, StoredChain, action_bundle, bundle_czds, replay_first, replay_order,
-    signed_of,
+    ActionBundle, ActionHistory, EMBED_DEPTH, HeldCache, HeldRead, HeldTips, NoTips, PinSource,
+    Signed, StoredChain, action_bundle, bundle_czds, replay_first, replay_order, signed_of,
 };
 pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry};
 use rebuild::HealGate;
 pub use rebuild::{QuarantineReason, QuarantinedManifest, RebuildReport};
 use records::*;
 pub use records::{
-    ACTION_MANIFEST_PREFIX, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX, PIN_RECORD_PREFIX,
-    POSITION_RECORD_PREFIX, RESYNC_RECORD_PREFIX, REVOKE_RECORD_PREFIX,
+    ACTION_MANIFEST_PREFIX, ActionManifest, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX,
+    CommitManifest, EmbeddedPin, PIN_RECORD_PREFIX, POSITION_RECORD_PREFIX, PinRecord,
+    PositionRecord, RESYNC_RECORD_PREFIX, REVOKE_RECORD_PREFIX, Record, RecordKind, ResyncRecord,
+    RevokeRecord, SPENT_INVITE_PREFIX, Shape, decode_record, encode_record,
 };
 use resync::Asserted;
 pub use resync::{HeldResync, ResyncReceipt};
@@ -109,10 +114,35 @@ fn commit_signer(commit: &IndexableCommit) -> Result<coz::Thumbprint, EngineErro
     .ok_or_else(|| {
         EngineError::MalformedBlob(format!(
             "commit {} has no closing commit/create coz",
-            commit.commit_ids.first().map_or("", String::as_str)
+            commit
+                .commit_ids
+                .first()
+                .map_or_else(String::new, ToString::to_string)
         ))
     })?;
     thumbprint_of(tmb)
+}
+
+/// Why a [`LogFactory`] could not do what it was asked.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum LogError {
+    /// The record of a principal's current generation could not be read,
+    /// written, or is not a generation.
+    #[error("log generation record: {0}")]
+    Record(String),
+    /// A log could not be opened.
+    #[error("opening a log: {0}")]
+    Open(String),
+    /// An older generation of a log could not be retired.
+    #[error("retiring a log: {0}")]
+    Retire(String),
+}
+
+impl From<LogError> for EngineError {
+    fn from(e: LogError) -> Self {
+        Self::Storage(e.to_string())
+    }
 }
 
 /// Opens each principal's commit log (its EML, a cache of its canonical
@@ -128,8 +158,8 @@ pub trait LogFactory<S>: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Why the record cannot be read.
-    fn generation(&self, principal_id: &PrincipalGenesis) -> Result<u64, String>;
+    /// [`LogError::Record`]: why the record cannot be read.
+    fn generation(&self, principal_id: &PrincipalGenesis) -> Result<u64, LogError>;
 
     /// Open generation `generation` of `principal_id`'s log, independent
     /// of every other principal's and generation's. A generation above the
@@ -137,16 +167,21 @@ pub trait LogFactory<S>: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Why the log cannot be opened.
-    fn open(&self, principal_id: &PrincipalGenesis, generation: u64) -> Result<S, String>;
+    /// [`LogError::Open`]: why the log cannot be opened.
+    fn open(&self, principal_id: &PrincipalGenesis, generation: u64) -> Result<S, LogError>;
 
     /// Make `generation` the current generation of `principal_id`'s log,
     /// retiring the older ones.
     ///
     /// # Errors
     ///
-    /// Why the record cannot be written.
-    fn retire_below(&self, principal_id: &PrincipalGenesis, generation: u64) -> Result<(), String>;
+    /// [`LogError::Record`]: why the record cannot be written, or [`LogError::Retire`] an older
+    /// generation cannot be dropped.
+    fn retire_below(
+        &self,
+        principal_id: &PrincipalGenesis,
+        generation: u64,
+    ) -> Result<(), LogError>;
 
     /// Whether a log outlives the principal that wrote it, so that opening
     /// it again finds the leaves it was given. Only then can a kept
@@ -163,7 +198,7 @@ pub trait LogFactory<S>: Send + Sync {
 pub struct MemoryLogs;
 
 impl LogFactory<cyphr::eml::MemoryStorage> for MemoryLogs {
-    fn generation(&self, _principal_id: &PrincipalGenesis) -> Result<u64, String> {
+    fn generation(&self, _principal_id: &PrincipalGenesis) -> Result<u64, LogError> {
         Ok(0)
     }
 
@@ -171,7 +206,7 @@ impl LogFactory<cyphr::eml::MemoryStorage> for MemoryLogs {
         &self,
         _principal_id: &PrincipalGenesis,
         _generation: u64,
-    ) -> Result<cyphr::eml::MemoryStorage, String> {
+    ) -> Result<cyphr::eml::MemoryStorage, LogError> {
         Ok(cyphr::eml::MemoryStorage::new())
     }
 
@@ -179,7 +214,7 @@ impl LogFactory<cyphr::eml::MemoryStorage> for MemoryLogs {
         &self,
         _principal_id: &PrincipalGenesis,
         _generation: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), LogError> {
         Ok(())
     }
 
@@ -237,10 +272,6 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// Retained non-canonical branches and the fork reads kept between
     /// uses.
     branches: BranchStore,
-    /// Accepted action-only bundles per principal id: a cache of the action
-    /// manifests in the blob store (I1), filled by the rebuild scan and by
-    /// ingest.
-    actions: ActionStore,
     /// Each principal's verified state between its uses ([`Kept`]), and
     /// whether every use is checked against a cold replay
     /// ([`Self::with_kept_shadow`]).
@@ -253,8 +284,10 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// Bytes the blob store holds, as this engine counts them: set by the
     /// rebuild scan, grown by each new blob it writes.
     stored_bytes: std::sync::atomic::AtomicU64,
-    /// The most bytes a write may leave stored; `None` is no ceiling.
-    storage_ceiling: Option<u64>,
+    /// The most bytes a write may leave stored; none by default.
+    ceiling: Ceiling,
+    /// The engine's source of the time it receives a write ([`Self::with_clock`]).
+    clock: cyphr::principal::Clock,
     /// The four roots at each commit this engine admitted or derived,
     /// by principal id and commit id: a commit's roots depend on its
     /// history alone, so an entry is exact for the commit that names it.
@@ -309,7 +342,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             principal_locks: PrincipalLocks::new(),
             healed: HealGate::new(),
             branches: BranchStore::new(DEFAULT_KEPT_CAPACITY),
-            actions: ActionStore::new(),
             kept: KeptStates::new(
                 if logs_durable {
                     DEFAULT_KEPT_CAPACITY
@@ -321,7 +353,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             logs_durable,
             counters: Counters::default(),
             stored_bytes: std::sync::atomic::AtomicU64::new(0),
-            storage_ceiling: None,
+            ceiling: Ceiling::default(),
+            clock: cyphr::principal::system_clock,
             roots_at: BoundedCache::new(ROOTS_MEMO_CAPACITY),
             states: BoundedCache::new(DEFAULT_KEPT_CAPACITY),
             durability: Durability::new(),
@@ -335,14 +368,75 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// overshoot it by what they add together.
     #[must_use]
     pub fn with_storage_ceiling(mut self, ceiling: Option<u64>) -> Self {
-        self.storage_ceiling = ceiling;
+        self.ceiling.set_fixed(ceiling);
         self
+    }
+
+    /// Refuse a write that would take the stored bytes past `fraction`
+    /// (0 through 1) of the filesystem holding `dir`, the data directory.
+    /// The filesystem's size is read now and again every `every_writes`
+    /// writes. A fixed ceiling ([`Self::with_storage_ceiling`]) overrides
+    /// it, whichever is set first. Otherwise as
+    /// [`Self::with_storage_ceiling`].
+    #[must_use]
+    pub fn with_fraction_ceiling(
+        mut self,
+        dir: &std::path::Path,
+        fraction: f64,
+        every_writes: u32,
+    ) -> Self {
+        self.ceiling.set_fraction(dir, fraction, every_writes);
+        self
+    }
+
+    /// The ceiling in force as last read, in bytes; `None` for no ceiling.
+    pub fn ceiling_bytes(&self) -> Option<u64> {
+        self.ceiling.bytes()
+    }
+
+    /// How often the engine has read the filesystem for a fraction
+    /// ceiling.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn filesystem_reads(&self) -> u64 {
+        self.ceiling.reads()
+    }
+
+    /// Read the time a write is received from `clock` instead of the system
+    /// clock. A write when it reads below 1 is refused
+    /// ([`Self::receipt_time`]).
+    #[must_use]
+    pub fn with_clock(mut self, clock: cyphr::principal::Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// When a write received now was first seen (Unix seconds): what the
+    /// manifest records as `seen` and a self-revoke takes as its cutoff.
+    ///
+    /// # Errors
+    ///
+    /// [`cyphr::Error::TimestampPast`] when the clock reads below 1, as the
+    /// core refuses such a `now`: a receipt at the epoch would make a
+    /// key's cutoff the epoch.
+    pub(super) fn receipt_time(&self) -> Result<i64, EngineError> {
+        match (self.clock)() {
+            now if now < 1 => Err(EngineError::Protocol(cyphr::Error::TimestampPast)),
+            now => Ok(now),
+        }
     }
 
     /// [`Self::with_storage_ceiling`] on an engine already built.
     #[cfg(any(test, feature = "test-utils"))]
     pub fn set_storage_ceiling(&mut self, ceiling: Option<u64>) {
-        self.storage_ceiling = ceiling;
+        self.ceiling.set_fixed(ceiling);
+    }
+
+    /// How many action bundles the engine holds in memory: none, since
+    /// data actions are read from storage, so this stays 0 whatever has
+    /// been accepted.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn action_cache_len(&self) -> usize {
+        0
     }
 
     /// Bytes the blob store holds, as this engine counts them.
@@ -354,7 +448,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// pass the ceiling. An upper bound: a blob already held adds nothing,
     /// which this does not credit.
     pub(super) fn ensure_room(&self, incoming: u64) -> Result<(), EngineError> {
-        let Some(ceiling) = self.storage_ceiling else {
+        let Some(ceiling) = self.ceiling.for_write()? else {
             return Ok(());
         };
         let stored = self.stored_bytes();
@@ -598,21 +692,31 @@ fn variant_ids(
         .collect()
 }
 
-/// Format all variants of a [`MultihashDigest`] as tagged digest strings (`"alg:base64url"`).
+/// Every variant of a [`MultihashDigest`] as a tagged digest.
+fn multihash_all(mh: &cyphr::multihash::MultihashDigest) -> Result<Vec<TaggedDigest>, EngineError> {
+    mh.algorithms().map(|alg| Ok(mh.tagged(alg)?)).collect()
+}
+
+/// [`multihash_all`] for a root that may be absent: an absent root has no
+/// variants, which readers treat as "no such root".
+fn multihash_opt(
+    mh: Option<&cyphr::multihash::MultihashDigest>,
+) -> Result<Vec<TaggedDigest>, EngineError> {
+    mh.map_or_else(|| Ok(Vec::new()), multihash_all)
+}
+
+/// [`multihash_all`] as the `"alg:base64url"` strings the index tips hold.
 fn format_multihash_all(
     mh: &cyphr::multihash::MultihashDigest,
 ) -> Result<Vec<String>, EngineError> {
-    mh.algorithms()
-        .map(|alg| Ok(mh.tagged(alg)?.to_string()))
-        .collect()
+    Ok(multihash_all(mh)?.iter().map(ToString::to_string).collect())
 }
 
-/// [`format_multihash_all`] for a root that may be absent: an absent root
-/// formats to no variants, which readers treat as "no such root".
+/// [`multihash_opt`] as strings.
 fn format_multihash_opt(
     mh: Option<&cyphr::multihash::MultihashDigest>,
 ) -> Result<Vec<String>, EngineError> {
-    mh.map_or_else(|| Ok(Vec::new()), format_multihash_all)
+    Ok(multihash_opt(mh)?.iter().map(ToString::to_string).collect())
 }
 
 #[cfg(test)]
