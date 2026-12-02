@@ -6,9 +6,6 @@
 //! constants below, predicate unchanged):
 //!
 //! - JSON documents carry a top-level integer `v`.
-//! - A dedicated fjall store (the admission spent set) records its version in the keyspace
-//!   [`META_KEYSPACE`] under [`VERSION_KEY`] as decimal text, written when the store is first
-//!   opened.
 //! - An absent `v` (a sidecar or store from before versions) means v1: it loads, and is written
 //!   back with `v` (`1`). A signing-key file with no `v` is refused, never rewritten. Any other
 //!   unknown `v` is refused.
@@ -23,18 +20,12 @@
 //! serving `v=99`) is the T0 `version-check` probe plus `s10_hostile`.
 
 use std::path::Path;
-use std::sync::Arc;
 
-use cyphr_server::admission::{AdmissionError, ResidentProbe, layer};
 use cyphr_server::auth::principal::{ServerPrincipal, ServerPrincipalError};
 use cyphr_server::auth::{AuthError, ServerIdentity};
-use cyphr_server::config::AdmissionConfig;
-use fjall::{Database, KeyspaceCreateOptions, PersistMode};
 
 mod common;
 
-const META_KEYSPACE: &str = "meta";
-const VERSION_KEY: &str = "format-version";
 /// Versions no build knows: the floor and a far-future one.
 const UNKNOWN: [u64; 2] = [0, 99];
 
@@ -61,26 +52,6 @@ fn set_v(path: &Path, v: u64) {
 fn stamped_v(path: &Path) -> Option<u64> {
     let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     doc["v"].as_u64()
-}
-
-/// The version recorded in a store's meta keyspace, if any.
-fn stored_version(dir: &Path) -> Option<String> {
-    let db = Database::builder(dir).open().expect("raw open");
-    let meta = db
-        .keyspace(META_KEYSPACE, KeyspaceCreateOptions::default)
-        .expect("meta");
-    meta.get(VERSION_KEY)
-        .expect("read")
-        .map(|v| String::from_utf8_lossy(&v).into_owned())
-}
-
-fn restamp(dir: &Path, v: u64) {
-    let db = Database::builder(dir).open().expect("raw open");
-    let meta = db
-        .keyspace(META_KEYSPACE, KeyspaceCreateOptions::default)
-        .expect("meta");
-    meta.insert(VERSION_KEY, v.to_string()).expect("write");
-    db.persist(PersistMode::SyncAll).expect("persist");
 }
 
 // ---- envelope ----------------------------------------------------------
@@ -142,62 +113,7 @@ async fn version_server_principal_sidecar_unknown_is_refused() {
     }
 }
 
-// ---- admission spent set -----------------------------------------------
-
-fn open_spent_set(
-    record: &Path,
-    tokens: &Path,
-) -> Result<(), cyphr_server::admission::AdmissionError> {
-    let resident: ResidentProbe = Arc::new(|_| Box::pin(async { false }));
-    let cfg = AdmissionConfig::Invite {
-        tokens_path: tokens.to_path_buf(),
-    };
-    layer(
-        &cfg,
-        record,
-        resident,
-        1 << 20,
-        &cyphr_server::metrics::HealthProbe::new(record),
-    )
-    .map(|_| ())
-}
-
-/// Claim: the invite spent set records its format version and refuses a
-/// store of another version, named: a mis-decoded spent set would let a
-/// consumed single-use token be spent again. Turns red on a store that
-/// stamps nothing, or one that ignores the stamp.
-#[test]
-fn version_spent_set_unknown_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let (record, tokens) = (dir.path().join("record"), dir.path().join("tokens"));
-    std::fs::create_dir_all(&record).unwrap();
-    std::fs::write(&tokens, format!("{}\n", "a".repeat(64))).unwrap();
-    open_spent_set(&record, &tokens).expect("fresh open");
-    let store = record.join("admission");
-    assert!(
-        stored_version(&store).is_some(),
-        "a fresh spent set must record its version"
-    );
-    open_spent_set(&record, &tokens).expect("the current version reopens");
-    for unknown in UNKNOWN {
-        restamp(&store, unknown);
-        let err = open_spent_set(&record, &tokens)
-            .err()
-            .unwrap_or_else(|| panic!("spent set v={unknown} was accepted"));
-        assert_unsupported!(err, AdmissionError, "spent set", unknown);
-    }
-}
-
 // ---- absent `v` means v1 -------------------------------------------------
-
-fn unstamp(dir: &Path) {
-    let db = Database::builder(dir).open().expect("raw open");
-    let meta = db
-        .keyspace(META_KEYSPACE, KeyspaceCreateOptions::default)
-        .expect("meta");
-    meta.remove(VERSION_KEY).expect("remove");
-    db.persist(PersistMode::SyncAll).expect("persist");
-}
 
 fn unstamp_json(path: &Path) {
     let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -251,19 +167,4 @@ async fn version_server_principal_sidecar_absent_is_v1_and_written_back() {
         Some(1),
         "the sidecar must be written back with v=1"
     );
-}
-
-/// Claim: a spent set from before versions loads as v1 and is stamped on
-/// open. Turns red on an `open` that stamps nothing, or one that refuses it.
-#[test]
-fn version_spent_set_absent_is_v1() {
-    let dir = tempfile::tempdir().unwrap();
-    let (record, tokens) = (dir.path().join("record"), dir.path().join("tokens"));
-    std::fs::create_dir_all(&record).unwrap();
-    std::fs::write(&tokens, format!("{}\n", "a".repeat(64))).unwrap();
-    open_spent_set(&record, &tokens).expect("fresh open");
-    let store = record.join("admission");
-    unstamp(&store);
-    open_spent_set(&record, &tokens).expect("an absent version loads as v1");
-    assert_eq!(stored_version(&store).as_deref(), Some("1"));
 }

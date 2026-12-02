@@ -12,7 +12,6 @@
 //! │   ├── blobs/                  (+ every principal's EML commit-tree
 //! │   │                            keyspaces -- record, not derived: see
 //! │   │                            Decision 6)
-//! │   ├── admission/
 //! │   └── server-principal.json
 //! └── index/                  what the server works out; the sole
 //!                             derived-class member; the only directory an
@@ -131,15 +130,9 @@ async fn get_bytes(app: axum::Router, uri: &str) -> (StatusCode, Vec<u8>) {
 // ========================================================================
 
 /// A fresh keyed boot under `policy = "invite"` must create exactly
-/// `record/{blobs,admission,server-principal.json}` plus
-/// `index/`, and nothing else, at either level of the data directory.
-///
-/// Every one of the three stores under `record/` is only created by a
-/// distinct construction site (`AppState::new` for `blobs`;
-/// `admission::layer`, wired only inside `build_app_router`, for
-/// `admission` -- and only under the invite policy; `ServerPrincipal::
-/// bootstrap` for `server-principal.json`), so this test exercises the
-/// full startup sequence, not just `AppState::new`.
+/// `record/{blobs,server-principal.json}` plus `index/`, and nothing else, at
+/// either level of the data directory. Admission keeps no store of its own
+/// (spent invites are the engine's records).
 #[tokio::test]
 async fn fresh_boot_creates_exact_record_and_index_tree() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -156,8 +149,8 @@ async fn fresh_boot_creates_exact_record_and_index_tree() {
     };
 
     let state = boot(config, true).await;
-    // `admission::layer` (and therefore `record/admission`, under the
-    // invite policy) is composed only here, never in `AppState::new`.
+    // Admission is composed only here, never in `AppState::new`; it keeps no
+    // store of its own, so it adds nothing to `record/`.
     let _app = build_app_router(state.clone()).expect("failed to build app router");
 
     let top_level = read_dir_names(&data_dir);
@@ -171,23 +164,21 @@ async fn fresh_boot_creates_exact_record_and_index_tree() {
 
     let record_dir = data_dir.join("record");
     let record_entries = read_dir_names(&record_dir);
-    let expected_record_entries: BTreeSet<String> = ["blobs", "admission", "server-principal.json"]
+    let expected_record_entries: BTreeSet<String> = ["blobs", "server-principal.json"]
         .iter()
         .map(|s| s.to_string())
         .collect();
     assert_eq!(
         record_entries, expected_record_entries,
-        "record/ must hold exactly the three told stores (ADR-0002 Decision 1), got: \
+        "record/ must hold exactly the two told stores (ADR-0002 Decision 1), got: \
          {record_entries:?}"
     );
 
-    for name in ["blobs", "admission"] {
-        let p = record_dir.join(name);
-        assert!(
-            p.is_dir(),
-            "record/{name} must be a directory (its own fjall database), got {p:?}"
-        );
-    }
+    let blobs = record_dir.join("blobs");
+    assert!(
+        blobs.is_dir(),
+        "record/blobs must be a directory (its own fjall database), got {blobs:?}"
+    );
     assert!(
         record_dir.join("server-principal.json").is_file(),
         "record/server-principal.json must be a plain file, matching the genesis-record sidecar \
