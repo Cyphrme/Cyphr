@@ -38,6 +38,9 @@ pub enum PeerError {
         peer: String,
         /// The HTTP status: 422, or 401/403 for a key the peer will not take.
         status: u16,
+        /// The peer's machine-readable refusal kind, to match on instead of
+        /// its message.
+        kind: Option<String>,
         /// The peer's own error text.
         message: String,
     },
@@ -411,9 +414,14 @@ impl Peer {
         let peer = peer.to_owned();
         match err {
             ConnectError::NonSuccess(status) => PeerError::Status { peer, status },
-            ConnectError::Refused { status, message } => PeerError::Refused {
+            ConnectError::Refused {
+                status,
+                kind,
+                message,
+            } => PeerError::Refused {
                 peer,
                 status,
+                kind,
                 message,
             },
             ConnectError::TooLarge { limit } => PeerError::TooLarge { peer, limit },

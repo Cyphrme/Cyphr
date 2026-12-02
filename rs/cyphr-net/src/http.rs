@@ -179,12 +179,16 @@ impl Connector for HttpConnector {
                 }
                 body.extend_from_slice(&chunk);
             }
-            let message = serde_json::from_slice::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|v| v["payload"]["error"].as_str().map(str::to_owned));
-            return Err(match message {
+            let envelope = serde_json::from_slice::<serde_json::Value>(&body).ok();
+            let text = |field: &str| {
+                envelope
+                    .as_ref()
+                    .and_then(|v| v["payload"][field].as_str().map(str::to_owned))
+            };
+            return Err(match text("error") {
                 Some(message) => ConnectError::Refused {
                     status: status.as_u16(),
+                    kind: text("kind"),
                     message,
                 },
                 None => ConnectError::NonSuccess(status.as_u16()),

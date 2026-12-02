@@ -23,6 +23,9 @@ use crate::keystore::KeyBackend;
 use crate::net::{Peer, PeerError, PeerHistory};
 use crate::{Cli, Error, OutputFormat};
 
+/// The `kind` a server gives the refusal of a commit it already holds.
+const COZ_REUSE: &str = "coz_reuse";
+
 fn emit(cli: &Cli, value: &Value, table: impl FnOnce()) -> crate::Result<()> {
     match cli.format {
         OutputFormat::Json => outln!("{}", serde_json::to_string_pretty(value)?),
@@ -215,8 +218,8 @@ pub fn push(
                 // held (COZ_REUSE), and a commit above it is kept as a
                 // rival, or refused by the caps or the Error state (409,
                 // 423), so the next one goes with this as its `parent`.
-                Err(PeerError::Refused { message, .. })
-                    if forking.is_some() && message.contains("COZ_REUSE") => {},
+                Err(PeerError::Refused { kind, .. })
+                    if forking.is_some() && kind.as_deref() == Some(COZ_REUSE) => {},
                 // A pair the peer answers 409 is kept as a fork there.
                 Err(PeerError::Stale { .. }) if forking.is_some() && offered_pair => {},
                 Err(PeerError::Stale { .. }) if forking.is_some() && i + 1 < local.len() => {
@@ -253,8 +256,8 @@ pub fn push(
                 // The peer took this commit from another peer (gossip) between
                 // the tip read and the send, so it already holds it: the
                 // push's goal is met, and the next commits still go.
-                Err(PeerError::Refused { message, .. })
-                    if message.contains("COZ_REUSE")
+                Err(PeerError::Refused { kind, .. })
+                    if kind.as_deref() == Some(COZ_REUSE)
                         && peer
                             .tip(identity)
                             .await?
