@@ -126,10 +126,17 @@ rule_orphan_spawns() {
     ':(exclude)rs/cyphr-cli/tests/orphaned_server.rs'
 }
 
+# The CLI writes stdout through `outln!`/`output::line`, which keeps a closed
+# reader from panicking the command; `println!`/`print!` anywhere else in its
+# source brings that back. (`eprintln!` is stderr and not matched.)
+rule_cli_stdout() {
+  git grep -nE '(^|[^a-z_])(println|print)!\(' -- ':(glob)rs/cyphr-cli/src/**' ':(exclude)rs/cyphr-cli/src/output.rs'
+}
+
 RULES=(signature key_authority revoke_cutoff lifecycle parent_walk
   wire_decoding czd error_names wall_clock id_spelling unsigned_claims
   crate_name principal_id_type pg_private in_memory_state labelled_digests core_cuts
-  commit_shape no_panic_sites paged_principals netsim_text_digests orphan_spawns)
+  commit_shape no_panic_sites paged_principals netsim_text_digests orphan_spawns cli_stdout)
 
 crate=''; list=0; sel=()
 while [ $# -gt 0 ]; do
