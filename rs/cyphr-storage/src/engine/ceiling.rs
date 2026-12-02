@@ -118,7 +118,7 @@ impl Floor {
     fn for_write(&self) -> Result<FreeSpace, EngineError> {
         let n = self.writes.fetch_add(1, Ordering::SeqCst) + 1;
         match self.held() {
-            Some(space) if n % u64::from(self.every_writes) != 0 => Ok(space),
+            Some(space) if !n.is_multiple_of(u64::from(self.every_writes)) => Ok(space),
             Some(space) => Ok(self.read().unwrap_or(space)),
             None => self.read(),
         }
