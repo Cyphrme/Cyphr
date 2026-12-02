@@ -27,7 +27,7 @@ jobs:
       run:
         working-directory: rs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -64,7 +64,7 @@ jobs:
       # op log replays the run with CYPHR_NETSIM_REPLAY.
       - name: Keep the op log and peer logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: netsim-${{ env.CYPHR_SCENARIO_SEED }}
           path: |
