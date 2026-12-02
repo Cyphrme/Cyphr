@@ -44,11 +44,12 @@
 //! - `index_deaths` — thumbprint (base64url) → the key's earliest cutoff and the record that proves
 //!   it (point lookup; key death is global by thumbprint)
 //! - `index_resyncs` — principal prefix + asserted Principal Root → [`ResyncRow`]
+//! - `index_actions` — principal prefix + action manifest hash → empty (range scan by principal)
 //! - `index_pins` — a verifier's URL → [`PinRow`] (point lookup)
 //! - `index_positions` — principal prefix → [`PositionRow`] (point lookup)
 //!
-//! The three fork tables and the two verifier tables are caches of the branch, revoke, resync, pin
-//! and position records in the blob store (I1), cleared and refilled by a rebuild like the rest.
+//! The three fork tables, the action table and the two verifier tables are caches of the branch,
+//! revoke, resync, action, pin and position records in the blob store (I1), cleared and refilled by a rebuild like the rest.
 //!
 //! [`MemoryIndexer`]: cyphr_storage::index::MemoryIndexer
 
@@ -82,8 +83,9 @@ use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 /// `index_deaths` and `index_resyncs` tables the engine's fork state lives
 /// in: an older index holds none of it and is rebuilt, which fills them.
 /// Version 10 adds the `index_pins` and `index_positions` tables of a
-/// verifier's state, rebuilt from its records the same way.
-const SCHEMA_VERSION: u32 = 10;
+/// verifier's state, rebuilt from its records the same way. Version 11
+/// adds the `index_actions` table of accepted action bundles.
+const SCHEMA_VERSION: u32 = 11;
 
 /// Fixed key under which the `meta` partition stores its single tracking
 /// record.
@@ -109,6 +111,7 @@ const PARTITION_NAMES: &[&str] = &[
     "index_branches",
     "index_deaths",
     "index_resyncs",
+    "index_actions",
     "index_pins",
     "index_positions",
 ];
@@ -200,6 +203,13 @@ fn branch_key(principal_id: &PrincipalGenesis, sequence: u64, id: &TaggedDigest)
 fn resync_key(principal_id: &PrincipalGenesis, pr: &TaggedDigest) -> Vec<u8> {
     let mut key = principal_prefix(principal_id);
     key.extend_from_slice(pr.to_string().as_bytes());
+    key
+}
+
+/// The `index_actions` key of an action manifest: its principal and hash.
+fn action_key(principal_id: &PrincipalGenesis, manifest: &Blake3Hash) -> Vec<u8> {
+    let mut key = principal_prefix(principal_id);
+    key.extend_from_slice(manifest.as_bytes());
     key
 }
 
@@ -317,6 +327,7 @@ pub struct FjallIndexer {
     branches: Keyspace,
     deaths: Keyspace,
     resyncs: Keyspace,
+    actions: Keyspace,
     pins: Keyspace,
     positions: Keyspace,
     write_lock: tokio::sync::Mutex<()>,
@@ -361,6 +372,7 @@ impl FjallIndexer {
         let branches = open("index_branches")?;
         let deaths = open("index_deaths")?;
         let resyncs = open("index_resyncs")?;
+        let actions = open("index_actions")?;
         let pins = open("index_pins")?;
         let positions = open("index_positions")?;
 
@@ -389,6 +401,7 @@ impl FjallIndexer {
                     &branches,
                     &deaths,
                     &resyncs,
+                    &actions,
                     &pins,
                     &positions,
                 ] {
@@ -425,6 +438,7 @@ impl FjallIndexer {
             branches,
             deaths,
             resyncs,
+            actions,
             pins,
             positions,
             write_lock: tokio::sync::Mutex::new(()),
@@ -710,6 +724,35 @@ impl Indexer for FjallIndexer {
         }
     }
 
+    fn actions(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send {
+        let prefix = principal_prefix(principal_id);
+        let actions = self.actions.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                actions
+                    .prefix(&prefix)
+                    .map(|guard| {
+                        let key = guard.key().map_err(to_backend_err)?;
+                        let tail = key.get(prefix.len()..).unwrap_or_default();
+                        <[u8; 32]>::try_from(tail)
+                            .map(Blake3Hash::from_bytes)
+                            .map_err(|_| {
+                                IndexerError::Backend(format!(
+                                    "an action key ends in {} bytes, not a 32-byte hash",
+                                    tail.len()
+                                ))
+                            })
+                    })
+                    .collect()
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
     fn pin_of(
         &self,
         url: &str,
@@ -763,6 +806,7 @@ struct Keyspaces {
     branches: Keyspace,
     deaths: Keyspace,
     resyncs: Keyspace,
+    actions: Keyspace,
     pins: Keyspace,
     positions: Keyspace,
 }
@@ -780,6 +824,7 @@ impl FjallIndexer {
             branches: self.branches.clone(),
             deaths: self.deaths.clone(),
             resyncs: self.resyncs.clone(),
+            actions: self.actions.clone(),
             pins: self.pins.clone(),
             positions: self.positions.clone(),
         }
@@ -855,6 +900,7 @@ impl IndexerWrite for FjallIndexer {
                 ks.branches.clear().map_err(to_backend_err)?;
                 ks.deaths.clear().map_err(to_backend_err)?;
                 ks.resyncs.clear().map_err(to_backend_err)?;
+                ks.actions.clear().map_err(to_backend_err)?;
                 ks.pins.clear().map_err(to_backend_err)?;
                 ks.positions.clear().map_err(to_backend_err)?;
                 // The registry claim is derivation output too: clearing
@@ -1000,6 +1046,26 @@ impl IndexerWrite for FjallIndexer {
             tokio::task::spawn_blocking(move || resyncs.insert(key, value).map_err(to_backend_err))
                 .await
                 .map_err(join_err)?
+        }
+    }
+
+    fn keep_action(
+        &self,
+        principal_id: &PrincipalGenesis,
+        manifest: &Blake3Hash,
+        _token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
+        let key = action_key(principal_id, manifest);
+        let actions = self.actions.clone();
+        async move {
+            let _guard = self.write_lock.lock().await;
+            tokio::task::spawn_blocking(move || {
+                actions
+                    .insert(key, Vec::<u8>::new())
+                    .map_err(to_backend_err)
+            })
+            .await
+            .map_err(join_err)?
         }
     }
 

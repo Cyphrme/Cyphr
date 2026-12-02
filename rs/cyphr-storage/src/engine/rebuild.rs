@@ -726,7 +726,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // arrives after it (SPEC 14.12). A replaying pass keeps the ones its
         // replay accepts; one that does not replay keeps those of a
         // principal the index holds.
-        let mut actions: HashMap<PrincipalGenesis, Vec<StoredActions>> = HashMap::new();
         for (principal_id, history) in histories {
             let mut orphaned = |bundle: ActionBundle, reason| {
                 quarantined.push(QuarantinedManifest {
@@ -754,18 +753,20 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         continue;
                     }
                     match cyphr::replay::replay_held(principal, &bundle.bundle).await {
-                        Ok(_) => actions
-                            .entry(principal_id.clone())
-                            .or_default()
-                            .push(bundle.stored()),
+                        Ok(_) => {
+                            index
+                                .keep_action(&principal_id, &bundle.manifest, &DeriveToken::new())
+                                .await?;
+                        },
                         Err(e) => orphaned(bundle, QuarantineReason::Unreplayable(e.to_string())),
                     }
                 }
             } else if index.get_tip(&principal_id).await?.is_some() {
-                actions
-                    .entry(principal_id.clone())
-                    .or_default()
-                    .extend(history.into_iter().map(|b| b.stored()));
+                for bundle in history {
+                    index
+                        .keep_action(&principal_id, &bundle.manifest, &DeriveToken::new())
+                        .await?;
+                }
             } else {
                 for bundle in history {
                     orphaned(
@@ -775,7 +776,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 }
             }
         }
-        self.actions.replace(actions);
 
         let branches = self
             .classify_branches(branch_manifests, &held, &mut quarantined)

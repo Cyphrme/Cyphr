@@ -1223,6 +1223,28 @@ pub async fn resyncs_are_kept_per_principal_and_asserted_root<I: Indexer + Index
     assert!(fresh.resyncs(&alice).await.expect("rows").is_empty());
 }
 
+/// Action manifests are kept per principal, once each, and `clear` empties
+/// them.
+pub async fn actions_are_kept_per_principal_once_each<I: Indexer + IndexerWrite>(fresh: &I) {
+    let token = DeriveToken::for_conformance_tests();
+    let (alice, bob) = (pid("alice"), pid("bob"));
+    let (a, b) = (death_record(1), death_record(2));
+    for (pg, m) in [(&alice, &a), (&alice, &b), (&bob, &a)] {
+        fresh.keep_action(pg, m, &token).await.expect("keep");
+    }
+    fresh.keep_action(&alice, &a, &token).await.expect("again");
+    let mut held = fresh.actions(&alice).await.expect("rows");
+    held.sort_by_key(|h| *h.as_bytes());
+    let mut want = vec![a, b];
+    want.sort_by_key(|h| *h.as_bytes());
+    assert_eq!(held, want, "each manifest once");
+    assert_eq!(fresh.actions(&bob).await.expect("rows"), vec![a]);
+    assert!(fresh.actions(&pid("carol")).await.expect("rows").is_empty());
+
+    fresh.clear(&token).await.expect("clear");
+    assert!(fresh.actions(&alice).await.expect("rows").is_empty());
+}
+
 /// Pins are held per URL and positions per principal, each the last row
 /// written; a URL or principal never written has none; `clear` empties
 /// both tables.
@@ -1335,5 +1357,6 @@ pub async fn run_all<I: Indexer + IndexerWrite, G>(fresh: impl Fn() -> (I, G)) {
     paging_is_independent_of_the_page_size(&fresh().0, 7, 3).await;
     branches_are_kept_per_principal_and_dropped_by_id(&fresh().0).await;
     resyncs_are_kept_per_principal_and_asserted_root(&fresh().0).await;
+    actions_are_kept_per_principal_once_each(&fresh().0).await;
     pins_and_positions_are_held_as_last_written(&fresh().0).await;
 }

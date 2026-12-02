@@ -224,53 +224,6 @@ pub(super) struct Frame {
     pub(super) embedded: Vec<EmbeddedPin>,
 }
 
-/// Accepted action-only bundles per principal id: a cache of the action
-/// manifests in the blob store (I1), filled by the rebuild scan and by
-/// ingest.
-#[derive(Debug, Default)]
-pub(super) struct ActionStore(std::sync::Mutex<HashMap<PrincipalGenesis, Vec<StoredActions>>>);
-
-impl ActionStore {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    /// Replace every held bundle with `actions`: a rebuild re-derives them
-    /// from the blobs.
-    pub(super) fn replace(&self, actions: HashMap<PrincipalGenesis, Vec<StoredActions>>) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = actions;
-    }
-
-    /// The bundles held for `principal_id`, in acceptance order.
-    pub(super) fn of(&self, principal_id: &PrincipalGenesis) -> Vec<StoredActions> {
-        self.0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(principal_id)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// Whether any held bundle of `principal_id` was admitted through an
-    /// embedded principal.
-    pub(super) fn has_pins(&self, principal_id: &PrincipalGenesis) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(principal_id)
-            .is_some_and(|held| held.iter().any(|a| !a.embedded.is_empty()))
-    }
-
-    /// List `stored` for `principal_id`, unless its manifest is listed.
-    pub(super) fn add(&self, principal_id: &PrincipalGenesis, stored: StoredActions) {
-        let mut held = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        let of_principal = held.entry(principal_id.clone()).or_default();
-        if !of_principal.iter().any(|a| a.manifest == stored.manifest) {
-            of_principal.push(stored);
-        }
-    }
-}
-
 /// The thumbprints that signed a commit's cozies, in coz order: who
 /// settled a fork ([`Contest::by`]).
 pub(super) type Signed = Vec<String>;
@@ -285,17 +238,6 @@ pub(super) struct ActionBundle {
     pub(super) blobs: Vec<Blake3Hash>,
     pub(super) embedded: Vec<EmbeddedPin>,
     pub(super) bundle: cyphr::replay::Bundle,
-}
-
-impl ActionBundle {
-    /// The engine's record of this bundle.
-    pub(super) fn stored(self) -> StoredActions {
-        StoredActions {
-            manifest: self.manifest,
-            blobs: self.blobs,
-            embedded: self.embedded,
-        }
-    }
 }
 
 /// A principal's action-only bundles, in replay order ([`replay_order`]).
@@ -873,22 +815,49 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(principal)
     }
 
+    /// The action manifests the index holds for `principal_id`, read back
+    /// from the blob store. A manifest the index names that the store does
+    /// not hold or cannot read is damage, never an absent bundle.
+    pub(super) async fn action_manifests_of(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> Result<Vec<(Blake3Hash, ActionManifest)>, EngineError> {
+        let mut held = Vec::new();
+        for hash in self.indexer.actions(principal_id).await? {
+            let data = self.blob_store.get(&hash).await?.ok_or_else(|| {
+                EngineError::NotFound(format!(
+                    "action manifest {hash} of {principal_id} is indexed but not stored"
+                ))
+            })?;
+            let manifest = data
+                .strip_prefix(ACTION_MANIFEST_PREFIX)
+                .ok_or_else(|| {
+                    EngineError::MalformedBlob(format!("blob {hash} is not an action manifest"))
+                })
+                .and_then(|json| {
+                    serde_json::from_slice::<ActionManifest>(json).map_err(|e| {
+                        EngineError::MalformedBlob(format!("action manifest {hash}: {e}"))
+                    })
+                })?;
+            held.push((hash, manifest));
+        }
+        Ok(held)
+    }
+
     /// The action-only bundles accepted for `principal_id`, read back from
-    /// the blob store, in replay order.
+    /// storage, in replay order.
     pub(super) async fn action_history(
         &self,
         principal_id: &PrincipalGenesis,
     ) -> Result<ActionHistory, EngineError> {
-        let held = self.actions.of(principal_id);
         let mut history = ActionHistory::new();
-        for stored in held {
-            let blobs = self.read_blobs(&stored.blobs).await?;
-            let bundle = action_bundle(blobs).map_err(|why| {
-                EngineError::MalformedBlob(format!("action manifest {}: {why}", stored.manifest))
-            })?;
+        for (manifest, stored) in self.action_manifests_of(principal_id).await? {
+            let blobs = self.read_blobs(&stored.blob_hashes).await?;
+            let bundle = action_bundle(blobs)
+                .map_err(|why| EngineError::MalformedBlob(format!("action manifest {manifest}: {why}")))?;
             history.push(ActionBundle {
-                manifest: stored.manifest,
-                blobs: stored.blobs,
+                manifest,
+                blobs: stored.blob_hashes,
                 embedded: stored.embedded,
                 bundle,
             });

@@ -43,6 +43,8 @@ struct MemoryState {
     deaths: HashMap<String, (Cutoff, Blake3Hash)>,
     /// Resync proofs held per principal.
     resyncs: HashMap<PrincipalGenesis, Vec<ResyncRow>>,
+    /// Action manifests held per principal.
+    actions: HashMap<PrincipalGenesis, std::collections::HashSet<Blake3Hash>>,
     /// What each verifier URL is pinned to.
     pins: HashMap<String, PinRow>,
     /// How far each principal's chain was verified.
@@ -314,6 +316,23 @@ impl Indexer for MemoryIndexer {
             rows.sort_by_key(|r| r.pr.to_string());
             Ok(rows)
         }
+    }
+
+    async fn actions(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> Result<Vec<Blake3Hash>, IndexerError> {
+        let state = self
+            .state
+            .read()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        let mut held: Vec<Blake3Hash> = state
+            .actions
+            .get(principal_id)
+            .map(|held| held.iter().copied().collect())
+            .unwrap_or_default();
+        held.sort_by_key(|h| *h.as_bytes());
+        Ok(held)
     }
 
     async fn pin_of(&self, url: &str) -> Result<Option<PinRow>, IndexerError> {
@@ -616,6 +635,7 @@ impl IndexerWrite for MemoryIndexer {
         state.branches.clear();
         state.deaths.clear();
         state.resyncs.clear();
+        state.actions.clear();
         state.pins.clear();
         state.positions.clear();
         Ok(())
@@ -706,6 +726,24 @@ impl IndexerWrite for MemoryIndexer {
         let rows = state.resyncs.entry(principal_id.clone()).or_default();
         rows.retain(|r| r.pr != row.pr);
         rows.push(row.clone());
+        Ok(())
+    }
+
+    async fn keep_action(
+        &self,
+        principal_id: &PrincipalGenesis,
+        manifest: &Blake3Hash,
+        _token: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        state
+            .actions
+            .entry(principal_id.clone())
+            .or_default()
+            .insert(*manifest);
         Ok(())
     }
 

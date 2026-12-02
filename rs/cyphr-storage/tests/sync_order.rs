@@ -240,6 +240,15 @@ impl Indexer for RecIndex {
         self.inner.resyncs(id).await
     }
 
+    fn actions(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<cyphr_storage::blob::Blake3Hash>, cyphr_storage::index::IndexerError>,
+    > + Send {
+        self.inner.actions(id)
+    }
+
     fn pin_of(
         &self,
         url: &str,
@@ -334,6 +343,16 @@ impl IndexerWrite for RecIndex {
         t: &DeriveToken,
     ) -> R<()> {
         self.inner.keep_resync(id, row, t).await
+    }
+
+    fn keep_action(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        manifest: &cyphr_storage::blob::Blake3Hash,
+        token: &cyphr_storage::index::DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
+    {
+        self.inner.keep_action(id, manifest, token)
     }
 
     fn keep_pin(

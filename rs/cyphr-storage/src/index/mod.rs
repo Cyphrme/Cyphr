@@ -397,6 +397,14 @@ pub trait Indexer: Send + Sync {
         principal_id: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<ResyncRow>, IndexerError>> + Send;
 
+    /// The action manifests held for `principal_id`, by hash, in no
+    /// promised order: each names the blobs of one accepted action-only
+    /// bundle. A cache of the action manifests in the blob store (I1).
+    fn actions(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send;
+
     /// What the verifier's `url` is pinned to, or `None` for a URL never
     /// pinned. A cache of the pin records in the blob store (I1).
     fn pin_of(
@@ -467,7 +475,7 @@ pub trait IndexerWrite: Send + Sync {
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 
     /// Clear the index, removing all indexed records, the fork tables
-    /// (branches, deaths, resyncs, pins, positions) among them. The quarantine set
+    /// (branches, deaths, resyncs, actions, pins, positions) among them. The quarantine set
     /// ([`Self::set_quarantined`]) is kept: it is the verdict of the last
     /// replaying rebuild, which only that rebuild rewrites.
     fn clear(
@@ -528,6 +536,15 @@ pub trait IndexerWrite: Send + Sync {
         &self,
         principal_id: &PrincipalGenesis,
         row: &ResyncRow,
+        token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
+
+    /// Hold the action manifest `manifest` as one of `principal_id`'s.
+    /// Idempotent by manifest hash.
+    fn keep_action(
+        &self,
+        principal_id: &PrincipalGenesis,
+        manifest: &Blake3Hash,
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 

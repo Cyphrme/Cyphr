@@ -285,15 +285,6 @@ pub(super) struct ActionManifest {
     pub(super) embedded: Vec<EmbeddedPin>,
 }
 
-/// An accepted action-only bundle as the engine tracks it: a cache of its
-/// [`ActionManifest`] (I1).
-#[derive(Debug, Clone)]
-pub(super) struct StoredActions {
-    pub(super) manifest: Blake3Hash,
-    pub(super) blobs: Vec<Blake3Hash>,
-    pub(super) embedded: Vec<EmbeddedPin>,
-}
-
 /// Whether `data` parses as the pre-keyspace manifest shape. Parsed, not
 /// searched: JSON lets any member name be spelled with escapes.
 pub(super) fn is_legacy_manifest(data: &[u8]) -> bool {

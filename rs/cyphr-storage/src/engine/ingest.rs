@@ -14,6 +14,10 @@ use super::*;
 /// is estimated.
 const MANIFEST_SLACK_BYTES: u64 = 4096;
 
+/// The most bytes one stored data action may take (its wire blob). A push
+/// carrying a larger one is refused before anything is stored.
+pub const MAX_ACTION_BYTES: usize = 64 * 1024;
+
 /// Result from [`StorageEngine::ingest_commit`] and
 /// [`StorageEngine::submit_commit`].
 #[derive(Debug, Clone)]
@@ -998,6 +1002,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let canonical = canonical_bundle(bundle)?;
         let bundle = &canonical;
         let parent = pair.map(canonical_bundle).transpose()?;
+        refuse_oversize_actions(bundle)?;
 
         // 1. Resolve the principal's storage key.
         //
@@ -1524,7 +1529,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
     ) -> Result<bool, EngineError> {
-        if self.actions.has_pins(principal_id) {
+        if self
+            .action_manifests_of(principal_id)
+            .await?
+            .iter()
+            .any(|(_, m)| !m.embedded.is_empty())
+        {
             return Ok(true);
         }
         let chain = self.chain(principal_id, None, None).await?;
@@ -1748,14 +1758,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // the actions are recorded: durable before they are listed or the
         // answer is built.
         self.persist_record().await?;
-        self.actions.add(
-            principal_id,
-            StoredActions {
-                manifest: hash,
-                blobs: blob_hashes.clone(),
-                embedded: embedded.to_vec(),
-            },
-        );
+        self.indexer
+            .keep_action(principal_id, &hash, &DeriveToken::new())
+            .await?;
         Ok(blob_hashes)
     }
 
@@ -1908,6 +1913,21 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         aliases.into_iter().map(|a| self.named_lock(a)).collect()
     }
 }
+/// Refuse a bundle carrying a data action over [`MAX_ACTION_BYTES`].
+fn refuse_oversize_actions(bundle: &WireBundle) -> Result<(), EngineError> {
+    match bundle
+        .actions
+        .iter()
+        .position(|action| action.len() > MAX_ACTION_BYTES)
+    {
+        None => Ok(()),
+        Some(i) => Err(EngineError::InvalidInput(format!(
+            "action {i} is {} bytes, over the {MAX_ACTION_BYTES}-byte limit",
+            bundle.actions[i].len()
+        ))),
+    }
+}
+
 /// The genesis a principal's first commit discloses, in wire order: every
 /// key a `key/create` transaction before the `principal/create` introduces
 /// (the bundle's `keys` entry its `id` names), the genesis key first (SPEC

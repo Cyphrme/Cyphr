@@ -45,7 +45,7 @@ pub use death::{HeldRevoke, RevokeOffer};
 use death::{self_revoked_keys, thumbprint_of, verify_revoke};
 pub use error::EngineError;
 pub use ingest::{
-    BundleAnswer, CommittedTip, IngestResult, PulledAnswers, PulledOffer, ResyncOffer,
+    BundleAnswer, MAX_ACTION_BYTES, CommittedTip, IngestResult, PulledAnswers, PulledOffer, ResyncOffer,
 };
 use ingest::{
     Durability, LockKey, PrincipalLocks, StagedBuild, canonical_bundle, disclosed_genesis,
@@ -57,7 +57,7 @@ use kept::{
     Verified, VerifiedFuture,
 };
 use read::{
-    ActionBundle, ActionHistory, ActionStore, EMBED_DEPTH, HeldCache, HeldRead, HeldTips, NoTips,
+    ActionBundle, ActionHistory, EMBED_DEPTH, HeldCache, HeldRead, HeldTips, NoTips,
     PinSource, Signed, StoredChain, action_bundle, bundle_czds, replay_first, replay_order,
     signed_of,
 };
@@ -237,10 +237,6 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// Retained non-canonical branches and the fork reads kept between
     /// uses.
     branches: BranchStore,
-    /// Accepted action-only bundles per principal id: a cache of the action
-    /// manifests in the blob store (I1), filled by the rebuild scan and by
-    /// ingest.
-    actions: ActionStore,
     /// Each principal's verified state between its uses ([`Kept`]), and
     /// whether every use is checked against a cold replay
     /// ([`Self::with_kept_shadow`]).
@@ -309,7 +305,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             principal_locks: PrincipalLocks::new(),
             healed: HealGate::new(),
             branches: BranchStore::new(DEFAULT_KEPT_CAPACITY),
-            actions: ActionStore::new(),
             kept: KeptStates::new(
                 if logs_durable {
                     DEFAULT_KEPT_CAPACITY
@@ -343,6 +338,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[cfg(any(test, feature = "test-utils"))]
     pub fn set_storage_ceiling(&mut self, ceiling: Option<u64>) {
         self.storage_ceiling = ceiling;
+    }
+
+    /// How many action bundles the engine holds in memory: none, since
+    /// data actions are read from storage, so this stays 0 whatever has
+    /// been accepted.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn action_cache_len(&self) -> usize {
+        0
     }
 
     /// Bytes the blob store holds, as this engine counts them.
