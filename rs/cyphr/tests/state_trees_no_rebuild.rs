@@ -1,0 +1,113 @@
+//! A change does not rebuild the state trees.
+//!
+//! The trees are a cache of the chain kept beside the log, and their point
+//! is that a commit touches a path of records, not the whole tree. These
+//! tests count the keyed records a store is asked for, so the cost is a
+//! number and no timing is involved.
+
+mod state_trees_support;
+
+use cyphr::{CommitRoot, Component, HashAlg, MultihashDigest, StateTrees};
+use futures::executor::block_on;
+use proptest::prelude::*;
+use state_trees_support::Recording;
+
+const FAMILIES: [HashAlg; 2] = [HashAlg::Sha256, HashAlg::Sha512];
+
+/// A distinct 32-byte thumbprint per index, spread over the key space.
+fn tmb(i: u32) -> Vec<u8> {
+    use coz::digest::Digest;
+    coz::sha2::Sha256::digest(i.to_be_bytes()).to_vec()
+}
+
+/// A store holding a principal of `keys` keys and a Commit Root, and
+/// nothing else, as a restart finds it.
+async fn stored_principal(keys: u32) -> Recording {
+    let mut store = Recording::default();
+    let mut trees = StateTrees::open(&store, &FAMILIES).await.expect("open");
+    for i in 0..keys {
+        trees
+            .add_key(&store, &tmb(i), HashAlg::Sha256)
+            .await
+            .expect("add key");
+        if i % 100 == 99 {
+            trees.write(&mut store).await.expect("write");
+        }
+    }
+    let cr = CommitRoot(
+        MultihashDigest::new(
+            FAMILIES
+                .iter()
+                .map(|&a| (a, vec![7u8; a.digest_size()].into_boxed_slice()))
+                .collect(),
+        )
+        .expect("a commit root"),
+    );
+    trees.set_commit_root(&store, &cr).await.expect("set cr");
+    trees.write(&mut store).await.expect("write");
+    store
+}
+
+/// What opening the store reads, and what one more key then reads and
+/// writes: `(open reads, open writes, change reads + writes)`.
+async fn cost_of_one_key_after_load(keys: u32) -> (u64, u64, u64) {
+    let mut store = stored_principal(keys).await;
+    store.reset_counts();
+    let mut trees = StateTrees::open(&store, &FAMILIES).await.expect("reopen");
+    let opened = store.seen();
+    store.reset_counts();
+    trees
+        .add_key(&store, &tmb(u32::MAX), HashAlg::Sha256)
+        .await
+        .expect("add key");
+    trees.write(&mut store).await.expect("write");
+    let changed = store.seen();
+    (
+        opened.reads,
+        opened.puts + opened.deletes,
+        changed.reads + changed.puts + changed.deletes,
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 8, ..ProptestConfig::default() })]
+
+    /// Claim: after a load, opening the trees reads one keyed record per
+    /// component and writes none, and a commit that changes one key reads
+    /// and writes a number of keyed records that does not grow with the
+    /// number of keys: the same for any key count that fits one node (to
+    /// 256), and at most twice that for any count past it, where the Key
+    /// Tree gains one level. A rebuild would read and write a record per
+    /// key, thousands at the larger counts.
+    ///
+    /// Turns red if: a component is built from scratch on open or on a
+    /// change; a change reads or rewrites the nodes it does not lie on;
+    /// or opening reads more than each component's root record.
+    /// Property test over a counting store.
+    #[test]
+    fn a_change_after_load_costs_the_path_not_the_tree(
+        small in 2u32..=250,
+        large in 257u32..=1500,
+    ) {
+        let (baseline, small, large) = block_on(async {
+            (
+                cost_of_one_key_after_load(10).await,
+                cost_of_one_key_after_load(small).await,
+                cost_of_one_key_after_load(large).await,
+            )
+        });
+        let components = Component::ALL.len() as u64;
+        for (reads, writes, _) in [baseline, small, large] {
+            prop_assert_eq!(reads, components, "opening reads a record per component");
+            prop_assert_eq!(writes, 0, "opening writes nothing");
+        }
+        prop_assert!(baseline.2 > 0, "positive control: a change touches records");
+        prop_assert_eq!(small.2, baseline.2, "within one node the cost is the same at any size");
+        prop_assert!(
+            large.2 <= 2 * baseline.2,
+            "past one node the cost is {} against {} for ten keys",
+            large.2,
+            baseline.2
+        );
+    }
+}
