@@ -111,7 +111,10 @@ fn commit_signer(commit: &IndexableCommit) -> Result<coz::Thumbprint, EngineErro
     .ok_or_else(|| {
         EngineError::MalformedBlob(format!(
             "commit {} has no closing commit/create coz",
-            commit.commit_ids.first().map_or("", String::as_str)
+            commit
+                .commit_ids
+                .first()
+                .map_or_else(String::new, ToString::to_string)
         ))
     })?;
     thumbprint_of(tmb)
@@ -659,21 +662,31 @@ fn variant_ids(
         .collect()
 }
 
-/// Format all variants of a [`MultihashDigest`] as tagged digest strings (`"alg:base64url"`).
+/// Every variant of a [`MultihashDigest`] as a tagged digest.
+fn multihash_all(mh: &cyphr::multihash::MultihashDigest) -> Result<Vec<TaggedDigest>, EngineError> {
+    mh.algorithms().map(|alg| Ok(mh.tagged(alg)?)).collect()
+}
+
+/// [`multihash_all`] for a root that may be absent: an absent root has no
+/// variants, which readers treat as "no such root".
+fn multihash_opt(
+    mh: Option<&cyphr::multihash::MultihashDigest>,
+) -> Result<Vec<TaggedDigest>, EngineError> {
+    mh.map_or_else(|| Ok(Vec::new()), multihash_all)
+}
+
+/// [`multihash_all`] as the `"alg:base64url"` strings the index tips hold.
 fn format_multihash_all(
     mh: &cyphr::multihash::MultihashDigest,
 ) -> Result<Vec<String>, EngineError> {
-    mh.algorithms()
-        .map(|alg| Ok(mh.tagged(alg)?.to_string()))
-        .collect()
+    Ok(multihash_all(mh)?.iter().map(ToString::to_string).collect())
 }
 
-/// [`format_multihash_all`] for a root that may be absent: an absent root
-/// formats to no variants, which readers treat as "no such root".
+/// [`multihash_opt`] as strings.
 fn format_multihash_opt(
     mh: Option<&cyphr::multihash::MultihashDigest>,
 ) -> Result<Vec<String>, EngineError> {
-    mh.map_or_else(|| Ok(Vec::new()), format_multihash_all)
+    Ok(multihash_opt(mh)?.iter().map(ToString::to_string).collect())
 }
 
 #[cfg(test)]

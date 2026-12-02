@@ -202,11 +202,13 @@ async fn legacy_store_index_is_rebuilt_from_blobs() {
 
 // ---- legacy blob store: refused ------------------------------------------
 
-fn digest(tag: u8) -> String {
+fn digest(tag: u8) -> cyphr::state::TaggedDigest {
     format!(
         "SHA-256:{}",
         char::from(b'A' + tag % 26).to_string().repeat(42) + "A"
     )
+    .parse()
+    .expect("a labelled digest")
 }
 
 /// Claim: a blob store still in the pre-H1F shared-manifest layout (a
@@ -229,7 +231,7 @@ async fn a_manifest_posing_as_a_wire_blob_is_quarantined_not_read() {
         blob_hashes: vec![hash],
         cozies: vec![IndexableCoz {
             blob_hash: hash,
-            czd: digest(7),
+            czd: digest(7).to_string(),
             typ: "cyphr.me/cyphr/key/create".into(),
             tmb: "t".into(),
             alg: "Ed25519".into(),

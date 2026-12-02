@@ -1224,13 +1224,33 @@ async fn poison_index_directly(
         manifest: None,
         principal_id: PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![0x99; 32])
             .expect("32-byte digest"),
-        commit_ids: vec!["SHA-256:POISON_COMMIT".to_string()],
+        commit_ids: vec![
+            "SHA-256:UE9JU09OX0NPTU1JVF9fX19fX19fX19fX19fX19fX18"
+                .parse()
+                .expect("digest"),
+        ],
         sequence: 0,
         pre: None,
-        prs: vec!["SHA-256:POISON_PR".to_string()],
-        srs: vec!["SHA-256:POISON_SR".to_string()],
-        ars: vec!["SHA-256:POISON_AR".to_string()],
-        crs: vec!["SHA-256:POISON_CR".to_string()],
+        prs: vec![
+            "SHA-256:UE9JU09OX1BSX19fX19fX19fX19fX19fX19fX19fX18"
+                .parse()
+                .expect("digest"),
+        ],
+        srs: vec![
+            "SHA-256:UE9JU09OX1NSX19fX19fX19fX19fX19fX19fX19fX18"
+                .parse()
+                .expect("digest"),
+        ],
+        ars: vec![
+            "SHA-256:UE9JU09OX0FSX19fX19fX19fX19fX19fX19fX19fX18"
+                .parse()
+                .expect("digest"),
+        ],
+        crs: vec![
+            "SHA-256:UE9JU09OX0NSX19fX19fX19fX19fX19fX19fX19fX18"
+                .parse()
+                .expect("digest"),
+        ],
         blob_hashes: vec![Blake3Hash::from_bytes([7u8; 32])],
         cozies: vec![],
         timestamp: 1_700_000_000,

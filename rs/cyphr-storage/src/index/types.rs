@@ -9,6 +9,7 @@ use cyphr::PrincipalGenesis;
 use cyphr::revoke::Cutoff;
 use cyphr::state::TaggedDigest;
 
+use super::IndexerError;
 use crate::blob::Blake3Hash;
 
 /// Per-Coz metadata for the canonical event log.
@@ -40,27 +41,30 @@ pub struct IndexableCoz {
 /// durable, content-addressed commit-manifest blob (see
 /// `engine::CommitManifest`) — the index-rebuild signal that keeps the
 /// blob store the sole source of truth for a commit's ingest order.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct IndexableCommit {
     /// Principal genesis identifier (tagged digest string).
     pub principal_id: PrincipalGenesis,
-    /// Commit ID variants (tagged digest strings).
-    pub commit_ids: Vec<String>,
+    /// Commit ID variants, the first the primary. At least one: a commit
+    /// with none is refused by every indexer.
+    pub commit_ids: Vec<TaggedDigest>,
     /// Commit sequence number within this principal (0-indexed).
     pub sequence: u64,
     /// Prior PR variants (tagged digest strings, None for genesis).
     pub pre: Option<String>,
-    /// Principal Root variants after this commit (tagged digest strings).
-    pub prs: Vec<String>,
-    /// State Root variants after this commit (tagged digest strings).
-    pub srs: Vec<String>,
-    /// Auth Root variants after this commit (tagged digest strings).
-    pub ars: Vec<String>,
-    /// Commit Root variants after this commit (tagged digest strings).
+    /// Principal Root variants after this commit, the first the primary.
+    /// At least one.
+    pub prs: Vec<TaggedDigest>,
+    /// State Root variants after this commit.
+    pub srs: Vec<TaggedDigest>,
+    /// Auth Root variants after this commit.
+    pub ars: Vec<TaggedDigest>,
+    /// Commit Root variants after this commit.
     ///
-    /// Empty for commits that predate any CR (there is none at genesis —
-    /// PR = SR until the first commit populates the EML log).
-    pub crs: Vec<String>,
+    /// Empty at genesis only (there is no CR until the first commit
+    /// populates the EML log, and PR = SR until then); required from
+    /// sequence 1 on.
+    pub crs: Vec<TaggedDigest>,
     /// BLAKE3 hashes of individual coz blobs stored for this commit.
     pub blob_hashes: Vec<Blake3Hash>,
     /// Per-coz metadata for the event log.
@@ -82,6 +86,46 @@ pub struct IndexableCommit {
     /// which cannot name its own hash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest: Option<Blake3Hash>,
+}
+
+/// The digests every indexed commit must carry, borrowed from it
+/// ([`IndexableCommit::primary`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Primary<'a> {
+    /// The commit id.
+    pub commit_id: &'a TaggedDigest,
+    /// The Principal Root after the commit.
+    pub pr: &'a TaggedDigest,
+    /// The Commit Root after the commit: `None` at genesis alone.
+    pub cr: Option<&'a TaggedDigest>,
+}
+
+impl IndexableCommit {
+    /// The first commit id, Principal Root and Commit Root.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexerError::Consistency`] naming the digest the commit lacks: a
+    /// commit with no commit id or PR, or a commit past genesis with no CR,
+    /// is not one an index can hold, and is never stored under an empty
+    /// digest.
+    pub fn primary(&self) -> Result<Primary<'_>, IndexerError> {
+        let lacks = |what: &str| {
+            IndexerError::Consistency(format!(
+                "commit {} of {} has no {what}",
+                self.sequence, self.principal_id
+            ))
+        };
+        let cr = self.crs.first();
+        if cr.is_none() && self.sequence > 0 {
+            return Err(lacks("commit root"));
+        }
+        Ok(Primary {
+            commit_id: self.commit_ids.first().ok_or_else(|| lacks("commit id"))?,
+            pr: self.prs.first().ok_or_else(|| lacks("principal root"))?,
+            cr,
+        })
+    }
 }
 
 /// Public key metadata.
@@ -188,11 +232,11 @@ pub struct EntityRef {
 #[non_exhaustive]
 pub enum EntityType {
     /// A finalized commit bundle.
-    Commit,
+    Commit = 0,
     /// An individual transaction (coz) within a commit.
-    Transaction,
+    Transaction = 1,
     /// A data action entry.
-    Action,
+    Action = 2,
 }
 
 /// Summary of a principal for listing.

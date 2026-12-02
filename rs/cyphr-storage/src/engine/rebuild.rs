@@ -122,7 +122,7 @@ pub(super) fn walk_chains(
     branches: Vec<(Blake3Hash, CommitManifest)>,
     unbound: &HashMap<PrincipalGenesis, String>,
     asserted: &Asserted,
-) -> Walk {
+) -> Result<Walk, EngineError> {
     use std::collections::BTreeMap;
 
     type Position = Vec<(bool, Blake3Hash, CommitManifest)>;
@@ -149,7 +149,7 @@ pub(super) fn walk_chains(
             .commit
             .pre
             .as_ref()
-            .is_some_and(|pre| held.commit.prs.contains(pre))
+            .is_some_and(|pre| held.commit.prs.iter().any(|pr| pr.to_string() == *pre))
     };
     for (principal_id, mut positions) in by_principal {
         for held in positions.values_mut() {
@@ -158,29 +158,36 @@ pub(super) fn walk_chains(
         let walked = !unbound.contains_key(&principal_id);
         // The head the fork rule names, where PoPs are held and it is
         // Active.
-        let head = asserted
+        let head = match asserted
             .get(&principal_id)
             .filter(|prs| walked && !prs.is_empty())
-            .and_then(|prs| {
+        {
+            None => None,
+            Some(prs) => {
                 let held: Vec<Held> = positions
                     .values()
                     .flatten()
                     .map(|(_, _, m)| held_of(&m.commit))
-                    .collect();
+                    .collect::<Result<_, _>>()?;
                 let a = assessment(&held, prs);
                 match (a.consensus, a.heads.as_slice()) {
                     (Consensus::Active, [head]) => Some(head.clone()),
                     _ => None,
                 }
-            });
+            },
+        };
         let mut chosen: HashMap<u64, usize> = HashMap::new();
         if walked {
             let mut successor: Option<&CommitManifest> = None;
             for (&sequence, held) in positions.iter().rev() {
                 let named = successor.filter(|s| s.commit.sequence == sequence + 1);
                 let at_head = |m: &CommitManifest| {
-                    head.as_ref()
-                        .is_some_and(|h| m.commit.commit_ids.first() == Some(h))
+                    head.as_ref().is_some_and(|h| {
+                        m.commit
+                            .commit_ids
+                            .first()
+                            .is_some_and(|c| c.to_string() == *h)
+                    })
                 };
                 // Above the named head no position is on the chain.
                 let pick = if successor.is_none() && head.is_some() {
@@ -218,7 +225,7 @@ pub(super) fn walk_chains(
             hb.as_bytes(),
         ))
     });
-    walk
+    Ok(walk)
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
@@ -620,12 +627,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Walk {
             canonical: manifests,
             rest: branch_manifests,
-        } = walk_chains(manifests, branch_manifests, &unbound, &asserted);
+        } = walk_chains(manifests, branch_manifests, &unbound, &asserted)?;
         let mut held = HeldRoots::new();
         for (_, m) in manifests.iter().chain(&branch_manifests) {
             held.entry(m.commit.principal_id.clone())
                 .or_default()
-                .push(held_of(&m.commit));
+                .push(held_of(&m.commit)?);
         }
 
         let mut indexed = 0;
@@ -917,15 +924,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let CommitManifest {
                 commit, kind, seen, ..
             } = manifest;
-            let tip = commit.commit_ids.first().cloned().unwrap_or_default();
+            let tip = commit.primary()?.commit_id.to_string();
             // A commit manifest that lost the canonical walk but extends a
             // held commit is fork evidence: whatever keeps it out of the
             // branch table, it is reported as a fork, never as damage.
+            let child = held_of(&commit)?;
             let fork = kind == COMMIT_MANIFEST_KIND
                 && match &commit.pre {
                     None => commit.sequence == 0,
                     Some(_) => held.get(&commit.principal_id).is_some_and(|of_principal| {
-                        let child = held_of(&commit);
                         of_principal.iter().any(|parent| child.extends(parent))
                     }),
                 };
@@ -994,7 +1001,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 },
             }
             for pr in &commit.prs {
-                kept_prs.insert((commit.principal_id.clone(), commit.sequence, pr.clone()));
+                kept_prs.insert((commit.principal_id.clone(), commit.sequence, pr.to_string()));
             }
         }
         Ok(kept)

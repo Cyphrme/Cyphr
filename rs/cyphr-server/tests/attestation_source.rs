@@ -20,8 +20,18 @@ use common::{attestor_server, build_genesis_push_body, get_json, load_pool, post
 /// A corrupt root per principal: the index refuses one digest naming two
 /// principals, so the injected values must differ between them. Keyed on
 /// the id's digest.
+/// A well-formed digest no state derives, distinct per kind and principal.
 fn corrupt_root(kind: &str, principal_id: &cyphr::PrincipalGenesis) -> String {
-    format!("SHA-256:CORRUPTED_{kind}_{principal_id}")
+    use std::hash::{Hash, Hasher};
+
+    use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    let mut bytes = Vec::with_capacity(32);
+    for i in 0u8..4 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (i, kind, principal_id.to_string()).hash(&mut hasher);
+        bytes.extend(hasher.finish().to_be_bytes());
+    }
+    format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&bytes))
 }
 fn corrupt_pr(p: &cyphr::PrincipalGenesis) -> String {
     corrupt_root("PR", p)
@@ -51,13 +61,13 @@ async fn corrupt_indexer_tip(
         pg: Vec::new(),
         manifest: None,
         principal_id: principal_id.clone(),
-        commit_ids: vec![corrupt_root("COMMIT_ID", bare)],
+        commit_ids: vec![corrupt_root("COMMIT_ID", bare).parse().expect("digest")],
         sequence: 99,
         pre: None,
-        prs: vec![corrupt_pr(bare)],
-        srs: vec![corrupt_sr(bare)],
-        ars: vec![corrupt_ar(bare)],
-        crs: vec![corrupt_cr(bare)],
+        prs: vec![corrupt_pr(bare).parse().expect("digest")],
+        srs: vec![corrupt_sr(bare).parse().expect("digest")],
+        ars: vec![corrupt_ar(bare).parse().expect("digest")],
+        crs: vec![corrupt_cr(bare).parse().expect("digest")],
         blob_hashes: vec![dummy_hash],
         cozies: vec![],
         timestamp: 1_700_000_000,

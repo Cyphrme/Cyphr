@@ -68,16 +68,21 @@ impl CommittedTip {
     /// The tip `commit` leaves: the first (primary-algorithm) variant of
     /// each digest, the same selection every [`Indexer`] applies when it
     /// writes its tip, so this equals what a `get_tip` would then return.
-    pub(super) fn of(commit: &IndexableCommit) -> Self {
-        let first = |v: &[String]| v.first().cloned().unwrap_or_default();
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// The commit lacks a digest every indexed commit carries
+    /// ([`IndexableCommit::primary`]).
+    pub(super) fn of(commit: &IndexableCommit) -> Result<Self, EngineError> {
+        let primary = commit.primary()?;
+        Ok(Self {
             sequence: commit.sequence,
-            commit_id: first(&commit.commit_ids),
-            pr: first(&commit.prs),
-            sr: commit.srs.first().cloned(),
-            ar: commit.ars.first().cloned(),
-            cr: first(&commit.crs),
-        }
+            commit_id: primary.commit_id.to_string(),
+            pr: primary.pr.to_string(),
+            sr: commit.srs.first().map(ToString::to_string),
+            ar: commit.ars.first().map(ToString::to_string),
+            cr: primary.cr.map_or_else(String::new, ToString::to_string),
+        })
     }
 }
 
@@ -797,6 +802,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // principals contend for one alias without sharing a principal
         // lock, so the check and the write it admits are held under a lock
         // per alias (in sorted order, so contenders cannot deadlock).
+        // Before anything is written: a commit lacking a digest the index
+        // needs is refused here, not after its blobs are stored.
+        let admitted = CommittedTip::of(&commit)?;
         let alias_locks = self.alias_locks(&[&commit]);
         let mut _alias_guards = Vec::with_capacity(alias_locks.len());
         for lock in &alias_locks {
@@ -841,7 +849,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
         // The roots of a commit this process just verified, by the commit
         // that names them, before the index can show the commit to a reader.
-        let admitted = CommittedTip::of(&commit);
         self.roots_at.insert(
             (commit.principal_id.clone(), admitted.commit_id),
             DerivedRoots {
@@ -858,13 +865,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // evidence is now canonical: it is listed once, as the chain.
         if let Some(id) = commit.commit_ids.first() {
             self.indexer
-                .drop_branch(
-                    &commit.principal_id,
-                    &id.parse::<TaggedDigest>().map_err(|e| {
-                        EngineError::MalformedBlob(format!("commit id `{id}`: {e}"))
-                    })?,
-                    &DeriveToken::new(),
-                )
+                .drop_branch(&commit.principal_id, id, &DeriveToken::new())
                 .await?;
         }
 
@@ -872,7 +873,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             principal_id: commit.principal_id.clone(),
             blob_hashes,
             manifest_hash: Some(manifest_hash),
-            tip: Some(CommittedTip::of(&commit)),
+            tip: Some(CommittedTip::of(&commit)?),
         })
     }
 
@@ -1149,7 +1150,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let errored = (built.is_ok() && in_error(&held, &asserted)).then_some(held.as_slice());
             let mut build = match built {
                 Ok(Built::Commit(build))
-                    if errored.is_some_and(|e| stays_errored(e, &asserted, &build.commit)) =>
+                    if match errored {
+                        Some(e) => stays_errored(e, &asserted, &build.commit)?,
+                        None => false,
+                    } =>
                 {
                     // Refused, and kept as evidence: it verifies on the chain.
                     self.keep_evidence(bundle, build.commit, &embedded).await;
@@ -1834,15 +1838,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .commits()
             .last()
             .ok_or(EngineError::Protocol(cyphr::Error::MissingCommit))?;
-        let commit_ids = format_multihash_all(&commit.tr().0)?;
-        let ar = format_multihash_opt(commit.auth_root().map(|a| a.as_multihash()))?;
-        let sr = format_multihash_opt(commit.sr().map(|s| s.as_multihash()))?;
-        let pr = format_multihash_all(commit.pr().as_multihash())?;
-        let cr = principal
-            .cr()
-            .map(|c| format_multihash_all(c.as_multihash()))
-            .transpose()?
-            .unwrap_or_default();
+        let commit_ids = multihash_all(&commit.tr().0)?;
+        let ar = multihash_opt(commit.auth_root().map(|a| a.as_multihash()))?;
+        let sr = multihash_opt(commit.sr().map(|s| s.as_multihash()))?;
+        let pr = multihash_all(commit.pr().as_multihash())?;
+        let cr = multihash_opt(principal.cr().map(|c| c.as_multihash()))?;
 
         let pg = match principal.pg() {
             Some(pg) if !had_pg => variant_ids(pg.as_multihash())?,

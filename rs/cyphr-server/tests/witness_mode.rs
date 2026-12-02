@@ -13,6 +13,14 @@
 
 use std::sync::Arc;
 
+/// Well-formed digests that no state derives: what the corrupted index
+/// row holds, so a reply that carries them came from the index.
+const CORRUPT_COMMIT: &str = "SHA-256:Q09SUlVQVEVEX0NPTU1JVF85OTk5OTk5OTk5OTk5OTk";
+const CORRUPT_PR: &str = "SHA-256:Q09SUlVQVF9QUl9GT1JHRURfUk9PVF9fX19fX19fX18";
+const CORRUPT_SR: &str = "SHA-256:Q09SUlVQVF9TUl9GT1JHRURfUk9PVF9fX19fX19fX18";
+const CORRUPT_AR: &str = "SHA-256:Q09SUlVQVF9BUl9GT1JHRURfUk9PVF9fX19fX19fX18";
+const CORRUPT_CR: &str = "SHA-256:Q09SUlVQVF9DUl9GT1JHRURfUk9PVF9fX19fX19fX18";
+
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::HashAlg;
@@ -255,13 +263,13 @@ async fn rejects_unverifiable_delta() {
         pg: Vec::new(),
         manifest: None,
         principal_id: principal_id.clone(),
-        commit_ids: vec!["SHA-256:CORRUPTED_COMMIT_999999999999999999999999".to_string()],
+        commit_ids: vec![CORRUPT_COMMIT.parse().expect("digest")],
         sequence: 99,
         pre: None,
-        prs: vec!["SHA-256:CORRUPT_PR_FORGED_ROOT".to_string()],
-        srs: vec!["SHA-256:CORRUPT_SR_FORGED_ROOT".to_string()],
-        ars: vec!["SHA-256:CORRUPT_AR_FORGED_ROOT".to_string()],
-        crs: vec!["SHA-256:CORRUPT_CR_FORGED_ROOT".to_string()],
+        prs: vec![CORRUPT_PR.parse().expect("digest")],
+        srs: vec![CORRUPT_SR.parse().expect("digest")],
+        ars: vec![CORRUPT_AR.parse().expect("digest")],
+        crs: vec![CORRUPT_CR.parse().expect("digest")],
         blob_hashes: vec![dummy_hash],
         cozies: vec![],
         timestamp: now,
@@ -303,19 +311,19 @@ async fn rejects_unverifiable_delta() {
     // fail even against a witness that served the forged root verbatim. Index
     // the real fields.
     assert_ne!(
-        payload["pr"], "SHA-256:CORRUPT_PR_FORGED_ROOT",
+        payload["pr"], CORRUPT_PR,
         "witness MUST NOT serve the forged PR root: {witness_tip_json:?}"
     );
     assert_ne!(
-        payload["sr"], "SHA-256:CORRUPT_SR_FORGED_ROOT",
+        payload["sr"], CORRUPT_SR,
         "witness MUST NOT serve the forged SR root: {witness_tip_json:?}"
     );
     assert_ne!(
-        payload["ar"], "SHA-256:CORRUPT_AR_FORGED_ROOT",
+        payload["ar"], CORRUPT_AR,
         "witness MUST NOT serve the forged AR root: {witness_tip_json:?}"
     );
     assert_ne!(
-        payload["cr"], "SHA-256:CORRUPT_CR_FORGED_ROOT",
+        payload["cr"], CORRUPT_CR,
         "witness MUST NOT serve the forged CR root: {witness_tip_json:?}"
     );
 
@@ -330,7 +338,7 @@ async fn rejects_unverifiable_delta() {
          injected sequence-99 delta: {witness_tip_json:?}"
     );
     assert_ne!(
-        payload["commit_id"], "SHA-256:CORRUPTED_COMMIT_999999999999999999999999",
+        payload["commit_id"], CORRUPT_COMMIT,
         "witness must serve the legitimate genesis commit, not the forged one: \
          {witness_tip_json:?}"
     );

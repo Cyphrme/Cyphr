@@ -232,7 +232,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let held = self.held_with(principal_id, lowest).await?;
         let before = assessment(&held, &asserted);
         let mut with_line = held;
-        with_line.extend(carried.iter().map(|(c, _)| held_of(c)));
+        for (commit, _) in &carried {
+            with_line.push(held_of(commit)?);
+        }
         asserted.push(resync.id.clone());
         let after = assessment(&with_line, &asserted);
         let chain_tip = self
@@ -283,7 +285,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(receipt(true, false));
         }
 
-        let head = after.heads.first().cloned().unwrap_or_default();
+        let head = after.heads.first().cloned().ok_or_else(|| {
+            EngineError::Indexer(crate::index::IndexerError::Consistency(format!(
+                "the resync of {principal_id} promotes with no head"
+            )))
+        })?;
         let rivals = self.retained(principal_id).await?;
         let rival = rivals.iter().find(|r| r.tip.tip == head).ok_or_else(|| {
             EngineError::Indexer(crate::index::IndexerError::Consistency(format!(
@@ -296,7 +302,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // reaches back into commits already retained is replayed.
         let retained_line = retained_line(&rivals, rival);
         let (line, mut line_commits) = if built.len() == retained_line.len()
-            && built.last().and_then(|c| c.commit_ids.first()) == Some(&head)
+            && built
+                .last()
+                .and_then(|c| c.commit_ids.first())
+                .is_some_and(|c| c.to_string() == head)
         {
             (retained_line, built)
         } else {

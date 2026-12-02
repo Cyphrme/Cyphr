@@ -107,6 +107,18 @@ const KNOWN_PARTITIONS: &[&str] = &[
     "index_public_keys",
 ];
 
+/// A distinct, well-formed SHA-256 digest derived from `seed`.
+fn tag(seed: &str) -> cyphr::state::TaggedDigest {
+    use std::hash::{Hash, Hasher};
+    let mut bytes = Vec::with_capacity(32);
+    for i in 0u8..4 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (i, seed).hash(&mut hasher);
+        bytes.extend(hasher.finish().to_be_bytes());
+    }
+    cyphr::state::TaggedDigest::new(cyphr::state::HashAlg::Sha256, bytes).expect("32 bytes")
+}
+
 /// Build a durable-shaped commit, mirroring `tests/crash_recovery.rs`'s
 /// `make_commit` fixture, extended with one key so `index_public_keys`
 /// is populated too (exercised by the per-keyspace physical compare).
@@ -124,17 +136,17 @@ fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
             vec![name.as_bytes()[0]; 32],
         )
         .expect("valid id"),
-        commit_ids: vec![format!("SHA-256:commit-{name}-{seq}")],
+        commit_ids: vec![tag(&format!("commit-{name}-{seq}"))],
         sequence: seq,
         pre: if seq == 0 {
             None
         } else {
-            Some(format!("SHA-256:pr-{name}-{}", seq - 1))
+            Some(tag(&format!("pr-{name}-{}", seq - 1)).to_string())
         },
-        prs: vec![format!("SHA-256:pr-{name}-{seq}")],
-        srs: vec![format!("SHA-256:sr-{name}-{seq}")],
-        ars: vec![format!("SHA-256:ar-{name}-{seq}")],
-        crs: vec![format!("SHA-256:cr-{name}-{seq}")],
+        prs: vec![tag(&format!("pr-{name}-{seq}"))],
+        srs: vec![tag(&format!("sr-{name}-{seq}"))],
+        ars: vec![tag(&format!("ar-{name}-{seq}"))],
+        crs: vec![tag(&format!("cr-{name}-{seq}"))],
         blob_hashes: vec![dummy_hash],
         cozies: vec![IndexableCoz {
             blob_hash: dummy_hash,

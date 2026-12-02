@@ -270,7 +270,7 @@ pub(super) fn manifest_principal(source: &PinSource<'_>, member: &str) -> Option
         .chain(rest)
         .filter(|(_, m)| {
             Some(&m.commit.principal_id) == as_id.as_ref()
-                || m.commit.prs.iter().any(|d| d == member)
+                || m.commit.prs.iter().any(|d| d.to_string() == member)
                 || as_id.as_ref().is_some_and(|id| m.commit.pg.contains(id))
         })
         .map(|(_, m)| &m.commit.principal_id)
@@ -1172,14 +1172,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         manifest: &CommitManifest,
     ) -> Result<(crate::CommitEntry, Vec<EmbeddedPin>), EngineError> {
         let bundle = self.manifest_bundle(manifest).await?;
+        let primary = manifest.commit.primary()?;
         let entry = replay_entry(
             &bundle,
-            manifest
-                .commit
-                .commit_ids
-                .first()
-                .map_or("", String::as_str),
-            manifest.commit.prs.first().map_or("", String::as_str),
+            &primary.commit_id.to_string(),
+            &primary.pr.to_string(),
         )?;
         Ok((entry, manifest.embedded.clone()))
     }
@@ -1212,13 +1209,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     .iter()
                     .chain(rest)
                     .filter(|(_, m)| m.commit.principal_id == id)
-                    .map(|(_, m)| HeldCommit {
-                        sequence: m.commit.sequence,
-                        pr: m.commit.prs.first().cloned().unwrap_or_default(),
-                        pre: m.commit.pre.clone(),
-                        origin: HeldOrigin::Manifest(m),
+                    .map(|(_, m)| {
+                        Ok(HeldCommit {
+                            sequence: m.commit.sequence,
+                            pr: m.commit.primary()?.pr.to_string(),
+                            pre: m.commit.pre.clone(),
+                            origin: HeldOrigin::Manifest(m),
+                        })
                     })
-                    .collect::<Vec<_>>();
+                    .collect::<Result<Vec<_>, EngineError>>()?;
                 (id, held)
             },
             None => {

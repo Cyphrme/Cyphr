@@ -19,6 +19,11 @@ fn test_engine() -> StorageEngine<MemoryBlobStore, MemoryIndexer> {
 /// A labelled digest that stands for `label`: the commit ids and roots the
 /// index-path tests invent are real digests, since a retained rival's row
 /// holds them as such.
+pub(super) fn dig_typed(label: &str) -> cyphr::state::TaggedDigest {
+    dig(label).parse().expect("a labelled digest")
+}
+
+/// A digest spelled `ALG:digest`, derived from `label`.
 pub(super) fn dig(label: &str) -> String {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
     format!(
@@ -56,17 +61,17 @@ fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
         pg: Vec::new(),
         manifest: None,
         principal_id: pid(principal_id),
-        commit_ids: vec![dig(&format!("commit-{principal_id}-{seq}"))],
+        commit_ids: vec![dig_typed(&format!("commit-{principal_id}-{seq}"))],
         sequence: seq,
         pre: if seq == 0 {
             None
         } else {
             Some(dig(&format!("pr-{principal_id}-{}", seq - 1)))
         },
-        prs: vec![dig(&format!("pr-{principal_id}-{seq}"))],
-        srs: vec![dig(&format!("sr-{principal_id}-{seq}"))],
-        ars: vec![dig(&format!("ar-{principal_id}-{seq}"))],
-        crs: vec![dig(&format!("cr-{principal_id}-{seq}"))],
+        prs: vec![dig_typed(&format!("pr-{principal_id}-{seq}"))],
+        srs: vec![dig_typed(&format!("sr-{principal_id}-{seq}"))],
+        ars: vec![dig_typed(&format!("ar-{principal_id}-{seq}"))],
+        crs: vec![dig_typed(&format!("cr-{principal_id}-{seq}"))],
         blob_hashes: vec![dummy_hash],
         cozies: vec![IndexableCoz {
             blob_hash: dummy_hash,
@@ -138,7 +143,7 @@ async fn get_patch_with_range() {
         let blob = format!("{{\"pay\":{{\"now\":{}}}}}", 1000 + seq);
         let mut meta = make_meta("alice", seq, 1000 + seq as i64);
         if seq == 0 {
-            meta.prs = vec![anchor.to_string()];
+            meta.prs = vec![anchor.clone()];
         }
         engine
             .ingest_metadata(&singles(&[blob.as_bytes()]), meta)
@@ -659,8 +664,8 @@ async fn rebuild_keeps_a_rival_manifest_at_one_position_as_a_branch() {
             .unwrap();
     }
     let mut rival = make_meta("alice", 1, 9);
-    rival.commit_ids = vec![dig("commit-alice-rival")];
-    rival.prs = vec![dig("pr-alice-rival")];
+    rival.commit_ids = vec![dig_typed("commit-alice-rival")];
+    rival.prs = vec![dig_typed("pr-alice-rival")];
     engine
         .store_blobs_and_manifest(&singles(&[b"{\"pay\":{\"now\":9}}"]), rival, 1, &[])
         .await
@@ -723,8 +728,8 @@ async fn rebuild_with_rivals(rivals: Vec<IndexableCommit>) -> (super::RebuildRep
 /// A rival commit manifest at position 1 named `n`, extending commit 0.
 fn rival(n: i64) -> IndexableCommit {
     let mut r = make_meta("alice", 1, 10 + n);
-    r.commit_ids = vec![dig(&format!("commit-alice-rival-{n}"))];
-    r.prs = vec![dig(&format!("pr-alice-rival-{n}"))];
+    r.commit_ids = vec![dig_typed(&format!("commit-alice-rival-{n}"))];
+    r.prs = vec![dig_typed(&format!("pr-alice-rival-{n}"))];
     r
 }
 

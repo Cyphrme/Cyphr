@@ -185,18 +185,16 @@ pub(super) fn row_of(
     seen: i64,
     manifest: Blake3Hash,
 ) -> Result<BranchRow, EngineError> {
-    let first = |what: &str, all: &[String]| -> Result<TaggedDigest, EngineError> {
-        labelled(what, all.first().map_or("", String::as_str))
-    };
+    let primary = commit.primary()?;
     Ok(BranchRow {
         sequence: commit.sequence,
-        id: first("commit id", &commit.commit_ids)?,
+        id: primary.commit_id.clone(),
         pre: commit
             .pre
             .as_deref()
             .map(|pre| labelled("pre", pre))
             .transpose()?,
-        pr: first("principal root", &commit.prs)?,
+        pr: primary.pr.clone(),
         signed: signed_thumbprints(&signed_of(commit))?,
         signer: commit_signer(commit)?,
         seen: Some(seen),
@@ -436,14 +434,19 @@ pub struct PatchBranch {
 }
 
 /// The commit as [`assessment`] reads it.
-pub(super) fn held_of(commit: &IndexableCommit) -> Held {
-    Held {
+///
+/// # Errors
+///
+/// The commit lacks a digest every indexed commit carries.
+pub(super) fn held_of(commit: &IndexableCommit) -> Result<Held, EngineError> {
+    let primary = commit.primary()?;
+    Ok(Held {
         sequence: commit.sequence,
-        id: commit.commit_ids.first().cloned().unwrap_or_default(),
+        id: primary.commit_id.to_string(),
         pre: commit.pre.clone(),
-        pr: commit.prs.first().cloned().unwrap_or_default(),
+        pr: primary.pr.to_string(),
         signed: signed_of(commit),
-    }
+    })
 }
 
 /// Whether a principal is in Error: [`assessment`]'s consensus.
@@ -458,10 +461,10 @@ pub(super) fn stays_errored(
     held: &[Held],
     asserted: &[String],
     candidate: &IndexableCommit,
-) -> bool {
+) -> Result<bool, EngineError> {
     let mut after = held.to_vec();
-    after.push(held_of(candidate));
-    in_error(&after, asserted)
+    after.push(held_of(candidate)?);
+    Ok(in_error(&after, asserted))
 }
 
 /// Whether the state `at` can have signed what `signers` signed: each is a
@@ -926,7 +929,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 let signer = commit_signer(&root_commit)?;
                 let allowed = has_slot(
                     &self.retained_rows(&root_commit.principal_id).await?,
-                    &held_of(&root_commit),
+                    &held_of(&root_commit)?,
                     &signer,
                 );
                 if !allowed
@@ -945,12 +948,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 let selects_extension = {
                     let lowest = Some(root_commit.sequence);
                     let mut after = self.held_with(principal_id, lowest).await?;
-                    after.push(held_of(&root_commit));
-                    after.push(held_of(&ext_commit));
+                    after.push(held_of(&root_commit)?);
+                    after.push(held_of(&ext_commit)?);
                     let after = self.assessed(principal_id, &after).await?;
                     after.consensus == Consensus::Active
-                        && after.heads
-                            == [ext_commit.commit_ids.first().cloned().unwrap_or_default()]
+                        && after.heads == [ext_commit.primary()?.commit_id.to_string()]
                 };
                 self.keep_branch_with(parent, root_commit, &root_embedded, true)
                     .await?;
@@ -998,7 +1000,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             principal_id.clone(),
             match through {
                 0 => String::new(),
-                n => stored.prs.get(n - 1).cloned().unwrap_or_default(),
+                n => stored.prs.get(n - 1).cloned().ok_or_else(|| {
+                    EngineError::NotFound(format!(
+                        "the stored chain of {principal_id} holds no PR at position {}",
+                        n - 1
+                    ))
+                })?,
             },
         );
         if let Some(hit) = self.states.get(&key) {
@@ -1166,9 +1173,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // an extended canonical branch are both out of compliance).
             // It passed the revoke gate on arrival ([`StorageEngine::refuse_dead`]).
             let before = self.held(principal_id).await?;
-            let next_id = next_commit.commit_ids.first().cloned().unwrap_or_default();
+            let next_id = next_commit.primary()?.commit_id.to_string();
             let mut after = before.clone();
-            after.push(held_of(&next_commit));
+            after.push(held_of(&next_commit)?);
             let after = self.assessed(principal_id, &after).await?;
             if after.consensus == Consensus::Error || after.heads != [next_id] {
                 if self.assessed(principal_id, &before).await?.consensus == Consensus::Error {
@@ -1303,7 +1310,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             principal_id: principal_id.clone(),
             blob_hashes: head.blob_hashes.clone(),
             manifest_hash: next.as_ref().map(|(_, _, hash, _)| *hash),
-            tip: Some(CommittedTip::of(head)),
+            tip: Some(CommittedTip::of(head)?),
         })
     }
 
@@ -1530,7 +1537,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .assessed(principal_id, &self.held_with(principal_id, lowest).await?)
             .await?;
         let mut held = self.held_with(principal_id, lowest).await?;
-        held.extend(offer.iter().map(|c| held_of(c)));
+        for commit in offer {
+            held.push(held_of(commit)?);
+        }
         let after = self.assessed(principal_id, &held).await?;
         Ok(after.consensus != before.consensus || after.fork_point != before.fork_point)
     }
@@ -1546,7 +1555,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         embedded: &[EmbeddedPin],
         force: bool,
     ) -> Result<(), EngineError> {
-        let tip = commit.commit_ids.first().cloned().unwrap_or_default();
+        let tip = commit.primary()?.commit_id.to_string();
         let canonical = self
             .chain(
                 &commit.principal_id,
@@ -1566,7 +1575,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         {
             return Ok(());
         }
-        let capped = !force && !has_slot(&rows, &held_of(&commit), &signer);
+        let capped = !force && !has_slot(&rows, &held_of(&commit)?, &signer);
         if capped
             && !self
                 .changes_verdict(&commit.principal_id, &[&commit])

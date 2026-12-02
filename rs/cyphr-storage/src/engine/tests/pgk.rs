@@ -142,7 +142,7 @@ fn storage_typ_routing_agrees_with_core_kind_table() {
 
 fn meta_with_pr(id: &str, seq: u64, pr: &str) -> IndexableCommit {
     let mut m = make_meta(id, seq, 1000 + seq as i64);
-    m.prs = vec![pr.to_string()];
+    m.prs = vec![pr.parse().expect("a labelled digest")];
     m
 }
 

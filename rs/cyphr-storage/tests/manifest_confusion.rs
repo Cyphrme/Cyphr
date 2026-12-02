@@ -143,6 +143,11 @@ fn fake_digest(tag: u8) -> String {
     format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&[tag; 32]))
 }
 
+/// [`fake_digest`], typed.
+fn fake_tagged(tag: u8) -> cyphr::state::TaggedDigest {
+    fake_digest(tag).parse().expect("a labelled digest")
+}
+
 /// A forged commit naming `principal_id`, at `sequence`.
 fn forged(principal_id: &cyphr::PrincipalGenesis, sequence: u64, tag: u8) -> IndexableCommit {
     let hash = Blake3Hash::from_bytes([tag; 32]);
@@ -150,13 +155,13 @@ fn forged(principal_id: &cyphr::PrincipalGenesis, sequence: u64, tag: u8) -> Ind
         pg: Vec::new(),
         manifest: None,
         principal_id: principal_id.clone(),
-        commit_ids: vec![fake_digest(tag)],
+        commit_ids: vec![fake_tagged(tag)],
         sequence,
         pre: None,
-        prs: vec![fake_digest(tag ^ 1)],
-        srs: vec![fake_digest(tag ^ 2)],
-        ars: vec![fake_digest(tag ^ 3)],
-        crs: vec![fake_digest(tag ^ 4)],
+        prs: vec![fake_tagged(tag ^ 1)],
+        srs: vec![fake_tagged(tag ^ 2)],
+        ars: vec![fake_tagged(tag ^ 3)],
+        crs: vec![fake_tagged(tag ^ 4)],
         blob_hashes: vec![hash],
         cozies: vec![IndexableCoz {
             blob_hash: hash,

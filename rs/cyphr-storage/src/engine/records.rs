@@ -309,6 +309,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         manifest: &CommitManifest,
     ) -> Result<Result<(), QuarantineReason>, EngineError> {
         let commit = &manifest.commit;
+        if let Err(why) = commit.primary() {
+            return Ok(Err(QuarantineReason::Malformed(format!(
+                "commit manifest {manifest_hash}: {why}"
+            ))));
+        }
         if manifest.shape.len() != commit.blob_hashes.len() {
             return Ok(Err(QuarantineReason::Malformed(format!(
                 "commit manifest {manifest_hash}: its shape groups a different number of blobs"

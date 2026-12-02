@@ -178,10 +178,11 @@ pub fn digest_entries(commit: &IndexableCommit) -> Result<Vec<(String, EntityRef
         .chain(&commit.ars)
         .chain(&commit.crs)
     {
+        let text = variant.to_string();
         entries.push((
-            variant.clone(),
+            text.clone(),
             holder(
-                variant,
+                &text,
                 first_blob,
                 EntityType::Commit,
                 commit.prs.contains(variant),

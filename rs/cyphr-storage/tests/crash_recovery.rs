@@ -48,6 +48,18 @@ fn pg(n: u8) -> PrincipalGenesis {
     PrincipalGenesis::from_digest(HashAlg::Sha256, vec![n; 32]).expect("pg")
 }
 
+/// A distinct, well-formed SHA-256 digest derived from `seed`.
+fn tag(seed: &str) -> cyphr::state::TaggedDigest {
+    use std::hash::{Hash, Hasher};
+    let mut bytes = Vec::with_capacity(32);
+    for i in 0u8..4 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (i, seed).hash(&mut hasher);
+        bytes.extend(hasher.finish().to_be_bytes());
+    }
+    cyphr::state::TaggedDigest::new(cyphr::state::HashAlg::Sha256, bytes).expect("32 bytes")
+}
+
 /// Build a durable-shaped commit for a given principal/sequence/timestamp,
 /// mirroring `engine::tests::make_meta`'s fixture shape.
 fn make_commit(principal_id: &PrincipalGenesis, seq: u64, timestamp: i64) -> IndexableCommit {
@@ -56,17 +68,17 @@ fn make_commit(principal_id: &PrincipalGenesis, seq: u64, timestamp: i64) -> Ind
         pg: Vec::new(),
         manifest: None,
         principal_id: principal_id.clone(),
-        commit_ids: vec![format!("SHA-256:commit-{principal_id}-{seq}")],
+        commit_ids: vec![tag(&format!("commit-{principal_id}-{seq}"))],
         sequence: seq,
         pre: if seq == 0 {
             None
         } else {
-            Some(format!("SHA-256:pr-{principal_id}-{}", seq - 1))
+            Some(tag(&format!("pr-{principal_id}-{}", seq - 1)).to_string())
         },
-        prs: vec![format!("SHA-256:pr-{principal_id}-{seq}")],
-        srs: vec![format!("SHA-256:sr-{principal_id}-{seq}")],
-        ars: vec![format!("SHA-256:ar-{principal_id}-{seq}")],
-        crs: vec![format!("SHA-256:cr-{principal_id}-{seq}")],
+        prs: vec![tag(&format!("pr-{principal_id}-{seq}"))],
+        srs: vec![tag(&format!("sr-{principal_id}-{seq}"))],
+        ars: vec![tag(&format!("ar-{principal_id}-{seq}"))],
+        crs: vec![tag(&format!("cr-{principal_id}-{seq}"))],
         blob_hashes: vec![dummy_hash],
         cozies: vec![IndexableCoz {
             blob_hash: dummy_hash,
@@ -130,7 +142,7 @@ async fn crash_heals_at_plain_engine_open() {
              visible with no explicit recovery call",
         );
     assert_eq!(tip.commit_count, 1);
-    assert_eq!(tip.pr, commit.prs[0]);
+    assert_eq!(tip.pr, commit.prs[0].to_string());
 }
 
 /// ac-heal-idempotent / c-idempotent-heal: independent opens of the same

@@ -49,7 +49,8 @@
 //! - `index_positions` — principal prefix → [`PositionRow`] (point lookup)
 //!
 //! The three fork tables, the action table and the two verifier tables are caches of the branch,
-//! revoke, resync, action, pin and position records in the blob store (I1), cleared and refilled by a rebuild like the rest.
+//! revoke, resync, action, pin and position records in the blob store (I1), cleared and refilled by
+//! a rebuild like the rest.
 //!
 //! [`MemoryIndexer`]: cyphr_storage::index::MemoryIndexer
 
@@ -736,7 +737,7 @@ impl Indexer for FjallIndexer {
                     .prefix(&prefix)
                     .map(|guard| {
                         let key = guard.key().map_err(to_backend_err)?;
-                        let tail = key.get(prefix.len()..).unwrap_or_default();
+                        let tail = key.get(prefix.len()..).unwrap_or(&[]);
                         <[u8; 32]>::try_from(tail)
                             .map(Blake3Hash::from_bytes)
                             .map_err(|_| {
@@ -1166,11 +1167,13 @@ fn position_holds_commit(
     key: &[u8],
     commit: &IndexableCommit,
 ) -> Result<bool, IndexerError> {
+    // A commit the index cannot hold is refused before it is compared.
+    let primary = commit.primary()?;
     let Some(bytes) = ks.commits.get(key).map_err(to_backend_err)? else {
         return Ok(false);
     };
     let held = de::<CommitRow>(&bytes)?.commit;
-    if commit.commit_ids.first().map_or("", String::as_str) == held.commit_id {
+    if primary.commit_id.to_string() == held.commit_id {
         return Ok(true);
     }
     Err(IndexerError::Consistency(format!(
@@ -1335,6 +1338,7 @@ impl Staged {
     /// stage that one entry. A digest repeated within the commit merges
     /// first.
     fn commit(&mut self, ks: &Keyspaces, commit: &IndexableCommit) -> Result<(), IndexerError> {
+        let primary = commit.primary()?;
         let entries = digest_entries(commit)?;
         for (digest, holder) in &entries {
             let key = holder_key(digest, holder);
@@ -1368,13 +1372,13 @@ impl Staged {
 
         let row = CommitRow {
             commit: CommitRef {
-                commit_id: commit.commit_ids.first().cloned().unwrap_or_default(),
+                commit_id: primary.commit_id.to_string(),
                 sequence: commit.sequence,
                 pre: commit.pre.clone(),
-                pr: commit.prs.first().cloned().unwrap_or_default(),
-                sr: commit.srs.first().cloned(),
-                ar: commit.ars.first().cloned(),
-                cr: commit.crs.first().cloned().unwrap_or_default(),
+                pr: primary.pr.to_string(),
+                sr: commit.srs.first().map(ToString::to_string),
+                ar: commit.ars.first().map(ToString::to_string),
+                cr: primary.cr.map_or_else(String::new, ToString::to_string),
                 blob_hashes: commit.blob_hashes.clone(),
                 manifest: commit.manifest,
             },
@@ -1438,17 +1442,18 @@ impl Staged {
         );
         let id = tip.principal_id.to_string();
         let pid_key = id.as_bytes();
-        let pr = tip.prs.first().cloned().unwrap_or_default();
+        let primary = tip.primary()?;
+        let pr = primary.pr.to_string();
         batch.insert(
             &ks.tips,
             pid_key,
             ser(&TipState {
                 principal_id: tip.principal_id.clone(),
                 pr: pr.clone(),
-                sr: tip.srs.first().cloned(),
-                ar: tip.ars.first().cloned(),
-                cr: tip.crs.first().cloned().unwrap_or_default(),
-                commit_id: tip.commit_ids.first().cloned().unwrap_or_default(),
+                sr: tip.srs.first().map(ToString::to_string),
+                ar: tip.ars.first().map(ToString::to_string),
+                cr: primary.cr.map_or_else(String::new, ToString::to_string),
+                commit_id: primary.commit_id.to_string(),
                 commit_count,
                 last_updated: tip.timestamp,
             })?,
