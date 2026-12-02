@@ -19,6 +19,8 @@
 //! graceful path from one that merely happens to exit for an unrelated
 //! reason before `sigterm_*`, which currently fails it, is trusted.
 
+mod common;
+
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -82,7 +84,11 @@ impl Drop for Server {
 /// of the test runner's working directory.
 fn spawn_server(data_dir: &Path, key_path: &Path) -> Server {
     std::fs::create_dir_all(data_dir).expect("data dir");
-    std::fs::write(data_dir.join("unused.toml"), "").expect("empty config");
+    std::fs::write(
+        data_dir.join("unused.toml"),
+        format!("[limits]\n{}\n", common::ROOMY_STORAGE),
+    )
+    .expect("empty config");
     let mut child = Command::new(server_binary())
         .args([
             "--config",

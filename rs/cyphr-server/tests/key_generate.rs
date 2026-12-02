@@ -3,6 +3,8 @@
 //!
 //! Red at 34c5bb67: there is no `key` subcommand.
 
+mod common;
+
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 
@@ -49,7 +51,11 @@ async fn a_generated_key_starts_the_server_and_is_never_overwritten() {
         "the key is untouched"
     );
 
-    std::fs::write(dir.path().join("none.toml"), "").expect("empty config");
+    std::fs::write(
+        dir.path().join("none.toml"),
+        format!("[limits]\n{}\n", common::ROOMY_STORAGE),
+    )
+    .expect("empty config");
     let mut child = Command::new(env!("CARGO_BIN_EXE_cyphr-server"))
         .arg("--config")
         .arg(dir.path().join("none.toml"))

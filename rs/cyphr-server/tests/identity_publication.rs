@@ -9,6 +9,8 @@
 //! — declares `repository` with no identity-shaped fields a client could
 //! mistake for attestation.
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -50,7 +52,7 @@ fn keyed_appstate(data_dir: &std::path::Path, key_path: &std::path::Path) -> App
         signing_key_path: Some(key_path.to_path_buf()),
         ..Default::default()
     };
-    AppState::new(config).expect("keyed AppState opens")
+    common::app_state(config).expect("keyed AppState opens")
 }
 
 /// An `AppState` with a temporary database and NO signing identity.
@@ -61,7 +63,7 @@ fn keyless_state() -> Arc<AppState> {
         ..Default::default()
     };
     std::mem::forget(temp_dir);
-    Arc::new(AppState::new(config).expect("failed to open keyless AppState"))
+    Arc::new(common::app_state(config).expect("failed to open keyless AppState"))
 }
 
 async fn get_json(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {

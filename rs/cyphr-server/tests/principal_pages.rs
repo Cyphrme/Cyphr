@@ -16,7 +16,7 @@ use axum::response::Response;
 use cyphr_net::HttpConnector;
 use cyphr_server::config::ServerConfig;
 use cyphr_server::gossip::{Gossip, Peer};
-use cyphr_server::{AppState, build_router, ops};
+use cyphr_server::{build_router, ops};
 use test_fixtures::pool::NumberedKeys;
 
 mod common;
@@ -61,7 +61,7 @@ async fn a_round_and_a_backup_visit_every_principal_past_one_page() {
         data_dir: dir.path().join("data"),
         ..Default::default()
     };
-    let state = Arc::new(AppState::new(config.clone()).expect("state"));
+    let state = Arc::new(common::app_state(config.clone()).expect("state"));
     let app = build_router(state.clone());
     let mut ids = BTreeSet::new();
     for n in 0..PRINCIPALS {

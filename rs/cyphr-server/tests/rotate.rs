@@ -10,7 +10,6 @@ use std::process::{Child, Command, Stdio};
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::{ConnectError, Connector, PeerChain, PeerFailure, Request};
-use cyphr_server::AppState;
 use cyphr_server::auth::principal::{RotationStep, ServerPrincipal};
 use cyphr_server::auth::{ServerIdentity, next_key_path};
 use cyphr_server::config::ServerConfig;
@@ -28,7 +27,11 @@ fn server_binary() -> PathBuf {
 /// decide the data directory and key path.
 fn server_cmd(data_dir: &Path, sub: &str, key_path: &Path) -> Command {
     std::fs::create_dir_all(data_dir).expect("data dir");
-    std::fs::write(data_dir.join("unused.toml"), "").expect("empty config");
+    std::fs::write(
+        data_dir.join("unused.toml"),
+        format!("[limits]\n{}\n", common::ROOMY_STORAGE),
+    )
+    .expect("empty config");
     let mut cmd = Command::new(server_binary());
     cmd.args([
         "--config",
@@ -278,7 +281,7 @@ async fn crash_after_each_rotation_step_boots_with_the_chains_active_key() {
 
         let new_kp = coz::Alg::Ed25519.generate_keypair();
         {
-            let state = AppState::new(ServerConfig {
+            let state = common::app_state(ServerConfig {
                 data_dir: data_dir.clone(),
                 signing_key_path: Some(key_path.clone()),
                 ..Default::default()
@@ -367,7 +370,7 @@ async fn rotate_key_refuses_a_never_booted_data_dir() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("start the server once"), "stderr: {stderr}");
     assert_eq!(key_file_pub(&key_path), before, "key file untouched");
-    let state = AppState::new(ServerConfig {
+    let state = common::app_state(ServerConfig {
         data_dir,
         ..Default::default()
     })

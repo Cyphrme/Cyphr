@@ -226,7 +226,7 @@ fn test_state() -> Arc<AppState> {
         ..Default::default()
     };
     std::mem::forget(temp_dir);
-    Arc::new(AppState::new(config).expect("failed to open AppState"))
+    Arc::new(common::app_state(config).expect("failed to open AppState"))
 }
 
 /// An `AppState` with both a temp database and a configured signing
@@ -250,7 +250,7 @@ fn state_with_identity() -> Arc<AppState> {
         ..Default::default()
     };
     std::mem::forget(temp_dir);
-    Arc::new(AppState::new(config).expect("failed to open AppState with identity"))
+    Arc::new(common::app_state(config).expect("failed to open AppState with identity"))
 }
 
 /// Send a request and return its status plus parsed JSON body (empty body
@@ -530,7 +530,7 @@ fn state_with_login() -> Arc<AppState> {
         ..Default::default()
     };
     std::mem::forget(temp_dir);
-    Arc::new(AppState::new(config).expect("failed to open AppState with login"))
+    Arc::new(common::app_state(config).expect("failed to open AppState with login"))
 }
 
 /// A signed timestamp-flow login body for `signer_name` claiming `pr`.

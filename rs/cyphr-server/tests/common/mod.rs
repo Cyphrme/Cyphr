@@ -33,6 +33,32 @@ use http_body_util::BodyExt;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+/// A filesystem with room to spare, so a test's writes never depend on the
+/// free space of the machine that runs it.
+struct RoomyDisk;
+
+impl cyphr_storage::engine::FreeSpaceSource for RoomyDisk {
+    fn read(&self) -> Result<cyphr_storage::engine::FreeSpace, cyphr_storage::engine::EngineError> {
+        Ok(cyphr_storage::engine::FreeSpace {
+            total: 1 << 40,
+            free: 1 << 39,
+        })
+    }
+}
+
+/// The `[limits]` line a spawned server needs for the same reason: the
+/// binary reads the real filesystem, so a fixed ceiling replaces the
+/// default floor.
+pub const ROOMY_STORAGE: &str = "max_stored_bytes = 1099511627776";
+
+/// Open an `AppState` over a roomy fake disk: the one way a test builds one,
+/// except those that pin the free-space floor itself. The default floor
+/// reads the real data-directory filesystem, which a full host disk would
+/// turn into refused writes.
+pub fn app_state(config: ServerConfig) -> Result<AppState, Box<dyn std::error::Error>> {
+    AppState::new_with_free_space(config, Arc::new(RoomyDisk))
+}
+
 // ========================================================================
 // Capability 1 -- build a server (keyless, keyed, and keyed+bootstrapped)
 // ========================================================================
@@ -47,7 +73,7 @@ pub fn keyless_server() -> (Arc<AppState>, TempDir) {
         data_dir: temp_dir.path().to_path_buf(),
         ..Default::default()
     };
-    let state = Arc::new(AppState::new(config).expect("failed to open keyless AppState"));
+    let state = Arc::new(app_state(config).expect("failed to open keyless AppState"));
     (state, temp_dir)
 }
 
@@ -74,7 +100,7 @@ pub fn keyed_appstate(data_dir: &Path, key_path: &Path) -> AppState {
         signing_key_path: Some(key_path.to_path_buf()),
         ..Default::default()
     };
-    AppState::new(config).expect("keyed AppState opens")
+    app_state(config).expect("keyed AppState opens")
 }
 
 /// Bootstrap `state`'s server principal from `key_path` and establish it,

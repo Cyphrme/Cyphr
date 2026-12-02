@@ -20,7 +20,11 @@ const SIDECAR: &str = "server-principal.json";
 
 fn server_cmd(data_dir: &Path, sub: &str, key_path: &Path) -> Command {
     std::fs::create_dir_all(data_dir).expect("data dir");
-    std::fs::write(data_dir.join("unused.toml"), "").expect("empty config");
+    std::fs::write(
+        data_dir.join("unused.toml"),
+        format!("[limits]\n{}\n", common::ROOMY_STORAGE),
+    )
+    .expect("empty config");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cyphr-server"));
     cmd.args([
         "--config",

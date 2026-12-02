@@ -21,10 +21,7 @@ fn state_over(dir: &std::path::Path, ceiling: Option<u64>) -> Arc<AppState> {
         ..Default::default()
     };
     config.limits.max_stored_bytes = ceiling.and_then(std::num::NonZeroU64::new);
-    // A disk with room, so the default floor does not depend on the host.
-    Arc::new(
-        AppState::new_with_free_space(config, Arc::new(Disk { free: TOTAL / 2 })).expect("state"),
-    )
+    Arc::new(common::app_state(config).expect("state"))
 }
 
 /// Claim: over a ceiling a push is refused 507 and adds nothing; with no
@@ -138,6 +135,10 @@ async fn an_explicit_max_stored_bytes_overrides_the_free_space_floor() {
 #[test]
 fn the_default_server_holds_the_default_floor() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let state = state_over(&dir.path().join("default"), None);
+    let config = ServerConfig {
+        data_dir: dir.path().join("data"),
+        ..Default::default()
+    };
+    let state = AppState::new(config).expect("state");
     assert_eq!(state.engine.free_space_floor(), Some((0.10, 64)));
 }

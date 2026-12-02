@@ -34,7 +34,14 @@ impl Drop for Server {
 fn start() -> Server {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = dir.path().join("server.toml");
-    std::fs::write(&config, "[limits]\nrequest_timeout_secs = 1\n").expect("config");
+    std::fs::write(
+        &config,
+        format!(
+            "[limits]\n{}\nrequest_timeout_secs = 1\n",
+            common::ROOMY_STORAGE
+        ),
+    )
+    .expect("config");
     let mut child = Command::new(env!("CARGO_BIN_EXE_cyphr-server"))
         .arg("--config")
         .arg(&config)

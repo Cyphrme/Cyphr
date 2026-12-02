@@ -11,8 +11,8 @@
 use std::path::Path;
 
 use axum::http::StatusCode;
+use cyphr_server::build_router;
 use cyphr_server::config::ServerConfig;
-use cyphr_server::{AppState, build_router};
 
 mod common;
 
@@ -33,7 +33,7 @@ const GENESIS_KEYS: [&str; 6] = [
 async fn serve_and_push(data_dir: &Path, principals: usize) {
     let pool = load_pool();
     let state = std::sync::Arc::new(
-        AppState::new(ServerConfig {
+        common::app_state(ServerConfig {
             data_dir: data_dir.to_path_buf(),
             ..Default::default()
         })

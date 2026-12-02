@@ -173,7 +173,7 @@ async fn keyless_holding(dir: &std::path::Path, bodies: &[String]) -> (Arc<AppSt
         data_dir: dir.join("data"),
         ..Default::default()
     };
-    let state = Arc::new(AppState::new(config).expect("state"));
+    let state = Arc::new(server_common::app_state(config).expect("state"));
     let app = build_router(state.clone());
     for body in bodies {
         let (status, json) = post_json(app.clone(), "/push", body.clone()).await;
@@ -197,7 +197,8 @@ async fn follower(dir: &std::path::Path, url: &str, bodies: &[String]) -> Arc<Ap
         "--allow-cleartext-upstream",
     ])
     .expect("valid args");
-    let state = Arc::new(AppState::new(resolve_config(&cli).expect("config")).expect("state"));
+    let state =
+        Arc::new(server_common::app_state(resolve_config(&cli).expect("config")).expect("state"));
     let app = build_router(state.clone());
     for body in bodies {
         let (status, json) = post_json(app.clone(), "/push", body.clone()).await;

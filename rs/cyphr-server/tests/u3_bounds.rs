@@ -15,6 +15,8 @@
 
 #[path = "../../cyphr-storage/benches/common/mod.rs"]
 mod common;
+#[path = "common/mod.rs"]
+mod server_common;
 #[path = "../benches/support/mod.rs"]
 mod support;
 
@@ -306,7 +308,7 @@ impl Rig {
     /// as [`attestor`] is, with `kept` principals' states kept at most
     /// (the engine's default when `None`).
     async fn boot(config: ServerConfig, kept: Option<usize>) -> Self {
-        let mut state = AppState::new(config.clone()).expect("state");
+        let mut state = server_common::app_state(config.clone()).expect("state");
         if let Some(capacity) = kept {
             state.engine = Arc::new(
                 Arc::try_unwrap(state.engine)

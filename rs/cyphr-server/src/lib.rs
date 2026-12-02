@@ -691,6 +691,30 @@ async fn shutdown_signal() {
     tracing::info!("shutdown signal received, draining connections");
 }
 
+/// A filesystem with room to spare, so a unit test's writes never depend on
+/// the free space of the machine that runs it.
+#[cfg(test)]
+struct RoomyDisk;
+
+#[cfg(test)]
+impl cyphr_storage::engine::FreeSpaceSource for RoomyDisk {
+    fn read(&self) -> Result<cyphr_storage::engine::FreeSpace, cyphr_storage::engine::EngineError> {
+        Ok(cyphr_storage::engine::FreeSpace {
+            total: 1 << 40,
+            free: 1 << 39,
+        })
+    }
+}
+
+/// [`AppState::new`] over a roomy fake disk: the one way a unit test builds
+/// an `AppState`.
+#[cfg(test)]
+pub(crate) fn open_roomy(
+    config: config::ServerConfig,
+) -> Result<AppState, Box<dyn std::error::Error>> {
+    AppState::new_with_free_space(config, Arc::new(RoomyDisk))
+}
+
 #[cfg(test)]
 mod tests {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
@@ -721,7 +745,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = AppState::new(config);
+        let result = open_roomy(config);
         assert!(
             result.is_err(),
             "a configured-but-missing signing key must fail construction, not panic or silently \
@@ -739,7 +763,7 @@ mod tests {
         let key_path = write_signing_key_file(temp_dir.path());
 
         // Keyless.
-        let keyless = AppState::new(config::ServerConfig {
+        let keyless = open_roomy(config::ServerConfig {
             data_dir: temp_dir.path().join("keyless"),
             ..Default::default()
         })
@@ -749,7 +773,7 @@ mod tests {
         assert!(keyless.attestor_identity().is_none());
 
         // Keyed, not yet bootstrapped.
-        let mut state = AppState::new(config::ServerConfig {
+        let mut state = open_roomy(config::ServerConfig {
             data_dir: temp_dir.path().join("data"),
             signing_key_path: Some(key_path.clone()),
             ..Default::default()

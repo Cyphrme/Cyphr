@@ -101,7 +101,7 @@ async fn server_with(
         session_ttl_secs: session_ttl_secs.unwrap_or(ServerConfig::default().session_ttl_secs),
         ..Default::default()
     };
-    let mut state = AppState::new(config).expect("open AppState");
+    let mut state = common::app_state(config).expect("open AppState");
     common::establish_server_principal(&mut state, &key_path).await;
     let state = Arc::new(state);
 

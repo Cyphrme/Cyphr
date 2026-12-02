@@ -2,6 +2,8 @@
 //! its request head, and one that sits idle. Each case boots the real
 //! binary, because the timeouts belong to the accept loop `serve` runs.
 
+mod common;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
@@ -26,7 +28,11 @@ impl Drop for Server {
 fn start(limits: &str) -> Server {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = dir.path().join("server.toml");
-    std::fs::write(&config, format!("[limits]\n{limits}\n")).expect("config");
+    std::fs::write(
+        &config,
+        format!("[limits]\n{}\n{limits}\n", common::ROOMY_STORAGE),
+    )
+    .expect("config");
     let mut child = Command::new(env!("CARGO_BIN_EXE_cyphr-server"))
         .args(["--config", config.to_str().expect("utf-8")])
         .args(["serve", "--listen", "127.0.0.1:0", "--data-dir"])

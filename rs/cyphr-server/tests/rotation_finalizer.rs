@@ -13,8 +13,9 @@
 //! Red while `rotate` finalizes with the key it replaces
 //! (`auth/principal.rs`, `finalize_with_software` over the current key).
 
+mod common;
+
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr_server::AppState;
 use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::config::ServerConfig;
 use cyphr_storage::Genesis;
@@ -46,7 +47,7 @@ fn tmb_of(kp: &coz::KeyPair) -> coz::Thumbprint {
 async fn a_rotation_is_closed_by_the_new_key() {
     let dir = tempfile::tempdir().expect("tempdir");
     let key_path = write_signing_key(dir.path());
-    let state = AppState::new(ServerConfig {
+    let state = common::app_state(ServerConfig {
         data_dir: dir.path().join("data"),
         signing_key_path: Some(key_path.clone()),
         ..Default::default()
@@ -98,7 +99,11 @@ fn server_cmd(
     key_path: &std::path::Path,
 ) -> std::process::Command {
     std::fs::create_dir_all(data_dir).expect("data dir");
-    std::fs::write(data_dir.join("unused.toml"), "").expect("empty config");
+    std::fs::write(
+        data_dir.join("unused.toml"),
+        format!("[limits]\n{}\n", common::ROOMY_STORAGE),
+    )
+    .expect("empty config");
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_cyphr-server"));
     cmd.args([
         "--config",
@@ -146,7 +151,7 @@ fn boot_once(data_dir: &std::path::Path, key_path: &std::path::Path) {
 /// The signer of the last coz of the last commit of the server's chain in
 /// the stopped store at `data_dir`.
 async fn closing_signer(data_dir: &std::path::Path, key_path: &std::path::Path) -> coz::Thumbprint {
-    let state = AppState::new(ServerConfig {
+    let state = common::app_state(ServerConfig {
         data_dir: data_dir.to_path_buf(),
         signing_key_path: Some(key_path.to_path_buf()),
         ..Default::default()

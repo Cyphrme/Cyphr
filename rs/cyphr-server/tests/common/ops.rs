@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use axum::http::StatusCode;
+use cyphr_server::build_router;
 use cyphr_server::config::ServerConfig;
-use cyphr_server::{AppState, build_router};
 
 use super::{
     build_genesis_push_body, build_genesis_push_body_with, build_second_commit_push_body,
@@ -23,7 +23,7 @@ pub fn config_at(data: &Path) -> ServerConfig {
 /// Open the store at `data` and POST each body to `/push`; the store is
 /// closed again on return so the binary can open it.
 pub async fn push_all(data: &Path, bodies: Vec<String>) {
-    let state = std::sync::Arc::new(AppState::new(config_at(data)).expect("open store"));
+    let state = std::sync::Arc::new(super::app_state(config_at(data)).expect("open store"));
     let app = build_router(state);
     for body in bodies {
         let (status, resp) = post_json(app.clone(), "/push", body).await;
@@ -54,7 +54,7 @@ pub fn server(data: &Path, args: &[&str], tail: &[&str]) -> Output {
     // directory holds (a named config file must exist).
     let none: PathBuf = data.join("no-server.toml");
     std::fs::create_dir_all(data).expect("data dir");
-    std::fs::write(&none, "").expect("empty config");
+    std::fs::write(&none, format!("[limits]\n{}\n", super::ROOMY_STORAGE)).expect("empty config");
     std::process::Command::new(env!("CARGO_BIN_EXE_cyphr-server"))
         .arg("--config")
         .arg(none)
@@ -68,7 +68,7 @@ pub fn server(data: &Path, args: &[&str], tail: &[&str]) -> Output {
 
 /// `(commit_count, pr)` of every principal in the store at `data`.
 pub async fn tips(data: &Path) -> Vec<(cyphr::PrincipalGenesis, u64, String)> {
-    let state = AppState::new(config_at(data)).expect("open store");
+    let state = super::app_state(config_at(data)).expect("open store");
     state
         .engine
         .rebuild_index_from_manifests()

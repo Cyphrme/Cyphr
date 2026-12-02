@@ -116,7 +116,7 @@ async fn keyless_holding(dir: &std::path::Path, bodies: &[String]) -> (Arc<AppSt
         data_dir: dir.join("data"),
         ..Default::default()
     };
-    let state = Arc::new(AppState::new(config).expect("state"));
+    let state = Arc::new(server_common::app_state(config).expect("state"));
     let app = build_router(state.clone());
     for body in bodies {
         let (status, json) = post_json(app.clone(), "/push", body.clone()).await;
@@ -140,7 +140,7 @@ fn follower(dir: &std::path::Path, url: &str) -> Arc<AppState> {
         "--allow-cleartext-upstream",
     ])
     .expect("valid args");
-    Arc::new(AppState::new(resolve_config(&cli).expect("config")).expect("state"))
+    Arc::new(server_common::app_state(resolve_config(&cli).expect("config")).expect("state"))
 }
 
 fn rounds(state: &AppState) -> u64 {
@@ -223,7 +223,11 @@ async fn unpin_lets_a_peer_that_changed_principal_be_pinned_anew() {
     let _ = timer.await;
     drop(state);
 
-    std::fs::write(dirs[2].path().join("none.toml"), "").expect("empty config");
+    std::fs::write(
+        dirs[2].path().join("none.toml"),
+        format!("[limits]\n{}\n", server_common::ROOMY_STORAGE),
+    )
+    .expect("empty config");
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_cyphr-server"))
         .arg("--config")
         .arg(dirs[2].path().join("none.toml"))

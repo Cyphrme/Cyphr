@@ -568,16 +568,20 @@ async fn serve_starts_the_transport_only_for_a_keyed_server() {
 
     fn start(keyed: bool) -> Proc {
         let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("server.toml");
+        std::fs::write(&config, format!("[limits]\n{}\n", common::ROOMY_STORAGE)).expect("config");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cyphr-server"));
-        cmd.args([
-            "serve",
-            "--listen",
-            "127.0.0.1:0",
-            "--transport-listen",
-            "127.0.0.1:0",
-        ])
-        .arg("--data-dir")
-        .arg(dir.path().join("data"));
+        cmd.arg("--config")
+            .arg(&config)
+            .args([
+                "serve",
+                "--listen",
+                "127.0.0.1:0",
+                "--transport-listen",
+                "127.0.0.1:0",
+            ])
+            .arg("--data-dir")
+            .arg(dir.path().join("data"));
         if keyed {
             cmd.arg("--signing-key-path")
                 .arg(common::write_signing_key(dir.path()));
@@ -1270,10 +1274,14 @@ async fn the_listener_survives_running_out_of_descriptors() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let key = common::write_signing_key(dir.path());
+    let config = dir.path().join("server.toml");
+    std::fs::write(&config, format!("[limits]\n{}\n", common::ROOMY_STORAGE)).expect("config");
     let mut child = Command::new("sh")
         .arg("-c")
         .arg("ulimit -n 96; exec \"$0\" \"$@\"")
         .arg(env!("CARGO_BIN_EXE_cyphr-server"))
+        .arg("--config")
+        .arg(&config)
         .args([
             "serve",
             "--listen",

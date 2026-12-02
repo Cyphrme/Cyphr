@@ -13,8 +13,8 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::Response;
+use cyphr_server::build_router;
 use cyphr_server::config::{GossipConfig, ServerConfig};
-use cyphr_server::{AppState, build_router};
 
 mod common;
 
@@ -67,7 +67,7 @@ async fn a_read_asks_the_peers_on_a_miss_and_never_for_a_principal_it_holds() {
     // The node: holds one of the two, and fetches on read from the peer.
     let dir = tempfile::tempdir().expect("tempdir");
     let node = Arc::new(
-        AppState::new(ServerConfig {
+        common::app_state(ServerConfig {
             data_dir: dir.path().join("data"),
             gossip: GossipConfig {
                 peers: vec![url],

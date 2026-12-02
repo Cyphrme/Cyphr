@@ -16,7 +16,8 @@ mod common;
 fn boot_and_read_log(dir: &Path, extra: &[&str]) -> String {
     std::fs::create_dir_all(dir).expect("dir");
     let config = dir.join("empty.toml");
-    std::fs::write(&config, "").expect("empty config");
+    std::fs::write(&config, format!("[limits]\n{}\n", common::ROOMY_STORAGE))
+        .expect("empty config");
     let log_path = dir.join("server.log");
     let log = std::fs::File::create(&log_path).expect("log file");
     let mut child = Command::new(env!("CARGO_BIN_EXE_cyphr-server"))

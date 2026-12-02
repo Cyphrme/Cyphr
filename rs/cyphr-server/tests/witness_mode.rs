@@ -61,7 +61,7 @@ async fn all_write_routes_refused() {
         ..Default::default()
     };
 
-    let state = Arc::new(AppState::new(config).expect("AppState initialization"));
+    let state = Arc::new(common::app_state(config).expect("AppState initialization"));
     let app = build_app_router(state.clone()).expect("app router initialization");
 
     let pool = load_pool();
@@ -172,7 +172,7 @@ async fn syncs_from_authority() {
         gossip: common::plain_gossip(auth_url),
         ..Default::default()
     };
-    let witness_state = Arc::new(AppState::new(witness_config).expect("witness AppState"));
+    let witness_state = Arc::new(common::app_state(witness_config).expect("witness AppState"));
     let witness_app = build_app_router(witness_state.clone()).expect("witness router");
 
     // Query witness node for principal tip after sync from authority
@@ -241,7 +241,7 @@ async fn rejects_unverifiable_delta() {
         gossip: common::plain_gossip(auth_url),
         ..Default::default()
     };
-    let witness_state = Arc::new(AppState::new(witness_config).expect("witness AppState"));
+    let witness_state = Arc::new(common::app_state(witness_config).expect("witness AppState"));
     let witness_app = build_app_router(witness_state.clone()).expect("witness router");
 
     // The witness syncs the valid history first.
@@ -357,7 +357,7 @@ async fn responses_carry_freshness() {
         data_dir: witness_dir.path().join("data"),
         ..Default::default()
     };
-    let witness_state = Arc::new(AppState::new(witness_config).expect("witness AppState"));
+    let witness_state = Arc::new(common::app_state(witness_config).expect("witness AppState"));
     let witness_app = build_app_router(witness_state.clone()).expect("witness router");
 
     // 1. GET /server on witness node
@@ -792,7 +792,7 @@ async fn witness_for(gossip: cyphr_server::config::GossipConfig) -> (Arc<AppStat
     // Leak the TempDir guard for the test's lifetime: the witness store must
     // outlive this function. Tests are short-lived processes.
     std::mem::forget(dir);
-    let state = Arc::new(AppState::new(config).expect("witness AppState"));
+    let state = Arc::new(common::app_state(config).expect("witness AppState"));
     let app = build_app_router(state.clone()).expect("witness router");
     (state, app)
 }

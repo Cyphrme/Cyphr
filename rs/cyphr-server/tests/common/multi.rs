@@ -56,7 +56,7 @@ impl Drop for Instance {
 impl Instance {
     /// Construct an isolated instance from a given `ServerConfig` and `TempDir` guard.
     pub async fn from_config(config: ServerConfig, dir: TempDir) -> Self {
-        let mut state = AppState::new(config).expect("failed to open AppState");
+        let mut state = super::app_state(config).expect("failed to open AppState");
         state
             .engine
             .rebuild_index_from_manifests()
