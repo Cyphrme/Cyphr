@@ -173,8 +173,7 @@ fn each_moved_rule_fires_on_its_pattern() {
     );
 }
 
-/// Gate 4: the one-row reader and the two F22 leftovers are gone from
-/// source.
+/// Gate 4: the one-row reader is gone from the indexers.
 #[test]
 fn the_dead_names_are_gone_from_source() {
     let get_key = git_grep(
@@ -186,11 +185,16 @@ fn the_dead_names_are_gone_from_source() {
         ],
     );
     assert!(get_key.is_empty(), "get_key remains:\n{}", get_key.join("\n"));
+}
 
-    let leftovers = git_grep(
-        &["-E", "IndexerError::NotFound|max_clock_skew"],
-        &[":(glob)rs/*/src/**"],
-    );
+/// Gate 4, the F22 leftovers.
+#[test]
+fn the_f22_leftovers_are_gone_from_source() {
+    // The variant is declared as `NotFound(String)` and never named with
+    // its path, so `IndexerError::NotFound` alone matches nothing at any tip;
+    // the other crates' own `NotFound` errors are not this one.
+    let mut leftovers = git_grep(&["NotFound"], &["rs/cyphr-storage/src/index/mod.rs"]);
+    leftovers.extend(git_grep(&["max_clock_skew"], &[":(glob)rs/*/src/**"]));
     assert!(
         leftovers.is_empty(),
         "F22 leftovers remain:\n{}",
