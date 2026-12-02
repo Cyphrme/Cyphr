@@ -48,9 +48,13 @@ struct Expected<'a> {
     view: LocalView,
 }
 
-/// Strip the algorithm tag: peers and the CLI spell one digest differently.
-fn bare(s: &str) -> &str {
-    s.split_once(':').map_or(s, |(_, d)| d)
+/// Whether two labelled digests are the same typed value. Text that does not
+/// parse as a labelled digest agrees with nothing.
+fn same_digest(a: &str, b: &str) -> bool {
+    match (a.parse::<cyphr::state::TaggedDigest>(), b.parse()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// How `got` (a peer's `/tip`) falls short of `want` (the owner's chain),
@@ -65,10 +69,10 @@ pub(crate) fn tip_diff(want: &LocalView, got: Option<&PeerTip>) -> Option<String
     if got.height != want.height {
         return Some(format!("height {}, owner {}", got.height, want.height));
     }
-    if bare(&got.pr) != bare(&want.pr) {
+    if !same_digest(&got.pr, &want.pr) {
         return Some(format!("pr {}, owner {}", got.pr, want.pr));
     }
-    if bare(&got.ar) != bare(&want.ar) {
+    if !same_digest(&got.ar, &want.ar) {
         return Some(format!("ar {}, owner {}", got.ar, want.ar));
     }
     None
