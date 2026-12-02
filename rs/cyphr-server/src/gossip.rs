@@ -804,14 +804,22 @@ async fn apply_fetched(
 }
 
 /// A read asked for `principal_id`: fetch it from the configured peers when
-/// the setting says so (`[gossip] fetch_on_read`, on for a witness). A
-/// principal this node holds is pulled as the gossip timer pulls it; one it
-/// does not hold is fetched from genesis, from the peers in order, stopping
-/// at the first that yields it. A refusal or a failure leaves the local
-/// answer as it was.
+/// the setting says so (`[gossip] fetch_on_read`, on for a witness) and this
+/// node does not hold it. A principal it holds is kept current by the gossip
+/// timer, so a read of one makes no request to a peer; one it does not hold
+/// is fetched from genesis, from the peers in order, stopping at the first
+/// that yields it. A refusal or a failure leaves the local answer as it was.
 pub(crate) async fn fetch_on_read(state: &Arc<AppState>, principal_id: &PrincipalGenesis) {
-    if state.config.fetches_on_read() {
-        fetch_from_peers(state, principal_id).await;
+    if !state.config.fetches_on_read() {
+        return;
+    }
+    match state.engine.get_tip(principal_id).await {
+        Ok(None) => fetch_from_peers(state, principal_id).await,
+        Ok(Some(_)) => {},
+        // The read itself looks the principal up and answers the same fault.
+        Err(err) => {
+            warn!(principal = %principal_id, %err, "fetch on read: local tip lookup failed")
+        },
     }
 }
 
