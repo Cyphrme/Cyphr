@@ -203,10 +203,11 @@ impl Peer {
         });
         std::fs::write(&key_path, key.to_string()).map_err(io_err("writing signing key"))?;
 
-        // Without pinned limits the file stays empty: compiled defaults (a
-        // named config file must exist).
+        // A scenario's peers must not depend on the free space of the host
+        // that runs them, which the default storage floor reads; a fixed
+        // ceiling replaces it.
         let config_path = dir.path().join("server.toml");
-        let mut limits_toml = String::new();
+        let mut limits_toml = String::from("max_stored_bytes = 1099511627776\n");
         if let Some(n) = limits.max_body_bytes {
             limits_toml.push_str(&format!("max_body_bytes = {n}\n"));
         }
@@ -217,11 +218,7 @@ impl Peer {
                 ));
             }
         }
-        let config = if limits_toml.is_empty() {
-            String::new()
-        } else {
-            format!("[limits]\n{limits_toml}")
-        };
+        let config = format!("[limits]\n{limits_toml}");
         std::fs::write(&config_path, config).map_err(io_err("writing config"))?;
         let launch = Launch {
             config: config_path,
