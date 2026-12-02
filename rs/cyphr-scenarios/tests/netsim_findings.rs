@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use coz::base64ct::Encoding;
 use cyphr::proof::{Anchor, Certificate, Claim, Root, verify};
-use cyphr_scenarios::actions::{KeyRef, Principal, Standing};
+use cyphr_scenarios::actions::{KeyRef, Standing};
 use cyphr_scenarios::{Capability, Harness};
 
 // Found by NETSIM at the gating size, seed 772, whose theft episode on
