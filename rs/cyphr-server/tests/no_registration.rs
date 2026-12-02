@@ -76,10 +76,9 @@ async fn register_route_is_gone_and_push_never_dials_out() {
     })
     .expect("state");
     let identity = state.identity.clone().expect("keyed state has identity");
-    let principal =
-        ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
-            .await
-            .expect("bootstrap the server principal");
+    let principal = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
+        .await
+        .expect("bootstrap the server principal");
     state.principal = Some(Arc::new(principal));
     let app = build_app_router(Arc::new(state)).expect("router");
 

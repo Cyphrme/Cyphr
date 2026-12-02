@@ -62,14 +62,9 @@ async fn attestor_with(
     let key_path = write_signing_key(dir.path());
     let mut state = keyed_appstate(&dir.path().join("data"), &key_path);
     let identity = state.identity.clone().expect("keyed state has identity");
-    let sp = ServerPrincipal::bootstrap(
-        &state.engine,
-        identity.clone(),
-        &key_path,
-        &state.config.data_dir,
-    )
-    .await
-    .expect("bootstrap the server principal");
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity.clone(), &key_path)
+        .await
+        .expect("bootstrap the server principal");
     state.principal = Some(Arc::new(sp));
     let signer: Arc<dyn ReceiptSigner> = if failing {
         Arc::new(FailingSigner {

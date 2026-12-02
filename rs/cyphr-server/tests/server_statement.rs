@@ -101,10 +101,9 @@ async fn keyed(mode: ServerMode) -> (Arc<AppState>, tempfile::TempDir) {
     };
     let mut state = AppState::new(config).expect("keyed state");
     let identity = state.identity.clone().expect("identity");
-    let principal =
-        ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
-            .await
-            .expect("bootstrap");
+    let principal = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
+        .await
+        .expect("bootstrap");
     state.principal = Some(Arc::new(principal));
     (Arc::new(state), dir)
 }

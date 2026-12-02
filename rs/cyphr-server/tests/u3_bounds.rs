@@ -319,7 +319,7 @@ impl Rig {
             .set_kept_shadow(false);
         let identity = state.identity.clone().expect("identity");
         let key = config.signing_key_path.as_ref().expect("key");
-        let sp = ServerPrincipal::bootstrap(&state.engine, identity, key, &config.data_dir)
+        let sp = ServerPrincipal::bootstrap(&state.engine, identity, key)
             .await
             .expect("bootstrap");
         state.principal = Some(Arc::new(sp));

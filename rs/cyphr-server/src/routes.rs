@@ -1468,10 +1468,9 @@ mod commit_count_underflow_tests {
         // not the server's own chain, so it goes through the same
         // blob-only genesis read (`submit_commit` with no `Genesis`) a
         // real client request does.
-        let sp =
-            ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
-                .await
-                .expect("bootstrap the server principal");
+        let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
+            .await
+            .expect("bootstrap the server principal");
         state.principal = Some(Arc::new(sp));
 
         (Arc::new(state), dir)

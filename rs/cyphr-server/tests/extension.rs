@@ -599,7 +599,6 @@ async fn an_unkept_principal_is_replayed_once_for_its_proofs() {
         &again.engine,
         identity,
         &key_path,
-        &again.config.data_dir,
     )
     .await
     .expect("the server principal reloads");

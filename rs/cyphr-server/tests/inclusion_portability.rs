@@ -91,14 +91,9 @@ async fn attestor_state(dir: &std::path::Path) -> Arc<AppState> {
     let mut state = keyed_appstate(&dir.join("data"), &key_path);
     let identity = state.identity.clone().expect("keyed state has identity");
 
-    let sp = ServerPrincipal::bootstrap(
-        &state.engine,
-        identity.clone(),
-        &key_path,
-        &state.config.data_dir,
-    )
-    .await
-    .expect("bootstrap the server principal");
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity.clone(), &key_path)
+        .await
+        .expect("bootstrap the server principal");
     state.principal = Some(Arc::new(sp));
 
     Arc::new(state)

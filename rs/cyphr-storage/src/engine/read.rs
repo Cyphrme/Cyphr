@@ -300,6 +300,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .await?)
     }
 
+    /// Every principal that introduced the key with thumbprint `tmb` (the
+    /// base64url text), in id order. A key's introduction is what the index
+    /// holds, not whether the key is active now: read the principal for that.
+    #[tracing::instrument(skip(self))]
+    pub async fn key_holders(&self, tmb: &str) -> Result<Vec<PrincipalGenesis>, EngineError> {
+        self.ensure_healed().await?;
+        Ok(self.indexer.key_holders(tmb).await?)
+    }
+
     /// Retrieve a patch: commit chain metadata joined with blob content.
     ///
     /// For each commit in the range, fetches the raw blob bytes from

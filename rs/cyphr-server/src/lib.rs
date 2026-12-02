@@ -430,12 +430,8 @@ pub async fn reconcile_key_rotation(
     // `state` holds the store open; it is dropped on return so `serve`
     // (or the rotation) can take the data directory afterwards.
     let state = AppState::new(config.clone())?;
-    let outcome = auth::principal::ServerPrincipal::reconcile_key_file(
-        &state.engine,
-        &path,
-        &config.data_dir,
-    )
-    .await?;
+    let outcome =
+        auth::principal::ServerPrincipal::reconcile_key_file(&state.engine, &path).await?;
     match outcome {
         auth::principal::KeyReconciliation::Adopted => {
             tracing::warn!(path = %path.display(), "completed an interrupted key rotation");
@@ -493,13 +489,8 @@ pub async fn serve(config: config::ServerConfig) -> Result<(), Box<dyn std::erro
         state.identity.clone(),
         state.config.signing_key_path.clone(),
     ) {
-        let principal = auth::principal::ServerPrincipal::bootstrap(
-            &state.engine,
-            identity,
-            &key_path,
-            &state.config.data_dir,
-        )
-        .await?;
+        let principal =
+            auth::principal::ServerPrincipal::bootstrap(&state.engine, identity, &key_path).await?;
         tracing::info!(pg = %principal.pg(), "server principal established");
         state.principal = Some(Arc::new(principal));
     }
@@ -711,7 +702,6 @@ mod tests {
                     .signing_key_path
                     .as_ref()
                     .expect("key path set"),
-                &state.config.data_dir,
             )
             .await
             .expect("bootstrap succeeds"),

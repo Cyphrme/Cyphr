@@ -48,7 +48,7 @@ pub async fn attestor() -> (Arc<AppState>, tempfile::TempDir) {
     // Counts are of the engine, not of the shadow check's own replays.
     sole_engine(&mut state).set_kept_shadow(false);
     let identity = state.identity.clone().expect("identity");
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key, &state.config.data_dir)
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key)
         .await
         .expect("bootstrap");
     state.principal = Some(Arc::new(sp));

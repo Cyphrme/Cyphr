@@ -18,11 +18,9 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
 use cyphr_storage::{Genesis, KeyEntry};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{FILE_FORMAT_VERSION, ServerIdentity, document_version, file_v1};
-use crate::config::RECORD_DIR_NAME;
+use super::ServerIdentity;
 
 /// `first_seen` stamped on the server's genesis key. Fixed (not wall-clock)
 /// so the genesis key — and therefore the PG derived from it — is
@@ -36,10 +34,6 @@ pub const GENESIS_FIRST_SEEN: i64 = 0;
 /// value is sufficient. It matches the authority the rest of the corpus
 /// uses for constructed chains.
 const CHAIN_AUTHORITY: &str = "cyphr.me";
-
-/// File under the data directory that records where the server's own chain
-/// lives, so a later boot loads it instead of creating a second one.
-const STATE_FILE: &str = "server-principal.json";
 
 /// The concrete storage engine the server runs on.
 type ServerEngine = cyphr_storage::engine::StorageEngine<
@@ -59,16 +53,16 @@ pub enum ServerPrincipalError {
     #[error("server principal chain: {0}")]
     Chain(#[from] cyphr::Error),
 
-    /// Reading or writing the on-disk genesis record failed.
-    #[error("server principal genesis record io: {0}")]
+    /// Writing the signing-key file failed.
+    #[error("server principal io: {0}")]
     Io(#[from] std::io::Error),
 
     /// Loading or writing the signing-key file failed.
     #[error("server principal signing key: {0}")]
     KeyFile(#[from] super::AuthError),
 
-    /// The genesis record was not valid JSON in the expected shape.
-    #[error("server principal genesis record malformed ({})", super::json_fault(.0))]
+    /// A wire document could not be encoded.
+    #[error("server principal document ({})", super::json_fault(.0))]
     Malformed(#[from] serde_json::Error),
 
     /// coz rejected the server key while signing a chain coz, or a stored
@@ -76,11 +70,11 @@ pub enum ServerPrincipalError {
     #[error("server key cannot sign chain cozies for algorithm {0}")]
     Signing(String),
 
-    /// A persisted genesis record points at a chain that is missing from
-    /// storage, or the configured key file is not an active key of that
-    /// chain — the data directory and key file have drifted apart.
-    #[error("server principal genesis record does not match the configured key or its chain")]
-    RecordMismatch,
+    /// The principal the index names for the signing key has no chain in
+    /// storage, or its chain does not state a genesis key: the index and
+    /// the record disagree.
+    #[error("server principal {0} has no readable chain in storage")]
+    ChainMissing(PrincipalGenesis),
 
     /// The configured signing key is not an active key of the server's own
     /// chain at its tip: the key file and the chain have drifted apart, or
@@ -88,16 +82,10 @@ pub enum ServerPrincipalError {
     #[error("the configured signing key is not an active key of the server principal's chain")]
     KeyNotActive,
 
-    /// The sidecar recording file (`server-principal.json`) is absent, but
-    /// the engine already holds a chain at the PG this identity's key
-    /// deterministically derives: the principal is established, only the
-    /// small pointer file `load()` needs to find it again is gone (backup
-    /// restore that missed one file, disk hiccup, operator error). Named
-    /// distinctly from `RecordMismatch` so an operator is pointed at the
-    /// documented, reconstructible cause instead of a raw protocol
-    /// diagnostic from a doomed re-genesis attempt (issue #175).
-    #[error("{0}")]
-    MissingSidecar(String),
+    /// More than one principal has the signing key active, so the server
+    /// cannot tell which is its own and refuses to start.
+    #[error("the signing key is active in more than one principal: {}", .0.join(", "))]
+    AmbiguousKey(Vec<String>),
 
     /// An offline command needs an established server principal, and this
     /// data directory has none: the server was never booted keyed here.
@@ -106,62 +94,6 @@ pub enum ServerPrincipalError {
          then stop it and retry"
     )]
     NotEstablished(String),
-
-    /// The genesis record states a format version this build does not read;
-    /// no chain was loaded from it.
-    #[error("server principal genesis record version {found} is not the supported {supported}")]
-    UnsupportedVersion { found: u64, supported: u32 },
-}
-
-/// On-disk record locating the server's own chain between boots.
-///
-/// Holds only public material: the stable PG (the engine `principal_id`)
-/// and the sole genesis key needed to reconstruct the chain via
-/// `Genesis::Disclosed`. The private signing key stays in the separate key
-/// file, and this record survives a key rotation unchanged — after a
-/// rotation the key file holds a different key, but the *genesis* key
-/// recorded here does not change, so the chain remains loadable.
-#[derive(Serialize, Deserialize)]
-struct GenesisRecord {
-    /// Format version; absent in records from before versions (v1).
-    #[serde(default = "file_v1")]
-    v: u32,
-    pg: PrincipalGenesis,
-    genesis_key: GenesisKeyRecord,
-}
-
-/// The public fields of the genesis key, base64url-encoded.
-#[derive(Serialize, Deserialize)]
-struct GenesisKeyRecord {
-    alg: String,
-    pub_key: String,
-    tmb: String,
-    first_seen: i64,
-}
-
-impl GenesisKeyRecord {
-    fn from_key(key: &cyphr::Key) -> Self {
-        Self {
-            alg: key.alg().to_owned(),
-            pub_key: Base64UrlUnpadded::encode_string(key.pub_key()),
-            tmb: Base64UrlUnpadded::encode_string(key.tmb().as_bytes()),
-            first_seen: key.first_seen(),
-        }
-    }
-
-    fn to_key(&self) -> Result<cyphr::Key, ServerPrincipalError> {
-        let pub_key = Base64UrlUnpadded::decode_vec(&self.pub_key)
-            .map_err(|_| ServerPrincipalError::RecordMismatch)?;
-        let tmb = Base64UrlUnpadded::decode_vec(&self.tmb)
-            .map_err(|_| ServerPrincipalError::RecordMismatch)?;
-        // A record whose tmb is not its pub's thumbprint is a mismatched
-        // (tampered or corrupt) record, like any other disagreement.
-        Ok(
-            cyphr::Key::new(self.alg.clone(), coz::Thumbprint::from_bytes(tmb), pub_key)
-                .map_err(|_| ServerPrincipalError::RecordMismatch)?
-                .with_first_seen(self.first_seen),
-        )
-    }
 }
 
 /// The point at which [`ServerPrincipal::rotate_through`] stops.
@@ -204,49 +136,25 @@ pub struct ServerPrincipal {
 }
 
 impl ServerPrincipal {
-    /// Create the server's principal on first keyed boot, or load it on a
+    /// Create the server's principal on first keyed boot, or find it on a
     /// later boot. Idempotent: a second boot with the same key finds the
     /// existing chain and creates no duplicate.
     ///
     /// `identity` is the key currently on disk at `signing_key_path`; the
     /// path is retained so [`rotate`](Self::rotate) can rewrite the file.
-    ///
-    /// `data_dir` is the bare top-level data directory, not the `record/`
-    /// subtree: the sidecar is told state (ADR-0002 Decision 1), so it
-    /// lives at `record/server-principal.json`, and this function joins
-    /// [`RECORD_DIR_NAME`] itself rather than requiring every caller to
-    /// pre-resolve the record path.
     pub async fn bootstrap(
         engine: &ServerEngine,
         identity: Arc<ServerIdentity>,
         signing_key_path: &Path,
-        data_dir: &Path,
     ) -> Result<Self, ServerPrincipalError> {
-        let state_path = data_dir.join(RECORD_DIR_NAME).join(STATE_FILE);
-
-        if state_path.exists() {
-            return Self::load(engine, &identity, signing_key_path, &state_path).await;
+        if let Some(found) = Self::find(engine, &identity, signing_key_path).await? {
+            return Ok(found);
         }
 
-        // No sidecar on disk: either this is a genuinely fresh boot, or the
-        // sidecar was lost while the chain survives. The genesis key (and
-        // therefore the PG) is deterministic from the identity, so it can
-        // be recomputed and checked against the engine before committing to
-        // either story -- re-attempting genesis against an
-        // already-established PG would throw a raw, unnamed protocol error
-        // that reads to an operator as store corruption, not a missing,
-        // reconstructible file (#175).
+        // No principal holds the key: a fresh store. The genesis key (and
+        // therefore the PG) is deterministic from the identity.
         let genesis_key = genesis_key_from_identity(&identity)?;
         let (pg, bundle) = build_genesis(&identity, &genesis_key).await?;
-
-        if engine.get_tip(&pg).await?.is_some() {
-            return Err(ServerPrincipalError::MissingSidecar(format!(
-                "missing {} for an already-established server principal (pg={pg}); see \
-                 docs/guides/operating-a-server.md for the recovery procedure",
-                state_path.display()
-            )));
-        }
-
         engine
             .submit_commit(
                 &pg,
@@ -254,14 +162,6 @@ impl ServerPrincipal {
                 &bundle,
             )
             .await?;
-
-        let record = GenesisRecord {
-            v: FILE_FORMAT_VERSION,
-            pg: pg.clone(),
-            genesis_key: GenesisKeyRecord::from_key(&genesis_key),
-        };
-        super::write_file_atomic(&state_path, &serde_json::to_vec_pretty(&record)?)?;
-
         Ok(Self {
             pg,
             genesis_key,
@@ -269,63 +169,49 @@ impl ServerPrincipal {
         })
     }
 
-    /// Refuse unless `data_dir` already holds the server principal's
-    /// sidecar, for offline commands that must not mint a chain as a side
-    /// effect.
-    pub fn require_established(data_dir: &Path) -> Result<(), ServerPrincipalError> {
-        let state_path = data_dir.join(RECORD_DIR_NAME).join(STATE_FILE);
-        if state_path.exists() {
-            Ok(())
-        } else {
-            Err(ServerPrincipalError::NotEstablished(
-                data_dir.display().to_string(),
-            ))
-        }
-    }
-
-    /// Load an already-established principal recorded at `state_path`.
+    /// The principal that has `identity`'s key active, found by asking the
+    /// key index which principal holds it, or `None` when no principal ever
+    /// introduced the key. Nothing is created.
     ///
-    /// The genesis key comes from the record (not the current key file):
-    /// after a rotation the two differ, and only the genesis key can
-    /// reconstruct the chain. The current key file is verified to still be
-    /// an active key of that chain, so a key/data-directory mismatch fails
-    /// loudly rather than silently signing against the wrong chain.
-    async fn load(
+    /// The genesis key comes from the principal's own chain: after a rotation
+    /// it differs from the key file's, and only the genesis key can
+    /// reconstruct the chain.
+    ///
+    /// # Errors
+    ///
+    /// [`ServerPrincipalError::KeyNotActive`] when principals introduced the
+    /// key and none has it active (it was rotated out);
+    /// [`ServerPrincipalError::AmbiguousKey`] when more than one has it
+    /// active.
+    pub async fn find(
         engine: &ServerEngine,
         identity: &ServerIdentity,
         signing_key_path: &Path,
-        state_path: &Path,
-    ) -> Result<Self, ServerPrincipalError> {
-        let record = read_record(state_path)?;
-        let genesis_key = record.genesis_key.to_key()?;
-
-        // A record with no served chain (e.g. the index was wiped out from
-        // under it) fails loudly.
-        let principal = engine
-            .at_tip(&record.pg)
-            .await?
-            .ok_or(ServerPrincipalError::RecordMismatch)?;
-        // The chain is read from its own stored genesis: the record's
-        // genesis key must be that chain's.
-        let stored_genesis = match engine.resolve_genesis(&record.pg, &[]).await? {
+    ) -> Result<Option<Self>, ServerPrincipalError> {
+        let tmb = identity_thumbprint(identity)?;
+        let (introduced, active) = active_holders(engine, &tmb).await?;
+        let pg = match active.as_slice() {
+            [] if introduced == 0 => return Ok(None),
+            [] => return Err(ServerPrincipalError::KeyNotActive),
+            [one] => one.clone(),
+            many => {
+                return Err(ServerPrincipalError::AmbiguousKey(
+                    many.iter().map(ToString::to_string).collect(),
+                ));
+            },
+        };
+        // The chain is read from its own stored genesis.
+        let genesis_key = match engine.resolve_genesis(&pg, &[]).await? {
             Genesis::Implicit(key) => Some(key),
             Genesis::Disclosed(keys) => keys.into_iter().next(),
             _ => None,
-        };
-        if stored_genesis.is_none_or(|key| key.tmb() != genesis_key.tmb()) {
-            return Err(ServerPrincipalError::RecordMismatch);
         }
-
-        let current_tmb = identity_thumbprint(identity)?;
-        if !active_at_tip(engine, &record.pg, &principal, &current_tmb).await? {
-            return Err(ServerPrincipalError::KeyNotActive);
-        }
-
-        Ok(Self {
-            pg: record.pg,
+        .ok_or_else(|| ServerPrincipalError::ChainMissing(pg.clone()))?;
+        Ok(Some(Self {
+            pg,
             genesis_key,
             signing_key_path: signing_key_path.to_path_buf(),
-        })
+        }))
     }
 
     /// Finish or abandon an interrupted rotation, deciding by the stored
@@ -334,40 +220,23 @@ impl ServerPrincipal {
     /// removed. Run before the key file is loaded, so a boot always signs
     /// with the key its chain has active.
     ///
-    /// A `.next` with no server chain at all (no genesis record) cannot be
-    /// vouched for and is removed.
+    /// A `.next` no principal has active (including one with no server
+    /// chain at all) cannot be vouched for and is removed.
     pub async fn reconcile_key_file(
         engine: &ServerEngine,
         signing_key_path: &Path,
-        data_dir: &Path,
     ) -> Result<KeyReconciliation, ServerPrincipalError> {
         if !super::next_key_path(signing_key_path).exists() {
             return Ok(KeyReconciliation::Clean);
         }
-        let state_path = data_dir.join(RECORD_DIR_NAME).join(STATE_FILE);
-        let vouched = if state_path.exists() {
-            let record = read_record(&state_path)?;
-            match engine.at_tip(&record.pg).await? {
-                // An unreadable `.next` is a torn staging write; it cannot
-                // be active on any chain.
-                Some(principal) => {
-                    match ServerIdentity::load_from_path(super::next_key_path(signing_key_path)) {
-                        Ok(staged) => {
-                            active_at_tip(
-                                engine,
-                                &record.pg,
-                                &principal,
-                                &identity_thumbprint(&staged)?,
-                            )
-                            .await?
-                        },
-                        Err(_) => false,
-                    }
-                },
-                None => false,
-            }
-        } else {
-            false
+        // An unreadable `.next` is a torn staging write; it cannot be active
+        // on any chain.
+        let vouched = match ServerIdentity::load_from_path(super::next_key_path(signing_key_path)) {
+            Ok(staged) => {
+                let (_, active) = active_holders(engine, &identity_thumbprint(&staged)?).await?;
+                !active.is_empty()
+            },
+            Err(_) => false,
         };
         if vouched {
             super::promote_staged_key(signing_key_path)?;
@@ -443,7 +312,7 @@ impl ServerPrincipal {
         let mut principal = engine
             .at_tip(&self.pg)
             .await?
-            .ok_or(ServerPrincipalError::RecordMismatch)?
+            .ok_or_else(|| ServerPrincipalError::ChainMissing(self.pg.clone()))?
             .detach()
             .await?;
 
@@ -451,7 +320,7 @@ impl ServerPrincipal {
         let tip = engine
             .get_tip(&self.pg)
             .await?
-            .ok_or(ServerPrincipalError::RecordMismatch)?;
+            .ok_or_else(|| ServerPrincipalError::ChainMissing(self.pg.clone()))?;
         let now = super::dated_after(tip.last_updated);
 
         let signer_tmb = identity_thumbprint(&current)?;
@@ -533,40 +402,26 @@ impl ServerPrincipal {
     }
 }
 
-/// Read and version-check the genesis record at `state_path`, stamping a
-/// pre-versions record as v1.
-fn read_record(state_path: &Path) -> Result<GenesisRecord, ServerPrincipalError> {
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(state_path)?)?;
-    let found = document_version(&doc)?;
-    if found != u64::from(FILE_FORMAT_VERSION) {
-        return Err(ServerPrincipalError::UnsupportedVersion {
-            found,
-            supported: FILE_FORMAT_VERSION,
-        });
-    }
-    let stamped = doc.get("v").is_some();
-    let record: GenesisRecord = serde_json::from_value(doc)?;
-    // A record from before versions is v1: rewrite it stamped.
-    if !stamped {
-        super::write_file_atomic(state_path, &serde_json::to_vec_pretty(&record)?)?;
-    }
-    Ok(record)
-}
-
-/// Whether `tmb` is a key the chain of `pg` has active at its own tip: judged
-/// at the time the chain last moved, not the wall clock, since a commit may be
-/// dated after it (a rotation is dated one second past the tip it extends).
-async fn active_at_tip(
+/// How many principals introduced the key `tmb`, and which of them have it
+/// active at their own tip, judged at the time the chain last moved, not the
+/// wall clock, since a commit may be dated after it (a rotation is dated one
+/// second past the tip it extends).
+async fn active_holders(
     engine: &ServerEngine,
-    pg: &PrincipalGenesis,
-    principal: &cyphr::Principal<impl cyphr::eml::Storage>,
     tmb: &coz::Thumbprint,
-) -> Result<bool, ServerPrincipalError> {
-    let tip = engine
-        .get_tip(pg)
-        .await?
-        .ok_or(ServerPrincipalError::RecordMismatch)?;
-    Ok(principal.authorize(tmb, tip.last_updated).is_ok())
+) -> Result<(usize, Vec<PrincipalGenesis>), ServerPrincipalError> {
+    let held = engine.key_holders(&tmb.to_b64()).await?;
+    let mut active = Vec::new();
+    for pg in &held {
+        let (Some(principal), Some(tip)) = (engine.at_tip(pg).await?, engine.get_tip(pg).await?)
+        else {
+            return Err(ServerPrincipalError::ChainMissing(pg.clone()));
+        };
+        if principal.authorize(tmb, tip.last_updated).is_ok() {
+            active.push(pg.clone());
+        }
+    }
+    Ok((held.len(), active))
 }
 
 /// Sign a canonical pay with `identity`, returning the signature and its

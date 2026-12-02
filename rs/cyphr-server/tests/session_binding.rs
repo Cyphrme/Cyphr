@@ -104,7 +104,7 @@ async fn server_with(
     };
     let mut state = AppState::new(config).expect("open AppState");
     let identity = state.identity.clone().expect("keyed state has identity");
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap the server principal");
     state.principal = Some(Arc::new(sp));

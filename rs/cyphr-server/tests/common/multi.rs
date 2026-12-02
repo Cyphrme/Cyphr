@@ -71,7 +71,6 @@ impl Instance {
                 &state.engine,
                 id.clone(),
                 &key_path,
-                &state.config.data_dir,
             )
             .await
             .expect("bootstrap server principal");

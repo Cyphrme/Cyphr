@@ -305,43 +305,6 @@ pub(crate) fn discard_staged_key(path: &Path) -> Result<(), AuthError> {
     Ok(())
 }
 
-/// Replace the file at `path` with `bytes` so a crash leaves either the old
-/// contents or the new, never a torn file: write a sibling temp file, fsync
-/// it, rename it over `path`, fsync the directory. A plain `fs::write`
-/// truncates in place, so a crash mid-write leaves a file that parses as
-/// nothing and a server that refuses to boot.
-pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    // A name no other writer shares (process and call), created exclusively,
-    // so two writers never truncate one temp file under each other.
-    static CALLS: AtomicU64 = AtomicU64::new(0);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(
-        ".tmp{}.{}",
-        std::process::id(),
-        CALLS.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = PathBuf::from(tmp);
-    let written = (|| {
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        out.write_all(bytes)?;
-        out.sync_all()?;
-        drop(out);
-        std::fs::rename(&tmp, path)?;
-        sync_parent_dir(path)
-    })();
-    if written.is_err() {
-        // After a rename the temp name is gone and this is a no-op.
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
-}
-
 /// fsync the directory holding `path`, making a rename or unlink in it
 /// durable (POSIX: the directory entry is data of the directory).
 fn sync_parent_dir(path: &Path) -> std::io::Result<()> {

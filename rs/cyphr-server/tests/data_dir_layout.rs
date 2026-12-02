@@ -9,10 +9,9 @@
 //! ```text
 //! data_dir/
 //! ├── record/                 what the server was told
-//! │   ├── blobs/                  (+ every principal's EML commit-tree
-//! │   │                            keyspaces -- record, not derived: see
-//! │   │                            Decision 6)
-//! │   └── server-principal.json
+//! │   └── blobs/                  (+ every principal's EML commit-tree
+//! │                                keyspaces -- record, not derived: see
+//! │                                Decision 6)
 //! └── index/                  what the server works out; the sole
 //!                             derived-class member; the only directory an
 //!                             operator may ever `rm -rf`
@@ -56,7 +55,7 @@ mod common;
 /// Construct an `AppState` and run it through the same startup sequence
 /// `serve()` runs (`lib.rs`'s `serve` function): open storage, run
 /// manifest heal, and -- when keyed and asked for -- bootstrap the
-/// server's own principal (the `record/server-principal.json` sidecar).
+/// server's own principal.
 ///
 /// `bootstrap_own_principal` is a separate knob from "keyed" because two of
 /// the three tests below deliberately skip it: bootstrapping makes the
@@ -83,7 +82,6 @@ async fn boot(config: ServerConfig, bootstrap_own_principal: bool) -> Arc<AppSta
             &state.engine,
             identity,
             &key_path,
-            &state.config.data_dir,
         )
         .await
         .expect("bootstrap server principal failed");
@@ -130,7 +128,7 @@ async fn get_bytes(app: axum::Router, uri: &str) -> (StatusCode, Vec<u8>) {
 // ========================================================================
 
 /// A fresh keyed boot under `policy = "invite"` must create exactly
-/// `record/{blobs,server-principal.json}` plus `index/`, and nothing else, at
+/// `record/blobs` plus `index/`, and nothing else, at
 /// either level of the data directory. Admission keeps no store of its own
 /// (spent invites are the engine's records).
 #[tokio::test]
@@ -164,13 +162,11 @@ async fn fresh_boot_creates_exact_record_and_index_tree() {
 
     let record_dir = data_dir.join("record");
     let record_entries = read_dir_names(&record_dir);
-    let expected_record_entries: BTreeSet<String> = ["blobs", "server-principal.json"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let expected_record_entries: BTreeSet<String> =
+        ["blobs"].iter().map(|s| s.to_string()).collect();
     assert_eq!(
         record_entries, expected_record_entries,
-        "record/ must hold exactly the two told stores (ADR-0002 Decision 1), got: \
+        "record/ must hold exactly the one told store (ADR-0002 Decision 1), got: \
          {record_entries:?}"
     );
 
@@ -178,11 +174,6 @@ async fn fresh_boot_creates_exact_record_and_index_tree() {
     assert!(
         blobs.is_dir(),
         "record/blobs must be a directory (its own fjall database), got {blobs:?}"
-    );
-    assert!(
-        record_dir.join("server-principal.json").is_file(),
-        "record/server-principal.json must be a plain file, matching the genesis-record sidecar \
-         `ServerPrincipal::bootstrap` writes"
     );
     assert!(
         data_dir.join("index").is_dir(),

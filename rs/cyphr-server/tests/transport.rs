@@ -1017,7 +1017,6 @@ async fn attestor_with(
         &state.engine,
         identity,
         &key_path,
-        &state.config.data_dir,
     )
     .await
     .expect("bootstrap the server principal");

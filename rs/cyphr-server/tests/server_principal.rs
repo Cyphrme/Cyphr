@@ -197,7 +197,7 @@ async fn first_keyed_boot_creates_and_serves_the_principal() {
     let state = keyed_state(&dir.path().join("data"), &key_path);
     let identity = state.identity.clone().expect("keyed state has identity");
 
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
         .expect("first keyed boot bootstraps the principal");
 
@@ -227,14 +227,9 @@ async fn second_boot_loads_without_duplicating_the_chain() {
     let state = keyed_state(&data_dir, &key_path);
     let identity = state.identity.clone().expect("identity");
 
-    let sp1 = ServerPrincipal::bootstrap(
-        &state.engine,
-        identity.clone(),
-        &key_path,
-        &state.config.data_dir,
-    )
-    .await
-    .expect("first boot");
+    let sp1 = ServerPrincipal::bootstrap(&state.engine, identity.clone(), &key_path)
+        .await
+        .expect("first boot");
     let pg1 = sp1.pg().clone();
     let count1 = state
         .engine
@@ -244,10 +239,9 @@ async fn second_boot_loads_without_duplicating_the_chain() {
         .unwrap()
         .commit_count;
 
-    let sp2 =
-        ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
-            .await
-            .expect("second boot loads the existing principal");
+    let sp2 = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
+        .await
+        .expect("second boot loads the existing principal");
 
     assert_eq!(sp2.pg(), &pg1, "second boot resolves the same PG");
     let count2 = state
@@ -271,7 +265,7 @@ async fn rotation_preserves_pg_and_swaps_active_key() {
     let state = keyed_state(&dir.path().join("data"), &key_path);
     let identity = state.identity.clone().expect("identity");
 
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
     let pg_before = sp.pg().clone();
@@ -319,7 +313,7 @@ async fn reboot_after_rotation_loads_the_rotated_principal() {
     let state = keyed_state(&dir.path().join("data"), &key_path);
     let identity = state.identity.clone().expect("identity");
 
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
     let pg = sp.pg().clone();
@@ -336,10 +330,9 @@ async fn reboot_after_rotation_loads_the_rotated_principal() {
         cyphr_server::auth::ServerIdentity::load_from_path(&key_path)
             .expect("reload the signing key file"),
     );
-    let sp2 =
-        ServerPrincipal::bootstrap(&state.engine, rebooted, &key_path, &state.config.data_dir)
-            .await
-            .expect("a reboot after rotation must load the principal, not fail on a stale key");
+    let sp2 = ServerPrincipal::bootstrap(&state.engine, rebooted, &key_path)
+        .await
+        .expect("a reboot after rotation must load the principal, not fail on a stale key");
 
     assert_eq!(sp2.pg(), &pg, "reboot resolves the same PG");
 }
@@ -353,7 +346,7 @@ async fn principal_can_rotate_again_after_rotation() {
     let state = keyed_state(&dir.path().join("data"), &key_path);
     let identity = state.identity.clone().expect("identity");
 
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
     let pg = sp.pg().clone();
@@ -402,7 +395,7 @@ async fn token_after_rotation_is_signed_by_the_new_key() {
     let mut state = keyed_appstate(&dir.path().join("data"), &key_path);
     let identity = state.identity.clone().expect("identity");
 
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
     state.principal = Some(Arc::new(sp));
@@ -495,7 +488,7 @@ async fn rebooted_server_signs_its_own_pg_tip() {
     let key_path = dir.path().join("signing-key.json");
     let mut state = common::keyed_appstate(&dir.path().join("data"), &key_path);
     let identity = state.identity.clone().expect("identity");
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
         .expect("second boot");
     state.principal = Some(Arc::new(sp));
