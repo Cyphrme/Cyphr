@@ -205,8 +205,8 @@ pub struct ServeArgs {
     pub audience: Option<String>,
 
     /// Lifetime of a login session's bearer token, in seconds (at most
-    /// [`MAX_SESSION_TTL_SECS`]). A session is never extended; a client
-    /// that wants a longer one signs in again.
+    /// [`MAX_SESSION_TTL_SECS`]; out of range is refused at startup). A session is never extended;
+    /// a client that wants a longer one signs in again.
     #[arg(long, env = "CYPHR_SESSION_TTL_SECS")]
     pub session_ttl_secs: Option<i64>,
 
@@ -272,7 +272,7 @@ pub struct ServerConfig {
     #[serde(default)]
     pub audience: Option<String>,
 
-    /// Lifetime of a login session's bearer token, in seconds, clamped to
+    /// Lifetime of a login session's bearer token, in seconds, in
     /// `1..=`[`MAX_SESSION_TTL_SECS`]. Short because a bearer token is
     /// good for whoever holds it until it expires (see `auth::token`).
     #[serde(default = "default_session_ttl_secs")]
@@ -767,6 +767,11 @@ pub fn resolve_config(cli: &Cli) -> Result<ServerConfig, ConfigError> {
     if config.gossip.interval_secs == 0 {
         return Err(ConfigError::GossipIntervalZero);
     }
+    // A session lifetime out of range is refused, not quietly bent to the
+    // nearest one the operator did not ask for.
+    if !(1..=MAX_SESSION_TTL_SECS).contains(&config.session_ttl_secs) {
+        return Err(ConfigError::SessionTtl(config.session_ttl_secs));
+    }
     for url in &config.gossip.peers {
         cyphr_net::HttpConnector::check_url(url, config.allow_cleartext_upstream).map_err(
             |source| match source {
@@ -825,6 +830,10 @@ pub enum ConfigError {
     /// gossip loop.
     #[error("gossip.interval_secs is 0 -- set it to the seconds between gossip rounds")]
     GossipIntervalZero,
+
+    /// The session lifetime is outside `1..=`[`MAX_SESSION_TTL_SECS`].
+    #[error("session_ttl_secs {0} is outside 1..={MAX_SESSION_TTL_SECS}")]
+    SessionTtl(i64),
 }
 
 #[cfg(test)]
