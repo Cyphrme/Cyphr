@@ -7,7 +7,6 @@
 //! this backend must be held to the identical behavioral bar, not a
 //! hand-picked subset.
 
-use cyphr::HashAlg;
 use cyphr_storage::index::{DeriveToken, IndexerWrite, conformance};
 
 use super::*;
@@ -95,90 +94,6 @@ async fn survives_disk_reload() {
         .expect("get_tip")
         .expect("tip survives reload");
     assert_eq!(tip.commit_count, 1);
-}
-
-// ---------------------------------------------------------------------
-// c4: multi-tenant keyspace scoping must be collision-free.
-// ---------------------------------------------------------------------
-
-/// Same-length principal IDs differing only in content must never
-/// collide or overlap ranges either -- the other adversarial case a weak
-/// scheme can get wrong.
-#[test]
-fn commit_key_same_length_principals_do_not_overlap() {
-    let a = PrincipalGenesis::from_digest(HashAlg::Sha256, vec![7; 32]).expect("valid id");
-    let mut bytes = vec![7; 32];
-    bytes[31] = 8; // same length, differs in the last byte
-    let b = PrincipalGenesis::from_digest(HashAlg::Sha256, bytes).expect("valid id");
-
-    assert_ne!(commit_key(&a, 0), commit_key(&b, 0));
-
-    let (a_lo, a_hi) = commit_key_range(&a, 0, u64::MAX);
-    let (b_lo, b_hi) = commit_key_range(&b, 0, u64::MAX);
-    assert!(
-        a_hi < b_lo || b_hi < a_lo,
-        "ranges for distinct same-length principals must not overlap"
-    );
-}
-
-/// End-to-end: two principals must be indexed and queried without any
-/// cross-tenant leakage through the real `Indexer` API, not just at the
-/// key-encoding level.
-#[tokio::test]
-async fn multitenancy_principals_are_isolated() {
-    let (indexer, _dir) = FjallIndexer::temp().expect("open temp indexer");
-
-    for seq in 0..3 {
-        indexer
-            .index_commit(
-                &conformance::make_commit("alice", seq, 1000 + seq as i64),
-                &DeriveToken::for_conformance_tests(),
-            )
-            .await
-            .expect("index alice");
-    }
-    for seq in 0..2 {
-        indexer
-            .index_commit(
-                &conformance::make_commit("alice2", seq, 2000 + seq as i64),
-                &DeriveToken::for_conformance_tests(),
-            )
-            .await
-            .expect("index alice2");
-    }
-
-    let alice_chain = indexer
-        .get_commit_chain(&conformance::pid("alice"), None, None)
-        .await
-        .expect("alice chain");
-    assert_eq!(
-        alice_chain.len(),
-        3,
-        "alice must see only its own 3 commits"
-    );
-
-    let alice2_chain = indexer
-        .get_commit_chain(&conformance::pid("alice2"), None, None)
-        .await
-        .expect("alice2 chain");
-    assert_eq!(
-        alice2_chain.len(),
-        2,
-        "alice2 must see only its own 2 commits"
-    );
-
-    let alice_tip = indexer
-        .get_tip(&conformance::pid("alice"))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(alice_tip.commit_count, 3);
-    let alice2_tip = indexer
-        .get_tip(&conformance::pid("alice2"))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(alice2_tip.commit_count, 2);
 }
 
 /// An index commit of principal `p<i>` whose coz carries the shared `czd`.

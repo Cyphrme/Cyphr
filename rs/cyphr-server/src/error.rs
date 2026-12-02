@@ -338,16 +338,6 @@ mod tests {
 
     use super::*;
 
-    /// Backs: a stale-`pre` push is a 409 on the wire (SPEC 2.3.2).
-    /// Unit: the HTTP path is `s2_3_2_push_on_a_stale_pre_is_refused_and_the_chain_stays_put`; this
-    /// pins the status mapping alone.
-    #[test]
-    fn state_mismatch_maps_to_conflict() {
-        let resp =
-            AppError::engine(EngineError::Protocol(cyphr::Error::StateMismatch)).into_response();
-        assert_eq!(resp.status(), StatusCode::CONFLICT);
-    }
-
     /// Backs: a spent invite presented again is a 409 of kind `invite_spent`,
     /// not the 500 catch-all.
     #[test]
