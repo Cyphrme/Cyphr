@@ -317,12 +317,12 @@ impl Rig {
         Arc::get_mut(&mut state.engine)
             .expect("no other handle on a fresh state's engine")
             .set_kept_shadow(false);
-        let identity = state.identity.clone().expect("identity");
+        let identity = state.identity().cloned().expect("identity");
         let key = config.signing_key_path.as_ref().expect("key");
         let sp = ServerPrincipal::bootstrap(&state.engine, identity, key)
             .await
             .expect("bootstrap");
-        state.principal = Some(Arc::new(sp));
+        state.establish(Arc::new(sp)).expect("keyed");
         let state = Arc::new(state);
         Self {
             app: build_router(state.clone()),

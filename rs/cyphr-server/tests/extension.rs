@@ -262,7 +262,7 @@ fn connector(w: &World) -> Watched {
     Watched::new(
         HttpConnector::with_client(w.peer.http_client.clone(), &w.url, true).expect("connector"),
     )
-    .serving(w.peer.principal.as_ref().expect("a keyed peer").pg())
+    .serving(w.peer.principal().as_ref().expect("a keyed peer").pg())
 }
 
 /// The store a follower's pins are kept in: memory is fine, nothing here
@@ -594,15 +594,7 @@ async fn an_unkept_principal_is_replayed_once_for_its_proofs() {
     drop(first);
     let key_path = dir.path().join("signing-key.json");
     let mut again = common::keyed_appstate(&dir.path().join("data"), &key_path);
-    let identity = again.identity.clone().expect("keyed");
-    let sp = cyphr_server::auth::principal::ServerPrincipal::bootstrap(
-        &again.engine,
-        identity,
-        &key_path,
-    )
-    .await
-    .expect("the server principal reloads");
-    again.principal = Some(Arc::new(sp));
+    common::establish_server_principal(&mut again, &key_path).await;
     let again = Arc::new(again);
     let app = build_router(again.clone());
     let q = id.to_string().replace(':', "%3A");
@@ -626,7 +618,7 @@ async fn an_unkept_principal_is_replayed_once_for_its_proofs() {
     let c = Watched::new(
         HttpConnector::with_client(again.http_client.clone(), &url, true).expect("connector"),
     )
-    .serving(again.principal.as_ref().expect("keyed").pg());
+    .serving(again.principal().as_ref().expect("keyed").pg());
     let mut record = follower(&id, &[&genesis, &bundles[0]]).await;
     let report = pull_from(&url, &mut record, &c).await;
     assert!(

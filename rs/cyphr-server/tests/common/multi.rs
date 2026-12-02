@@ -64,7 +64,7 @@ impl Instance {
             .expect("index heal failed");
 
         let identity = if let (Some(id), Some(key_path)) = (
-            state.identity.clone(),
+            state.identity().cloned(),
             state.config.signing_key_path.clone(),
         ) {
             let sp = cyphr_server::auth::principal::ServerPrincipal::bootstrap(
@@ -74,7 +74,7 @@ impl Instance {
             )
             .await
             .expect("bootstrap server principal");
-            state.principal = Some(Arc::new(sp));
+            state.establish(Arc::new(sp)).expect("keyed");
             Some(id)
         } else {
             None

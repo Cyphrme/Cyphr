@@ -52,7 +52,7 @@ async fn a_rotation_is_closed_by_the_new_key() {
         ..Default::default()
     })
     .expect("keyed AppState opens");
-    let identity = state.identity.clone().expect("identity");
+    let identity = state.identity().cloned().expect("identity");
     let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
@@ -152,7 +152,7 @@ async fn closing_signer(data_dir: &std::path::Path, key_path: &std::path::Path) 
         ..Default::default()
     })
     .expect("open the stopped server's store");
-    let identity = state.identity.clone().expect("identity");
+    let identity = state.identity().cloned().expect("identity");
     let sp = ServerPrincipal::bootstrap(&state.engine, identity, key_path)
         .await
         .expect("load the server principal");

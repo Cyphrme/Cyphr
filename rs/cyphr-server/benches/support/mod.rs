@@ -47,11 +47,11 @@ pub async fn attestor() -> (Arc<AppState>, tempfile::TempDir) {
     let mut state = AppState::new(config).expect("state");
     // Counts are of the engine, not of the shadow check's own replays.
     sole_engine(&mut state).set_kept_shadow(false);
-    let identity = state.identity.clone().expect("identity");
+    let identity = state.identity().cloned().expect("identity");
     let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key)
         .await
         .expect("bootstrap");
-    state.principal = Some(Arc::new(sp));
+    state.establish(Arc::new(sp)).expect("keyed");
     (Arc::new(state), dir)
 }
 
@@ -396,7 +396,7 @@ async fn pull_fork(mine: &Chain, theirs: &Chain, height: usize, resumed: bool) -
         inner: cyphr_net::HttpConnector::with_client(reqwest::Client::new(), &url, true)
             .expect("connector"),
         server: peer
-            .principal
+            .principal()
             .as_ref()
             .expect("a keyed peer")
             .pg()

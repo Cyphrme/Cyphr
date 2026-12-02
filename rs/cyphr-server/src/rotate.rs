@@ -34,8 +34,8 @@ pub async fn rotate_key(config: ServerConfig) -> Result<String, BoxError> {
     let data_dir = config.data_dir.display().to_string();
     let mut state = AppState::new(config)?;
     let identity: Arc<ServerIdentity> = state
-        .identity
-        .clone()
+        .identity()
+        .cloned()
         .ok_or("server has no signing identity")?;
     let new_keypair = FreshKey::generate(identity.alg());
     // Rotating a never-booted data directory would mint a genesis as a side
@@ -44,7 +44,7 @@ pub async fn rotate_key(config: ServerConfig) -> Result<String, BoxError> {
         .await?
         .ok_or(ServerPrincipalError::NotEstablished(data_dir))?;
     let pg = principal.pg().to_string();
-    state.principal = Some(Arc::new(principal));
+    state.establish(Arc::new(principal))?;
     state.rotate_signing_key(&new_keypair).await?;
 
     let tmb = new_keypair

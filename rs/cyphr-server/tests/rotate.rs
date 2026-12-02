@@ -284,7 +284,7 @@ async fn crash_after_each_rotation_step_boots_with_the_chains_active_key() {
                 ..Default::default()
             })
             .expect("open the stopped server's store");
-            let identity = state.identity.clone().expect("keyed");
+            let identity = state.identity().cloned().expect("keyed");
             let principal = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
                 .await
                 .expect("load the server principal");

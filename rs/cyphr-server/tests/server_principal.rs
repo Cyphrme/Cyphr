@@ -195,7 +195,7 @@ async fn first_keyed_boot_creates_and_serves_the_principal() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, _kp) = write_signing_key(dir.path());
     let state = keyed_state(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("keyed state has identity");
+    let identity = state.identity().cloned().expect("keyed state has identity");
 
     let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
@@ -225,7 +225,7 @@ async fn second_boot_loads_without_duplicating_the_chain() {
     let (key_path, _kp) = write_signing_key(dir.path());
     let data_dir = dir.path().join("data");
     let state = keyed_state(&data_dir, &key_path);
-    let identity = state.identity.clone().expect("identity");
+    let identity = state.identity().cloned().expect("identity");
 
     let sp1 = ServerPrincipal::bootstrap(&state.engine, identity.clone(), &key_path)
         .await
@@ -263,7 +263,7 @@ async fn rotation_preserves_pg_and_swaps_active_key() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, kp) = write_signing_key(dir.path());
     let state = keyed_state(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("identity");
+    let identity = state.identity().cloned().expect("identity");
 
     let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
@@ -311,7 +311,7 @@ async fn reboot_after_rotation_loads_the_rotated_principal() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, _kp) = write_signing_key(dir.path());
     let state = keyed_state(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("identity");
+    let identity = state.identity().cloned().expect("identity");
 
     let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
@@ -344,7 +344,7 @@ async fn principal_can_rotate_again_after_rotation() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, _kp) = write_signing_key(dir.path());
     let state = keyed_state(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("identity");
+    let identity = state.identity().cloned().expect("identity");
 
     let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
@@ -393,12 +393,7 @@ async fn token_after_rotation_is_signed_by_the_new_key() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, _kp) = write_signing_key(dir.path());
     let mut state = keyed_appstate(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("identity");
-
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
-        .await
-        .expect("bootstrap");
-    state.principal = Some(Arc::new(sp));
+    common::establish_server_principal(&mut state, &key_path).await;
 
     let new_kp = coz::Alg::Ed25519.generate_keypair();
     state
@@ -409,7 +404,7 @@ async fn token_after_rotation_is_signed_by_the_new_key() {
     // Issue a token through the same handle login and token verification use.
     let now = 1_800_000_000i64;
     let token = state
-        .identity
+        .identity()
         .as_ref()
         .expect("identity present after rotation")
         .issue_login_token(
@@ -425,7 +420,7 @@ async fn token_after_rotation_is_signed_by_the_new_key() {
     // The token carries the issuing key's thumbprint; after rotation it must
     // be the new key's, proving the token was signed by the rotated-in key.
     let claims = state
-        .identity
+        .identity()
         .as_ref()
         .unwrap()
         .verify_token(&token, now)
@@ -450,7 +445,12 @@ async fn token_after_rotation_is_signed_by_the_new_key() {
 #[tokio::test]
 async fn own_tip_keyed_server_signs_its_own_pg_tip() {
     let (state, _identity, _dir) = common::attestor_server().await;
-    let pg = state.principal.as_ref().expect("bootstrapped").pg().clone();
+    let pg = state
+        .principal()
+        .as_ref()
+        .expect("bootstrapped")
+        .pg()
+        .clone();
     let bare = pg
         .to_string()
         .split_once(':')
@@ -483,15 +483,16 @@ async fn own_tip_keyed_server_signs_its_own_pg_tip() {
 #[tokio::test]
 async fn rebooted_server_signs_its_own_pg_tip() {
     let (first, _identity, dir) = common::attestor_server().await;
-    let pg = first.principal.as_ref().expect("bootstrapped").pg().clone();
+    let pg = first
+        .principal()
+        .as_ref()
+        .expect("bootstrapped")
+        .pg()
+        .clone();
     drop(first);
     let key_path = dir.path().join("signing-key.json");
     let mut state = common::keyed_appstate(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("identity");
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
-        .await
-        .expect("second boot");
-    state.principal = Some(Arc::new(sp));
+    common::establish_server_principal(&mut state, &key_path).await;
     let app = cyphr_server::build_router(Arc::new(state));
 
     let (status, env) = common::get_json(app, &format!("/tip?pg={pg}")).await;

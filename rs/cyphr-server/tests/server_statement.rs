@@ -100,18 +100,18 @@ async fn keyed(mode: ServerMode) -> (Arc<AppState>, tempfile::TempDir) {
         ..Default::default()
     };
     let mut state = AppState::new(config).expect("keyed state");
-    let identity = state.identity.clone().expect("identity");
+    let identity = state.identity().cloned().expect("keyed state has identity");
     let principal = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
-    state.principal = Some(Arc::new(principal));
+    state.establish(Arc::new(principal)).expect("keyed");
     (Arc::new(state), dir)
 }
 
 async fn statement_is_signed_by_the_genesis_stated(mode: ServerMode) {
     let (state, _dir) = keyed(mode).await;
     let pg = state
-        .principal
+        .principal()
         .as_ref()
         .expect("principal")
         .pg()

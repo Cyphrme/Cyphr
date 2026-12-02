@@ -803,7 +803,7 @@ async fn witness_for(gossip: cyphr_server::config::GossipConfig) -> (Arc<AppStat
 /// holds it first and lets the interposer be what the test is about.
 async fn seed_server_chain(witness: &AppState, authority: &AppState) {
     let pg = authority
-        .principal
+        .principal()
         .as_ref()
         .expect("the authority holds a server principal")
         .pg()

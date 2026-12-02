@@ -286,8 +286,8 @@ fn audienceless_rejection() -> AppError {
 /// never issues a nonce that a login cannot redeem.
 fn login_capability(state: &AppState) -> Result<(&ServerIdentity, &str), AppError> {
     let identity = state
-        .identity
-        .as_deref()
+        .identity()
+        .map(|i| &**i)
         .ok_or_else(keyless_identity_rejection)?;
     let audience = state
         .config

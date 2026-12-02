@@ -156,7 +156,7 @@ pub async fn authenticate(
     token: &str,
     channel: Option<&[u8]>,
 ) -> Result<Claims, AppError> {
-    let identity = state.identity.as_deref().ok_or_else(|| {
+    let identity = state.identity().map(|i| &**i).ok_or_else(|| {
         AppError::not_implemented(
             "this server runs without a signing identity; it issues and accepts no bearer tokens",
         )

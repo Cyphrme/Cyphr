@@ -100,7 +100,7 @@ async fn a_principal_that_lists_the_key_is_not_the_server() {
         let data = dir.path().join("data");
         let boot = || async {
             let state = std::sync::Arc::new(keyed_appstate(&data, &key_path));
-            let identity = state.identity.clone().expect("keyed");
+            let identity = state.identity().cloned().expect("keyed");
             (state, identity)
         };
         let (state, identity) = boot().await;

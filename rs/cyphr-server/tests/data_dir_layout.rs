@@ -74,7 +74,7 @@ async fn boot(config: ServerConfig, bootstrap_own_principal: bool) -> Arc<AppSta
 
     if bootstrap_own_principal
         && let (Some(identity), Some(key_path)) = (
-            state.identity.clone(),
+            state.identity().cloned(),
             state.config.signing_key_path.clone(),
         )
     {
@@ -85,7 +85,7 @@ async fn boot(config: ServerConfig, bootstrap_own_principal: bool) -> Arc<AppSta
         )
         .await
         .expect("bootstrap server principal failed");
-        state.principal = Some(Arc::new(sp));
+        state.establish(Arc::new(sp)).expect("keyed");
     }
 
     Arc::new(state)
@@ -352,7 +352,10 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
         .as_str()
         .expect("login payload carries token")
         .to_string();
-    let identity_before = state.identity.clone().expect("keyed server has identity");
+    let identity_before = state
+        .identity()
+        .cloned()
+        .expect("keyed server has identity");
     let claims_before = identity_before
         .verify_token(&token_before, now_secs())
         .expect("token issued before deletion must verify");
@@ -420,7 +423,10 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
         .as_str()
         .expect("login payload carries token")
         .to_string();
-    let identity_after = state.identity.clone().expect("keyed server has identity");
+    let identity_after = state
+        .identity()
+        .cloned()
+        .expect("keyed server has identity");
     let claims_after = identity_after
         .verify_token(&token_after, now_secs())
         .expect("token issued after the index rebuild must verify");

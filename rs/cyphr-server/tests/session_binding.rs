@@ -16,7 +16,6 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::signer::{Signer, SoftwareSigner};
 use cyphr_net::transport::NoiseConnector;
 use cyphr_net::{ChannelBinding, ConnectError, Connector, PeerChain, Request};
-use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::config::ServerConfig;
 use cyphr_server::transport::serve_noise;
 use cyphr_server::{AppState, build_router};
@@ -103,11 +102,7 @@ async fn server_with(
         ..Default::default()
     };
     let mut state = AppState::new(config).expect("open AppState");
-    let identity = state.identity.clone().expect("keyed state has identity");
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
-        .await
-        .expect("bootstrap the server principal");
-    state.principal = Some(Arc::new(sp));
+    common::establish_server_principal(&mut state, &key_path).await;
     let state = Arc::new(state);
 
     let app = build_router(state.clone());

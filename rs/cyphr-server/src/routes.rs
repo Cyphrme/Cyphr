@@ -1184,7 +1184,7 @@ pub async fn push(
         // A header wins over the body's token (the Noise transport has no
         // headers).
         crate::auth::middleware::bearer_token(&headers).or(request.token.as_deref()),
-        state.identity.as_deref(),
+        state.identity().map(|i| &**i),
         &state.engine,
         &request.principal_id,
         crate::auth::server_now(),
@@ -1476,7 +1476,7 @@ mod commit_count_underflow_tests {
             ..Default::default()
         };
         let mut state = AppState::new(config).expect("keyed AppState opens");
-        let identity = state.identity.clone().expect("keyed state has identity");
+        let identity = state.identity().cloned().expect("keyed state has identity");
 
         // `state.attestor_identity()` (what `sign_tip_attestation` gates
         // on) requires BOTH `identity` and `principal` to be `Some` --
@@ -1489,7 +1489,7 @@ mod commit_count_underflow_tests {
         let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
             .await
             .expect("bootstrap the server principal");
-        state.principal = Some(Arc::new(sp));
+        state.establish(Arc::new(sp)).expect("keyed");
 
         (Arc::new(state), dir)
     }

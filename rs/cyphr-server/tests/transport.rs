@@ -1012,15 +1012,7 @@ async fn attestor_with(
     let key_path = common::write_signing_key(dir.path());
     let mut state = common::keyed_appstate(&dir.path().join("data"), &key_path);
     tweak(&mut state.config);
-    let identity = state.identity.clone().expect("keyed state has identity");
-    let principal = cyphr_server::auth::principal::ServerPrincipal::bootstrap(
-        &state.engine,
-        identity,
-        &key_path,
-    )
-    .await
-    .expect("bootstrap the server principal");
-    state.principal = Some(Arc::new(principal));
+    common::establish_server_principal(&mut state, &key_path).await;
     (Arc::new(state), dir)
 }
 
