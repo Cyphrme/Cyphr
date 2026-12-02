@@ -433,6 +433,26 @@ pub struct PatchBranch {
     pub entries: Vec<BranchEntry>,
 }
 
+/// Sort the outcome of trying a rival at one position: a store fault is
+/// the caller's error to return, since the rival could not be tried and
+/// dropping it would drop fork evidence; a verification refusal is only
+/// "it does not verify here", `Ok(None)`, and the next position is tried.
+fn refusal_or_fault<T>(tried: Result<T, EngineError>) -> Result<Option<T>, EngineError> {
+    match tried {
+        Ok(v) => Ok(Some(v)),
+        Err(
+            fault @ (EngineError::BlobStore(_)
+            | EngineError::Indexer(_)
+            | EngineError::DurabilityLost(_)
+            | EngineError::NotFound(_)
+            | EngineError::EmbeddedPinLost { .. }
+            | EngineError::Storage(_)
+            | EngineError::Protocol(cyphr::Error::Storage(_))),
+        ) => Err(fault),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The commit as [`assessment`] reads it.
 ///
 /// # Errors
@@ -770,12 +790,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let mut candidate = at.fork().await?;
             // The rival is authenticated against the tips held now (R3),
             // and its manifest records them.
-            if let Ok(embedded) = self
-                .follow_held(principal_id, &mut candidate, bundle, &mut held)
-                .await
-                && let Ok(Some(build)) =
-                    Self::build_commit(&mut candidate, bundle, principal_id, position as u64).await
-            {
+            let Some(embedded) = refusal_or_fault(
+                self.follow_held(principal_id, &mut candidate, bundle, &mut held)
+                    .await,
+            )?
+            else {
+                continue;
+            };
+            if let Some(Some(build)) = refusal_or_fault(
+                Self::build_commit(&mut candidate, bundle, principal_id, position as u64).await,
+            )? {
                 return self
                     .keep_branch(bundle, build.commit, &embedded)
                     .await
@@ -900,28 +924,36 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             }
             self.counters.bump(Counter::RetentionTrials);
             let mut candidate = at.fork().await?;
-            let Ok(root_embedded) = self
-                .follow_held(principal_id, &mut candidate, parent, &mut held)
-                .await
+            let Some(root_embedded) = refusal_or_fault(
+                self.follow_held(principal_id, &mut candidate, parent, &mut held)
+                    .await,
+            )?
             else {
                 continue;
             };
-            if let Ok(Some(root)) =
-                Self::build_commit(&mut candidate, parent, principal_id, position as u64).await
-            {
+            if let Some(Some(root)) = refusal_or_fault(
+                Self::build_commit(&mut candidate, parent, principal_id, position as u64).await,
+            )? {
                 let root_commit = root.commit.clone();
-                if root.staged.commit().await.is_err() {
+                let staged = root
+                    .staged
+                    .commit()
+                    .await
+                    .map_err(|e| EngineError::Protocol(e.source));
+                if refusal_or_fault(staged)?.is_none() {
                     continue;
                 }
-                let Ok(ext_embedded) = self
-                    .follow_held(principal_id, &mut candidate, bundle, &mut held)
-                    .await
+                let Some(ext_embedded) = refusal_or_fault(
+                    self.follow_held(principal_id, &mut candidate, bundle, &mut held)
+                        .await,
+                )?
                 else {
                     continue;
                 };
-                let Ok(Some(ext)) =
+                let Some(Some(ext)) = refusal_or_fault(
                     Self::build_commit(&mut candidate, bundle, principal_id, position as u64 + 1)
-                        .await
+                        .await,
+                )?
                 else {
                     continue;
                 };

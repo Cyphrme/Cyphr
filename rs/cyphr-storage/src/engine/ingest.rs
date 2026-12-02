@@ -1259,10 +1259,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     if let Some(signers) = &signers {
                         // A bundle that extends a retained rival resolves the
                         // fork (SPEC 15.8) or, below the head, forks anew.
-                        match self
-                            .resolve_fork(principal_id, &genesis, bundle)
-                            .await
-                        {
+                        match self.resolve_fork(principal_id, &genesis, bundle).await {
                             Ok(Some(resolved)) => return Ok((resolved, false)),
                             Ok(None) => {},
                             Err(
@@ -1301,15 +1298,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                                     refusal @ (EngineError::BranchLimit { .. }
                                     | EngineError::Errored { .. }),
                                 ) => {
-                                    return Err(
-                                        self.answer_in_error(principal_id, refusal).await
-                                    );
+                                    return Err(self.answer_in_error(principal_id, refusal).await);
                                 },
-                                Err(err) => tracing::warn!(
-                                    principal = %principal_id,
-                                    error = %err,
-                                    "could not retain an offered pair; answering the original refusal"
-                                ),
+                                Err(fault) => return Err(fault),
                             }
                         }
                         match self
@@ -1329,14 +1320,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                             Err(full @ EngineError::BranchLimit { .. }) => {
                                 return Err(self.answer_in_error(principal_id, full).await);
                             },
-                            // Retention is best-effort evidence keeping: a
-                            // storage fault must not turn the fork's own
-                            // refusal (409/422) into a 500.
-                            Err(err) => tracing::warn!(
-                                principal = %principal_id,
-                                error = %err,
-                                "could not retain a refused rival; answering the original refusal"
-                            ),
+                            // A store fault is the write's error: answering
+                            // the fork's refusal would drop the evidence
+                            // without a word.
+                            Err(fault) => return Err(fault),
                         }
                     }
                     // In Error a write the core authenticates (it is signed by
