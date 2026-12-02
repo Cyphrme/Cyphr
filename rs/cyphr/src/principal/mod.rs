@@ -159,20 +159,11 @@ pub struct PrincipalCore {
     pub(crate) kr: Option<KeyRoot>,
     /// Current Commit ID (Merkle root of last commit's cozies).
     pub(crate) tr: Option<crate::transaction_root::TransactionRoot>,
-    /// The state trees (KT, AT, ST, DT, PT): the source of every root.
-    /// `kr`, `ar`, `sr`, `cr` and `pr` are those roots as of the last
-    /// settle, read back so accessors need not read the trees.
-    pub(crate) trees: StateTrees,
-    /// What changed the trees since the last settle, in order: recorded
-    /// as the cozies apply, applied to the trees when there is a store.
+    /// What changed the state trees since they last held this state, in
+    /// order: recorded as the cozies apply, for the tip's stored trees. The
+    /// roots `kr`, `ar`, `sr`, `cr` and `pr` are folded from the state's
+    /// entries and kept here so accessors need not fold.
     pub(crate) pending: Vec<Change>,
-    /// The actions held since DT was last settled.
-    pub(crate) dt_new: Vec<(i64, Vec<u8>)>,
-    /// The held actions DT did not show when it was last settled.
-    pub(crate) dt_hidden: std::sync::Arc<BTreeSet<(i64, Vec<u8>)>>,
-    /// The `id` of an applied `principal/create`, checked against the
-    /// genesis PR once the trees are settled (SPEC 5.1 step 3).
-    pub(crate) create_pending: Option<AuthRoot>,
     /// Current Commit Root (CR).
     pub(crate) cr: Option<crate::commit_root::CommitRoot>,
     /// Current State Root: SR = MR(AR, DR?, embedding?).
@@ -334,6 +325,9 @@ impl std::ops::Deref for PrincipalState {
 pub struct Principal<S: eml::Storage = eml::MemoryStorage> {
     state: PrincipalState,
     log: crate::commit_root::CommitTrees<S>,
+    /// The stored state trees, while this is the tip they hold; `None` for
+    /// a principal replaying a history its store already holds.
+    trees: Option<StateTrees>,
 }
 
 impl<S: eml::Storage> std::fmt::Debug for Principal<S> {
@@ -362,15 +356,18 @@ impl<S: crate::commit_root::ForkStorage> Principal<S> {
     ///
     /// `Storage` if the store cannot be copied or the copy does not reopen.
     pub async fn fork(&self) -> Result<Self> {
-        let mut log = self
+        let log = self
             .log
             .fork()
             .await
             .map_err(|e| Error::Storage(e.to_string()))?;
-        // The copy's trees are its own: handles over the copied store.
         let mut state = self.state.clone();
-        *state.trees_mut() = self.state.trees.fork(log.storage_mut()).await?;
-        Ok(Self { state, log })
+        state.discard_changes();
+        Ok(Self {
+            state,
+            log,
+            trees: None,
+        })
     }
 }
 
@@ -399,11 +396,7 @@ impl PrincipalCore {
             pr,
             kr: Some(KeyRoot(roots.clone())),
             tr: None,
-            trees: StateTrees::unopened(&crate::state::HASH_ALGS),
             pending: Vec::new(),
-            dt_new: Vec::new(),
-            dt_hidden: Default::default(),
-            create_pending: None,
             cr: None,
             sr: Some(StateRoot(roots.clone())),
             ar: Some(AuthRoot(roots)),
@@ -496,14 +489,13 @@ impl PrincipalCore {
     /// Principal Tree over the current SR (keys, nonces, data) and the PR
     /// nonces, with no CR. This is the PG a `principal/create` establishes
     /// (SPEC 5.1 step 3: `id` is the future SR; 3.3: with no CR, SR is
-    /// promoted to PR, which is PG). Read from the settled trees.
+    /// promoted to PR, which is PG), folded from the state's entries.
     ///
     /// # Errors
     ///
-    /// `NoActiveKeys` for a state whose trees are not settled or hold no
-    /// root.
+    /// `NoActiveKeys` for a state that holds nothing.
     pub(crate) fn genesis_pr(&self) -> Result<PrincipalRoot> {
-        self.trees
+        self.fold_roots_before_commit()?
             .multihash(
                 crate::state_trees::Component::Principal,
                 &self.active_algs(),
@@ -542,17 +534,14 @@ impl<S: eml::Storage> Principal<S> {
     /// `Storage` if the frontier cannot be read or reopened.
     pub async fn detach(self) -> Result<Principal<crate::eml::MemoryStorage>> {
         let log = self.log.detach().await?;
-        let mut detached = Principal {
-            state: self.state,
+        let mut state = self.state;
+        // The trees stay in the store being left.
+        state.discard_changes();
+        Ok(Principal {
+            state,
             log,
-        };
-        // Trees in private memory move with the state. Trees in the store
-        // being left are regenerated from the state, in memory.
-        if !detached.state.trees.is_private().await {
-            detached.state.seed_trees();
-            detached.settle_own_trees().await?;
-        }
-        Ok(detached)
+            trees: None,
+        })
     }
 
     #[cfg(any(test, feature = "test-utils"))]
@@ -575,29 +564,48 @@ impl<S: eml::Storage> Principal<S> {
     }
 
     /// Make a staged commit durable and adopt its state: the second phase
-    /// of [`crate::commit::StagedCommit::commit`]. The log write comes
-    /// first and the trees' after it: the two are not one write, so a fault
-    /// between them leaves the trees a commit behind the log. A retry finds
-    /// the leaf already durable and writes only the trees; a load finds the
-    /// stored trees are not the chain's and regenerates them
-    /// ([`Self::attach_trees`]). A failed write leaves the state as it was.
+    /// of [`crate::commit::StagedCommit::commit`]. The log's append and, if
+    /// the principal is attached to its trees, every change to them are one
+    /// `Storage::apply`: both land or neither does. The state is adopted in
+    /// the same poll the write returns in, with no `.await` between, so a
+    /// dropped future either wrote nothing or has adopted. A failed write
+    /// leaves both unchanged.
     pub(crate) async fn adopt(
         &mut self,
         mut state: PrincipalState,
         staged: Option<polydigest::Staged<S>>,
     ) -> Result<&Commit> {
-        if let Some(staged) = staged {
-            // Trees replayed in private memory may be written into the
-            // store only if it holds those same trees.
-            if !state.trees_mut().attach(self.log.storage_mut()).await? {
-                return Err(Error::StaleTrees);
-            }
-            self.log
-                .commit(staged)
-                .await
-                .map_err(|e| Error::Storage(e.to_string()))?;
+        match (staged, self.trees.as_mut()) {
+            (Some(staged), Some(trees)) => {
+                let store = self.log.storage_mut();
+                for change in state.drain_changes() {
+                    if let Err(e) = trees.stage(store, change).await {
+                        trees.discard_staged();
+                        return Err(e);
+                    }
+                }
+                let batches = trees.staged();
+                let written = self.log.commit_with(staged, &batches).await;
+                if let Err(e) = written {
+                    trees.discard_staged();
+                    return Err(Error::Storage(e.to_string()));
+                }
+                trees.applied();
+            },
+            (Some(staged), None) => {
+                state.discard_changes();
+                self.log
+                    .commit(staged)
+                    .await
+                    .map_err(|e| Error::Storage(e.to_string()))?;
+            },
+            // The log already holds this commit: the trees, if attached,
+            // do not follow the state any further.
+            (None, _) => {
+                state.discard_changes();
+                self.trees = None;
+            },
         }
-        state.trees_mut().write(self.log.storage_mut()).await?;
         self.state = state;
         self.state.settle();
         self.state.auth.commits.last().ok_or(Error::EmptyCommit)

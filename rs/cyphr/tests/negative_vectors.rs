@@ -226,7 +226,6 @@ async fn ed25519_non_canonical_s_is_rejected() {
 async fn ds_create(golden: &Signer, scope: &mut cyphr::CommitScope<'_>) -> Signed {
     let id = scope
         .data_tree_id()
-        .await
         .expect("DT id")
         .expect("DT holds an action");
     sign(

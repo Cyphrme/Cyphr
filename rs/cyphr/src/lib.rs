@@ -90,7 +90,7 @@ pub use state::compute_pr;
 pub use state::{
     AuthRoot, DataRoot, HashAlg, KeyRoot, PrincipalGenesis, PrincipalRoot, StateDigest, StateRoot,
 };
-pub use state_trees::Component;
+pub use state_trees::{Component, data_root_of};
 #[cfg(any(test, feature = "test-utils"))]
 pub use state_trees::{StateTrees, TreeRoots};
 pub use transaction::Transaction;

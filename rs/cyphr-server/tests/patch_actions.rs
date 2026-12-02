@@ -109,7 +109,6 @@ async fn fresh_client_replays_a_chain_holding_a_ds_create() {
     let dr = p
         .begin_commit()
         .data_tree_id()
-        .await
         .expect("DR")
         .expect("DT holds an action");
     let (pay, sig, czd) = golden_signs(
@@ -249,7 +248,6 @@ async fn action_only_push_of_recorded_actions_stores_nothing() {
     let dr = p
         .begin_commit()
         .data_tree_id()
-        .await
         .expect("DR")
         .expect("DT holds an action");
     let (pay, sig, czd) = golden_signs(

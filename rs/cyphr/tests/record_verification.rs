@@ -76,7 +76,6 @@ fn classify(e: &Error) -> Reach {
         Error::MissingCommit => Core("rv-commit-nonempty"),
         Error::CommitMismatch => Core("rv-arrow-chain"),
         Error::DurableLeafMismatch(_) => Core("rv-storage-backend"),
-        Error::StaleTrees => Core("rv-storage-backend"),
         Error::MalformedDigest(_) => Core("rv-digest-wellformed"),
         Error::DigestLengthMismatch { .. } => Core("rv-digest-wellformed"),
         // The `From<coz::Error>` impl exists for callers. Removing its
@@ -127,7 +126,6 @@ fn variants() -> Vec<Error> {
         Error::MissingCommit,
         Error::CommitMismatch,
         Error::DurableLeafMismatch(0),
-        Error::StaleTrees,
         Error::MalformedDigest(""),
         Error::DigestLengthMismatch {
             alg: HashAlg::Sha256,

@@ -28,11 +28,11 @@ coz = { package = "coz-rs", version = "0.5" }
 
 # Storage
 blake3        = "1"
-canonical-kt  = "0.2"
-eml           = "0.13"
+canonical-kt  = "0.3"
+eml           = "0.14"
 fjall         = "3"
-polydigest    = "0.3.1"
-storage-fjall = { package = "polydigest-storage-fjall", version = "0.4" }
+polydigest    = "0.4"
+storage-fjall = { package = "polydigest-storage-fjall", version = "0.5" }
 # The free and total space of a filesystem, for the default storage ceiling.
 fs4 = { version = "1.1", default-features = false, features = ["sync"] }
 

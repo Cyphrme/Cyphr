@@ -737,9 +737,7 @@ file surface includes that file.
 A failure of the backing storage while reading or writing commit trees
 surfaces as `Error::Storage`. A durable leaf at a commit's position that
 differs from the commit's TR, the signature of a crash-window orphan, is
-refused with `DurableLeafMismatch`. State trees stored beside the log that
-are not the replayed chain's are refused with `StaleTrees`; the store then
-regenerates its log and trees from the blobs.
+refused with `DurableLeafMismatch`.
 
 ```claim
 kind: requirement
@@ -801,7 +799,6 @@ paths have no row; its source gives the reason for each.
 | `MissingCommit`          | `rv-commit-nonempty`       |
 | `CommitMismatch`         | `rv-arrow-chain`           |
 | `DurableLeafMismatch`    | `rv-storage-backend`       |
-| `StaleTrees`             | `rv-storage-backend`       |
 | `MalformedDigest`        | `rv-digest-wellformed`     |
 | `DigestLengthMismatch`   | `rv-digest-wellformed`     |
 

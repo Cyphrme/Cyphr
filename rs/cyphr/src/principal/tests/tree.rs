@@ -384,7 +384,6 @@ async fn establish_pg_works_for_disk_backed_storage() {
         .state_mut()
         .apply_verified_internal(vtx)
         .unwrap();
-    disk_principal.settle_own_trees().await.unwrap();
     let pg_disk = disk_principal
         .pg()
         .expect("establish_pg must set PG for a disk-backed Principal")
@@ -400,7 +399,6 @@ async fn establish_pg_works_for_disk_backed_storage() {
         .state_mut()
         .apply_verified_internal(mem_vtx)
         .unwrap();
-    mem_principal.settle_own_trees().await.unwrap();
     let pg_mem = mem_principal
         .pg()
         .expect("establish_pg must set PG for an in-memory Principal")

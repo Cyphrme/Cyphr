@@ -18,6 +18,8 @@
 //! ST's DR cell is the snapshot a `ds/create` signed, which no change to DT
 //! moves (SPEC 4.8.2), so the model keeps it apart from DT's own root.
 
+mod state_trees_support;
+
 use std::collections::BTreeMap;
 
 use coz::digest::Digest;
@@ -449,7 +451,7 @@ proptest! {
                     apply(op, &mut trees, &mut store, &mut model, &algs).await;
                 }
                 check(&trees, &model, &algs, &format!("staged at step {i}"))?;
-                trees.write(&mut store).await.expect("write");
+                state_trees_support::write(&mut trees, &mut store).await;
                 check(&trees, &model, &algs, &format!("written at step {i}"))?;
             }
             let reopened = StateTrees::open(&mut store, &algs).await.expect("reopen");

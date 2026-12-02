@@ -3,6 +3,8 @@
 //! KT holds thumbprints and nonces among each other, sorted by digest
 //! (SPEC 3.7), so one value can be both. Removing one leaves the other.
 
+mod state_trees_support;
+
 use cyphr::eml::MemoryStorage;
 use cyphr::nonce::NonceLevel;
 use cyphr::{Component, HashAlg, StateTrees};
@@ -31,14 +33,14 @@ fn a_kt_nonce_equal_to_a_thumbprint_is_a_member_of_its_own() {
             .add_nonce(&mut store, NonceLevel::Kt, &value, SHA256)
             .await
             .expect("nonce");
-        trees.write(&mut store).await.expect("write");
+        state_trees_support::write(&mut trees, &mut store).await;
         assert_eq!(trees.root(Component::Key, SHA256), Some(value.to_vec()));
 
         trees
             .remove_key(&mut store, &value)
             .await
             .expect("remove key");
-        trees.write(&mut store).await.expect("write");
+        state_trees_support::write(&mut trees, &mut store).await;
         assert_eq!(
             trees.root(Component::Key, SHA256),
             Some(value.to_vec()),
@@ -53,7 +55,7 @@ fn a_kt_nonce_equal_to_a_thumbprint_is_a_member_of_its_own() {
             .remove_nonce(&mut store, NonceLevel::Kt, &value)
             .await
             .expect("remove nonce");
-        trees.write(&mut store).await.expect("write");
+        state_trees_support::write(&mut trees, &mut store).await;
         assert_eq!(
             trees.root(Component::Key, SHA256),
             Some(value.to_vec()),

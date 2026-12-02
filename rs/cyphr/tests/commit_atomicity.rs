@@ -1,8 +1,7 @@
 //! Commit atomicity: no commit-log (EML) leaf exists for a commit the
 //! principal has not committed. A commit is two-phase: staging verifies it
-//! and computes every root with nothing written, and the commit writes the
-//! log leaf, then the state trees (a cache of the chain, so not one write
-//! with it), and adopts the staged state. Each test drives a
+//! and computes every root with nothing written, and the commit performs
+//! the one durable write and adopts the staged state. Each test drives a
 //! principal over a recording storage that sees every write.
 //!
 //! - `refused_bundle_*` (red first): a bundle whose trailing data action fails verification leaves
@@ -11,8 +10,8 @@
 //!   nothing.
 //! - `apply_fails_*` (red first): an algorithm activation and the leaf it covers are written
 //!   together or not at all.
-//! - `cancel_*` (unit): dropping the finalize future at any await point leaves nothing, or the log
-//!   one leaf ahead of the principal, which a retry heals; the trees never run ahead of the log.
+//! - `cancel_*` (unit): dropping the finalize future at any await point before the write leaves
+//!   nothing written, and the write is never separated from the adoption.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -336,7 +335,6 @@ async fn guard_bad_commit_signature_writes_nothing() {
         .expect("key/create applies");
     let prepared = scope
         .prepare_commit(&signer, T + 2, AUTHORITY)
-        .await
         .expect("prepare");
     let mut bad = signer.sign_now(prepared.cad()).expect("sign");
     bad[0] ^= 0x01;
@@ -405,62 +403,37 @@ async fn apply_fails_leaves_no_algorithm_or_leaf() {
 // Cancellation
 // ============================================================================
 
-/// Claim: cancelling a commit never corrupts it. The log write comes first
-/// and the state trees' writes follow it (the trees are a cache of the
-/// chain, and the two are not one write), so a commit future dropped at any
-/// await point either wrote nothing and left the principal as it was, or
-/// landed exactly one log leaf the principal has not adopted (never the
-/// trees ahead of the log, never two leaves). Dropped after the log leaf and
-/// before any tree write, the same commit finalized again completes without
-/// a second leaf and leaves the principal where an uninterrupted commit
-/// does. Dropped between tree writes, the principal refuses the next commit
-/// with `StaleTrees` rather than mis-adopt, and a reload regenerates.
+/// Claim: cancelling a commit leaves nothing; the one write is never
+/// separated from the adoption. Scenario: a commit over a store whose write
+/// suspends for `PEND` polls; the finalize future is dropped after each
+/// number of polls in turn. Before the write lands the store and the
+/// principal are untouched; once the future completes both moved together.
+/// At no drop point is a write landed without the principal adopting it.
 /// A unit test: only a hand-polled future reaches each await point, which
-/// no scenario can. Turns red if: a tree write precedes the log write, a
-/// dropped commit leaves more than one leaf, or a retry duplicates a leaf.
+/// no scenario can. Turns red if: a write happens before the final step,
+/// or an await separates the write from the adoption.
 #[tokio::test]
-async fn cancel_at_every_await_point_never_corrupts() {
+async fn cancel_at_every_await_point_leaves_nothing() {
     const PEND: usize = 3;
     let pool = pool();
     let golden = pool.get("golden").expect("golden");
     let key_a = pool.get("key_a").expect("key_a");
     let signer = golden.software_signer().expect("signer");
-    let (pay, sig, czd) = sign(golden, key_create(golden, key_a, T + 1));
 
-    // The reference: the same commit, uninterrupted.
-    let (mut reference, _) = genesis(&pool, &[]).await;
-    let mut scope = reference.begin_commit();
-    scope
-        .verify_and_apply(&pay, &sig, czd.clone(), Some(key_a.key().expect("key")))
-        .expect("key/create applies");
-    let prepared = scope
-        .prepare_commit(&signer, T + 2, AUTHORITY)
-        .await
-        .expect("prepare");
-    let commit_sig = signer.sign_now(prepared.cad()).expect("sign");
-    scope
-        .finish_commit(prepared, commit_sig.clone())
-        .await
-        .expect("reference commit");
-    let reference = observed(&reference);
-
-    let (mut completed, mut healed) = (0, 0);
-    for polls in 0..=6 * (PEND + 1) {
+    let mut completed_at = None;
+    for polls in 0..=PEND + 2 {
         let (mut p, probe) = genesis(&pool, &[]).await;
         probe.pend.store(PEND, Ordering::SeqCst);
         let before = observed(&p);
         let writes = probe.writes();
+        let (pay, sig, czd) = sign(golden, key_create(golden, key_a, T + 1));
 
         let done = {
             let mut scope = p.begin_commit();
             scope
-                .verify_and_apply(&pay, &sig, czd.clone(), Some(key_a.key().expect("key")))
+                .verify_and_apply(&pay, &sig, czd, Some(key_a.key().expect("key")))
                 .expect("key/create applies");
-            let prepared = scope
-                .prepare_commit(&signer, T + 2, AUTHORITY)
-                .await
-                .expect("prepare");
-            let mut fut = std::pin::pin!(scope.finish_commit(prepared, commit_sig.clone()));
+            let mut fut = std::pin::pin!(scope.finalize_with_software(&signer, T + 2, AUTHORITY));
             let mut cx = Context::from_waker(std::task::Waker::noop());
             let mut done = false;
             for _ in 0..polls {
@@ -476,58 +449,31 @@ async fn cancel_at_every_await_point_never_corrupts() {
 
         let after = observed(&p);
         if done {
-            completed += 1;
-            assert_eq!(after, reference, "a completed commit is the reference's");
-            continue;
-        }
-        let leaf_landed = after.2 == before.2 + 1;
-        assert!(
-            leaf_landed || after.2 == before.2,
-            "dropped after {polls} polls: the log moved by {} leaves",
-            after.2 - before.2
-        );
-        assert_eq!(
-            (&after.0, after.1),
-            (&before.0, before.1),
-            "dropped after {polls} polls: the principal moved"
-        );
-        if !leaf_landed {
+            completed_at.get_or_insert(polls);
+            assert_eq!(
+                probe.writes(),
+                writes + 1,
+                "a completed commit is one write"
+            );
+            assert_eq!(after.1, before.1 + 1, "a completed commit was not adopted");
+            assert_eq!(after.2, before.2 + 1, "a completed commit has its leaf");
+        } else {
             assert_eq!(
                 probe.writes(),
                 writes,
-                "dropped after {polls} polls: a write landed before the log's"
+                "dropped after {polls} polls: a write landed"
             );
-            continue;
-        }
-        // A retry of the same commit.
-        probe.pend.store(0, Ordering::SeqCst);
-        let log_only = probe.writes() == writes + 1;
-        let mut scope = p.begin_commit();
-        scope
-            .verify_and_apply(&pay, &sig, czd.clone(), Some(key_a.key().expect("key")))
-            .expect("key/create applies again");
-        let prepared = scope.prepare_commit(&signer, T + 2, AUTHORITY).await;
-        let retried = match prepared {
-            Ok(prepared) => scope
-                .finish_commit(prepared, commit_sig.clone())
-                .await
-                .map(|_| ()),
-            Err(e) => Err(e),
-        };
-        match retried {
-            Ok(()) => {
-                healed += 1;
-                assert_eq!(observed(&p), reference, "a retry duplicated or lost a leaf");
-            },
-            Err(Error::StaleTrees) => assert!(
-                !log_only,
-                "dropped after {polls} polls with only the log written: the retry must heal"
-            ),
-            Err(e) => panic!("dropped after {polls} polls: the retry failed with {e:?}"),
+            assert_eq!(
+                after, before,
+                "dropped after {polls} polls: the principal moved"
+            );
         }
     }
-    assert!(completed > 0, "the commit must complete once polled enough");
-    assert!(healed > 0, "a drop after the log write must heal on retry");
+    assert_eq!(
+        completed_at,
+        Some(PEND + 1),
+        "the commit must suspend exactly at the store's await points"
+    );
 }
 
 // ============================================================================

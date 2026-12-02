@@ -127,7 +127,7 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
         .collect();
     // The future SR after every genesis key/create: the PG-to-be that
     // `principal/create`'s `id` carries (SPEC 5.1 step 3).
-    let id_tagged = scope1.genesis_id().await.expect("genesis id");
+    let id_tagged = scope1.genesis_id().expect("genesis id");
 
     let pc_pay = serde_json::json!({
         "alg": key_a.alg,

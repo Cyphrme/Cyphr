@@ -412,21 +412,12 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         }
     }
 
-    /// Settle the projected state's trees against the principal's store: the
-    /// staged changes the cozies made, read but not written.
-    async fn settle(&mut self) -> crate::error::Result<()> {
-        self.projected
-            .settle_trees(self.principal.commit_trees_mut().storage_mut())
-            .await
-    }
-
-    /// The projected state's State Root, as its settled trees give it.
-    async fn projected_sr(&mut self) -> crate::error::Result<Option<crate::state::StateRoot>> {
-        self.settle().await?;
+    /// The projected state's State Root, folded from its entries.
+    fn projected_sr(&self) -> crate::error::Result<Option<crate::state::StateRoot>> {
         let algs = self.projected.active_algs();
         Ok(self
             .projected
-            .trees
+            .fold_roots_before_commit()?
             .multihash(crate::state_trees::Component::State, &algs)
             .map(crate::state::StateRoot))
     }
@@ -629,17 +620,13 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     }
 
     /// Check if a claimed arrow matches the expected arrow for this commit scope.
-    /// Settles the scope's trees first, which reads the store.
-    pub async fn matches_arrow(
-        &mut self,
-        claimed_arrow: &crate::multihash::MultihashDigest,
-    ) -> bool {
+    pub fn matches_arrow(&self, claimed_arrow: &crate::multihash::MultihashDigest) -> bool {
         if self.is_empty() {
             return false;
         }
 
-        // 1. The projected state's SR, from its settled trees
-        let Ok(sr) = self.projected_sr().await else {
+        // 1. The projected state's SR, folded from its entries
+        let Ok(sr) = self.projected_sr() else {
             return false;
         };
 
@@ -696,8 +683,8 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     /// # Errors
     ///
     /// - `EmptyCommit`: if no mutations exist.
-    pub async fn prepare_commit<K: Signer + ?Sized>(
-        &mut self,
+    pub fn prepare_commit<K: Signer + ?Sized>(
+        &self,
         signer: &K,
         now: i64,
         authority: &str,
@@ -718,8 +705,9 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         let alg = stored.alg();
         let signer_hash_alg = stored.hash_alg();
 
-        // 1. The post-mutation SR for Arrow construction, from the projected state's settled trees.
-        let sr = self.projected_sr().await?;
+        // 1. The post-mutation SR for Arrow construction, folded from the projected state's
+        //    entries.
+        let sr = self.projected_sr()?;
 
         // For TMR we just use compute_roots early
         let (tmr, ..) = self.pending.compute_roots(&[signer_hash_alg]);
@@ -804,12 +792,12 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     /// - `InvalidSignature`: see [`finish_commit`](Self::finish_commit).
     /// - `EmptyCommit`: if no mutations exist.
     pub async fn finalize_with_signer<K: Signer + ?Sized>(
-        mut self,
+        self,
         signer: &K,
         now: i64,
         authority: &str,
     ) -> crate::error::Result<&'a Commit> {
-        let prepared = self.prepare_commit(signer, now, authority).await?;
+        let prepared = self.prepare_commit(signer, now, authority)?;
         let sig = signer.sign(prepared.cad()).await?;
         self.finish_commit(prepared, sig).await
     }
@@ -823,12 +811,12 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     ///
     /// As [`finalize_with_signer`](Self::finalize_with_signer).
     pub async fn finalize_with_software(
-        mut self,
+        self,
         signer: &SoftwareSigner,
         now: i64,
         authority: &str,
     ) -> crate::error::Result<&'a Commit> {
-        let prepared = self.prepare_commit(signer, now, authority).await?;
+        let prepared = self.prepare_commit(signer, now, authority)?;
         let sig = signer.sign_now(prepared.cad())?;
         self.finish_commit(prepared, sig).await
     }
@@ -885,12 +873,8 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     ///
     /// `NoActiveKeys` if the scope holds no key; a root derivation error
     /// otherwise.
-    pub async fn genesis_id(&mut self) -> crate::error::Result<crate::state::PrincipalGenesis> {
-        self.settle().await?;
-        let pg = self
-            .projected
-            .genesis_pr_now(self.principal.commit_trees_mut().storage_mut())
-            .await?;
+    pub fn genesis_id(&self) -> crate::error::Result<crate::state::PrincipalGenesis> {
+        let pg = self.projected.genesis_pr()?;
         let alg = self
             .projected
             .active_algs()
@@ -908,13 +892,12 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     ///
     /// # Errors
     ///
-    /// `Storage` if the scope's trees cannot be read.
-    pub async fn data_tree_id(&mut self) -> crate::error::Result<Option<String>> {
+    /// `Storage` if the actions cannot be folded.
+    pub fn data_tree_id(&self) -> crate::error::Result<Option<String>> {
         use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
-        self.settle().await?;
         let algs = self.projected.active_algs();
-        let Some(dt) = self.projected.data_root_of_view(&algs) else {
+        let Some(dt) = self.projected.data_root_of_view(&algs)? else {
             return Ok(None);
         };
         let alg = algs
@@ -937,13 +920,13 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     /// # Errors
     ///
     /// As [`genesis_id`](Self::genesis_id).
-    pub async fn prepare_create_principal<K: Signer + ?Sized>(
-        &mut self,
+    pub fn prepare_create_principal<K: Signer + ?Sized>(
+        &self,
         signer: &K,
         now: i64,
         authority: &str,
     ) -> crate::error::Result<PreparedCoz> {
-        let id = self.genesis_id().await?;
+        let id = self.genesis_id()?;
         let pay = serde_json::json!({
             "alg": signer.alg(),
             "id": id,
@@ -991,9 +974,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         now: i64,
         authority: &str,
     ) -> crate::error::Result<serde_json::Value> {
-        let prepared = self
-            .prepare_create_principal(signer, now, authority)
-            .await?;
+        let prepared = self.prepare_create_principal(signer, now, authority)?;
         let sig = signer.sign(prepared.cad()).await?;
         self.finish_coz(prepared, sig)
     }
@@ -1400,7 +1381,7 @@ mod tests {
             .clone();
 
         assert!(
-            scope_b.matches_arrow(&genuine_arrow).await,
+            scope_b.matches_arrow(&genuine_arrow),
             "matches_arrow must accept a genuinely fallback-constructed (multi-variant fold) arrow"
         );
     }
@@ -1509,7 +1490,7 @@ mod tests {
             .clone();
 
         assert!(
-            scope_b.matches_arrow(&genuine_arrow).await,
+            scope_b.matches_arrow(&genuine_arrow),
             "matches_arrow must accept a sole-key algorithm-change arrow built via genesis \
              promotion (zero shared algorithms)"
         );

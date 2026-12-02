@@ -53,7 +53,6 @@ fn variants() -> Vec<Error> {
         Error::MissingCommit,
         Error::CommitMismatch,
         Error::DurableLeafMismatch(7),
-        Error::StaleTrees,
         Error::MalformedDigest("x"),
         Error::DigestLengthMismatch {
             alg: HashAlg::Sha256,

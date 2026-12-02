@@ -168,7 +168,7 @@ impl Peer {
             scope.verify_and_apply(&bytes, &sig, czd, key)?;
         }
         let id = if genesis {
-            let id = scope.genesis_id().await?;
+            let id = scope.genesis_id()?;
             scope.create_principal(&signer, now, "cyphr.me").await?;
             Some(id)
         } else {

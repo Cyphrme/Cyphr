@@ -702,7 +702,7 @@ impl<'a> Generator<'a> {
     /// (its cozies do not share one `typ`, SPEC 4.1) is returned whole. A
     /// one-coz commit returns that coz (a refusal the test declares may come
     /// at finalize or replay instead).
-    async fn failing_commit(
+    fn failing_commit(
         &self,
         test: &TestIntent,
         commit: &CommitIntent,
@@ -726,9 +726,8 @@ impl<'a> Generator<'a> {
                 };
                 first = false;
                 latest_now = latest_now.max(tx.now);
-                let own_pr = Self::derived_id(&mut scope, &tx.typ, pre)
-                    .await
-                    .map_err(|e| Error::Generation {
+                let own_pr =
+                    Self::derived_id(&scope, &tx.typ, pre).map_err(|e| Error::Generation {
                         name: test.name.clone(),
                         reason: format!("{} id: {e}", tx.typ),
                     })?;
@@ -829,20 +828,17 @@ impl<'a> Generator<'a> {
     /// `principal/create` names the future SR (SPEC 5.1 step 3), a
     /// `ds/create` MR over the actions recorded (SPEC 4.8.2), and the lifecycle
     /// transactions the PR `pre` before the commit.
-    async fn derived_id(
-        scope: &mut cyphr::CommitScope<'_>,
+    fn derived_id(
+        scope: &cyphr::CommitScope<'_>,
         typ: &str,
         pre: &str,
     ) -> cyphr::error::Result<String> {
         use cyphr::parsed_coz::typ::{DS_CREATE, PRINCIPAL_CREATE, has_suffix};
 
         if has_suffix(typ, PRINCIPAL_CREATE) {
-            scope.genesis_id().await.map(|pg| pg.to_string())
+            scope.genesis_id().map(|pg| pg.to_string())
         } else if has_suffix(typ, DS_CREATE) {
-            Ok(scope
-                .data_tree_id()
-                .await?
-                .unwrap_or_else(|| pre.to_string()))
+            Ok(scope.data_tree_id()?.unwrap_or_else(|| pre.to_string()))
         } else {
             Ok(pre.to_string())
         }
@@ -1095,9 +1091,8 @@ impl<'a> Generator<'a> {
                 // Build pay value for this cozy. The derived `id` matters
                 // only to the kinds whose `id` names a state (see
                 // `derived_id`); other cozy types ignore it.
-                let own_pr = Self::derived_id(&mut scope, &tx_cz.typ, pre)
-                    .await
-                    .map_err(|e| Error::Generation {
+                let own_pr =
+                    Self::derived_id(&scope, &tx_cz.typ, pre).map_err(|e| Error::Generation {
                         name: test_name.to_string(),
                         reason: format!("{} id: {e}", tx_cz.typ),
                     })?;
@@ -1278,8 +1273,7 @@ impl<'a> Generator<'a> {
         } else if is_error_test {
             // Error tests: sign manually — CommitScope would reject invalid payloads.
             // We need valid signatures over intentionally bad data.
-            self.failing_commit(test, commit_intent, principal, &current_pr)
-                .await?
+            self.failing_commit(test, commit_intent, principal, &current_pr)?
         } else {
             self.sign_and_apply_commit(&test.name, commit_intent, principal, &current_pr)
                 .await?;
@@ -1396,7 +1390,6 @@ impl<'a> Generator<'a> {
                 // Error tests: sign last commit manually
                 failing = self
                     .failing_commit(test, commit, principal, &pre)
-                    .await
                     .map_err(|e| Error::Generation {
                         name: test.name.clone(),
                         reason: format!("commit {}: {}", i + 1, e),
@@ -1523,9 +1516,7 @@ impl<'a> Generator<'a> {
                 (is_error_test, i + 1 == events, &event)
             {
                 let pre = Self::format_pr_tagged(principal)?;
-                failing = self
-                    .failing_commit(test, commit_intent, principal, &pre)
-                    .await?;
+                failing = self.failing_commit(test, commit_intent, principal, &pre)?;
                 continue;
             }
             match event {

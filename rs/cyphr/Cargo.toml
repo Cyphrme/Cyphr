@@ -15,7 +15,6 @@ version                = "0.1.0"
 [dependencies]
 canonical-kt = { workspace = true }
 eml          = { workspace = true }
-futures      = { workspace = true }
 polydigest   = { workspace = true }
 
 coz        = { workspace = true }
@@ -36,6 +35,7 @@ zeroize    = { workspace = true }
 test-utils = []
 
 [dev-dependencies]
+futures       = { workspace = true }
 proptest      = { workspace = true }
 serde         = { workspace = true }
 serde_json    = { workspace = true }

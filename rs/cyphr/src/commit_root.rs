@@ -538,6 +538,15 @@ impl<S: eml::Storage> CommitTrees<S> {
         self.log.commit(staged).await
     }
 
+    /// [`Self::commit`] with each keyed tree's staged batch, in one write.
+    pub(crate) async fn commit_with(
+        &mut self,
+        staged: polydigest::Staged<S>,
+        keyed: &[(&[u8], ckt::Batch)],
+    ) -> LogResult<(), S> {
+        self.log.commit_with(staged, keyed).await
+    }
+
     /// Read the raw leaf payload durably stored at `index`.
     ///
     /// Used on replay to check that a leaf already occupying a commit's

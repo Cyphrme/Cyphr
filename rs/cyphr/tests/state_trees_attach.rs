@@ -1,18 +1,17 @@
-//! A principal replayed over a store that already holds its history keeps
-//! the state trees in memory until the store's own are known to be the
-//! chain's: `attach_trees` says whether they are, and a write over trees
-//! that are not is refused.
+//! A principal replayed over a store that already holds its history passes
+//! through every earlier state without touching the stored trees; at the
+//! tip `attach_trees` compares them with the roots folded from the state
+//! and rebuilds those that differ.
 //!
 //! The store is built by hand from the real thing: the same chain's log and
-//! the trees of the commit before it (a fault after a commit's log append,
-//! before its tree writes) or after it (never reachable by the commit
-//! order, but a store restored from a mix).
+//! the trees of the commit before it, or none.
 
 use std::path::PathBuf;
 
 use cyphr::eml::MemoryStorage;
 use cyphr::replay::{Bundle, StoredCoz, replay_bundle};
-use cyphr::{Error, Key, Principal};
+use cyphr::state::HASH_ALGS;
+use cyphr::{Component, HashAlg, Key, Principal, StateTrees};
 
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
@@ -111,53 +110,81 @@ async fn replayed(
     Ok(p)
 }
 
-/// Claim: a principal replayed over its own store finds the store's trees
-/// are the chain's and adopts them, and replayed over a store whose trees
-/// are a commit behind its log (a fault between the commit's log append and
-/// its tree writes) finds they are not, and so does not write over them.
-///
-/// Turns red if: trees a commit behind are adopted (the next commit would
-/// then be written over records it was not computed from), or trees that
-/// are the chain's are refused.
-/// Integration test over the commit log's store, built from a real chain.
-#[tokio::test]
-async fn stored_trees_are_adopted_only_when_they_are_the_chains() {
-    let (one, two, bundles, genesis) = chain().await;
+/// Every root of every component and family, as `attach_trees` leaves the
+/// store holding them: read from the stored trees themselves.
+async fn stored_roots(store: &mut MemoryStorage) -> Vec<(Component, HashAlg, Option<Vec<u8>>)> {
+    let trees = StateTrees::open(store, &HASH_ALGS).await.expect("open");
+    Component::ALL
+        .into_iter()
+        .flat_map(|c| HASH_ALGS.into_iter().map(move |a| (c, a)))
+        .map(|(c, a)| (c, a, trees.root(c, a)))
+        .collect()
+}
 
+fn folded_roots(p: &Principal<MemoryStorage>) -> Vec<(Component, HashAlg, Option<Vec<u8>>)> {
+    Component::ALL
+        .into_iter()
+        .flat_map(|c| HASH_ALGS.into_iter().map(move |a| (c, a)))
+        .map(|(c, a)| (c, a, p.trees().root(c, a)))
+        .collect()
+}
+
+/// Claim: whatever trees a store holds beside a chain's log (the chain's,
+/// a commit behind, or none), a principal replayed over it ends with the
+/// store holding exactly the roots folded from the principal's own
+/// entries, and leaves a store that already holds them as it is.
+///
+/// Turns red if: stale trees are adopted, or a store that is right is
+/// written. Property over the stores a fault or an upgrade can leave.
+#[tokio::test]
+async fn the_stored_trees_equal_the_folded_roots_after_attach() {
+    let (one, two, bundles, genesis) = chain().await;
+    let mut none = two.clone();
+    none.keyed.clear();
+    for (name, store) in [
+        ("the chain's", two.clone()),
+        ("a commit behind", mixed(&two, &one)),
+        ("none", none),
+    ] {
+        let mut p = replayed(store, &genesis, &bundles)
+            .await
+            .expect("replay over a log that holds the history");
+        p.attach_trees().await.expect("attach");
+        let folded = folded_roots(&p);
+        assert!(
+            folded.iter().any(|(_, _, root)| root.is_some()),
+            "{name}: positive control, the state has roots"
+        );
+        let mut stored = p.commit_trees().storage().clone();
+        assert_eq!(stored_roots(&mut stored).await, folded, "{name}");
+    }
     let mut own = replayed(two.clone(), &genesis, &bundles)
         .await
-        .expect("replay over the principal's own store");
-    assert!(
-        own.attach_trees().await.expect("attach"),
-        "a store holding the chain's trees is adopted"
-    );
-
-    let mut behind = replayed(mixed(&two, &one), &genesis, &bundles)
-        .await
-        .expect("replay over a log ahead of its trees");
-    assert!(
-        !behind.attach_trees().await.expect("attach"),
-        "trees a commit behind the log are not the chain's"
+        .expect("replay");
+    own.attach_trees().await.expect("attach");
+    assert_eq!(
+        own.commit_trees().storage().keyed,
+        two.keyed,
+        "a store that held the chain's trees is as it was"
     );
 }
 
-/// Claim: a commit written over trees that are not the chain's is refused
-/// with `StaleTrees` before anything is written, so records computed from
-/// another state never land.
+/// Claim: a commit made by a principal attached to its store writes its
+/// trees with the log's leaf, so the store ends where a principal that
+/// built the chain does.
 ///
-/// Turns red if: the commit's log leaf or tree records are written over
-/// trees the replay did not derive. Integration test over the store.
+/// Turns red if: the commit's tree changes are left out of the write, or
+/// written apart from the leaf. Integration test over the store.
 #[tokio::test]
-async fn a_commit_over_trees_that_are_not_the_chains_is_refused() {
+async fn a_commit_after_attach_writes_the_trees_with_the_log() {
     let (one, two, bundles, genesis) = chain().await;
-    // The log holds the first commit only; its trees are the second's.
-    let ahead = mixed(&one, &two);
-    let mut p = replayed(ahead, &genesis, &bundles[..1])
+    let mut p = replayed(one, &genesis, &bundles[..1])
         .await
         .expect("the first commit is already durable");
-    let r = replay_bundle(&mut p, &bundles[1]).await;
-    assert!(
-        matches!(&r, Err(e) if matches!(e.source, Error::StaleTrees)),
-        "a commit over trees that are not the chain's: {r:?}"
-    );
+    p.attach_trees().await.expect("attach");
+    replay_bundle(&mut p, &bundles[1])
+        .await
+        .expect("second commit");
+    assert_eq!(p.commit_trees().storage().keyed, two.keyed);
+    assert_eq!(p.commit_trees().global_size(), 2);
 }

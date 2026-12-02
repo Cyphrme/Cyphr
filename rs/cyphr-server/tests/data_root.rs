@@ -96,10 +96,9 @@ fn key_create(pool: &test_fixtures::Pool, target: &str, now: i64) -> Signed {
 
 /// DR = MR(DT) over every action `p` holds (SPEC 4.8.1, 4.8.2), as the
 /// Data Tree names it, tagged `alg:digest`.
-async fn data_tree_id(p: &mut Principal) -> String {
+fn data_tree_id(p: &mut Principal) -> String {
     p.begin_commit()
         .data_tree_id()
-        .await
         .expect("DR")
         .expect("DT holds an action")
 }
@@ -228,7 +227,7 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
     elsewhere
         .verify_and_record_action(&unseen.pay, &unseen.sig, unseen.czd.clone())
         .expect("records");
-    let foreign = data_tree_id(&mut elsewhere).await;
+    let foreign = data_tree_id(&mut elsewhere);
     let signed = bundle(
         &mut p,
         &pool,
@@ -259,7 +258,7 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
         &pool,
         &[action(&pool, T + 4, "two")],
         async |p| {
-            own = data_tree_id(p).await;
+            own = data_tree_id(p);
             vec![ds_create(&pool, &own, T + 5)]
         },
         T + 5,

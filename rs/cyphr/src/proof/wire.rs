@@ -143,6 +143,10 @@ impl Cells {
                 serde_json::from_slice(cell).map_err(|_| "a cell is not a map of variants")?;
             let mut typed = BTreeMap::new();
             for (id, bytes) in m {
+                // A nonce cell's key, which is no family's variant.
+                if id == crate::state_trees::CELL_KEY_ID {
+                    continue;
+                }
                 let alg = u64_to_hash_alg(id).map_err(|_| format!("unknown family {id}"))?;
                 if bytes.len() != width(alg) {
                     return Err(format!("a {alg} variant of {} bytes", bytes.len()));

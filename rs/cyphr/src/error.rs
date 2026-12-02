@@ -188,12 +188,6 @@ pub enum Error {
     #[error("durable leaf at index {0} does not match this commit's TR")]
     DurableLeafMismatch(u64),
 
-    /// The state trees a store holds are not the principal's, or a copy of
-    /// its state that is no longer the tip was changed. The trees are a
-    /// cache of the chain: the store regenerates them from it.
-    #[error("the stored state trees are not this state's")]
-    StaleTrees,
-
     // === Digest parsing errors ===
     /// Malformed tagged digest string (missing separator, invalid base64).
     #[error("malformed digest: {0}")]
@@ -272,7 +266,6 @@ impl Error {
             Self::MissingCommit => "MissingCommit",
             Self::CommitMismatch => "CommitMismatch",
             Self::DurableLeafMismatch(..) => "DurableLeafMismatch",
-            Self::StaleTrees => "StaleTrees",
             Self::MalformedDigest(..) => "MalformedDigest",
             Self::DigestLengthMismatch { .. } => "DigestLengthMismatch",
             Self::Coz(..) => "Coz",

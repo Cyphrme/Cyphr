@@ -236,7 +236,7 @@ async fn genesis_push(
         "sig": Base64UrlUnpadded::encode_string(&sig),
         "key": {"alg": t.alg, "pub": t.pub_key, "tmb": t.compute_tmb_b64().unwrap()},
     }));
-    let pid = scope.genesis_id().await.expect("PG");
+    let pid = scope.genesis_id().expect("PG");
     cozies.push(
         scope
             .create_principal(&signer_of(g), *NOW, "cyphr.me")

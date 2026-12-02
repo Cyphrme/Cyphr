@@ -6,7 +6,7 @@ use super::{Principal, PrincipalState};
 use crate::commit::{Commit, CommitScope, PendingCommit};
 use crate::error::{Error, Result};
 use crate::key::Key;
-use crate::state::HashAlg;
+use crate::state::{HashAlg, PrincipalGenesis};
 use crate::state_trees::{Change, Component};
 
 impl<S: eml::Storage> Principal<S> {
@@ -154,8 +154,7 @@ impl<S: eml::Storage> Principal<S> {
                 crate::parsed_coz::VerifiedCoz::from_transaction_unsafe(cz.clone(), key.clone()),
             )?;
         }
-        projected.settle_trees(self.log.storage_mut()).await?;
-        let id = AuthRoot(projected.genesis_pr_now(self.log.storage_mut()).await?.0);
+        let id = AuthRoot(projected.genesis_pr()?.0);
         cozies.push((coz(CozKind::PrincipalCreate { id }, 0xF1), None));
         self.commit_test(cozies).await
     }
@@ -187,10 +186,9 @@ impl<S: eml::Storage> Principal<S> {
 
         // The post-mutation state's roots, from a settled copy.
         let active_algs = self.active_algs();
-        self.state.settle_trees(self.log.storage_mut()).await?;
         let sr = self
             .state
-            .trees
+            .fold_roots()?
             .multihash(Component::State, &active_algs)
             .map(crate::state::StateRoot);
 
@@ -561,15 +559,17 @@ impl PrincipalState {
                 // SPEC 7.6: `create` of an item that exists is `DUPLICATE`.
                 // Decided before the id is compared, which a repeat would
                 // only fail as a state mismatch.
-                if self.pg.is_some() || self.create_pending.is_some() {
+                if self.pg.is_some() {
                     return Err(Error::DuplicatePrincipal);
                 }
-                // The trees hold that state once settled, which is when
-                // `id` is checked against it and `establish_pg()`, the ONLY
-                // code path that transitions Nascent → Established, runs.
-                let core = self.core_unjudged_mut();
-                core.create_pending = Some(id.clone());
-                core.genesis_pending = true;
+                let pg = self.genesis_pr()?;
+                if !id.0.matches(&pg.0) {
+                    return Err(Error::StateMismatch);
+                }
+                // establish_pg() is the ONLY code path that transitions
+                // Nascent → Established.
+                self.establish_pg(PrincipalGenesis::from_initial(&pg)?);
+                self.core_unjudged_mut().genesis_pending = true;
             },
             // SPEC 11.5.1: a merge and its ack are each the signer's own
             // statement, accepted into the signer's chain alone. Neither
@@ -678,9 +678,6 @@ impl PrincipalState {
         pending: PendingCommit,
         log: &mut crate::commit_root::CommitTrees<S>,
     ) -> Result<Option<polydigest::Staged<S>>> {
-        // Every change the cozies made reaches the trees before a root is
-        // read from them, and an applied `principal/create` becomes the PG.
-        self.settle_trees(log.storage_mut()).await?;
         if self.pg().is_none() {
             return Err(Error::GenesisIncomplete);
         }
@@ -702,6 +699,10 @@ impl PrincipalState {
 
         crate::replay::check_transactions(pending.transactions())?;
         let cozies = pending.all_cozies();
+
+        // KR, AR and SR of the post-mutation state (DR as its `ds/create`
+        // signed it, SPEC 4.8.2), folded from its entries.
+        let folded = self.fold_roots_before_commit()?;
 
         // The key timeline is the one input to a verdict this changes, below.
         let core = &mut self.core;
@@ -737,10 +738,8 @@ impl PrincipalState {
         let tr = pending.compute_tr(&tr_algs).ok_or(Error::EmptyCommit)?;
         core.tr = Some(tr.clone());
 
-        // KR, AR and SR of the post-mutation state (DR as its `ds/create`
-        // signed it, SPEC 4.8.2). PR is read below, after Arrow validation
-        // and CR assembly.
-        let root_of = |component| core.trees.multihash(component, &active_algs);
+        // PR is read below, after Arrow validation and CR assembly.
+        let root_of = |component| folded.multihash(component, &active_algs);
         let kr = root_of(Component::Key).map(crate::state::KeyRoot);
         let ar = root_of(Component::Auth).map(crate::state::AuthRoot);
         let sr = root_of(Component::State).map(crate::state::StateRoot);
@@ -841,24 +840,21 @@ impl PrincipalState {
         };
 
         // CR joins SR in the Principal Tree, which PR is the root of.
-        core.trees.set_commit_root(log.storage_mut(), &cr).await?;
-        core.pr = core
-            .trees
-            .multihash(Component::Principal, &active_algs)
-            .map(crate::state::PrincipalRoot)
-            .ok_or(Error::EmptyMultihash)?;
+        let pr_nonces = core.nonces.at_level(crate::nonce::NonceLevel::Pr);
+        core.pr =
+            crate::state_trees::principal_root(&folded, &cr, &pr_nonces, &crate::state::HASH_ALGS)?
+                .multihash(Component::Principal, &active_algs)
+                .map(crate::state::PrincipalRoot)
+                .ok_or(Error::EmptyMultihash)?;
         core.sr = sr.clone();
         core.cr = Some(cr.clone());
         core.held_prs.push(core.pr.clone());
 
         // Finalize the pending commit with computed states
         let cells = match &sr {
-            Some(sr) => crate::state_trees::principal_cells(
-                &active_algs,
-                &sr.0,
-                &cr.0,
-                &core.nonces.at_level(crate::nonce::NonceLevel::Pr),
-            )?,
+            Some(sr) => {
+                crate::state_trees::principal_cells(&active_algs, &sr.0, &cr.0, &pr_nonces)?
+            },
             None => Vec::new(),
         };
         let commit = pending.finalize(core.ar.clone(), sr, core.pr.clone(), cells, &tr_algs)?;
@@ -888,9 +884,6 @@ impl PrincipalState {
         // future commit's CommitCreate exemption (skip_deleted_check).
         core.deleted_pending = false;
         core.genesis_pending = false;
-
-        // The timeline above can hide or show held actions: DT follows.
-        self.settle_data(log.storage_mut()).await?;
 
         Ok(staged)
     }

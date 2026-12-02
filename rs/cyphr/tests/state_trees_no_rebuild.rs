@@ -31,7 +31,7 @@ async fn stored_principal(keys: u32) -> Recording {
             .await
             .expect("add key");
         if i % 100 == 99 {
-            trees.write(&mut store).await.expect("write");
+            state_trees_support::write(&mut trees, &mut store).await;
         }
     }
     let cr = CommitRoot(
@@ -47,7 +47,7 @@ async fn stored_principal(keys: u32) -> Recording {
         .set_commit_root(&mut store, &cr)
         .await
         .expect("set cr");
-    trees.write(&mut store).await.expect("write");
+    state_trees_support::write(&mut trees, &mut store).await;
     store
 }
 
@@ -65,7 +65,7 @@ async fn cost_of_one_key_after_load(keys: u32) -> (u64, u64, u64) {
         .add_key(&mut store, &tmb(u32::MAX), HashAlg::Sha256)
         .await
         .expect("add key");
-    trees.write(&mut store).await.expect("write");
+    state_trees_support::write(&mut trees, &mut store).await;
     let changed = store.seen();
     (
         opened.reads,

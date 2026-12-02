@@ -436,7 +436,7 @@ async fn nonce_principal(
     scope
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("nonce");
-    let pg = scope.genesis_id().await.expect("PG");
+    let pg = scope.genesis_id().expect("PG");
     scope
         .create_principal(&soft(g), NOW, "cyphr.me")
         .await

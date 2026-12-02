@@ -57,7 +57,7 @@ async fn genesis_bundle(kps: &[coz::KeyPair]) -> (cyphr::PrincipalGenesis, Vec<V
         .create_genesis_keys(&signer, &others, NOW, "cyphr.me")
         .await
         .expect("genesis key/creates");
-    let pg = scope.genesis_id().await.expect("PG");
+    let pg = scope.genesis_id().expect("PG");
     let (pay, sig, czd) = principal_create(&kps[0], &pg);
     scope
         .verify_and_apply(&pay, &sig, czd, None)
@@ -342,7 +342,7 @@ async fn a_created_genesis_key_may_create_the_next() {
             .unwrap_or_else(|e| panic!("key/create of {}: {e:?}", target.tmb().to_b64()));
         blobs.push(blob);
     }
-    let pg = scope.genesis_id().await.expect("PG");
+    let pg = scope.genesis_id().expect("PG");
     let (pay, sig, czd) = principal_create(&kps[0], &pg);
     scope
         .verify_and_apply(&pay, &sig, czd, None)
@@ -389,7 +389,6 @@ async fn a_first_commit_without_principal_create_is_refused() {
         .expect("the genesis key's own key/create opens the commit");
     let prepared = scope
         .prepare_commit(&signer, NOW, "cyphr.me")
-        .await
         .expect("the commit/create can be prepared");
     let cc_sig = signer.sign_now(prepared.cad()).expect("sign");
     let closing = serde_json::to_vec(&serde_json::json!({

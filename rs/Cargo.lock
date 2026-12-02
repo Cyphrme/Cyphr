@@ -296,9 +296,9 @@ checksum = "1c53ba0f290bfc610084c05582d9c5d421662128fc69f4bf236707af6fd321b9"
 
 [[package]]
 name = "canonical-kt"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ec68dea72535b77dcd51a53249614895bb01019b09bbbe946bdb9ad17a275c4"
+checksum = "f5841304ce4b2358817b351de113b45f3136c36ce70bb2343298f0e51022e8c8"
 dependencies = [
  "merkle-spine",
 ]
@@ -961,9 +961,9 @@ dependencies = [
 
 [[package]]
 name = "eml"
-version = "0.13.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de72be1992d212d8d926c0eb71fdfb14ff9a23fe352f178e9bb1331cb5be396f"
+checksum = "3bbb9921480e1d69c7494f06012038c2ed340da4e68f93240014ab189c416f7f"
 dependencies = [
  "polydigest",
 ]
@@ -1983,9 +1983,9 @@ dependencies = [
 
 [[package]]
 name = "polydigest"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e0af04777d7a946ef995a1b8de95ad2d8317c15c871741d01d47966c418189"
+checksum = "7a9e103244fa01ab9d70e0ba0161e620aef5efb67020e55772c81effafd7a9a4"
 dependencies = [
  "canonical-kt",
  "canonical-ml",
@@ -1994,9 +1994,9 @@ dependencies = [
 
 [[package]]
 name = "polydigest-storage-fjall"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5663e29f8df9666015354805e350831ca5b61f1df69bdc827411f02221063107"
+checksum = "70259c5fe71179d6576bc14fc298c4c233befc3c6422e93c6dd0ab5cce44d635"
 dependencies = [
  "fjall",
  "polydigest",

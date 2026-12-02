@@ -102,3 +102,17 @@ impl Storage for Recording {
         Ok(())
     }
 }
+
+/// Write what `trees` has staged to `store`, one write per tree, and adopt
+/// it: the writes a principal's commit makes with its log append, for the
+/// tests that drive the trees alone.
+pub async fn write<S: Storage>(trees: &mut cyphr::StateTrees, store: &mut S) {
+    use polydigest::Namespaced;
+
+    for (namespace, batch) in trees.staged() {
+        ckt::BatchSink::write(&mut Namespaced::new(&mut *store, namespace), batch)
+            .await
+            .expect("write");
+    }
+    trees.applied();
+}

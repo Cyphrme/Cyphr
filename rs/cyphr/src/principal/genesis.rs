@@ -52,19 +52,21 @@ impl PrincipalState {
             return Err(Error::KeyRevoked);
         }
         // One key is every root above it, promoted: its thumbprint (SPEC
-        // 3.2). The trees hold the same once there is a log to settle them
-        // beside.
+        // 3.2).
         let alg = derive_hash_algs(&[&key])
             .first()
             .copied()
             .ok_or(Error::NoActiveKeys)?;
         let roots = MultihashDigest::from_single(alg, key.tmb().as_bytes().to_vec())?;
+        let tmb = key.tmb().as_bytes().to_vec();
+        let native = key.hash_alg();
         let mut state = Self {
             core: PrincipalCore::new(key, roots),
             pg: None,
             hidden: Default::default(),
         };
-        state.seed_trees();
+        // The one key is the first change the stored trees take.
+        state.queue(crate::state_trees::Change::AddKey { tmb, native });
         Ok(state)
     }
 
@@ -95,8 +97,12 @@ impl<S: eml::Storage> Principal<S> {
     pub async fn open(key: Key, storage: S) -> Result<Self> {
         let state = PrincipalState::genesis(key)?;
         let log = open_commit_trees(storage).await?;
-        let mut principal = Self { state, log };
-        principal.settle_own_trees().await?;
+        let mut principal = Self {
+            state,
+            log,
+            trees: None,
+        };
+        principal.attach_fresh_trees().await?;
         Ok(principal)
     }
 
@@ -112,8 +118,8 @@ impl<S: eml::Storage> Principal<S> {
     ///
     /// `Storage` if the log cannot be read, or is not that state's: it holds
     /// another number of commits or another Commit Root.
-    pub async fn resume(mut state: PrincipalState, storage: S) -> Result<Self> {
-        let mut log = open_commit_trees(storage).await?;
+    pub async fn resume(state: PrincipalState, storage: S) -> Result<Self> {
+        let log = open_commit_trees(storage).await?;
         let commits = state.commits().count() as u64;
         let same = log.global_size() == commits
             && match state.cr() {
@@ -131,11 +137,12 @@ impl<S: eml::Storage> Principal<S> {
                 log.global_size()
             )));
         }
-        // The trees are in the store, or a replay's private copy of them
-        // that the store must equal.
-        if !state.trees_mut().attach(log.storage_mut()).await? {
-            return Err(Error::StaleTrees);
-        }
-        Ok(Self { state, log })
+        let mut principal = Self {
+            state,
+            log,
+            trees: None,
+        };
+        principal.attach_trees().await?;
+        Ok(principal)
     }
 }

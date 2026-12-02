@@ -64,10 +64,13 @@ fn verified(
     scope.verify(&v, &sig, czd, side).expect("verify")
 }
 
-fn nonce(i: usize) -> String {
-    let mut seed = [0u8; 32];
+/// The `i`th nonce, labelled `label` (`SHA-256` for the family of the
+/// chain's keys, `SHA-384` for one no key of it uses).
+fn nonce_in(i: usize, label: &str) -> String {
+    let width = if label == "SHA-384" { 48 } else { 32 };
+    let mut seed = vec![0u8; width];
     seed[..8].copy_from_slice(&(i as u64 + 1).to_be_bytes());
-    format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&seed))
+    format!("{label}:{}", Base64UrlUnpadded::encode_string(&seed))
 }
 
 /// How the `MANY` nonces of a commit are laid out.
@@ -83,7 +86,7 @@ enum Shape {
 /// `key/replace` to ES256 (so a stitch opens exactly this commit), then
 /// data-free commits by the new key to leave a tip: the PR carries
 /// `MANY` nonce cells from the first commit on.
-async fn chain(shape: Shape) -> Principal {
+async fn chain(shape: Shape, label: &str) -> Principal {
     let (a, b) = (kp(coz::Alg::Ed25519), kp(coz::Alg::ES256));
     let mut p = Principal::implicit(key_of(&a)).await.expect("open");
     p.commit_genesis(&signer(&a), &[], T, AUTHORITY)
@@ -92,7 +95,7 @@ async fn chain(shape: Shape) -> Principal {
     let now = T + 10;
     let mut scope = p.begin_commit();
     let nonces: Vec<_> = (0..MANY)
-        .map(|i| verified(&scope, &a, "nonce/create", nonce(i), now, None))
+        .map(|i| verified(&scope, &a, "nonce/create", nonce_in(i, label), now, None))
         .collect();
     match shape {
         Shape::Grouped => scope.apply_tx(nonces).expect("one transaction"),
@@ -111,7 +114,7 @@ async fn chain(shape: Shape) -> Principal {
         .expect("commit");
     for k in 0..2 {
         let mut scope = p.begin_commit();
-        let id = nonce(MANY + k);
+        let id = nonce_in(MANY + k, label);
         let n = verified(&scope, &b, "nonce/create", id, now + 20 + k as i64, None);
         scope.apply(n).expect("a nonce");
         scope
@@ -122,8 +125,8 @@ async fn chain(shape: Shape) -> Principal {
     p
 }
 
-async fn proves_and_verifies(shape: Shape) {
-    let p = chain(shape).await;
+async fn proves_and_verifies(shape: Shape, label: &str) {
+    let p = chain(shape, label).await;
     let n = p.commit_count() as u64;
     let txs = p.commit_at(1).expect("commit").transactions().count();
     match shape {
@@ -176,14 +179,23 @@ async fn proves_and_verifies(shape: Shape) {
 // transaction of more than 256 cozies.
 #[tokio::test]
 async fn a_grouped_transaction_of_many_cozies_and_many_cells_is_provable() {
-    proves_and_verifies(Shape::Grouped).await;
+    proves_and_verifies(Shape::Grouped, "SHA-256").await;
+}
+
+// The same, with every nonce labelled in a family no key of the chain
+// uses (SHA-384 against Ed25519 and ES256): a nonce's place in PT is its own
+// digest, which no variant in the certificate's families gives back, so the
+// cells carry it.
+#[tokio::test]
+async fn many_foreign_labelled_nonces_are_provable() {
+    proves_and_verifies(Shape::Grouped, "SHA-384").await;
 }
 
 // A commit of more than 256 mutation transactions, the transaction root
 // over all of them.
 #[tokio::test]
 async fn a_commit_of_many_transactions_is_provable() {
-    proves_and_verifies(Shape::Separate).await;
+    proves_and_verifies(Shape::Separate, "SHA-256").await;
 }
 
 // ---- cost of a proof across algorithm epochs, against n and k ----

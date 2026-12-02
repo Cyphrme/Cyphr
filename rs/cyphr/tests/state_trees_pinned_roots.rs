@@ -7,6 +7,8 @@
 //! they say what "no root changes up to 256 items" means. The only change
 //! is the subject, which is now the owner type.
 
+mod state_trees_support;
+
 use cyphr::eml::MemoryStorage;
 use cyphr::nonce::NonceLevel;
 use cyphr::{Component, HashAlg, StateTrees};
@@ -74,7 +76,7 @@ async fn roots_at_pinned_counts(
     let mut roots = Vec::new();
     for n in 1..=256usize {
         grow(&mut trees, &mut store, n).await;
-        trees.write(&mut store).await.expect("write");
+        state_trees_support::write(&mut trees, &mut store).await;
         if n >= start && pinned_counts().any(|p| p == n) {
             roots.push(trees.root(component, alg).expect("a root"));
         }

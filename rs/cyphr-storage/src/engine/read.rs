@@ -254,26 +254,9 @@ pub(super) fn log_is_stale<S: cyphr::eml::Storage>(
             principal.commit_trees().global_size() > principal.commits().count() as u64
         },
         Err(EngineError::Load(crate::import::LoadError::Protocol(
-            cyphr::Error::DurableLeafMismatch(_) | cyphr::Error::StaleTrees,
+            cyphr::Error::DurableLeafMismatch(_),
         ))) => true,
         Err(_) => false,
-    }
-}
-
-/// Whether the state trees the store holds are not the replayed chain's:
-/// the replay computed every intermediate state in memory, and the store
-/// must hold the last. They are adopted when they are, so every later
-/// write finds them.
-///
-/// # Errors
-///
-/// `EngineError::Protocol` if the store cannot be read.
-pub(super) async fn trees_are_stale<S: cyphr::eml::Storage>(
-    replayed: &mut Result<cyphr::Principal<S>, EngineError>,
-) -> Result<bool, EngineError> {
-    match replayed {
-        Ok(principal) => Ok(!principal.attach_trees().await?),
-        Err(_) => Ok(false),
     }
 }
 
@@ -741,25 +724,27 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // two otherwise.
         Box::pin(async move {
             let generation = self.logs.generation(principal_id)?;
-            let mut replayed = self
+            let replayed = self
                 .replay_generation(principal_id, genesis.clone(), generation)
                 .await;
-            if !log_is_stale(&replayed) && !trees_are_stale(&mut replayed).await? {
-                return replayed;
+            if !log_is_stale(&replayed) {
+                // The replay passed through every state without touching
+                // the stored trees; at the tip they are compared with the
+                // state's roots and rebuilt where they differ.
+                return Self::attached(replayed).await;
             }
             // The log is not a cache of the canonical chain: a resolved fork
             // re-pointed the chain under it, it was written before the
-            // two-phase commit, or a fault between a commit's log append and
-            // its tree writes left the stored state trees a commit behind
-            // (the two are not one write). Log and trees are a cache of the
-            // blob store (I1), so they are regenerated into a fresh generation from the blobs, one
+            // two-phase commit. It is a cache of the blob store (I1), so it
+            // is regenerated into a fresh generation from the blobs, one
             // regeneration at a time (the write lock may already be held by
             // this caller, so this one is separate).
             let lock = self.named_lock(LockKey::EmlGeneration(principal_id.to_string()));
             let _regenerating = lock.lock().await;
             let current = self.logs.generation(principal_id)?;
             if current != generation {
-                return self.replay_generation(principal_id, genesis, current).await;
+                let replayed = self.replay_generation(principal_id, genesis, current).await;
+                return Self::attached(replayed).await;
             }
             let next = generation + 1;
             let storage = self.logs.open(principal_id, next)?;
@@ -769,6 +754,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             self.logs.retire_below(principal_id, next)?;
             Ok(regenerated)
         })
+    }
+
+    /// `replayed` with the stored state trees attached to its tip.
+    async fn attached(
+        replayed: Result<cyphr::Principal<S>, EngineError>,
+    ) -> Result<cyphr::Principal<S>, EngineError> {
+        let mut principal = replayed?;
+        principal.attach_trees().await?;
+        Ok(principal)
     }
 
     /// Replay `principal_id`'s canonical chain onto generation

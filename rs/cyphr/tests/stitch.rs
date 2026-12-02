@@ -85,11 +85,7 @@ async fn data_commit(p: &mut Principal, by: &Kp, now: i64) {
     p.verify_and_record_action(&v, &sig, czd).expect("record");
 
     let mut scope = p.begin_commit();
-    let dr = scope
-        .data_tree_id()
-        .await
-        .expect("dr")
-        .expect("a data action");
+    let dr = scope.data_tree_id().expect("dr").expect("a data action");
     let mut pay = json!({"id": dr, "now": now + 1, "tmb": tmb, "alg": by.alg,
                          "typ": format!("{AUTHORITY}/{}", cyphr::parsed_coz::typ::DS_CREATE)});
     pay.as_object_mut().expect("pay object").sort_keys();

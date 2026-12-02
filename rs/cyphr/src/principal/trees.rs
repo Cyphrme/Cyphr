@@ -1,194 +1,159 @@
-//! The state trees of a principal's state: what changes them, and when a
-//! store lets them settle.
+//! A principal's state trees: what a state's roots are folded from, and how
+//! the tip keeps them in its store.
 //!
-//! A coz applies to the state's content (keys, nonces, held actions) and
-//! records the tree change that goes with it. The changes reach the trees
-//! when there is a store to read them against ([`PrincipalState::settle_trees`]),
-//! which every reader of a root that is still to be formed does first.
+//! A state reads every root from the entries it holds ([`Content`]); only
+//! the tip of a principal, attached to its store, also keeps the trees
+//! there. A coz records the tree change that goes with it, and a commit
+//! hands those changes to the trees it is attached to.
 
 use eml::Storage;
 
-use super::{Principal, PrincipalState};
-use crate::action::Action;
-use crate::error::{Error, Result};
+use super::{Principal, PrincipalCore, PrincipalState};
+use crate::error::Result;
 use crate::nonce::NonceLevel;
-use crate::state::{HASH_ALGS, PrincipalGenesis, PrincipalRoot};
-use crate::state_trees::{Change, Component, StateTrees};
+use crate::state::HASH_ALGS;
+use crate::state_trees::{Built, Change, Content, StateTrees, build};
+
+impl PrincipalCore {
+    /// What the five trees hold for this state, but for the actions DT
+    /// shows (no root below PR reads them).
+    fn content(&self, with_cr: bool) -> Content<'_> {
+        let nonces = |level| self.nonces.at_level(level);
+        Content {
+            keys: self
+                .auth
+                .keys
+                .values()
+                .chain(self.auth.revoked.values())
+                .map(|key| (key.tmb().as_bytes(), key.hash_alg()))
+                .collect(),
+            kt_nonces: nonces(NonceLevel::Kt),
+            at_nonces: nonces(NonceLevel::At),
+            pr_nonces: nonces(NonceLevel::Pr),
+            dr: self.dr.as_ref(),
+            actions: Vec::new(),
+            cr: if with_cr { self.cr.as_ref() } else { None },
+        }
+    }
+
+    /// The roots of the state as it is before any commit, folded from its
+    /// entries: no CR, so PR is what a `principal/create` names (SPEC 5.1
+    /// step 3). DT is not among them; see [`PrincipalState::fold_roots`].
+    ///
+    /// # Errors
+    ///
+    /// `Storage` if the entries cannot be folded.
+    pub(crate) fn fold_roots_before_commit(&self) -> Result<Built> {
+        build(&self.content(false), &HASH_ALGS)
+    }
+}
 
 impl PrincipalState {
-    /// Record, as changes, everything the trees hold, over trees that are
-    /// bound to no store: how a one-key state starts, and how a state whose
-    /// trees were left behind is given new ones.
-    pub(crate) fn seed_trees(&mut self) {
-        let core = &mut self.core;
-        let mut changes: Vec<Change> = core
-            .auth
-            .keys
-            .values()
-            .chain(core.auth.revoked.values())
-            .map(|key| Change::AddKey {
-                tmb: key.tmb().as_bytes().to_vec(),
-                native: key.hash_alg(),
-            })
-            .collect();
-        for level in [NonceLevel::Pr, NonceLevel::At, NonceLevel::Kt] {
-            changes.extend(
-                core.nonces
-                    .at_level(level)
-                    .into_iter()
-                    .map(|(nonce, native)| Change::AddNonce {
-                        level,
-                        nonce: nonce.to_vec(),
-                        native,
-                    }),
-            );
-        }
-        if let Some(dr) = &core.dr {
-            changes.push(Change::SetDataRoot(Some(dr.clone())));
-        }
-        if let Some(cr) = &core.cr {
-            changes.push(Change::SetCommitRoot(cr.clone()));
-        }
-        core.trees = StateTrees::unopened(&HASH_ALGS);
-        core.pending = changes;
-        core.dt_new = core
-            .data
-            .actions
-            .iter()
-            .map(|(key, _)| key.clone())
-            .collect();
-        core.dt_hidden = Default::default();
+    /// The Data Root a `ds/create` signed now would name: the root of the
+    /// actions DT shows, folded from them; `None` while DT is empty.
+    ///
+    /// # Errors
+    ///
+    /// `Storage` if the actions cannot be folded.
+    pub(crate) fn data_root_of_view(
+        &self,
+        algs: &[crate::state::HashAlg],
+    ) -> Result<Option<crate::state::DataRoot>> {
+        let actions: Vec<&crate::action::Action> = self.actions().collect();
+        crate::state_trees::data_root_of(&actions, algs)
     }
 
-    /// The trees, for the operations that bind and adopt them.
-    pub(crate) fn trees_mut(&mut self) -> &mut StateTrees {
-        &mut self.core.trees
+    /// Every root of the state, folded from its entries.
+    ///
+    /// # Errors
+    ///
+    /// As [`PrincipalCore::fold_roots_before_commit`].
+    pub(crate) fn fold_roots(&self) -> Result<Built> {
+        let mut content = self.core.content(true);
+        content.actions = self
+            .actions()
+            .map(|a| (a.now, a.czd.as_bytes(), a.hash_alg))
+            .collect();
+        build(&content, &HASH_ALGS)
     }
 
-    /// Record a tree change for the next settle.
+    /// Record a tree change for the tip's trees.
     pub(crate) fn queue(&mut self, change: Change) {
         self.core.pending.push(change);
     }
 
-    /// Apply every recorded change to the trees, read and staged against
-    /// `store`; nothing is written. Afterwards the trees' roots are the
-    /// state's. A failure leaves the state unusable: it is the projected
-    /// copy of a commit that is being refused.
-    ///
-    /// # Errors
-    ///
-    /// `Storage` if a record cannot be read; `StateMismatch` if a
-    /// `principal/create` applied here names a state other than the
-    /// genesis one the trees now hold.
-    pub(crate) async fn settle_trees<S: Storage>(&mut self, store: &mut S) -> Result<()> {
-        let pending = std::mem::take(&mut self.core.pending);
-        for change in pending {
-            self.core.trees.stage(store, change).await?;
-        }
-        self.settle_data(store).await?;
-        if let Some(id) = self.core.create_pending.take() {
-            let pg = self.genesis_pr()?;
-            if !id.0.matches(&pg.0) {
-                return Err(Error::StateMismatch);
-            }
-            self.establish_pg(PrincipalGenesis::from_initial(&pg)?);
-        }
-        Ok(())
+    /// The changes since the trees last held this state: what a coz
+    /// recorded, and the CR a commit ended with. The Data Tree is not among
+    /// them: it shows held actions, which arrive between commits and are
+    /// judged by later ones, so the stored one is brought up to date when the
+    /// principal attaches ([`Principal::attach_trees`]).
+    pub(crate) fn drain_changes(&mut self) -> Vec<Change> {
+        let mut changes = std::mem::take(&mut self.core.pending);
+        changes.extend(self.cr.clone().map(Change::SetCommitRoot));
+        changes
     }
 
-    /// Bring DT to the actions it shows: those held since it was last
-    /// settled, less the ones the key timeline hides, plus the ones it no
-    /// longer does.
-    pub(crate) async fn settle_data<S: Storage>(&mut self, store: &mut S) -> Result<()> {
-        let hidden = self.hidden();
-        let shown = |state: &Self, key: &(i64, Vec<u8>)| -> Option<Change> {
-            let (_, action): (_, &Action) = state
-                .core
-                .data
-                .actions
-                .iter_from(key)
-                .next()
-                .filter(|(k, _)| *k == key)?;
-            Some(Change::AddAction {
-                now: action.now,
-                czd: action.czd.as_bytes().to_vec(),
-                native: action.hash_alg,
-            })
-        };
-        let mut changes: Vec<Change> = std::mem::take(&mut self.core.dt_new)
-            .iter()
-            .filter_map(|key| shown(self, key))
-            .collect();
-        changes.extend(hidden.difference(&self.core.dt_hidden).map(|(now, czd)| {
-            Change::RemoveAction {
-                now: *now,
-                czd: czd.clone(),
-            }
-        }));
-        changes.extend(
-            self.core
-                .dt_hidden
-                .difference(&hidden)
-                .filter_map(|key| shown(self, key)),
-        );
-        self.core.dt_hidden = hidden;
-        for change in changes {
-            self.core.trees.stage(store, change).await?;
-        }
-        Ok(())
+    /// Forget the recorded changes: no trees follow this state.
+    pub(crate) fn discard_changes(&mut self) {
+        self.core.pending.clear();
     }
+}
 
-    /// The PR this state would have if its genesis committed now: PT over
-    /// SR and the PR nonces with no CR, which is the PG a `principal/create`
-    /// names (SPEC 5.1 step 3, 3.7.1). Read from a copy of the trees with CR
-    /// left out; nothing is written.
-    ///
-    /// # Errors
-    ///
-    /// `NoActiveKeys` for a state holding nothing; `Storage` if a record
-    /// cannot be read.
-    pub(crate) async fn genesis_pr_now<S: Storage>(&self, store: &mut S) -> Result<PrincipalRoot> {
-        let mut trees = self.core.trees.clone();
-        trees.stage(store, Change::RemoveCommitRoot).await?;
-        trees
-            .multihash(Component::Principal, &self.active_algs())
-            .map(PrincipalRoot)
-            .ok_or(Error::NoActiveKeys)
-    }
-
-    /// DT's root as the multihash a `ds/create` signed now would name, over
-    /// `algs`; `None` while DT is empty. Read from the settled trees.
-    pub(crate) fn data_root_of_view(
-        &self,
-        algs: &[crate::state::HashAlg],
-    ) -> Option<crate::state::DataRoot> {
-        self.core
-            .trees
-            .multihash(Component::Data, algs)
-            .map(crate::state::DataRoot)
+#[cfg(any(test, feature = "test-utils"))]
+impl PrincipalState {
+    /// Every root of every component and family, folded from the state's
+    /// entries: the same values the accessors (`kr`, `ar`, `sr`, `pr`) read,
+    /// and the Data Tree's, which they do not.
+    #[must_use]
+    pub fn trees(&self) -> crate::state_trees::TreeRoots {
+        crate::state_trees::TreeRoots::new(self.fold_roots().ok())
     }
 }
 
 impl<S: Storage> Principal<S> {
-    /// Settle the state's trees against this principal's store.
-    pub(crate) async fn settle_own_trees(&mut self) -> Result<()> {
-        self.state.settle_trees(self.log.storage_mut()).await
-    }
-
-    /// Whether the store holds this principal's state trees, adopting them
-    /// as the principal's own if it does.
+    /// Attach the trees in the principal's store to this state, replacing
+    /// each that is not the state's.
     ///
-    /// A principal replayed over a store that already holds a history
-    /// computes every intermediate state in memory; the store holds only
-    /// the last. `false` is a store whose trees are not the chain's (a
-    /// fault between a commit's log append and its tree write, or a store
-    /// from before the trees): the caller regenerates the store's log, the
-    /// trees with it, from the chain.
+    /// A state reads its roots from its entries and keeps nothing between
+    /// commits, so a replay over a store that holds a history passes through
+    /// every earlier state without touching the trees. At the tip, the
+    /// stored trees are compared with the state's roots (one read apiece):
+    /// equal, they are attached as they are; otherwise each that differs is
+    /// rebuilt from the state's entries, in one write per tree. Nothing
+    /// intermediate is written.
     ///
     /// # Errors
     ///
-    /// `Storage` if the store cannot be read.
-    pub async fn attach_trees(&mut self) -> Result<bool> {
-        self.state.trees_mut().attach(self.log.storage_mut()).await
+    /// `Storage` if the store cannot be read or a rebuild is refused, which
+    /// leaves the tree it was rebuilding as it was.
+    pub async fn attach_trees(&mut self) -> Result<()> {
+        let built = self.state.fold_roots()?;
+        let store = self.log.storage_mut();
+        let mut trees = StateTrees::open(store, &HASH_ALGS).await?;
+        for component in trees.differing(&built) {
+            trees.rebuild(store, component, &built).await?;
+        }
+        self.state.discard_changes();
+        self.trees = Some(trees);
+        Ok(())
+    }
+
+    /// Attach the trees of a store that holds no history and no tree: they
+    /// stay empty and the commits write them, the state's changes
+    /// recorded so far among them.
+    pub(crate) async fn attach_fresh_trees(&mut self) -> Result<()> {
+        let store = self.log.storage_mut();
+        let fresh = store
+            .append_count()
+            .await
+            .map_err(|e| crate::error::Error::Storage(e.to_string()))?
+            == 0;
+        let trees = StateTrees::open(store, &HASH_ALGS).await?;
+        if fresh && trees.is_empty() {
+            self.trees = Some(trees);
+        } else {
+            self.state.discard_changes();
+        }
+        Ok(())
     }
 }
