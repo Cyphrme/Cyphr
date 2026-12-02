@@ -198,11 +198,11 @@ where
     ) -> Result<Self, Self::Rejection> {
         match axum::extract::Query::<T>::from_request_parts(parts, state).await {
             Ok(query) => Ok(Self(query.0)),
-            // axum's text quotes the offending value; only a fixed sentence
-            // goes back.
-            Err(_) => Err(AppError {
+            // The rejection's text names the field and carries its own parse
+            // message, which is how a bare id shows the labelled form.
+            Err(rejection) => Err(AppError {
                 kind: Some("malformed_query"),
-                ..AppError::bad_request("query string is not of the expected shape")
+                ..AppError::bad_request(rejection.body_text())
             }),
         }
     }
