@@ -25,8 +25,6 @@ struct MemoryState {
     tips: HashMap<PrincipalGenesis, TipState>,
     /// Digest → entity reference lookup.
     digest_index: HashMap<String, Vec<EntityRef>>,
-    /// Public keys keyed by thumbprint.
-    public_keys: HashMap<String, PublicKeyInfo>,
     /// The principals that introduced each key, by thumbprint.
     key_holders: HashMap<String, BTreeSet<PrincipalGenesis>>,
     /// Alias table: Principal Root variant → the principal id it names.
@@ -497,9 +495,6 @@ fn index_one(state: &mut MemoryState, commit: &IndexableCommit) -> Result<(), In
     // Index public keys.
     for key in &commit.keys {
         state
-            .public_keys
-            .insert(key.thumbprint.clone(), key.clone());
-        state
             .key_holders
             .entry(key.thumbprint.clone())
             .or_default()
@@ -642,7 +637,6 @@ impl IndexerWrite for MemoryIndexer {
         state.commits.clear();
         state.tips.clear();
         state.digest_index.clear();
-        state.public_keys.clear();
         state.key_holders.clear();
         state.aliases.clear();
         state.established.clear();

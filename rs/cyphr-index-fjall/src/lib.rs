@@ -24,7 +24,8 @@
 //!   `Indexer` method exposes per-coz metadata directly and a separate per-coz table would serve
 //!   nothing)
 //! - `public_keys` — [`key_row`] (length-prefixed thumbprint + the `principal_id` that introduced
-//!   it) → [`PublicKeyInfo`] (range scan by thumbprint: the key, and every principal holding it)
+//!   it) → empty (range scan by thumbprint: whether the key is held, and every principal holding
+//!   it)
 //!
 //! `tips` and `principals` key on the raw `principal_id` bytes directly:
 //! safe because they're only ever read by exact-key lookup, and distinct
@@ -88,8 +89,10 @@ use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 /// verifier's state, rebuilt from its records the same way. Version 11
 /// adds the `index_actions` table of accepted action bundles. Version 12
 /// keys `index_public_keys` by thumbprint and principal, so a key names the
-/// principals that introduced it.
-const SCHEMA_VERSION: u32 = 12;
+/// principals that introduced it. Version 13 stores no value in those rows:
+/// the key's material was never read back, so an older index is rebuilt
+/// without it.
+const SCHEMA_VERSION: u32 = 13;
 
 /// Fixed key under which the `meta` partition stores its single tracking
 /// record.
@@ -1411,7 +1414,7 @@ impl Staged {
         for key_info in &commit.keys {
             self.keys.insert(
                 key_row(&key_info.thumbprint, &commit.principal_id),
-                ser(key_info)?,
+                Vec::new(),
             );
         }
 
