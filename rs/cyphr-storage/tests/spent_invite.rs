@@ -8,6 +8,7 @@
 //!   invite token, as the server's invite file lists it; `Ok` the first time, an error for a hash
 //!   already spent);
 //! - `is_invite_spent(&self, token_hash: &[u8; 32]) -> Result<bool, EngineError>`.
+//!
 //! The admission database that holds this today lives in the server
 //! (`cyphr-server/src/admission.rs`), so the engine has no notion of it.
 

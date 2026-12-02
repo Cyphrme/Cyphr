@@ -17,6 +17,7 @@
 //! - `cyphr_storage::engine::decode_record(kind: RecordKind, blob: &[u8]) -> Result<Record,
 //!   EngineError>`, which refuses a blob whose prefix is not `kind`'s;
 //! - `cyphr_storage::engine::encode_record(record: &Record) -> Result<Vec<u8>, EngineError>`.
+//!
 //! At that tip each kind is written by its own ad hoc code and read back
 //! by its own `strip_prefix` site in `rebuild.rs`, with no function to
 //! name.
