@@ -1370,7 +1370,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if let Some(signers) = &signers {
             // A bundle that extends a retained rival resolves the
             // fork (SPEC 15.8) or, below the head, forks anew.
-            match self.resolve_fork(principal_id, &genesis, bundle).await {
+            match self.resolve_fork(principal_id, genesis, bundle).await {
                 Ok(Some(resolved)) => return Ok((resolved, false)),
                 Ok(None) => {},
                 Err(refusal @ (EngineError::BranchLimit { .. } | EngineError::Errored { .. })) => {
@@ -1388,7 +1388,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 // otherwise overflow the compiler's limit.
                 match Box::pin(self.retain_pair(
                     principal_id,
-                    &genesis,
+                    genesis,
                     parent,
                     bundle,
                     principal.state(),
