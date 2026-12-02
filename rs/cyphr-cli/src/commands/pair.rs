@@ -17,8 +17,8 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use super::common::{
-    current_timestamp, generate_key, labelled_tmb, load_principal_from_engine, parse_store,
-    save_principal_to_engine, sign_pay,
+    current_timestamp, generate_key, labelled_key, labelled_tmb, load_principal_from_engine,
+    parse_store, save_principal_to_engine, sign_pay,
 };
 use super::key::apply_key_create;
 use crate::keystore::KeyBackend;
@@ -78,14 +78,14 @@ pub fn request(
             OutputFormat::Json => println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
-                    "tmb": labelled_tmb(&tmb)?,
+                    "tmb": labelled_tmb(&keystore, &tmb)?,
                     "alg": public.alg,
                     "identity": identity,
                 }))?
             ),
             OutputFormat::Table => {
                 println!("Pairing request signed by the new key");
-                println!("  key: {}", labelled_tmb(&tmb)?);
+                println!("  key: {}", labelled_tmb(&keystore, &tmb)?);
                 println!("  for: {identity}");
             },
         }
@@ -227,15 +227,15 @@ pub fn accept(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "identity": identity,
-                "added_key": labelled_tmb(&v.tmb)?,
-                "signed_by": labelled_tmb(signer_tmb)?,
+                "added_key": labelled_key(&key)?,
+                "signed_by": labelled_tmb(&keystore, signer_tmb)?,
             }))?
         ),
         OutputFormat::Table => {
             println!("Accepted pairing request");
             println!("  identity: {identity}");
-            println!("  key: {}", labelled_tmb(&v.tmb)?);
-            println!("  signed by: {}", labelled_tmb(signer_tmb)?);
+            println!("  key: {}", labelled_key(&key)?);
+            println!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
         },
     }
     Ok(())

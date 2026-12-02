@@ -2,7 +2,7 @@
 
 use cyphr::{PrincipalGenesis, StateDigest};
 
-use super::common::{CliPrincipal, labelled_thumbprint, load_principal_from_engine, parse_store};
+use super::common::{CliPrincipal, labelled_key, load_principal_from_engine, parse_store};
 use crate::{Cli, OutputFormat};
 
 /// Run the inspect command.
@@ -17,7 +17,7 @@ pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                 .active_keys()
                 .map(|k| {
                     Ok(serde_json::json!({
-                        "tmb": labelled_thumbprint(k.tmb())?,
+                        "tmb": labelled_key(k)?,
                         "alg": k.alg(),
                         "tag": k.tag(),
                         "first_seen": k.first_seen(),
@@ -55,12 +55,7 @@ pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
             println!("Active Keys ({}):", active.len());
             for key in active {
                 let tag_str = key.tag().unwrap_or("-");
-                println!(
-                    "  {} ({}) [{}]",
-                    labelled_thumbprint(key.tmb())?,
-                    key.alg(),
-                    tag_str
-                );
+                println!("  {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);
             }
 
             println!();

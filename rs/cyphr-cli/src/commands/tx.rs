@@ -3,7 +3,7 @@
 use cyphr::{PrincipalGenesis, StateDigest};
 
 use super::common::{
-    CliPrincipal, get_commits_from_engine, labelled_thumbprint, load_key_from_keystore,
+    CliPrincipal, get_commits_from_engine, labelled_signer, load_key_from_keystore,
     load_principal_from_engine, parse_store,
 };
 use crate::{Cli, Error, OutputFormat, TxCommands};
@@ -31,7 +31,7 @@ fn list(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                     Ok(serde_json::json!({
                         "index": i,
                         "kind": tx.kind().to_string(),
-                        "signer": labelled_thumbprint(tx.signer())?,
+                        "signer": labelled_signer(tx)?,
                         "timestamp": tx.now(),
                         "czd": tx.czd().to_b64(),
                     }))
@@ -57,7 +57,7 @@ fn list(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                         "  [{}] {} by {} @ {}",
                         i,
                         tx.kind(),
-                        labelled_thumbprint(tx.signer())?,
+                        labelled_signer(tx)?,
                         tx.now()
                     );
                 }

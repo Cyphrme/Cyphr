@@ -69,26 +69,27 @@ pub fn current_timestamp() -> i64 {
     cyphr::principal::system_clock()
 }
 
-/// A key thumbprint as the CLI prints one, `ALG:digest` (SPEC "Digest
+/// A key's thumbprint as the CLI prints one, `ALG:digest` (SPEC "Digest
 /// Labeling": alone, outside a coz, a digest identifier carries its
-/// algorithm). The thumbprint is the CLI's own, computed under a supported
-/// hash whose width no other supported hash shares, so its width names the
-/// label.
-pub fn labelled_thumbprint(tmb: &Thumbprint) -> crate::Result<String> {
-    cyphr::state::TaggedDigest::of_thumbprint(tmb)
-        .map(|digest| digest.to_string())
-        .ok_or_else(|| {
-            Error::InvalidArgument(format!(
-                "thumbprint {} is no supported hash's width",
-                tmb.to_b64()
-            ))
-        })
+/// algorithm): labelled by the key's own hash algorithm, never guessed
+/// from the digest's width.
+pub fn labelled_key(key: &Key) -> crate::Result<String> {
+    Ok(key.tmb_tagged()?.to_string())
 }
 
-/// [`labelled_thumbprint`] of the bare base64url digest the keystore and a
-/// coz's `tmb` hold.
-pub fn labelled_tmb(tmb: &str) -> crate::Result<String> {
-    labelled_thumbprint(&Thumbprint::from_bytes(Base64UrlUnpadded::decode_vec(tmb)?))
+/// [`labelled_key`] of the keystore's key `tmb` (the bare base64url digest
+/// the keystore holds it under).
+pub fn labelled_tmb(keystore: &impl KeyBackend, tmb: &str) -> crate::Result<String> {
+    labelled_key(&load_key_from_keystore(keystore, tmb)?)
+}
+
+/// [`labelled_key`] of the key `tmb` the principal has held, active or not.
+pub fn labelled_held(principal: &CliPrincipal, tmb: &str) -> crate::Result<String> {
+    let held = Thumbprint::from_bytes(decode_b64(tmb)?);
+    principal
+        .held_tmb_tagged(&held)
+        .map(|digest| digest.to_string())
+        .ok_or_else(|| Error::InvalidArgument(format!("{tmb} is a key the principal never held")))
 }
 
 /// Load a cyphr Key from keystore by thumbprint.
@@ -563,4 +564,13 @@ pub async fn submit_history(
         }
     }
     Ok(applied)
+}
+
+/// A coz signer's thumbprint labelled by the hash algorithm of the coz's
+/// own `alg`.
+pub fn labelled_signer(coz: &cyphr::parsed_coz::VerifiedCoz) -> crate::Result<String> {
+    Ok(
+        cyphr::state::TaggedDigest::new(coz.hash_alg(), coz.signer().as_bytes().to_vec())?
+            .to_string(),
+    )
 }

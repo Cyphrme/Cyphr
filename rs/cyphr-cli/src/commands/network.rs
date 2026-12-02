@@ -394,7 +394,7 @@ pub fn resync(
         Ok::<_, Error>((answer, line.len()))
     })??;
 
-    let out = json!({"identity": identity, "peer": peer_url, "tip": tip, "signer": super::common::labelled_tmb(&tmb)?,
+    let out = json!({"identity": identity, "peer": peer_url, "tip": tip, "signer": super::common::labelled_tmb(&keystore, &tmb)?,
         "line": sent, "stored": answer["stored"], "promoted": answer["promoted"]});
     emit(cli, &out, || {
         println!("Resync of {tip} sent to {peer_url} ({sent} commit(s) of line)");

@@ -71,11 +71,11 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
         Some(peer_url) => {
             let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
             let token = block_on(peer.login(&request))??;
-            json!({"identity": req.identity, "tmb": labelled_tmb(req.signer)?, "audience": req.audience,
+            json!({"identity": req.identity, "tmb": labelled_tmb(&keystore, req.signer)?, "audience": req.audience,
                 "peer": peer_url, "token": token})
         },
         None => {
-            json!({"identity": req.identity, "tmb": labelled_tmb(req.signer)?, "audience": req.audience,
+            json!({"identity": req.identity, "tmb": labelled_tmb(&keystore, req.signer)?, "audience": req.audience,
             "login": request})
         },
     };

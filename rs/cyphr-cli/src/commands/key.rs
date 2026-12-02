@@ -5,8 +5,9 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use super::common::{
-    CliPrincipal, block_on, current_timestamp, generate_key, labelled_thumbprint, labelled_tmb,
-    load_key_from_keystore, load_principal_from_engine, parse_store, save_principal_to_engine,
+    CliPrincipal, block_on, current_timestamp, generate_key, labelled_held, labelled_key,
+    labelled_tmb, load_key_from_keystore, load_principal_from_engine, parse_store,
+    save_principal_to_engine,
 };
 use crate::keystore::KeyBackend;
 use crate::net::Peer;
@@ -66,12 +67,12 @@ pub fn run(cli: &Cli, command: &KeyCommands) -> crate::Result<()> {
 fn generate(cli: &Cli, algo: &str, tag: Option<&str>) -> crate::Result<()> {
     let mut keystore = super::common::open_backend(cli)?;
 
-    let (tmb, _key) = generate_key(&mut keystore, algo, tag)?;
+    let (_tmb, key) = generate_key(&mut keystore, algo, tag)?;
 
     match cli.format {
         OutputFormat::Json => {
             let output = serde_json::json!({
-                "tmb": labelled_tmb(&tmb)?,
+                "tmb": labelled_key(&key)?,
                 "alg": algo,
                 "tag": tag,
             });
@@ -79,7 +80,7 @@ fn generate(cli: &Cli, algo: &str, tag: Option<&str>) -> crate::Result<()> {
         },
         OutputFormat::Table => {
             println!("Generated {algo} key");
-            println!("  tmb: {}", labelled_tmb(&tmb)?);
+            println!("  tmb: {}", labelled_key(&key)?);
             if let Some(t) = tag {
                 println!("  tag: {t}");
             }
@@ -143,16 +144,16 @@ fn add(
         OutputFormat::Json => {
             let output = serde_json::json!({
                 "identity": identity,
-                "added_key": labelled_tmb(&new_key_tmb)?,
-                "signed_by": labelled_tmb(signer_tmb)?,
+                "added_key": labelled_key(&new_key)?,
+                "signed_by": labelled_tmb(&keystore, signer_tmb)?,
             });
             println!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
             println!("Added key to identity");
             println!("  identity: {identity}");
-            println!("  key: {}", labelled_tmb(&new_key_tmb)?);
-            println!("  signed by: {}", labelled_tmb(signer_tmb)?);
+            println!("  key: {}", labelled_key(&new_key)?);
+            println!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
         },
     }
 
@@ -180,16 +181,16 @@ fn revoke(
         OutputFormat::Json => {
             let output = serde_json::json!({
                 "identity": identity,
-                "revoked_key": labelled_tmb(key_tmb)?,
-                "signed_by": labelled_tmb(signer_tmb)?,
+                "revoked_key": labelled_held(&principal, key_tmb)?,
+                "signed_by": labelled_tmb(&keystore, signer_tmb)?,
             });
             println!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
             println!("Revoked key from identity");
             println!("  identity: {identity}");
-            println!("  key: {}", labelled_tmb(key_tmb)?);
-            println!("  signed by: {}", labelled_tmb(signer_tmb)?);
+            println!("  key: {}", labelled_held(&principal, key_tmb)?);
+            println!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
         },
     }
 
@@ -215,16 +216,16 @@ fn delete(
         OutputFormat::Json => {
             let output = serde_json::json!({
                 "identity": identity,
-                "deleted_key": labelled_tmb(key_tmb)?,
-                "signed_by": labelled_tmb(signer_tmb)?,
+                "deleted_key": labelled_held(&principal, key_tmb)?,
+                "signed_by": labelled_tmb(&keystore, signer_tmb)?,
             });
             println!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
             println!("Deleted key from identity");
             println!("  identity: {identity}");
-            println!("  key: {}", labelled_tmb(key_tmb)?);
-            println!("  signed by: {}", labelled_tmb(signer_tmb)?);
+            println!("  key: {}", labelled_held(&principal, key_tmb)?);
+            println!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
         },
     }
     Ok(())
@@ -266,16 +267,16 @@ fn replace(
         OutputFormat::Json => {
             let output = serde_json::json!({
                 "identity": identity,
-                "replaced_key": labelled_tmb(signer_tmb)?,
-                "new_key": labelled_tmb(&new_key_tmb)?,
+                "replaced_key": labelled_tmb(&keystore, signer_tmb)?,
+                "new_key": labelled_key(&new_key)?,
             });
             println!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
             println!("Replaced key of identity");
             println!("  identity: {identity}");
-            println!("  old key: {}", labelled_tmb(signer_tmb)?);
-            println!("  new key: {}", labelled_tmb(&new_key_tmb)?);
+            println!("  old key: {}", labelled_tmb(&keystore, signer_tmb)?);
+            println!("  new key: {}", labelled_key(&new_key)?);
         },
     }
     Ok(())
@@ -348,14 +349,17 @@ fn naked_revoke(
     match cli.format {
         OutputFormat::Json => {
             let output = serde_json::json!({
-                "revoked_key": labelled_tmb(key_tmb)?,
+                "revoked_key": labelled_tmb(&keystore, key_tmb)?,
                 "peers": accepted,
                 "revoke": envelope,
             });
             println!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Signed a naked revoke of {}", labelled_tmb(key_tmb)?);
+            println!(
+                "Signed a naked revoke of {}",
+                labelled_tmb(&keystore, key_tmb)?
+            );
             for url in &accepted {
                 println!("  accepted by: {url}");
             }
@@ -589,7 +593,7 @@ fn list_keystore(cli: &Cli) -> crate::Result<()> {
                 .iter()
                 .map(|key| {
                     Ok(serde_json::json!({
-                        "tmb": labelled_tmb(&key.tmb)?,
+                        "tmb": labelled_tmb(&keystore, &key.tmb)?,
                         "alg": key.alg,
                         "tag": key.tag,
                         "custody": crate::keystore::SOFTWARE_CUSTODY,
@@ -604,7 +608,7 @@ fn list_keystore(cli: &Cli) -> crate::Result<()> {
                 let tag_str = key.tag.as_deref().unwrap_or("-");
                 println!(
                     "  {} ({}) [{}] {}",
-                    labelled_tmb(&key.tmb)?,
+                    labelled_tmb(&keystore, &key.tmb)?,
                     key.alg,
                     tag_str,
                     crate::keystore::SOFTWARE_CUSTODY
@@ -630,7 +634,7 @@ fn list_identity(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                 .iter()
                 .map(|k| {
                     Ok(serde_json::json!({
-                        "tmb": labelled_thumbprint(k.tmb())?,
+                        "tmb": labelled_key(k)?,
                         "alg": k.alg(),
                         "tag": k.tag(),
                     }))
@@ -646,12 +650,7 @@ fn list_identity(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
             println!("Active keys for {identity}:");
             for key in active {
                 let tag_str = key.tag().unwrap_or("-");
-                println!(
-                    "  {} ({}) [{}]",
-                    labelled_thumbprint(key.tmb())?,
-                    key.alg(),
-                    tag_str
-                );
+                println!("  {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);
             }
         },
     }

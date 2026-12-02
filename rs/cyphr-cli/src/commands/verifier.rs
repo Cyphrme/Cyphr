@@ -43,8 +43,8 @@ use cyphr_storage::index::{Indexer, IndexerWrite};
 use serde_json::{Value, json};
 
 use super::common::{
-    CliStorageEngine, block_on, current_timestamp, labelled_thumbprint, labelled_tmb, parse_store,
-    raw_chain, store_path,
+    CliStorageEngine, block_on, current_timestamp, labelled_held, parse_store, raw_chain,
+    store_path,
 };
 use crate::choices::Choices;
 use crate::keystore::KeyBackend;
@@ -471,6 +471,7 @@ struct HeldRevoke {
 fn resolution_of(
     commits: &[String; 2],
     assessed: &Assessment,
+    principal: &super::common::CliPrincipal,
 ) -> crate::Result<Option<Resolution>> {
     let Some(contest) = assessed
         .forks
@@ -496,7 +497,11 @@ fn resolution_of(
     Ok(Some(Resolution {
         kept,
         abandoned,
-        by: contest.by.as_deref().map(labelled_tmb).transpose()?,
+        by: contest
+            .by
+            .as_deref()
+            .map(|tmb| labelled_held(principal, tmb))
+            .transpose()?,
     }))
 }
 
@@ -507,6 +512,7 @@ fn resolution_of(
 async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, Vec<HeldRevoke>)> {
     let assessed = round.store.assess(round.identity).await?;
     let (_, evidence) = round.store.fork_evidence(round.identity).await?;
+    let record = round.record().await?;
     let mut forks = Vec::new();
     for contest in assessed.forks.iter().filter(|c| c.commits.len() >= 2) {
         let Some(alg) = contest
@@ -540,14 +546,16 @@ async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, Vec<HeldRev
             forks.push(HeldFork {
                 height: usize::try_from(contest.sequence).unwrap_or(usize::MAX),
                 pre: contest.pre.clone(),
-                resolution: resolution_of(&commits, &assessed)?,
+                resolution: match record.principal() {
+                    Some(principal) => resolution_of(&commits, &assessed, principal)?,
+                    None => None,
+                },
                 commits,
                 rival: found.rival.clone(),
                 first_seen: found.rival_seen,
             });
         }
     }
-    let record = round.record().await?;
     let mut revoked = Vec::new();
     for tmb in record
         .principal()
@@ -555,9 +563,15 @@ async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, Vec<HeldRev
         .unwrap_or_default()
     {
         if let Some(held) = round.store.revoke_of(&tmb).await? {
+            let labelled = record
+                .principal()
+                .and_then(|p| p.held_tmb_tagged(&tmb))
+                .ok_or_else(|| {
+                    Error::InvalidArgument(format!("{} is no held key", tmb.to_b64()))
+                })?;
             revoked.push(HeldRevoke {
                 rvk: held.revoke.rvk,
-                tmb: labelled_thumbprint(&tmb)?,
+                tmb: labelled.to_string(),
                 envelope: serde_json::from_slice(&held.envelope)?,
             });
         }
