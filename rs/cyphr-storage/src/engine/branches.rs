@@ -800,10 +800,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             if let Some(Some(build)) = refusal_or_fault(
                 Self::build_commit(&mut candidate, bundle, principal_id, position as u64).await,
             )? {
-                return self
-                    .keep_branch(bundle, build.commit, &embedded)
-                    .await
-                    .map(|()| true);
+                // Writing the evidence is best-effort (a refusal that cannot
+                // be kept is still the refusal): the failure is said, and
+                // the caller answers the fork's own refusal. Only a verdict
+                // about the rival itself, no slot for it, is an error.
+                return match self.keep_branch(bundle, build.commit, &embedded).await {
+                    Ok(()) => Ok(true),
+                    Err(full @ EngineError::BranchLimit { .. }) => Err(full),
+                    Err(err) => {
+                        tracing::warn!(
+                            principal = %principal_id,
+                            error = %err,
+                            "could not retain a refused rival; answering the original refusal"
+                        );
+                        Ok(false)
+                    },
+                };
             }
         }
         Ok(false)
@@ -986,16 +998,36 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     after.consensus == Consensus::Active
                         && after.heads == [ext_commit.primary()?.commit_id.to_string()]
                 };
-                self.keep_branch_with(parent, root_commit, &root_embedded, true)
-                    .await?;
-                if selects_extension
-                    && let Some(resolved) = self.resolve_fork(principal_id, genesis, bundle).await?
-                {
-                    return Ok(PairKept::Promoted(Box::new(resolved)));
+                let written = async {
+                    self.keep_branch_with(parent, root_commit, &root_embedded, true)
+                        .await?;
+                    if selects_extension
+                        && let Some(resolved) =
+                            self.resolve_fork(principal_id, genesis, bundle).await?
+                    {
+                        return Ok(PairKept::Promoted(Box::new(resolved)));
+                    }
+                    self.keep_branch_with(bundle, ext_commit, &ext_embedded, true)
+                        .await?;
+                    Ok(PairKept::Kept)
                 }
-                self.keep_branch_with(bundle, ext_commit, &ext_embedded, true)
-                    .await?;
-                return Ok(PairKept::Kept);
+                .await;
+                // Writing the evidence is best-effort, as for a single
+                // rival: only a refusal of the pair itself is an error.
+                return match written {
+                    Ok(kept) => Ok(kept),
+                    Err(
+                        refusal @ (EngineError::BranchLimit { .. } | EngineError::Errored { .. }),
+                    ) => Err(refusal),
+                    Err(err) => {
+                        tracing::warn!(
+                            principal = %principal_id,
+                            error = %err,
+                            "could not retain an offered pair; answering the original refusal"
+                        );
+                        Ok(PairKept::No)
+                    },
+                };
             }
         }
         Ok(PairKept::No)
