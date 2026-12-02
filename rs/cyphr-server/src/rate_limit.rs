@@ -30,11 +30,11 @@
 //!   policy is ADDITIONALLY buffered by admission itself (to peek `principal_id` before this fence
 //!   ever runs), but that buffer is bounded by the SAME configured `max_body_bytes` value (see
 //!   [`crate::admission::layer`]), never a separate constant.
-//! - **Count quota**: a principal already at or over `count_quota` commits and actions is refused a
-//!   further write with a distinct `402`, via the [`CountProbe`]. The check reads the count before
-//!   the handler's own increment, so concurrent same-principal pushes can overshoot the cap by up
-//!   to the in-flight burst -- a bounded soft overshoot; strict atomic enforcement belongs to the
-//!   storage engine, not this fence.
+//! - **Count quota**: a principal already at or over `count_quota` commits and action bundles is
+//!   refused a further write with a distinct `402`, via the [`CountProbe`]. The check reads the
+//!   count before the handler's own increment, so concurrent same-principal pushes can overshoot
+//!   the cap by up to the in-flight burst -- a bounded soft overshoot; strict atomic enforcement
+//!   belongs to the storage engine, not this fence.
 //!
 //! ## Bounded state (no self-DoS)
 //!
@@ -97,7 +97,7 @@ const KEY_CEILING: usize = 100_000;
 pub type ProbeError = Box<dyn std::error::Error + Send + Sync>;
 
 /// A held-count probe: given a principal id, resolve how many commits and
-/// data actions it currently holds. The sole storage fact the quota fence
+/// action bundles it currently holds. The sole storage fact the quota fence
 /// reads, reduced to a `u64` so no protocol type crosses into this module. A
 /// probe fault is an error, never a count: the write is refused, since a
 /// fence that reads a fault as 0 admits whatever the fault hid.
