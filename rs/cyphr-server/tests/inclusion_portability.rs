@@ -59,10 +59,10 @@ async fn fixture() -> Fixture {
     assert_eq!(status, StatusCode::CREATED, "push: {body:?}");
 
     // Prover: the owner discloses an opening of one of its keys.
-    let owner = genesis_pushed_principal(&pool, "golden", "key_a", NOW).await;
+    let mut owner = genesis_pushed_principal(&pool, "golden", "key_a", NOW).await;
     let key = pool.get("key_a").expect("key_a").key().expect("key");
     let key_pr = owner.pr().0.algorithms().next().expect("a family");
-    let opening = owner.key_opening(key.tmb(), key_pr).expect("opening");
+    let opening = owner.key_opening(key.tmb(), key_pr).await.expect("opening");
 
     let (status, tip) = get_json(app, &format!("/tip?pg={id}")).await;
     assert_eq!(status, StatusCode::OK, "{tip:?}");

@@ -10,9 +10,10 @@
 use super::verify::fold_list;
 use super::wire::width;
 use super::{Anchor, Cause, Certificate, Claim, ProofError, Root};
+use crate::error::Error;
 use crate::replay::WireBundle;
-use crate::state_trees::{Component, leaf_digest};
-use crate::{HashAlg, Key, PrincipalRoot, PrincipalState};
+use crate::state_trees::{Component, StateTrees, leaf_digest};
+use crate::{HashAlg, Key, Principal, PrincipalRoot};
 
 /// Most digests in one list: a bucket's 256 entries, or a split's 256
 /// byte-children and the entry at the prefix itself.
@@ -126,25 +127,46 @@ pub fn verify_transaction_inclusion(
     super::verify(&pin, certificate, size, &claim)
 }
 
-impl PrincipalState {
-    /// The opening of the key `tmb` in family `alg`, at the tip.
+impl<S: eml::Storage> Principal<S> {
+    /// The opening of the key `tmb` in family `alg`, at the tip: read from
+    /// the principal's stored trees, with nothing rebuilt.
     ///
     /// # Errors
     ///
     /// [`Error::UnknownKey`] if the Key Tree holds no such thumbprint (a
     /// deleted key); a revoked key stays a leaf and has an opening.
-    pub fn key_opening(
-        &self,
+    /// `Storage` if the principal does not hold its trees (it is not the
+    /// tip of its store) or a record cannot be read.
+    pub async fn key_opening(
+        &mut self,
         tmb: &coz::Thumbprint,
         alg: HashAlg,
     ) -> crate::error::Result<KeyOpening> {
-        let built = self.fold_roots()?;
+        let (trees, store) = self.tip_trees_and_store()?;
+        let kt = trees
+            .opening(
+                store,
+                Component::Key,
+                &StateTrees::key_member(tmb.as_bytes()),
+                alg,
+            )
+            .await?;
+        let mut root_children = Vec::with_capacity(3);
+        for component in [Component::Auth, Component::State, Component::Principal] {
+            let mut levels = trees
+                .opening(store, component, &StateTrees::ROLE_KEY, alg)
+                .await?;
+            root_children.push(levels.pop().ok_or(Error::EmptyMultihash)?);
+        }
+        let [at, st, pt]: [Vec<Vec<u8>>; 3] = root_children
+            .try_into()
+            .map_err(|_| Error::EmptyMultihash)?;
         Ok(KeyOpening {
             alg,
-            kt: built.key_member(tmb.as_bytes(), alg)?,
-            at: built.root_children(Component::Auth, alg)?,
-            st: built.root_children(Component::State, alg)?,
-            pt: built.root_children(Component::Principal, alg)?,
+            kt,
+            at,
+            st,
+            pt,
         })
     }
 }

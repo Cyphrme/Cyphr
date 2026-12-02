@@ -34,8 +34,8 @@
 //!
 //! ```text
 //! certificate := {
-//!   "top":  { "pt_cells": children },   // PR at the head size -> CR
-//!   "base": { "pt_cells": children },   // extension only: PR at `from` -> CR
+//!   "top":  { "pt_children": children },   // PR at the head size -> CR
+//!   "base": { "pt_children": children },   // extension only: PR at `from` -> CR
 //!   "stitches": [ stitch ],
 //!   "terminal": path | consistency
 //! }
@@ -43,7 +43,7 @@
 //!   "tr_map", "coz",
 //!   "txs": [[bytes]],                   // each mutation transaction's czds, in order
 //!   "fwd_variants": [[alg, bytes]],     // the forward State Root's variants, empty when absent
-//!   "pt_cells": children } }            // PR_{s-1}'s Principal Tree root, as below
+//!   "pt_children": children } }            // PR_{s-1}'s Principal Tree root, as below
 //! children    := { "<family>": [bytes] }  // the Principal Tree root's child digests in
 //!                                         // that family, in fold order: SR, CR, then PR nonces
 //! path        := { "alg", "index", "size", "steps": [step] }
@@ -58,7 +58,8 @@
 //! Principal Tree children (each family's list folds to `PR_{s-1}`'s), not
 //! carried either. Every digest on the wire (the children, `fwd_variants`)
 //! has the width of its declared family, checked at parse. A list is at
-//! least SR and CR and at most 257 digests; a family the pinned Principal
+//! least SR and CR and at most 257 digests, and never one digest repeated (SPEC 3.7
+//! collapses it); a family the pinned Principal
 //! Root does not carry is refused, as is a missing one.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

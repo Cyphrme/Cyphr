@@ -77,18 +77,58 @@ impl PrincipalState {
         build(&content, &HASH_ALGS)
     }
 
+    /// The changes recorded from index `from` on: what a scope has yet to
+    /// stage on the tip's trees. The cursor is the count of changes seen.
+    pub(crate) fn changes_from(&self, from: usize) -> Vec<Change> {
+        self.core.pending.get(from..).unwrap_or_default().to_vec()
+    }
+
+    /// How many changes are recorded.
+    pub(crate) fn change_count(&self) -> usize {
+        self.core.pending.len()
+    }
+
+    /// Record, as Data Tree changes, the held actions DT started or
+    /// stopped showing since they were last read: the one place a later
+    /// commit's verdicts reach DT.
+    pub(crate) fn collect_view_changes(&mut self) {
+        let _ = self.hidden();
+        for (shown, (now, czd)) in self.hidden.take_deltas() {
+            let change = if shown {
+                match self
+                    .data
+                    .actions
+                    .iter_from(&(now, czd.clone()))
+                    .next()
+                    .filter(|(k, _)| **k == (now, czd.clone()))
+                    .map(|(_, a)| a)
+                {
+                    Some(a) => Change::AddAction {
+                        now,
+                        czd,
+                        native: a.hash_alg,
+                    },
+                    None => continue,
+                }
+            } else {
+                Change::RemoveAction { now, czd }
+            };
+            self.queue(change);
+        }
+    }
+
     /// Record a tree change for the tip's trees.
     pub(crate) fn queue(&mut self, change: Change) {
         self.core.pending.push(change);
     }
 
     /// The changes since the trees last held this state: what a coz
-    /// recorded, and the CR a commit ended with. The Data Tree is not among
-    /// them: it shows held actions, which arrive between commits and are
-    /// judged by later ones, so the stored one is brought up to date when the
-    /// principal attaches ([`Principal::attach_trees`]).
+    /// recorded, and the CR a commit ended with. The Data Tree's changes are in them too: DT shows
+    /// held actions, which arrive between commits and are judged by later ones, so what DT starts
+    /// or stops showing is recorded as it happens ([`Self::collect_view_changes`]) and reaches the
+    /// trees with the rest.
     pub(crate) fn drain_changes(&mut self) -> Vec<Change> {
-        let mut changes = std::mem::take(&mut self.core.pending);
+        let mut changes = std::mem::take(&mut self.core.pending).0;
         changes.extend(self.cr.clone().map(Change::SetCommitRoot));
         changes
     }
@@ -138,9 +178,10 @@ impl<S: Storage> Principal<S> {
         Ok(())
     }
 
-    /// Attach the trees of a store that holds no history and no tree: they
-    /// stay empty and the commits write them, the state's changes
-    /// recorded so far among them.
+    /// Attach the trees of a store that holds no history: whatever it
+    /// holds is made the state's own, so the first commit writes only its
+    /// path. A store that holds a history is attached after replay
+    /// ([`Self::attach_trees`]).
     pub(crate) async fn attach_fresh_trees(&mut self) -> Result<()> {
         let store = self.log.storage_mut();
         let fresh = store
@@ -148,12 +189,11 @@ impl<S: Storage> Principal<S> {
             .await
             .map_err(|e| crate::error::Error::Storage(e.to_string()))?
             == 0;
-        let trees = StateTrees::open(store, &HASH_ALGS).await?;
-        if fresh && trees.is_empty() {
-            self.trees = Some(trees);
+        if fresh {
+            self.attach_trees().await
         } else {
             self.state.discard_changes();
+            Ok(())
         }
-        Ok(())
     }
 }

@@ -236,7 +236,7 @@ impl<S: eml::Storage> Principal<S> {
     #[cfg(test)]
     pub(crate) async fn finalize_test(&mut self, pending: PendingCommit) -> Result<&Commit> {
         let mut state = self.state.clone();
-        let staged = state.stage_commit(pending, &mut self.log).await?;
+        let staged = state.stage_commit(pending, &mut self.log, None).await?;
         self.adopt(state, staged).await
     }
 
@@ -670,13 +670,20 @@ impl PrincipalState {
     /// this commit's leaf (replay over a durable log), so there is nothing
     /// to write. The caller adopts this state only after that write.
     ///
-    /// Async only for the replay path, which reads the stored leaf and the
-    /// historical root; root reads for a new leaf come from the staged
-    /// frontier.
+    /// The tip passes its `trees`, with every change of this state already
+    /// staged on them: KR, AR and SR are then read from the staged batches,
+    /// and the Commit Root is staged on the Principal Tree to read the
+    /// Principal Root and its children. A state that is not the tip passes
+    /// `None` and folds its entries.
+    ///
+    /// Async for the replay path, which reads the stored leaf and the
+    /// historical root, and for the tip's tree reads; root reads for a new
+    /// leaf come from the staged frontier.
     pub(crate) async fn stage_commit<S: eml::Storage>(
         &mut self,
         pending: PendingCommit,
         log: &mut crate::commit_root::CommitTrees<S>,
+        trees: Option<&mut crate::state_trees::StateTrees>,
     ) -> Result<Option<polydigest::Staged<S>>> {
         if self.pg().is_none() {
             return Err(Error::GenesisIncomplete);
@@ -701,8 +708,12 @@ impl PrincipalState {
         let cozies = pending.all_cozies();
 
         // KR, AR and SR of the post-mutation state (DR as its `ds/create`
-        // signed it, SPEC 4.8.2), folded from its entries.
-        let folded = self.fold_roots_before_commit()?;
+        // signed it, SPEC 4.8.2): the tip's staged trees hold them; a state
+        // that is not the tip folds its entries.
+        let folded = match trees {
+            Some(_) => None,
+            None => Some(self.fold_roots_before_commit()?),
+        };
 
         // The key timeline is the one input to a verdict this changes, below.
         let core = &mut self.core;
@@ -739,7 +750,11 @@ impl PrincipalState {
         core.tr = Some(tr.clone());
 
         // PR is read below, after Arrow validation and CR assembly.
-        let root_of = |component| folded.multihash(component, &active_algs);
+        let root_of = |component| match (&folded, &trees) {
+            (Some(folded), _) => folded.multihash(component, &active_algs),
+            (None, Some(trees)) => trees.multihash(component, &active_algs),
+            (None, None) => None,
+        };
         let kr = root_of(Component::Key).map(crate::state::KeyRoot);
         let ar = root_of(Component::Auth).map(crate::state::AuthRoot);
         let sr = root_of(Component::State).map(crate::state::StateRoot);
@@ -840,11 +855,41 @@ impl PrincipalState {
         };
 
         // CR joins SR in the Principal Tree, which PR is the root of.
-        let pr_nonces = core.nonces.at_level(crate::nonce::NonceLevel::Pr);
-        let with_cr =
-            crate::state_trees::principal_root(&folded, &cr, &pr_nonces, &crate::state::HASH_ALGS)?;
-        core.pr = with_cr
-            .multihash(Component::Principal, &active_algs)
+        let (pr_root, children) = match trees {
+            Some(trees) => {
+                trees
+                    .stage(
+                        log.storage_mut(),
+                        crate::state_trees::Change::SetCommitRoot(cr.clone()),
+                    )
+                    .await?;
+                let pr = trees.multihash(Component::Principal, &active_algs);
+                let children = match &sr {
+                    Some(_) => trees.staged_pt_children(&active_algs)?,
+                    None => Default::default(),
+                };
+                (pr, children)
+            },
+            None => {
+                let folded = folded.as_ref().ok_or(Error::EmptyMultihash)?;
+                let pr_nonces = core.nonces.at_level(crate::nonce::NonceLevel::Pr);
+                let with_cr = crate::state_trees::principal_root(
+                    folded,
+                    &cr,
+                    &pr_nonces,
+                    &crate::state::HASH_ALGS,
+                )?;
+                let children = match &sr {
+                    Some(_) => with_cr.principal_children(&active_algs)?,
+                    None => Default::default(),
+                };
+                (
+                    with_cr.multihash(Component::Principal, &active_algs),
+                    children,
+                )
+            },
+        };
+        core.pr = pr_root
             .map(crate::state::PrincipalRoot)
             .ok_or(Error::EmptyMultihash)?;
         core.sr = sr.clone();
@@ -854,10 +899,6 @@ impl PrincipalState {
         // Finalize the pending commit with computed states. A principal
         // with no SR has no children a proof could read (CR is child 1 only
         // after an SR), so the commit keeps none.
-        let children = match &sr {
-            Some(_) => with_cr.principal_children(&active_algs)?,
-            None => Default::default(),
-        };
         let commit = pending.finalize(core.ar.clone(), sr, core.pr.clone(), children, &tr_algs)?;
 
         core.auth.commits.push(commit);

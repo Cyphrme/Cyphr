@@ -57,12 +57,12 @@ fn assert_refused(what: &str, key: &cyphr::Key, pr: &PrincipalRoot, op: &cyphr::
 /// refused wherever it is spliced, against either principal's root.
 #[tokio::test]
 async fn key_inclusion_bridge_rejects_spliced_hops_that_individually_verify() {
-    let (a, b) = (world(ROLES).await, world(ROLES).await);
+    let (mut a, mut b) = (world(ROLES).await, world(ROLES).await);
     let (key_a, key_b) = (key_of(&a.ks[1]), key_of(&b.ks[1]));
     let alg = HashAlg::Sha256;
     let (oa, ob) = (
-        a.p.key_opening(&a.ks[1].tmb, alg),
-        b.p.key_opening(&b.ks[1].tmb, alg),
+        a.p.key_opening(&a.ks[1].tmb, alg).await,
+        b.p.key_opening(&b.ks[1].tmb, alg).await,
     );
     let (oa, ob) = (oa.expect("opening a"), ob.expect("opening b"));
     assert_eq!(verify_key_inclusion(&key_a, a.p.pr(), &oa), Ok(()));
@@ -97,10 +97,10 @@ async fn key_inclusion_bridge_rejects_spliced_hops_that_individually_verify() {
 /// there, and so is a key that was never held.
 #[tokio::test]
 async fn key_inclusion_rejects_forged_leaf_at_real_position() {
-    let w = world(PLAIN).await;
+    let mut w = world(PLAIN).await;
     let alg = HashAlg::Sha256;
     let (real, other, stranger) = (key_of(&w.ks[1]), key_of(&w.ks[2]), key_of(&kp_for(9)));
-    let honest = w.p.key_opening(real.tmb(), alg).expect("opening");
+    let honest = w.p.key_opening(real.tmb(), alg).await.expect("opening");
     assert_eq!(verify_key_inclusion(&real, w.p.pr(), &honest), Ok(()));
     let at = honest.kt[0]
         .iter()
@@ -131,17 +131,19 @@ async fn key_inclusion_rejects_forged_leaf_at_real_position() {
 /// never had the family are all refused.
 #[tokio::test]
 async fn stripped_variant_never_verifies() {
-    let two = world(Spec { keys: 2, ..PLAIN }).await;
+    let mut two = world(Spec { keys: 2, ..PLAIN }).await;
     let one = world(Spec { keys: 1, ..PLAIN }).await;
     let (sha256, sha512) = (HashAlg::Sha256, HashAlg::Sha512);
     let key = key_of(&two.ks[1]);
     let o512 = two
         .p
         .key_opening(key.tmb(), sha512)
+        .await
         .expect("sha-512 opening");
     let o256 = two
         .p
         .key_opening(key.tmb(), sha256)
+        .await
         .expect("sha-256 opening");
     assert_eq!(verify_key_inclusion(&key, two.p.pr(), &o512), Ok(()));
     assert_eq!(verify_key_inclusion(&key, two.p.pr(), &o256), Ok(()));
@@ -194,7 +196,7 @@ async fn key_inclusion_rejects_thumbprint_of_inactive_key() {
     let (gone, revoked) = (2, 1);
     let (key_gone, key_revoked) = (key_of(&w.ks[gone]), key_of(&w.ks[revoked]));
     let before = w.p.pr().clone();
-    let held = openings(&w.p, key_gone.tmb());
+    let held = openings(&mut w.p, key_gone.tmb()).await;
     for op in &held {
         assert_eq!(verify_key_inclusion(&key_gone, &before, op), Ok(()));
     }
@@ -203,7 +205,7 @@ async fn key_inclusion_rejects_thumbprint_of_inactive_key() {
     let after = w.p.pr().clone();
     assert_ne!(before, after);
     for alg in families(&w.p) {
-        let opened = w.p.key_opening(key_gone.tmb(), alg);
+        let opened = w.p.key_opening(key_gone.tmb(), alg).await;
         assert!(
             matches!(opened, Err(Error::UnknownKey)),
             "a deleted key has no opening in {alg}: {opened:?}"
@@ -219,6 +221,7 @@ async fn key_inclusion_rejects_thumbprint_of_inactive_key() {
     }
     let other =
         w.p.key_opening(&w.ks[0].tmb, HashAlg::Sha256)
+            .await
             .expect("opening");
     assert_refused(
         "a deleted key under another key's opening",
@@ -228,7 +231,7 @@ async fn key_inclusion_rejects_thumbprint_of_inactive_key() {
     );
 
     revoke_key(&mut w, revoked, 0, T + 200).await;
-    for op in openings(&w.p, key_revoked.tmb()) {
+    for op in openings(&mut w.p, key_revoked.tmb()).await {
         assert_eq!(
             verify_key_inclusion(&key_revoked, w.p.pr(), &op),
             Ok(()),
@@ -243,9 +246,9 @@ async fn key_inclusion_rejects_thumbprint_of_inactive_key() {
 /// digest is moved to.
 #[tokio::test]
 async fn two_step_verification_rejects_wrong_index() {
-    let w = world(ROLES).await;
+    let mut w = world(ROLES).await;
     let key = key_of(&w.ks[1]);
-    for op in openings(&w.p, key.tmb()) {
+    for op in openings(&mut w.p, key.tmb()).await {
         assert_eq!(verify_key_inclusion(&key, w.p.pr(), &op), Ok(()));
         type Pick = fn(&mut cyphr::KeyOpening) -> &mut List;
         let lists: [(&str, Pick); 3] = [
@@ -283,7 +286,7 @@ async fn two_step_verification_rejects_wrong_index() {
 #[tokio::test]
 async fn key_inclusion_verifies_through_genesis_promotion_chain() {
     let k = kp_for(0);
-    let p = Principal::implicit(key_of(&k)).await.expect("implicit");
+    let mut p = Principal::implicit(key_of(&k)).await.expect("implicit");
     let alg = HashAlg::Sha256;
     let tmb = k.tmb.as_bytes().to_vec();
     for root in [
@@ -298,7 +301,7 @@ async fn key_inclusion_verifies_through_genesis_promotion_chain() {
         );
     }
 
-    let op = p.key_opening(&k.tmb, alg).expect("opening");
+    let op = p.key_opening(&k.tmb, alg).await.expect("opening");
     let one = vec![tmb];
     assert_eq!(
         (op.kt.as_slice(), &op.at, &op.st, &op.pt),
@@ -324,7 +327,7 @@ async fn certificate_carries_principal_tree_children_in_fold_order() {
 
     let (sr, cr) = (w.p.sr().expect("SR"), w.p.cr().expect("CR"));
     for alg in families(&w.p) {
-        let list = decode(&wire["top"]["pt_cells"][alg.to_string()]);
+        let list = decode(&wire["top"]["pt_children"][alg.to_string()]);
         assert_eq!(
             list.len(),
             2 + ROLES.pr_nonces,
@@ -346,8 +349,8 @@ async fn certificate_carries_principal_tree_children_in_fold_order() {
 /// Property: nothing but that shape verifies. Fewer than two children,
 /// SR and CR exchanged, a family of the root missing, a family the root
 /// does not have, a digest of the wrong width, more than 257 digests, the
-/// old list of cells, and a swapped pair in an opening of an earlier
-/// state, are each refused.
+/// one digest repeated (it collapses, SPEC 3.7), the old list of cells, and a swapped pair in an
+/// opening of an earlier state, are each refused.
 #[tokio::test]
 async fn certificate_refuses_every_other_shape() {
     let w = world(ROLES).await;
@@ -356,11 +359,11 @@ async fn certificate_refuses_every_other_shape() {
     let fams: Vec<String> = families(&w.p).iter().map(ToString::to_string).collect();
     assert!(fams.len() >= 2, "setup: two families");
     let (f0, f1) = (fams[0].as_str(), fams[1].as_str());
-    let list = |f: &str| decode(&wire["top"]["pt_cells"][f]);
+    let list = |f: &str| decode(&wire["top"]["pt_children"][f]);
 
     let edit = |what: &str, change: &dyn Fn(&mut serde_json::Value)| {
         let mut bad = wire.clone();
-        change(&mut bad["top"]["pt_cells"]);
+        change(&mut bad["top"]["pt_children"]);
         assert!(
             !accepted(&root, size, index, &commit, &bad),
             "{what} verified"
@@ -386,22 +389,25 @@ async fn certificate_refuses_every_other_shape() {
     edit("more than 257 digests", &|c| {
         c[f0] = encode(&vec![list(f0)[0].clone(); 258]);
     });
+    edit("one digest repeated, which collapses (SPEC 3.7)", &|c| {
+        c[f0] = encode(&vec![list(f0)[0].clone(); 3]);
+    });
     edit("a list of cells in place of the map", &|c| {
         *c = json!(encode(&list(f0)))
     });
 
     if let Some(first) = wire["stitches"].as_array().and_then(|s| s.first()) {
         let mut bad = wire.clone();
-        let f = first["opening"]["pt_cells"]
+        let f = first["opening"]["pt_children"]
             .as_object()
             .expect("a stitch opens the earlier Principal Tree the same way")
             .keys()
             .next()
             .expect("a family")
             .clone();
-        let mut l = decode(&first["opening"]["pt_cells"][&f]);
+        let mut l = decode(&first["opening"]["pt_children"][&f]);
         l.swap(0, 1);
-        bad["stitches"][0]["opening"]["pt_cells"][&f] = encode(&l);
+        bad["stitches"][0]["opening"]["pt_children"][&f] = encode(&l);
         assert!(
             !accepted(&root, size, index, &commit, &bad),
             "a swapped pair in a stitch verified"

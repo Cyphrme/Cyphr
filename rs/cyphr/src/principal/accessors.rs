@@ -405,12 +405,6 @@ impl<S: eml::Storage> Principal<S> {
         &self.log
     }
 
-    /// The commit log, for the staging step that must set which of its
-    /// algorithms are active before it stages a leaf.
-    pub(crate) fn commit_trees_mut(&mut self) -> &mut crate::commit_root::CommitTrees<S> {
-        &mut self.log
-    }
-
     /// Install the verifier's time source (Unix seconds).
     ///
     /// The default reads the system clock where one exists. On

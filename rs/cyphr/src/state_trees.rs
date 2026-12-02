@@ -217,45 +217,6 @@ fn tree_error(component: Component, why: impl std::fmt::Display) -> Error {
 /// A tree root's child digests in each hash family, in fold order.
 pub(crate) type Children = BTreeMap<HashAlg, Vec<Vec<u8>>>;
 
-/// Drive a future that cannot suspend: the in-memory store never does.
-fn ready<F: std::future::Future>(f: F) -> Result<F::Output> {
-    let mut f = std::pin::pin!(f);
-    match f
-        .as_mut()
-        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-    {
-        std::task::Poll::Ready(v) => Ok(v),
-        std::task::Poll::Pending => Err(Error::Storage("an in-memory tree suspended".into())),
-    }
-}
-
-/// The opening of `key` in the tree `entries` define, in `alg`: the one
-/// path every opening takes, read from `Tree::opening` over an in-memory
-/// store.
-fn open_member(
-    component: Component,
-    entries: &[Entry],
-    key: &[u8],
-    alg: HashAlg,
-) -> Result<Vec<Vec<Vec<u8>>>> {
-    ready(async {
-        let mut mem = eml::MemoryStorage::new();
-        let mut ns = Namespaced::new(&mut mem, component.namespace());
-        let mut tree = Tree::open(&ns, config(), hashers(&[alg]))
-            .await
-            .map_err(|e| tree_error(component, e))?;
-        tree.rebuild(&mut ns, entries.iter().map(|(k, v)| (k, v)))
-            .await
-            .map_err(|e| tree_error(component, e))?;
-        tree.opening(&ns, key, hash_alg_to_u64(alg))
-            .await
-            .map_err(|e| match e {
-                ckt::Error::KeyAbsent { .. } => Error::UnknownKey,
-                e => tree_error(component, e),
-            })
-    })?
-}
-
 /// A key and its payload.
 pub(crate) type Entry = (Vec<u8>, Vec<u8>);
 /// A root in every family, by family id.
@@ -294,59 +255,46 @@ impl Built {
             .find_map(|(a, d)| (*a == id).then(|| d.clone()))
     }
 
-    /// The digest lists along `key`'s path in `component`'s tree in `alg`,
-    /// bucket first and the root node last, as `Tree::opening` returns them.
+    /// The Principal Tree root's children in each of `algs`, derived from
+    /// the entries of a state that is not the tip (a replay step, a fork, a
+    /// trial), which has no stored tree to read: SR at child 0, CR at child
+    /// 1, then the PR nonces.
+    ///
+    /// Up to 256 entries the root is one bucket, so its children are every
+    /// entry's leaf in key order. Past that the root splits by first key
+    /// byte, and the role keys (`0x00`, `0x01`) each stand alone under
+    /// theirs while the nonces share `0x02`, so the children are one digest
+    /// per first-byte group, each the root of the group's own entries. The
+    /// tip reads the same lists from its staged tree
+    /// ([`StateTrees::staged_pt_children`]); a test holds the two equal.
     ///
     /// # Errors
     ///
-    /// `UnknownKey` if `key` is not in the component; `Storage` if the tree
-    /// cannot be read.
-    pub(crate) fn opening(
-        &self,
-        component: Component,
-        key: &[u8],
-        alg: HashAlg,
-    ) -> Result<Vec<Vec<Vec<u8>>>> {
+    /// `Storage` if a group cannot be folded.
+    pub(crate) fn principal_children(&self, algs: &[HashAlg]) -> Result<Children> {
         let entries = self
             .entries
-            .get(component.index())
+            .get(Component::Principal.index())
             .map_or(&[][..], Vec::as_slice);
-        open_member(component, entries, key, alg)
-    }
-
-    /// The opening of the thumbprint `tmb` in the Key Tree. A revoked key
-    /// stays a member; a deleted one is `UnknownKey`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::opening`].
-    pub(crate) fn key_member(&self, tmb: &[u8], alg: HashAlg) -> Result<Vec<Vec<Vec<u8>>>> {
-        self.opening(Component::Key, &kt_key(tmb, KT_KEY), alg)
-    }
-
-    /// The children of the root node of AT, ST or PT in `alg`: its first
-    /// role cell is always one of them, at child 0, however large the tree
-    /// (a role key is alone under its byte, so past 256 entries it is
-    /// promoted rather than buried).
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::opening`].
-    pub(crate) fn root_children(&self, component: Component, alg: HashAlg) -> Result<Vec<Vec<u8>>> {
-        self.opening(component, &FIRST_ROLE, alg)?
-            .pop()
-            .ok_or_else(|| tree_error(component, "an opening with no root node"))
-    }
-
-    /// The Principal Tree root's children in each of `algs`: SR at child
-    /// 0, CR at child 1, then the PR nonces, what a certificate carries.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::opening`]; `UnknownKey` when the tree holds no SR.
-    pub(crate) fn principal_children(&self, algs: &[HashAlg]) -> Result<Children> {
         algs.iter()
-            .map(|&alg| Ok((alg, self.root_children(Component::Principal, alg)?)))
+            .map(|&alg| {
+                let id = hash_alg_to_u64(alg);
+                let hasher = hashers(&[alg]);
+                let leaf = |e: &Entry| hasher.iter().map(|(_, h)| h.leaf(&e.1)).next();
+                let list = if entries.len() <= ckt::BUCKET_CAPACITY {
+                    entries.iter().filter_map(leaf).collect()
+                } else {
+                    let mut out: Vec<Vec<u8>> = Vec::new();
+                    for group in entries.chunk_by(|a, b| a.0.first() == b.0.first()) {
+                        let root = fold(Component::Principal, group, &[alg])?
+                            .into_iter()
+                            .find_map(|(a, d)| (a == id).then_some(d));
+                        out.extend(root);
+                    }
+                    out
+                };
+                Ok((alg, list))
+            })
             .collect()
     }
 
@@ -552,13 +500,16 @@ pub(crate) enum Change {
         level: NonceLevel,
         nonce: Vec<u8>,
     },
-    /// A data action, which only the tests that drive the trees alone stage:
-    /// a principal's stored Data Tree is rebuilt when it attaches.
-    #[cfg(any(test, feature = "test-utils"))]
+    /// A data action DT shows: held, and not hidden by a verdict.
     AddAction {
         now: i64,
         czd: Vec<u8>,
         native: HashAlg,
+    },
+    /// A data action DT stops showing: a later commit hid it.
+    RemoveAction {
+        now: i64,
+        czd: Vec<u8>,
     },
     SetDataRoot(Option<DataRoot>),
     SetCommitRoot(CommitRoot),
@@ -665,11 +616,13 @@ impl<T: Storage> Ctx<'_, T> {
                 self.remove(component, &key).await?;
                 self.cascade(component).await
             },
-            #[cfg(any(test, feature = "test-utils"))]
             Change::AddAction { now, czd, native } => {
                 let payload = leaf_payload(&czd, native, algs)?;
                 self.set(Component::Data, &action_key(now, &czd), &payload)
                     .await
+            },
+            Change::RemoveAction { now, czd } => {
+                self.remove(Component::Data, &action_key(now, &czd)).await
             },
             Change::SetDataRoot(dr) => {
                 match dr {
@@ -713,11 +666,6 @@ impl StateTrees {
             batches,
             algs: algs.to_vec(),
         })
-    }
-
-    /// Whether no component holds an entry.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.trees.iter().all(Tree::is_empty)
     }
 
     /// Stage `change` on the trees.
@@ -809,9 +757,10 @@ impl StateTrees {
     }
 }
 
-/// The change operations, for the tests that drive the trees directly.
-#[cfg(any(test, feature = "test-utils"))]
 impl StateTrees {
+    /// The first role cell's key of AT, ST and PT, for [`Self::opening`].
+    pub(crate) const ROLE_KEY: [u8; 1] = FIRST_ROLE;
+
     /// `component`'s root under `alg`, with every staged change; `None`
     /// when the component is empty (SPEC 3.7: an empty component is
     /// omitted) or `alg` is not a family of these trees.
@@ -822,6 +771,115 @@ impl StateTrees {
             .root(hash_alg_to_u64(alg))
     }
 
+    /// `component`'s root as a multihash over `algs`, with every staged
+    /// change; `None` when it is empty or lacks a family.
+    pub(crate) fn multihash(
+        &self,
+        component: Component,
+        algs: &[HashAlg],
+    ) -> Option<MultihashDigest> {
+        let variants: Option<BTreeMap<HashAlg, Box<[u8]>>> = algs
+            .iter()
+            .map(|&alg| self.root(component, alg).map(|d| (alg, d.into())))
+            .collect();
+        MultihashDigest::new(variants?).ok()
+    }
+
+    /// The Principal Tree root's children in each of `algs` as the staged
+    /// changes leave them: read from the root node's digest record in the
+    /// Principal Tree's staged batch. The root node of PT is stored at the
+    /// empty prefix because its keys begin with differing role bytes (SR
+    /// `0x00`, CR `0x01`), and a commit always rewrites it (CR moves), so
+    /// the batch holds it.
+    ///
+    /// # Errors
+    ///
+    /// `Storage` if the batch holds no such record or it does not decode.
+    pub(crate) fn staged_pt_children(&self, algs: &[HashAlg]) -> Result<Children> {
+        let batch = self
+            .batches
+            .get(Component::Principal.index())
+            .ok_or_else(|| tree_error(Component::Principal, "tree is not open"))?;
+        algs.iter()
+            .map(|&alg| {
+                let key = ckt::digest_key(hash_alg_to_u64(alg), &[]);
+                let record = batch
+                    .puts()
+                    .iter()
+                    .find_map(|(k, v)| (*k == key).then_some(v))
+                    .ok_or_else(|| tree_error(Component::Principal, "no staged root node"))?;
+                Ok((
+                    alg,
+                    digest_list(record).map_err(|why| tree_error(Component::Principal, why))?,
+                ))
+            })
+            .collect()
+    }
+
+    /// The opening of `key` in `component`'s stored tree in `alg`, as
+    /// `Tree::opening` returns it: what the last write left, with nothing
+    /// staged.
+    ///
+    /// # Errors
+    ///
+    /// `UnknownKey` if the tree holds no such key; `Storage` otherwise.
+    pub(crate) async fn opening<S: Storage>(
+        &mut self,
+        store: &mut S,
+        component: Component,
+        key: &[u8],
+        alg: HashAlg,
+    ) -> Result<Vec<Vec<Vec<u8>>>> {
+        let ns = Namespaced::new(store, component.namespace());
+        let tree = self
+            .trees
+            .get_mut(component.index())
+            .ok_or_else(|| tree_error(component, "tree is not open"))?;
+        tree.opening(&ns, key, hash_alg_to_u64(alg))
+            .await
+            .map_err(|e| match e {
+                ckt::Error::KeyAbsent { .. } => Error::UnknownKey,
+                e => tree_error(component, e),
+            })
+    }
+
+    /// The Key Tree key of a thumbprint, for [`Self::opening`].
+    pub(crate) fn key_member(tmb: &[u8]) -> Vec<u8> {
+        kt_key(tmb, KT_KEY)
+    }
+}
+
+/// A node's digest record: a count and then each digest, length-prefixed
+/// (`canonical-kt`'s record encoding, which `digest_key` addresses).
+fn digest_list(record: &[u8]) -> std::result::Result<Vec<Vec<u8>>, &'static str> {
+    let mut rest = record;
+    let mut take = |n: usize| -> std::result::Result<&[u8], &'static str> {
+        let (head, tail) = rest
+            .split_at_checked(n)
+            .ok_or("a digest record ends early")?;
+        rest = tail;
+        Ok(head)
+    };
+    let word = |b: &[u8]| -> std::result::Result<usize, &'static str> {
+        let b: [u8; 4] = b.try_into().map_err(|_| "a digest record ends early")?;
+        Ok(u32::from_be_bytes(b) as usize)
+    };
+    let count = word(take(4)?)?;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let len = word(take(4)?)?;
+        out.push(take(len)?.to_vec());
+    }
+    if rest.is_empty() {
+        Ok(out)
+    } else {
+        Err("a digest record has trailing bytes")
+    }
+}
+
+/// The change operations, for the tests that drive the trees directly.
+#[cfg(any(test, feature = "test-utils"))]
+impl StateTrees {
     /// Stage a key thumbprint `tmb` under its key's hash algorithm
     /// `native`.
     ///

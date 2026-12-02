@@ -85,7 +85,11 @@ async fn data_commit(p: &mut Principal, by: &Kp, now: i64) {
     p.verify_and_record_action(&v, &sig, czd).expect("record");
 
     let mut scope = p.begin_commit();
-    let dr = scope.data_tree_id().expect("dr").expect("a data action");
+    let dr = scope
+        .data_tree_id()
+        .await
+        .expect("dr")
+        .expect("a data action");
     let mut pay = json!({"id": dr, "now": now + 1, "tmb": tmb, "alg": by.alg,
                          "typ": format!("{AUTHORITY}/{}", cyphr::parsed_coz::typ::DS_CREATE)});
     pay.as_object_mut().expect("pay object").sort_keys();
@@ -550,7 +554,7 @@ async fn nonce_chain(n: &[u8]) -> Principal {
 type Lists = std::collections::BTreeMap<String, Vec<Vec<u8>>>;
 
 fn lists_of(v: &Value) -> Lists {
-    v["pt_cells"]
+    v["pt_children"]
         .as_object()
         .expect("a map from family to the root's children")
         .iter()
@@ -931,7 +935,7 @@ async fn a_tampered_forward_state_root_is_refused() {
 async fn a_tampered_pt_cell_is_refused() {
     let (p, mut w) = genuine().await;
     let family = lists_of(w.opening(0)).into_keys().next().expect("a family");
-    flip(&mut w.opening(0)["pt_cells"][&family][1]); // the CR child
+    flip(&mut w.opening(0)["pt_children"][&family][1]); // the CR child
     // A digest of the right width that is not the one the arrow binds: the
     // fold no longer gives `pre`.
     assert_eq!(chain_member(&p, &w, 2), Err(Cause::Arrow));
@@ -943,11 +947,11 @@ async fn a_tampered_pt_cell_is_refused() {
 async fn a_tampered_top_opening_is_refused() {
     let (p, mut w) = genuine().await;
     assert!(
-        w.top()["pt_cells"].is_object(),
+        w.top()["pt_children"].is_object(),
         "setup: the head end is opened"
     );
     let family = lists_of(w.top()).into_keys().next().expect("a family");
-    flip(&mut w.top()["pt_cells"][&family][0]);
+    flip(&mut w.top()["pt_children"][&family][0]);
     assert!(refused_at_parse_or_fold(&chain_member(&p, &w, 2)));
     assert!(refused_at_parse_or_fold(&pin_member(&p, &w, 2)));
 }
@@ -1324,7 +1328,7 @@ async fn an_invented_extra_variant_in_a_single_variant_pre_is_refused() {
     // A second family's list: the pre becomes a concatenation (the
     // conversion changes), so the arrow no longer recomputes.
     edit_lists(&mut w, 0, |l| {
-        l.insert(HashAlg::Sha384.to_string(), vec![vec![9; 48]; 2]);
+        l.insert(HashAlg::Sha384.to_string(), vec![vec![9; 48], vec![8; 48]]);
     });
     assert_eq!(chain_member(&a, &w, 0), Err(Cause::Arrow));
 }
@@ -1731,7 +1735,7 @@ fn edit_lists(w: &mut Wire, i: usize, f: impl FnOnce(&mut Lists)) {
     let o = w.opening(i);
     let mut l = lists_of(o);
     f(&mut l);
-    o["pt_cells"] = lists_json(&l);
+    o["pt_children"] = lists_json(&l);
 }
 
 // F1, the cell re-partition forgery: the PT fold concatenates the cells'
@@ -1862,7 +1866,7 @@ fn swap_pre_and_fwd(w: &mut Wire, i: usize, (a, b): (&Kp, &Kp), pre: &[u8], fwd_
     // The children now fold to `fwd` (the derived `pre`), and `fwd` carries
     // the true `pre`.
     set_bytes(&mut o["fwd_variants"][0][1], pre);
-    o["pt_cells"] = lists_json(&Lists::from([(sha512_name(), leaves.to_vec())]));
+    o["pt_children"] = lists_json(&Lists::from([(sha512_name(), leaves.to_vec())]));
 }
 
 async fn swap_chain() -> (Principal, Kp, Kp) {
@@ -2079,7 +2083,7 @@ async fn an_oversized_field_is_refused_before_any_hashing() {
     let edits: [(&str, Edit); 4] = [
         ("a pt child", |w, b| {
             let f = lists_of(w.opening(0)).into_keys().next().expect("a family");
-            set_bytes(&mut w.opening(0)["pt_cells"][&f][0], &b)
+            set_bytes(&mut w.opening(0)["pt_children"][&f][0], &b)
         }),
         ("the coz", |w, b| set_bytes(&mut w.opening(0)["coz"], &b)),
         ("the leaf map", |w, b| {

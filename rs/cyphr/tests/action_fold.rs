@@ -231,7 +231,7 @@ async fn the_data_root_a_signer_would_name_follows_the_view() {
     p.verify_and_record_action(&late.pay, &late.sig, late.czd.clone())
         .expect("arrives while a is active");
     async fn named(p: &mut Principal) -> Option<String> {
-        p.begin_commit().data_tree_id().expect("id")
+        p.begin_commit().data_tree_id().await.expect("id")
     }
     assert!(
         named(&mut p).await.is_some(),

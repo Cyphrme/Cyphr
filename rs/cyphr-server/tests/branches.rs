@@ -384,6 +384,7 @@ async fn data_commit(
     let dr = p
         .begin_commit()
         .data_tree_id()
+        .await
         .expect("DR")
         .expect("DT holds an action");
     let (pay, sig, czd) = golden_signs(
@@ -1954,6 +1955,7 @@ async fn data_commit_by(
     let dr = p
         .begin_commit()
         .data_tree_id()
+        .await
         .expect("DR")
         .expect("DT holds an action");
     let (pay, sig, czd) = signs(

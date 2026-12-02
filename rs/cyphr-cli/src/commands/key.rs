@@ -437,7 +437,7 @@ fn commit_key_tx(
             Err(cyphr_keystore::Error::NotFound(_)) => continue,
             Err(e) => return Err(e.into()),
         };
-        match scope.prepare_commit(&candidate, now, authority) {
+        match block_on(scope.prepare_commit(&candidate, now, authority))? {
             Ok(_) => {
                 finalizer = Some(candidate);
                 break;

@@ -154,13 +154,13 @@ async fn commit_where(want: fn(&Setup) -> bool, f: impl AsyncFn(&Setup, cyphr::C
 async fn arrow_is_defined_order_not_sorted() {
     commit_where(
         |s| s.defined() != s.sorted(),
-        async |s, scope| {
+        async |s, mut scope| {
             assert!(
-                scope.matches_arrow(&s.defined()),
+                scope.matches_arrow(&s.defined()).await,
                 "H(pre || fwd || TMR) is the arrow"
             );
             assert!(
-                !scope.matches_arrow(&s.sorted()),
+                !scope.matches_arrow(&s.sorted()).await,
                 "the sorted-component arrow must not verify"
             );
         },
@@ -176,14 +176,14 @@ async fn arrow_is_defined_order_not_sorted() {
 async fn swapped_pre_and_fwd_is_refused() {
     commit_where(
         |s| s.sorted() == s.pre_fwd_swapped(),
-        async |s, scope| {
+        async |s, mut scope| {
             assert_ne!(s.defined(), s.pre_fwd_swapped(), "the preimage binds roles");
             assert!(
-                !scope.matches_arrow(&s.pre_fwd_swapped()),
+                !scope.matches_arrow(&s.pre_fwd_swapped()).await,
                 "an arrow computed with pre and fwd swapped must be refused"
             );
             assert!(
-                scope.matches_arrow(&s.defined()),
+                scope.matches_arrow(&s.defined()).await,
                 "control: the defined arrow"
             );
         },

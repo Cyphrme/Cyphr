@@ -34,20 +34,20 @@ fn sampled(n: usize, pick: usize) -> Vec<usize> {
 
 fn check(spec: Spec, pick: usize) {
     block_on(async {
-        let w = world(spec).await;
+        let mut w = world(spec).await;
         let pr: PrincipalRoot = w.p.pr().clone();
 
         // Openings for every held key, in every family, before anything is
         // dropped.
-        let held: Vec<(Key, Vec<KeyOpening>)> =
-            w.ks.iter()
-                .map(|k| (key_of(k), openings(&w.p, &k.tmb)))
-                .collect();
+        let mut held: Vec<(Key, Vec<KeyOpening>)> = Vec::new();
+        for k in &w.ks {
+            held.push((key_of(k), openings(&mut w.p, &k.tmb).await));
+        }
         let (root, size, index, commit, wire) = member_certificate(&w.p).await;
         let fams: Vec<String> = families(&w.p).iter().map(ToString::to_string).collect();
         let tip_lists: Vec<List> = fams
             .iter()
-            .map(|f| decode(&wire["top"]["pt_cells"][f]))
+            .map(|f| decode(&wire["top"]["pt_children"][f]))
             .collect();
         drop(w);
 
@@ -81,7 +81,7 @@ fn check(spec: Spec, pick: usize) {
         for (fam, list) in fams.iter().zip(&tip_lists) {
             for (name, edited) in list_edits(list) {
                 let mut bad = wire.clone();
-                bad["top"]["pt_cells"][fam] = encode(&edited);
+                bad["top"]["pt_children"][fam] = encode(&edited);
                 assert!(
                     !accepted(&root, size, index, &commit, &bad),
                     "{spec:?}: certificate list {fam}, {name} verified"

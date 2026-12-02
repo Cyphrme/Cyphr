@@ -154,7 +154,7 @@ pub(crate) fn apply_ds_create(
 
     let now = current_timestamp();
     let mut scope = principal.begin_commit();
-    let dr = scope.data_tree_id()?.ok_or_else(|| {
+    let dr = block_on(scope.data_tree_id())??.ok_or_else(|| {
         Error::InvalidArgument("no data action is recorded; there is no DR to include".into())
     })?;
     let signed = sign(

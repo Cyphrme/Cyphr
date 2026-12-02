@@ -136,7 +136,11 @@ pub async fn world(spec: Spec) -> World {
         let (v, sig, czd) = sign(by, pay);
         p.verify_and_record_action(&v, &sig, czd).expect("record");
         let mut scope = p.begin_commit();
-        let dr = scope.data_tree_id().expect("dr").expect("a data action");
+        let dr = scope
+            .data_tree_id()
+            .await
+            .expect("dr")
+            .expect("a data action");
         let pay = json!({"id": dr, "now": now + 1, "tmb": tmb, "alg": by.alg,
                          "typ": format!("{AUTH}/{}", cyphr::parsed_coz::typ::DS_CREATE)});
         let (v, sig, czd) = sign(by, pay);
@@ -173,15 +177,16 @@ pub fn families(state: &PrincipalState) -> Vec<HashAlg> {
 }
 
 /// The opening of `tmb` in every family of the Principal Root.
-pub fn openings(state: &PrincipalState, tmb: &coz::Thumbprint) -> Vec<KeyOpening> {
-    families(state)
-        .into_iter()
-        .map(|alg| {
-            state
-                .key_opening(tmb, alg)
-                .unwrap_or_else(|e| panic!("opening of {tmb:?} in {alg}: {e}"))
-        })
-        .collect()
+pub async fn openings(p: &mut Principal, tmb: &coz::Thumbprint) -> Vec<KeyOpening> {
+    let mut out = Vec::new();
+    for alg in families(p) {
+        out.push(
+            p.key_opening(tmb, alg)
+                .await
+                .unwrap_or_else(|e| panic!("opening of {tmb:?} in {alg}: {e}")),
+        );
+    }
+    out
 }
 
 pub fn hash(alg: HashAlg, data: &[u8]) -> Vec<u8> {

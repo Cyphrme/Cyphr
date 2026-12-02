@@ -112,6 +112,7 @@ async fn data_commit(p: &mut cyphr::Principal, msg: &str, now: i64) -> (Vec<u8>,
     let dr = p
         .begin_commit()
         .data_tree_id()
+        .await
         .expect("DR")
         .expect("DT holds an action");
     let bundle = commit(p, "cyphr.me/cyphr/ds/create", &dr, None, now + 1).await;

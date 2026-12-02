@@ -116,3 +116,46 @@ proptest! {
         );
     }
 }
+
+mod inclusion_support;
+
+/// Digests the core computes while one key is deleted from a principal of
+/// `keys` keys that is the tip of its store.
+async fn hashes_of_one_commit(keys: usize) -> u64 {
+    use inclusion_support::{Spec, delete_key, world};
+    let mut w = world(Spec {
+        keys,
+        kt_nonces: 0,
+        at_nonces: 0,
+        pr_nonces: 0,
+        data: false,
+    })
+    .await;
+    let before = cyphr::probe::hashes();
+    delete_key(&mut w, 0, keys - 1, inclusion_support::T + 1000).await;
+    cyphr::probe::hashes() - before
+}
+
+/// Claim: a commit on the tip reads its roots from the stored trees and the
+/// batches it staged, so the hashing it does follows the path it changes and
+/// not the number of keys the principal holds. The store-record count above
+/// cannot see a whole-state fold, which reads nothing from the store: this
+/// counts the digests computed.
+///
+/// Turns red if: the commit path folds every entry of a component to find a
+/// root (each key then costs a conversion hash in each foreign family, and
+/// the count grows with the key count).
+#[test]
+fn a_commit_on_the_tip_hashes_the_path_not_the_state() {
+    let (small, large) = block_on(async {
+        (
+            hashes_of_one_commit(10).await,
+            hashes_of_one_commit(300).await,
+        )
+    });
+    assert!(small > 0, "positive control: a commit hashes");
+    assert!(
+        large <= small + 64,
+        "hashes for one commit: {small} with 10 keys, {large} with 300"
+    );
+}

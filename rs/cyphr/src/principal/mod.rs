@@ -132,6 +132,32 @@ pub enum Level {
 // Principal — Enum-based type safety for PR (Approach C)
 // ============================================================================
 
+/// The tree changes recorded and not yet handed to the tip's trees. It is
+/// the trees' bookkeeping and no part of the state, so it prints nothing: two
+/// states of one record are equal whether or not either has been drained.
+#[derive(Default, Clone)]
+pub(crate) struct Queued(Vec<Change>);
+
+impl std::ops::Deref for Queued {
+    type Target = Vec<Change>;
+
+    fn deref(&self) -> &Vec<Change> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Queued {
+    fn deref_mut(&mut self) -> &mut Vec<Change> {
+        &mut self.0
+    }
+}
+
+impl std::fmt::Debug for Queued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Queued")
+    }
+}
+
 /// Shared internal state for all Principal variants: everything but the
 /// commit log, which [`Principal`] owns beside it.
 ///
@@ -160,10 +186,8 @@ pub struct PrincipalCore {
     /// Current Commit ID (Merkle root of last commit's cozies).
     pub(crate) tr: Option<crate::transaction_root::TransactionRoot>,
     /// What changed the state trees since they last held this state, in
-    /// order: recorded as the cozies apply, for the tip's stored trees. The
-    /// roots `kr`, `ar`, `sr`, `cr` and `pr` are folded from the state's
-    /// entries and kept here so accessors need not fold.
-    pub(crate) pending: Vec<Change>,
+    /// order: recorded as the cozies apply, for the tip's stored trees.
+    pub(crate) pending: Queued,
     /// Current Commit Root (CR).
     pub(crate) cr: Option<crate::commit_root::CommitRoot>,
     /// Current State Root: SR = MR(AR, DR?, embedding?).
@@ -396,7 +420,7 @@ impl PrincipalCore {
             pr,
             kr: Some(KeyRoot(roots.clone())),
             tr: None,
-            pending: Vec::new(),
+            pending: Queued::default(),
             cr: None,
             sr: Some(StateRoot(roots.clone())),
             ar: Some(AuthRoot(roots)),
@@ -563,6 +587,67 @@ impl<S: eml::Storage> Principal<S> {
         &mut self.state
     }
 
+    /// Drop what a scope staged on the tip's trees and did not write.
+    pub(crate) fn discard_staged(&mut self) {
+        if let Some(trees) = self.trees.as_mut() {
+            trees.discard_staged();
+        }
+    }
+
+    /// The tip's trees, when this principal holds them.
+    pub(crate) fn tip_trees(&self) -> Option<&StateTrees> {
+        self.trees.as_ref()
+    }
+
+    /// The tip's trees and the store they live in, for a read.
+    ///
+    /// # Errors
+    ///
+    /// `Storage` if the principal holds no trees: a read of another state's
+    /// trees would need one built, and none is.
+    pub(crate) fn tip_trees_and_store(&mut self) -> Result<(&mut StateTrees, &mut S)> {
+        let trees = self.trees.as_mut().ok_or_else(|| {
+            Error::Storage("this principal is not the tip of its store: it holds no trees".into())
+        })?;
+        Ok((trees, self.log.storage_mut()))
+    }
+
+    /// Stage on the tip's trees the changes `state` recorded from index
+    /// `from` on; the index to continue from. A principal that holds no
+    /// trees stages nothing.
+    ///
+    /// # Errors
+    ///
+    /// `Storage` if a tree cannot be read; what was staged so far stays,
+    /// and the caller discards it.
+    pub(crate) async fn stage_changes(
+        &mut self,
+        state: &PrincipalState,
+        from: usize,
+    ) -> Result<usize> {
+        let Some(trees) = self.trees.as_mut() else {
+            return Ok(from);
+        };
+        let store = self.log.storage_mut();
+        for change in state.changes_from(from) {
+            trees.stage(store, change).await?;
+        }
+        Ok(state.change_count())
+    }
+
+    /// Stage `projected`'s commit on this principal's log, reading its
+    /// roots from the tip's trees, which already hold every change of
+    /// `projected` ([`Self::stage_changes`]).
+    pub(crate) async fn stage_projected(
+        &mut self,
+        projected: &mut PrincipalState,
+        pending: crate::commit::PendingCommit,
+    ) -> Result<Option<polydigest::Staged<S>>> {
+        projected
+            .stage_commit(pending, &mut self.log, self.trees.as_mut())
+            .await
+    }
+
     /// Make a staged commit durable and adopt its state: the second phase
     /// of [`crate::commit::StagedCommit::commit`]. The log's append and, if
     /// the principal is attached to its trees, every change to them are one
@@ -570,13 +655,19 @@ impl<S: eml::Storage> Principal<S> {
     /// the same poll the write returns in, with no `.await` between, so a
     /// dropped future either wrote nothing or has adopted. A failed write
     /// leaves both unchanged.
+    ///
+    /// The trees are cleared of anything staged first, and every change is
+    /// staged again from the state's record, so a dropped future cannot
+    /// leave half of a staging for the next commit to write.
     pub(crate) async fn adopt(
         &mut self,
         mut state: PrincipalState,
         staged: Option<polydigest::Staged<S>>,
     ) -> Result<&Commit> {
+        state.collect_view_changes();
         match (staged, self.trees.as_mut()) {
             (Some(staged), Some(trees)) => {
+                trees.discard_staged();
                 let store = self.log.storage_mut();
                 for change in state.drain_changes() {
                     if let Err(e) = trees.stage(store, change).await {
@@ -603,6 +694,7 @@ impl<S: eml::Storage> Principal<S> {
             // do not follow the state any further.
             (None, _) => {
                 state.discard_changes();
+                self.discard_staged();
                 self.trees = None;
             },
         }

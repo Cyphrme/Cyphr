@@ -27,7 +27,7 @@ first:
 
 | Item                                                          | Role                                                        |
 | :------------------------------------------------------------ | :---------------------------------------------------------- |
-| `PrincipalState::key_opening(tmb, alg) -> KeyOpening`         | prover: what a holder of the state discloses for one key    |
+| `Principal::key_opening(tmb, alg) -> KeyOpening` (async)      | prover: what the tip's stored trees disclose for one key    |
 | `verify_key_inclusion(key, pr, opening) -> Result<(), _>`     | verifier: the key is a leaf of the Key Tree under `pr`      |
 | `verify_transaction_inclusion(pr, size, index, commit, cert)` | verifier: `commit` is commit `index` of the log `pr` closes |
 
@@ -59,6 +59,9 @@ shape, no index and no intermediate digest from the prover:
 4. the last fold equals the root it trusts.
 
 ### The key opening
+
+The prover reads `Tree::opening` from the tip's stored trees: it needs the
+principal to be the tip of its store, and builds no tree for any other state.
 
 `KeyOpening` is for one family, labelled once (`alg`). The digests are raw
 bytes of that family's width.
@@ -105,12 +108,12 @@ The opening of `PR` carries the Principal Tree root's children, labelled
 once per family by its Coz name:
 
 ```text
-"pt_cells": { "<family>": [bytes] }   // SR at child 0, CR at child 1, then PR nonces
+"pt_children": { "<family>": [bytes] }   // SR at child 0, CR at child 1, then PR nonces
 ```
 
 It appears in `top`, in `base` (extensions) and in each stitch's opening
 (the Principal Tree at the commit before the stitch). The verifier requires
-at least two digests and at most 257, each the family's width; folds each
+at least two digests and at most 257, each the family's width, and not one digest repeated (it collapses under SPEC 3.7, so it would stand for a single node); folds each
 list with `nary_mr`; and requires the fold to equal the pinned PR's variant
 in that family. A family the pinned PR does not carry is refused, and a
 family it carries that the certificate omits is refused. The Commit Root's

@@ -5,7 +5,7 @@
 //! and it refuses, before any hashing, a field over its cap (checked on the
 //! encoded string before it is decoded), a list over its count, a digest not
 //! the width of its family, and a Principal Tree list of fewer than two
-//! children. A Principal Tree list is the root's children in one family,
+//! children or of one digest repeated. A Principal Tree list is the root's children in one family,
 //! SR first and CR second; the fold over it is `nary_mr`, which frames every
 //! digest by the family's width, so the widths are what keep one list from
 //! folding to the same root as a re-partition of the same bytes.
@@ -139,6 +139,13 @@ impl Children {
             if list.iter().any(|d| d.len() != width(alg)) {
                 return Err(format!("a {alg} child not {} bytes", width(alg)));
             }
+            // Equal digests collapse under SPEC 3.7, so a list of one
+            // digest repeated folds as that digest alone: no honest root
+            // has such children, and accepting one would let a list of
+            // any length stand for a single node.
+            if list.windows(2).all(|w| w[0] == w[1]) {
+                return Err(format!("{alg} children that collapse to one digest"));
+            }
         }
         Ok(Self { lists })
     }
@@ -230,7 +237,7 @@ struct RawOpening {
     txs: Vec<Vec<TaggedDigest>>,
     coz: Capped<MAX_COZ>,
     fwd_variants: Lim<(String, Capped<64>), 3>,
-    pt_cells: RawChildren,
+    pt_children: RawChildren,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -242,7 +249,7 @@ struct RawStitch {
 
 #[derive(Serialize, Deserialize)]
 struct RawEnds {
-    pt_cells: RawChildren,
+    pt_children: RawChildren,
 }
 
 /// The terminal object: a path (`index`, `size`, `steps`) or a consistency
@@ -388,7 +395,7 @@ impl TryFrom<RawCert> for Cert {
                         txs,
                         coz: o.coz.0,
                         fwd,
-                        cells: children_of(o.pt_cells)?,
+                        cells: children_of(o.pt_children)?,
                     },
                 })
             })
@@ -438,8 +445,8 @@ impl TryFrom<RawCert> for Cert {
             _ => return Err("a terminal that is neither a path nor a consistency proof".into()),
         };
         Ok(Cert {
-            top: children_of(raw.top.pt_cells)?,
-            base: raw.base.map(|b| children_of(b.pt_cells)).transpose()?,
+            top: children_of(raw.top.pt_children)?,
+            base: raw.base.map(|b| children_of(b.pt_children)).transpose()?,
             stitches,
             terminal,
         })
@@ -495,7 +502,7 @@ impl From<&Cert> for RawCert {
                             .iter()
                             .map(|(a, b)| (a.to_string(), Capped(b.clone())))
                             .collect()),
-                        pt_cells: raw_children(&o.cells),
+                        pt_children: raw_children(&o.cells),
                     },
                 }
             })
@@ -503,10 +510,10 @@ impl From<&Cert> for RawCert {
         let terminal = raw_terminal(&c.terminal);
         RawCert {
             top: RawEnds {
-                pt_cells: raw_children(&c.top),
+                pt_children: raw_children(&c.top),
             },
             base: c.base.as_ref().map(|b| RawEnds {
-                pt_cells: raw_children(b),
+                pt_children: raw_children(b),
             }),
             stitches,
             terminal,

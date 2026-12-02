@@ -39,6 +39,10 @@ struct Memo {
     /// Verdicts of every action of these signers (base64 thumbprints) are
     /// not read yet, whatever their date.
     stale_signers: BTreeSet<String>,
+    /// Actions DT started (`true`) or stopped (`false`) showing since the
+    /// tip's trees were last handed them: what a later commit's verdicts
+    /// change in the Data Tree.
+    deltas: Vec<(bool, (i64, Vec<u8>))>,
 }
 
 /// The `(now, czd)` of each action in a [`Hidden`].
@@ -65,6 +69,16 @@ impl Hidden {
 
     fn set(&self, memo: Memo) {
         *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(memo);
+    }
+
+    /// The recorded changes of what DT shows, taken: each is handed to the
+    /// tip's trees once.
+    pub(super) fn take_deltas(&self) -> Vec<(bool, (i64, Vec<u8>))> {
+        let mut guard = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .as_mut()
+            .map(|memo| std::mem::take(&mut memo.deltas))
+            .unwrap_or_default()
     }
 
     pub(super) fn clear(&mut self) {
@@ -122,11 +136,13 @@ impl PrincipalState {
                 hidden,
                 stale_from: None,
                 stale_signers,
+                ..
             }) if stale_signers.is_empty() => return hidden,
             Some(Memo {
                 hidden,
                 stale_from,
                 stale_signers,
+                ..
             }) => {
                 let from = (stale_from.unwrap_or(i64::MAX), Vec::new());
                 let mut kept = (*hidden).clone();
@@ -161,11 +177,19 @@ impl PrincipalState {
                 .map(|(key, _)| key.clone())
                 .collect(),
         };
+        // What the stored Data Tree must now stop or start showing: only a
+        // read that had an earlier view has one to differ from.
+        let mut deltas = self.hidden.get().map(|m| m.deltas).unwrap_or_default();
+        if let Some(old) = self.hidden.get() {
+            deltas.extend(old.hidden.difference(&memo).map(|k| (true, k.clone())));
+            deltas.extend(memo.difference(&old.hidden).map(|k| (false, k.clone())));
+        }
         let hidden = Arc::new(memo);
         self.hidden.set(Memo {
             hidden: hidden.clone(),
             stale_from: None,
             stale_signers: BTreeSet::new(),
+            deltas,
         });
         hidden
     }
@@ -284,12 +308,12 @@ impl PrincipalState {
             return;
         }
         // The one verdict a held action can change is its own.
-        let judged = self.hidden.get().map(|memo| {
-            let refused = self
-                .judge(&action.signer, action.now, Arrival::Held)
-                .is_err();
-            (memo, refused)
-        });
+        let refused = self
+            .judge(&action.signer, action.now, Arrival::Held)
+            .is_err();
+        let judged = self.hidden.get().map(|memo| (memo, refused));
+        let shown =
+            (!refused).then(|| (action.now, action.czd.as_bytes().to_vec(), action.hash_alg));
         let tmb = action.signer.to_b64();
         let core = &mut self.core;
         core.included_czds.insert(action.czd.as_bytes().to_vec());
@@ -314,6 +338,9 @@ impl PrincipalState {
                 Arc::make_mut(&mut memo.hidden).insert(key);
             }
             self.hidden.set(memo);
+        }
+        if let Some((now, czd, native)) = shown {
+            self.queue(crate::state_trees::Change::AddAction { now, czd, native });
         }
     }
 

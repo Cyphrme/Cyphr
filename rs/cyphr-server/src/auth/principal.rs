@@ -509,7 +509,7 @@ async fn build_genesis(
     // The PG is the state the genesis key's own `key/create` reaches —
     // independent of timestamps, so it is the same every time this key
     // bootstraps.
-    let pg = scope.genesis_id()?;
+    let pg = scope.genesis_id().await?;
     let pc_pay = canonical_pay(json!({
         "alg": alg,
         "id": pg,
