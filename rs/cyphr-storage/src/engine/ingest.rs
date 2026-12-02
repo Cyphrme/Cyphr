@@ -99,6 +99,9 @@ struct Write<'a> {
     tip_before: &'a Option<TipState>,
     /// The chain position the write's commit would take.
     next_seq: u64,
+    /// The hash of the invite token this write spends if it admits a new
+    /// principal; the caller holds that token's lock.
+    invite: Option<&'a [u8; 32]>,
 }
 
 /// Proof that the caller holds the write lock of one named principal:
@@ -941,7 +944,41 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // limit, so it is proved once, here.
         let write: std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<IngestResult, EngineError>> + Send + '_>,
-        > = Box::pin(self.submit_commit_with(principal_id, genesis, bundle, None));
+        > = Box::pin(self.submit_commit_with(principal_id, genesis, bundle, None, None));
+        write.await
+    }
+
+    /// [`Self::submit_commit`] for a principal an invite admits: when the
+    /// bundle is the genesis of a principal the store does not hold, the
+    /// token (the SHA-256 of the invite, `token_hash`) is spent inside the
+    /// write. Under the token's lock the write refuses a spent token
+    /// ([`EngineError::InviteSpent`]) and verifies the genesis completely,
+    /// both before writing anything, so a genesis the protocol refuses burns
+    /// nothing; then it puts the spent record before the commit's blobs and
+    /// manifest and syncs once. An admitted principal therefore always has
+    /// its token spent. A fault between the two puts leaves the token spent
+    /// and no principal, the safe side. The token is not touched when the
+    /// principal is already held.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::submit_commit`], and [`EngineError::InviteSpent`].
+    pub async fn submit_invited_commit(
+        &self,
+        principal_id: &PrincipalGenesis,
+        genesis: Option<crate::Genesis>,
+        bundle: &WireBundle,
+        token_hash: &[u8; 32],
+    ) -> Result<IngestResult, EngineError> {
+        let write: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<IngestResult, EngineError>> + Send + '_>,
+        > = Box::pin(self.submit_commit_with(
+            principal_id,
+            genesis,
+            bundle,
+            None,
+            Some(token_hash),
+        ));
         write.await
     }
 
@@ -968,7 +1005,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         bundle: &WireBundle,
     ) -> Result<IngestResult, EngineError> {
         match self
-            .submit_commit_with(principal_id, genesis.clone(), bundle, Some(parent))
+            .submit_commit_with(principal_id, genesis.clone(), bundle, Some(parent), None)
             .await
         {
             // The extension is no rival of any chain held: its root is
@@ -1002,6 +1039,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         genesis: Option<crate::Genesis>,
         bundle: &WireBundle,
         pair: Option<&WireBundle>,
+        invite: Option<&[u8; 32]>,
     ) -> Result<IngestResult, EngineError> {
         self.writable()?;
         self.ensure_healed().await?;
@@ -1028,6 +1066,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // principal must never both resolve `next_seq` before either has
         // ingested. Held for the remainder of this function; a concurrent
         // caller for a DIFFERENT principal_id never contends on this lock.
+        // The invite's lock is taken first and held to the end, so two writes
+        // of one token cannot both find it unspent.
+        let invite_lock = invite.map(|hash| self.named_lock(LockKey::Invite(*hash)));
+        let _one_spend = match &invite_lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
         let lock = self.principal_lock(principal_id);
         let write = Self::lock_writes(&lock, principal_id).await;
 
@@ -1065,6 +1110,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             parent: parent.as_ref(),
             tip_before: &tip_before,
             next_seq,
+            invite,
         };
         let written = self.admit(&ctx, &mut principal, &mut stored_any).await;
 
@@ -1248,6 +1294,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         };
         let remembered = embedded.is_empty();
         build.embedded = embedded;
+        // Verified: the invite of a principal this write admits is spent
+        // before the commit's manifest exists, so no admitted principal has
+        // an unspent token.
+        if let (Some(token), None) = (w.invite, w.tip_before) {
+            self.put_spent(token).await?;
+        }
         *stored_any = true;
         let result = self.ingest_commit(bundle, *build).await?;
         Ok((result, remembered))

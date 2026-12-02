@@ -17,18 +17,27 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// ago and across restarts; [`EngineError::StorageFull`] when the record
     /// would pass the ceiling; a storage error otherwise.
     pub async fn spend_invite(&self, token_hash: &[u8; 32]) -> Result<(), EngineError> {
-        let bytes = spent_invite_record(token_hash);
         // Held across the check and the write, so two spends of one token
         // cannot both find it unspent.
         let lock = self.named_lock(LockKey::Invite(*token_hash));
         let _one_spend = lock.lock().await;
+        self.put_spent(token_hash).await?;
+        self.persist_record().await
+    }
+
+    /// Put the spent record of `token_hash`, refusing a token already spent.
+    /// The caller holds the token's [`LockKey::Invite`] lock and persists:
+    /// the invited genesis write puts this before the commit's manifest and
+    /// syncs once for both.
+    pub(super) async fn put_spent(&self, token_hash: &[u8; 32]) -> Result<(), EngineError> {
+        let bytes = spent_invite_record(token_hash);
         let address = Blake3Hash::from_bytes(*blake3::hash(&bytes).as_bytes());
         if self.blob_store.exists(&address).await? {
             return Err(EngineError::InviteSpent);
         }
         self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
         self.put_counted(&bytes).await?;
-        self.persist_record().await
+        Ok(())
     }
 
     /// Whether the invite whose token hashes to `token_hash` was spent.
