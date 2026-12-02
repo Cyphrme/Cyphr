@@ -38,6 +38,7 @@ fn login_prints_tmb_and_no_key() {
         &signer,
         "--audience=svc.example",
         "--sign-only",
+        "--timestamp",
     ]);
     let peer = format!("--peer={}", server.url);
     let posted = a.setup(&["login", &ident, &signer, "--audience=svc.example", &peer]);

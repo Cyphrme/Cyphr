@@ -415,9 +415,10 @@ pub enum Commands {
     /// named by `--audience` (SPEC 17.2). With `--peer` the login is posted
     /// to that Cyphr server's `/auth/login` and the bearer token it issues
     /// is printed; with `--sign-only` the signed login is printed for any
-    /// other service to take. A login carries no challenge unless asked
-    /// (`--challenge`): a timestamp inside the service's window is enough
-    /// for most uses. The principal's `pg` and the key's `tmb` are the same
+    /// other service to take. A login answers a challenge: with `--peer`,
+    /// one fetched from that server; otherwise the file named by
+    /// `--challenge`. `--timestamp` signs the clock's time instead, for a
+    /// service that accepts one. The principal's `pg` and the key's `tmb` are the same
     /// at every service, so accounts can be correlated across sites. To
     /// sign out, delete the token.
     #[command(group(clap::ArgGroup::new("delivery").required(true).multiple(false).args(["peer", "sign_only"])))]
@@ -445,9 +446,15 @@ pub enum Commands {
         sign_only: bool,
 
         /// A challenge the service signed (the JSON it served), answered
-        /// instead of a timestamp
+        /// instead of fetching one from `--peer`
         #[arg(long)]
         challenge: Option<std::path::PathBuf>,
+
+        /// Sign the current time instead of a challenge: the service
+        /// accepts a timestamp inside its window, with no challenge to
+        /// fetch or answer
+        #[arg(long, conflicts_with = "challenge")]
+        timestamp: bool,
 
         /// Handshake hash (base64url) of the authenticated channel the
         /// login will be sent over, signed into the login

@@ -1159,7 +1159,7 @@ fn login_signs_in_to_a_server_by_timestamp_and_by_challenge() {
         a.run(&args.iter().map(String::as_str).collect::<Vec<_>>())
     };
 
-    let by_time = login(&["--audience=svc.example"]);
+    let by_time = login(&["--audience=svc.example", "--timestamp"]);
     assert!(by_time.ok, "timestamp login: {}", by_time.stderr);
     let answer = by_time.json();
     let token: Value = serde_json::from_str(answer["token"].as_str().expect("token")).expect("coz");

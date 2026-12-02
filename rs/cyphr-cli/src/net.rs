@@ -344,6 +344,23 @@ impl Peer {
         Ok(doc["payload"].clone())
     }
 
+    /// Ask the peer for a login challenge (`POST /auth/challenge`): the
+    /// service's signed challenge, to be answered once.
+    ///
+    /// # Errors
+    ///
+    /// [`PeerError`] when the peer is unreachable, refuses, or answers
+    /// without a challenge.
+    pub async fn challenge(&self) -> Result<coz::CozJson, PeerError> {
+        let answer = self
+            .send(&Request::post("/auth/challenge", Vec::new()))
+            .await?;
+        let doc: Value =
+            serde_json::from_slice(&answer).map_err(|e| self.malformed(e.to_string()))?;
+        serde_json::from_value(doc["payload"]["challenge"].clone())
+            .map_err(|e| self.malformed(format!("the answer carries no challenge: {e}")))
+    }
+
     /// Post a signed login (`POST /auth/login`) and return the bearer
     /// token the peer issued.
     ///

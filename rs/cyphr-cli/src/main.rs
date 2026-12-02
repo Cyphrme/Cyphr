@@ -65,6 +65,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<()> {
             peer,
             sign_only: _,
             challenge,
+            timestamp,
             channel_hash,
         } => commands::login::run(
             &cli,
@@ -74,6 +75,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<()> {
                 audience,
                 peer: peer.as_deref(),
                 challenge: challenge.as_deref(),
+                timestamp: *timestamp,
                 channel_hash: channel_hash.as_deref(),
             },
         ),
