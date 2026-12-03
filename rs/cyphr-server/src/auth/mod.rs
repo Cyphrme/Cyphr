@@ -281,8 +281,8 @@ pub fn next_key_path(path: &Path) -> PathBuf {
 /// This is step one of a crash-safe key replacement (see [`principal`]): the
 /// new key must be on stable storage before the chain commits to it, or a
 /// crash after the commit could leave a chain whose active private key
-/// exists nowhere. The file and the directory entry that names it are fsynced before returning. It is created
-/// owner-only (0600) whether or not a live key file exists: the staging
+/// exists nowhere. The file and the directory entry that names it are fsynced before returning. It
+/// is created owner-only (0600) whether or not a live key file exists: the staging
 /// path is the one moment the private key is on disk under a name the
 /// operator did not create, and the later rename carries that mode onto
 /// the live file.

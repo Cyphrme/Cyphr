@@ -35,9 +35,7 @@ use cyphr::PrincipalGenesis;
 use cyphr::revoke::Cutoff;
 use cyphr_storage::engine::{Record, RecordKind, decode_record};
 
-use super::{
-    OpsError, PrincipalWalk, Tally, for_each_death_record, open, sync_path, sync_tree,
-};
+use super::{OpsError, PrincipalWalk, Tally, for_each_death_record, open, sync_path, sync_tree};
 use crate::config::ServerConfig;
 
 /// Where a displaced `record/` goes on restore.

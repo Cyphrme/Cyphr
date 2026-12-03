@@ -407,10 +407,14 @@ fn hex_decode_32(s: &str) -> Option<[u8; 32]> {
     if bytes.len() != 64 {
         return None;
     }
-    let digit = |b: &u8| char::from(*b).to_digit(16).and_then(|d| u8::try_from(d).ok());
+    let digit = |b: &u8| {
+        char::from(*b)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+    };
     let mut out = [0u8; 32];
-    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
-        let [hi, lo] = pair else { return None };
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for (slot, [hi, lo]) in out.iter_mut().zip(pairs) {
         *slot = (digit(hi)? << 4) | digit(lo)?;
     }
     Some(out)
