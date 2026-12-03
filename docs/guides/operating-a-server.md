@@ -315,10 +315,10 @@ chain in `record/blobs/`, and the server finds it at boot by asking the key
 index which principal has the signing key active (see "The server's own
 principal" below).
 
-| Path            | Rebuildable?          | Lose it and…                                                                                                                  |
-| :-------------- | :-------------------- | :---------------------------------------------------------------------------------------------------------------------------- |
+| Path            | Rebuildable?          | Lose it and…                                                                                                                 |
+| :-------------- | :-------------------- | :--------------------------------------------------------------------------------------------------------------------------- |
 | `record/blobs/` | No — this is the data | Every principal you host is gone, every key declared dead comes back to life, and every spent invite token becomes reusable. |
-| `index/`        | Yes, from `record/`   | Nothing. The server rebuilds it from `record/blobs/` at the next start, or you run `rebuild-index`.                           |
+| `index/`        | Yes, from `record/`   | Nothing. The server rebuilds it from `record/blobs/` at the next start, or you run `rebuild-index`.                          |
 
 **The invite tokens file belongs in your backup plan even though it is not
 in this table.** Under `policy = "invite"` it does not have to live inside
