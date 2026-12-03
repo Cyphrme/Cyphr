@@ -80,7 +80,6 @@ proptest! {
     /// 64-hex-digit hash, else `TokensParse` naming the first bad line.
     /// Red when: a line of 64 bytes that splits a character panics the load.
     #[test]
-    #[ignore = "RED(non-ascii-token-line-never-panics): a line splitting a multi-byte char panics"]
     fn a_tokens_file_is_loaded_or_refused_by_line_and_never_panics(
         lines in prop::collection::vec(line(), 1..4)
     ) {
@@ -100,8 +99,6 @@ proptest! {
 /// boundary at every odd offset), is refused as `TokensParse` on line 1.
 /// Regression pin for one defect: it panicked.
 #[test]
-#[ignore = "RED(non-ascii-token-line-never-panics): a 64-byte line with a multi-byte character \
-            panics the parser at a character boundary"]
 fn the_euro_line_is_refused_on_its_line() {
     let text = format!("a{}\n", "€".repeat(21));
     assert_eq!(text.trim().len(), 64, "the input is 64 bytes");
@@ -115,8 +112,6 @@ fn the_euro_line_is_refused_on_its_line() {
 /// parser reads as a digit) is not a hash and is refused on its line.
 /// Red when: the line is accepted as the hash `0f 0f ...`.
 #[test]
-#[ignore = "RED(signed-pairs-are-not-hex): the pair parser accepts a leading plus sign, so a line \
-            of +f pairs loads as a hash"]
 fn plus_sign_pairs_are_not_hex_digits() {
     let text = format!("{}\n", "+f".repeat(32));
     match load_text(&text) {
