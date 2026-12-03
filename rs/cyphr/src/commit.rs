@@ -778,10 +778,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         pay.insert("typ".to_string(), json!(commit_typ));
 
         let mut pay_obj = serde_json::Value::Object(pay);
-        crate::replay::canonicalize(&mut pay_obj);
-
-        let pay_vec =
-            serde_json::to_vec(&pay_obj).map_err(|_| crate::error::Error::MalformedPayload)?;
+        let pay_vec = crate::replay::canonical_pay(&mut pay_obj)?;
         let cad = crate::parsed_coz::compute_cad(&pay_vec, alg)
             .ok_or(crate::error::Error::MalformedPayload)?;
 
@@ -1103,9 +1100,7 @@ impl PreparedCoz {
         alg: &str,
         key: Option<crate::key::Key>,
     ) -> crate::error::Result<Self> {
-        crate::replay::canonicalize(&mut pay);
-        let pay_vec =
-            serde_json::to_vec(&pay).map_err(|_| crate::error::Error::MalformedPayload)?;
+        let pay_vec = crate::replay::canonical_pay(&mut pay)?;
         let cad = crate::parsed_coz::compute_cad(&pay_vec, alg)
             .ok_or(crate::error::Error::MalformedPayload)?;
         Ok(Self {
