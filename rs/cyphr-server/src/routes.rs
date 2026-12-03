@@ -140,10 +140,9 @@ pub struct PushRequest {
 // Response types
 // ========================================================================
 
-/// A stored commit root as the wire states it: storage reports "no commit
-/// root yet" as an empty string, and every response (payload and signed
-/// statement, `/tip` and `/push`) states it as JSON `null` (#147). The one
-/// place the sentinel is translated.
+/// A stored commit root as the wire states it: the index's tip row reports
+/// "no commit root yet" as an empty string, and every response (payload and
+/// signed statement, `/tip` and `/push`) states it as JSON `null` (#147).
 fn absent_cr(cr: &str) -> Option<String> {
     (!cr.is_empty()).then(|| cr.to_owned())
 }
@@ -881,7 +880,11 @@ async fn attested_roots(state: &Arc<AppState>, t: &TipState) -> Result<receipt::
             ))
         })?;
 
-    if derived.pr != t.pr || derived.sr != t.sr || derived.ar != t.ar || derived.cr != t.cr {
+    if derived.pr != t.pr
+        || derived.sr != t.sr
+        || derived.ar != t.ar
+        || derived.cr != absent_cr(&t.cr)
+    {
         return Err(AppError::internal(format!(
             "attestation roots disagree with the index for commit {} of {}",
             t.commit_id, t.principal_id
@@ -891,11 +894,7 @@ async fn attested_roots(state: &Arc<AppState>, t: &TipState) -> Result<receipt::
         pr: derived.pr,
         sr: derived.sr,
         ar: derived.ar,
-        // Storage's own re-derivation still reports "no commit root
-        // yet" as an empty string (cyphr-storage, out of this
-        // node's surface) -- this is the boundary where that
-        // sentinel becomes the receipt's typed absence (#147).
-        cr: absent_cr(&derived.cr),
+        cr: derived.cr,
     })
 }
 
@@ -1267,7 +1266,7 @@ async fn push_response(
             pr: tip.pr.clone(),
             sr: tip.sr.clone(),
             ar: tip.ar.clone(),
-            cr: absent_cr(&tip.cr),
+            cr: tip.cr.clone(),
         },
     };
     let Some(signer) = signer else {
@@ -1277,7 +1276,7 @@ async fn push_response(
         pr: tip.pr.clone(),
         sr: tip.sr.clone(),
         ar: tip.ar.clone(),
-        cr: absent_cr(&tip.cr),
+        cr: tip.cr.clone(),
     };
     // The commit is durable: `submit_commit` synced the record before it
     // returned, so this signature never attests a commit a power cut can
@@ -1789,7 +1788,7 @@ mod commit_count_underflow_tests {
         assert_eq!(committed.commit_id, indexed.commit_id);
         assert_eq!(
             (committed.pr, committed.sr, committed.ar, committed.cr),
-            (indexed.pr, indexed.sr, indexed.ar, indexed.cr)
+            (indexed.pr, indexed.sr, indexed.ar, absent_cr(&indexed.cr))
         );
     }
 
@@ -1915,7 +1914,7 @@ mod push_response_tests {
             pr: digest(1),
             sr: Some(digest(2)),
             ar: Some(digest(3)),
-            cr: digest(4),
+            cr: Some(digest(4)),
         };
         let result = IngestResult {
             principal_id: pg(9),
@@ -1935,7 +1934,7 @@ mod push_response_tests {
     async fn archrev_a7_absent_cr_is_null_in_payload_and_statement() {
         let (identity, _dir) = identity();
         let (result, mut tip) = committed(digest(5));
-        tip.cr = String::new();
+        tip.cr = None;
         let (env, unavailable) = push_response(
             &result,
             &tip,

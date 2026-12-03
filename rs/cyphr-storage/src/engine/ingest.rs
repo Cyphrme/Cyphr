@@ -59,9 +59,9 @@ pub struct CommittedTip {
     pub sr: Option<String>,
     /// Auth Root after the commit (`None` if absent).
     pub ar: Option<String>,
-    /// Commit Root after the commit (empty if the EML log has no leaf yet,
-    /// matching [`TipState::cr`]).
-    pub cr: String,
+    /// Commit Root after the commit (`None` if the EML log has no leaf
+    /// yet).
+    pub cr: Option<String>,
 }
 
 impl CommittedTip {
@@ -81,7 +81,7 @@ impl CommittedTip {
             pr: primary.pr.to_string(),
             sr: commit.srs.first().map(ToString::to_string),
             ar: commit.ars.first().map(ToString::to_string),
-            cr: primary.cr.map_or_else(String::new, ToString::to_string),
+            cr: primary.cr.map(ToString::to_string),
         })
     }
 }
@@ -1349,7 +1349,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 pr: t.pr,
                 sr: t.sr,
                 ar: t.ar,
-                cr: t.cr,
+                cr: (!t.cr.is_empty()).then_some(t.cr),
             })
         });
         // The actions are held on the state already: it is the

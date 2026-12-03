@@ -66,7 +66,8 @@ pub struct DerivedRoots {
     pub sr: Option<String>,
     /// `None` for a Dead principal.
     pub ar: Option<String>,
-    pub cr: String,
+    /// `None` while no commit has populated the EML log.
+    pub cr: Option<String>,
 }
 
 /// Stored commits of one principal, replayable: each commit's entry and
@@ -661,7 +662,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             pr: stored.pr,
             sr: stored.sr,
             ar: stored.ar,
-            cr: stored.cr,
+            cr: (!stored.cr.is_empty()).then_some(stored.cr),
         };
         self.roots_at.insert(key, roots.clone());
         Ok(Some(roots))
@@ -1462,9 +1463,8 @@ pub(super) fn roots_of<T: cyphr::eml::Storage>(
     let cr = match principal.cr() {
         Some(cr_obj) => format_multihash_all(cr_obj.as_multihash())?
             .into_iter()
-            .next()
-            .unwrap_or_default(),
-        None => String::new(),
+            .next(),
+        None => None,
     };
 
     Ok(DerivedRoots { pr, sr, ar, cr })
