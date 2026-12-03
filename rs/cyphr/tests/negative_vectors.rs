@@ -82,8 +82,10 @@ fn action(s: &Signer, now: i64, msg: &str) -> Signed {
     sign(s, action_pay(s, now, msg))
 }
 
-fn record(p: &mut Principal, (pay, sig, czd): Signed) -> Result<(), Error> {
-    p.verify_and_record_action(&pay, &sig, czd).map(|_| ())
+async fn record(p: &mut Principal, (pay, sig, czd): Signed) -> Result<(), Error> {
+    p.verify_and_record_action(&pay, &sig, czd)
+        .await
+        .map(|_| ())
 }
 
 // ---------------------------------------------------------------------------
@@ -167,11 +169,13 @@ async fn es256_high_s_signature_is_rejected() {
     // rejection below can only come from the high-S rule.
     let low_sig = replace_s(&sig, &low);
     let czd = coz::czd_for_alg(&cad, &low_sig, &key.alg).expect("czd");
-    record(&mut p, (pay.clone(), low_sig, czd)).expect("low-S control accepted");
+    record(&mut p, (pay.clone(), low_sig, czd))
+        .await
+        .expect("low-S control accepted");
 
     let high_sig = replace_s(&sig, &high);
     let czd = coz::czd_for_alg(&cad, &high_sig, &key.alg).expect("czd");
-    let r = record(&mut p, (pay, high_sig, czd));
+    let r = record(&mut p, (pay, high_sig, czd)).await;
     assert!(
         matches!(r, Err(Error::InvalidSignature)),
         "high-S ES256 must be Err(InvalidSignature), got {r:?}"
@@ -206,7 +210,7 @@ async fn ed25519_non_canonical_s_is_rejected() {
     // distinguish it from the genuine signature.
     let bad_sig = replace_s(&sig, &bumped);
     let bad_czd = coz::czd_for_alg(&cad, &bad_sig, &key.alg).expect("czd");
-    let r = record(&mut p, (pay.clone(), bad_sig, bad_czd));
+    let r = record(&mut p, (pay.clone(), bad_sig, bad_czd)).await;
     assert!(
         matches!(r, Err(Error::InvalidSignature)),
         "non-canonical Ed25519 s must be Err(InvalidSignature), got {r:?}"
@@ -214,7 +218,9 @@ async fn ed25519_non_canonical_s_is_rejected() {
     assert_eq!(p.action_count(), 0, "rejected signature recorded nothing");
 
     // Control: the canonical signature for the same payload is accepted.
-    record(&mut p, (pay, sig, czd)).expect("canonical control accepted");
+    record(&mut p, (pay, sig, czd))
+        .await
+        .expect("canonical control accepted");
 }
 
 // ---------------------------------------------------------------------------
@@ -223,9 +229,10 @@ async fn ed25519_non_canonical_s_is_rejected() {
 
 /// The `ds/create` (SPEC 4.8.2) golden signs at t=100 to include DR, `id`
 /// being the DT root of the scope it is applied in.
-fn ds_create(golden: &Signer, scope: &cyphr::CommitScope<'_>) -> Signed {
+async fn ds_create(golden: &Signer, scope: &mut cyphr::CommitScope<'_>) -> Signed {
     let id = scope
         .data_tree_id()
+        .await
         .expect("DT id")
         .expect("DT holds an action");
     sign(
@@ -247,14 +254,16 @@ async fn principal_with_deleted_key(golden: &Signer, key_a: &Signer) -> Principa
         &[domain_key(key_a)],
     )
     .await;
-    record(&mut p, action(key_a, 1_700_000_010, "genuine")).expect("genuine action accepted");
+    record(&mut p, action(key_a, 1_700_000_010, "genuine"))
+        .await
+        .expect("genuine action accepted");
     let (pay, sig, czd) = sign(
         golden,
         serde_json::json!({"alg": golden.alg, "tmb": golden.tmb.to_b64(),
             "typ": "cyphr.me/cyphr/key/delete", "id": key_a.tmb.to_b64(), "now": 1_700_000_100}),
     );
     let mut scope = p.begin_commit();
-    let (ds_pay, ds_sig, ds_czd) = ds_create(golden, &scope);
+    let (ds_pay, ds_sig, ds_czd) = ds_create(golden, &mut scope).await;
     scope
         .verify_and_apply(&ds_pay, &ds_sig, ds_czd, None)
         .expect("ds/create applies");
@@ -295,7 +304,8 @@ async fn deleted_key_action_dated_inside_old_active_period_is_accepted() {
     let r = record(
         &mut p,
         action(&key_a, 1_700_000_050, "dated inside the active period"),
-    );
+    )
+    .await;
     assert!(r.is_ok(), "expected Ok, got {r:?}");
     assert_eq!(p.action_count(), count + 1, "the action is recorded");
 }
@@ -308,7 +318,7 @@ async fn deleted_key_action_dated_inside_old_active_period_is_accepted() {
 async fn deleted_key_action_dated_after_delete_is_rejected() {
     let (golden, key_a) = (signer("golden"), signer("key_a"));
     let mut p = principal_with_deleted_key(&golden, &key_a).await;
-    let r = record(&mut p, action(&key_a, 1_700_000_200, "after delete"));
+    let r = record(&mut p, action(&key_a, 1_700_000_200, "after delete")).await;
     assert!(
         matches!(r, Err(Error::UnknownKey)),
         "expected Err(UnknownKey), got {r:?}"
@@ -337,7 +347,9 @@ async fn forged_action_spliced_before_delete_commit_leaves_pr() {
         &[domain_key(&key_a)],
     )
     .await;
-    record(&mut honest_replay, action(&key_a, 1_700_000_010, "genuine")).expect("genuine");
+    record(&mut honest_replay, action(&key_a, 1_700_000_010, "genuine"))
+        .await
+        .expect("genuine");
     let mut scope = honest_replay.begin_commit();
     for vc in &cozies {
         let raw = vc.raw();
@@ -359,11 +371,14 @@ async fn forged_action_spliced_before_delete_commit_leaves_pr() {
         &[domain_key(&key_a)],
     )
     .await;
-    record(&mut p, action(&key_a, 1_700_000_010, "genuine")).expect("genuine");
+    record(&mut p, action(&key_a, 1_700_000_010, "genuine"))
+        .await
+        .expect("genuine");
     record(
         &mut p,
         action(&key_a, 1_700_000_050, "forged, spliced before delete"),
     )
+    .await
     .expect("key_a is still active at this position in the forged history");
 
     // The delete commit's `ds/create` signed DR over the genuine action
@@ -406,10 +421,10 @@ async fn naked_revoke_takes_effect_from_its_own_now() {
     let (golden, key_a) = (signer("golden"), signer("key_a"));
     let mut p = principal_with_key_a(&golden, &key_a).await;
     p.note_naked_revoke(&key_a.tmb, 1_700_000_100);
-    let before = record(&mut p, action(&key_a, 1_700_000_050, "before the revoke"));
+    let before = record(&mut p, action(&key_a, 1_700_000_050, "before the revoke")).await;
     assert!(before.is_ok(), "expected Ok, got {before:?}");
     for now in [1_700_000_100, 1_700_000_200] {
-        let r = record(&mut p, action(&key_a, now, "at or after the revoke"));
+        let r = record(&mut p, action(&key_a, now, "at or after the revoke")).await;
         assert!(
             matches!(r, Err(Error::KeyRevoked)),
             "expected Err(KeyRevoked) at {now}, got {r:?}"
@@ -448,9 +463,9 @@ async fn revoked_key_signature_dated_before_its_revoke_verifies() {
         )
         .await
         .expect("revoke commit finalizes");
-    let past = record(&mut p, action(&key_a, 1_700_000_050, "before the revoke"));
+    let past = record(&mut p, action(&key_a, 1_700_000_050, "before the revoke")).await;
     assert!(past.is_ok(), "expected Ok, got {past:?}");
-    let after = record(&mut p, action(&key_a, 1_700_000_150, "after the revoke"));
+    let after = record(&mut p, action(&key_a, 1_700_000_150, "after the revoke")).await;
     assert!(
         matches!(after, Err(Error::KeyRevoked)),
         "expected Err(KeyRevoked), got {after:?}"

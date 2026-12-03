@@ -299,10 +299,16 @@ async fn a_data_action_by_bs_key_is_judged_at_its_own_now() {
     a.follow_embedded(&mut src).await;
 
     let (pay, sig, czd) = action_by(&carol, T + 15);
-    let before = a.verify_and_record_action(&pay, &sig, czd).map(|_| ());
+    let before = a
+        .verify_and_record_action(&pay, &sig, czd)
+        .await
+        .map(|_| ());
     assert!(before.is_ok(), "expected Ok, got {before:?}");
     let (pay, sig, czd) = action_by(&carol, T + 25);
-    let after = a.verify_and_record_action(&pay, &sig, czd).map(|_| ());
+    let after = a
+        .verify_and_record_action(&pay, &sig, czd)
+        .await
+        .map(|_| ());
     assert!(
         matches!(after, Err(Error::UnknownKey)),
         "expected Err(UnknownKey), got {after:?}"
@@ -397,6 +403,7 @@ async fn a_key_first_added_after_its_embedded_action() {
     a.follow_embedded(&mut src).await;
     let (pay, sig, czd) = action_by(&carol, T + 15);
     a.verify_and_record_action(&pay, &sig, czd)
+        .await
         .expect("held through B");
     assert_eq!(a.action_count(), 1);
     let parts = sign(&alice, "key/create", &tmb_id(&carol), T + 20);
@@ -467,7 +474,7 @@ fn the_view_of_held_actions_equals_a_full_rejudge() {
                         Step::Act(by_carol, offset) => {
                             let who = if by_carol { &carol } else { &alice };
                             let (pay, sig, czd) = action_by(who, (at + offset).max(1));
-                            let _ = a.verify_and_record_action(&pay, &sig, czd);
+                            let _ = a.verify_and_record_action(&pay, &sig, czd).await;
                         },
                         Step::Toggle(ahead) => {
                             at += ahead;

@@ -6,8 +6,8 @@ use super::{Principal, PrincipalState};
 use crate::commit::{Commit, CommitScope, PendingCommit};
 use crate::error::{Error, Result};
 use crate::key::Key;
-use crate::semantic_tree::derive_state_roots_with_nonces;
 use crate::state::{HashAlg, PrincipalGenesis};
+use crate::state_trees::{Change, Component};
 
 impl<S: eml::Storage> Principal<S> {
     /// Begin a new commit scope.
@@ -184,12 +184,13 @@ impl<S: eml::Storage> Principal<S> {
         }
         let cz = last.ok_or(Error::EmptyCommit)?;
 
-        // KT → AR-node → SR-node from post-mutation key set (local, does not
-        // mutate self).
+        // The post-mutation state's roots, from a settled copy.
         let active_algs = self.active_algs();
-        let leaves = self.kt_leaves();
-        let (_kr, _ar, sr) =
-            derive_state_roots_with_nonces(&leaves, self.dr.as_ref(), &self.nonces, &active_algs)?;
+        let sr = self
+            .state
+            .fold_roots()?
+            .multihash(Component::State, &active_algs)
+            .map(crate::state::StateRoot);
 
         // Prefer the signer's own algorithm for the arrow, but a self-revoke
         // of the last key of that algorithm retires it from active_algs —
@@ -235,7 +236,7 @@ impl<S: eml::Storage> Principal<S> {
     #[cfg(test)]
     pub(crate) async fn finalize_test(&mut self, pending: PendingCommit) -> Result<&Commit> {
         let mut state = self.state.clone();
-        let staged = state.stage_commit(pending, &mut self.log).await?;
+        let staged = state.stage_commit(pending, &mut self.log, None).await?;
         self.adopt(state, staged).await
     }
 
@@ -517,6 +518,9 @@ impl PrincipalState {
                     .auth
                     .keys
                     .shift_remove(&cz.signer.to_b64());
+                self.queue(Change::RemoveKey {
+                    tmb: cz.signer.as_bytes().to_vec(),
+                });
             },
             CozKind::SelfRevoke { rvk } => {
                 self.revoke_key(&cz.signer, *rvk, None)?;
@@ -527,9 +531,18 @@ impl PrincipalState {
             // are recomputed at finalize from the nonce sets.
             CozKind::NonceCreate { level, nonce } => {
                 self.nonces_mut(*level).insert(*level, nonce)?;
+                self.queue(Change::AddNonce {
+                    level: *level,
+                    nonce: nonce.as_bytes().to_vec(),
+                    native: nonce.alg(),
+                });
             },
             CozKind::NonceDelete { level, nonce } => {
                 self.nonces_mut(*level).remove(*level, nonce)?;
+                self.queue(Change::RemoveNonce {
+                    level: *level,
+                    nonce: nonce.as_bytes().to_vec(),
+                });
             },
             CozKind::PrincipalCreate { id } => {
                 // Genesis finalization (SPEC 5.1): signed by the genesis key
@@ -627,6 +640,7 @@ impl PrincipalState {
                 // signer's commitment to DT as it saw it, never matched
                 // against the actions held here.
                 self.core_unjudged_mut().dr = Some(id.clone());
+                self.queue(Change::SetDataRoot(Some(id.clone())));
             },
         }
 
@@ -656,13 +670,20 @@ impl PrincipalState {
     /// this commit's leaf (replay over a durable log), so there is nothing
     /// to write. The caller adopts this state only after that write.
     ///
-    /// Async only for the replay path, which reads the stored leaf and the
-    /// historical root; root reads for a new leaf come from the staged
-    /// frontier.
+    /// The tip passes its `trees`, with every change of this state already
+    /// staged on them: KR, AR and SR are then read from the staged batches,
+    /// and the Commit Root is staged on the Principal Tree to read the
+    /// Principal Root and its children. A state that is not the tip passes
+    /// `None` and folds its entries.
+    ///
+    /// Async for the replay path, which reads the stored leaf and the
+    /// historical root, and for the tip's tree reads; root reads for a new
+    /// leaf come from the staged frontier.
     pub(crate) async fn stage_commit<S: eml::Storage>(
         &mut self,
         pending: PendingCommit,
         log: &mut crate::commit_root::CommitTrees<S>,
+        trees: Option<&mut crate::state_trees::StateTrees>,
     ) -> Result<Option<polydigest::Staged<S>>> {
         if self.pg().is_none() {
             return Err(Error::GenesisIncomplete);
@@ -685,6 +706,14 @@ impl PrincipalState {
 
         crate::replay::check_transactions(pending.transactions())?;
         let cozies = pending.all_cozies();
+
+        // KR, AR and SR of the post-mutation state (DR as its `ds/create`
+        // signed it, SPEC 4.8.2): the tip's staged trees hold them; a state
+        // that is not the tip folds its entries.
+        let folded = match trees {
+            Some(_) => None,
+            None => Some(self.fold_roots_before_commit()?),
+        };
 
         // The key timeline is the one input to a verdict this changes, below.
         let core = &mut self.core;
@@ -720,18 +749,21 @@ impl PrincipalState {
         let tr = pending.compute_tr(&tr_algs).ok_or(Error::EmptyCommit)?;
         core.tr = Some(tr.clone());
 
-        // KT → AR-node → SR-node (post-mutation key set; DR as its
-        // `ds/create` signed it, SPEC 4.8.2).
-        // PR is computed below, after Arrow validation and CR assembly.
-        let leaves = core.kt_leaves();
-        let (kr, ar, sr) =
-            derive_state_roots_with_nonces(&leaves, core.dr.as_ref(), &core.nonces, &active_algs)?;
+        // PR is read below, after Arrow validation and CR assembly.
+        let root_of = |component| match (&folded, &trees) {
+            (Some(folded), _) => folded.multihash(component, &active_algs),
+            (None, Some(trees)) => trees.multihash(component, &active_algs),
+            (None, None) => None,
+        };
+        let kr = root_of(Component::Key).map(crate::state::KeyRoot);
+        let ar = root_of(Component::Auth).map(crate::state::AuthRoot);
+        let sr = root_of(Component::State).map(crate::state::StateRoot);
         core.kr = kr;
         core.ar = ar;
-        // core.sr/core.pt are NOT written yet — the arrow validation below
-        // uses the local `sr`, and core.pr must still hold the pre-commit
-        // value (see the comment there). Both are written together with CR
-        // at the end of this function, via write_pt_sr_cr.
+        // core.sr and core.pr are NOT written yet — the arrow validation
+        // below uses the local `sr`, and core.pr must still hold the
+        // pre-commit value (see the comment there). Both are written with
+        // CR below.
 
         // Validate arrow field matches independently computed Arrow.
         // Arrow = MR(pre, fwd_SR, TMR)
@@ -822,20 +854,56 @@ impl PrincipalState {
             (cr, Some(staged))
         };
 
-        // Write SR into cell 0 and CR into cell 1 of the Principal Tree, and
-        // recompute PR from the tree (EpochTree::root(alg_id) per algorithm).
-        core.pr = core.write_pt_sr_cr(sr.as_ref(), &cr, &active_algs)?;
+        // CR joins SR in the Principal Tree, which PR is the root of.
+        let (pr_root, children) = match trees {
+            Some(trees) => {
+                trees
+                    .stage(
+                        log.storage_mut(),
+                        crate::state_trees::Change::SetCommitRoot(cr.clone()),
+                    )
+                    .await?;
+                let pr = trees.multihash(Component::Principal, &active_algs);
+                let children = match &sr {
+                    Some(_) => {
+                        trees
+                            .staged_pt_children(log.storage_mut(), &active_algs)
+                            .await?
+                    },
+                    None => Default::default(),
+                };
+                (pr, children)
+            },
+            None => {
+                let folded = folded.as_ref().ok_or(Error::EmptyMultihash)?;
+                let pr_nonces = core.nonces.at_level(crate::nonce::NonceLevel::Pr);
+                let with_cr = crate::state_trees::principal_root(
+                    folded,
+                    &cr,
+                    &pr_nonces,
+                    &crate::state::HASH_ALGS,
+                )?;
+                let children = match &sr {
+                    Some(_) => with_cr.principal_children(&active_algs)?,
+                    None => Default::default(),
+                };
+                (
+                    with_cr.multihash(Component::Principal, &active_algs),
+                    children,
+                )
+            },
+        };
+        core.pr = pr_root
+            .map(crate::state::PrincipalRoot)
+            .ok_or(Error::EmptyMultihash)?;
+        core.sr = sr.clone();
+        core.cr = Some(cr.clone());
         core.held_prs.push(core.pr.clone());
 
-        // Finalize the pending commit with computed states
-        let commit = pending.finalize(
-            core.ar.clone(),
-            sr,
-            core.pr.clone(),
-            &core.pt,
-            &active_algs,
-            &tr_algs,
-        )?;
+        // Finalize the pending commit with computed states. A principal
+        // with no SR has no children a proof could read (CR is child 1 only
+        // after an SR), so the commit keeps none.
+        let commit = pending.finalize(core.ar.clone(), sr, core.pr.clone(), children, &tr_algs)?;
 
         core.auth.commits.push(commit);
         let now = core.latest_timestamp;
@@ -896,7 +964,12 @@ impl PrincipalState {
         if let Some(&signed) = self.data.last_signed.get(&tmb_b64) {
             key.set_last_used(signed);
         }
+        let change = Change::AddKey {
+            tmb: key.tmb().as_bytes().to_vec(),
+            native: key.hash_alg(),
+        };
         self.core_unjudged_mut().auth.keys.insert(tmb_b64, key);
+        self.queue(change);
         Ok(())
     }
 
@@ -914,6 +987,9 @@ impl PrincipalState {
         {
             return Err(Error::UnknownKey);
         }
+        self.queue(Change::RemoveKey {
+            tmb: tmb.as_bytes().to_vec(),
+        });
         Ok(())
     }
 

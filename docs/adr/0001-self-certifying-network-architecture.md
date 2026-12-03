@@ -321,10 +321,12 @@ is the specific server-side consequence this ADR calls for in "Consequences"
 below (thin-witness push replacing full replay as the default path):
 
 - **Proof primitives exist as a library capability.** `rs/cyphr/src/principal/proofs.rs`
-  implements `Principal::inclusion_proof`, `Principal::consistency_proof`,
-  `Principal::verify_transaction_inclusion`, and `Principal::verify_key_inclusion`
+  implements `Principal::inclusion_proof` and `Principal::consistency_proof`
   (built on EML's proof primitives, exposed via `rs/cyphr/src/commit_root.rs`),
-  all covered by unit tests.
+  covered by unit tests. The transaction and key inclusion verifiers
+  (`verify_transaction_inclusion`, `verify_key_inclusion`) read the digest
+  lists of an eml keyed tree's opening and need no store
+  (`docs/specs/proof-portability.md`).
 - **Nothing in the storage or server layer calls them.** `rs/cyphr-storage/src/engine/mod.rs`'s
   `submit_commit` unconditionally calls `load_principal`, which replays the
   full commit chain from the indexer on every push — there is no

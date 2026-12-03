@@ -442,7 +442,7 @@ SPEC 5.1, line 860. Disposition: `not-testable`.
 - spec-line: 860
 - source: supplement
 - disposition: not-testable
-- spec-text: order is not provided, clients should throw an order-unknown error (the error's name is in SPEC line 860).
+- spec-text: order is not provided, clients should throw error `TRANSACTION_ORDER_UNKNOWN`.
 - tests: none
 - reason: the order-unknown error is a 'should throw' for a wire format that omits order; the core wire format always carries order and no such error variant exists; it is dropped here because no input can reach it. The storage engine's order retention (forge U1) is pinned by arrow verification on replay (`corpus_chains_agree_across_core_ingest_and_rebuild`), a different sentence. Open point O3.
 

@@ -498,10 +498,11 @@ async fn split_api_works_under_a_futures_executor() {
         &[],
     )
     .await;
-    let scope = open_scope(&mut principal, &signer, target);
+    let mut scope = open_scope(&mut principal, &signer, target);
 
     let prepared = scope
         .prepare_commit(&signer, NOW + 1, AUTHORITY)
+        .await
         .expect("prepare is synchronous");
     let sig = futures::executor::block_on(signer.sign(prepared.cad())).expect("sign");
     let commit = scope.finish_commit(prepared, sig).await.expect("finish");

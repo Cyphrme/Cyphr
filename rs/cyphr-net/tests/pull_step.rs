@@ -841,7 +841,7 @@ async fn held_actions_are_not_replayed_and_the_whole_chain_path_counts_what_it_a
 
     let mut chain = Chain::new(&g).await;
     let mut main = Line::of_genesis(&chain);
-    let note = chain.action("cyphr.me/comment/create", T0 + 50);
+    let note = chain.action("cyphr.me/comment/create", T0 + 50).await;
     let blobs = chain.commit(&k1, T0 + 100).await;
     main.push(&chain, blobs);
     let mut peer_with_note = Fake::new(&pg, &main);

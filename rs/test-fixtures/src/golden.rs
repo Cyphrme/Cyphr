@@ -428,9 +428,9 @@ impl<'a> Generator<'a> {
             self.generate_tx_and_action(test, &mut principal).await
         } else if test.has_action() {
             if test.action.len() > 1 {
-                self.generate_multi_action(test, &mut principal)
+                self.generate_multi_action(test, &mut principal).await
             } else {
-                self.generate_single_action(test, &mut principal)
+                self.generate_single_action(test, &mut principal).await
             }
         } else if test.commit.len() > 1 {
             self.generate_multi_commit(test, &mut principal).await
@@ -702,7 +702,7 @@ impl<'a> Generator<'a> {
     /// (its cozies do not share one `typ`, SPEC 4.1) is returned whole. A
     /// one-coz commit returns that coz (a refusal the test declares may come
     /// at finalize or replay instead).
-    fn failing_commit(
+    async fn failing_commit(
         &self,
         test: &TestIntent,
         commit: &CommitIntent,
@@ -726,8 +726,9 @@ impl<'a> Generator<'a> {
                 };
                 first = false;
                 latest_now = latest_now.max(tx.now);
-                let own_pr =
-                    Self::derived_id(&scope, &tx.typ, pre).map_err(|e| Error::Generation {
+                let own_pr = Self::derived_id(&mut scope, &tx.typ, pre)
+                    .await
+                    .map_err(|e| Error::Generation {
                         name: test.name.clone(),
                         reason: format!("{} id: {e}", tx.typ),
                     })?;
@@ -828,17 +829,20 @@ impl<'a> Generator<'a> {
     /// `principal/create` names the future SR (SPEC 5.1 step 3), a
     /// `ds/create` MR over the actions recorded (SPEC 4.8.2), and the lifecycle
     /// transactions the PR `pre` before the commit.
-    fn derived_id(
-        scope: &cyphr::CommitScope<'_>,
+    async fn derived_id(
+        scope: &mut cyphr::CommitScope<'_>,
         typ: &str,
         pre: &str,
     ) -> cyphr::error::Result<String> {
         use cyphr::parsed_coz::typ::{DS_CREATE, PRINCIPAL_CREATE, has_suffix};
 
         if has_suffix(typ, PRINCIPAL_CREATE) {
-            scope.genesis_id().map(|pg| pg.to_string())
+            scope.genesis_id().await.map(|pg| pg.to_string())
         } else if has_suffix(typ, DS_CREATE) {
-            Ok(scope.data_tree_id()?.unwrap_or_else(|| pre.to_string()))
+            Ok(scope
+                .data_tree_id()
+                .await?
+                .unwrap_or_else(|| pre.to_string()))
         } else {
             Ok(pre.to_string())
         }
@@ -1091,8 +1095,9 @@ impl<'a> Generator<'a> {
                 // Build pay value for this cozy. The derived `id` matters
                 // only to the kinds whose `id` names a state (see
                 // `derived_id`); other cozy types ignore it.
-                let own_pr =
-                    Self::derived_id(&scope, &tx_cz.typ, pre).map_err(|e| Error::Generation {
+                let own_pr = Self::derived_id(&mut scope, &tx_cz.typ, pre)
+                    .await
+                    .map_err(|e| Error::Generation {
                         name: test_name.to_string(),
                         reason: format!("{} id: {e}", tx_cz.typ),
                     })?;
@@ -1273,7 +1278,8 @@ impl<'a> Generator<'a> {
         } else if is_error_test {
             // Error tests: sign manually — CommitScope would reject invalid payloads.
             // We need valid signatures over intentionally bad data.
-            self.failing_commit(test, commit_intent, principal, &current_pr)?
+            self.failing_commit(test, commit_intent, principal, &current_pr)
+                .await?
         } else {
             self.sign_and_apply_commit(&test.name, commit_intent, principal, &current_pr)
                 .await?;
@@ -1390,6 +1396,7 @@ impl<'a> Generator<'a> {
                 // Error tests: sign last commit manually
                 failing = self
                     .failing_commit(test, commit, principal, &pre)
+                    .await
                     .map_err(|e| Error::Generation {
                         name: test.name.clone(),
                         reason: format!("commit {}: {}", i + 1, e),
@@ -1516,7 +1523,9 @@ impl<'a> Generator<'a> {
                 (is_error_test, i + 1 == events, &event)
             {
                 let pre = Self::format_pr_tagged(principal)?;
-                failing = self.failing_commit(test, commit_intent, principal, &pre)?;
+                failing = self
+                    .failing_commit(test, commit_intent, principal, &pre)
+                    .await?;
                 continue;
             }
             match event {
@@ -1552,7 +1561,8 @@ impl<'a> Generator<'a> {
                         &action_sig_bytes,
                         action_czd.clone(),
                         &test.name,
-                    )?;
+                    )
+                    .await?;
 
                     digests.push(action_czd.to_b64());
                 },
@@ -1595,7 +1605,7 @@ impl<'a> Generator<'a> {
     }
 
     /// Generate a single-action test case (Level 4).
-    fn generate_single_action(
+    async fn generate_single_action(
         &self,
         test: &TestIntent,
         principal: &mut cyphr::Principal,
@@ -1638,7 +1648,8 @@ impl<'a> Generator<'a> {
                 &sig_bytes,
                 czd,
                 &test.name,
-            )?;
+            )
+            .await?;
         }
 
         let expected = self.build_expected_from_principal(principal, test.expected.as_ref());
@@ -1667,7 +1678,7 @@ impl<'a> Generator<'a> {
     }
 
     /// Generate a multi-action test case (Level 4).
-    fn generate_multi_action(
+    async fn generate_multi_action(
         &self,
         test: &TestIntent,
         principal: &mut cyphr::Principal,
@@ -1716,6 +1727,7 @@ impl<'a> Generator<'a> {
                     czd,
                     &test.name,
                 )
+                .await
                 .map_err(|e| Error::Generation {
                     name: test.name.clone(),
                     reason: format!("action {}: {}", i + 1, e),
@@ -1864,7 +1876,7 @@ impl<'a> Generator<'a> {
     }
 
     /// Apply an action to a principal.
-    fn apply_action_to_principal(
+    async fn apply_action_to_principal(
         &self,
         principal: &mut cyphr::Principal,
         action: &ActionIntent,
@@ -1877,6 +1889,7 @@ impl<'a> Generator<'a> {
 
         principal
             .verify_and_record_action(&pay_json, sig_bytes, czd)
+            .await
             .map_err(|e| Error::Generation {
                 name: test_name.to_string(),
                 reason: format!("failed to apply action: {}", e),

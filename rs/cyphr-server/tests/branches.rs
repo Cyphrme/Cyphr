@@ -375,20 +375,19 @@ async fn data_commit(
         serde_json::json!({"msg": msg, "now": now, "typ": "cyphr.me/comment/create"}),
     );
     p.verify_and_record_action(&pay, &sig, czd)
+        .await
         .expect("action records");
     let wire_action = serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
     }))
     .expect("coz");
-    let actions: Vec<&cyphr::Action> = p.actions().collect();
-    let dr = cyphr::compute_dr(&actions, None, &[cyphr::state::HashAlg::Sha256])
+    let dr = p
+        .begin_commit()
+        .data_tree_id()
+        .await
         .expect("DR")
         .expect("DT holds an action");
-    let dr = format!(
-        "SHA-256:{}",
-        Base64UrlUnpadded::encode_string(dr.0.get(cyphr::state::HashAlg::Sha256).expect("SHA-256"))
-    );
     let (pay, sig, czd) = golden_signs(
         pool,
         serde_json::json!({"id": dr, "now": now + 1, "typ": "cyphr.me/cyphr/ds/create"}),
@@ -1948,20 +1947,19 @@ async fn data_commit_by(
         serde_json::json!({"msg": msg, "now": now, "typ": "cyphr.me/comment/create"}),
     );
     p.verify_and_record_action(&pay, &sig, czd)
+        .await
         .expect("action records");
     let wire_action = serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
     }))
     .expect("coz");
-    let actions: Vec<&cyphr::Action> = p.actions().collect();
-    let dr = cyphr::compute_dr(&actions, None, &[cyphr::state::HashAlg::Sha256])
+    let dr = p
+        .begin_commit()
+        .data_tree_id()
+        .await
         .expect("DR")
         .expect("DT holds an action");
-    let dr = format!(
-        "SHA-256:{}",
-        Base64UrlUnpadded::encode_string(dr.0.get(cyphr::state::HashAlg::Sha256).expect("SHA-256"))
-    );
     let (pay, sig, czd) = signs(
         signer,
         serde_json::json!({"id": dr, "now": now + 1, "typ": "cyphr.me/cyphr/ds/create"}),

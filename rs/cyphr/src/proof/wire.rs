@@ -4,12 +4,11 @@
 //! by its Coz name. Parsing is the one way a certificate comes from outside,
 //! and it refuses, before any hashing, a field over its cap (checked on the
 //! encoded string before it is decoded), a list over its count, a digest not
-//! the width of its family, and Principal Tree cells that are not framed:
-//! every cell is a map of variants, every variant exactly its family's
-//! width, every cell carrying the same families. The fold over the cells
-//! concatenates their variants with no framing of its own, so the widths are
-//! what keeps `[SR, CR, N]` from folding to the same root as a
-//! re-partition of the same bytes.
+//! the width of its family, and a Principal Tree list of fewer than two
+//! children or of one digest repeated. A Principal Tree list is the root's children in one family,
+//! SR first and CR second; the fold over it is `nary_mr`, which frames every
+//! digest by the family's width, so the widths are what keep one list from
+//! folding to the same root as a re-partition of the same bytes.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -20,13 +19,9 @@ use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::HashAlg;
-use crate::commit_root::u64_to_hash_alg;
 use crate::state::TaggedDigest;
 
-/// Largest decoded Principal Tree cell, leaf map and coz. An honest cell is a
-/// map of at most three variants of at most 64 bytes, each as a JSON list
-/// of numbers.
-pub(super) const MAX_CELL: usize = 2048;
+/// Largest decoded leaf map and coz.
 pub(super) const MAX_LEAF: usize = 2048;
 pub(super) const MAX_COZ: usize = 4096;
 /// Most digests in one list of siblings or peaks, and levels in one path:
@@ -37,6 +32,11 @@ pub(super) const MAX_COZ: usize = 4096;
 const MAX_SIBLINGS: usize = 256;
 const MAX_STEPS: usize = 64;
 const MAX_PEAKS: usize = 64;
+/// Most children of a Principal Tree root: a bucket's 256 entries, or a
+/// split's 256 byte-children and the entry at the prefix itself.
+const MAX_CHILDREN: usize = 257;
+/// The fewest: SR and CR.
+const MIN_CHILDREN: usize = 2;
 
 /// A digest's width in bytes.
 pub(super) fn width(alg: HashAlg) -> usize {
@@ -119,52 +119,45 @@ impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for Lim<T, N> {
 
 // ---- the validated form ----
 
-/// The Principal Tree's cells, framed: at least SR and CR, each a map of
-/// variants of exactly their family's width, every cell carrying the same
-/// families.
+/// The Principal Tree root's children, framed: for each family the list of
+/// its child digests in fold order, at least SR and CR, every digest
+/// exactly its family's width.
 #[derive(Clone, Debug)]
-pub(super) struct Cells {
-    pub raw: Vec<Vec<u8>>,
-    pub families: Vec<HashAlg>,
-    maps: Vec<BTreeMap<HashAlg, Vec<u8>>>,
+pub(super) struct Children {
+    lists: BTreeMap<HashAlg, Vec<Vec<u8>>>,
 }
 
-impl Cells {
-    pub(super) fn parse(raw: Vec<Vec<u8>>) -> Result<Self, String> {
-        if raw.len() < 2 {
-            return Err(format!("{} principal tree cells", raw.len()));
+impl Children {
+    pub(super) fn new(lists: BTreeMap<HashAlg, Vec<Vec<u8>>>) -> Result<Self, String> {
+        if lists.is_empty() {
+            return Err("no principal tree children".into());
         }
-        let mut maps = Vec::with_capacity(raw.len());
-        for cell in &raw {
-            if cell.len() > MAX_CELL {
-                return Err("a cell over its cap".into());
+        for (&alg, list) in &lists {
+            if !(MIN_CHILDREN..=MAX_CHILDREN).contains(&list.len()) {
+                return Err(format!("{} {alg} principal tree children", list.len()));
             }
-            let m: BTreeMap<u64, Vec<u8>> =
-                serde_json::from_slice(cell).map_err(|_| "a cell is not a map of variants")?;
-            let mut typed = BTreeMap::new();
-            for (id, bytes) in m {
-                let alg = u64_to_hash_alg(id).map_err(|_| format!("unknown family {id}"))?;
-                if bytes.len() != width(alg) {
-                    return Err(format!("a {alg} variant of {} bytes", bytes.len()));
-                }
-                typed.insert(alg, bytes);
+            if list.iter().any(|d| d.len() != width(alg)) {
+                return Err(format!("a {alg} child not {} bytes", width(alg)));
             }
-            maps.push(typed);
+            // Equal digests collapse under SPEC 3.7, so a list of one
+            // digest repeated folds as that digest alone: no honest root
+            // has such children, and accepting one would let a list of
+            // any length stand for a single node.
+            if list.windows(2).all(|w| w[0] == w[1]) {
+                return Err(format!("{alg} children that collapse to one digest"));
+            }
         }
-        let families: Vec<HashAlg> = maps[0].keys().copied().collect();
-        if families.is_empty() || maps.iter().any(|m| !m.keys().eq(families.iter())) {
-            return Err("cells that do not share their families".into());
-        }
-        Ok(Self {
-            raw,
-            families,
-            maps,
-        })
+        Ok(Self { lists })
     }
 
-    /// The family `alg`'s variant of cell `i`.
-    pub(super) fn variant(&self, i: usize, alg: HashAlg) -> Option<&[u8]> {
-        self.maps.get(i)?.get(&alg).map(Vec::as_slice)
+    /// The families the lists are of.
+    pub(super) fn families(&self) -> impl Iterator<Item = HashAlg> + '_ {
+        self.lists.keys().copied()
+    }
+
+    /// The root's children in `alg`.
+    pub(super) fn list(&self, alg: HashAlg) -> Option<&[Vec<u8>]> {
+        self.lists.get(&alg).map(Vec::as_slice)
     }
 }
 
@@ -199,8 +192,8 @@ pub(super) struct OpeningW {
     pub coz: Vec<u8>,
     /// The forward State Root's variants, empty when the commit leaves none.
     pub fwd: Vec<(HashAlg, Vec<u8>)>,
-    /// The Principal Tree's cells at the commit before.
-    pub cells: Cells,
+    /// The Principal Tree root's children at the commit before.
+    pub cells: Children,
 }
 
 #[derive(Clone, Debug)]
@@ -213,13 +206,16 @@ pub(super) struct StitchW {
 /// A parsed certificate.
 #[derive(Clone, Debug)]
 pub(super) struct Cert {
-    pub top: Cells,
-    pub base: Option<Cells>,
+    pub top: Children,
+    pub base: Option<Children>,
     pub stitches: Vec<StitchW>,
     pub terminal: Terminal,
 }
 
 // ---- the raw wire ----
+
+/// A family's name to the Principal Tree root's children in it.
+type RawChildren = BTreeMap<String, Lim<Capped<64>, MAX_CHILDREN>>;
 
 #[derive(Serialize, Deserialize)]
 struct RawStep {
@@ -241,7 +237,7 @@ struct RawOpening {
     txs: Vec<Vec<TaggedDigest>>,
     coz: Capped<MAX_COZ>,
     fwd_variants: Lim<(String, Capped<64>), 3>,
-    pt_cells: Vec<Capped<MAX_CELL>>,
+    pt_children: RawChildren,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -253,7 +249,7 @@ struct RawStitch {
 
 #[derive(Serialize, Deserialize)]
 struct RawEnds {
-    pt_cells: Vec<Capped<MAX_CELL>>,
+    pt_children: RawChildren,
 }
 
 /// The terminal object: a path (`index`, `size`, `steps`) or a consistency
@@ -317,12 +313,29 @@ fn raw_steps(steps: &[eml::ProofStep]) -> Lim<RawStep, MAX_STEPS> {
         .collect())
 }
 
-fn cells_of(raw: Vec<Capped<MAX_CELL>>) -> Result<Cells, String> {
-    Cells::parse(raw.into_iter().map(|c| c.0).collect())
+fn children_of(raw: RawChildren) -> Result<Children, String> {
+    let lists = raw
+        .into_iter()
+        .map(|(name, list)| {
+            Ok((
+                alg_named(&name)?,
+                list.0.into_iter().map(|d| d.0).collect::<Vec<_>>(),
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    Children::new(lists)
 }
 
-fn raw_cells(c: &Cells) -> Vec<Capped<MAX_CELL>> {
-    c.raw.iter().map(|b| Capped(b.clone())).collect()
+fn raw_children(c: &Children) -> RawChildren {
+    c.lists
+        .iter()
+        .map(|(alg, list)| {
+            (
+                alg.to_string(),
+                Lim(list.iter().map(|d| Capped(d.clone())).collect()),
+            )
+        })
+        .collect()
 }
 
 fn path_of(raw: RawPath) -> Result<PathW, String> {
@@ -382,7 +395,7 @@ impl TryFrom<RawCert> for Cert {
                         txs,
                         coz: o.coz.0,
                         fwd,
-                        cells: cells_of(o.pt_cells)?,
+                        cells: children_of(o.pt_children)?,
                     },
                 })
             })
@@ -432,8 +445,8 @@ impl TryFrom<RawCert> for Cert {
             _ => return Err("a terminal that is neither a path nor a consistency proof".into()),
         };
         Ok(Cert {
-            top: cells_of(raw.top.pt_cells)?,
-            base: raw.base.map(|b| cells_of(b.pt_cells)).transpose()?,
+            top: children_of(raw.top.pt_children)?,
+            base: raw.base.map(|b| children_of(b.pt_children)).transpose()?,
             stitches,
             terminal,
         })
@@ -489,7 +502,7 @@ impl From<&Cert> for RawCert {
                             .iter()
                             .map(|(a, b)| (a.to_string(), Capped(b.clone())))
                             .collect()),
-                        pt_cells: raw_cells(&o.cells),
+                        pt_children: raw_children(&o.cells),
                     },
                 }
             })
@@ -497,10 +510,10 @@ impl From<&Cert> for RawCert {
         let terminal = raw_terminal(&c.terminal);
         RawCert {
             top: RawEnds {
-                pt_cells: raw_cells(&c.top),
+                pt_children: raw_children(&c.top),
             },
             base: c.base.as_ref().map(|b| RawEnds {
-                pt_cells: raw_cells(b),
+                pt_children: raw_children(b),
             }),
             stitches,
             terminal,

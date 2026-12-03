@@ -400,13 +400,17 @@ async fn frozen_principal_rejects_data_actions_until_thawed() {
                    "typ": "cyphr.me/comment/create"}),
         )
     };
-    let record = |p: &mut Principal, k: &Kp, now: i64| {
+    let record = async |p: &mut Principal, k: &Kp, now: i64| {
         let (pay, sig, czd) = action(k, now);
-        p.verify_and_record_action(&pay, &sig, czd).map(|_| ())
+        p.verify_and_record_action(&pay, &sig, czd)
+            .await
+            .map(|_| ())
     };
 
     let (mut p, a, _) = two_key_principal().await;
-    record(&mut p, &a, T).expect("control: an active principal records an action");
+    record(&mut p, &a, T)
+        .await
+        .expect("control: an active principal records an action");
     let f = sign(&a, lifecycle_pay(&a, &p, "freeze/create", T + 1));
     commit_one(&mut p, &a, f, None, T + 2)
         .await
@@ -414,7 +418,7 @@ async fn frozen_principal_rejects_data_actions_until_thawed() {
     assert!(p.is_frozen(), "premise: principal is frozen");
 
     let before = snapshot(&p);
-    let r = record(&mut p, &a, T + 3);
+    let r = record(&mut p, &a, T + 3).await;
     assert!(
         matches!(r, Err(cyphr::error::Error::Frozen)),
         "a frozen principal must refuse an action with Frozen: {r:?}"
@@ -426,7 +430,9 @@ async fn frozen_principal_rejects_data_actions_until_thawed() {
         .await
         .expect("freeze/delete is accepted while frozen");
     assert!(!p.is_frozen(), "freeze/delete must unfreeze the principal");
-    record(&mut p, &a, T + 6).expect("control: the thawed principal records actions again");
+    record(&mut p, &a, T + 6)
+        .await
+        .expect("control: the thawed principal records actions again");
 }
 
 // ============================================================================
@@ -656,7 +662,7 @@ async fn archrev_a5_transaction_typ_is_not_a_data_action() {
     let k3 = kp();
     let before = snapshot(&p);
     let (pay, sig, czd) = sign(&a, key_create_pay(&a, &k3.tmb, T));
-    let r = p.verify_and_record_action(&pay, &sig, czd.clone());
+    let r = p.verify_and_record_action(&pay, &sig, czd.clone()).await;
     assert!(
         matches!(r, Err(Error::MalformedPayload)),
         "a key/create was recorded as a data action: {r:?}"
@@ -1621,7 +1627,10 @@ async fn s15_9_future_dated_message_is_rejected_by_default() {
             &g,
             json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/cyphr/data/x"}),
         );
-        let action = p.verify_and_record_action(&pay, &sig, czd).map(|_| ());
+        let action = p
+            .verify_and_record_action(&pay, &sig, czd)
+            .await
+            .map(|_| ());
         let create = commit_one(
             &mut p,
             &g,
@@ -1668,7 +1677,10 @@ async fn now_outcomes(at: i64) -> (cyphr::error::Result<()>, cyphr::error::Resul
         &g,
         json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/cyphr/data/x"}),
     );
-    let action = p.verify_and_record_action(&pay, &sig, czd).map(|_| ());
+    let action = p
+        .verify_and_record_action(&pay, &sig, czd)
+        .await
+        .map(|_| ());
     let create = commit_one(
         &mut p,
         &g,
@@ -1770,7 +1782,7 @@ async fn s2_3_2_no_operation_changes_the_principal_genesis() {
         .create_genesis_keys(&software(&a), &[key_of(&b)], T, "cyphr.me")
         .await
         .expect("genesis key/creates");
-    let establish = json!({"alg": a.alg, "id": scope.genesis_id().expect("id"), "now": T,
+    let establish = json!({"alg": a.alg, "id": scope.genesis_id().await.expect("id"), "now": T,
                            "tmb": b64(&a.tmb), "typ": "cyphr.me/cyphr/principal/create"});
     let (pay, sig, czd) = sign(&a, establish);
     scope
@@ -1895,7 +1907,7 @@ async fn s11_2_dead_principal_accepts_no_transaction_or_action() {
         &g,
         json!({"alg": g.alg, "now": T + 1, "tmb": b64(&g.tmb), "typ": "cyphr.me/cyphr/data/x"}),
     );
-    let r = p.verify_and_record_action(&pay, &sig, czd);
+    let r = p.verify_and_record_action(&pay, &sig, czd).await;
     assert!(r.is_err(), "a dead principal took a data action: {r:?}");
     assert_eq!(before, snapshot(&p));
 }
@@ -2098,9 +2110,11 @@ async fn s3_1_last_key_ends_with_a_naked_revoke_and_a_dead_principal_records_no_
                    "typ": "cyphr.me/comment/create"}),
         )
     };
-    let record = |p: &mut Principal, k: &Kp, now: i64| {
+    let record = async |p: &mut Principal, k: &Kp, now: i64| {
         let (pay, sig, czd) = action(k, now);
-        p.verify_and_record_action(&pay, &sig, czd).map(|_| ())
+        p.verify_and_record_action(&pay, &sig, czd)
+            .await
+            .map(|_| ())
     };
 
     let (mut two, a, b) = two_key_principal().await;
@@ -2113,7 +2127,9 @@ async fn s3_1_last_key_ends_with_a_naked_revoke_and_a_dead_principal_records_no_
     )
     .await
     .expect("control: a revoke with a second key left is accepted");
-    record(&mut two, &a, T + 2).expect("control: the surviving key still records actions");
+    record(&mut two, &a, T + 2)
+        .await
+        .expect("control: the surviving key still records actions");
 
     let g = kp();
     let mut p = genesis_of(
@@ -2122,7 +2138,9 @@ async fn s3_1_last_key_ends_with_a_naked_revoke_and_a_dead_principal_records_no_
         &[],
     )
     .await;
-    record(&mut p, &g, T).expect("control: the lone key records an action while alive");
+    record(&mut p, &g, T)
+        .await
+        .expect("control: the lone key records an action while alive");
     let before = snapshot(&p);
     let r = commit_one(
         &mut p,
@@ -2142,7 +2160,7 @@ async fn s3_1_last_key_ends_with_a_naked_revoke_and_a_dead_principal_records_no_
         .expect("a naked revoke of the only key");
     assert_eq!(p.lifecycle_state(), cyphr::lifecycle::LifecycleState::Dead);
     let before = snapshot(&p);
-    let r = record(&mut p, &g, T + 3);
+    let r = record(&mut p, &g, T + 3).await;
     assert!(r.is_err(), "a dead principal recorded an action: {r:?}");
     assert_eq!(before, snapshot(&p), "a refused action changed state");
 }

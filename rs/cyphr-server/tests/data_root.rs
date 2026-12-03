@@ -94,15 +94,14 @@ fn key_create(pool: &test_fixtures::Pool, target: &str, now: i64) -> Signed {
     tx
 }
 
-/// DR = MR(DT) over every action `p` holds (SPEC 4.8.1, 4.8.2), computed
-/// here from the actions themselves, tagged `alg:digest`.
-fn data_tree_id(p: &Principal) -> String {
-    let actions: Vec<&cyphr::Action> = p.actions().collect();
-    let dr = cyphr::compute_dr(&actions, None, &[HashAlg::Sha256])
+/// DR = MR(DT) over every action `p` holds (SPEC 4.8.1, 4.8.2), as the
+/// Data Tree names it, tagged `alg:digest`.
+async fn data_tree_id(p: &mut Principal) -> String {
+    p.begin_commit()
+        .data_tree_id()
+        .await
         .expect("DR")
-        .expect("DT holds an action");
-    let bytes = dr.0.get(HashAlg::Sha256).expect("SHA-256 variant");
-    format!("SHA-256:{}", Base64UrlUnpadded::encode_string(bytes))
+        .expect("DT holds an action")
 }
 
 /// The digest bytes of a tagged `SHA-256:<b64>` root.
@@ -118,13 +117,13 @@ fn sr_over(ar: &str, id: &str) -> Vec<u8> {
         cyphr::multihash::MultihashDigest::from_single(HashAlg::Sha256, sha256_bytes(t))
             .expect("digest")
     };
-    let sr = cyphr::semantic_tree::StateTree::build(
-        &cyphr::state::AuthRoot(root(ar)),
-        Some(&cyphr::state::DataRoot(root(id))),
-        &[HashAlg::Sha256],
-    )
-    .expect("SR");
-    sr.0.get(HashAlg::Sha256).expect("SHA-256 variant").to_vec()
+    // SPEC 3.7.2: SR = MR(AR, DR), AR first (a role order, not a sort).
+    let (ar, dr) = (root(ar), root(id));
+    let cells = [
+        ar.get(HashAlg::Sha256).expect("SHA-256 variant"),
+        dr.get(HashAlg::Sha256).expect("SHA-256 variant"),
+    ];
+    HashAlg::Sha256.hash_bytes(&cells.concat()).to_vec()
 }
 
 /// Record `actions` on `p`, apply `txs` as one commit signed by `golden`,
@@ -133,14 +132,15 @@ async fn bundle(
     p: &mut Principal,
     pool: &test_fixtures::Pool,
     actions: &[Signed],
-    txs: impl FnOnce(&Principal) -> Vec<Signed>,
+    txs: impl AsyncFnOnce(&mut Principal) -> Vec<Signed>,
     now: i64,
 ) -> WireBundle {
     for a in actions {
         p.verify_and_record_action(&a.pay, &a.sig, a.czd.clone())
+            .await
             .expect("action records");
     }
-    let txs = txs(p);
+    let txs = txs(p).await;
     let g = pool.get("golden").expect("golden");
     let mut scope = p.begin_commit();
     for tx in &txs {
@@ -210,7 +210,7 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
         &mut p,
         &pool,
         &[action(&pool, T + 1, "one")],
-        |_| vec![key_create(&pool, "key_a", T + 2)],
+        async |_| vec![key_create(&pool, "key_a", T + 2)],
         T + 2,
     )
     .await;
@@ -228,13 +228,14 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
     let unseen = action(&pool, T + 3, "never pushed");
     elsewhere
         .verify_and_record_action(&unseen.pay, &unseen.sig, unseen.czd.clone())
+        .await
         .expect("records");
-    let foreign = data_tree_id(&elsewhere);
+    let foreign = data_tree_id(&mut elsewhere).await;
     let signed = bundle(
         &mut p,
         &pool,
         &[],
-        |_| vec![ds_create(&pool, &foreign, T + 3)],
+        async |_| vec![ds_create(&pool, &foreign, T + 3)],
         T + 3,
     )
     .await;
@@ -259,8 +260,8 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
         &mut p,
         &pool,
         &[action(&pool, T + 4, "two")],
-        |p| {
-            own = data_tree_id(p);
+        async |p| {
+            own = data_tree_id(p).await;
             vec![ds_create(&pool, &own, T + 5)]
         },
         T + 5,

@@ -383,7 +383,9 @@ async fn data_action_on_deleted_principal_is_rejected() {
     let sig = vec![0u8; 64];
     let czd = coz::Czd::from_bytes(vec![0xD9; 32]);
 
-    let result = principal.verify_and_record_action(&pay_json, &sig, czd);
+    let result = principal
+        .verify_and_record_action(&pay_json, &sig, czd)
+        .await;
     assert!(matches!(result, Err(Error::AlreadyDeleted)));
 }
 

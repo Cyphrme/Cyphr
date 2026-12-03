@@ -1,8 +1,8 @@
-# SPEC: Third-Party Key-Inclusion Proof Portability
+# SPEC: Third-Party Key and Commit Inclusion
 
 <!--
   Implementation-domain design record closing issue #19's substance:
-  making key-inclusion proof verification portable to a third party
+  making key and commit inclusion verification portable to a third party
   that never owns or trusts the principal being checked. This document
   does NOT replace SPEC.md; it sits alongside `docs/specs/receipts.md`
   (the trust anchor this design consumes) without editing it.
@@ -15,165 +15,130 @@
 
 ## Domain
 
-**Problem Domain:** `Principal::verify_key_inclusion` (`rs/cyphr/src/principal/proofs.rs`)
-only serves a caller that already owns and trusts a live `Principal` --
-it reads its trusted roots from `self`. Issue #19 asks for the portable
-alternative: a third party holding only a server's pinned PG and a
-signed tip report can verify that a specific key was really included
-under a _foreign_ principal's Principal Root, without ever owning,
-replaying, or querying that principal directly.
+**Problem.** A thin client holding only a Principal Root (PR) it trusts by
+other means, such as a server's signed tip report, must be able to check
+that a key is a member of the principal, or that a commit is in the
+principal's log, from values alone: no `Principal`, no store, no tree, no
+query against the principal.
 
-**Target System:** `rs/cyphr/src/inclusion.rs`'s free function
-`verify_key_inclusion` (pre-existing, genuinely `Principal`-free); the
-one new accessor `Principal::sr_inclusion_proof`
-(`rs/cyphr/src/principal/proofs.rs`) that makes hop 4 of the proof chain
-reachable from outside the crate; and the end-to-end demonstration in
-`rs/cyphr-server/tests/inclusion_portability.rs`.
+**Target system.** Two free functions in `rs/cyphr/src/proof/inclusion.rs`,
+re-exported from the crate root, and the prover accessor that feeds the
+first:
 
-**Scope boundary:** This document covers exactly how a portable
-verifier assembles trusted roots from a signed tip report and proof
-hops, and rules on whether a server-side proof-serving HTTP endpoint
-ships now. It does not cover equivocation detection (a separate,
-concurrent design) or any new persistence, caching, or batching of
-proofs.
+| Item                                                          | Role                                                        |
+| :------------------------------------------------------------ | :---------------------------------------------------------- |
+| `Principal::key_opening(tmb, alg) -> KeyOpening` (async)      | prover: what the tip's stored trees disclose for one key    |
+| `verify_key_inclusion(key, pr, opening) -> Result<(), _>`     | verifier: the key is a leaf of the Key Tree under `pr`      |
+| `verify_transaction_inclusion(pr, size, index, commit, cert)` | verifier: `commit` is commit `index` of the log `pr` closes |
 
-## The 4-hop chain and what a portable verifier needs
+Each verifier takes a `Key` or a bundle, a `PrincipalRoot`, and the proof
+material. None takes a `Principal`, a store or a tree. They are tested that
+way: `rs/cyphr/tests/inclusion_portability.rs` and
+`rs/cyphr-server/tests/inclusion_portability.rs` drop the prover before
+verifying.
 
-`Principal::verify_key_inclusion` chains four inclusion proofs,
-top-down from a trusted Principal Root (PR):
+**Scope boundary.** How the trusted root is obtained is `docs/specs/receipts.md`'s
+concern. Equivocation detection and proof-serving endpoints are not
+covered (see the roadmap below).
 
-1. **Hop 1 (KT)** -- the target key's thumbprint is included in the Key
-   Root (KR).
-2. **Hop 2 (AR-node)** -- KR is included in the Auth Root (AR).
-3. **Hop 3 (SR-node)** -- AR is included in the State Root (SR).
-4. **Hop 4 (PT)** -- SR is included in the Principal Root (PR).
+## An opening is the disclosed children, level by level
 
-Each hop is a self-contained `polydigest::LeafProof`, checked against
-its own level's root, with a bridge check binding hop `i`'s proven leaf
-value to hop `i-1`'s root (`NodePath::verify`,
-`rs/cyphr/src/principal/proofs.rs`). All four hops and roots are generatable
-from public APIs: `Principal::active_algs`/`active_keys`/`data_root`
-feed `KeyTree`/`AuthTree`/`StateTree::build_tree` for hops 1-3 (all
-`pub`), and the new `Principal::sr_inclusion_proof` accessor gives hop
-4 without requiring the crate-internal `Principal.pt` field or the
-non-portable `NodePath` type.
+A state tree is an eml keyed tree (`canonical-kt`). Its opening for a member,
+`Tree::opening(store, key, alg)`, is the digest lists along the member's path
+in one hash family, bucket first and the root node last. Each list is one
+node's children, exactly as `eml::nary_mr` folds them.
 
-Implemented by `sr_inclusion_proof` and `key_inclusion_proof` in
-`rs/cyphr/src/principal.rs`, `verify_key_inclusion` in
-`rs/cyphr/src/inclusion.rs`, and exercised by
-`rs/cyphr-server/tests/inclusion_portability.rs`.
+The verifier needs `eml::nary_mr` and the family's hasher, and takes no
+shape, no index and no intermediate digest from the prover:
 
-## `[portability-r-kr-derivation]` Ruling: KR is derived, not trusted directly
+1. it computes the member's leaf digest from the typed member (a key's
+   thumbprint in its own family, the family's hash of it in any other,
+   SPEC 14.2);
+2. that digest is a child in the first list; it folds the list;
+3. each fold is a child in the next list; it folds that;
+4. the last fold equals the root it trusts.
 
-`docs/specs/receipts.md`'s signed tip report carries `roots{pr, sr, ar,
-cr}` -- there is no `kr` claim. A portable verifier therefore cannot
-read a trusted KR straight from the tip report the way it can read AR,
-SR, and PR.
+### The key opening
 
-This is **not a gap**: `roots[0]` (KR) is derived as `hops[1].leaf_hash`
-instead of read from an independent source. This is cryptographically
-sound because `verify_key_inclusion`'s bridge-and-hop-verify loop
-checks hop 1 (the KT proof) against `roots[0]`, but hop 2 (the AR-node
-proof) is _itself_ checked against `roots[1]` (AR) -- which IS an
-independently-trusted tip claim. An attacker cannot substitute a forged
-KR at `roots[0]` without also forging a valid Merkle proof for hop 2
-against the real, tip-attested AR, which is infeasible under the same
-collision-resistance assumption every other hop already relies on. Only
-the outermost root in a chained inclusion proof needs independent
-authentication; every interior root is transitively authenticated by
-the hop that proves it sits under the next level up. AR, SR, and PR
-happen to also be available directly from the tip report's claims, so
-in practice only KR needs this derivation.
+The prover reads `Tree::opening` from the tip's stored trees: it needs the
+principal to be the tip of its store, and builds no tree for any other state.
 
-Exercised by `rs/cyphr-server/tests/inclusion_portability.rs`'s
-`third_party_verify_key_inclusion` and
-`third_party_rejects_tampered_ar_node_hop` (flips hop 2's leaf, leaving
-hop 1's identity binding genuine, and confirms rejection -- exercising
-exactly this ruling's argument: hop 1's proof no longer matches the
-now-forged derived KR, and hop 2's own proof no longer matches the
-tip-attested AR).
+`KeyOpening` is for one family, labelled once (`alg`). The digests are raw
+bytes of that family's width.
 
-## `[portability-r-endpoint-deferred]` Ruling: no new HTTP endpoint ships here
+| Part | What it holds                                        | How the verifier uses it                                    |
+| :--- | :--------------------------------------------------- | :---------------------------------------------------------- |
+| `kt` | the Key Tree opening of the thumbprint, bucket first | steps 1 to 3, by containment; the last fold is KR           |
+| `at` | the Auth Tree root's children                        | child 0 equals KR; the fold is AR                           |
+| `st` | the State Tree root's children                       | child 0 equals AR; the fold is SR                           |
+| `pt` | the Principal Tree root's children                   | child 0 equals SR; the fold equals the trusted PR's variant |
 
-A server-side proof-serving read handler (e.g. `GET
-/proof/key-inclusion?pg=<pg>&tmb=<b64ut>&alg=<name>`, returning an
-unsigned envelope carrying the 4 hops) was considered and is
-**deferred**, not shipped, for three reasons:
+A role cell is a child of its tree's root at every size: role keys are one
+byte (AT `0x00` KR; ST `0x00` AR, `0x01` DR; PT `0x00` SR, `0x01` CR; nonces
+under `0x02`), so up to 256 entries the root is one bucket of every entry,
+and past 256 a role key is alone under its byte and is promoted. So the
+position of KR, AR and SR is fixed by the protocol, not given by the prover,
+and a role cell at any other position is refused.
 
-1. **Not actually thin.** Materializing an arbitrary caller-named
-   principal from the server's own storage requires
-   `StorageEngine::load_principal(principal_id, genesis)`
-   (`rs/cyphr-storage/src/engine/mod.rs`), which takes an explicit
-   `Genesis` (the principal's original implicit key or explicit key
-   set) as an input the handler does not yet have a public way to
-   determine for an arbitrary `pr` -- unlike `/patch`, which serves raw
-   chain data without needing to replay it. Wiring that lookup is new
-   production surface, not a one-line addition to `routes.rs`.
-2. **Out of this design's declared floor.** Its non-goals
-   explicitly bar "proof caching, batching, or any performance
-   machinery -- one proof, one verification, demonstrated." A
-   production endpoint invites exactly those follow-on concerns
-   (rate-limiting an arbitrary-`tmb` lookup, response caching,
-   algorithm-selection validation) that a single demonstration e2e is
-   not the right vehicle to settle.
-3. **Not required to close #19's substance.** The delegated prover role
-   ("anyone holding the chain -- e.g. the principal's owner or the
-   server") is satisfied by
-   `rs/cyphr-server/tests/inclusion_portability.rs`'s prover phase
-   without any new server route: the free function
-   `cyphr::verify_key_inclusion` is already fully portable, and the
-   e2e already proves a verifier holding only the tip report and hops
-   can use it. An HTTP endpoint would only change _who generates the
-   hops_, not whether the verification itself is portable.
+KR needs no independent source: it is the fold of the last `kt` list, and
+the chain `at`, `st`, `pt` binds it to the one root that is trusted. Only
+the outermost root of the chain needs independent authentication.
 
-**Follow-up shape**, for whoever picks this up: `GET
-/proof/key-inclusion?pg=<pg>&tmb=<b64ut>&alg=<name>` inside
-`routes.rs`, returning `Envelope::unsigned` (no attestation claim is
-needed -- the hops are self-verifying against a tip report the caller
-fetches separately) carrying `{hops: [LeafProof; 4], tmb, alg}`. It
-needs a way to resolve `Genesis` for an arbitrary `pr` first (the real
-missing piece per reason 1 above); the hop-generation logic itself is a
-direct lift of the prover phase in
-`rs/cyphr-server/tests/inclusion_portability.rs`, which demonstrates
-the alternative (no endpoint) path in full.
+**Bounds**, checked before any hashing: a list holds 1 to 257 digests, each
+the family's width; `kt` holds 1 to 256 lists. Out of bounds is
+`ProofError::Malformed`; an opening that does not fold, or whose family the
+trusted root has no variant of, is `ProofError::Refuted`.
 
-## Maintenance risk: prover-side hop 1-3 reconstruction duplicates internal ordering
+**What is proved.** That the thumbprint is a leaf of the Key Tree under
+`pr`. A revoked key stays a leaf (SPEC 6.4) and its opening verifies; a
+deleted key is removed from the tree, so `key_opening` returns
+`Error::UnknownKey` and an opening taken before the deletion is refused
+against a later root. A Key Tree nonce of equal bytes would satisfy the
+same fold; this is membership of a leaf, not "an active key".
 
-The prover phase in `rs/cyphr-server/tests/inclusion_portability.rs`
-rebuilds hops 1-3 by calling `KeyTree`/`AuthTree`/`StateTree::build_tree`
-directly against a `Principal`'s `active_algs`/`active_keys`/`data_root`
--- the same sequence `Principal::key_inclusion_proof`
-(`rs/cyphr/src/principal.rs`) runs internally, including KT's lexical
-thumbprint sort. This is not accidental duplication within this test;
-it is the only way to generate a portable proof today, since
-`key_inclusion_proof` itself is `pub(crate)` and returns the
-non-portable `NodePath` type.
+A list of one digest and that digest repeated fold alike (SPEC 3.7: equal
+digests collapse), so that single pair of lists is not distinguishable by
+the fold and is not an edit of what the list says.
 
-The risk: if `KeyTree::build_tree`'s internal sort order, or the
-KT/AR-node/SR-node construction sequence, ever changes, every external
-caller reconstructing hops this way (this test, and any future
-prover-side code following the same pattern) silently diverges from
-what `key_inclusion_proof` produces, with no compiler or type-level
-signal -- only a proof that fails to verify.
+## The certificate's Principal Tree opening
 
-**Signpost for resolution:** a future, genuinely public "full-chain hop
-generation" API on `Principal` -- e.g. `Principal::key_inclusion_hops(&self,
-alg, tmb) -> Result<[LeafProof; 4]>`, mirroring `key_inclusion_proof`'s
-body but returning the portable `Vec<LeafProof>` shape instead of the
-crate-internal `NodePath` -- would let a prover call one function
-instead of re-deriving the KT/AR-node/SR-node sequence, closing this
-risk without widening any other crate-internal surface. This design did
-not add that API because the scoped work here was limited to
-exactly one accessor (`sr_inclusion_proof`, hop 4 only); a full-chain
-generator is a larger, separately-justified addition.
+A commit's inclusion is shown by a certificate (`proof::Certificate`,
+`proof::verify`), whose every proof is `PR` -(open)-> `CR` -(hop)\*-> terminal.
+The opening of `PR` carries the Principal Tree root's children, labelled
+once per family by its Coz name:
 
-Exercised by `build_fixture`'s hop 1-3 reconstruction in
-`rs/cyphr-server/tests/inclusion_portability.rs`, which mirrors
-`key_inclusion_proof`'s internal sequence in `rs/cyphr/src/principal.rs`.
+```text
+"pt_children": { "<family>": [bytes] }   // SR at child 0, CR at child 1, then PR nonces
+```
+
+It appears in `top`, in `base` (extensions) and in each stitch's opening
+(the Principal Tree at the commit before the stitch). The verifier requires
+at least two digests and at most 257, each the family's width, and not one digest repeated (it collapses under SPEC 3.7, so it would stand for a single node); folds each
+list with `nary_mr`; and requires the fold to equal the pinned PR's variant
+in that family. A family the pinned PR does not carry is refused, and a
+family it carries that the certificate omits is refused. The Commit Root's
+variants are child 1. No cell payload, no key and no tree built by the
+verifier are involved; a PR nonce is not visible as a nonce at all, and past
+256 nonces they are one digest.
+
+`verify_transaction_inclusion` is `proof::verify` pinned at `Root { size, pr }`
+with a `Member` claim: one verifier per claim, with no second copy of its
+fold. The log half (the commit's transaction root as the leaf at `index`) is
+`proof::verify`'s, unchanged.
+
+## `[portability-r-endpoint-deferred]` Ruling: no key-opening HTTP endpoint
+
+`GET /proof` serves commit certificates. A route serving key openings was
+considered and is deferred: materialising an arbitrary caller-named principal
+needs the genesis the handler has no public way to determine for an arbitrary
+`pr`, and an endpoint invites caching, batching and rate-limit concerns this
+design does not settle. The delegated prover role (the principal's owner or
+the server holding the chain) is satisfied by `key_opening`; an endpoint would
+only change who generates the opening, not whether verifying it is portable.
+An opening is self-verifying against a tip report the caller fetches
+separately, so such a route could return it unsigned.
 
 ## Roadmap: not built here
 
-Equivocation detection is a separate, concurrent design
-(`docs/specs/receipts.md`'s roadmap section). A server-side
-proof-serving endpoint is deferred per
-`[portability-r-endpoint-deferred]` above.
+Equivocation detection is a separate design (`docs/specs/receipts.md`'s
+roadmap). A key-opening endpoint is deferred per the ruling above.

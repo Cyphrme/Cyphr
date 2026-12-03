@@ -25,7 +25,10 @@ async fn record_with(action_now: Option<i64>) -> Record {
     let (g, k1) = (kp(), kp());
     let pg = g.pg();
     let mut chain = Chain::new(&g).await;
-    let action = action_now.map(|now| chain.action("cyphr.me/comment/create", now));
+    let action = match action_now {
+        Some(now) => Some(chain.action("cyphr.me/comment/create", now).await),
+        None => None,
+    };
     let mut second = Vec::new();
     second.extend(action);
     second.extend(chain.commit(&k1, T0 + 100).await);

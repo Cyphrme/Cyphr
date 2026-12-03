@@ -15,8 +15,8 @@ expected. CI does not build Go until it is revived.
 ## What an agent must know
 
 - **Do not "fix" parity here.** go/ predates the EML/EMT refactor
-  (frozen ~2026-05-27) and has no counterpart to `principal_tree`,
-  `semantic_tree`, or the storage engine. Divergence is expected and
+  (frozen ~2026-05-27) and has no counterpart to the state trees
+  (`rs/cyphr/src/state_trees.rs`) or the storage engine. Divergence is expected and
   known, not a finding.
 - **Red golden tests are expected.** `go test ./go/...` fails most
   digest-checked golden categories against the Rust-canonical corpus

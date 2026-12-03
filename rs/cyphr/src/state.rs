@@ -7,10 +7,6 @@
 use std::collections::BTreeMap;
 
 use coz::Czd;
-// `Thumbprint` is only referenced by test-support-only oracle functions
-// (compute_kr, derive_auth_state) and unit tests below.
-#[cfg(test)]
-use coz::Thumbprint;
 
 use crate::multihash::MultihashDigest;
 
@@ -518,75 +514,6 @@ pub(crate) fn hash_bytes(alg: HashAlg, data: &[u8]) -> Vec<u8> {
     alg.hash_bytes(data)
 }
 
-// ============================================================================
-// State computation functions
-// ============================================================================
-
-/// Compute Key State (SPEC §7.2).
-///
-/// - Single key, no nonce: KS = tmb (implicit promotion to single-variant multihash)
-/// - Otherwise: KS = H(sort(tmb₀, tmb₁, nonce?, ...)) for each algorithm
-///
-/// The `algs` slice specifies which hash algorithms to include in the multihash.
-/// For single-algorithm keysets, pass a single-element slice.
-///
-/// This is an independent oracle over the same formula
-/// [`crate::semantic_tree::KeyTree`] (a `polydigest::EpochTree`, k=256, one
-/// leaf per active key thumbprint, lexically sorted) computes structurally,
-/// so the two independently-written implementations can be cross-checked
-/// against each other. The two agree byte-for-byte for single-hash-algorithm
-/// keysets; for mixed-hash-algorithm keysets `KeyTree` additionally converts
-/// each non-native thumbprint to its target algorithm's canonical digest
-/// (the same `hash_bytes` conversion [`compute_dr`] applies to czd content)
-/// before folding, which this function does not do — see
-/// `semantic_tree`'s `oracle_kr_*` differential tests for the exact,
-/// predicted divergence. `Principal`'s actual KR is produced by the tree
-/// itself, never by this function.
-///
-/// # Errors
-///
-/// Returns `NoActiveKeys` if `algs` is empty.
-#[cfg(test)]
-pub(crate) fn compute_kr(
-    thumbprints: &[&Thumbprint],
-    nonce: Option<&[u8]>,
-    algs: &[HashAlg],
-) -> crate::error::Result<KeyRoot> {
-    use std::collections::BTreeMap;
-
-    use crate::multihash::MultihashDigest;
-
-    if algs.is_empty() {
-        return Err(crate::error::Error::NoActiveKeys);
-    }
-
-    // Implicit promotion: single key, no nonce
-    // The thumbprint becomes the single-variant multihash
-    if thumbprints.len() == 1 && nonce.is_none() {
-        // Use the first algorithm for the promoted thumbprint
-        let alg = algs[0];
-        return Ok(KeyRoot(MultihashDigest::from_single(
-            alg,
-            thumbprints[0].as_bytes().to_vec(),
-        )?));
-    }
-
-    // Collect components
-    let mut components: Vec<&[u8]> = thumbprints.iter().map(|t| t.as_bytes()).collect();
-    if let Some(n) = nonce {
-        components.push(n);
-    }
-
-    // Compute hash for each algorithm variant
-    let mut variants = BTreeMap::new();
-    for &alg in algs {
-        let digest = hash_sorted_concat_bytes(alg, &components);
-        variants.insert(alg, digest.into_boxed_slice());
-    }
-
-    Ok(KeyRoot(MultihashDigest::new(variants)?))
-}
-
 /// A czd tagged with its source hash algorithm.
 ///
 /// Used for cross-algorithm state computation where czds from different
@@ -610,228 +537,26 @@ impl<'a> TaggedCzd<'a> {
     /// If source and target algorithms match, returns the raw bytes.
     /// Otherwise, re-hashes the czd bytes with the target algorithm.
     pub fn convert_to(&self, target: HashAlg) -> Vec<u8> {
-        if self.alg == target {
-            // Same algorithm: use raw bytes
-            self.czd.as_bytes().to_vec()
-        } else {
-            // Different algorithm: re-hash (SPEC §14.2 conversion)
-            hash_bytes(target, self.czd.as_bytes())
-        }
+        crate::state_trees::leaf_digest(self.czd.as_bytes(), self.alg, target)
     }
 }
 
-/// Compute Auth Root — SPEC §3.7.
-///
-/// `AR = MR(KR, RR?, embedding?)` — authentication state derived from keyset.
-///
-/// - Only KR, no nonce/embedding: AR = KR (implicit promotion)
-/// - Otherwise: AR = H(sort(KR, RR?, nonce?, embedding?))
-///
-/// `embedding` is reserved for future use; pass `None`.
-///
-/// This is an independent oracle over the same formula
-/// [`crate::semantic_tree::AuthTree`] (a `polydigest::EpochTree`, k=2, cell
-/// 0 = KT's root, cell 1 = RT's root) computes structurally, so the two
-/// independently-written implementations can be cross-checked against each
-/// other. RT is never implemented today, so `AuthTree`'s cell 1 is always
-/// absent and it always promotes from KT alone — the two agree
-/// byte-for-byte unconditionally. `Principal`'s actual AR is produced by
-/// the tree itself, never by this function.
-///
-/// # Errors
-///
-/// Returns `EmptyMultihash` if the KeyRoot contains no variants.
-#[cfg(test)]
-pub(crate) fn compute_ar(
-    ks: &KeyRoot,
-    // rs: Option<&RuleRoot>,  // Level 5, not yet implemented
-    nonce: Option<&[u8]>,
-    embedding: Option<&[u8]>,
-    algs: &[HashAlg],
-) -> crate::error::Result<AuthRoot> {
-    // Implicit promotion: only KR, no nonce, no embedding
-    if nonce.is_none() && embedding.is_none() {
-        return Ok(AuthRoot(ks.0.clone()));
-    }
-
-    // Compute hash for each algorithm variant
-    let mut variants = BTreeMap::new();
-    for &alg in algs {
-        let kr_bytes = ks.0.get_or_err(alg)?;
-
-        // Collect non-nil components
-        let mut components: Vec<&[u8]> = vec![kr_bytes];
-        // TODO: Level 5 — add RR component here when RuleRoot is implemented
-        if let Some(n) = nonce {
-            components.push(n);
-        }
-        if let Some(e) = embedding {
-            components.push(e);
-        }
-
-        let digest = hash_sorted_concat_bytes(alg, &components);
-        variants.insert(alg, digest.into_boxed_slice());
-    }
-
-    Ok(AuthRoot(MultihashDigest::new(variants)?))
-}
-
-/// Compute State Root — SPEC §3.7.2.
-///
-/// `SR = MR(AR, DR?, embedding?)` — principal state tree root.
-///
-/// - If ds is None and no embedding: SR promotes from AR
-/// - Otherwise: SR = H(sort(AR, DR?, embedding?)) for each algorithm
-///
-/// `embedding` is reserved for future use; pass `None`.
-///
-/// This is an independent oracle over the same formula
-/// [`crate::semantic_tree::StateTree`] (a `polydigest::EpochTree`, k=2, cell
-/// 0 = AR-node's root, cell 1 = DR) computes structurally, so the two
-/// independently-written implementations can be cross-checked against each
-/// other. They agree byte-for-byte whenever `ds` is absent (promotion, the
-/// common case). When `ds` is present, this function sorts `AR`/`DR`
-/// lexically before concatenating, while `StateTree` concatenates them
-/// positionally (`AR ∥ DR`, its fixed cell order) — the two diverge exactly
-/// when `DR`'s bytes lexically precede `AR`'s; see `semantic_tree`'s
-/// `oracle_ar_sr_*` differential tests for the predicted-divergence proof.
-/// `Principal`'s actual SR is produced by the tree itself, never by this
-/// function.
-///
-/// # Errors
-///
-/// Returns `EmptyMultihash` if AuthRoot contains no variants.
-#[cfg(test)]
-pub(crate) fn compute_sr(
-    auth_root: &AuthRoot,
-    ds: Option<&DataRoot>,
-    embedding: Option<&[u8]>,
-    algs: &[HashAlg],
-) -> crate::error::Result<StateRoot> {
-    // Implicit promotion: no DS, no embedding → SR = AR
-    if ds.is_none() && embedding.is_none() {
-        return Ok(StateRoot(auth_root.0.clone()));
-    }
-
-    // Compute hash for each algorithm variant
-    let mut variants = BTreeMap::new();
-    for &alg in algs {
-        let ar_bytes = auth_root.0.get_or_err(alg)?;
-
-        let mut components: Vec<&[u8]> = vec![ar_bytes];
-        if let Some(d) = ds {
-            components.push(d.0.get_or_err(alg)?);
-        }
-        if let Some(e) = embedding {
-            components.push(e);
-        }
-        let digest = hash_sorted_concat_bytes(alg, &components);
-        variants.insert(alg, digest.into_boxed_slice());
-    }
-
-    Ok(StateRoot(MultihashDigest::new(variants)?))
-}
-
-/// Compute Data State (SPEC §7.4).
-///
-/// - No actions, no nonce: DS = None
-/// - Single action, no nonce: DS = czd (implicit promotion)
-/// - Otherwise: DS = H(sort(czd₀, czd₁, nonce?, ...))
-///
-/// Each component is converted to every target algorithm from the
-/// algorithm it is in (an action's signing key's, a nonce's label), never
-/// from one guessed from its width.
-pub fn compute_dr(
-    actions: &[&crate::action::Action],
-    nonce: Option<&TaggedDigest>,
-    algs: &[HashAlg],
-) -> crate::error::Result<Option<DataRoot>> {
-    use std::collections::BTreeMap;
-
-    use crate::multihash::MultihashDigest;
-
-    if actions.is_empty() && nonce.is_none() {
-        return Ok(None);
-    }
-
-    // Implicit promotion: single action, no nonce.
-    // Convert the action's single-algorithm czd to all target algorithms.
-    if actions.len() == 1 && nonce.is_none() {
-        let tagged = TaggedCzd::new(actions[0].czd(), actions[0].hash_alg());
-        let mut variants = BTreeMap::new();
-        for &target_alg in algs {
-            let converted = tagged.convert_to(target_alg);
-            variants.insert(target_alg, converted.into_boxed_slice());
-        }
-        let mh = MultihashDigest::new(variants)?;
-        return Ok(Some(DataRoot(mh)));
-    }
-
-    // Sort components: actions by now then czd, non-actions by digest bytes
-    struct DrComponent<'a> {
-        bytes: &'a [u8],
-        alg: HashAlg,
-        now: i64,
-    }
-
-    let mut components = Vec::new();
-    for a in actions {
-        components.push(DrComponent {
-            bytes: a.czd().as_bytes(),
-            alg: a.hash_alg(),
-            now: a.now(),
-        });
-    }
-    if let Some(n) = nonce {
-        components.push(DrComponent {
-            bytes: n.as_bytes(),
-            alg: n.alg(),
-            now: i64::MAX,
-        });
-    }
-    components.sort_by(|a, b| match a.now.cmp(&b.now) {
-        std::cmp::Ordering::Equal => a.bytes.cmp(b.bytes),
-        other => other,
-    });
-
-    let mut variants = BTreeMap::new();
-    for &alg in algs {
-        // Convert components to the target algorithm
-        let mut converted_components = Vec::new();
-        for comp in &components {
-            if comp.alg == alg {
-                converted_components.push(comp.bytes.to_vec());
-            } else {
-                converted_components.push(hash_bytes(alg, comp.bytes));
-            }
-        }
-
-        let refs: Vec<&[u8]> = converted_components.iter().map(|v| v.as_slice()).collect();
-        let bytes = hash_concat_bytes(alg, &refs);
-        variants.insert(alg, digest_into_boxed_slice(bytes));
-    }
-
-    let mh = MultihashDigest::new(variants)?;
-    Ok(Some(DataRoot(mh)))
-}
-
-fn digest_into_boxed_slice(v: Vec<u8>) -> Box<[u8]> {
-    v.into_boxed_slice()
-}
+// ============================================================================
+// State computation functions
+// ============================================================================
 
 /// Compute Principal Root — SPEC §3.7.1.
 ///
 /// `PR = MR(SR, CR?)` — top-level state.
 /// If CR is None (Levels 1-3), PR = SR (implicit promotion).
 ///
-/// This is an independent oracle over the same formula the real
-/// `PrincipalTree` (a `polydigest::EpochTree`, k=2, cell 0 = SR, cell 1 = CR)
-/// computes structurally: positional (never lexically sorted) concatenation,
-/// matching the tree's fixed cell order, so the two independently-written
-/// implementations can be cross-checked against each other (see
-/// `cyphr-storage/tests/e2e.rs`'s multihash-coherence recomputation).
-/// `Principal`'s actual PR is produced by the tree itself
-/// (`EpochTree::root(alg_id)`), never by this function.
+/// This is an independent oracle over the same formula the Principal Tree
+/// (see [`crate::state_trees`]; cell 0 = SR, cell 1 = CR) computes: positional
+/// (never lexically sorted) concatenation, matching the tree's fixed cell
+/// order, so the two independently-written implementations can be
+/// cross-checked against each other (see `cyphr-storage/tests/e2e.rs`'s
+/// multihash-coherence recomputation). `Principal`'s actual PR is read from
+/// the trees, never produced by this function.
 ///
 /// # Errors
 ///
@@ -861,31 +586,6 @@ pub fn compute_pr(
 }
 
 // ============================================================================
-// Composite derivation helpers
-// ============================================================================
-
-/// Compute KR → AR → SR from a set of thumbprints and an optional DataRoot,
-/// chaining the three oracle functions above.
-///
-/// An oracle-of-oracles: the differential-test counterpart of
-/// [`crate::semantic_tree::derive_state_roots`], which is what every
-/// production call site actually uses. No production code calls this
-/// function anymore — it exists purely so oracle tests can get the full
-/// KR/AR/SR chain from the old formulas in one call, mirroring
-/// `derive_state_roots`'s exact signature.
-#[cfg(test)]
-pub(crate) fn derive_auth_state(
-    thumbprints: &[&Thumbprint],
-    dr: Option<&DataRoot>,
-    algs: &[HashAlg],
-) -> crate::error::Result<(KeyRoot, AuthRoot, StateRoot)> {
-    let kr = compute_kr(thumbprints, None, algs)?;
-    let ar = compute_ar(&kr, None, None, algs)?;
-    let sr = compute_sr(&ar, dr, None, algs)?;
-    Ok((kr, ar, sr))
-}
-
-// ============================================================================
 // Tests
 // ============================================================================
 
@@ -910,38 +610,6 @@ mod tests {
         ));
         let pg = PrincipalGenesis::from_digest(HashAlg::Sha512, vec![0xAA; 64]).unwrap();
         assert_eq!(pg.0.algorithms().collect::<Vec<_>>(), [HashAlg::Sha512]);
-    }
-
-    #[test]
-    fn cross_algorithm_promotion_dr() {
-        let czd = Czd::from_bytes(vec![10; 32]); // SHA-256 size
-        let active_algs = [HashAlg::Sha256, HashAlg::Sha384];
-        let action = crate::action::Action::new(
-            "cyphr.me/comment/create".to_string(),
-            Thumbprint::from_bytes(vec![1; 32]),
-            1000,
-            czd.clone(),
-            HashAlg::Sha256,
-            coz::CozJson {
-                pay: serde_json::Value::Null,
-                sig: vec![],
-            },
-        );
-
-        // 1. DR promotion test
-        let dr = compute_dr(&[&action], None, &active_algs).unwrap().unwrap();
-        assert!(dr.0.contains(HashAlg::Sha256));
-        assert!(dr.0.contains(HashAlg::Sha384));
-
-        let dr_sha256 = dr.0.get(HashAlg::Sha256).unwrap();
-        let dr_sha384 = dr.0.get(HashAlg::Sha384).unwrap();
-
-        assert_eq!(dr_sha256, czd.as_bytes());
-        // For Sha384, it should be the converted (re-hashed) version
-        assert_eq!(
-            dr_sha384,
-            hash_bytes(HashAlg::Sha384, czd.as_bytes()).as_slice()
-        );
     }
 
     // ========================================================================

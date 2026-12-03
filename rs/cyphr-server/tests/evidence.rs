@@ -569,7 +569,7 @@ async fn nonce_genesis(g: &Kp, nonce: u8, now: i64) -> (cyphr::Principal, cyphr:
     scope
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("nonce/create");
-    let pg = scope.genesis_id().expect("PG");
+    let pg = scope.genesis_id().await.expect("PG");
     scope
         .create_principal(&signer, now, "cyphr.me")
         .await

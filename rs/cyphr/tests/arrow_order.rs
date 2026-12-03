@@ -92,7 +92,10 @@ impl Setup {
 /// The byte order of the three components is whatever the digests give,
 /// so `attempt` varies `now` to draw a fresh commit until a test finds
 /// the order it needs.
-async fn pending_commit<R>(attempt: i64, f: impl FnOnce(&Setup, cyphr::CommitScope<'_>) -> R) -> R {
+async fn pending_commit<R>(
+    attempt: i64,
+    f: impl AsyncFnOnce(&Setup, cyphr::CommitScope<'_>) -> R,
+) -> R {
     let (golden, key_a) = (kp("golden"), kp("key_a"));
     let mut p = Principal::implicit(key_of(&golden)).await.expect("open");
     p.commit_genesis(&signer(&golden), &[], NOW + attempt, AUTHORITY)
@@ -120,15 +123,23 @@ async fn pending_commit<R>(attempt: i64, f: impl FnOnce(&Setup, cyphr::CommitSco
     scope
         .verify_and_apply(&v, &sig, czd, Some(key_of(&key_a)))
         .expect("apply key/create");
-    f(&setup, scope)
+    f(&setup, scope).await
 }
 
 /// Draw commits until `want` holds of the component order, then run `f`
 /// on it. Each draw is one of six orders, so a miss in 256 is not a
 /// flake but a broken draw.
-async fn commit_where(want: fn(&Setup) -> bool, f: impl Fn(&Setup, cyphr::CommitScope<'_>)) {
+async fn commit_where(want: fn(&Setup) -> bool, f: impl AsyncFn(&Setup, cyphr::CommitScope<'_>)) {
     for attempt in 0..256 {
-        let ran = pending_commit(attempt, |s, scope| want(s).then(|| f(s, scope)).is_some()).await;
+        let ran = pending_commit(attempt, async |s, scope| {
+            if want(s) {
+                f(s, scope).await;
+                true
+            } else {
+                false
+            }
+        })
+        .await;
         if ran {
             return;
         }
@@ -143,13 +154,13 @@ async fn commit_where(want: fn(&Setup) -> bool, f: impl Fn(&Setup, cyphr::Commit
 async fn arrow_is_defined_order_not_sorted() {
     commit_where(
         |s| s.defined() != s.sorted(),
-        |s, scope| {
+        async |s, mut scope| {
             assert!(
-                scope.matches_arrow(&s.defined()),
+                scope.matches_arrow(&s.defined()).await,
                 "H(pre || fwd || TMR) is the arrow"
             );
             assert!(
-                !scope.matches_arrow(&s.sorted()),
+                !scope.matches_arrow(&s.sorted()).await,
                 "the sorted-component arrow must not verify"
             );
         },
@@ -165,14 +176,14 @@ async fn arrow_is_defined_order_not_sorted() {
 async fn swapped_pre_and_fwd_is_refused() {
     commit_where(
         |s| s.sorted() == s.pre_fwd_swapped(),
-        |s, scope| {
+        async |s, mut scope| {
             assert_ne!(s.defined(), s.pre_fwd_swapped(), "the preimage binds roles");
             assert!(
-                !scope.matches_arrow(&s.pre_fwd_swapped()),
+                !scope.matches_arrow(&s.pre_fwd_swapped()).await,
                 "an arrow computed with pre and fwd swapped must be refused"
             );
             assert!(
-                scope.matches_arrow(&s.defined()),
+                scope.matches_arrow(&s.defined()).await,
                 "control: the defined arrow"
             );
         },

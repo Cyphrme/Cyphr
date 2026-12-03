@@ -53,6 +53,7 @@ async fn held_action_resubmitted_after_same_second_replace_is_ignored() {
                "typ": "cyphr.me/cyphr/data/x"}),
     );
     p.verify_and_record_action(&apay, &asig, aczd.clone())
+        .await
         .expect("first inclusion");
 
     // g replaces itself by k2 in a commit dated the same second.
@@ -75,5 +76,6 @@ async fn held_action_resubmitted_after_same_second_replace_is_ignored() {
         .expect("finalize");
 
     p.verify_and_record_action(&apay, &asig, aczd)
+        .await
         .expect("a held action is ignored when presented again (SPEC 7.6)");
 }

@@ -140,6 +140,7 @@ impl Chain {
         }));
         self.shadow
             .verify_and_record_action(&pay, &sig, czd)
+            .await
             .expect("action records");
         let wire = serde_json::to_vec(&serde_json::json!({
             "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
@@ -147,7 +148,11 @@ impl Chain {
         }))
         .expect("action coz");
         let mut scope = self.shadow.begin_commit();
-        let dr = scope.data_tree_id().expect("dr").expect("a data action");
+        let dr = scope
+            .data_tree_id()
+            .await
+            .expect("dr")
+            .expect("a data action");
         let (pay, sig, czd) = sign(serde_json::json!({
             "alg": s.alg, "id": dr, "now": now + 1, "tmb": s.tmb.to_b64(),
             "typ": format!("cyphr.me/{}", cyphr::parsed_coz::typ::DS_CREATE),

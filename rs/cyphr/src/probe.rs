@@ -13,6 +13,7 @@ thread_local! {
     static SIGNATURES_CHECKED: Cell<u64> = const { Cell::new(0) };
     static HASHES: Cell<u64> = const { Cell::new(0) };
     static COMMITS_READ: Cell<u64> = const { Cell::new(0) };
+    static REBUILDS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Held actions copied by a clone of one (a state clone copies only the
@@ -47,6 +48,16 @@ pub fn hashes() -> u64 {
 /// what a scan of history costs.
 pub fn commits_read() -> u64 {
     COMMITS_READ.with(Cell::get)
+}
+
+/// State trees replaced wholesale from a state's entries (`Tree::rebuild`):
+/// what a load costs when the stored trees are not the state's.
+pub fn rebuilds() -> u64 {
+    REBUILDS.with(Cell::get)
+}
+
+pub(crate) fn rebuilt() {
+    REBUILDS.with(|c| c.set(c.get() + 1));
 }
 
 pub(crate) fn hashed() {

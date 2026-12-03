@@ -103,6 +103,7 @@ async fn data_commit(p: &mut cyphr::Principal, msg: &str, now: i64) -> (Vec<u8>,
     let (pay, sig, czd) =
         golden_signs(serde_json::json!({"msg": msg, "now": now, "typ": "cyphr.me/comment/create"}));
     p.verify_and_record_action(&pay, &sig, czd)
+        .await
         .expect("records");
     let action = serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
@@ -112,6 +113,7 @@ async fn data_commit(p: &mut cyphr::Principal, msg: &str, now: i64) -> (Vec<u8>,
     let dr = p
         .begin_commit()
         .data_tree_id()
+        .await
         .expect("DR")
         .expect("DT holds an action");
     let bundle = commit(p, "cyphr.me/cyphr/ds/create", &dr, None, now + 1).await;

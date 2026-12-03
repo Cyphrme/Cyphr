@@ -82,10 +82,16 @@ async fn data_commit(p: &mut Principal, by: &Kp, now: i64) {
     let v = serde_json::to_vec(&pay).expect("serialize pay");
     let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
-    p.verify_and_record_action(&v, &sig, czd).expect("record");
+    p.verify_and_record_action(&v, &sig, czd)
+        .await
+        .expect("record");
 
     let mut scope = p.begin_commit();
-    let dr = scope.data_tree_id().expect("dr").expect("a data action");
+    let dr = scope
+        .data_tree_id()
+        .await
+        .expect("dr")
+        .expect("a data action");
     let mut pay = json!({"id": dr, "now": now + 1, "tmb": tmb, "alg": by.alg,
                          "typ": format!("{AUTHORITY}/{}", cyphr::parsed_coz::typ::DS_CREATE)});
     pay.as_object_mut().expect("pay object").sort_keys();
@@ -545,13 +551,33 @@ async fn nonce_chain(n: &[u8]) -> Principal {
     p
 }
 
-fn sha512_id() -> u64 {
-    hash_alg_to_u64(HashAlg::Sha512)
+/// The Principal Tree root's child digests of an opening or an end, per
+/// family name, in fold order.
+type Lists = std::collections::BTreeMap<String, Vec<Vec<u8>>>;
+
+fn lists_of(v: &Value) -> Lists {
+    v["pt_children"]
+        .as_object()
+        .expect("a map from family to the root's children")
+        .iter()
+        .map(|(f, l)| {
+            (
+                f.clone(),
+                l.as_array().expect("a list").iter().map(bytes_of).collect(),
+            )
+        })
+        .collect()
 }
 
-fn cell_of(variants: &[(u64, Vec<u8>)]) -> Vec<u8> {
-    let m: std::collections::BTreeMap<u64, Vec<u8>> = variants.iter().cloned().collect();
-    serde_json::to_vec(&m).expect("cell")
+fn lists_json(l: &Lists) -> Value {
+    l.iter()
+        .map(|(f, l)| (f.clone(), l.iter().map(|d| json!(jb(d))).collect::<Value>()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+fn sha512_name() -> String {
+    HashAlg::Sha512.to_string()
 }
 
 // ---- the certificate's wire, and verification helpers ----
@@ -855,10 +881,10 @@ async fn without_a_rotation_there_is_no_stitch() {
     );
 }
 
-// The Principal Tree holds SR, CR and one cell per nonce (principal_tree.rs;
-// two cells for a nonce-less principal, not three). What
-// the cost argument needs is independence from n: with k nonces the same
-// opening at n = 8 and n = 64.
+// The Principal Tree root's children are SR, CR and one per nonce
+// (state_trees.rs; two for a nonce-less principal, not three). What the cost
+// argument needs is independence from n: with k nonces the same opening at
+// n = 8 and n = 64.
 #[tokio::test]
 async fn the_opening_is_independent_of_the_log_length() {
     for k in [0usize, 3] {
@@ -869,15 +895,11 @@ async fn the_opening_is_independent_of_the_log_length() {
             assert_eq!(p.commit_count(), n);
             let mut w = cert_m(&p, 1).await;
             let o = w.opening(0).clone();
-            let cells: Vec<Vec<u8>> = o["pt_cells"]
-                .as_array()
-                .expect("cells")
-                .iter()
-                .map(bytes_of)
-                .collect();
+            let lists = lists_of(&o);
+            let cells: Vec<&Vec<u8>> = lists.values().flatten().collect();
             shape.push((
-                cells.len(),
-                cells.iter().map(Vec::len).sum::<usize>(),
+                lists.values().map(Vec::len).max().expect("a family"),
+                cells.iter().map(|d| d.len()).sum::<usize>(),
                 o["txs"].as_array().expect("path").len(),
             ));
         }
@@ -914,10 +936,11 @@ async fn a_tampered_forward_state_root_is_refused() {
 #[tokio::test]
 async fn a_tampered_pt_cell_is_refused() {
     let (p, mut w) = genuine().await;
-    flip(&mut w.opening(0)["pt_cells"][1]); // the CR cell
-    // A cell that is no longer a map of variants is refused at parse.
-    let r = chain_member(&p, &w, 2);
-    assert!(matches!(r, Err(Cause::Framing(_))), "{r:?}");
+    let family = lists_of(w.opening(0)).into_keys().next().expect("a family");
+    flip(&mut w.opening(0)["pt_children"][&family][1]); // the CR child
+    // A digest of the right width that is not the one the arrow binds: the
+    // fold no longer gives `pre`.
+    assert_eq!(chain_member(&p, &w, 2), Err(Cause::Arrow));
 }
 
 // The Principal Tree opening at the head end is carried and checked: a
@@ -926,10 +949,11 @@ async fn a_tampered_pt_cell_is_refused() {
 async fn a_tampered_top_opening_is_refused() {
     let (p, mut w) = genuine().await;
     assert!(
-        w.top()["pt_cells"].is_array(),
+        w.top()["pt_children"].is_object(),
         "setup: the head end is opened"
     );
-    flip(&mut w.top()["pt_cells"][0]);
+    let family = lists_of(w.top()).into_keys().next().expect("a family");
+    flip(&mut w.top()["pt_children"][&family][0]);
     assert!(refused_at_parse_or_fold(&chain_member(&p, &w, 2)));
     assert!(refused_at_parse_or_fold(&pin_member(&p, &w, 2)));
 }
@@ -1171,14 +1195,11 @@ async fn a_stitch_trusts_only_the_signers_family() {
     assert_eq!(w.stitches(), 1, "B starts at 2; index 0 is A's");
     assert_eq!(chain_member(&p, &w, 0), Ok(()), "control");
 
-    let cell = &mut w.opening(0)["pt_cells"][1];
-    let mut variants: std::collections::BTreeMap<u64, Vec<u8>> =
-        serde_json::from_slice(&bytes_of(cell)).expect("the CR cell is a map of variants");
-    variants
-        .get_mut(&hash_alg_to_u64(HashAlg::Sha384))
-        .expect("CR_1 carries C")
-        .fill(7);
-    set_bytes(cell, &serde_json::to_vec(&variants).expect("cell"));
+    edit_lists(&mut w, 0, |l| {
+        l.get_mut(&HashAlg::Sha384.to_string())
+            .expect("PR_1 carries C")[1]
+            .fill(7);
+    });
     assert_eq!(
         chain_member(&p, &w, 0),
         Ok(()),
@@ -1273,13 +1294,9 @@ async fn a_stitch_through_a_concatenated_pre_yields_every_family() {
     );
     let mut w = cert_m(&a, 0).await;
     assert_eq!(w.stitches(), 1);
-    // The cells carry every family's variant; both fold to PR_2.
-    let mut want = [
-        hash_alg_to_u64(HashAlg::Sha256),
-        hash_alg_to_u64(HashAlg::Sha384),
-    ];
-    want.sort_unstable();
-    let have: Vec<u64> = cell_maps(w.opening(0))[1].keys().copied().collect();
+    // The lists carry every family; both fold to PR_2.
+    let want = [HashAlg::Sha256.to_string(), HashAlg::Sha384.to_string()];
+    let have: Vec<String> = lists_of(w.opening(0)).into_keys().collect();
     assert_eq!(have, want);
     for i in 0..n_of(&a) {
         let w = cert_m(&a, i).await;
@@ -1292,13 +1309,10 @@ async fn a_tampered_variant_in_the_concatenated_pre_is_refused() {
     let a = case_three().await;
     let mut w = cert_m(&a, 0).await;
     assert_eq!(chain_member(&a, &w, 0), Ok(()), "control");
-    // The SHA-384 variant of the SR cell: its fold, a component of the
+    // The SHA-384 list's SR child: its fold, a component of the
     // concatenation the arrow binds, changes.
-    edit_cells(&mut w, 0, |k, m| {
-        if k == 0 {
-            m.get_mut(&hash_alg_to_u64(HashAlg::Sha384))
-                .expect("variant")[0] ^= 1;
-        }
+    edit_lists(&mut w, 0, |l| {
+        l.get_mut(&HashAlg::Sha384.to_string()).expect("list")[0][0] ^= 1;
     });
     assert_eq!(chain_member(&a, &w, 0), Err(Cause::Arrow));
 }
@@ -1313,10 +1327,10 @@ async fn an_invented_extra_variant_in_a_single_variant_pre_is_refused() {
     );
     let mut w = cert_m(&a, 0).await;
     assert_eq!(chain_member(&a, &w, 0), Ok(()), "control");
-    // A second family in every cell: the pre becomes a concatenation (the
+    // A second family's list: the pre becomes a concatenation (the
     // conversion changes), so the arrow no longer recomputes.
-    edit_cells(&mut w, 0, |_, m| {
-        m.insert(hash_alg_to_u64(HashAlg::Sha384), vec![9; 48]);
+    edit_lists(&mut w, 0, |l| {
+        l.insert(HashAlg::Sha384.to_string(), vec![vec![9; 48], vec![8; 48]]);
     });
     assert_eq!(chain_member(&a, &w, 0), Err(Cause::Arrow));
 }
@@ -1326,10 +1340,10 @@ async fn a_variant_dropped_from_the_concatenated_pre_is_refused() {
     let a = case_three().await;
     let mut w = cert_m(&a, 0).await;
     assert_eq!(chain_member(&a, &w, 0), Ok(()), "control");
-    // One family gone from every cell: the pre is one variant promoted as
-    // is, not the concatenation the arrow binds.
-    edit_cells(&mut w, 0, |_, m| {
-        m.remove(&hash_alg_to_u64(HashAlg::Sha384));
+    // One family's list gone: the pre is one variant promoted as is, not
+    // the concatenation the arrow binds.
+    edit_lists(&mut w, 0, |l| {
+        l.remove(&HashAlg::Sha384.to_string());
     });
     assert_eq!(chain_member(&a, &w, 0), Err(Cause::Arrow));
 }
@@ -1346,10 +1360,10 @@ async fn a_case_one_pre_reduced_to_a_non_signer_variant_is_refused() {
     );
     let mut w = cert_m(&p, 0).await;
     assert_eq!(chain_member(&p, &w, 0), Ok(()), "control");
-    // Only the SHA-384 variant left in every cell: a single-variant pre
-    // promotes SHA-384's bytes, not what the signer's arrow binds.
-    edit_cells(&mut w, 0, |_, m| {
-        m.remove(&hash_alg_to_u64(HashAlg::Sha512));
+    // Only the SHA-384 list left: a single-variant pre promotes SHA-384's
+    // bytes, not what the signer's arrow binds.
+    edit_lists(&mut w, 0, |l| {
+        l.remove(&HashAlg::Sha512.to_string());
     });
     assert_eq!(chain_member(&p, &w, 0), Err(Cause::Arrow));
 }
@@ -1364,16 +1378,14 @@ async fn a_variant_not_the_width_of_its_declared_family_is_refused_at_parse() {
     b.pop();
     set_bytes(f, &b);
     assert!(matches!(w.cert(), Err(Cause::Framing(_))), "a short fwd");
-    // A cell variant one byte long.
+    // A child digest one byte long.
     let mut w = genuine;
-    edit_cells(&mut w, 0, |k, m| {
-        if k == 1 {
-            m.values_mut().next().expect("a variant").push(0);
-        }
+    edit_lists(&mut w, 0, |l| {
+        l.values_mut().next().expect("a list")[1].push(0);
     });
     assert!(
         matches!(w.cert(), Err(Cause::Framing(_))),
-        "a long cell variant"
+        "a long child digest"
     );
 }
 
@@ -1720,32 +1732,12 @@ async fn planning_a_walk_does_not_scan_the_last_epoch() {
 
 // ---- security review: F1 (framing), roles, F3 and F4 (bounds) ----
 
-fn cell_maps(o: &Value) -> Vec<std::collections::BTreeMap<u64, Vec<u8>>> {
-    o["pt_cells"]
-        .as_array()
-        .expect("cells")
-        .iter()
-        .map(|c| serde_json::from_slice(&bytes_of(c)).expect("a cell is a map of variants"))
-        .collect()
-}
-
-/// Edit the variant map of every cell of stitch `i`'s opening.
-fn edit_cells(
-    w: &mut Wire,
-    i: usize,
-    mut f: impl FnMut(usize, &mut std::collections::BTreeMap<u64, Vec<u8>>),
-) {
-    let cells = w.opening(i)["pt_cells"].as_array_mut().expect("cells");
-    for (k, c) in cells.iter_mut().enumerate() {
-        let mut m: std::collections::BTreeMap<u64, Vec<u8>> =
-            serde_json::from_slice(&bytes_of(c)).expect("a cell is a map of variants");
-        f(k, &mut m);
-        set_bytes(c, &serde_json::to_vec(&m).expect("cell"));
-    }
-}
-
-fn cells_json(cells: &[Vec<u8>]) -> Value {
-    cells.iter().map(|c| json!(jb(c))).collect()
+/// Edit the child lists of stitch `i`'s opening.
+fn edit_lists(w: &mut Wire, i: usize, f: impl FnOnce(&mut Lists)) {
+    let o = w.opening(i);
+    let mut l = lists_of(o);
+    f(&mut l);
+    o["pt_children"] = lists_json(&l);
 }
 
 // F1, the cell re-partition forgery: the PT fold concatenates the cells'
@@ -1775,15 +1767,21 @@ async fn a_repartitioned_pt_opening_forges_nothing() {
         "control: the genuine certificate"
     );
 
-    let cells = cell_maps(w.opening(0));
-    assert_eq!(cells.len(), 3, "setup: SR, CR and the nonce");
-    assert_eq!(cells[2][&sha512_id()], n, "setup: the nonce cell holds N");
-    let (sr, cr) = (&cells[0][&sha512_id()], &cells[1][&sha512_id()]);
-    w.opening(0)["pt_cells"] = cells_json(&[
-        cell_of(&[(sha512_id(), [sr.as_slice(), cr.as_slice()].concat())]),
-        cell_of(&[(sha512_id(), n.clone())]),
-        cell_of(&[(sha512_id(), Vec::new())]),
-    ]);
+    let lists = lists_of(w.opening(0));
+    let list = &lists[&sha512_name()];
+    assert_eq!(list.len(), 3, "setup: SR, CR and the nonce");
+    assert_eq!(list[2], n, "setup: the nonce child holds N");
+    let (sr, cr) = (&list[0], &list[1]);
+    edit_lists(&mut w, 0, |l| {
+        *l = Lists::from([(
+            sha512_name(),
+            vec![
+                [sr.as_slice(), cr.as_slice()].concat(),
+                n.clone(),
+                Vec::new(),
+            ],
+        )]);
+    });
     assert_eq!(
         (
             w.terminal()["index"].as_u64(),
@@ -1799,7 +1797,7 @@ async fn a_repartitioned_pt_opening_forges_nothing() {
         ("pin", Anchor::pin(p.root_at(n).expect("root"))),
     ] {
         let r = member_with(&anchor, n, &w, 0, &bundle_of(&y, 1));
-        // The re-split cells carry a 128-byte SHA-512 variant: refused at
+        // The re-split list carries a 128-byte SHA-512 digest: refused at
         // parse, before any fold.
         assert!(
             matches!(r, Err(Cause::Framing(_))),
@@ -1808,39 +1806,31 @@ async fn a_repartitioned_pt_opening_forges_nothing() {
     }
 }
 
-// Every cell must carry exactly the family's width, and the cell count
-// must be what the PR implies (SR, CR and one per nonce): an extra empty
-// cell, or a nonce cut in two, fold to the same PR and must be refused.
+// Every child must be exactly the family's width, and the count must be what
+// the PR implies (SR, CR and one per nonce): an extra empty child, or a
+// nonce cut in two, fold to the same PR and must be refused.
 #[tokio::test]
-async fn cells_of_the_wrong_count_or_width_are_refused() {
+async fn children_of_the_wrong_count_or_width_are_refused() {
     let n = vec![0x33u8; 64];
     let p = nonce_chain(&n).await;
     let genuine = cert_m(&p, 0).await;
     assert_eq!(chain_member(&p, &genuine, 0), Ok(()), "control");
-    let n = cell_maps(&genuine.0["stitches"][0]["opening"])[2][&sha512_id()].clone();
-    let empty = cell_of(&[(sha512_id(), Vec::new())]);
+    let n = lists_of(&genuine.0["stitches"][0]["opening"])[&sha512_name()][2].clone();
     for (what, keep, extra) in [
-        ("an extra empty cell", 3, vec![empty]),
+        ("an extra empty child", 3, vec![Vec::new()]),
         (
             "the nonce cut in two",
             2,
-            vec![
-                cell_of(&[(sha512_id(), n[..30].to_vec())]),
-                cell_of(&[(sha512_id(), n[30..].to_vec())]),
-            ],
+            vec![n[..30].to_vec(), n[30..].to_vec()],
         ),
     ] {
         let mut w = genuine.clone();
-        let mut cells: Vec<Vec<u8>> = w.opening(0)["pt_cells"]
-            .as_array()
-            .expect("cells")
-            .iter()
-            .map(bytes_of)
-            .collect();
-        cells.truncate(keep);
-        cells.extend(extra);
-        w.opening(0)["pt_cells"] = cells_json(&cells);
-        // An empty variant and a variant cut short: refused at parse.
+        edit_lists(&mut w, 0, |l| {
+            let list = l.get_mut(&sha512_name()).expect("SHA-512");
+            list.truncate(keep);
+            list.extend(extra);
+        });
+        // An empty digest and a digest cut short: refused at parse.
         let r = chain_member(&p, &w, 0);
         assert!(matches!(r, Err(Cause::Framing(_))), "{what}: {r:?}");
     }
@@ -1875,13 +1865,10 @@ fn swap_pre_and_fwd(w: &mut Wire, i: usize, (a, b): (&Kp, &Kp), pre: &[u8], fwd_
         fwd,
         "setup: fwd is the hash of the two sorted leaves"
     );
-    // The cells now fold to `fwd` (the derived `pre`), and `fwd` carries
+    // The children now fold to `fwd` (the derived `pre`), and `fwd` carries
     // the true `pre`.
     set_bytes(&mut o["fwd_variants"][0][1], pre);
-    o["pt_cells"] = cells_json(&[
-        cell_of(&[(sha512_id(), leaves[0].clone())]),
-        cell_of(&[(sha512_id(), leaves[1].clone())]),
-    ]);
+    o["pt_children"] = lists_json(&Lists::from([(sha512_name(), leaves.to_vec())]));
 }
 
 async fn swap_chain() -> (Principal, Kp, Kp) {
@@ -2089,15 +2076,16 @@ async fn a_chain_with_many_epoch_flips_round_trips_and_verifies() {
 }
 
 // F4: a field far over any honest size is refused at parse, before any
-// hashing (1 MiB in a Principal Tree cell, a coz, a leaf map, a fwd).
+// hashing (1 MiB in a Principal Tree child, a coz, a leaf map, a fwd).
 #[tokio::test]
 async fn an_oversized_field_is_refused_before_any_hashing() {
     let (_, genuine) = genuine().await;
     let big = vec![0u8; 1 << 20];
     type Edit = fn(&mut Wire, Vec<u8>);
     let edits: [(&str, Edit); 4] = [
-        ("a pt cell", |w, b| {
-            set_bytes(&mut w.opening(0)["pt_cells"][0], &b)
+        ("a pt child", |w, b| {
+            let f = lists_of(w.opening(0)).into_keys().next().expect("a family");
+            set_bytes(&mut w.opening(0)["pt_children"][&f][0], &b)
         }),
         ("the coz", |w, b| set_bytes(&mut w.opening(0)["coz"], &b)),
         ("the leaf map", |w, b| {
@@ -2123,14 +2111,14 @@ async fn an_oversized_field_is_refused_before_any_hashing() {
 
 // The implementer's probe, green: two CR cells equal in one variant give
 // equal PRs in that family and different PRs in the other.
-#[test]
-fn pr_binds_only_the_matching_variant_of_the_cr_cell() {
+#[tokio::test]
+async fn pr_binds_only_the_matching_variant_of_the_cr_cell() {
     use std::collections::BTreeMap;
 
-    use cyphr::StateRoot;
     use cyphr::commit_root::CommitRoot;
+    use cyphr::eml::MemoryStorage;
     use cyphr::multihash::MultihashDigest;
-    use cyphr::principal_tree::PrincipalTree;
+    use cyphr::{Component, StateTrees};
     let md = |a: u8, b: u8| {
         MultihashDigest::new(BTreeMap::from([
             (HashAlg::Sha256, vec![a; 32].into_boxed_slice()),
@@ -2139,15 +2127,26 @@ fn pr_binds_only_the_matching_variant_of_the_cr_cell() {
         .expect("multihash")
     };
     let algs = [HashAlg::Sha256, HashAlg::Sha512];
-    let pr = |cr: CommitRoot| {
-        let mut pt = PrincipalTree::new();
-        pt.set_sr(&StateRoot(md(1, 2)), &algs).expect("sr");
-        pt.set_cr(&cr, &algs).expect("cr");
-        pt.pr(&algs).expect("pr")
+    // One key is the State Root (every family promoted from its thumbprint).
+    let pr = async |cr: CommitRoot| {
+        let mut store = MemoryStorage::new();
+        let mut trees = StateTrees::open(&mut store, &algs).await.expect("open");
+        trees
+            .add_key(&mut store, &[7; 32], HashAlg::Sha256)
+            .await
+            .expect("key");
+        trees.set_commit_root(&mut store, &cr).await.expect("cr");
+        (
+            trees.root(Component::Principal, HashAlg::Sha256),
+            trees.root(Component::Principal, HashAlg::Sha512),
+        )
     };
-    let (x, y) = (pr(CommitRoot(md(3, 4))), pr(CommitRoot(md(3, 5))));
-    assert_eq!(x.0.get(HashAlg::Sha256), y.0.get(HashAlg::Sha256));
-    assert_ne!(x.0.get(HashAlg::Sha512), y.0.get(HashAlg::Sha512));
+    let (x, y) = (
+        pr(CommitRoot(md(3, 4))).await,
+        pr(CommitRoot(md(3, 5))).await,
+    );
+    assert_eq!(x.0, y.0);
+    assert_ne!(x.1, y.1);
 }
 
 // An embedded principal's key can sign with a family the log lacks (the

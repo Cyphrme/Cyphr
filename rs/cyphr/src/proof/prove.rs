@@ -1,8 +1,8 @@
 //! The prover: it builds the certificate the verifier checks, reading what
-//! it needs from the commits (their roots and Principal Tree cells) and,
+//! it needs from the commits (their roots and Principal Tree children) and,
 //! for the paths and consistency proofs, from the log.
 
-use super::wire::{Cells, Cert, ConsW, OpeningW, PathW, StitchW, Terminal};
+use super::wire::{Cert, Children, ConsW, OpeningW, PathW, StitchW, Terminal};
 use super::{Cause as ProofError, Certificate, Claim, ProveError, Root};
 use crate::commit_root::hash_alg_to_u64;
 use crate::state::TaggedDigest;
@@ -142,19 +142,19 @@ impl<S: eml::Storage> Principal<S> {
         }
     }
 
-    /// The Principal Tree cells of commit `i`'s Principal Root. A root with
-    /// no State Root (the principal removed its last key and holds no data)
-    /// is refused: its first cell would be the Commit Root, and the cells
-    /// alone do not name which cell is which, so a verifier cannot tell a
-    /// Commit Root from a nonce there.
-    fn cells_of(&self, i: u64) -> Result<Cells, ProofError> {
+    /// The Principal Tree root's children of commit `i`'s Principal Root. A
+    /// root with no State Root (the principal removed its last key and holds
+    /// no data) is refused: its first child would be the Commit Root, and
+    /// the list alone does not name which child is which, so a verifier
+    /// cannot tell a Commit Root from a nonce there.
+    fn cells_of(&self, i: u64) -> Result<Children, ProofError> {
         let commit = self.held(i)?;
         if commit.sr().is_none() {
             return Err(ProofError::NoStateRoot(format!(
                 "commit {i} left no state root"
             )));
         }
-        Cells::parse(commit.pt_cells().to_vec()).map_err(unprovable)
+        Children::new(commit.pt_children().clone()).map_err(unprovable)
     }
 
     async fn path(&self, alg: HashAlg, index: u64, size: u64) -> Result<PathW, ProofError> {

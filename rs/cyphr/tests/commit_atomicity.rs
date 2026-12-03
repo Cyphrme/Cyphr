@@ -42,6 +42,8 @@ struct Probe {
     fail_appends: AtomicBool,
     /// Polls each write suspends for before it lands.
     pend: AtomicUsize,
+    /// Polls each keyed read (a tree record) suspends for.
+    pend_reads: AtomicUsize,
     /// The store as of the last landed write.
     landed: Mutex<MemoryStorage>,
 }
@@ -131,6 +133,13 @@ impl Storage for Recording {
 
     async fn append_count(&self) -> Result<u64, Refused> {
         self.inner.append_count().await.or_else(err)
+    }
+
+    async fn get_keyed(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Refused> {
+        for _ in 0..self.probe.pend_reads.load(Ordering::SeqCst) {
+            YieldOnce(false).await;
+        }
+        self.inner.get_keyed(key).await.or_else(err)
     }
 
     async fn apply(&mut self, ops: &[WriteOp<'_>]) -> Result<(), Refused> {
@@ -331,6 +340,7 @@ async fn guard_bad_commit_signature_writes_nothing() {
         .expect("key/create applies");
     let prepared = scope
         .prepare_commit(&signer, T + 2, AUTHORITY)
+        .await
         .expect("prepare");
     let mut bad = signer.sign_now(prepared.cad()).expect("sign");
     bad[0] ^= 0x01;
@@ -369,6 +379,9 @@ async fn apply_fails_leaves_no_algorithm_or_leaf() {
         .await
         .expect("open");
     probe.fail_appends.store(true, Ordering::SeqCst);
+    // Opening wrote the genesis key's trees; the commit is what must write
+    // nothing more.
+    let opened = probe.writes();
 
     let r = p
         .commit_genesis(
@@ -387,7 +400,7 @@ async fn apply_fails_leaves_no_algorithm_or_leaf() {
         landed.algorithm_metas
     );
     assert!(landed.leaves.is_empty(), "a failed commit left a leaf");
-    assert_eq!(probe.writes(), 0, "a failed commit wrote");
+    assert_eq!(probe.writes(), opened, "a failed commit wrote");
     assert!(
         p.pg().is_none(),
         "a failed genesis established the principal"
@@ -470,6 +483,84 @@ async fn cancel_at_every_await_point_leaves_nothing() {
         Some(PEND + 1),
         "the commit must suspend exactly at the store's await points"
     );
+}
+
+/// Claim: a commit dropped while it reads or stages tree records, or while
+/// its write is pending, leaves nothing staged for the next commit to
+/// carry: the next commit completes and every key opens to the Principal
+/// Root it reaches. Scenario: the commit future of a `key/create` is
+/// dropped after each number of polls (reads and the write both suspend),
+/// then a commit of another key runs to completion over the same
+/// principal. A unit test: only a hand-polled future reaches each await
+/// point. Turns red if: a half-staged batch survives the drop and the
+/// next commit writes it, so a stored tree is not the state's.
+#[tokio::test]
+async fn a_dropped_commit_leaves_no_staging_behind() {
+    use cyphr::verify_key_inclusion;
+    let pool = pool();
+    let golden = pool.get("golden").expect("golden");
+    let (key_a, key_b) = (
+        pool.get("key_a").expect("key_a"),
+        pool.get("key_b").expect("key_b"),
+    );
+    let signer = golden.software_signer().expect("signer");
+
+    for polls in 0..=12 {
+        let (mut p, probe) = genesis(&pool, &[]).await;
+        probe.pend_reads.store(2, Ordering::SeqCst);
+        probe.pend.store(2, Ordering::SeqCst);
+        let (pay, sig, czd) = sign(golden, key_create(golden, key_a, T + 1));
+        let mut done = false;
+        {
+            let mut scope = p.begin_commit();
+            scope
+                .verify_and_apply(&pay, &sig, czd, Some(key_a.key().expect("key")))
+                .expect("key/create applies");
+            let mut fut = std::pin::pin!(scope.finalize_with_software(&signer, T + 2, AUTHORITY));
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            for _ in 0..polls {
+                if fut.as_mut().poll(&mut cx).is_ready() {
+                    done = true;
+                    break;
+                }
+            }
+        }
+        probe.pend_reads.store(0, Ordering::SeqCst);
+        probe.pend.store(0, Ordering::SeqCst);
+
+        let (pay, sig, czd) = sign(golden, key_create(golden, key_b, T + 10));
+        let mut scope = p.begin_commit();
+        scope
+            .verify_and_apply(&pay, &sig, czd, Some(key_b.key().expect("key")))
+            .expect("key/create applies");
+        scope
+            .finalize_with_software(&signer, T + 11, AUTHORITY)
+            .await
+            .expect("the next commit completes");
+
+        let pr = p.pr().clone();
+        if !done {
+            for alg in pr.0.algorithms() {
+                let opened = p.key_opening(key_a.key().expect("key").tmb(), alg).await;
+                assert!(
+                    matches!(opened, Err(cyphr::Error::UnknownKey)),
+                    "dropped after {polls} polls: a key of the dropped commit is in the stored \
+                     tree: {opened:?}"
+                );
+            }
+        }
+        for k in [golden, key_b] {
+            let key = k.key().expect("key");
+            for alg in pr.0.algorithms() {
+                let opening = p.key_opening(key.tmb(), alg).await.expect("opening");
+                assert_eq!(
+                    verify_key_inclusion(&key, &pr, &opening),
+                    Ok(()),
+                    "dropped after {polls} polls: a stored tree is not the state's"
+                );
+            }
+        }
+    }
 }
 
 // ============================================================================

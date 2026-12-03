@@ -396,7 +396,7 @@ proptest! {
         let tampered = arrow_tamper_digest(&genuine_arrow, signer_alg, byte_index, mask);
 
         prop_assert!(
-            !scope_b.matches_arrow(&tampered),
+            !scope_b.matches_arrow(&tampered).await,
             "matches_arrow must reject a single-byte-tampered arrow (alg={:?}, mutation_count={})",
             signer_alg, mutation_count
         );
@@ -451,7 +451,7 @@ proptest! {
             .clone();
 
         prop_assert!(
-            scope_b.matches_arrow(&genuine_arrow),
+            scope_b.matches_arrow(&genuine_arrow).await,
             "matches_arrow must accept the genuine, untampered arrow (mutation_count={})",
             mutation_count
         );
@@ -593,7 +593,7 @@ async fn test_explicit_multi_key_genesis_second_commit_succeeds() {
         .expect("genesis key/creates");
     // The future SR after both creates, promoted to PR with no CR/DR —
     // exactly what `principal/create`'s `id` field must carry per SPEC §5.1.
-    let id_tagged = scope1.genesis_id().expect("genesis id");
+    let id_tagged = scope1.genesis_id().await.expect("genesis id");
     let (pc_pay, pc_sig, pc_czd) =
         arrow_signed_principal_create(key_a, &a_tmb_b64, &id_tagged.to_string(), now);
     scope1
@@ -672,12 +672,12 @@ proptest! {
             .expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
 
-        let pr_once = p.verify_and_record_action(&pay, &sig, czd.clone()).expect("first apply").clone();
+        let pr_once = p.verify_and_record_action(&pay, &sig, czd.clone()).await.expect("first apply").clone();
         let count_once = p.action_count();
         let dr_once = p.data_root().cloned();
 
         // Ignored is satisfied by Ok or Err; the property is state, not result.
-        let _ = p.verify_and_record_action(&pay, &sig, czd);
+        let _ = p.verify_and_record_action(&pay, &sig, czd).await;
 
         prop_assert!(
             p.action_count() == count_once

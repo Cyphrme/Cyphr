@@ -1553,7 +1553,7 @@ async fn the_owner_cannot_out_extend_a_revoked_keys_extended_line() {
 }
 
 /// A data action signed by `k` at `now`, recorded on `p`: its wire blob.
-fn action_by(p: &mut cyphr::Principal, k: &Kp, now: i64) -> Vec<u8> {
+async fn action_by(p: &mut cyphr::Principal, k: &Kp, now: i64) -> Vec<u8> {
     let pay = serde_json::json!({
         "alg": k.alg, "now": now, "tmb": k.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
     });
@@ -1561,6 +1561,7 @@ fn action_by(p: &mut cyphr::Principal, k: &Kp, now: i64) -> Vec<u8> {
     let (sig, cad) = coz::sign_json(&bytes, &k.alg, &k.prv, &k.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     p.verify_and_record_action(&bytes, &sig, czd)
+        .await
         .expect("the action records");
     serde_json::to_vec(&serde_json::json!({
         "pay": pay,
@@ -1594,7 +1595,7 @@ async fn a_rival_carrying_a_dead_keys_action_is_refused_and_not_kept() {
     let before = answers(&e, &f).await;
 
     let mut t = c.fork().await.expect("fork");
-    let dead = action_by(&mut t, &key_a, NOW + 10);
+    let dead = action_by(&mut t, &key_a, NOW + 10).await;
     create_key(&mut t, &f.golden, &kp(&pool, "carol"), NOW + 11).await;
     let extension = WireBundle {
         actions: vec![dead],
@@ -1606,7 +1607,7 @@ async fn a_rival_carrying_a_dead_keys_action_is_refused_and_not_kept() {
     );
 
     let mut r = f.base.fork().await.expect("fork");
-    let dead = action_by(&mut r, &key_a, NOW + 10);
+    let dead = action_by(&mut r, &key_a, NOW + 10).await;
     create_key(&mut r, &f.golden, &kp(&pool, "carol"), NOW + 11).await;
     let rival = WireBundle {
         actions: vec![dead],
@@ -1657,7 +1658,7 @@ async fn an_extension_carrying_a_dead_keys_action_is_refused_and_not_kept() {
         .await
         .expect("revoke");
     let before = answers(&e, &f).await;
-    let dead = action_by(&mut r, &key_a, NOW + 10);
+    let dead = action_by(&mut r, &key_a, NOW + 10).await;
     create_key(&mut r, &f.golden, &kp(&pool, "alice"), NOW + 11).await;
     let extension = WireBundle {
         actions: vec![dead],
@@ -1688,7 +1689,7 @@ async fn a_repeat_of_a_held_action_is_a_no_op_after_its_signer_is_revoked() {
     pushed_tip(&e, &f, &f.first).await.expect("G");
     let mut a = f.base.fork().await.expect("fork");
     let action = WireBundle {
-        actions: vec![action_by(&mut a, &key_a, NOW + 100)],
+        actions: vec![action_by(&mut a, &key_a, NOW + 100).await],
         ..WireBundle::default()
     };
     pushed_tip(&e, &f, &action)

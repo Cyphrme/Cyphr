@@ -228,12 +228,12 @@ impl Chain<'_> {
     /// A data action of `typ` signed by the genesis key and recorded on the
     /// local principal; returns its wire blob, to be sent before the commit
     /// it precedes.
-    pub fn action(&mut self, typ: &str, now: i64) -> String {
-        self.action_by(self.genesis, typ, now)
+    pub async fn action(&mut self, typ: &str, now: i64) -> String {
+        self.action_by(self.genesis, typ, now).await
     }
 
     /// [`Chain::action`] signed by `g`, a key active in the chain.
-    pub fn action_by(&mut self, g: &Kp, typ: &str, now: i64) -> String {
+    pub async fn action_by(&mut self, g: &Kp, typ: &str, now: i64) -> String {
         let pay = serde_json::to_vec(&serde_json::json!({
             "alg": g.kp.alg.name(),
             "now": now,
@@ -246,6 +246,7 @@ impl Chain<'_> {
         let czd = coz::czd_for_alg(&cad, &sig, g.kp.alg.name()).expect("czd");
         self.principal
             .verify_and_record_action(&pay, &sig, czd)
+            .await
             .expect("action records");
         let coz: serde_json::Value = serde_json::json!({
             "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),

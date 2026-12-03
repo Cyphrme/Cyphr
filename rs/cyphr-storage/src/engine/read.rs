@@ -728,19 +728,23 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 .replay_generation(principal_id, genesis.clone(), generation)
                 .await;
             if !log_is_stale(&replayed) {
-                return replayed;
+                // The replay passed through every state without touching
+                // the stored trees; at the tip they are compared with the
+                // state's roots and rebuilt where they differ.
+                return Self::attached(replayed).await;
             }
             // The log is not a cache of the canonical chain: a resolved fork
-            // re-pointed the chain under it, or it was written before the
-            // two-phase commit. It is a cache of the blob store (I1), so it is
-            // regenerated into a fresh generation from the blobs, one
+            // re-pointed the chain under it, it was written before the
+            // two-phase commit. It is a cache of the blob store (I1), so it
+            // is regenerated into a fresh generation from the blobs, one
             // regeneration at a time (the write lock may already be held by
             // this caller, so this one is separate).
             let lock = self.named_lock(LockKey::EmlGeneration(principal_id.to_string()));
             let _regenerating = lock.lock().await;
             let current = self.logs.generation(principal_id)?;
             if current != generation {
-                return self.replay_generation(principal_id, genesis, current).await;
+                let replayed = self.replay_generation(principal_id, genesis, current).await;
+                return Self::attached(replayed).await;
             }
             let next = generation + 1;
             let storage = self.logs.open(principal_id, next)?;
@@ -750,6 +754,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             self.logs.retire_below(principal_id, next)?;
             Ok(regenerated)
         })
+    }
+
+    /// `replayed` with the stored state trees attached to its tip.
+    async fn attached(
+        replayed: Result<cyphr::Principal<S>, EngineError>,
+    ) -> Result<cyphr::Principal<S>, EngineError> {
+        let mut principal = replayed?;
+        principal.attach_trees().await?;
+        Ok(principal)
     }
 
     /// Replay `principal_id`'s canonical chain onto generation

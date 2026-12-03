@@ -13,8 +13,9 @@ rust-version.workspace = true
 version                = "0.1.0"
 
 [dependencies]
-eml        = { workspace = true }
-polydigest = { workspace = true }
+canonical-kt = { workspace = true }
+eml          = { workspace = true }
+polydigest   = { workspace = true }
 
 coz        = { workspace = true }
 indexmap   = { workspace = true }
