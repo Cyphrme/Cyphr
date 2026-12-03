@@ -7,9 +7,7 @@ mod inclusion_support;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::HashAlg;
 use cyphr::state::StateDigest;
-use inclusion_support::{
-    AUTH, Spec, T, add_key, hold_action, kp, kp_for, revoke_key, world,
-};
+use inclusion_support::{AUTH, Spec, T, add_key, hold_action, kp, kp_for, revoke_key, world};
 use serde_json::json;
 
 fn spec(keys: usize) -> Spec {

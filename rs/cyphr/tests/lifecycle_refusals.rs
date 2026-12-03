@@ -73,14 +73,21 @@ async fn freeze_delete_on_non_frozen_is_rejected() {
 async fn principal_delete_from_frozen_succeeds_and_clears_frozen() {
     let (mut p, ks) = principal(1).await;
     let freeze = lifecycle(&p, &ks[0], "freeze/create", T + 10);
-    commit(&mut p, &ks[0], freeze, T + 10).await.expect("freeze");
+    commit(&mut p, &ks[0], freeze, T + 10)
+        .await
+        .expect("freeze");
     assert!(p.is_frozen());
 
     let delete = lifecycle(&p, &ks[0], "principal/delete", T + 20);
-    commit(&mut p, &ks[0], delete, T + 20).await.expect("delete");
+    commit(&mut p, &ks[0], delete, T + 20)
+        .await
+        .expect("delete");
     assert!(p.is_deleted());
     assert!(!p.is_frozen(), "delete must clear frozen");
-    assert_eq!(p.lifecycle_state(), cyphr::lifecycle::LifecycleState::Deleted);
+    assert_eq!(
+        p.lifecycle_state(),
+        cyphr::lifecycle::LifecycleState::Deleted
+    );
 }
 
 /// Once a principal is deleted in an earlier commit, every later transaction
@@ -92,24 +99,50 @@ async fn principal_delete_from_frozen_succeeds_and_clears_frozen() {
 async fn a_deleted_principal_refuses_every_later_transaction() {
     let (mut p, ks) = principal(2).await;
     let delete = lifecycle(&p, &ks[0], "principal/delete", T + 10);
-    commit(&mut p, &ks[0], delete, T + 10).await.expect("delete");
+    commit(&mut p, &ks[0], delete, T + 10)
+        .await
+        .expect("delete");
     assert!(p.is_deleted());
 
     let b64 = |k: &Kp| Base64UrlUnpadded::encode_string(k.tmb.as_bytes());
     let refused = [
-        ("key/create", sign(&ks[0], json!({"id": b64(&ks[1]), "now": T + 20,
-            "typ": format!("{AUTH}/cyphr/key/create")}))),
-        ("key/delete", sign(&ks[0], json!({"id": b64(&ks[1]), "now": T + 20,
-            "typ": format!("{AUTH}/cyphr/key/delete")}))),
-        ("key/revoke", sign(&ks[1], json!({"now": T + 20, "rvk": T + 20,
-            "typ": format!("{AUTH}/cyphr/key/revoke")}))),
-        ("freeze/create", lifecycle(&p, &ks[0], "freeze/create", T + 20)),
+        (
+            "key/create",
+            sign(
+                &ks[0],
+                json!({"id": b64(&ks[1]), "now": T + 20,
+            "typ": format!("{AUTH}/cyphr/key/create")}),
+            ),
+        ),
+        (
+            "key/delete",
+            sign(
+                &ks[0],
+                json!({"id": b64(&ks[1]), "now": T + 20,
+            "typ": format!("{AUTH}/cyphr/key/delete")}),
+            ),
+        ),
+        (
+            "key/revoke",
+            sign(
+                &ks[1],
+                json!({"now": T + 20, "rvk": T + 20,
+            "typ": format!("{AUTH}/cyphr/key/revoke")}),
+            ),
+        ),
+        (
+            "freeze/create",
+            lifecycle(&p, &ks[0], "freeze/create", T + 20),
+        ),
     ];
     for (name, coz) in refused {
         let r = commit(&mut p, &ks[0], coz, T + 20).await;
         assert!(matches!(r, Err(Error::AlreadyDeleted)), "{name}: {r:?}");
         assert!(!p.is_frozen(), "{name}");
-        assert_eq!(p.lifecycle_state(), cyphr::lifecycle::LifecycleState::Deleted);
+        assert_eq!(
+            p.lifecycle_state(),
+            cyphr::lifecycle::LifecycleState::Deleted
+        );
     }
 }
 

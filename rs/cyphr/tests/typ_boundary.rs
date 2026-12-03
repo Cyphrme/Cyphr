@@ -4,11 +4,10 @@
 //! missing a required field instead of substituting a default.
 
 use coz::{Czd, Pay, PayBuilder, Thumbprint};
-use serde_json::json;
-
 use cyphr::error::Error;
 use cyphr::parsed_coz::{CozHeader, ParsedCoz, typ};
 use cyphr::state::HashAlg;
+use serde_json::json;
 
 // Valid alg:digest format for 32-byte SHA-256 digests
 const TEST_ID: &str = "xrYMu87EXes58PnEACcDW1t0jF2ez4FCN-njTF0MHNo";
@@ -109,7 +108,8 @@ fn typ_boundary_bare_protocol_form_accepted_empty_authority_refused() {
 /// Turns red if a spoofed suffix parses as `KeyCreate`, `KeyDelete` or
 /// `KeyReplace`. Only the three kinds needing nothing but `id` are
 /// exercised: the others could be refused for a missing field, which
-/// would make the assertion hold by construction. Mutation: `parse_kind` matching by bare `ends_with`.
+/// would make the assertion hold by construction. Mutation: `parse_kind` matching by bare
+/// `ends_with`.
 #[test]
 fn typ_boundary_spoofed_suffix_does_not_parse_as_a_key_coz() {
     for suffix in [typ::KEY_CREATE, typ::KEY_DELETE, typ::KEY_REPLACE] {

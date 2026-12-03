@@ -1,11 +1,9 @@
 //! Commit finalization over multi-algorithm principals and failing storage.
 //!
-//! - `matches_arrow_*`: the arrow a closing signer builds (the multi-variant
-//!   fold when the closing key's algorithm is not among the pre-commit
-//!   root's variants, and the sole-key algorithm change) is accepted by the
-//!   independent `matches_arrow` check, which recomputes it.
-//! - `finalize_failure_*`: a storage failure inside `finalize` leaves the
-//!   live principal as it was.
+//! - `matches_arrow_*`: the arrow a closing signer builds (the multi-variant fold when the closing
+//!   key's algorithm is not among the pre-commit root's variants, and the sole-key algorithm
+//!   change) is accepted by the independent `matches_arrow` check, which recomputes it.
+//! - `finalize_failure_*`: a storage failure inside `finalize` leaves the live principal as it was.
 
 use coz::base64ct::Encoding;
 use cyphr::signer::SoftwareSigner;
@@ -41,7 +39,8 @@ fn fold_domain_key(pk: &test_fixtures::PoolKey) -> Key {
 }
 
 fn fold_signer(pk: &test_fixtures::PoolKey) -> SoftwareSigner {
-    let pub_bytes = coz::base64ct::Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pool pub b64");
+    let pub_bytes =
+        coz::base64ct::Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pool pub b64");
     SoftwareSigner::new(
         &pk.alg,
         &fold_prv_bytes(pk),
@@ -77,8 +76,8 @@ fn fold_signed_key_create(
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/create pay");
 
     let prv_bytes = fold_prv_bytes(signer);
-    let pub_bytes = coz::base64ct::Base64UrlUnpadded::decode_vec(&signer.pub_key)
-        .expect("signer pub base64");
+    let pub_bytes =
+        coz::base64ct::Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub base64");
     let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
         .expect("sign_json should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
@@ -121,8 +120,8 @@ async fn matches_arrow_accepts_multi_variant_fold() {
         .expect("eve key/create should apply");
 
     let genesis_prv = fold_prv_bytes(genesis);
-    let genesis_pub = coz::base64ct::Base64UrlUnpadded::decode_vec(&genesis.pub_key)
-        .expect("genesis pub base64");
+    let genesis_pub =
+        coz::base64ct::Base64UrlUnpadded::decode_vec(&genesis.pub_key).expect("genesis pub base64");
     scope
         .finalize_with_software(
             &SoftwareSigner::new(&genesis.alg, &genesis_prv, &genesis_pub, &genesis_tmb),
@@ -195,8 +194,8 @@ fn fold_signed_key_replace(
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/replace pay");
 
     let prv_bytes = fold_prv_bytes(signer);
-    let pub_bytes = coz::base64ct::Base64UrlUnpadded::decode_vec(&signer.pub_key)
-        .expect("signer pub base64");
+    let pub_bytes =
+        coz::base64ct::Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub base64");
     let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
         .expect("sign_json should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
@@ -281,8 +280,8 @@ async fn matches_arrow_accepts_sole_key_algorithm_change() {
 
     assert!(
         scope_b.matches_arrow(&genuine_arrow).await,
-        "matches_arrow must accept a sole-key algorithm-change arrow built via genesis \
-         promotion (zero shared algorithms)"
+        "matches_arrow must accept a sole-key algorithm-change arrow built via genesis promotion \
+         (zero shared algorithms)"
     );
 }
 
@@ -443,8 +442,8 @@ async fn finalize_failure_leaves_principal_unmutated() {
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize principal/delete pay");
 
     let prv_bytes = fold_prv_bytes(genesis);
-    let pub_bytes = coz::base64ct::Base64UrlUnpadded::decode_vec(&genesis.pub_key)
-        .expect("genesis pub base64");
+    let pub_bytes =
+        coz::base64ct::Base64UrlUnpadded::decode_vec(&genesis.pub_key).expect("genesis pub base64");
     let (sig, cad) = coz::sign_json(&pay_vec, &genesis.alg, &prv_bytes, &pub_bytes)
         .expect("sign_json should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &genesis.alg)
@@ -476,8 +475,6 @@ async fn finalize_failure_leaves_principal_unmutated() {
     );
     assert!(
         !principal.is_deleted(),
-        "a failed finalize must not leave `deleted` set on the live principal (GitHub issue \
-         #77)"
+        "a failed finalize must not leave `deleted` set on the live principal (GitHub issue #77)"
     );
 }
-

@@ -5,9 +5,10 @@
 //! `TaggedDigest`, `Nonce`, `MultihashDigest` and `PrincipalGenesis`.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr::MultihashDigest;
 use cyphr::error::Error;
+use cyphr::nonce::Nonce;
 use cyphr::state::{HASH_ALGS, HashAlg, PrincipalGenesis, TaggedDigest};
-use cyphr::{MultihashDigest, nonce::Nonce};
 use proptest::prelude::*;
 
 fn alg() -> impl Strategy<Value = HashAlg> {
