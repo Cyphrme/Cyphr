@@ -402,7 +402,7 @@ fn a_bare_thumbprint_is_refused_with_the_labelled_form() {
         let r = a.run(args);
         assert!(!r.ok, "{args:?} accepted a bare digest: {}", r.stdout);
         assert!(
-            r.stderr.contains("not labelled") && r.stderr.contains(&format!("SHA-256:{typed}")),
+            r.stderr.contains("not labelled") && r.stderr.contains(&format!("ALG:{typed}")),
             "{args:?}: the refusal shows the labelled form: {}",
             r.stderr
         );
