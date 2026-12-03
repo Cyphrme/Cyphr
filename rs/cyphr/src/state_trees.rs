@@ -808,10 +808,7 @@ impl StateTrees {
             .get(component.index())
             .ok_or_else(|| tree_error(component, "tree is not open"))?;
         let below = Namespaced::new(store, component.namespace());
-        let view = StagedView {
-            batch,
-            below: &below,
-        };
+        let view = batch.overlay(&below);
         let mut tree = Tree::open(&view, config(), hashers(&crate::state::HASH_ALGS))
             .await
             .map_err(|e| tree_error(component, e))?;
@@ -883,28 +880,6 @@ impl StateTrees {
     /// The Key Tree key of a thumbprint, for [`Self::opening`].
     pub(crate) fn key_member(tmb: &[u8]) -> Vec<u8> {
         kt_key(tmb, KT_KEY)
-    }
-}
-
-/// A tree's records as a batch would leave them: the batch's puts and
-/// deletes over what the store holds, so a staged tree can be opened and
-/// read before anything is written.
-struct StagedView<'a, R> {
-    batch: &'a Batch,
-    below: &'a R,
-}
-
-impl<R: ckt::KeyedReader + Sync> ckt::KeyedReader for StagedView<'_, R> {
-    type Error = R::Error;
-
-    async fn get_keyed(&self, key: &[u8]) -> std::result::Result<Option<Vec<u8>>, Self::Error> {
-        if let Some((_, value)) = self.batch.puts().iter().find(|(k, _)| k == key) {
-            return Ok(Some(value.clone()));
-        }
-        if self.batch.deletes().iter().any(|k| k == key) {
-            return Ok(None);
-        }
-        self.below.get_keyed(key).await
     }
 }
 
