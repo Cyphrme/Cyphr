@@ -271,8 +271,8 @@ impl AppError {
             },
             // The operator's storage ceiling: pressure relieved by refusal,
             // as the dead-key ceiling is (507).
-            EngineError::StorageFull { .. } => {
-                tracing::warn!(error = %err, "write refused: storage ceiling reached");
+            EngineError::StorageFull { .. } | EngineError::FreeSpaceFloor { .. } => {
+                tracing::warn!(error = %err, "write refused: storage limit reached");
                 Self {
                     status: StatusCode::INSUFFICIENT_STORAGE,
                     message: err.to_string(),
@@ -317,6 +317,7 @@ impl AppError {
             EngineError::MalformedBlob(_) => Some("malformed_blob"),
             EngineError::BranchLimit { .. } => Some("branch_limit"),
             EngineError::StorageFull { .. } => Some("storage_full"),
+            EngineError::FreeSpaceFloor { .. } => Some("free_space_floor"),
             EngineError::InviteSpent => Some("invite_spent"),
             EngineError::DataActionsOff => Some("data_actions_off"),
             EngineError::ActionTooLarge { .. } => Some("action_too_large"),

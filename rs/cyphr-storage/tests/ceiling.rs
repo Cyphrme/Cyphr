@@ -97,7 +97,10 @@ async fn a_write_into_less_than_ten_percent_free_is_refused() {
         .submit(&full, &last(&rig.states[0]))
         .await
         .expect_err("under 10% free must refuse");
-    assert!(matches!(err, EngineError::StorageFull { .. }), "{err:?}");
+    assert!(
+        matches!(err, EngineError::FreeSpaceFloor { free, line, .. } if free == FLOOR - 1 && line == FLOOR),
+        "a floor refusal names the free bytes and the line: {err:?}"
+    );
     assert_eq!(full.stored_bytes(), 0);
 }
 

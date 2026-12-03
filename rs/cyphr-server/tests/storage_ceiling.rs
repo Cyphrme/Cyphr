@@ -104,6 +104,7 @@ async fn a_default_server_refuses_a_push_into_less_than_ten_percent_free() {
     let app = build_app_router(low.clone()).expect("router");
     let (status, json) = post_json(app, "/push", body.clone()).await;
     assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{json:?}");
+    assert_eq!(json["payload"]["kind"], "free_space_floor", "{json:?}");
     assert_eq!(low.engine.stored_bytes(), 0, "a refusal stores nothing");
 
     let roomy = state_on_disk(&dir.path().join("roomy"), None, TOTAL / 2);

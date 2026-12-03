@@ -82,6 +82,23 @@ pub enum EngineError {
         incoming: u64,
     },
 
+    /// The filesystem under the store would be left with less free space
+    /// than the floor requires (no fixed ceiling is set): the write is
+    /// refused and nothing of it stored. `free` is as last read, so it may
+    /// lag the disk by up to the re-read interval.
+    #[error(
+        "storage is below its free-space floor: {free} bytes free, the floor is {line}, and this \
+         write adds {incoming}"
+    )]
+    FreeSpaceFloor {
+        /// Free bytes on the filesystem, as last read.
+        free: u64,
+        /// Free bytes that must remain: the floor's line.
+        line: u64,
+        /// What the refused write would add (an upper bound).
+        incoming: u64,
+    },
+
     /// A commit was admitted through the embedded principal `member` at its
     /// PR `b`, and the commits `b` descends from are not all held: blobs were
     /// lost. The commit is not replayable; it is never read as opaque.

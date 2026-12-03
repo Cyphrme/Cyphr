@@ -140,7 +140,13 @@ impl Floor {
         let n = self.writes.fetch_add(1, Ordering::SeqCst) + 1;
         match self.held() {
             Some(space) if !n.is_multiple_of(u64::from(self.every_writes)) => Ok(space),
-            Some(space) => Ok(self.read().unwrap_or(space)),
+            Some(space) => Ok(self.read().unwrap_or_else(|why| {
+                tracing::warn!(
+                    error = %why,
+                    "re-reading the free space failed; judging writes by the figure last read"
+                );
+                space
+            })),
             None => self.read(),
         }
     }
@@ -203,23 +209,28 @@ impl Ceiling {
     /// the floor has never been read: a write is not allowed against a
     /// limit nobody knows.
     pub(super) fn admit(&self, stored: u64, incoming: u64) -> Result<(), EngineError> {
-        let (ceiling, ok) = if let Some(fixed) = self.fixed {
-            (fixed, stored.saturating_add(incoming) <= fixed)
-        } else if let Some(floor) = &self.floor {
-            let space = floor.for_write()?;
-            let spare = space.free.saturating_sub(floor.line(space.total));
-            // The most the store may hold: what it holds and the room above
-            // the line.
-            (stored.saturating_add(spare), incoming <= spare)
-        } else {
+        if let Some(fixed) = self.fixed {
+            return if stored.saturating_add(incoming) <= fixed {
+                Ok(())
+            } else {
+                Err(EngineError::StorageFull {
+                    ceiling: fixed,
+                    stored,
+                    incoming,
+                })
+            };
+        }
+        let Some(floor) = &self.floor else {
             return Ok(());
         };
-        if ok {
+        let space = floor.for_write()?;
+        let line = floor.line(space.total);
+        if incoming <= space.free.saturating_sub(line) {
             Ok(())
         } else {
-            Err(EngineError::StorageFull {
-                ceiling,
-                stored,
+            Err(EngineError::FreeSpaceFloor {
+                free: space.free,
+                line,
                 incoming,
             })
         }
