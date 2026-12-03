@@ -38,13 +38,18 @@ fn kp(pool: &test_fixtures::Pool, name: &str) -> Kp {
 /// one labelled spelling per hash algorithm, and its genesis push body.
 async fn multi_alg_principal(
     pool: &test_fixtures::Pool,
-) -> (String, cyphr::PrincipalGenesis, Vec<cyphr::PrincipalGenesis>) {
+) -> (
+    String,
+    cyphr::PrincipalGenesis,
+    Vec<cyphr::PrincipalGenesis>,
+) {
     let keys = [
         kp(pool, "golden"),
         kp(pool, "diana_es384"),
         kp(pool, "eve_ed25519"),
     ];
-    let key_of = |k: &Kp| cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key");
+    let key_of =
+        |k: &Kp| cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key");
     let mut p = cyphr::Principal::implicit(key_of(&keys[0]))
         .await
         .expect("genesis");
@@ -93,10 +98,7 @@ fn action_blob(pool: &test_fixtures::Pool, msg: &str) -> Vec<u8> {
 
 /// A server with `count_quota = quota` holding the principal's genesis
 /// commit (one held item).
-async fn server_at_genesis(
-    quota: u64,
-    genesis_body: String,
-) -> common::multi::Instance {
+async fn server_at_genesis(quota: u64, genesis_body: String) -> common::multi::Instance {
     let tmp = tempfile::tempdir().expect("tempdir");
     let config = tmp.path().join("cyphr-server.toml");
     std::fs::write(
@@ -109,17 +111,18 @@ async fn server_at_genesis(
     .expect("config");
     let server = common::multi::Instance::from_config_file(&config, tmp).await;
     let (status, reply) = server.post("/push", genesis_body).await;
-    assert_eq!(status, StatusCode::CREATED, "genesis is the first held item: {reply:?}");
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "genesis is the first held item: {reply:?}"
+    );
     server
 }
 
 /// What the store holds for the one principal: its commits plus its
 /// actions, summed over every spelling so the count does not depend on
 /// which spelling the store keys actions under.
-async fn held(
-    server: &common::multi::Instance,
-    spellings: &[cyphr::PrincipalGenesis],
-) -> u64 {
+async fn held(server: &common::multi::Instance, spellings: &[cyphr::PrincipalGenesis]) -> u64 {
     let commits = server
         .state
         .engine
@@ -153,10 +156,7 @@ async fn push_action(
 }
 
 /// Push the spelling sequence; return each status.
-async fn run(
-    quota: u64,
-    sequence: &[usize],
-) -> (Vec<StatusCode>, u64) {
+async fn run(quota: u64, sequence: &[usize]) -> (Vec<StatusCode>, u64) {
     let pool = common::load_pool();
     let (genesis, _id, spellings) = multi_alg_principal(&pool).await;
     let server = server_at_genesis(quota, genesis).await;

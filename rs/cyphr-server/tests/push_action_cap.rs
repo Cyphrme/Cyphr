@@ -67,7 +67,10 @@ async fn server(limits: &str) -> (common::multi::Instance, cyphr::PrincipalGenes
     let pool = common::load_pool();
     let id = common::golden_principal_id(&pool).await;
     let (status, reply) = server
-        .post("/push", common::build_genesis_push_body(&pool, &id, T).await)
+        .post(
+            "/push",
+            common::build_genesis_push_body(&pool, &id, T).await,
+        )
         .await;
     assert_eq!(status, StatusCode::CREATED, "genesis: {reply:?}");
     (server, id)
@@ -94,7 +97,10 @@ async fn push_action(
     blob: Vec<u8>,
 ) -> (StatusCode, serde_json::Value) {
     server
-        .post("/push", common::push_body(id, &WireBundle::actions(vec![blob])))
+        .post(
+            "/push",
+            common::push_body(id, &WireBundle::actions(vec![blob])),
+        )
         .await
 }
 
@@ -106,7 +112,11 @@ async fn assert_refused_too_large(
     before: (u64, u64),
 ) {
     let (status, reply) = push_action(server, id, blob).await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "ActionTooLarge: {reply:?}");
+    assert_eq!(
+        status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "ActionTooLarge: {reply:?}"
+    );
     assert!(
         reply.to_string().contains("byte limit"),
         "the body is the ActionTooLarge message: {reply:?}"
@@ -124,24 +134,41 @@ async fn the_default_cap_is_64_kib_exactly() {
     let (server, id) = server("").await;
     let before = stored(&server, &id).await;
     let (status, reply) = push_action(&server, &id, action_of_size(&pool, DEFAULT_CAP)).await;
-    assert!(status.is_success(), "an action of exactly the cap is accepted: {status} {reply:?}");
+    assert!(
+        status.is_success(),
+        "an action of exactly the cap is accepted: {status} {reply:?}"
+    );
     let after_ok = stored(&server, &id).await;
-    assert_eq!(after_ok, (before.0, before.1 + 1), "the accepted action is stored");
-    assert_refused_too_large(&server, &id, action_of_size(&pool, DEFAULT_CAP + 1), after_ok).await;
+    assert_eq!(
+        after_ok,
+        (before.0, before.1 + 1),
+        "the accepted action is stored"
+    );
+    assert_refused_too_large(
+        &server,
+        &id,
+        action_of_size(&pool, DEFAULT_CAP + 1),
+        after_ok,
+    )
+    .await;
 }
 
 /// Claim: `[limits] max_action_bytes` sets the cap: 2 KiB is refused and
 /// 1 KiB accepted under a 1024 cap.
 /// End-to-end: yes. Turns red if the key is unknown or has no effect.
 #[tokio::test]
-#[ignore = "RED(action-cap-is-a-setting): `max_action_bytes` is an unknown limits key, the cap is a constant"]
+#[ignore = "RED(action-cap-is-a-setting): `max_action_bytes` is an unknown limits key, the cap is \
+            a constant"]
 async fn max_action_bytes_sets_the_cap() {
     let pool = common::load_pool();
     let (server, id) = server("max_action_bytes = 1024").await;
     let before = stored(&server, &id).await;
     assert_refused_too_large(&server, &id, action_of_size(&pool, 2048), before).await;
     let (status, reply) = push_action(&server, &id, action_of_size(&pool, 1024)).await;
-    assert!(status.is_success(), "1 KiB is under a 1024 cap: {status} {reply:?}");
+    assert!(
+        status.is_success(),
+        "1 KiB is under a 1024 cap: {status} {reply:?}"
+    );
 }
 
 /// Claim: a zero cap is refused at config load while a positive one loads,
@@ -149,11 +176,19 @@ async fn max_action_bytes_sets_the_cap() {
 /// Turns red if the key is unknown (the positive value is refused) or zero
 /// is accepted.
 #[test]
-#[ignore = "RED(action-cap-is-a-setting): `max_action_bytes` is an unknown limits key, so a valid value is refused"]
+#[ignore = "RED(action-cap-is-a-setting): `max_action_bytes` is an unknown limits key, so a valid \
+            value is refused"]
 fn a_zero_action_cap_is_refused_at_config_load() {
     let (positive, _t1) = load("max_action_bytes = 1");
-    assert!(positive.is_ok(), "a positive cap loads: {:?}", positive.err());
+    assert!(
+        positive.is_ok(),
+        "a positive cap loads: {:?}",
+        positive.err()
+    );
     let (zero, _t2) = load("max_action_bytes = 0");
-    let err = zero.err().expect("a zero cap is refused").to_string();
-    assert!(err.contains("max_action_bytes"), "the refusal names the key: {err}");
+    let err = zero.expect_err("a zero cap is refused").to_string();
+    assert!(
+        err.contains("max_action_bytes"),
+        "the refusal names the key: {err}"
+    );
 }
