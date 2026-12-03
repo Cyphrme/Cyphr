@@ -1465,7 +1465,7 @@ async fn thief_line(e: &Engine, f: &Fork, n: usize) -> cyphr::Principal {
     x
 }
 
-/// Backs F1-1: a revoke landing changes nothing a witness answers about a
+/// Backs: a revoke landing changes nothing a witness answers about a
 /// principal, even when the commits it holds signed by the revoked key are
 /// dated after the key's cutoff (the thief's X1..X3, dated NOW+300 on, the
 /// revoke received at NOW+100). Tip, patch, verdict, branches and fork
@@ -1487,7 +1487,7 @@ async fn a_revoke_changes_no_answer_about_held_commits() {
     assert_eq!(answers(&e, &f).await, before, "after a rebuild");
 }
 
-/// Backs F1-1's gate: once `key_a`'s revoke is held (received at
+/// Backs the gate: once `key_a`'s revoke is held (received at
 /// NOW+100), the thief's next commit X4, dated NOW+303 and so at or after
 /// the cutoff, is refused on arrival, and nothing it carried is kept.
 /// Turns red if a dead key's commit arriving after its revoke is admitted
@@ -1513,7 +1513,7 @@ async fn a_dead_keys_commit_arriving_after_its_revoke_is_refused() {
     assert_eq!(answers(&e, &f).await, before, "nothing of X4 is kept");
 }
 
-/// Backs F1's answer under the fork rule (SPEC 14.12, 15.8; the spec
+/// Backs the answer under the fork rule (SPEC 14.12, 15.8; the spec
 /// author on #203: both branches extended are out of compliance): the
 /// thief's `key_a` line X1, X2 is served and `key_a` is then revoked, so
 /// the thief can extend it no further. The revoke judges nothing held, so

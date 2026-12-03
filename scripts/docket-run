@@ -52,7 +52,7 @@ declare -A CLAIMS_INDEX=(
   [signon-replay-bound]="_claim_signon_replay_bound"
   [signon-audience-binding]="_claim_signon_audience_binding"
 
-  # SPEC conformance claims (SC1): each id is the SPEC line a
+  # SPEC conformance claims: each id is the SPEC line a
   # `@docket: sc-l<N>` marker in a spec_conformance.rs names.
   [sc-l119]="_claim_sc_l119"
   [sc-l203]="_claim_sc_l203"
@@ -170,7 +170,7 @@ _claim_signon_audience_binding=(
   "cargo test --manifest-path rs/Cargo.toml -p cyphr-server --test login login_rejects_mismatched_audience -- --exact"
 )
 
-# SC1: each array runs the spec_conformance test(s) its marker sits on.
+# Each array runs the spec_conformance test(s) its marker sits on.
 _claim_sc_l119=(
   "cargo test --manifest-path rs/Cargo.toml -p cyphr --test spec_conformance s2_2_2_non_canonical_b64ut_is_rejected -- --exact"
 )
