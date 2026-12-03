@@ -4,7 +4,8 @@
 //! each: the cutoff past which a key's arrivals are refused (SPEC 6.4).
 //! The index's death table is a cache of the revoke records in the blob
 //! store (I1), filled by the rebuild scan and by
-//! [`StorageEngine::record_revoke`]; nothing of it is held in memory.
+//! [`StorageEngine::note_revoke`], the one way a naked revoke is recorded;
+//! nothing of it is held in memory.
 
 use cyphr::replay::WireBundle;
 use cyphr::revoke::{Cutoff, NakedRevoke};
@@ -14,16 +15,6 @@ use super::{
     StorageEngine, decode_as, encode_as,
 };
 use crate::index::IndexableCommit;
-/// A verified naked revoke and the envelope bytes it arrived in
-/// (`{pay, sig, keys}`): what is stored and served on.
-#[derive(Debug, Clone, Copy)]
-pub struct RevokeOffer<'a> {
-    /// The revoke, verified by [`cyphr::revoke::verify_naked_revoke`].
-    pub revoke: &'a NakedRevoke,
-    /// The envelope it was verified from.
-    pub envelope: &'a [u8],
-}
-
 /// A naked revoke the engine holds for a key, as it was received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldRevoke {
@@ -35,23 +26,10 @@ pub struct HeldRevoke {
 
 /// Verify a naked revoke's `{pay, sig, keys}` envelope by the one core
 /// rule ([`cyphr::revoke::verify_naked_revoke`]).
-pub(super) fn verify_revoke(evidence: &serde_json::Value) -> Result<NakedRevoke, String> {
-    cyphr::revoke::verify_naked_revoke(evidence).map_err(|e| e.to_string())
-}
-
-/// The envelope `bytes` as JSON and the revoke it verifies to, which must
-/// be `revoke`: the typed statement and the bytes it is stored with are one
-/// revoke, or the call is refused.
-fn envelope_of(revoke: &NakedRevoke, bytes: &[u8]) -> Result<serde_json::Value, EngineError> {
-    let envelope: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|e| EngineError::InvalidInput(format!("the envelope is not JSON: {e}")))?;
-    let verified = verify_revoke(&envelope).map_err(EngineError::InvalidInput)?;
-    if verified != *revoke {
-        return Err(EngineError::InvalidInput(
-            "the envelope is not the revoke named".into(),
-        ));
-    }
-    Ok(envelope)
+pub(super) fn verify_revoke(
+    evidence: &serde_json::Value,
+) -> Result<NakedRevoke, cyphr::revoke::RevokeFailure> {
+    cyphr::revoke::verify_naked_revoke(evidence)
 }
 
 /// The cutoffs one admission has read, so a bundle of many cozies by one key
@@ -201,57 +179,42 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
-    /// Record a self-signed naked revoke (SPEC 6.4), received by this node
-    /// at `wrt` (its Witness Receipt Timestamp, Unix seconds), as a revoke
-    /// record in the blob store. `evidence` is the `{pay, sig, key}`
+    /// Record a self-signed naked revoke (SPEC 6.4): the one way a key's
+    /// death is written, whoever hands it over (`/revoke`, a verifier's
+    /// pull, gossip, witness sync). `envelope` is the `{pay, sig, keys}`
     /// envelope the revoke arrived in; it is verified here, since a
     /// rebuild re-verifies it. A Coz-valid revoke is always accepted,
     /// pushed or relayed, whatever its `now` or `rvk` (the spec author on
     /// #203: "Coz valid revokes are always accepted").
     ///
-    /// The key's cutoff is `wrt`, never the revoke's own `now` or `rvk`
-    /// (#203: "honor it from the witness's own receipt time"; SPEC 14.12).
-    /// A revoke is an admission gate and nothing else: a message the key
-    /// signs that arrives after it is refused iff its own `now` is at or
-    /// after the cutoff ([`StorageEngine::refuse_dead`], transactions and data actions
-    /// alike). A held message is never judged again, live or on
-    /// rebuild (SPEC 14.12: "Principals must explicitly mutate their state
+    /// The key's cutoff is `cutoff`, this node's own receipt time, never
+    /// the revoke's own `now` or `rvk` (#203: "honor it from the witness's
+    /// own receipt time"; SPEC 14.12). A revoke is an admission gate and
+    /// nothing else: a message the key signs that arrives after it is
+    /// refused iff its own `now` is at or after the cutoff
+    /// ([`StorageEngine::refuse_dead`], transactions and data actions
+    /// alike). A held message is never judged again, live or on rebuild
+    /// (SPEC 14.12: "Principals must explicitly mutate their state
     /// forward"), so recording a revoke changes no answer about what is
-    /// held. A relayed
-    /// revoke gets this node's receipt time, never the relayer's. The
-    /// caller supplies `wrt` from its clock.
+    /// held. A relayed revoke gets this node's receipt time, never the
+    /// relayer's.
     ///
-    /// The first revoke of a key accepted stands and is never replaced: a
-    /// later one stores nothing, so re-signing cannot grow the store and a
-    /// clock stepping back cannot lower the cutoff. Key death is global by
-    /// thumbprint, so the record names no principal.
+    /// The earliest cutoff of a key stands, the rule the index's death
+    /// table and a rebuild apply, so the table is the same in whatever
+    /// order the revokes arrive: a cutoff no earlier than the one held
+    /// stores nothing, which also means re-signing cannot grow the store.
+    /// Key death is global by thumbprint, so the record names no
+    /// principal.
+    ///
+    /// A key no stored principal holds is refused once the death table
+    /// holds the ceiling ([`Self::with_max_dead_keys`]) many keys; the
+    /// revoke of a held key is recorded whatever the ceiling (SPEC 6.4).
     ///
     /// # Errors
     ///
     /// [`EngineError::InvalidInput`] for a revoke that is not Coz-valid or
-    /// not self-signed; a storage error if the record cannot be written.
-    pub async fn record_revoke(
-        &self,
-        revoke: &NakedRevoke,
-        envelope: &[u8],
-        wrt: i64,
-    ) -> Result<(), EngineError> {
-        let evidence = envelope_of(revoke, envelope)?;
-        self.write_revoke(&revoke.tmb, evidence, wrt, |_| false)
-            .await
-    }
-
-    /// A verifier's note of a naked revoke it verified (the network
-    /// library's store), cutting the key off at `cutoff`, this verifier's
-    /// own receipt time. Unlike [`Self::record_revoke`] the earliest
-    /// cutoff stands, not the first accepted: a verifier learns of a
-    /// revoke from several peers and holds the earliest receipt, which the
-    /// death table and a rebuild keep by the same rule. A cutoff no
-    /// earlier than the one held stores nothing.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::record_revoke`].
+    /// does not name `tmb`; [`EngineError::DeathSetFull`] past the ceiling;
+    /// a storage error if the record cannot be written.
     pub async fn note_revoke(
         &self,
         tmb: &coz::Thumbprint,
@@ -260,7 +223,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> Result<(), EngineError> {
         let json: serde_json::Value = serde_json::from_slice(envelope)
             .map_err(|e| EngineError::InvalidInput(format!("the envelope is not JSON: {e}")))?;
-        let revoke = verify_revoke(&json).map_err(EngineError::InvalidInput)?;
+        let revoke = verify_revoke(&json).map_err(|e| EngineError::InvalidInput(e.to_string()))?;
         if revoke.tmb != *tmb {
             return Err(EngineError::InvalidInput(format!(
                 "the envelope revokes {}, not {}",
@@ -268,8 +231,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 tmb.to_b64()
             )));
         }
-        self.write_revoke(tmb, json, cutoff.0, |held| cutoff < held)
-            .await
+        self.write_revoke(&revoke, json, cutoff).await
     }
 
     /// The cutoff the death table holds for `tmb`, if the key is dead.
@@ -282,30 +244,46 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(self.indexer.cutoff(tmb).await?.map(|(cutoff, _)| cutoff))
     }
 
-    /// The revoke record of `revoke`'s key, written when `replaces` says
-    /// the cutoff `wrt` is to stand over the one held (`None` held: always).
+    /// The revoke record of `revoke`'s key, written when `cutoff` is
+    /// earlier than the one held (`None` held: always, within the ceiling).
     async fn write_revoke(
         &self,
-        tmb: &coz::Thumbprint,
+        revoke: &NakedRevoke,
         evidence: serde_json::Value,
-        wrt: i64,
-        replaces: impl Fn(Cutoff) -> bool,
+        cutoff: Cutoff,
     ) -> Result<(), EngineError> {
+        let tmb = &revoke.tmb;
         self.writable()?;
         self.ensure_healed().await?;
-        // Held across the write, so two revokes of one key store one record.
-        let lock = self.named_lock(LockKey::Revoke(tmb.to_string()));
-        let _one_record = lock.lock().await;
-        if let Some((held, _)) = self.indexer.cutoff(tmb).await?
-            && !replaces(held)
+        // One lock for the whole death table, so two revokes of one key
+        // store one record and concurrent revokes cannot overshoot the
+        // ceiling.
+        let lock = self.named_lock(LockKey::Deaths);
+        let _one_death_at_a_time = lock.lock().await;
+        let held_cutoff = self.indexer.cutoff(tmb).await?;
+        if let Some((held, _)) = held_cutoff
+            && cutoff >= held
         {
             return Ok(());
         }
-        let bytes = encode_as(RecordKind::Revoke, &RevokeRecord { wrt, evidence })?;
+        let bytes = encode_as(
+            RecordKind::Revoke,
+            &RevokeRecord {
+                wrt: cutoff.0,
+                evidence,
+            },
+        )?;
         let record = Blake3Hash::from_bytes(*blake3::hash(&bytes).as_bytes());
         // The revoke of a key a stored principal holds is recorded whatever
-        // the ceiling (SPEC 6.4); a revoke of an unheld key is held to it.
+        // either ceiling (SPEC 6.4); a revoke of an unheld key is held to
+        // them. A key already dead adds nothing to the death table's size.
         if !self.indexer.is_key_held(&tmb.to_b64()).await? {
+            if held_cutoff.is_none()
+                && let Some(ceiling) = self.max_dead_keys
+                && self.indexer.death_count().await? >= ceiling
+            {
+                return Err(EngineError::DeathSetFull { ceiling });
+            }
             self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
         }
         self.put_counted(&bytes).await?;
@@ -314,7 +292,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // let a dead key's commits back in: durable before it is visible.
         self.persist_record().await?;
         self.indexer
-            .note_death(tmb, Cutoff(wrt), record, &crate::index::DeriveToken::new())
+            .note_death(tmb, cutoff, record, &crate::index::DeriveToken::new())
             .await?;
         Ok(())
     }

@@ -332,7 +332,6 @@ async fn offer_resync(fault: bool) -> (cyphr_storage::engine::PulledAnswers, Arc
         .ingest_pulled(
             &rig.id,
             &PulledOffer {
-                revokes: &[],
                 genesis: Some(&rig.genesis),
                 commits: &[],
                 branches: &[],

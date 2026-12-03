@@ -1319,8 +1319,7 @@ pub async fn revoke(
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
     let verified = crate::revoke::interpret(&envelope).await?;
 
-    // The ceiling, the engine and the death set are settled in one place.
-    crate::revoke::record_everywhere(&state, &verified.revoked_tmb, &verified.evidence).await?;
+    crate::revoke::record_revoke(&state, &verified.revoked_tmb, &verified.envelope).await?;
 
     let payload = RevokeResponse {
         revoked_tmb: Base64UrlUnpadded::encode_string(verified.revoked_tmb.as_bytes()),

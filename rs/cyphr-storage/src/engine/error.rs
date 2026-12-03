@@ -69,6 +69,15 @@ pub enum EngineError {
         key: String,
     },
 
+    /// The death table holds the operator's ceiling of keys, so the revoke
+    /// of a key no stored principal holds is refused and nothing of it
+    /// stored. The revoke of a held key is still recorded (SPEC 6.4).
+    #[error("death set is full ({ceiling} keys)")]
+    DeathSetFull {
+        /// The configured ceiling, in keys.
+        ceiling: u64,
+    },
+
     /// The operator's storage ceiling is reached: the write would take the
     /// stored bytes past it, so it is refused and nothing of it stored.
     /// Storage pressure is relieved by refusal, never by pruning history.

@@ -10,7 +10,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::StateDigest;
 use cyphr_server::build_router;
 
-/// The engine's typed `record_revoke` fed the JSON envelope these tests
+/// The engine's `note_revoke` fed the JSON envelope these tests
 /// build, parsed by the core's own reader first, as a route does.
 trait RecordJson {
     async fn record_revoke_json(
@@ -34,7 +34,8 @@ where
         let revoke = cyphr::revoke::verify_naked_revoke(envelope)
             .map_err(|e| cyphr_storage::engine::EngineError::InvalidInput(e.to_string()))?;
         let bytes = serde_json::to_vec(envelope).expect("an envelope serializes");
-        self.record_revoke(&revoke, &bytes, wrt).await
+        self.note_revoke(&revoke.tmb, &bytes, cyphr::revoke::Cutoff(wrt))
+            .await
     }
 }
 
@@ -1472,11 +1473,13 @@ async fn a3_live_and_rebuild_disagree() {
     );
 }
 
-/// A4: re-signed revokes store nothing. The first revoke of a key this
-/// node accepts stands (SPEC 6.4; the spec author on #203: the cutoff is
-/// the witness's receipt time of it), so a later revoke of the key, whatever
-/// its `now`, `rvk` or `msg`, and whenever it arrives, adds no blob. Turns
-/// red if a revoke of a key already dead stores a record.
+/// A4: re-signed revokes store nothing. The earliest receipt of a key's
+/// revoke stands (SPEC 6.4; the spec author on #203: the cutoff is the
+/// witness's receipt time of it), so a later receipt of it, whatever its
+/// `now`, `rvk` or `msg`, adds no blob; only a receipt earlier than the one
+/// held replaces it, once. Turns red if a revoke of a key already dead
+/// stores a record for a receipt no earlier than the held one, or an
+/// earlier receipt does not take the cutoff.
 #[tokio::test]
 async fn a4_resigned_revokes_store_nothing() {
     use cyphr_storage::blob::BlobStore;
@@ -1519,7 +1522,6 @@ async fn a4_resigned_revokes_store_nothing() {
         ("second", NOW + 5, NOW + 6),
         ("later", NOW + 50, NOW + 50),
         ("earlier", NOW + 1, NOW + 7),
-        ("received earlier", NOW + 1, NOW + 1),
     ] {
         let before = blobs().await;
         state
@@ -1533,6 +1535,21 @@ async fn a4_resigned_revokes_store_nothing() {
             "revoke `{msg}` (now {now}, received {wrt}) grew the store"
         );
     }
+    // Received before the one held: the earliest receipt stands, as the
+    // index and a rebuild keep it, so the cutoff moves and the store grows
+    // by that one record.
+    let before = blobs().await;
+    state
+        .engine
+        .record_revoke_json(&revoke("received earlier", NOW + 1), NOW + 1)
+        .await
+        .expect("a Coz-valid revoke is accepted");
+    assert_eq!(blobs().await, before + 1, "the earlier receipt is kept");
+    let tmb = e.tmb.clone();
+    assert_eq!(
+        state.engine.cutoff_of(&tmb).await.expect("cutoff"),
+        Some(cyphr::revoke::Cutoff(NOW + 1))
+    );
 }
 
 /// Backs fix 3 (SPEC 15.7.1, 15.8 item 1): a `key/delete` resolves a fork

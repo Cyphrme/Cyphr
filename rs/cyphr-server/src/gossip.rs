@@ -449,10 +449,9 @@ async fn round_principal(
         debug!(principal = %principal_id, peer = %outcome.peer, standing = ?outcome.standing, "gossip: pulled");
     }
 
-    // Verified revokes first, where the engine judges admission and forks
-    // by them (SPEC 6.4, 15.7.1), so a dead key's later commits served in
-    // this same round are refused.
-    record_revokes(state, &report.revoked).await;
+    // The pull has already written each verified revoke through the store
+    // (SPEC 6.4, 15.7.1), so a dead key's later commits served in this same
+    // round are refused.
 
     for fork in &report.forks {
         warn!(principal = %principal_id, height = fork.height, commits = ?fork.commits, "gossip: principal fork");
@@ -476,7 +475,6 @@ async fn round_principal(
         .ingest_pulled(
             principal_id,
             &PulledOffer {
-                revokes: &[],
                 genesis: None,
                 commits: record.bundles_since(mark),
                 branches: &offered,
@@ -586,16 +584,19 @@ fn refused(principal_id: &PrincipalGenesis, err: &cyphr_storage::engine::EngineE
     }
 }
 
-/// Record each verified naked revoke where the server keeps deaths (SPEC
-/// 6.4), in the one order [`crate::revoke::record_everywhere`] fixes: a
-/// revoke the engine refuses reaches neither store. Each is recorded at
-/// this node's own receipt time, never the relayer's (#203). Gossip and a
-/// witness's sync both record through this.
+/// Record each verified naked revoke in the engine (SPEC 6.4), at this
+/// node's own receipt time, never the relayer's (#203). A revoke the engine
+/// refuses is logged and skipped. Gossip and a witness's sync both record
+/// through this.
 pub(crate) async fn record_revokes(state: &AppState, revoked: &[cyphr_net::RevokedKey]) {
     for revoked in revoked {
-        if let Err(err) =
-            crate::revoke::record_everywhere(state, &revoked.tmb, &revoked.envelope).await
-        {
+        let recorded = match serde_json::to_vec(&revoked.envelope) {
+            Ok(envelope) => crate::revoke::record_revoke(state, &revoked.tmb, &envelope).await,
+            Err(e) => Err(crate::error::AppError::internal(format!(
+                "the revoke is not serializable: {e}"
+            ))),
+        };
+        if let Err(err) = recorded {
             warn!(tmb = %revoked.tmb.to_b64(), %err, "naked revoke not recorded");
         }
     }
@@ -713,7 +714,6 @@ async fn apply_fetched(
         .ingest_pulled(
             principal_id,
             &PulledOffer {
-                revokes: &[],
                 genesis: None,
                 commits: &commits,
                 branches: &branches,

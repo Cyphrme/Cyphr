@@ -14,7 +14,7 @@ use cyphr_storage::index::MemoryIndexer;
 
 pub const NOW: i64 = 1_700_500_000;
 
-/// The engine's typed `record_revoke` and `submit_resync` fed the JSON
+/// The engine's `note_revoke` and `submit_resync` fed the JSON
 /// envelopes these tests build: each is parsed by the core's own reader
 /// first, as a server route does, so what the tests hand the engine is
 /// what a caller would.
@@ -48,7 +48,8 @@ where
         let revoke = cyphr::revoke::verify_naked_revoke(envelope)
             .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
         let bytes = serde_json::to_vec(envelope).expect("an envelope serializes");
-        self.record_revoke(&revoke, &bytes, wrt).await
+        self.note_revoke(&revoke.tmb, &bytes, cyphr::revoke::Cutoff(wrt))
+            .await
     }
 
     async fn submit_resync_json(
