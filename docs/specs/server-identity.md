@@ -166,10 +166,11 @@ the same live, rotation-refreshed handle `auth::login` and
 `ServerPrincipal::pg()` and `ServerPrincipal::genesis_key()`
 respectively -- the genesis key never changes across a rotation, so it
 needs no rotation-refresh path of its own. The handler never reads the
-on-disk genesis record (`server-principal.json`) or the signing-key file
-directly: each fact has exactly one source of truth in memory, and that
-source is already kept current by the rotation path this endpoint does
-not need to know about.
+signing-key file or the store directly: `AppState.principal` is loaded at
+boot from the chain in the blob store (found by asking the key index which
+principal has the signing key active), so each fact has exactly one source
+of truth in memory, and that source is already kept current by the rotation
+path this endpoint does not need to know about.
 
 See `rs/cyphr-server/src/routes.rs:327-352` and
 `AppState::rotate_signing_key` in `rs/cyphr-server/src/lib.rs:104-137`.
