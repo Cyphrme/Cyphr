@@ -28,7 +28,7 @@ coz = { package = "coz-rs", version = "0.5" }
 
 # Storage
 blake3        = "1"
-canonical-kt  = "0.3"
+canonical-kt  = "0.3.1"
 eml           = "0.14"
 fjall         = "3"
 polydigest    = "0.4"
