@@ -3,7 +3,7 @@
 //! a silent fallback to "all of it held".
 //!
 //! The seam is an indexer whose `get_tip` fails once when armed. It
-//! forwards every method, so K2's new `Indexer`/`IndexerWrite` methods need
+//! forwards every method, so a new `Indexer`/`IndexerWrite` method needs
 //! a forwarding line each here: a compile-follow edit, not a change to what
 //! is tested.
 
@@ -281,8 +281,6 @@ async fn a_resync_offered_without_a_fault_is_accepted() {
     assert!(answers.resyncs[0].is_ok(), "{:?}", answers.resyncs[0]);
 }
 
-/// Red at fb0ef78d: the fault is swallowed by `unwrap_or(chain.len())` and
-/// the proof is accepted as if the whole chain were held.
 #[tokio::test]
 async fn an_index_fault_reading_the_held_prefix_is_the_proofs_error() {
     let (answers, _) = offer_resync(true).await;

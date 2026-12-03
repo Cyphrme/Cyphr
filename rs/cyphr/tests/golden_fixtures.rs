@@ -769,8 +769,6 @@ fn read_naked_revoke_vector() -> serde_json::Value {
 /// The corpus pins a naked revoke: an intent states it, and the golden
 /// carries it as `naked_revokes`, each entry a `{pay, sig, keys}` envelope
 /// that core's one validity rule accepts and that revokes a genesis key.
-///
-/// Red at bfba830a: neither the intent nor the golden exists.
 #[test]
 fn the_corpus_holds_a_naked_revoke_vector() {
     let intents = fs::read_to_string(tests_dir().join("intents").join("last_key.toml"))
@@ -806,10 +804,6 @@ fn the_corpus_holds_a_naked_revoke_vector() {
 /// as a bad signature, and the golden loader, which replays the vector,
 /// refuses the vector. The untouched copy replays, so the flip is the only
 /// difference between the two runs.
-///
-/// Red at bfba830a: the vector does not exist. Once it does, the loader leg
-/// is red while the loader reads no `naked_revokes`, because the tampered
-/// copy is then accepted.
 #[tokio::test]
 async fn a_flipped_signature_byte_fails_the_naked_revoke_vector() {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};

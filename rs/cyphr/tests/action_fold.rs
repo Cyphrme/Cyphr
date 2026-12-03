@@ -176,11 +176,9 @@ async fn assert_rebuilt_equals_live(g: &K, p: &Principal, held: &[&Act], what: &
     assert_eq!(p.data_root(), r.data_root(), "{what}: DR");
 }
 
-/// SPEC 6.2 ("actions signed after it has been removed are ignored") and
-/// 6.5, in both orders. An action by `a` at T+100 is held; a commit dated
-/// T+50 then removes `a`: the action is out of DT, as it is in a rebuild
-/// that applies the commit first. Red before the fix: the live principal
-/// stored the verdict it reached on arrival.
+/// SPEC 6.2 ("actions signed after it has been removed are ignored") and 6.5, in both orders. An
+/// action by `a` at T+100 is held; a commit dated T+50 then removes `a`: the action is out of DT,
+/// as it is in a rebuild that applies the commit first.
 #[tokio::test]
 async fn a_commit_dated_before_a_held_action_removes_it_in_either_order() {
     let (g, a) = (k(), k());
@@ -204,9 +202,8 @@ async fn a_commit_dated_before_a_held_action_removes_it_in_either_order() {
     assert_eq!(p.sr(), q.sr(), "both orders reach one state");
 }
 
-/// SPEC 6.2: a key may have several active periods. Delete, void, re-add:
-/// the action is back once the re-add restores the key at its `now`, and
-/// out in between. Red before the fix: it was never out.
+/// SPEC 6.2: a key may have several active periods. Delete, void, re-add: the action is back once
+/// the re-add restores the key at its `now`, and out in between.
 #[tokio::test]
 async fn a_readded_key_restores_the_action_the_delete_voided() {
     let (g, a) = (k(), k());
@@ -295,8 +292,7 @@ async fn an_action_dated_before_a_held_commit_counts() {
     assert_eq!((p.sr(), p.pr()), (q.sr(), q.pr()));
 }
 
-/// Forge #213: a signature dated exactly at a removal is judged after it,
-/// in every arrival order. Red before the fix: arrival decided it.
+/// Forge #213: a signature dated exactly at a removal is judged after it, in every arrival order.
 #[tokio::test]
 async fn an_action_dated_at_its_signers_removal_is_ignored_in_either_order() {
     let (g, a) = (k(), k());

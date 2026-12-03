@@ -10,7 +10,7 @@
 //!
 //! One dedicated fjall keyspace ("partition") per logical index, plus a
 //! `meta` partition recording the deriver's own claim of which partitions
-//! it has produced (S3a, c-registry-generated — see [`FjallIndexer::registry`]):
+//! it has produced (see [`FjallIndexer::registry`]):
 //!
 //! - `tips` — `principal_id` bytes → [`TipState`] (point lookup only)
 //! - `principals` — `principal_id` bytes → [`PrincipalSummary`] (point lookup, and
@@ -125,9 +125,9 @@ const PARTITION_NAMES: &[&str] = &[
 ];
 
 /// The `meta` partition's single tracking record — the "meta-table
-/// tracking [the] arbitrary KV index tables" the settled design calls for
-/// (c5). Written atomically, as part of the SAME batch, by every
-/// derivation write (S3a, c-registry-generated) — never a one-time
+/// tracking [the] arbitrary KV index tables" the settled design calls for.
+/// Written atomically, as part of the SAME batch, by every
+/// derivation write — never a one-time
 /// bootstrap literal independent of whether any derivation has actually
 /// run. See [`FjallIndexer::registry`].
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -340,7 +340,7 @@ fn de<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, IndexerError> {
 /// without an actor thread fjall doesn't need for anything else.
 pub struct FjallIndexer {
     db: Database,
-    /// The registry claim (S3a, c-registry-generated) — see [`Self::registry`].
+    /// The registry claim — see [`Self::registry`].
     meta: Keyspace,
     tips: Keyspace,
     principals: Keyspace,
@@ -1444,8 +1444,8 @@ impl Staged {
     /// Write everything staged in one atomic batch, with `tip` (the
     /// principal's `commit_count`th commit) as its tip and summary.
     ///
-    /// Also writes the `meta` partition's registry claim (S3a,
-    /// c-registry-generated) in the SAME batch, so that claim is produced
+    /// Also writes the `meta` partition's registry claim in
+    /// the SAME batch, so that claim is produced
     /// by, and only by, this write-sealed derivation path -- never a value
     /// written independently of it. A write that bypasses this entirely
     /// (raw fjall access, exactly the class `IndexerWrite`'s

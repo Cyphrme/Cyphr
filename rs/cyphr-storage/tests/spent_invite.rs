@@ -1,13 +1,7 @@
 //! A spent invite is one more record type in the engine's store, by the
-//! pattern the revoke, resync, pin and position records follow (Q5): spent
+//! pattern the revoke, resync, pin and position records follow: spent
 //! once, refused on a second spend, and still spent after a restart and
 //! after a rebuild from blobs alone.
-//!
-//! Red at eefca3e8: does not compile. The missing API, on `StorageEngine`:
-//! - `spend_invite(&self, token_hash: &[u8; 32]) -> Result<(), EngineError>` (the SHA-256 of the
-//!   invite token, as the server's invite file lists it; `Ok` the first time, an error for a hash
-//!   already spent);
-//! - `is_invite_spent(&self, token_hash: &[u8; 32]) -> Result<bool, EngineError>`.
 //!
 //! The admission database that holds this today lives in the server
 //! (`cyphr-server/src/admission.rs`), so the engine has no notion of it.

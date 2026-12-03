@@ -21,11 +21,6 @@
 //! - No keyless state: `no_accepted_history_loses_the_state_root` (property) and one refusal per
 //!   route that emptied the key tree (`route_1` to `route_6`).
 //!
-//! Red at the commit these were written on: a key the commit deleted,
-//! revoked or replaced still closes it (`prepare_commit` resolves the
-//! finalizer against the pre-commit set), a revoked key leaves KT, and six
-//! routes empty KT.
-//!
 //! Nothing here reads `active_algs()` after a revoke: whether a revoked
 //! key keeps its hash family active is not this file's to pin.
 

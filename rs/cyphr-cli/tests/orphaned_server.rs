@@ -3,9 +3,6 @@
 //! lived 4.5 days). A helper process (this test binary run again) starts a
 //! server through `common::Server`; the test kills the helper with SIGKILL and
 //! the server must stop answering within a bound.
-//!
-//! Red at 34c5bb67: the server is a plain child, which a killed parent leaves
-//! running.
 
 mod common;
 

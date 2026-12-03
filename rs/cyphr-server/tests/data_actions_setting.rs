@@ -1,11 +1,8 @@
-//! Accepting data actions is a server setting (D4, SPEC 16: optional,
+//! Accepting data actions is a server setting (SPEC 16: optional,
 //! application-specific). Off, the server takes only the chain and refuses an
 //! action with a named error; on, it accepts the action.
 //!
-//! The setting is `accept_data_actions` at the top of the config; the frame
-//! names none, so the name is this test's proposal. Red at 34c5bb67: the key
-//! is unknown to `ServerConfig` (`deny_unknown_fields`), so the config does
-//! not load.
+//! The setting is `accept_data_actions` at the top of the config.
 
 mod common;
 

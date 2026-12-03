@@ -4,8 +4,6 @@
 //! then puts the spent record before the commit's manifest, so an admitted
 //! principal always has its token spent, and a genesis the protocol refuses
 //! burns nothing.
-//!
-//! Red before: `submit_invited_commit` does not exist.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -2,10 +2,7 @@
 //! used to read a failed probe as 0, which fails open). A fault refuses the
 //! write; a count under the cap lets it through.
 //!
-//! API this test assumes (the frame says only "a fault must surface as an
-//! error that refuses the write"): `CountProbe`'s future yields
-//! `Result<u64, E>` with `E` built from a `&str`. Red at 34c5bb67: that does
-//! not compile, because the probe's future yields a bare `u64`.
+//! `CountProbe`'s future yields `Result<u64, E>` with `E` built from a `&str`.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;

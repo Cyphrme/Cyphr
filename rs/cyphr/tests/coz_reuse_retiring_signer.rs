@@ -51,11 +51,9 @@ fn sign(signer: &test_fixtures::PoolKey, typ: &str, target: &test_fixtures::Pool
     Signed { pay, sig, czd }
 }
 
-/// Backs SPEC 7.6 (`COZ_REUSE`, "the first inclusion ... is authoritative"):
-/// `golden` replaces itself with `key_a` in commit 1; presenting that same
-/// coz again, now that its signer is gone, is `CozReuse` and the chain is
-/// unchanged. Red before the fix: the signer is resolved first, so the
-/// answer is `UnknownKey`.
+/// Backs SPEC 7.6 (`COZ_REUSE`, "the first inclusion ... is authoritative"): `golden` replaces
+/// itself with `key_a` in commit 1; presenting that same coz again, now that its signer is gone, is
+/// `CozReuse` and the chain is unchanged.
 #[tokio::test]
 async fn reinclusion_of_a_signer_retiring_coz_is_coz_reuse() {
     let pool = pool();

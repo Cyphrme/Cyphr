@@ -309,7 +309,7 @@ mod clone_independence {
 
 // Claim: a commit scope records to the principal it was opened on, for in-memory and for
 // durable-storage principals: after finalize the scope's own principal holds the commit, CR and
-// new PR. Green guard (c-scope), not red on the base: it fails only if the fix detaches the scope
+// new PR. Guard: it fails only if the fix detaches the scope
 // from its principal (e.g. scope projects onto a now-independent clone and forgets to write back).
 // End-to-end scenario: yes (build, sign, finalize, observe).
 #[tokio::test]

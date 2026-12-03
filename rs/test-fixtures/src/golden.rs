@@ -2452,8 +2452,8 @@ error = "UnknownAlg"
         assert_eq!(goldens[0].expected.error.as_deref(), Some("UnknownAlg"));
     }
 
-    /// Backs: the generator refuses a fixture whose declared error differs from the actual one (F45
-    /// drift), so the corpus cannot encode a wrong error name. Unit: build-time tooling with no
+    /// Backs: the generator refuses a fixture whose declared error differs from the actual one
+    /// (drift), so the corpus cannot encode a wrong error name. Unit: build-time tooling with no
     /// end-to-end surface.
     #[tokio::test]
     async fn test_declared_genesis_error_mismatch_fails_loudly() {
@@ -2467,8 +2467,8 @@ error = "UnknownAlg"
         let pool = Pool::load(&pool_path).expect("failed to load pool");
 
         // "unsupported_key" (RS256) genuinely fails genesis with UnknownAlg,
-        // not UnsupportedAlgorithm -- this mirrors the exact drift F45
-        // describes (tests/intents/errors.toml once declared
+        // not UnsupportedAlgorithm -- this mirrors a drift
+        // that happened (tests/intents/errors.toml once declared
         // "UnsupportedAlgorithm" for this same case). The generator must
         // reject the wrong declared string rather than shipping a fixture
         // that silently encodes it.

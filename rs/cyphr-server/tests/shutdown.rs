@@ -232,13 +232,8 @@ fn sigint_triggers_graceful_shutdown() {
     assert_graceful_shutdown_on("INT");
 }
 
-/// `c-sigterm-test`: SIGTERM must trigger the identical graceful path.
-/// Currently red -- `shutdown_signal()` awaits only `ctrl_c()`, so SIGTERM
-/// falls through to the OS default disposition (immediate termination):
-/// no log lines, and an exit status that reports death-by-signal rather
-/// than `main`'s `Ok(())` return. Mutation that turns this green: handling
-/// `tokio::signal::unix::signal(SignalKind::terminate())` alongside
-/// `ctrl_c()` in `shutdown_signal()` (`rs/cyphr-server/src/lib.rs:394`).
+/// SIGTERM must trigger the identical graceful path: log lines, and
+/// `main`'s `Ok(())` return rather than death-by-signal.
 #[test]
 fn sigterm_triggers_graceful_shutdown() {
     assert_graceful_shutdown_on("TERM");

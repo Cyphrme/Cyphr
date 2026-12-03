@@ -1500,7 +1500,7 @@ async fn the_first_accepted_revoke_stands() {
 }
 
 // ========================================================================
-// archrev:A2 -- one validity rule, one store
+// One validity rule, one store
 // ========================================================================
 
 /// A self-revoke of `key_a` whose payload carries `extra` fields and no
@@ -1519,7 +1519,7 @@ fn revoke_without_now(pool: &Pool, extra: serde_json::Value) -> serde_json::Valu
     sign_coz_disclosed(pool, "key_a", pay, "key_a")
 }
 
-/// archrev:A2. A naked revoke is valid iff it is Coz-valid (spec author on
+/// A naked revoke is valid iff it is Coz-valid (spec author on
 /// #203: "Coz valid revokes are always accepted"), and `now` is not part of
 /// that: the cutoff is this node's receipt time. A revoke with no `now` was
 /// accepted by the route but refused by the engine, which left the key dead
@@ -1528,7 +1528,7 @@ fn revoke_without_now(pool: &Pool, extra: serde_json::Value) -> serde_json::Valu
 /// stay so after a restart and rebuild (the engine's record, not the death
 /// set, carries admission).
 #[tokio::test]
-async fn archrev_a2_revoke_without_now_is_dead_everywhere() {
+async fn revoke_without_now_is_dead_everywhere() {
     let dir = tempfile::tempdir().expect("tempdir");
     let key_path = common::write_signing_key(dir.path());
     let data_dir = dir.path().join("data");
@@ -1583,13 +1583,13 @@ async fn archrev_a2_revoke_without_now_is_dead_everywhere() {
     assert!(refused(status), "after rebuild: {status} {json:?}");
 }
 
-/// archrev:A2. An over-size revoke (the Coz limit, `coz::RVK_MAX_SIZE`) is
+/// An over-size revoke (the Coz limit, `coz::RVK_MAX_SIZE`) is
 /// refused by every path: the route refused it but gossip ingest and the
 /// engine accepted it. Turns red if the engine records it (it then rides
 /// out through `/revoked` and kills the key at admission), or if the route
 /// leaves a trace of it.
 #[tokio::test]
-async fn archrev_a2_oversize_revoke_is_recorded_nowhere() {
+async fn oversize_revoke_is_recorded_nowhere() {
     let (state, _dir) = fresh_keyed_state();
     let pool = common::load_pool();
     bootstrap_golden_key_a(&state, &pool).await;

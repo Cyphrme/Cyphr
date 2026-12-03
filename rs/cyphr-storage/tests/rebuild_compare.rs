@@ -1,4 +1,4 @@
-//! S3a mutation-armed rebuild-and-compare (c-compare-armed, c-registry-generated).
+//! Mutation-armed rebuild-and-compare.
 //!
 //! The design's licence to treat the index as disposable rests on one
 //! property: the index is a pure, deterministic derivation of the blob
@@ -21,8 +21,8 @@
 //! Each mutation test then plants ONE divergence directly against the
 //! LIVE instance's on-disk fjall state, using raw `fjall::Database`
 //! access -- never through `Indexer` or `StorageEngine`, which is
-//! exactly the path whose exclusivity this property depends on (S3a's
-//! sealing). Planting through the deriver would prove nothing, since the
+//! exactly the path whose exclusivity this property depends on (the
+//! write sealing). Planting through the deriver would prove nothing, since the
 //! deriver is the thing being sealed.
 //!
 //! ## Two independent comparison paths
@@ -32,16 +32,12 @@
 //!   enough. Catches m2 (one divergent row, planted physically) at the storage layer directly,
 //!   independent of any read path.
 //! - The registry compare (m3, and folded into the clean case for assurance): calls
-//!   `FjallIndexer::registry()`, a NEW accessor this node's implementation phase must add
-//!   (c-registry-generated: "the registry the store reports is derivation output"). This is
-//!   deliberately a SEPARATE check from `compare_physical`: `registry()` must report a claim the
-//!   deriver itself produces and durably records, not a value recomputed by scanning physical
-//!   keyspace existence at call time -- if it were the latter, m3 (a registry entry present but
-//!   never produced by any derivation) would be physically indistinguishable from m1, and
-//!   c-compare-armed's three named mutations would collapse to two. `registry()` does not exist
-//!   yet, so this whole file currently fails to compile -- verified baseline red, `cargo test -p
-//!   cyphr-storage --test rebuild_compare`: `error[E0599]: no method named 'registry' found for
-//!   struct 'FjallIndexer'` -- a missing capability, not a typo.
+//!   `FjallIndexer::registry()`, an accessor reporting derivation output. This is deliberately a
+//!   SEPARATE check from `compare_physical`: `registry()` must report a claim the deriver itself
+//!   produces and durably records, not a value recomputed by scanning physical keyspace existence
+//!   at call time -- if it were the latter, m3 (a registry entry present but never produced by any
+//!   derivation) would be physically indistinguishable from m1, and the three named mutations would
+//!   collapse to two.
 //!
 //! m3's mutation writes directly into the `index_meta` keyspace (the
 //! same keyspace `cyphr-index-fjall/src/lib.rs`'s current write-once
@@ -64,13 +60,13 @@ use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::{IndexableCommit, IndexableCoz, PublicKeyInfo};
 use fjall::KeyspaceCreateOptions;
 
-/// Mirrors the private `COMMIT_MANIFEST_KIND` constant at
-/// `rs/cyphr-storage/src/engine/mod.rs:116` (same mirror
+/// Mirrors the private `COMMIT_MANIFEST_KIND` constant in
+/// `rs/cyphr-storage/src/engine/records.rs` (same mirror
 /// `tests/crash_recovery.rs` uses).
 const COMMIT_MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v1";
 
-/// Mirrors the private `CommitManifest` struct at
-/// `rs/cyphr-storage/src/engine/mod.rs:129` -- only the JSON shape needs
+/// Mirrors the private `CommitManifest` struct in
+/// `rs/cyphr-storage/src/engine/records.rs` -- only the JSON shape needs
 /// to match.
 #[derive(serde::Serialize)]
 struct RawManifest<'a> {

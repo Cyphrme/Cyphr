@@ -5,8 +5,8 @@
 //! the signature alone, so a statement can name one key and be signed by
 //! another.
 //!
-//! Node K3, acceptance: "signature verification: one owner"; the gate line
-//! `verify_json(` outside `parsed_coz.rs` is empty for `cyphr-net`.
+//! The signature check has one owner: `verify_json(` outside `parsed_coz.rs`
+//! does not appear in `cyphr-net`.
 
 mod common;
 

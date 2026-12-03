@@ -2,10 +2,6 @@
 //! principal. Adding a key needs no proof of possession, so anyone can add
 //! the server's public key to a principal of their own; the server finds its
 //! own principal as the one whose chain its key has closed a commit of.
-//!
-//! Red before: `ServerPrincipal::find` took every principal with the key
-//! active, so a foreign principal listing it was found as the server (stored
-//! first) or made the boot ambiguous (stored after).
 
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};

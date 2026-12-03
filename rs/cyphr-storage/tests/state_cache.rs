@@ -1,7 +1,7 @@
 //! A rival's fork point is read from a bounded cache of principal states
 //! before storage is asked: a second authenticated rival at a fork point
 //! already verified replays nothing, and the cache never holds more than
-//! its capacity (Q2: "fine for a read cache", with the store on a miss).
+//! its capacity ("fine for a read cache", with the store on a miss).
 
 mod common;
 

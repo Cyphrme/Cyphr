@@ -1,13 +1,9 @@
 //! The CLI verifier pins each `--peer` through `cyphr_net::gossip::pin` and
-//! keeps the pin in its store (FIX-FRAME 2.5, test 5): a URL that answers as
+//! keeps the pin in its store: a URL that answers as
 //! another principal than the one recorded for it is an error naming the URL,
 //! the recorded genesis and the offered one, and the command exits non-zero.
 //!
 //! End to end, two real keyed servers behind one URL that a test re-points.
-//!
-//! Red at 56ecf8e5: `cyphr-cli` and `cyphr-server` do not build there, and
-//! the verifier takes no pin: the second run reads the second server's
-//! answer as it would any peer's and exits zero.
 
 mod common;
 

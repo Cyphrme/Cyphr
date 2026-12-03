@@ -3,16 +3,10 @@
 //! an empty string (REWEIGH 6: the `first().cloned().unwrap_or_default()`
 //! sites).
 //!
-//! Red at eefca3e8: does not compile. `IndexableCommit`'s `commit_ids`,
-//! `prs`, `srs`, `ars` and `crs` are `Vec<String>` there and must be
-//! `Vec<cyphr::state::TaggedDigest>`; `pre` and the coz `czd` are left
-//! as they are by this file (`pre: None`, `czd` a string), so typing them
-//! too costs it at most the `czd` line.
-//!
 //! Frame divergence, flagged: red test 8 requires the CR, but a genesis
 //! commit has none yet (`IndexableCommit::crs` is documented empty
 //! there, and the engine writes it empty). The CR is therefore required
-//! here from sequence 1 on; if the frame means genesis too, the genesis
+//! here from sequence 1 on; if genesis is meant too, the genesis
 //! CR needs a design answer first.
 //!
 //! "The conformance suite passes for both indexers" is the existing

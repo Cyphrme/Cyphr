@@ -213,7 +213,7 @@ async fn commit_one_closed_by(
 /// attacker's pub, which would let the attacker's signature verify as the
 /// victim's thumbprint.
 #[test]
-fn d1_implicit_genesis_rejects_unbound_key() {
+fn implicit_genesis_rejects_unbound_key() {
     let victim = kp();
     let attacker = kp();
     // The binding lives in `Key`'s constructor, so implicit genesis never
@@ -222,10 +222,9 @@ fn d1_implicit_genesis_rejects_unbound_key() {
 }
 
 /// Backs: `key/create` with `id = victim tmb` and sidecar `pub = attacker`
-/// is rejected. Red now because `verify_and_apply` only compares
-/// `id == key.tmb`, never `key.tmb == H(key.pub)`.
+/// is rejected: `key.tmb == H(key.pub)` is checked, not only `id == key.tmb`.
 #[tokio::test]
-async fn d1_key_create_rejects_victim_tmb_with_attacker_pub() {
+async fn key_create_rejects_victim_tmb_with_attacker_pub() {
     let g = kp();
     let victim = kp();
     let attacker = kp();
@@ -266,10 +265,9 @@ async fn d1_key_create_rejects_victim_tmb_with_attacker_pub() {
     );
 }
 
-/// Backs: same binding for `key/replace`. Red now for the same reason as
-/// the `key/create` case.
+/// Backs: same binding for `key/replace`.
 #[tokio::test]
-async fn d1_key_replace_rejects_victim_tmb_with_attacker_pub() {
+async fn key_replace_rejects_victim_tmb_with_attacker_pub() {
     let g = kp();
     let victim = kp();
     let attacker = kp();
@@ -303,7 +301,7 @@ async fn d1_key_replace_rejects_victim_tmb_with_attacker_pub() {
 /// activates K2, and K2's own signature is accepted. Without this, the
 /// binding rejections above could be satisfied by rejecting everything.
 #[tokio::test]
-async fn d1_control_honest_key_create_activates_signer() {
+async fn control_honest_key_create_activates_signer() {
     let g = kp();
     let k2 = kp();
     let mut p = genesis_of(
@@ -356,11 +354,10 @@ async fn principal_with_revoked_k2(g: &Kp, k2: &Kp) -> Principal {
     p
 }
 
-/// Backs SPEC 6.4 ("never trusted again") and 6.2 (re-add is for deleted
-/// keys only): `key/create` of a revoked tmb is rejected. Red now because
-/// the revoked key is accepted back as active.
+/// Backs SPEC 6.4 ("never trusted again") and 6.2 (re-add is for deleted keys only): `key/create`
+/// of a revoked tmb is rejected.
 #[tokio::test]
-async fn d3_revoked_key_cannot_be_readded_by_key_create() {
+async fn revoked_key_cannot_be_readded_by_key_create() {
     let g = kp();
     let k2 = kp();
     let mut p = principal_with_revoked_k2(&g, &k2).await;
@@ -381,10 +378,9 @@ async fn d3_revoked_key_cannot_be_readded_by_key_create() {
     assert_eq!(before, snapshot(&p), "a rejected re-add changed state");
 }
 
-/// Backs SPEC 6.4 for `key/replace`: replacing onto a revoked tmb is
-/// rejected. Red now for the same reason as the `key/create` case.
+/// Backs SPEC 6.4 for `key/replace`: replacing onto a revoked tmb is rejected.
 #[tokio::test]
-async fn d3_revoked_key_cannot_be_readded_by_key_replace() {
+async fn revoked_key_cannot_be_readded_by_key_replace() {
     let g = kp();
     let k2 = kp();
     let mut p = principal_with_revoked_k2(&g, &k2).await;
@@ -405,11 +401,10 @@ async fn d3_revoked_key_cannot_be_readded_by_key_replace() {
     assert_eq!(before, snapshot(&p), "a rejected replace changed state");
 }
 
-/// Backs SPEC 6.4 end to end: whatever the re-add does, the revoked key
-/// must neither be active nor able to sign afterwards. Red now because the
-/// re-add succeeds and K2's action is then accepted.
+/// Backs SPEC 6.4 end to end: whatever the re-add does, the revoked key must neither be active nor
+/// able to sign afterwards.
 #[tokio::test]
-async fn d3_revoked_key_cannot_sign_after_readd_attempt() {
+async fn revoked_key_cannot_sign_after_readd_attempt() {
     let g = kp();
     let k2 = kp();
     let mut p = principal_with_revoked_k2(&g, &k2).await;
@@ -439,7 +434,7 @@ async fn d3_revoked_key_cannot_sign_after_readd_attempt() {
 /// Control (SPEC 6.2: re-add of a DELETED key is permitted; must keep
 /// passing so the revoked-key rule does not over-reject).
 #[tokio::test]
-async fn d3_control_deleted_key_may_be_readded() {
+async fn control_deleted_key_may_be_readded() {
     let g = kp();
     let k2 = kp();
     let mut p = genesis_of(
@@ -477,10 +472,9 @@ async fn d3_control_deleted_key_may_be_readded() {
 // ============================================================================
 
 /// Backs: an Ed25519-signed action claiming `"alg":"ES256"` is rejected
-/// and not recorded. Red now because `verify_and_record_action` verifies
-/// with the key's alg and never compares it to `pay.alg`.
+/// and not recorded: `pay.alg` is compared to the key's alg.
 #[tokio::test]
-async fn d4_action_pay_alg_must_equal_key_alg() {
+async fn action_pay_alg_must_equal_key_alg() {
     let g = kp();
     let mut p = genesis_of(
         Principal::implicit(honest(&g)).await.expect("genesis"),
@@ -500,12 +494,10 @@ async fn d4_action_pay_alg_must_equal_key_alg() {
     assert_eq!(p.action_count(), 0, "mismatched-alg action was recorded");
 }
 
-/// Backs: same `pay.alg == key.alg` rule on the commit path. Red now
-/// because `verify_and_apply` accepts an Ed25519-signed `key/create`
-/// whose pay claims `"alg":"ES256"`.
+/// Backs: same `pay.alg == key.alg` rule on the commit path.
 // @docket: rv-alg-alignment :: scripts/docket-run rv-alg-alignment
 #[tokio::test]
-async fn d4_commit_coz_pay_alg_must_equal_key_alg() {
+async fn commit_coz_pay_alg_must_equal_key_alg() {
     let g = kp();
     let k2 = kp();
     let mut p = genesis_of(
@@ -527,12 +519,10 @@ async fn d4_commit_coz_pay_alg_must_equal_key_alg() {
     );
 }
 
-/// Backs: a wrong caller-supplied czd is never recorded. The recorded czd
-/// must be the one recomputed from the signed bytes, or the call must
-/// fail. Red now because the bogus czd is stored verbatim as the action's
-/// identity.
+/// Backs: a wrong caller-supplied czd is never recorded. The recorded czd must be the one
+/// recomputed from the signed bytes, or the call must fail.
 #[tokio::test]
-async fn d4_wrong_caller_czd_is_not_recorded_for_actions() {
+async fn wrong_caller_czd_is_not_recorded_for_actions() {
     let g = kp();
     let mut p = genesis_of(
         Principal::implicit(honest(&g)).await.expect("genesis"),
@@ -555,11 +545,9 @@ async fn d4_wrong_caller_czd_is_not_recorded_for_actions() {
     }
 }
 
-/// Backs: a wrong caller czd on the commit path is never recorded in the
-/// committed coz. Red now because `verify_and_apply` stores the caller's
-/// czd.
+/// Backs: a wrong caller czd on the commit path is never recorded in the committed coz.
 #[tokio::test]
-async fn d4_wrong_caller_czd_is_not_recorded_for_commit_cozies() {
+async fn wrong_caller_czd_is_not_recorded_for_commit_cozies() {
     let g = kp();
     let k2 = kp();
     let mut p = genesis_of(
@@ -603,7 +591,7 @@ async fn d4_wrong_caller_czd_is_not_recorded_for_commit_cozies() {
 /// Control: an ES256 action whose `pay.alg` matches its key is accepted, so
 /// the ES256 rejections below cannot be an artifact of the setup.
 #[tokio::test]
-async fn d4_control_es256_matching_alg_action_accepted() {
+async fn control_es256_matching_alg_action_accepted() {
     let g = golden_es256();
     let mut p = genesis_of(
         Principal::implicit(honest(&g)).await.expect("genesis"),
@@ -619,10 +607,9 @@ async fn d4_control_es256_matching_alg_action_accepted() {
 }
 
 /// Backs: an ES256-signed action claiming `"alg":"Ed25519"` is rejected and
-/// not recorded. Red now because `pay.alg` is never compared to the key's
-/// alg.
+/// not recorded.
 #[tokio::test]
-async fn d4_es256_action_pay_alg_must_equal_key_alg() {
+async fn es256_action_pay_alg_must_equal_key_alg() {
     let g = golden_es256();
     let mut p = genesis_of(
         Principal::implicit(honest(&g)).await.expect("genesis"),
@@ -641,10 +628,9 @@ async fn d4_es256_action_pay_alg_must_equal_key_alg() {
     assert_eq!(before, snapshot(&p), "a rejected action changed state");
 }
 
-/// Backs: same rule on the commit path for an ES256 signer. Red now because
-/// `verify_and_apply` ignores `pay.alg`.
+/// Backs: same rule on the commit path for an ES256 signer.
 #[tokio::test]
-async fn d4_es256_commit_coz_pay_alg_must_equal_key_alg() {
+async fn es256_commit_coz_pay_alg_must_equal_key_alg() {
     let g = golden_es256();
     let k2 = kp();
     let mut p = genesis_of(

@@ -148,15 +148,15 @@ kind: requirement
 evaluator: test
 ```
 
-Backed by `d4_action_pay_alg_must_equal_key_alg`,
-`d4_commit_coz_pay_alg_must_equal_key_alg`, their ES256 variants,
-`d4_wrong_caller_czd_is_not_recorded_for_actions` and
-`d4_wrong_caller_czd_is_not_recorded_for_commit_cozies`, all in
+Backed by `action_pay_alg_must_equal_key_alg`,
+`commit_coz_pay_alg_must_equal_key_alg`, their ES256 variants,
+`wrong_caller_czd_is_not_recorded_for_actions` and
+`wrong_caller_czd_is_not_recorded_for_commit_cozies`, all in
 `rs/cyphr/tests/key_auth.rs`; the marker sits at the commit-coz test and the
 runner entry runs all six. The bound commit-coz tests send a `key/create`
 through `verify_and_apply`; none sends a `commit/create` finalizer whose `pay.alg`
 differs from its signer's, and the finalizer's `alg` is taken from the stored
-key, so that case has no test. `d4_control_es256_matching_alg_action_accepted` is
+key, so that case has no test. `control_es256_matching_alg_action_accepted` is
 the control for the action path and is not in the runner entry. The rule is
 class C because it compares the coz with the registered key. Not checked by
 these tests: SPEC §2.2.3's statement that digest identifiers in a coz align
@@ -416,7 +416,7 @@ principal is not in), is also raised for an `id` that is not the current PR on `
 `freeze/create` and `freeze/delete`; see
 [rv-lifecycle-transitions](#rv-lifecycle-transitions). The rule is class C because it depends on whether a PG was
 already written. Not bound here: that a genesis is well-formed.
-`d1_implicit_genesis_rejects_unbound_key` and its siblings in
+`implicit_genesis_rejects_unbound_key` and its siblings in
 `rs/cyphr/tests/key_auth.rs` pin that a genesis key must bind its own
 thumbprint. A PG is written only by a complete genesis commit:
 `GenesisIncomplete` refuses a commit finalized before its `principal/create`
@@ -594,7 +594,7 @@ Backed by `s2_2_13_key_create_without_revealed_pub_is_rejected` in
 `rs/cyphr/tests/spec_conformance.rs`, a scenario that asserts the coz is
 rejected and the key not active; it has no control and does not assert the
 error type. Not bound here: the `TmbMismatch` and mismatched-`id` refusals.
-`d1_key_create_rejects_victim_tmb_with_attacker_pub` and its siblings in
+`key_create_rejects_victim_tmb_with_attacker_pub` and its siblings in
 `rs/cyphr/tests/key_auth.rs` exercise them.
 
 #### [rv-alg-support]

@@ -1,5 +1,5 @@
 //! The CLI edge takes a principal id in one spelling: the labelled
-//! `ALG:digest` (CLOSE-DECISIONS D5 and Q1). A bare id is refused with an
+//! `ALG:digest`. A bare id is refused with an
 //! error that shows the labelled form; no width is ever guessed.
 //!
 //! Property, for each algorithm a genesis key can use (ES256, ES384,
@@ -7,9 +7,6 @@
 //! spelling round-trips through `cyphr::PrincipalGenesis`'s `Display` and
 //! `FromStr`, `--identity=<labelled>` is accepted and names the same
 //! principal as the one the store holds, and `--identity=<bare>` is refused.
-//!
-//! Red before ID: the CLI reads only the bare digest (`inspect` accepts
-//! it) and refuses `SHA-256:<digest>` as bad base64.
 
 mod common;
 

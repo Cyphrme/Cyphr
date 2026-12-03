@@ -293,12 +293,12 @@ _claim_rv_no_coz_reuse=(
 )
 
 _claim_rv_alg_alignment=(
-  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test key_auth d4_action_pay_alg_must_equal_key_alg -- --exact"
-  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test key_auth d4_commit_coz_pay_alg_must_equal_key_alg -- --exact"
-  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test key_auth d4_es256_action_pay_alg_must_equal_key_alg -- --exact"
-  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test key_auth d4_es256_commit_coz_pay_alg_must_equal_key_alg -- --exact"
-  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test key_auth d4_wrong_caller_czd_is_not_recorded_for_actions -- --exact"
-  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test key_auth d4_wrong_caller_czd_is_not_recorded_for_commit_cozies -- --exact"
+  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test key_auth action_pay_alg_must_equal_key_alg -- --exact"
+  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test key_auth commit_coz_pay_alg_must_equal_key_alg -- --exact"
+  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test key_auth es256_action_pay_alg_must_equal_key_alg -- --exact"
+  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test key_auth es256_commit_coz_pay_alg_must_equal_key_alg -- --exact"
+  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test key_auth wrong_caller_czd_is_not_recorded_for_actions -- --exact"
+  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test key_auth wrong_caller_czd_is_not_recorded_for_commit_cozies -- --exact"
 )
 _claim_rv_timestamp_monotone=(
   "cargo test --manifest-path rs/Cargo.toml -p cyphr --test golden_fixtures test_golden_errors -- --exact"

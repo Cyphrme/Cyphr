@@ -4,7 +4,7 @@
 //!
 //! The first test pins the premise that a SINGLE-key explicit L3 genesis
 //! is constructible at all (mirroring
-//! `rs/cyphr-storage/tests/f40_multi_key_genesis.rs`, but one genesis key).
+//! `rs/cyphr-storage/tests/multi_key_genesis.rs`, but one genesis key).
 //! The rest exercise [`ServerPrincipal`] as the server boots it.
 
 use std::sync::Arc;
@@ -188,8 +188,7 @@ async fn single_key_explicit_genesis_establishes_pg() {
 }
 
 /// First keyed boot creates the explicit L3 genesis and serves it through
-/// the ordinary engine surface (`ac-explicit-genesis-on-first-keyed-boot`,
-/// `c-chain-served-publicly`).
+/// the ordinary engine surface .
 #[tokio::test]
 async fn first_keyed_boot_creates_and_serves_the_principal() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -218,7 +217,7 @@ async fn first_keyed_boot_creates_and_serves_the_principal() {
 
 /// A second boot with the same key and data directory loads the existing
 /// principal — same PG, no duplicate chain
-/// (`ac-explicit-genesis-on-first-keyed-boot`, idempotency).
+/// (idempotency).
 #[tokio::test]
 async fn second_boot_loads_without_duplicating_the_chain() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -257,7 +256,7 @@ async fn second_boot_loads_without_duplicating_the_chain() {
 
 /// A key rotation on the server's own chain succeeds end to end: the PG is
 /// unchanged, the old key is inactive, the new key is active, and the chain
-/// has grown (`ac-rotation-exercised`, `c-pg-stable-across-rotation`).
+/// has grown.
 #[tokio::test]
 async fn rotation_preserves_pg_and_swaps_active_key() {
     let dir = tempfile::tempdir().expect("tempdir");

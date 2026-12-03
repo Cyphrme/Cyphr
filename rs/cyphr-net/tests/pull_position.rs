@@ -4,7 +4,7 @@
 //! refused on the next pull. There is one check and every use of a peer's
 //! chain goes through it.
 //!
-//! Node K3, H2 and H3 at the pull. The refusal reaches the pull as
+//! The refusal reaches the pull as
 //! `PeerStanding::Failed(PeerFailure::Pin(PinError::..))`; the store is the
 //! one the peer was pinned into, passed to `pull`, and the clock is the
 //! record's.

@@ -18,7 +18,7 @@ use cyphr_net::{ChannelBinding, ConnectError, Connector, Request};
 
 use crate::common::*;
 
-/// An in-memory pin store that meets the store contract the frame gives
+/// An in-memory pin store that meets the contract
 /// every store (the conformance suite in `store_conformance.rs` runs it): a
 /// position per principal, shared by the URLs pinned to it and moved only
 /// by a compare-and-set `advance`; key cutoffs, the earliest kept; the

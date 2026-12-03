@@ -145,7 +145,7 @@ async fn apply_golden_commit<S: eml::Storage>(
     Ok(())
 }
 
-/// F31 / F-A regression (blocker from Fable's pre-merge review of PR #6):
+/// Regression (a blocker from the pre-merge review of PR #6):
 /// replay's `already_durable` branch must not silently adopt an orphan
 /// leaf's TR as a commit's CR. A principal now writes its log only in the
 /// one write that commits it, so an orphan (a leaf with no commit behind
@@ -230,7 +230,7 @@ fn principal_commit_tree_survives_disk_drop_and_reload() {
     let commits = fixture["commits"].as_array().unwrap();
     assert!(
         commits.len() >= 2,
-        "fixture must have at least 2 commits to exercise this test (c4)"
+        "fixture must have at least 2 commits to exercise this test"
     );
 
     let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
@@ -321,7 +321,7 @@ fn build_bundle(commit: &serde_json::Value) -> cyphr::replay::WireBundle {
         .expect("fixture bundle")
 }
 
-/// c2/c3 (P6c) — `StorageEngine::load_principal`'s NORMAL replay path (not
+/// `StorageEngine::load_principal`'s NORMAL replay path (not
 /// `CommitTrees::open` alone, which the test above
 /// deliberately avoids) must correctly reconstruct a multi-commit principal
 /// from a durable Commit Tree that already carries every leaf from a prior
@@ -345,7 +345,7 @@ fn principal_replay_survives_disk_drop_and_reload() {
     let commits = fixture["commits"].as_array().unwrap();
     assert!(
         commits.len() >= 3,
-        "fixture must have at least 3 commits to exercise this test (c2)"
+        "fixture must have at least 3 commits to exercise this test"
     );
 
     let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();

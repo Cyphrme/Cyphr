@@ -3,7 +3,7 @@
 //! failed peer naming both URLs and the principal, and adds no head and no
 //! standing, so a relay of one honest server is not a second witness.
 //!
-//! Node K3, H1. The relay is the hacker's: its own URL passes an honest
+//! The relay is an attacker's: its own URL passes an honest
 //! server's bytes on, pins as that server's principal and holds no key.
 
 mod common;

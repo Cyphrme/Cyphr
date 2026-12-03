@@ -1,9 +1,6 @@
 //! `gossip::pin` names each fault. A peer whose principal's chain cannot
 //! be taken is not "not signed by it": that is only a signer that fails to
 //! verify against the replayed chain.
-//!
-//! Node K3, "pin misnames faults". Each peer is an honest signed front
-//! with one answer tampered.
 
 mod common;
 #[path = "common/gossip.rs"]

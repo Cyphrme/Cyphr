@@ -2,12 +2,6 @@
 //! what was ever written: an entry lives only while someone holds or
 //! waits for it, whether it names a principal or a named point (a revoked
 //! key, a pinned principal).
-//!
-//! Red at eefca3e8: does not compile, `StorageEngine::lock_entries`
-//! (test-utils; the number of entries in the engine's lock map) is
-//! missing. At that tip the map keeps one entry per principal ever
-//! written and one per revoke, so `lock_entries()` would be 2N after the
-//! writes below.
 
 use cyphr::replay::WireBundle;
 use cyphr_storage::Genesis;

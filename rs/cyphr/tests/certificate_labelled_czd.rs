@@ -8,9 +8,6 @@
 //! known family and whose payload has that family's width; (2) the
 //! certificate verifies; (3) stripping any one label (leaving the bare
 //! digest) makes the certificate unreadable or refused, never accepted.
-//!
-//! Red before the change: czds are bare base64url strings, so (1) fails and
-//! (3) is accepted by width.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::proof::{Anchor, Certificate, Claim, verify};

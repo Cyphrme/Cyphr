@@ -1,4 +1,4 @@
-//! The server's `VerifierStore`, over a real engine on disk (FIX-FRAME 2.5).
+//! The server's `VerifierStore`, over a real engine on disk.
 //!
 //! Two things are tested. The adapter passes every function of the shared
 //! conformance suite (`cyphr-net/tests/common/store_conformance.rs`), restart
@@ -6,14 +6,10 @@
 //! engine's death and resync rows already follow: a blob is the truth, an
 //! index row names it, a rebuild refills the rows from the blobs (I1).
 //!
-//! Names this file assumes, since the frame names the verbs and not the
-//! types: `cyphr_server::gossip::EngineStore<B, I, S = MemoryStorage>`,
+//! The adapter is `cyphr_server::gossip::EngineStore<B, I, S = MemoryStorage>`,
 //! built by `EngineStore::new(Arc<StorageEngine<B, I, S>>)`, generic over the
 //! engine's backends so a fault seam can sit under it. A rename is one line
 //! in `impl Adapter` below.
-//!
-//! Red at 56ecf8e5: `cyphr-server` does not build there (27 errors, the
-//! adoption sites of 2.5), and then `EngineStore` does not exist.
 
 #[path = "../../cyphr-net/tests/common/mod.rs"]
 mod common;
@@ -98,9 +94,6 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
 // forgets and advances along a growing history. The date is a cache value in
 // the row (I1: nothing a rebuild must not lose): it is at most what it was,
 // and is the date of the last advance that changed the height or the tip.
-//
-// Fails at 56ecf8e5: no store exists to rebuild, and a rebuild that read the
-// positions back from a row nothing wrote would answer `None`.
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(12))]
     #[test]
@@ -157,10 +150,6 @@ proptest! {
 /// Test 13. A won `advance` that moves the height or the tip adds exactly one
 /// blob; one that moves only the date adds none; of two calls from one
 /// position exactly one wins, and the loser leaves no record.
-///
-/// Fails at 56ecf8e5: there is no store; and the frame's own rule is the
-/// reason it names, since a record per statement would grow the store for
-/// ever, blobs never being deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_won_advance_that_moves_the_position_adds_one_record() {
     let pos = Positions::build().await;
@@ -240,9 +229,6 @@ async fn a_won_advance_that_moves_the_position_adds_one_record() {
 /// advance the index does not, and a restart gives the advanced height and
 /// tip, never the earlier one. The disk state is made by restoring an older
 /// copy of the index under the newer blobs, which is what the crash leaves.
-///
-/// Fails at 56ecf8e5: there is no store, and a store that trusted its row
-/// alone would answer the earlier height.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_crash_between_the_blob_and_the_row_keeps_the_advance() {
     let pos = Positions::build().await;

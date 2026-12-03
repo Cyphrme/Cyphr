@@ -9,12 +9,10 @@
 //!   `compute_cad` and the signature.
 //! - `the_cad_ignores_whitespace`: it is canonical. Key order is NOT ignored: `coz` canonicalizes
 //!   by stripping whitespace and keeping the pay's field order (a signature covers that order), so
-//!   the frame's "invariant under key reordering" does not hold of the primitive `compute_czd`
-//!   wraps, and `compute_cad` must not diverge from it.
+//!   an "invariant under key reordering" does not hold of the primitive `compute_czd` wraps, and
+//!   `compute_cad` must not diverge from it.
 //! - `the_cad_is_the_one_signing_computes`: it equals the `cad` that `coz::sign_json` returns.
 //! - `an_unknown_alg_has_no_cad`: `None`, as `compute_czd`.
-//!
-//! Red at the commit these were written on: `compute_cad` does not exist.
 
 use cyphr::parsed_coz::{compute_cad, compute_czd};
 use proptest::prelude::*;

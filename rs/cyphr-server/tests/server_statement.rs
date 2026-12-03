@@ -1,11 +1,6 @@
 //! `GET /server` is what a pin is learned from, so a keyed server states its
 //! genesis, in either mode, as a statement signed through the response
-//! envelope (FIX-FRAME 2.5, test 1). A keyless server's answer is unchanged.
-//!
-//! Red at 56ecf8e5: `cyphr-server` does not build there (21 adoption
-//! errors). Once it builds, the answer is `Envelope::unsigned` and a witness
-//! carries no genesis (`routes.rs:1312,1340`), so each test below fails on
-//! its first assertion, `statement.kind == "signed"` or `payload.genesis`.
+//! envelope. A keyless server's answer is unchanged.
 
 use std::sync::Arc;
 

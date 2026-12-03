@@ -1,11 +1,6 @@
 //! `EmlLogs`' record of swept principals is a bounded cache: opening more
 //! principals than its capacity never grows it past it, and losing an
 //! entry costs one repeated sweep, never a wrong read.
-//!
-//! Red at eefca3e8: does not compile. `EmlLogs::swept_len` and
-//! `EmlLogs::swept_capacity` (public; the entries held and the bound) are
-//! missing. At that tip the set keeps every principal this process has
-//! opened.
 
 use cyphr::{HashAlg, PrincipalGenesis};
 use cyphr_blob_fjall::EmlLogs;

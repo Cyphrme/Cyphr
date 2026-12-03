@@ -280,7 +280,7 @@ proptest! {
     }
 }
 
-/// archrev:B2. A verifier holding the rival branch is served the items a
+/// A verifier holding the rival branch is served the items a
 /// peer on the other branch retains: the fork at 1, then one item per
 /// commit past it. The fork is evidence; the later items concern commits
 /// of the verifier's own branch and prove nothing against it, but they are
@@ -292,8 +292,8 @@ proptest! {
 /// End-to-end: no; the item set is the unit the pull step and the
 /// scenario oracle share, and this builds it from real chains.
 #[test]
-#[ignore = "RED(archrev:B2): needs a second item kind, deferred to wire-contract work, #209"]
-fn archrev_b2_honest_items_are_not_rejected_for_a_holder_on_the_other_branch() {
+#[ignore = "needs a second item kind, deferred to wire-contract work, #209"]
+fn honest_items_are_not_rejected_for_a_holder_on_the_other_branch() {
     let f = fixture();
     runtime().block_on(async {
         let base = cyphr::Principal::implicit(f.g.domain_key(1_700_000_000))

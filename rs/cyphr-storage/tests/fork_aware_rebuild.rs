@@ -590,7 +590,7 @@ mod eml {
         }
     }
 
-    /// archrev:B3. Claim: a read that lands between a commit's log append
+    /// Claim: a read that lands between a commit's log append
     /// and its index write must not regenerate the log. The append is
     /// ordered after the blob record and before the index write (I1), so
     /// in that window the log is one leaf ahead of the served chain; the
@@ -600,7 +600,7 @@ mod eml {
     /// generation beyond 0. End-to-end: a durable store, one push parked
     /// at its index write, one concurrent read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn archrev_b3_a_read_during_a_push_does_not_regenerate_the_log() {
+    async fn a_read_during_a_push_does_not_regenerate_the_log() {
         let s = Scenario::new().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let db = fjall::Database::builder(dir.path().join("blobs"))

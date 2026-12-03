@@ -1,6 +1,7 @@
-//! Data actions are read from storage, not held by the engine: no map of
-//! every accepted action bundle (D4), a per-action size cap, and the
-//! ceiling still bounds them.
+//! Data actions are read from storage, not held by the engine: a
+//! per-action size cap, and the ceiling still bounds them. An action up to
+//! the cap is read back byte for byte, and the ceiling refuses an action
+//! that would pass it (`store_actions` calls `ensure_room`).
 //!
 //! The per-principal count quota has no storage seam: it lives in
 //! `cyphr-server/src/rate_limit.rs` and reads the index's commit count.
@@ -13,7 +14,7 @@ use proptest::prelude::*;
 mod common;
 use common::*;
 
-/// The per-action size cap, in bytes of the wire blob: the frame's default.
+/// The per-action size cap, in bytes of the wire blob.
 const CAP: usize = 64 * 1024;
 
 /// A data action by `k` at `now` whose wire blob is exactly `len` bytes

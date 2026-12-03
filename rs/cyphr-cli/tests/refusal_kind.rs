@@ -1,11 +1,8 @@
 //! A push reads the server's refusal by its `kind`, not by matching words in
-//! its message (F2). A commit the peer took from elsewhere between the tip
+//! its message. A commit the peer took from elsewhere between the tip
 //! read and the send is refused `coz_reuse`; the push is still a success
 //! because the peer's tip then holds it. The test rewrites the message text
 //! in flight: the path must not change.
-//!
-//! Red at 34c5bb67: `commands/network.rs` tests `message.contains("COZ_REUSE")`,
-//! so a refusal whose text says something else fails the push.
 
 mod common;
 

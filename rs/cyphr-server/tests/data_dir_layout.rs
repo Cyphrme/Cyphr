@@ -124,7 +124,7 @@ async fn get_bytes(app: axum::Router, uri: &str) -> (StatusCode, Vec<u8>) {
 }
 
 // ========================================================================
-// Test 1 -- ac-layout / c-layout-exact
+// Test 1 -- layout
 // ========================================================================
 
 /// A fresh keyed boot under `policy = "invite"` must create exactly
@@ -257,7 +257,7 @@ async fn eml_commit_tree_lives_under_record_blobs_not_index() {
 }
 
 // ========================================================================
-// Test 3 -- ac-rebuild / c-index-disposable
+// Test 3 -- the index is disposable
 // ========================================================================
 
 /// `rm -rf <data_dir>/index` followed by a full rebuild must restore
@@ -275,15 +275,13 @@ async fn eml_commit_tree_lives_under_record_blobs_not_index() {
 /// login request body is replayed against both boots and must succeed
 /// both times and authenticate the same principal both times -- which is
 /// the property that would break if `resolve_genesis`/`load_principal`
-/// (both index-served, `routes.rs`/`engine/mod.rs`) failed to recover
+/// (both index-served, `routes.rs`/`engine/`) failed to recover
 /// after the index rebuild.
 ///
-/// This is `index/`'s literal, top-level path unchanged by this node
-/// (ADR-0002 Decision 1: `index/` is regrouped, not moved -- `rm -rf
-/// data/index` stays correct, `docs/guides/operating-a-server.md:327-333`),
-/// so unlike Tests 1-2 this property does not depend on the record/
-/// regroup landing first; it independently pins the disposability
-/// guarantee this node's rewiring must not regress.
+/// This is `index/`'s literal, top-level path (ADR-0002 Decision 1: `index/`
+/// is regrouped, not moved -- `rm -rf data/index` stays correct, see
+/// `docs/guides/operating-a-server.md`). It pins the disposability
+/// guarantee independently of the record/ regrouping.
 #[tokio::test]
 async fn index_deletion_and_rebuild_restores_identical_answers() {
     const AUDIENCE: &str = "cyphr.me";
@@ -370,7 +368,7 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
     let index_path = data_dir.join("index");
     assert!(
         index_path.exists(),
-        "index/ must exist before deletion, or this test is not exercising c-index-disposable"
+        "index/ must exist before deletion, or this test is not exercising the deletion"
     );
     std::fs::remove_dir_all(&index_path).expect("remove index directory");
 

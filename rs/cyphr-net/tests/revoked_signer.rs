@@ -8,7 +8,7 @@
 //! (no retrospection). SPEC 13: a resync proof confirms current possession
 //! and "must not be used for after-the-fact authentication".
 //!
-//! Node K3, H4. The resync cases assume the record keeps the proofs it
+//! The resync cases assume the record keeps the proofs it
 //! accepted, so `Record::asserted` is the one place they are judged and
 //! remembered; where the memory lives is the implementer's, but a record
 //! must answer the same for a proof it accepted earlier.

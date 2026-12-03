@@ -1,12 +1,11 @@
-//! One deadline per transport (D8): the Noise carrier ends an exchange that
+//! One deadline per transport: the Noise carrier ends an exchange that
 //! stalls at `request_timeout_secs`, as the HTTP listener does. Before, the
 //! only bound on a Noise request was a fixed 120 s idle wait, and the HTTP
 //! side had a second, router-level deadline on top of the listener's.
 //!
 //! The HTTP half (lower and upper time bounds) stays in
-//! `listener_timeouts.rs`. Red at 34c5bb67: the Noise session waits its fixed
-//! idle timeout for the rest of a message, so a client that sends a head and
-//! stalls is still connected well past one second.
+//! `listener_timeouts.rs`. A client that sends a head and stalls is
+//! disconnected within about one second, not after the idle timeout.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};

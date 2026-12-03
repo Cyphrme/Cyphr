@@ -434,7 +434,7 @@ impl Signer for LocalSigner {
     }
 }
 
-/// CLAIM (c-signer-shape; scenario: yes — a suspended, `!Send` backend
+/// CLAIM (scenario: yes — a suspended, `!Send` backend
 /// drives a full commit): the trait is usable from async and `!Send`
 /// contexts, signs exactly the cad of the commit pay, and is invoked once.
 ///
@@ -478,7 +478,7 @@ async fn not_send_suspending_signer_finalizes_exactly_once() {
     );
 }
 
-/// CLAIM (c-signer-shape, split API; scenario: yes — full genesis ->
+/// CLAIM (split API; scenario: yes — full genesis ->
 /// mutation -> prepare/sign/finish): the three-step API lets a caller sign
 /// on an executor of its own (here `futures::executor`) between the
 /// synchronous prepare and the finish, and the signature it returns commits.
@@ -588,7 +588,7 @@ async fn faulty_signers_yield_typed_errors_and_no_commit() {
     }
 }
 
-/// CLAIM (c-signer-shape, low-S single owner): low-S canonicality is owned by
+/// CLAIM (low-S single owner): low-S canonicality is owned by
 /// the SIGNER (its contract returns the canonical form); the core owns only
 /// verification and never normalizes. A high-S signature that is
 /// mathematically valid for the cad is therefore REJECTED, not silently

@@ -2,9 +2,6 @@
 //! 0 when every peer is current and none failed, 1 when a peer is behind or
 //! forked, the principal is in Error, or a peer failed. The printed verdict is
 //! unchanged by the exit code.
-//!
-//! Red at 34c5bb67: `main.rs` has one failure exit and a verdict never
-//! reaches it, so each non-clean case exits 0.
 
 mod common;
 

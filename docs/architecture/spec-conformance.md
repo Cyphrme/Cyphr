@@ -33,8 +33,8 @@ Each row carries one disposition:
 | Disposition    | Meaning                                                                                      |
 | :------------- | :------------------------------------------------------------------------------------------- |
 | `covered`      | A test in the default suite fails when the requirement breaks.                               |
-| `red-existing` | A test already written by an earlier node covers it and is ignored as red.                   |
-| `red-new`      | Nothing covered it; a new test in this node's files fails today and is ignored as red.       |
+| `red-existing` | A test already written earlier covers it and is ignored as red.                              |
+| `red-new`      | Nothing covered it; a new test fails today and is ignored as red.                            |
 | `not-testable` | No behaviour can fail for it today, with the reason stated (ambiguity, contradiction, none). |
 | `out-of-scope` | Above Level 4, or with no implementation surface in the Rust crates.                         |
 
@@ -545,7 +545,7 @@ SPEC 6.2, line 1006. Disposition: `covered`.
 - disposition: covered
 - spec-text: duration of legitimate past signatures. Deleted keys may be re-added later (via
 - tests:
-  - `rs/cyphr/tests/key_auth.rs::d3_control_deleted_key_may_be_readded`
+  - `rs/cyphr/tests/key_auth.rs::control_deleted_key_may_be_readded`
 - fails when: a deleted key cannot be re-added by `key/create`.
 
 ```claim
@@ -562,9 +562,9 @@ SPEC 6.4, line 1058. Disposition: `covered`.
 - disposition: covered
 - spec-text: A revoke is a self-signed declaration that a key is compromised and should never
 - tests:
-  - `rs/cyphr/tests/key_auth.rs::d3_revoked_key_cannot_be_readded_by_key_create`
-  - `rs/cyphr/tests/key_auth.rs::d3_revoked_key_cannot_be_readded_by_key_replace`
-  - `rs/cyphr/tests/key_auth.rs::d3_revoked_key_cannot_sign_after_readd_attempt`
+  - `rs/cyphr/tests/key_auth.rs::revoked_key_cannot_be_readded_by_key_create`
+  - `rs/cyphr/tests/key_auth.rs::revoked_key_cannot_be_readded_by_key_replace`
+  - `rs/cyphr/tests/key_auth.rs::revoked_key_cannot_sign_after_readd_attempt`
   - `rs/cyphr/tests/signer_seam.rs::revoked_signer_is_key_revoked`
   - `rs/cyphr/tests/golden_fixtures.rs::test_golden_errors[errors/revoked_key_fails]`
 - fails when: a revoked key is re-added by `key/create` or `key/replace` or still signs a commit or action (all green).
@@ -1432,7 +1432,7 @@ none changes a verdict.
   2^53 - 1" disagree at the boundary. The Coz references accept 2^53 - 1 and
   reject only above it, and the tests follow them.
 
-Open points this node raised that the resolved set did not cover:
+Open points raised here that the resolved set did not cover:
 
 - **O1 (line 2835).** Is the "witness time on receipt" comparison a core rule
   or a witness rule? The corpus uses fixed 2023 timestamps, so a strict
@@ -1451,7 +1451,7 @@ Open points this node raised that the resolved set did not cover:
 ## Drift in the in-tree SPEC.md
 
 The `zami` branch governs. These are places where the integration branch's
-`SPEC.md` has drifted from it, compared line by line at the base of this node,
+`SPEC.md` has drifted from it, compared line by line when this note was written,
 so whoever syncs the in-tree copy knows what to bring across. They are not
 open questions. Rows whose `be0663f` sentence does not appear verbatim in the
 in-tree file:

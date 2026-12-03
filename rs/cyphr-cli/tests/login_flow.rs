@@ -1,9 +1,6 @@
 //! `cyphr login` answers a challenge by default; a timestamp login happens
-//! only when asked for with `--timestamp` (D7). A recording proxy between the
+//! only when asked for with `--timestamp`. A recording proxy between the
 //! command and a real keyed server shows which requests each flow makes.
-//!
-//! Red at 34c5bb67: with no flag the command posts a timestamp login and
-//! never asks for a challenge, and `--timestamp` is not a flag.
 
 mod common;
 

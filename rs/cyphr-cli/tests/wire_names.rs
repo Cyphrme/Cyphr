@@ -1,12 +1,7 @@
-//! The names the CLI uses for what it prints and reads (FIX-FRAME 2.5,
-//! tests 8, 9 and 10): `tmb` for a key reference in a login, `keys` (an array
-//! of exactly one) for the public key a pairing request discloses, and every
+//! The names the CLI uses for what it prints and reads: `tmb` for a key reference in a login,
+//! `keys` (an array of exactly one) for the public key a pairing request discloses, and every
 //! printed thumbprint as `ALG:digest`. "We go with the spec, not with
 //! whatever the agent made up."
-//!
-//! Red at 56ecf8e5: `cyphr-cli` does not build there. Built, `login` prints
-//! `key`, `key request` writes `key`, and `key generate` prints a bare
-//! digest.
 
 mod common;
 

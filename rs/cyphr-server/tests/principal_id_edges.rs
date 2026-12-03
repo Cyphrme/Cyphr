@@ -1,5 +1,5 @@
 //! The server's text edges take a principal id in one spelling, the
-//! labelled `ALG:digest` (CLOSE-DECISIONS D5 and Q1). The edge here is the
+//! labelled `ALG:digest`. The edge here is the
 //! HTTP query `pg`; the config names a peer by URL and holds no principal id.
 //! (The login edge is in `login.rs`.)
 //!
@@ -8,9 +8,6 @@
 //! - config: a peer URL loads and is kept as given, and the old `{ url, pg }` table fails at load;
 //! - HTTP: a labelled `pg` is read as an id (an unknown principal is not a malformed request), a
 //!   bare one is a 400 whose error shows the labelled form. No width is guessed.
-//!
-//! Red before ID: every query handler normalizes a bare id instead of
-//! refusing it.
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};

@@ -1,23 +1,9 @@
 //! A commit manifest records when this node first saw the commit (`seen`),
 //! and a self-revoke's cutoff is that time: the manifest without it is
-//! malformed, never read as "seen at the epoch" (D9). An engine write
+//! malformed, never read as "seen at the epoch". An engine write
 //! stamps `seen` from a clock that reads at least 1.
 //!
-//! Red at eefca3e8:
-//! - `a_manifest_without_seen_is_quarantined`: the manifest is indexed (`seen` is `Option`, absent
-//!   reads as 0), so the quarantine assertion fails;
-//! - `a_self_revoke_without_seen_makes_no_epoch_cutoff`: the key is dead from `Cutoff(0)`, where
-//!   every signature of it ever is refused;
-//! - the clock floor is in `clock_floor.rs`, which needs an API that is missing;
-//! - `a_legacy_manifest_is_quarantined_not_read`: the rebuild fails whole with a typed error.
-//!
-//! Frame conflict on the last: D9 deletes the legacy-manifest branch and
-//! says "the forged-blob refusal stays", while red test 6 says a legacy
-//! manifest is quarantined. The two existing tests that assert the
-//! `LegacyManifest` error (`manifest_confusion::
-//! rebuild_refuses_legacy_manifest_shaped_wire_blobs`,
-//! `stored_versions::legacy_store_shared_manifest_is_refused_naming_
-//! reingest`) cannot all stand with test 6. This file follows test 6.
+//! A legacy manifest (one without `seen`) is quarantined, not read.
 
 use cyphr::revoke::Cutoff;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, MemoryBlobStore};

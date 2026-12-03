@@ -112,7 +112,7 @@ pub enum TokenError {
 
     /// The payload verified against this identity's key but its `typ` is
     /// not [`BEARER_TOKEN_TYP`] -- some other message the server signed,
-    /// presented as a bearer token (closes F22).
+    /// presented as a bearer token.
     #[error("message is not a bearer token: wrong `typ`")]
     TypMismatch,
 
@@ -130,7 +130,7 @@ impl ServerIdentity {
     ///
     /// The token is always stamped with [`BEARER_TOKEN_TYP`]; the caller
     /// cannot mint a token under any other `typ`, which is the issuance
-    /// half of the F22 binding (verification checks the same constant).
+    /// half of the `typ` binding (verification checks the same constant).
     ///
     /// `channel` is the handshake hash of the Noise session the login
     /// arrived on, or `None` for a login with no channel (a browser edge),
@@ -229,7 +229,7 @@ impl ServerIdentity {
     /// this identity's key (including a genuine token from a foreign
     /// service, or any tampering with the signed claims), a validly-signed
     /// message whose `typ` is not [`BEARER_TOKEN_TYP`] (so a different
-    /// message the server signed cannot pose as a token -- F22), and a
+    /// message the server signed cannot pose as a token), and a
     /// token whose `exp` is at or before `now`.
     pub fn verify_token(&self, token: &str, now: i64) -> Result<Claims, TokenError> {
         let coz_json: coz::CozJson = serde_json::from_str(token)?;
@@ -243,7 +243,7 @@ impl ServerIdentity {
 
         // Bind the message kind into verification: the signature above
         // only proves *this server* signed *these bytes*, not that it
-        // signed them *as a bearer token* (F22).
+        // signed them *as a bearer token*.
         if pay.typ.as_deref() != Some(BEARER_TOKEN_TYP) {
             return Err(TokenError::TypMismatch);
         }

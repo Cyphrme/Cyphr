@@ -7,10 +7,6 @@
 //! Property: for a correctly signed revoke, accepted exactly when
 //! `pay.alg` is present and equals the disclosed key's algorithm; absent
 //! is `Malformed("pay has no alg")`, different is `KeyMismatch`.
-//!
-//! Red before the `verify_signed` split: both refusals were accepted. The
-//! envelope carries the disclosed key as `keys: [{alg, pub}]` (SPEC 4.6.1),
-//! so these also fail until the field is renamed.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::revoke::{RevokeFailure, verify_naked_revoke};

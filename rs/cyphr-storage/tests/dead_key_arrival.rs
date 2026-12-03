@@ -209,7 +209,7 @@ async fn forked_by_k() -> (Rig, Engine, Vec<cyphr::Principal>) {
     (rig, e, b)
 }
 
-/// The hacker's backdating: K's proof over its line B, dated `NOW + 300`,
+/// A backdating attack: K's proof over its line B, dated `NOW + 300`,
 /// first received after the node noted K's revoke at `NOW + 500`, is
 /// refused, B is not promoted and the principal stays in Error.
 #[tokio::test]

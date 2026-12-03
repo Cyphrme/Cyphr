@@ -1103,13 +1103,12 @@ pub async fn patch(
     // request is served through to that tip. A bounded `to` can stop short
     // of the tip -- signing the current-tip attestation over a response
     // that does not actually reach it would misdescribe what was served
-    // (flagged at this node's dispatch as the bounded-`to` attestation
-    // edge). Resolved here by refusing to sign a bounded response rather
-    // than attesting a state later than what was actually served -- the
-    // simpler of S3's two sanctioned resolutions, since re-deriving roots
-    // AT an arbitrary bounded position is a materially larger change than
-    // this node's digest-anchor surface calls for. `to=None` (every
-    // existing caller and test) is unaffected.
+    // (the bounded-`to` attestation edge). Resolved here by refusing to
+    // sign a bounded response rather than attesting a state later than what
+    // was actually served -- the simpler of the two resolutions, since
+    // re-deriving roots AT an arbitrary bounded position is a materially
+    // larger change. `to=None` (every existing caller and test) is
+    // unaffected.
     //
     // Unlike `/tip`, a failure to sign is NOT otherwise propagated as a
     // hard error: `/patch`'s entries are independently re-verified by every
@@ -1637,7 +1636,7 @@ mod commit_count_underflow_tests {
     /// and is never answered with a newer commit's roots. Red where the
     /// attestation moves to the newer tip (the retry the budget loop did).
     #[tokio::test]
-    async fn u3_a_stale_tip_attests_the_commit_it_names() {
+    async fn a_stale_tip_attests_the_commit_it_names() {
         let (state, _dir) = attestor_state().await;
         let g = push_test_genesis_full(&state, 1_700_300_000).await;
         let principal_id = g.principal_id.clone();
@@ -1790,9 +1789,8 @@ mod commit_count_underflow_tests {
     /// Once the subtraction is checked, this test passes either
     /// because the call returns an explicit error or because it falls
     /// back to unsigned (`Ok(None)`) -- either is an acceptable "typed
-    /// absence" per this node's IBC, which leaves the exact
-    /// representation delegated; only signing a receipt at all is
-    /// disallowed.
+    /// absence"; the exact representation is left open, and only signing a
+    /// receipt at all is disallowed.
     ///
     /// Driven through `tokio::spawn` (not an in-place `.await`) so a
     /// debug-mode overflow panic is CAUGHT as a `JoinError` rather than
@@ -1839,7 +1837,7 @@ mod commit_count_underflow_tests {
             },
             Ok(Ok(None)) | Ok(Err(_)) => {
                 // Acceptable: refused to sign, one way or the other -- the
-                // exact representation is this node's delegated call.
+                // exact representation is left open.
             },
         }
     }
@@ -1914,11 +1912,10 @@ mod push_response_tests {
         (result, tip)
     }
 
-    /// archrev:A7. The payload and the signed statement of one response
+    /// The payload and the signed statement of one response
     /// state "no commit root yet" the same way: JSON `null` (#147 retired
-    /// the `""` sentinel on the wire). Unit: storage reports an empty `cr`
-    /// only on a heal-reindexed mock genesis, which no ordinary push
-    /// reaches.
+    /// the `""` sentinel on the wire). Unit: no ordinary push reaches a tip
+    /// with no commit root.
     #[tokio::test]
     async fn absent_cr_is_null_in_payload_and_statement() {
         let (identity, _dir) = identity();

@@ -2,8 +2,6 @@
 //! by the date the signer put on it: a key removed from the chain cannot
 //! backdate a proof to before its removal and pick a fork's winner
 //! (SPEC 15.9).
-//!
-//! Node K3, resync-proof signer.
 
 mod common;
 #[path = "common/gossip.rs"]

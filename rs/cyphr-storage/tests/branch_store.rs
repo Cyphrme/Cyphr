@@ -469,7 +469,7 @@ async fn promotion_swaps_retained_commits_one_for_one() {
     assert_eq!(e.list_branches(&f.id).await.expect("branches").len(), held);
 }
 
-/// archrev:A3. A commit that was ever canonical is never removed (I1: the
+/// A commit that was ever canonical is never removed (I1: the
 /// blobs are the truth, so a rebuild must serve what the live store
 /// served). After the promotion in the test above `golden` holds three
 /// retained rivals, one past its quota, because the displaced canonical
@@ -477,7 +477,7 @@ async fn promotion_swaps_retained_commits_one_for_one() {
 /// exactly as the live store does. Turns red if the rebuild applies the
 /// admission quota to a displaced commit and drops one.
 #[tokio::test]
-async fn archrev_a3_rebuild_keeps_a_displaced_commit_past_the_quota() {
+async fn rebuild_keeps_a_displaced_commit_past_the_quota() {
     let f = Fork::new(3).await;
     let (e, _) = f.engine_with(&[0, 1, 2]).await;
     let pool = load_pool();

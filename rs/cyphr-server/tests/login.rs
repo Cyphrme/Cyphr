@@ -847,8 +847,8 @@ async fn malformed_login_bodies_do_not_echo_values() {
 /// 401 status as any other auth failure. The response body's message text
 /// does currently differ by cause (unknown vs. known-but-inactive key) --
 /// this test only asserts on status code, not message equality, and does not
-/// claim the message text is generic; see ledger finding F28 for whether
-/// existence-disclosure across the public route surface needs closing.
+/// claim the message text is generic; whether existence-disclosure across the
+/// public route surface needs closing is open.
 #[tokio::test]
 async fn login_rejects_unknown_principal() {
     let state = login_state();
@@ -1488,7 +1488,7 @@ async fn login_role_is_not_interchangeable_with_other_statements() {
 }
 
 // ========================================================================
-// Principal-id spelling at the login edge (CLOSE-DECISIONS D5, Q1)
+// Principal-id spelling at the login edge
 // ========================================================================
 
 /// The label a bare digest was printed under, read off its width here in
@@ -1508,7 +1508,7 @@ fn labelled(genesis: &str, bare: &str) -> String {
 /// accepted, and the token subject is that same labelled id, which parses
 /// and prints back unchanged.
 ///
-/// Red before ID: the subject is the bare digest. End to end: yes.
+/// End to end: yes.
 #[tokio::test]
 async fn login_claims_the_labelled_id_and_the_subject_is_that_id() {
     let state = login_state();
@@ -1545,7 +1545,7 @@ async fn login_claims_the_labelled_id_and_the_subject_is_that_id() {
 /// with an error that shows the labelled form; no token is issued and no
 /// width is guessed.
 ///
-/// Red before ID: the bare claim is accepted (200). End to end: yes.
+/// End to end: yes.
 #[tokio::test]
 async fn login_refuses_a_bare_id_and_shows_the_labelled_form() {
     let state = login_state();

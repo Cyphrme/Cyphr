@@ -2,8 +2,6 @@
 //! is taken when the URL's standing is settled and is not `Failed`, so a
 //! failing relay listed ahead of the honest URL of one principal cannot
 //! silence it, and failover between two URLs of one server works.
-//!
-//! Node K3, B3 (the hacker's second round).
 
 mod common;
 #[path = "common/gossip.rs"]

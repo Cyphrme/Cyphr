@@ -20,9 +20,6 @@
 //!
 //! Not pinned here: the embedded-principal source of keys, which needs a
 //! principal that embeds another and is storage's `embedded_principals`.
-//!
-//! Red at the commit these were written on: `bundle_signers` does not
-//! exist.
 
 use std::collections::BTreeSet;
 

@@ -1354,7 +1354,7 @@ async fn rewrite_server(
 /// held commit, or the owner's forward commit resolves the fork (the old
 /// tallest-wins rule, which let it out-extend B').
 #[tokio::test]
-async fn a1_a_revoke_rejudges_no_held_rival() {
+async fn a_revoke_rejudges_no_held_rival() {
     let r = rewrite().await;
     let (app, state, dir) = rewrite_server(&r).await;
     let (status, body) = post_json(app.clone(), "/push", wire(&r.b, r.n + 1, &r.id)).await;
@@ -1398,7 +1398,7 @@ async fn a1_a_revoke_rejudges_no_held_rival() {
 /// a rebuild. Turns red if the deleted key's branch is not counted, or the
 /// owner's commit is admitted (the old tallest-wins rule).
 #[tokio::test]
-async fn a2_a_deleted_keys_extended_branch_keeps_the_fork_in_error() {
+async fn a_deleted_keys_extended_branch_keeps_the_fork_in_error() {
     let pool = load_pool();
     let (g, e) = (kp(&pool, "golden"), kp(&pool, "eve_ed25519"));
     let (shared, id) = genesis(&[&g, &kp(&pool, "diana_es384"), &e], NOW + 2).await;
@@ -1452,7 +1452,7 @@ async fn a2_a_deleted_keys_extended_branch_keeps_the_fork_in_error() {
 /// rebuild runs it and moves the chain to B'. Safe outcome: the rebuilt
 /// tip equals the live tip.
 #[tokio::test]
-async fn a3_live_and_rebuild_disagree() {
+async fn live_and_rebuild_disagree() {
     let r = rewrite().await;
     let (app, state, dir) = rewrite_server(&r).await;
     revoke_eve(&state, NOW + 5).await;
@@ -1481,7 +1481,7 @@ async fn a3_live_and_rebuild_disagree() {
 /// stores a record for a receipt no earlier than the held one, or an
 /// earlier receipt does not take the cutoff.
 #[tokio::test]
-async fn a4_resigned_revokes_store_nothing() {
+async fn resigned_revokes_store_nothing() {
     use cyphr_storage::blob::BlobStore;
 
     let t = theft(true).await;

@@ -1,8 +1,8 @@
 //! The pin store's conformance suite (`common/store_conformance.rs`), run
-//! over the suite's fake. K4's server and CLI stores run the same suite by
+//! over the suite's fake. The server and CLI stores run the same suite by
 //! implementing its `Harness` and invoking `store_conformance!`.
 //!
-//! Node K3, "A URL the store has never seen": a store holds one position
+//! A store holds one position
 //! per principal, read by `pg` and by any URL pinned to it, and a `record`
 //! never lowers it.
 

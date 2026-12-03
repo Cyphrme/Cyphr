@@ -370,10 +370,10 @@ fn test_explicit_multi_key_genesis_reload() {
     assert!(active_keys.contains(&key2_tmb));
 }
 
-/// Backs: commits chain on a multi-key explicit genesis across separate CLI invocations (F40).
+/// Backs: commits chain on a multi-key explicit genesis across separate CLI invocations.
 #[test]
 fn test_explicit_multi_key_genesis_accepts_commits() {
-    // F40 regression: a genuinely fresh multi-key genesis (2+ keys) must
+    // Regression: a genuinely fresh multi-key genesis (2+ keys) must
     // accept commits signed on top of it --
     // not just reload (test_explicit_multi_key_genesis_reload, above).
     // A multi-key principal replays from its genesis key alone: its
@@ -394,7 +394,7 @@ fn test_explicit_multi_key_genesis_accepts_commits() {
     let signer_arg = format!("--signer={key1_tmb}");
 
     // The first key add on top of the fresh multi-key genesis -- the exact
-    // F40 scenario. `init` committed the genesis commit (both genesis
+    // scenario. `init` committed the genesis commit (both genesis
     // keys' key/creates + principal/create); this is the second commit.
     let add1 = cli.run_json(&["key", "add", &identity_arg, &signer_arg]);
     let key3_tmb = add1["added_key"].as_str().unwrap().to_string();
@@ -602,12 +602,10 @@ fn wall_second() -> i64 {
         .as_secs() as i64
 }
 
-/// Backs the key-timeline tie rule (forge #213): a data action signed by a key, then
-/// `key replace` of that key in the same second (a signature dated at a
-/// removal is judged after it), must not fail the replace. The action is a
-/// verdict its history flipped: ignored, not refused as `unknown key`.
-/// End-to-end: yes (CLI processes, one store). Red before the fix: `key
-/// replace` exits non-zero with `unknown key` while saving the action.
+/// Backs the key-timeline tie rule (forge #213): a data action signed by a key, then `key replace`
+/// of that key in the same second (a signature dated at a removal is judged after it), must not
+/// fail the replace. The action is a verdict its history flipped: ignored, not refused as `unknown
+/// key`. End-to-end: yes (CLI processes, one store).
 #[test]
 fn test_key_replace_in_the_second_of_an_action_is_not_refused() {
     let cli = CliTest::new();

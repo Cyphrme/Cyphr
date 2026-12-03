@@ -5,8 +5,8 @@
 //! loud error and the store is left as it was. The pin is the genesis, not
 //! a key, so a rotation changes nothing.
 //!
-//! Node K3, "A peer is named by its URL and pinned on first use" and "The
-//! seams" (`pin`, `VerifierStore`, `PinError`). The `/server` answer is
+//! A peer is named by its URL and pinned on first use (`pin`,
+//! `VerifierStore`, `PinError`). The `/server` answer is
 //! `Statement::Signed` of typ `cyphr-server/receipt/server` with the one
 //! claim `pg`, and a payload carrying the genesis-key hint
 //! (`docs/specs/server-identity.md`); the chain of `pg` comes from the

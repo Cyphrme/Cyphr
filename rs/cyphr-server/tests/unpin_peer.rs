@@ -4,10 +4,8 @@
 //! removed with `cyphr-server unpin <URL>`, after which the next round pins
 //! it anew and takes what it holds.
 //!
-//! The command's name and shape are this test's proposal (the frame leaves
-//! them to the worker). Red at 34c5bb67: there is no `unpin` subcommand, so
-//! the step after the refusal cannot run. The refusal before it is the
-//! control (`gossip_pin.rs` covers it in full).
+//! The refusal before the unpin is the control (`gossip_pin.rs` covers it in
+//! full).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

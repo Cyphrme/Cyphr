@@ -6,8 +6,8 @@
 //! states.
 //!
 //! These hold at fb0ef78d, where the engine rebuilds its maps at open, and
-//! must hold when the maps become index tables: they are the guard K2's
-//! moves are made under, not red tests.
+//! must hold when the maps become index tables: they are the guard the
+//! move to index tables is made under.
 
 use std::path::Path;
 

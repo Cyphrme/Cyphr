@@ -10,7 +10,7 @@
 //! replay-across-purposes closure bearer tokens
 //! ([`ServerIdentity::issue_login_token`](super::auth::token)) apply.
 //!
-//! Issuance is stateless (decision D2, `docs/specs/receipts.md`): nothing
+//! Issuance is stateless (`docs/specs/receipts.md`): nothing
 //! here persists a receipt or a received-at time. The recipient holds the
 //! trust object; the server signs and forgets.
 

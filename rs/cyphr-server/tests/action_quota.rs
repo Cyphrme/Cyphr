@@ -1,9 +1,6 @@
-//! Data actions count toward a principal's quota (D4). The quota probe counts
+//! Data actions count toward a principal's quota. The quota probe counts
 //! what the principal holds, commits and actions together, so a principal
 //! that reaches `count_quota` by actions alone is refused its next write.
-//!
-//! Red at 34c5bb67: the probe reads the commit count only, so actions never
-//! reach the quota and the third action is accepted.
 
 mod common;
 

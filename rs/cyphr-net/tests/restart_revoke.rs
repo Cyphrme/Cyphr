@@ -3,8 +3,7 @@
 //! the same store, with no peer serving the revoke again. The relying
 //! party's key check reads the store, not the record's memory.
 //!
-//! Node K3, C1 (the hacker's third round) and the round-2 rule: every
-//! verdict reads its state from the store. Two ways a revoke reaches the
+//! Every verdict reads its state from the store. Two ways a revoke reaches the
 //! store: a pull from a peer that serves it, and an imported exchange
 //! bundle that carries it. `import_bundle` is assumed to take the store as
 //! its last argument and to note the revokes it verifies there, at the

@@ -1,10 +1,8 @@
 //! `Record::latest_now` is the principal's own latest word on time, and
 //! one function answers it for every holder: chain transactions only,
 //! never data actions, until the spec author rules on action `now`
-//! (nrd, Q4; forge #220 question 8). With action storage optional, every
+//! (nrd; forge #220 question 8). With action storage optional, every
 //! server then computes the same floor.
-//!
-//! Node K3, "Latest `now`".
 
 mod common;
 

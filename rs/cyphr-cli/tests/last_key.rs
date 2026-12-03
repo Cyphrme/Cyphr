@@ -12,10 +12,6 @@
 //! End to end: real `cyphr` processes over one keystore and store. The
 //! finalizer is read from `tx list`, whose last coz is the commit's
 //! `commit/create`.
-//!
-//! Red while `commit_key_tx` finalizes with the signer, so a
-//! replaced, revoked or deleted key closes its own commit, and a last key
-//! can revoke or delete itself.
 
 mod common;
 
