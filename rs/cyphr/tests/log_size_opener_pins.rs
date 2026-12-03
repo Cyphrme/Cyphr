@@ -114,3 +114,65 @@ async fn an_opener_outside_the_mountain_after_its_run_is_refused() {
     swapped["openers"] = json!([honest["openers"][1], honest["openers"][0]]);
     assert!(!verifies(&p, &swapped, n, member, member));
 }
+
+/// Pin for the own-family refusal: in the log with two null runs, commit 25
+/// (inside the mountain after the first run, so within the opener's range)
+/// is a genuine commit signed by the re-added ES256 key, so its arrow binds
+/// SHA-256 and its `pre` is that family's log alone. It is shown with its
+/// true path and opening, and the nested log of 25 leaves it binds (the
+/// boundary and opener of the prefix's certificate for commit 24, with
+/// leaf 24 shown). Only the rule that an opener's state before it lacks the
+/// level's own family refuses it.
+#[tokio::test]
+async fn an_opener_whose_pre_holds_its_own_family_is_refused() {
+    let p = gapped_twice().await;
+    let n = p.commit_count() as u64;
+    let member = n - 1;
+    let honest: Value = serde_json::to_value(
+        p.prove(
+            n,
+            &Claim::Member {
+                index: member,
+                commit: bundle(&p, member as usize),
+            },
+        )
+        .await
+        .expect("prove"),
+    )
+    .expect("wire");
+    assert!(verifies(&p, &honest, n, member, member), "control");
+    let prefix: Value = serde_json::to_value(
+        p.prove(
+            25,
+            &Claim::Member {
+                index: 24,
+                commit: bundle(&p, 24),
+            },
+        )
+        .await
+        .expect("prove the prefix"),
+    )
+    .expect("wire");
+    assert_eq!(prefix["terminal"]["alg"], "SHA-256", "setup");
+    let mut nested = prefix["bounds"].as_array().expect("bounds").clone();
+    let mut at24 = honest["bounds"]
+        .as_array()
+        .expect("bounds")
+        .iter()
+        .find(|e| e["index"] == 24)
+        .expect("the boundary shows leaf 24")
+        .clone();
+    at24["steps"] = prefix["terminal"]["steps"].clone();
+    nested.push(at24);
+    let opener = json!({
+        "index": 25,
+        "leaf": p.log_path(HashAlg::Sha256, 25, n).await.expect("path"),
+        "opening": p.log_opening(25).expect("opening"),
+        "bounds": nested,
+        "openers": prefix["openers"],
+    });
+    let mut forged = honest.clone();
+    forged["openers"][0] = opener;
+    serde_json::from_value::<Certificate>(forged.clone()).expect("the forgery parses");
+    assert!(!verifies(&p, &forged, n, member, member));
+}

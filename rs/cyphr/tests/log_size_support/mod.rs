@@ -451,8 +451,8 @@ pub async fn history(ops: &[(u8, u8)]) -> Principal {
 
 /// Genesis by an ES256 key `a` (SHA-256), which creates an Ed25519 key `b`;
 /// SHA-256 leaves are real for 16 commits, null for 8 (`b` deletes `a`), real
-/// for 4 (an ES256 key created again), null for 2 (deleted again), then real
-/// at the last of 31 commits: peaks 16, 8, 4, 2, 1, the nulls in two runs
+/// for 4 (an ES256 key created again, which signs three of them), null for 2 (deleted again), then
+/// real at the last of 31 commits: peaks 16, 8, 4, 2, 1, the nulls in two runs
 /// (the second and the fourth), each ended by a commit that re-adds the family.
 pub async fn gapped_twice() -> Principal {
     let (a, b) = (kp(coz::Alg::ES256), kp(coz::Alg::Ed25519));
@@ -476,7 +476,7 @@ pub async fn gapped_twice() -> Principal {
     let a2 = kp(coz::Alg::ES256);
     commit_key(&mut p, &b, "create", &a2, tick()).await;
     for k in 0..3 {
-        commit_nonce(&mut p, &b, k as u8 + 151, tick()).await;
+        commit_nonce(&mut p, &a2, k as u8 + 151, tick()).await;
     }
     commit_key(&mut p, &b, "delete", &a2, tick()).await;
     commit_nonce(&mut p, &b, 201, tick()).await;
