@@ -78,9 +78,10 @@ impl Cutoffs {
 /// 14.12).
 ///
 /// Not retroactive: history a key signed before the cutoff stands, so a
-/// node that learned the revoke first still syncs it. A coz that revokes
-/// its own signer is never refused: it can only end the key (SPEC 6.4:
-/// "sign a standard revoke, a subsequent `key/delete` ... and commit").
+/// node that learned the revoke first still syncs it. A transaction coz
+/// whose `typ` is `key/revoke` is never refused, whichever key it names
+/// (SPEC 6.4: "sign a standard revoke, a subsequent `key/delete` ... and
+/// commit"); a data action is always judged by its signer.
 ///
 /// The revokes are read here, against what arrives, and held in no
 /// principal's state: a revoke judges nothing already held (SPEC 14.12), so
