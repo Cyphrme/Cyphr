@@ -133,12 +133,25 @@ impl AppState {
     /// successfully or construction fails -- a configured-but-broken key
     /// is a startup error, not a silent fallback to no identity.
     pub fn new(config: config::ServerConfig) -> Result<Self, Box<dyn std::error::Error>> {
+        let source = Arc::new(cyphr_storage::engine::FilesystemSpace::new(
+            &config.data_dir,
+        ));
+        Self::new_with_free_space(config, source)
+    }
+
+    /// [`Self::new`] reading free space from `source` instead of the
+    /// data directory's filesystem.
+    pub fn new_with_free_space(
+        config: config::ServerConfig,
+        source: Arc<dyn cyphr_storage::engine::FreeSpaceSource>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let db = fjall::Database::builder(config.blobs_dir()).open()?;
         let blob_store = FjallBlobStore::from_database(db.clone())?;
         let indexer = FjallIndexer::open(&config.index_dir())?;
         let logs = cyphr_blob_fjall::EmlLogs::new(db)?;
         let engine = Arc::new(
             StorageEngine::with_log_factory(blob_store, indexer, logs)
+                .with_default_free_space_floor(source)
                 .with_storage_ceiling(
                     config
                         .limits
@@ -678,6 +691,15 @@ async fn shutdown_signal() {
     tracing::info!("shutdown signal received, draining connections");
 }
 
+/// [`AppState::new`] over a roomy fake disk: the one way a unit test builds
+/// an `AppState`.
+#[cfg(test)]
+pub(crate) fn open_roomy(
+    config: config::ServerConfig,
+) -> Result<AppState, Box<dyn std::error::Error>> {
+    AppState::new_with_free_space(config, Arc::new(cyphr_storage::engine::FixedSpace::roomy()))
+}
+
 #[cfg(test)]
 mod tests {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
@@ -708,7 +730,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = AppState::new(config);
+        let result = open_roomy(config);
         assert!(
             result.is_err(),
             "a configured-but-missing signing key must fail construction, not panic or silently \
@@ -726,7 +748,7 @@ mod tests {
         let key_path = write_signing_key_file(temp_dir.path());
 
         // Keyless.
-        let keyless = AppState::new(config::ServerConfig {
+        let keyless = open_roomy(config::ServerConfig {
             data_dir: temp_dir.path().join("keyless"),
             ..Default::default()
         })
@@ -736,7 +758,7 @@ mod tests {
         assert!(keyless.attestor_identity().is_none());
 
         // Keyed, not yet bootstrapped.
-        let mut state = AppState::new(config::ServerConfig {
+        let mut state = open_roomy(config::ServerConfig {
             data_dir: temp_dir.path().join("data"),
             signing_key_path: Some(key_path.clone()),
             ..Default::default()

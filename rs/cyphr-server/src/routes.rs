@@ -1475,7 +1475,7 @@ mod commit_count_underflow_tests {
             signing_key_path: Some(key_path.clone()),
             ..Default::default()
         };
-        let mut state = AppState::new(config).expect("keyed AppState opens");
+        let mut state = crate::open_roomy(config).expect("keyed AppState opens");
         let identity = state.identity().cloned().expect("keyed state has identity");
 
         // `state.attestor_identity()` (what `sign_tip_attestation` gates

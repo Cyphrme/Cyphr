@@ -49,7 +49,7 @@ fn keyed_appstate(data_dir: &std::path::Path, key_path: &std::path::Path) -> App
         signing_key_path: Some(key_path.to_path_buf()),
         ..Default::default()
     };
-    AppState::new(config).expect("keyed AppState opens")
+    common::app_state(config).expect("keyed AppState opens")
 }
 
 /// `Arc`-wrapped keyed state for tests that only read it.

@@ -491,12 +491,7 @@ async fn build_genesis(
     let tmb_b64 = Base64UrlUnpadded::encode_string(genesis_key.tmb().as_bytes());
 
     let mut client = cyphr::Principal::implicit(genesis_key.clone()).await?;
-    let signer = cyphr::signer::SoftwareSigner::new(
-        alg,
-        identity.prv_key(),
-        identity.pub_key(),
-        genesis_key.tmb(),
-    );
+    let signer = identity.signer();
     // A key is unknown before the commit that adds it, so the commit is dated
     // at the wall clock and its txs one second back: the key then answers for
     // every statement a peer verifies. The PG does not depend on timestamps.
@@ -504,7 +499,7 @@ async fn build_genesis(
     let now = commit_now - 1;
     let mut scope = client.begin_commit();
     let creates = scope
-        .create_genesis_keys(&signer, &[], now, CHAIN_AUTHORITY)
+        .create_genesis_keys(signer, &[], now, CHAIN_AUTHORITY)
         .await?;
     // The PG is the state the genesis key's own `key/create` reaches —
     // independent of timestamps, so it is the same every time this key
@@ -525,7 +520,7 @@ async fn build_genesis(
 
     scope.verify_and_apply(&pc_pay, &pc_sig, pc_czd, None)?;
     let commit = scope
-        .finalize_with_software(&signer, commit_now, CHAIN_AUTHORITY)
+        .finalize_with_software(signer, commit_now, CHAIN_AUTHORITY)
         .await?;
 
     let mut txs = creates

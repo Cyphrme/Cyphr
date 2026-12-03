@@ -19,8 +19,8 @@ use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::{Commit, Principal};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, PeerChain, Request};
+use cyphr_server::build_router;
 use cyphr_server::config::ServerConfig;
-use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -324,7 +324,7 @@ async fn grouped_transaction_end_to_end() {
     let data_dir = state.config.data_dir.clone();
     drop(state);
     let restarted = Arc::new(
-        AppState::new(ServerConfig {
+        common::app_state(ServerConfig {
             data_dir,
             ..Default::default()
         })

@@ -107,7 +107,7 @@ async fn data_actions_reach_this_server_with_the_next_commit_by_gossip() {
     let dir1 = tempfile::tempdir().expect("dir");
     let open = |dir: &std::path::Path| {
         Arc::new(
-            AppState::new(ServerConfig {
+            common::app_state(ServerConfig {
                 data_dir: dir.to_path_buf(),
                 ..Default::default()
             })

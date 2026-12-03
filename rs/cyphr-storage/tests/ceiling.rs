@@ -1,121 +1,186 @@
-//! The default storage ceiling is a fraction of the data directory's
-//! filesystem, read every N stored writes (default 64); a fixed ceiling
-//! overrides it (D2).
+//! The default storage ceiling is a free-space floor (D2): a write is
+//! refused once the store would leave less than 10% of the data
+//! directory's filesystem free; free space is re-read every N stored
+//! writes (default 64); a fixed `max_stored_bytes` overrides it.
 //!
-//! Red at eefca3e8: does not compile. The ceiling there is only the fixed
-//! `with_storage_ceiling`; the missing API, all on `StorageEngine`:
-//! - `with_fraction_ceiling(dir: &Path, fraction: f64, every_writes: u32) -> Self`: the ceiling is
-//!   `fraction` of the filesystem holding `dir`, read again every `every_writes` stored writes;
-//! - `ceiling_bytes(&self) -> Option<u64>` (the ceiling in force as last read; no read of its own);
-//! - `filesystem_reads(&self) -> u64` (test-utils; how often the filesystem was read).
-//!
-//! Frame divergence, flagged: red test 7 says the test fills the
-//! filesystem to the bound with a temp file. A test cannot fill a shared
-//! filesystem portably, so the bound is instead set (through
-//! `ceiling_bytes` at fraction 1.0) to just above what the engine holds,
-//! and the writes that follow run into it. The property is the same
-//! (`StorageFull` once the written bytes pass the fraction's figure);
-//! what is not exercised is a figure that changes under the engine.
+//! Red because the API does not exist. Free space is faked through an
+//! injected source, so no test fills a real disk. The missing API, in
+//! `cyphr_storage::engine`:
+//! - `struct FreeSpace { total: u64, free: u64 }`;
+//! - `trait FreeSpaceSource: Send + Sync { fn read(&self) -> Result<FreeSpace, EngineError>; }` (an
+//!   unreadable filesystem is an `Err`, never a panic);
+//! - `StorageEngine::with_free_space_floor(Arc<dyn FreeSpaceSource>, min_free_fraction: f64,
+//!   every_writes: u32) -> Self`: refuse (`StorageFull`) a write when the free bytes last read,
+//!   less the incoming bytes, would be under `min_free_fraction` of `total`; read once on setting
+//!   and again at every `every_writes`-th write (between reads the figure is stale: bounded
+//!   overshoot);
+//! - `StorageEngine::with_default_free_space_floor(Arc<dyn FreeSpaceSource>) -> Self`, which is the
+//!   above with `DEFAULT_MIN_FREE_FRACTION` (0.10) and `DEFAULT_RECHECK_EVERY_WRITES` (64), both
+//!   `pub const` in `engine`;
+//! - a fixed ceiling (`with_storage_ceiling`) overrides the floor in either call order.
 
-use cyphr_storage::engine::EngineError;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use cyphr_storage::engine::{
+    DEFAULT_MIN_FREE_FRACTION, DEFAULT_RECHECK_EVERY_WRITES, EngineError, FreeSpace,
+    FreeSpaceSource,
+};
 
 mod common;
 use common::*;
 
-/// Slack between what a genesis commit stores and the ceiling set above
-/// it, in bytes: room for a commit or two, not for the whole chain.
-const ROOM: u64 = 3_000;
+const TOTAL: u64 = 1_000_000_000;
+/// The 10% line, in free bytes.
+const FLOOR: u64 = TOTAL / 10;
 
-/// The filesystem figure `fraction` 1.0 stands for, as the engine reads it.
-async fn whole(dir: &std::path::Path, rig: &Rig) -> u64 {
-    let e = rig.engine().with_fraction_ceiling(dir, 1.0, 1);
-    rig.submit(&e, &last(&rig.states[0]))
-        .await
-        .expect("genesis");
-    e.ceiling_bytes().expect("a fraction sets a ceiling")
+/// A filesystem whose free bytes the test sets and whose reads it counts.
+struct Fake {
+    free: AtomicU64,
+    reads: AtomicU64,
+    broken: bool,
 }
 
-#[tokio::test]
-async fn a_write_that_passes_the_fraction_is_storage_full() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let rig = Rig::new(40).await;
-    let whole = whole(dir.path(), &rig).await;
-
-    let probe = rig.engine();
-    rig.submit(&probe, &last(&rig.states[0]))
-        .await
-        .expect("genesis");
-    let fraction = (probe.stored_bytes() + ROOM) as f64 / whole as f64;
-
-    let e = rig.engine().with_fraction_ceiling(dir.path(), fraction, 1);
-    let mut refused = None;
-    for (i, s) in rig.states.iter().enumerate() {
-        match rig.submit(&e, &last(s)).await {
-            Ok(()) => {},
-            Err(err) => {
-                refused = Some((i, err));
-                break;
-            },
-        }
+impl Fake {
+    fn with_free(free: u64) -> Arc<Self> {
+        Arc::new(Self {
+            free: AtomicU64::new(free),
+            reads: AtomicU64::new(0),
+            broken: false,
+        })
     }
-    let (at, err) = refused.expect("the chain never reached the ceiling");
-    assert!(at > 0, "the first commit fits under the ceiling");
-    assert!(matches!(err, EngineError::StorageFull { .. }), "{err:?}");
-    let ceiling = e.ceiling_bytes().expect("ceiling");
-    assert!(
-        e.stored_bytes() <= ceiling,
-        "stored {} past the ceiling {ceiling}",
-        e.stored_bytes()
-    );
+
+    fn reads(&self) -> u64 {
+        self.reads.load(Ordering::SeqCst)
+    }
 }
 
-/// A fixed ceiling wins over the fraction, whichever is set first.
+impl FreeSpaceSource for Fake {
+    fn read(&self) -> Result<FreeSpace, EngineError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.broken {
+            return Err(EngineError::Storage("fake filesystem unreadable".into()));
+        }
+        Ok(FreeSpace {
+            total: TOTAL,
+            free: self.free.load(Ordering::SeqCst),
+        })
+    }
+}
+
+#[test]
+fn the_defaults_are_ten_percent_and_every_64_writes() {
+    assert_eq!(DEFAULT_MIN_FREE_FRACTION, 0.10);
+    assert_eq!(DEFAULT_RECHECK_EVERY_WRITES, 64);
+}
+
+/// Claim: with plenty free the chain is accepted; with less than 10% free
+/// the first write is refused `StorageFull` and nothing is stored. Turns
+/// red if the floor is not enforced or a refusal leaves bytes behind.
 #[tokio::test]
-async fn a_fixed_ceiling_overrides_the_fraction() {
-    let dir = tempfile::tempdir().expect("tempdir");
+async fn a_write_into_less_than_ten_percent_free_is_refused() {
     let rig = Rig::new(6).await;
-    let fixed = 50_000_000;
-    for fixed_first in [false, true] {
-        let e = rig.engine();
-        let e = if fixed_first {
-            e.with_storage_ceiling(Some(fixed))
-                .with_fraction_ceiling(dir.path(), 1e-15, 1)
-        } else {
-            e.with_fraction_ceiling(dir.path(), 1e-15, 1)
-                .with_storage_ceiling(Some(fixed))
-        };
-        for s in &rig.states {
-            rig.submit(&e, &last(s))
-                .await
-                .unwrap_or_else(|err| panic!("fixed first {fixed_first}: {err}"));
-        }
-        assert_eq!(e.ceiling_bytes(), Some(fixed), "fixed first {fixed_first}");
+
+    let roomy = rig
+        .engine()
+        .with_default_free_space_floor(Fake::with_free(TOTAL / 2));
+    for s in &rig.states {
+        rig.submit(&roomy, &last(s))
+            .await
+            .expect("50% free accepts");
     }
+
+    let full = rig
+        .engine()
+        .with_default_free_space_floor(Fake::with_free(FLOOR - 1));
+    let err = rig
+        .submit(&full, &last(&rig.states[0]))
+        .await
+        .expect_err("under 10% free must refuse");
+    assert!(
+        matches!(err, EngineError::FreeSpaceFloor { free, line, .. } if free == FLOOR - 1 && line == FLOOR),
+        "a floor refusal names the free bytes and the line: {err:?}"
+    );
+    assert_eq!(full.stored_bytes(), 0);
 }
 
-/// The filesystem is read once per N writes, not per write.
+/// Claim: free space is re-read every 64 stored writes, not every write:
+/// 129 writes cost a handful of reads, and a disk that fills after the
+/// first read is noticed by the 64th write. Turns red if it reads per
+/// write, never re-reads, or re-reads at another interval.
 #[tokio::test]
-async fn the_filesystem_is_read_once_per_n_writes() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let rig = Rig::new(13).await;
-    let writes = rig.states.len() as u64;
-    for every in [1u32, 4] {
-        let e = rig.engine().with_fraction_ceiling(dir.path(), 0.5, every);
+async fn free_space_is_reread_every_64_writes() {
+    let rig = Rig::new(129).await;
+    let fake = Fake::with_free(TOTAL / 2);
+    let e = rig.engine().with_default_free_space_floor(fake.clone());
+    let mut refused_at = None;
+    for (i, s) in rig.states.iter().enumerate() {
+        if i == 1 {
+            // The disk fills behind the engine's back.
+            fake.free.store(0, Ordering::SeqCst);
+        }
+        if rig.submit(&e, &last(s)).await.is_err() {
+            refused_at = Some(i + 1);
+            break;
+        }
+    }
+    assert_eq!(
+        refused_at,
+        Some(64),
+        "noticed at the 64th write, not before"
+    );
+    assert_eq!(fake.reads(), 2, "one read when set, one at write 64");
+}
+
+/// Claim: an unreadable filesystem with no figure held refuses the write
+/// with an error, never panics and never allows it. Turns red if an
+/// unreadable disk lets writes through or panics.
+#[tokio::test]
+async fn an_unreadable_filesystem_refuses_the_write() {
+    let rig = Rig::new(1).await;
+    let broken = Arc::new(Fake {
+        free: AtomicU64::new(0),
+        reads: AtomicU64::new(0),
+        broken: true,
+    });
+    let e = rig.engine().with_default_free_space_floor(broken);
+    let err = rig
+        .submit(&e, &last(&rig.states[0]))
+        .await
+        .expect_err("unknown free space must not allow a write");
+    assert!(matches!(err, EngineError::Storage(_)), "{err:?}");
+}
+
+/// Claim: a fixed ceiling wins over the floor in either call order, in
+/// both directions: a generous fixed figure accepts on a full disk, and a
+/// tiny one refuses on an empty disk. Turns red if the floor outranks the
+/// operator's figure.
+#[tokio::test]
+async fn a_fixed_ceiling_overrides_the_free_space_floor() {
+    let rig = Rig::new(6).await;
+    for fixed_first in [false, true] {
+        let full = Fake::with_free(0);
+        let build = |fixed: u64, src: Arc<Fake>| {
+            let e = rig.engine();
+            if fixed_first {
+                e.with_storage_ceiling(Some(fixed))
+                    .with_default_free_space_floor(src)
+            } else {
+                e.with_default_free_space_floor(src)
+                    .with_storage_ceiling(Some(fixed))
+            }
+        };
+        let generous = build(50_000_000, full.clone());
         for s in &rig.states {
-            rig.submit(&e, &last(s)).await.expect("under the ceiling");
+            rig.submit(&generous, &last(s))
+                .await
+                .unwrap_or_else(|e| panic!("fixed first {fixed_first}: {e}"));
         }
-        let reads = e.filesystem_reads();
-        assert!(reads >= 1, "every {every}: never read");
-        if every == 1 {
-            assert!(
-                reads >= writes,
-                "every 1: {reads} reads for {writes} writes"
-            );
-        } else {
-            assert!(
-                reads <= writes.div_ceil(u64::from(every)) + 1,
-                "every {every}: {reads} reads for {writes} writes"
-            );
-        }
+        let tiny = build(1, Fake::with_free(TOTAL));
+        let err = rig
+            .submit(&tiny, &last(&rig.states[0]))
+            .await
+            .expect_err("a 1-byte fixed ceiling refuses");
+        assert!(matches!(err, EngineError::StorageFull { .. }), "{err:?}");
     }
 }

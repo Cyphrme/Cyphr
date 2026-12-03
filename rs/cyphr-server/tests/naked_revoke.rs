@@ -119,7 +119,7 @@ fn keyed_state_at(data_dir: &Path, key_path: &Path) -> Arc<AppState> {
         audience: Some(AUDIENCE.to_string()),
         ..Default::default()
     };
-    Arc::new(AppState::new(config).expect("open keyed AppState"))
+    Arc::new(common::app_state(config).expect("open keyed AppState"))
 }
 
 /// A fresh keyed state plus the `TempDir` backing it. Hold the guard for the
@@ -691,7 +691,7 @@ async fn the_ceiling_never_refuses_a_held_keys_revoke() {
         ..Default::default()
     };
     config.limits.max_dead_keys = std::num::NonZeroU64::MIN;
-    let state = Arc::new(AppState::new(config).expect("open keyed AppState"));
+    let state = Arc::new(common::app_state(config).expect("open keyed AppState"));
     let pool = common::load_pool();
     bootstrap_golden_key_a(&state, &pool).await;
     let tmb = |name: &str| {
@@ -1642,7 +1642,7 @@ fn state_with_ceiling_one() -> (Arc<AppState>, TempDir) {
         c.limits.max_dead_keys = std::num::NonZeroU64::MIN;
         c
     };
-    (Arc::new(AppState::new(config).expect("open")), dir)
+    (Arc::new(common::app_state(config).expect("open")), dir)
 }
 
 /// The verified `{pay, sig, keys}` envelope for `name` self-revoking, and its

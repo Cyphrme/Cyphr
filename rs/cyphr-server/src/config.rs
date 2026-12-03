@@ -405,10 +405,13 @@ pub struct LimitsConfig {
     /// The most bytes the blob store may hold, as the engine counts them.
     /// A write that would pass it is refused `507` and nothing of it is
     /// stored; reads, and the revoke of a held key, still work. Unset by
-    /// default: no ceiling. No value is recommended: size it to the disk
-    /// the data directory sits on, leaving room for the index (rebuildable)
-    /// and the server's other stores. Storage pressure is relieved by
-    /// refusing writes, never by pruning history.
+    /// default, and then a write is refused once the store would leave less
+    /// than 10% of the data directory's filesystem free (free space is
+    /// re-read every 64 writes, so the store can overshoot that line by up
+    /// to 128 MiB). Set, this figure replaces that floor: size it to the
+    /// disk the data directory sits on, leaving room for the index
+    /// (rebuildable) and the server's other stores. Storage pressure is
+    /// relieved by refusing writes, never by pruning history.
     #[serde(default)]
     pub max_stored_bytes: Option<NonZeroU64>,
 

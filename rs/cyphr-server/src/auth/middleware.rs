@@ -305,7 +305,7 @@ mod tests {
             data_dir: dir.path().join("data"),
             ..Default::default()
         };
-        let state = crate::AppState::new(config).expect("open AppState");
+        let state = crate::open_roomy(config).expect("open AppState");
         (state, dir)
     }
 

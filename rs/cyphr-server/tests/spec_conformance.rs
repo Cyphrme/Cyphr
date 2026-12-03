@@ -262,7 +262,7 @@ async fn s17_2_challenge_is_256_bits_and_unique() {
         ..Default::default()
     };
     let app = build_router(std::sync::Arc::new(
-        cyphr_server::AppState::new(config).expect("open AppState"),
+        common::app_state(config).expect("open AppState"),
     ));
     let mut seen = std::collections::BTreeSet::new();
     for _ in 0..10 {

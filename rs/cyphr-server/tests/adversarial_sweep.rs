@@ -92,7 +92,7 @@ async fn witness_refuses_an_hour_old_tip_report() {
 
     let wdir = tempfile::tempdir().expect("witness dir");
     let witness = Arc::new(
-        cyphr_server::AppState::new(ServerConfig {
+        common::app_state(ServerConfig {
             mode: ServerMode::Witness,
             data_dir: wdir.path().join("data"),
             gossip: common::plain_gossip(url),

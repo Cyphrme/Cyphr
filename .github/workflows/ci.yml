@@ -12,10 +12,10 @@ env:
 
 jobs:
   rust:
-    # macOS is non-gating until an undiagnosed macOS-only failure is
-    # resolved: cyphr-scenarios s04_theft ("verdict evidence differs from
-    # the items the peers serve") fails there and passes on Linux. Ubuntu
-    # still gates.
+    # macOS is non-gating: three separate macOS-only failures are open
+    # (cyphr-scenarios s04_theft, suspected a verdict read before gossip,
+    # a drip-read timing test in cyphr-server, and the one-rule-gate
+    # self-test). Ubuntu still gates.
     continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       matrix:
@@ -25,7 +25,7 @@ jobs:
       run:
         working-directory: rs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The spec-conformance map test reads SPEC.md at be0663f, which lives
       # only on the zami branch and is absent from the shallow checkout.
       # Fetch the pinned commit, not the moving branch tip: the map is
@@ -80,7 +80,7 @@ jobs:
       run:
         working-directory: rs/fuzz
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
         with:
@@ -102,7 +102,7 @@ jobs:
   fmt:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: nixbuild/nix-quick-install-action@v34
       - name: Check formatting
         run: nix-shell --run "treefmt --fail-on-change"
@@ -115,7 +115,7 @@ jobs:
       contents: read
       checks: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -128,7 +128,7 @@ jobs:
   fixture-freshness:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -153,7 +153,7 @@ jobs:
       run:
         working-directory: rs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Read the declared minimum Rust version
         id: msrv
         run: echo "version=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
@@ -176,7 +176,7 @@ jobs:
       run:
         working-directory: rs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -191,7 +191,7 @@ jobs:
       run:
         working-directory: rs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown

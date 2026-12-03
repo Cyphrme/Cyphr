@@ -297,7 +297,7 @@ async fn a_witness_in_error_reaches_active_on_the_asserted_tip() {
     );
     let wdir = tempfile::tempdir().expect("witness dir");
     let witness = Arc::new(
-        AppState::new(ServerConfig {
+        common::app_state(ServerConfig {
             mode: ServerMode::Witness,
             data_dir: wdir.path().join("data"),
             gossip: common::plain_gossip(instance.url().expect("url")),

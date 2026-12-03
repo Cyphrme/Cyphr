@@ -2,10 +2,11 @@
 //! or witness upstream answering 3xx must not carry the server's request to
 //! a host the operator did not name.
 
+mod common;
+
 use axum::Router;
 use axum::http::{StatusCode, header};
 use axum::routing::get;
-use cyphr_server::AppState;
 use cyphr_server::config::ServerConfig;
 
 /// Claim: an upstream's redirect is returned as it is, not followed.
@@ -28,7 +29,7 @@ async fn the_upstream_client_does_not_follow_a_redirect() {
     tokio::spawn(async move { axum::serve(listener, app).await });
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let state = AppState::new(ServerConfig {
+    let state = common::app_state(ServerConfig {
         data_dir: dir.path().join("data"),
         ..Default::default()
     })

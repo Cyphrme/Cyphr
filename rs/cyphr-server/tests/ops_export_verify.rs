@@ -4,7 +4,6 @@ use std::process::Output;
 
 mod common;
 use common::ops::*;
-use cyphr_server::AppState;
 
 fn stdout(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
@@ -33,7 +32,7 @@ async fn export_round_trips_and_a_whole_store_verifies() {
 
     let fresh = dir.path().join("fresh");
     {
-        let state = AppState::new(config_at(&fresh)).expect("open fresh store");
+        let state = common::app_state(config_at(&fresh)).expect("open fresh store");
         let read = import(&state, &out_dir).await.expect("import");
         assert_eq!(read.len(), 2);
     }

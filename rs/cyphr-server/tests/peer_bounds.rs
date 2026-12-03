@@ -20,7 +20,7 @@ use axum::http::StatusCode;
 use clap::Parser;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::{AdmissionConfig, Cli, ConfigError, ServerConfig, ServerMode};
-use cyphr_server::{AppState, build_app_router, build_router};
+use cyphr_server::{build_app_router, build_router};
 
 mod common;
 
@@ -183,7 +183,7 @@ async fn witness_against(url: &str) -> (axum::Router, tempfile::TempDir) {
         },
         ..Default::default()
     };
-    let state = Arc::new(AppState::new(config).expect("witness AppState"));
+    let state = Arc::new(common::app_state(config).expect("witness AppState"));
     (build_app_router(state).expect("witness router"), dir)
 }
 

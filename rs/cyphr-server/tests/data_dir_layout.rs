@@ -65,7 +65,7 @@ mod common;
 /// (`auth/login.rs`'s `login` handler reads `state.identity` alone), so
 /// skipping the bootstrap does not weaken the login-path assertions.
 async fn boot(config: ServerConfig, bootstrap_own_principal: bool) -> Arc<AppState> {
-    let mut state = AppState::new(config).expect("failed to open AppState");
+    let mut state = common::app_state(config).expect("failed to open AppState");
     state
         .engine
         .rebuild_index_from_manifests()

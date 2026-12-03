@@ -98,7 +98,8 @@ async fn a_spent_invite_stays_spent_and_admission_keeps_no_store() {
         dir.path().join("server.toml"),
         format!(
             "listen = \"127.0.0.1:0\"\ndata_dir = {data:?}\n\n[admission]\npolicy = \
-             \"invite\"\ntokens_path = {tokens:?}\n"
+             \"invite\"\ntokens_path = {tokens:?}\n\n[limits]\n{}\n",
+            common::ROOMY_STORAGE
         ),
     )
     .expect("config");

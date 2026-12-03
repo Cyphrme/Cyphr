@@ -51,7 +51,7 @@ fn keyless_state() -> Arc<AppState> {
         ..Default::default()
     };
     std::mem::forget(temp_dir);
-    Arc::new(AppState::new(config).expect("failed to open keyless AppState"))
+    Arc::new(common::app_state(config).expect("failed to open keyless AppState"))
 }
 
 /// Assert `body` is a well-formed unsigned envelope

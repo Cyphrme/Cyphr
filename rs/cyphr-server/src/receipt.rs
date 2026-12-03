@@ -18,7 +18,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use cyphr::PrincipalGenesis;
-use cyphr::signer::{SignerError, SoftwareSigner};
+use cyphr::signer::SignerError;
 use cyphr::state::TaggedDigest;
 // The canonical report parse lives in the network library; this re-export
 // keeps `receipt::TipReport` one type, not two.
@@ -66,18 +66,9 @@ impl ReceiptSigner for ServerIdentity {
         cad: &'a coz::Cad,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, SignerError>> + Send + 'a>> {
         Box::pin(async move {
-            let tmb = ServerIdentity::alg(self)
-                .compute_thumbprint(ServerIdentity::pub_key(self))
-                .ok_or_else(|| SignerError::Backend("identity thumbprint unavailable".into()))?;
-            let software = SoftwareSigner::new(
-                ServerIdentity::alg(self).name(),
-                self.prv_key(),
-                ServerIdentity::pub_key(self),
-                &tmb,
-            );
             // An in-memory key never suspends, so the synchronous path is
             // exact and spares a non-`Send` future crossing this boundary.
-            software.sign_now(cad)
+            self.signer().sign_now(cad)
         })
     }
 }

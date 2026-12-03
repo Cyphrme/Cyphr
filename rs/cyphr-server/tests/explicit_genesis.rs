@@ -8,8 +8,8 @@
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::auth::principal::ServerPrincipal;
+use cyphr_server::build_router;
 use cyphr_server::config::ServerConfig;
-use cyphr_server::{AppState, build_router};
 
 mod common;
 use common::{get_json, keyless_server, post_json, write_signing_key};
@@ -246,7 +246,7 @@ async fn rebuild_replays_the_server_principal_and_the_server_signs_after() {
         signing_key_path: Some(key_path.clone()),
         ..Default::default()
     };
-    let state = AppState::new(config).unwrap();
+    let state = common::app_state(config).unwrap();
     let identity = state.identity().cloned().unwrap();
     let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await

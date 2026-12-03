@@ -21,8 +21,10 @@ use crate::common::Chain;
 
 pub const AUDIENCE: &str = "cyphr.me";
 
-/// An attestor server (keyed, bootstrapped, audience set): the shape the
-/// production authority has.
+fn open(config: ServerConfig) -> Result<AppState, Box<dyn std::error::Error>> {
+    AppState::new_with_free_space(config, Arc::new(cyphr_storage::engine::FixedSpace::roomy()))
+}
+
 pub async fn attestor() -> (Arc<AppState>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let key = dir.path().join("signing-key.json");
@@ -44,7 +46,7 @@ pub async fn attestor() -> (Arc<AppState>, tempfile::TempDir) {
         audience: Some(AUDIENCE.into()),
         ..Default::default()
     };
-    let mut state = AppState::new(config).expect("state");
+    let mut state = open(config).expect("state");
     // Counts are of the engine, not of the shadow check's own replays.
     sole_engine(&mut state).set_kept_shadow(false);
     let identity = state.identity().cloned().expect("identity");
@@ -72,7 +74,7 @@ pub fn keyless() -> (Arc<AppState>, tempfile::TempDir) {
         data_dir: dir.path().to_path_buf(),
         ..Default::default()
     };
-    let mut state = AppState::new(config).expect("state");
+    let mut state = open(config).expect("state");
     sole_engine(&mut state).set_kept_shadow(false);
     (Arc::new(state), dir)
 }

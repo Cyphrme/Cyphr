@@ -9,6 +9,8 @@
 //! storage path and assert the reconstructed lifecycle state before the
 //! login attempt.
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -145,7 +147,7 @@ fn login_app_state() -> AppState {
         ..Default::default()
     };
     std::mem::forget(temp_dir);
-    AppState::new(config).expect("open login AppState")
+    common::app_state(config).expect("open login AppState")
 }
 
 /// A well-formed labelled id no test ever pushes.
@@ -1195,7 +1197,7 @@ async fn login_and_challenge_refuse_alike_without_audience() {
         ..Default::default()
     };
     std::mem::forget(temp_dir);
-    let state = Arc::new(AppState::new(config).expect("open audience-less AppState"));
+    let state = Arc::new(common::app_state(config).expect("open audience-less AppState"));
 
     let pool = load_pool();
     let body = login_body(

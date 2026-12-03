@@ -18,6 +18,7 @@ pub mod token;
 
 use std::path::{Path, PathBuf};
 
+use cyphr::signer::SoftwareSigner;
 use serde::{Deserialize, Serialize};
 
 /// The category and position of a JSON fault, never serde's text: for a
@@ -119,14 +120,15 @@ struct KeyFile {
 
 /// The server's own signing key.
 ///
-/// Holds the private key material internally; callers reach it only
-/// through [`ServerIdentity::sign`] and [`ServerIdentity::verify`], never
-/// as raw bytes. The public key is not secret and is available via
+/// The private key lives only inside a [`SoftwareSigner`]; callers sign
+/// through [`ServerIdentity::sign`] or [`ServerIdentity::signer`] and
+/// verify through [`ServerIdentity::verify`], and no accessor returns raw
+/// key bytes. The public key is not secret and is available via
 /// [`ServerIdentity::pub_key`].
 pub struct ServerIdentity {
     alg: coz::Alg,
     pub_bytes: Vec<u8>,
-    prv_bytes: zeroize::Zeroizing<Vec<u8>>,
+    signer: SoftwareSigner,
 }
 
 impl std::fmt::Debug for ServerIdentity {
@@ -136,7 +138,7 @@ impl std::fmt::Debug for ServerIdentity {
         f.debug_struct("ServerIdentity")
             .field("alg", &self.alg.name())
             .field("pub_bytes", &self.pub_bytes)
-            .field("prv_bytes", &"<redacted>")
+            .field("signer", &"<redacted>")
             .finish()
     }
 }
@@ -175,10 +177,17 @@ impl ServerIdentity {
             return Err(AuthError::PublicKeyMismatch);
         }
 
+        // A public key that derived from the private key always has a
+        // thumbprint; failing here is the same unusable-key refusal.
+        let tmb = alg
+            .compute_thumbprint(&file.pub_key)
+            .ok_or_else(|| AuthError::InvalidPrivateKey(file.alg.clone()))?;
+        let signer = SoftwareSigner::new(alg.name(), &file.prv_key, &file.pub_key, &tmb);
+
         Ok(Self {
             alg,
             pub_bytes: file.pub_key,
-            prv_bytes: file.prv_key,
+            signer,
         })
     }
 
@@ -192,15 +201,11 @@ impl ServerIdentity {
         &self.pub_bytes
     }
 
-    /// The raw private key bytes, for constructing and finalizing the
-    /// server's own chain cozies (see [`principal`]).
-    ///
-    /// Crate-private on purpose: this reopens no logging hole (the
-    /// redacting `Debug` impl still governs every `{:?}` path), it only
-    /// lets the sibling `principal` module sign genesis and rotation
-    /// commits with the same key `sign`/`verify` already use.
-    pub(crate) fn prv_key(&self) -> &[u8] {
-        &self.prv_bytes
+    /// This identity as a [`cyphr::signer::Signer`], for the server's own
+    /// chain cozies (see [`principal`]) and receipts. The one signing path:
+    /// [`Self::sign`] goes through it too.
+    pub fn signer(&self) -> &SoftwareSigner {
+        &self.signer
     }
 
     /// Sign a Coz `pay` payload with this identity's key.
@@ -208,7 +213,9 @@ impl ServerIdentity {
     /// Returns `None` if coz rejects the payload or key (e.g. a key whose
     /// bytes coz can no longer parse for this algorithm).
     pub fn sign(&self, pay_json: &[u8]) -> Option<(Vec<u8>, coz::Cad)> {
-        coz::sign_json(pay_json, self.alg.name(), &self.prv_bytes, &self.pub_bytes)
+        let cad = cyphr::parsed_coz::compute_cad(pay_json, self.alg.name())?;
+        let sig = self.signer.sign_now(&cad).ok()?;
+        Some((sig, cad))
     }
 
     /// Verify a signature over `pay_json` under this identity's key, by the

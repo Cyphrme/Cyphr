@@ -69,8 +69,20 @@ async fn s04_theft() {
         CONVERGE,
         || async {
             let v = bob.verdict(&pr, &all).await?;
-            Ok(v.standing == Standing::Error
+            if !(v.standing == Standing::Error
                 && v.evidence.contains(&Evidence::PrincipalFork(pr.clone())))
+            {
+                return Ok(false);
+            }
+            // The oracle re-verifies the evidence the peers serve, and a
+            // peer serves a fork only once gossip has given it both
+            // branches; the verdict sees the fork before that.
+            for peer in all {
+                if h.peer_evidence_items(peer, &pr).await > 0 {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         },
     )
     .await;

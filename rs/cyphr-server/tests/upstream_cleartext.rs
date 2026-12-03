@@ -3,10 +3,11 @@
 //! refuse plain `http://` to a host that is not loopback, with a typed
 //! error naming the one switch that allows it.
 
+mod common;
+
 use std::sync::Arc;
 
 use clap::Parser as _;
-use cyphr_server::AppState;
 use cyphr_server::config::{Cli, ConfigError, ServerConfig, ServerMode, resolve_config};
 
 /// Resolve the operator's config: a real TOML file through the real flag
@@ -85,6 +86,6 @@ async fn a_cleartext_non_loopback_peer_is_not_dialled() {
         },
         ..Default::default()
     };
-    let state = Arc::new(AppState::new(config).expect("witness state"));
+    let state = Arc::new(common::app_state(config).expect("witness state"));
     assert!(cyphr_server::gossip::peers_of(&state).is_empty());
 }

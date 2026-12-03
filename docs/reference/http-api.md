@@ -158,6 +158,8 @@ principal lookups) map its failures through one function,
 | invalid input; malformed blob                                          | `400`  | `invalid_input`, `malformed_blob`                |
 | protocol: state mismatch; commit mismatch                              | `409`  | `state_mismatch`, `commit_mismatch`              |
 | branch limit reached (principal Active; in Error the refusal is `423`) | `409`  | `branch_limit`                                   |
+| storage ceiling (`max_stored_bytes`) reached                           | `507`  | `storage_full`                                   |
+| free-space floor reached (no ceiling set)                              | `507`  | `free_space_floor`                               |
 | a signing key was revoked                                              | `401`  | none                                             |
 | principal is in Error: only a fork resolution is admitted              | `423`  | `errored`                                        |
 | any other protocol refusal                                             | `422`  | `coz_reuse`, `genesis_incomplete`, or `protocol` |

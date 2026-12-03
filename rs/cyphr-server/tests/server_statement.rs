@@ -23,6 +23,8 @@ use tower::ServiceExt;
 mod common;
 #[path = "../../cyphr-net/tests/common/gossip.rs"]
 mod gossip;
+#[path = "common/mod.rs"]
+mod server_common;
 
 use gossip::MemPins;
 
@@ -99,7 +101,7 @@ async fn keyed(mode: ServerMode) -> (Arc<AppState>, tempfile::TempDir) {
         signing_key_path: Some(key_path.clone()),
         ..Default::default()
     };
-    let mut state = AppState::new(config).expect("keyed state");
+    let mut state = server_common::app_state(config).expect("keyed state");
     let identity = state.identity().cloned().expect("keyed state has identity");
     let principal = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
         .await
@@ -169,7 +171,9 @@ async fn a_keyless_server_answers_unsigned_and_pin_says_so() {
         data_dir: dir.path().join("data"),
         ..Default::default()
     };
-    let app = build_router(Arc::new(AppState::new(config).expect("keyless state")));
+    let app = build_router(Arc::new(
+        server_common::app_state(config).expect("keyless state"),
+    ));
     let (_, body) = get_json(app.clone(), "/server").await;
     assert_eq!(body["statement"]["kind"], "unsigned", "{body}");
     assert_eq!(body["payload"]["tier"], "repository", "{body}");

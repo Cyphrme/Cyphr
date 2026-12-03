@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr_server::build_app_router;
 use cyphr_server::config::{GossipConfig, ServerConfig};
-use cyphr_server::{AppState, build_app_router};
 use test_fixtures::Pool;
 use tokio::net::TcpListener;
 
@@ -64,7 +64,7 @@ async fn register_route_is_gone_and_push_never_dials_out() {
     // so the only dial-out this test can see is one a push makes.
     let dir = tempfile::tempdir().expect("tempdir");
     let key_path = write_signing_key(dir.path());
-    let mut state = AppState::new(ServerConfig {
+    let mut state = common::app_state(ServerConfig {
         data_dir: dir.path().join("data"),
         signing_key_path: Some(key_path.clone()),
         gossip: GossipConfig {

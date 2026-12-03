@@ -165,7 +165,7 @@ tokens_path = "/var/lib/cyphr/invites.txt"
 [limits]
 max_body_bytes = 2097152
 count_quota = 1000000
-# max_stored_bytes = 107374182400  # unset by default: no ceiling
+# max_stored_bytes = 107374182400  # unset: the free-space floor applies
 header_read_timeout_secs = 10
 request_timeout_secs = 60
 idle_timeout_secs = 120
@@ -985,15 +985,19 @@ refused at start.
 
 ## The storage ceiling
 
-`[limits] max_stored_bytes` bounds what the blob store may hold. It is
-unset by default, which means no ceiling; no value is recommended, so size
-it to the disk under `data_dir`. The engine counts the bytes it finds when
-it scans the store at start and adds each new blob it writes. A write that
-would take the count past the ceiling is refused with `507`, nothing of it
-is stored, and reads and the revoke of a held key still work. The count
-is approximate under concurrent writes, which can overshoot it by what
-they add together. History is never pruned to make room: storage pressure
-is relieved by refusing writes.
+`[limits] max_stored_bytes` bounds what the blob store may hold. Unset, a
+write is refused once it would leave less than 10% of the filesystem under
+`data_dir` free; free space is re-read every 64 writes, so the store can
+overshoot that line by what 64 writes add. Set, the figure replaces that
+floor, so size it to the disk under `data_dir`. The engine counts the
+bytes it finds when it scans the store at start and adds each new blob it
+writes. A write past the ceiling is refused with `507` and kind
+`storage_full`; one past the floor is refused with `507` and kind
+`free_space_floor`, and its message states the free bytes and the floor.
+Nothing of a refused write is stored, and reads and the revoke of a held
+key still work. The count is approximate under concurrent writes, which can
+overshoot it by what they add together. History is never pruned to make
+room: storage pressure is relieved by refusing writes.
 
 ## What the server tells you
 
