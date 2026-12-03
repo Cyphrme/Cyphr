@@ -400,14 +400,15 @@ impl PrincipalState {
         // "gated" from an unmatched wildcard on this security-critical
         // check.
         let skip_deleted_check = match &cz.kind {
-            CozKind::PrincipalDelete { .. }
-            | CozKind::FreezeCreate { .. }
-            | CozKind::FreezeDelete { .. } => true,
+            // `freeze/delete` is exempt only so a deleted principal answers
+            // `NotFrozen` (Deleted clears Frozen), as its own arm does.
+            CozKind::PrincipalDelete { .. } | CozKind::FreezeDelete { .. } => true,
             CozKind::CommitCreate { .. } => self.deleted_pending,
             CozKind::KeyCreate { .. }
             | CozKind::KeyDelete { .. }
             | CozKind::KeyReplace { .. }
             | CozKind::SelfRevoke { .. }
+            | CozKind::FreezeCreate { .. }
             | CozKind::NonceCreate { .. }
             | CozKind::NonceDelete { .. }
             | CozKind::Merge(_)
