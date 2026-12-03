@@ -125,7 +125,6 @@ proptest! {
     /// Turns red if the held action is compared against the new commit at
     /// its entry position.
     #[test]
-    #[ignore = "RED(follow-honest-actions-no-false-fork): follow numbers an action-only bundle by entry position and compares it against a commit"]
     fn a_peer_that_grows_after_serving_actions_is_followed(order in orders()) {
         runtime().block_on(async {
             let g = kp();
