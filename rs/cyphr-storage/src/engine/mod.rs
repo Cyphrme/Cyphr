@@ -52,7 +52,7 @@ pub use death::HeldRevoke;
 use death::{self_revoked_keys, thumbprint_of, verify_revoke};
 pub use error::EngineError;
 pub use ingest::{
-    BundleAnswer, CommittedTip, IngestResult, MAX_ACTION_BYTES, PulledAnswers, PulledOffer,
+    BundleAnswer, CommittedTip, DEFAULT_MAX_ACTION_BYTES, IngestResult, PulledAnswers, PulledOffer,
     ResyncOffer,
 };
 use ingest::{
@@ -294,6 +294,9 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// Whether a bundle carrying data actions is accepted
     /// ([`Self::with_data_actions`]).
     data_actions: bool,
+    /// The most bytes one data action's wire blob may take
+    /// ([`Self::with_max_action_bytes`]).
+    max_action_bytes: usize,
     /// How many keys the death table may hold before the revoke of a key no
     /// stored principal holds is refused ([`Self::with_max_dead_keys`]).
     max_dead_keys: Option<u64>,
@@ -366,6 +369,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             stored_bytes: std::sync::atomic::AtomicU64::new(0),
             ceiling: Ceiling::default(),
             data_actions: true,
+            max_action_bytes: DEFAULT_MAX_ACTION_BYTES,
             max_dead_keys: None,
             clock: cyphr::principal::system_clock,
             roots_at: BoundedCache::new(ROOTS_MEMO_CAPACITY),
@@ -392,6 +396,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[must_use]
     pub fn with_data_actions(mut self, accept: bool) -> Self {
         self.data_actions = accept;
+        self
+    }
+
+    /// The most bytes one data action's wire blob may take; a bundle
+    /// carrying a larger one is refused whole
+    /// ([`EngineError::ActionTooLarge`]). The default is
+    /// [`DEFAULT_MAX_ACTION_BYTES`].
+    #[must_use]
+    pub fn with_max_action_bytes(mut self, max: usize) -> Self {
+        self.max_action_bytes = max;
         self
     }
 

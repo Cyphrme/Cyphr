@@ -133,7 +133,8 @@ pub enum EngineError {
     #[error("this server does not accept data actions")]
     DataActionsOff,
 
-    /// A data action is over [`MAX_ACTION_BYTES`](super::MAX_ACTION_BYTES):
+    /// A data action is over the engine's action cap
+    /// ([`StorageEngine::with_max_action_bytes`](super::StorageEngine::with_max_action_bytes)):
     /// nothing of the bundle is stored.
     #[error("action {index} is {size} bytes, over the {max}-byte limit")]
     ActionTooLarge {

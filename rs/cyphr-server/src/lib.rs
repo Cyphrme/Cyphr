@@ -153,6 +153,7 @@ impl AppState {
                         .map(std::num::NonZeroU64::get),
                 )
                 .with_data_actions(config.accept_data_actions)
+                .with_max_action_bytes(usize::try_from(config.limits.max_action_bytes.get())?)
                 .with_max_dead_keys(Some(config.limits.max_dead_keys.get())),
         );
 
@@ -433,6 +434,9 @@ pub fn build_app_router(state: Arc<AppState>) -> Result<axum::Router, Box<dyn st
     let count_probe: rate_limit::CountProbe = Arc::new(move |id: cyphr::PrincipalGenesis| {
         let state = count_state.clone();
         Box::pin(async move {
+            // Actions are kept under the canonical id, so every spelling of
+            // the principal must read the one count.
+            let id = state.engine.canonical_principal_id(&id).await?;
             let commits = state
                 .engine
                 .get_tip(&id)

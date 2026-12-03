@@ -402,6 +402,10 @@ pub struct LimitsConfig {
     /// buckets) is what bounds the set; a revoke past it is refused `507`.
     pub max_dead_keys: NonZeroU64,
 
+    /// The most bytes one stored data action may take (its wire blob); a
+    /// push carrying a larger one is refused whole. Defaults to 64 KiB.
+    pub max_action_bytes: NonZeroU64,
+
     /// The most bytes the blob store may hold, as the engine counts them.
     /// A write that would pass it is refused `507` and nothing of it is
     /// stored; reads, and the revoke of a held key, still work. Unset by
@@ -495,6 +499,7 @@ impl Default for LimitsConfig {
             login: writes,
             revoke: writes,
             max_dead_keys: NonZeroU64::new(1_000_000).expect(NONZERO),
+            max_action_bytes: NonZeroU64::new(64 * 1024).expect(NONZERO),
             max_stored_bytes: None,
             header_read_timeout_secs: NonZeroU64::new(10).expect(NONZERO),
             request_timeout_secs: NonZeroU64::new(60).expect(NONZERO),
