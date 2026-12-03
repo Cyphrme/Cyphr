@@ -74,10 +74,27 @@ impl OpsError {
     }
 }
 
-/// Open the store of `config` for an offline command. The signing key is
-/// never loaded: no operator command needs it, and not reading it keeps
-/// private key material out of these commands entirely.
+/// Refuse a data directory that holds no store, before anything is opened
+/// or created. Opening a store creates it, so a mistyped `--data-dir` would
+/// otherwise yield a fresh empty store and a command reporting success over
+/// it. `serve` (a fresh store is its genesis case, D3) and `restore` (it
+/// puts the store there) are the only commands that create one, and neither
+/// calls this.
+pub fn require_store(config: &ServerConfig) -> Result<(), OpsError> {
+    if config.record_dir().is_dir() {
+        return Ok(());
+    }
+    Err(OpsError::Refused(format!(
+        "{} holds no store (no record/ directory); check --data-dir",
+        config.data_dir.display()
+    )))
+}
+
+/// Open the existing store of `config` for an offline command. The signing
+/// key is never loaded: no operator command needs it, and not reading it
+/// keeps private key material out of these commands entirely.
 pub(crate) fn open(config: &ServerConfig) -> Result<AppState, OpsError> {
+    require_store(config)?;
     let mut config = config.clone();
     config.signing_key_path = None;
     AppState::new(config).map_err(|e| OpsError::Store {
