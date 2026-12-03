@@ -157,8 +157,6 @@ async fn the_default_cap_is_64_kib_exactly() {
 /// 1 KiB accepted under a 1024 cap.
 /// End-to-end: yes. Turns red if the key is unknown or has no effect.
 #[tokio::test]
-#[ignore = "RED(action-cap-is-a-setting): `max_action_bytes` is an unknown limits key, the cap is \
-            a constant"]
 async fn max_action_bytes_sets_the_cap() {
     let pool = common::load_pool();
     let (server, id) = server("max_action_bytes = 1024").await;
@@ -176,8 +174,6 @@ async fn max_action_bytes_sets_the_cap() {
 /// Turns red if the key is unknown (the positive value is refused) or zero
 /// is accepted.
 #[test]
-#[ignore = "RED(action-cap-is-a-setting): `max_action_bytes` is an unknown limits key, so a valid \
-            value is refused"]
 fn a_zero_action_cap_is_refused_at_config_load() {
     let (positive, _t1) = load("max_action_bytes = 1");
     assert!(

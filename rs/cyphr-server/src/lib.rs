@@ -153,6 +153,7 @@ impl AppState {
                         .map(std::num::NonZeroU64::get),
                 )
                 .with_data_actions(config.accept_data_actions)
+                .with_max_action_bytes(usize::try_from(config.limits.max_action_bytes.get())?)
                 .with_max_dead_keys(Some(config.limits.max_dead_keys.get())),
         );
 

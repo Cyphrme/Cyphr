@@ -14,9 +14,10 @@ use super::*;
 /// is estimated.
 const MANIFEST_SLACK_BYTES: u64 = 4096;
 
-/// The most bytes one stored data action may take (its wire blob). A push
-/// carrying a larger one is refused before anything is stored.
-pub const MAX_ACTION_BYTES: usize = 64 * 1024;
+/// The default most bytes one stored data action may take (its wire blob);
+/// [`StorageEngine::with_max_action_bytes`] sets another. A push carrying a
+/// larger one is refused before anything is stored.
+pub const DEFAULT_MAX_ACTION_BYTES: usize = 64 * 1024;
 
 /// Result from [`StorageEngine::ingest_commit`] and
 /// [`StorageEngine::submit_commit`].
@@ -1036,7 +1037,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let bundle = &canonical;
         let parent = pair.map(canonical_bundle).transpose()?;
         self.refuse_unaccepted_actions(bundle)?;
-        refuse_oversize_actions(bundle)?;
+        self.refuse_oversize_actions(bundle)?;
 
         let (genesis, canonical) = self
             .resolve_write_key(principal_id, genesis, bundle)
@@ -2006,21 +2007,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             Err(EngineError::DataActionsOff)
         }
     }
-}
 
-/// Refuse a bundle carrying a data action over [`MAX_ACTION_BYTES`].
-fn refuse_oversize_actions(bundle: &WireBundle) -> Result<(), EngineError> {
-    match bundle
-        .actions
-        .iter()
-        .position(|action| action.len() > MAX_ACTION_BYTES)
-    {
-        None => Ok(()),
-        Some(index) => Err(EngineError::ActionTooLarge {
-            index,
-            size: bundle.actions[index].len(),
-            max: MAX_ACTION_BYTES,
-        }),
+    /// Refuse a bundle carrying a data action over the engine's action cap.
+    fn refuse_oversize_actions(&self, bundle: &WireBundle) -> Result<(), EngineError> {
+        let max = self.max_action_bytes;
+        match bundle.actions.iter().position(|action| action.len() > max) {
+            None => Ok(()),
+            Some(index) => Err(EngineError::ActionTooLarge {
+                index,
+                size: bundle.actions[index].len(),
+                max,
+            }),
+        }
     }
 }
 
