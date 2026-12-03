@@ -59,9 +59,9 @@ pub struct CommittedTip {
     pub sr: Option<String>,
     /// Auth Root after the commit (`None` if absent).
     pub ar: Option<String>,
-    /// Commit Root after the commit (empty if the EML log has no leaf yet,
-    /// matching [`TipState::cr`]).
-    pub cr: String,
+    /// Commit Root after the commit (`None` if the EML log has no leaf
+    /// yet).
+    pub cr: Option<String>,
 }
 
 impl CommittedTip {
@@ -81,7 +81,7 @@ impl CommittedTip {
             pr: primary.pr.to_string(),
             sr: commit.srs.first().map(ToString::to_string),
             ar: commit.ars.first().map(ToString::to_string),
-            cr: primary.cr.map_or_else(String::new, ToString::to_string),
+            cr: primary.cr.map(ToString::to_string),
         })
     }
 }
@@ -275,9 +275,6 @@ pub struct ResyncOffer<'a> {
 /// applies it ([`StorageEngine::ingest_pulled`]).
 #[derive(Debug, Clone, Copy)]
 pub struct PulledOffer<'a> {
-    /// Naked revokes the pull verified, recorded before anything else so
-    /// admission refuses what a dead key signed after its death.
-    pub revokes: &'a [RevokeOffer<'a>],
     /// The genesis the principal's first commit is read against, when the
     /// caller holds one (a verifier that anchored on a key); `None` reads
     /// it from storage or the bundle.
@@ -308,8 +305,6 @@ pub struct BundleAnswer {
 /// are not.
 #[derive(Debug, Default)]
 pub struct PulledAnswers {
-    /// One per revoke offered.
-    pub revokes: Vec<Result<(), EngineError>>,
     pub commits: Vec<BundleAnswer>,
     pub branches: Vec<BundleAnswer>,
     pub resyncs: Vec<Result<crate::engine::ResyncReceipt, EngineError>>,
@@ -325,8 +320,8 @@ pub(super) enum LockKey {
     Principal(String),
     /// The regeneration of a principal's commit log.
     EmlGeneration(String),
-    /// The one record of a revoked key (its thumbprint).
-    Revoke(String),
+    /// The death table: every revoke recorded and the ceiling it is held to.
+    Deaths,
     /// A pinned peer, by URL.
     Pin(String),
     /// A pinned position of a principal, by PG.
@@ -452,10 +447,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// commits, then each branch commit, then the resync proofs. This is
     /// the one place a pulled bundle meets the engine, whoever pulled it.
     ///
-    /// The revokes the pull verified are recorded first, at this node's own
-    /// receipt time, so admission refuses what a dead key signed after its
-    /// death ([`Self::record_revoke`]): the order is in this method, not in
-    /// each caller. A commit is offered alone ([`Self::submit_commit`]). A branch commit
+    /// A commit is offered alone ([`Self::submit_commit`]). A branch commit
     /// a cap refuses alone ([`EngineError::BranchLimit`],
     /// [`EngineError::Errored`]) is offered again with the branch commit
     /// after it ([`Self::submit_pair`]); where none follows, the cap's answer
@@ -471,16 +463,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> PulledAnswers {
         let genesis = || offer.genesis.cloned();
         let mut answers = PulledAnswers::default();
-        for revoke in offer.revokes {
-            let answer = match self.receipt_time() {
-                Ok(now) => {
-                    self.record_revoke(revoke.revoke, revoke.envelope, now)
-                        .await
-                },
-                Err(refused) => Err(refused),
-            };
-            answers.revokes.push(answer);
-        }
         for bundle in offer.commits {
             answers.commits.push(BundleAnswer {
                 paired: false,
@@ -1367,7 +1349,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 pr: t.pr,
                 sr: t.sr,
                 ar: t.ar,
-                cr: t.cr,
+                cr: (!t.cr.is_empty()).then_some(t.cr),
             })
         });
         // The actions are held on the state already: it is the

@@ -48,7 +48,7 @@ use cyphr::fork::{Held, assessed_from, assessment};
 use cyphr::replay::WireBundle;
 use cyphr::revoke::Cutoff;
 use cyphr::state::{StateDigest, TaggedDigest};
-pub use death::{HeldRevoke, RevokeOffer};
+pub use death::HeldRevoke;
 use death::{self_revoked_keys, thumbprint_of, verify_revoke};
 pub use error::EngineError;
 pub use ingest::{
@@ -294,6 +294,9 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// Whether a bundle carrying data actions is accepted
     /// ([`Self::with_data_actions`]).
     data_actions: bool,
+    /// How many keys the death table may hold before the revoke of a key no
+    /// stored principal holds is refused ([`Self::with_max_dead_keys`]).
+    max_dead_keys: Option<u64>,
     /// The engine's source of the time it receives a write ([`Self::with_clock`]).
     clock: cyphr::principal::Clock,
     /// The four roots at each commit this engine admitted or derived,
@@ -363,6 +366,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             stored_bytes: std::sync::atomic::AtomicU64::new(0),
             ceiling: Ceiling::default(),
             data_actions: true,
+            max_dead_keys: None,
             clock: cyphr::principal::system_clock,
             roots_at: BoundedCache::new(ROOTS_MEMO_CAPACITY),
             states: BoundedCache::new(DEFAULT_KEPT_CAPACITY),
@@ -388,6 +392,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[must_use]
     pub fn with_data_actions(mut self, accept: bool) -> Self {
         self.data_actions = accept;
+        self
+    }
+
+    /// Refuse the revoke of a key no stored principal holds once the death
+    /// table holds `ceiling` keys ([`EngineError::DeathSetFull`]); `None`,
+    /// the default, sets no ceiling. The revoke of a held key is recorded
+    /// whatever it is (SPEC 6.4).
+    #[must_use]
+    pub fn with_max_dead_keys(mut self, ceiling: Option<u64>) -> Self {
+        self.max_dead_keys = ceiling;
         self
     }
 

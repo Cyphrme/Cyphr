@@ -315,7 +315,7 @@ impl Scan {
     ) -> Result<(), EngineError> {
         let checked = decode_as::<ResyncRecord>(RecordKind::Resync, data)
             .map_err(|e| e.to_string())
-            .and_then(|r| r.check().map(|()| r));
+            .and_then(|r| r.check().map(|()| r).map_err(|e| e.to_string()));
         let malformed = |why: String| QuarantineReason::Malformed(format!("resync record: {why}"));
         match checked {
             Ok(r) => match r.tip.parse::<TaggedDigest>() {
@@ -387,12 +387,14 @@ impl Scan {
     ) -> Result<(), EngineError> {
         let record = decode_as::<RevokeRecord>(RecordKind::Revoke, data);
         let verified = match &record {
-            Ok(r) => verify_revoke(&r.evidence).map(|revoke| (revoke.tmb, r.wrt)),
+            Ok(r) => verify_revoke(&r.evidence)
+                .map(|revoke| (revoke.tmb, r.wrt))
+                .map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
         match verified {
-            // Live keeps one record per key, the first accepted; were there
-            // two, the earliest receipt stands.
+            // Live keeps the earliest receipt of a key, as the index does; a
+            // rebuild that finds two keeps it too.
             Ok((tmb, wrt)) => {
                 index
                     .note_death(&tmb, Cutoff(wrt), hash, &DeriveToken::new())

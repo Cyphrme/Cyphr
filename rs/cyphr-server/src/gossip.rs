@@ -345,6 +345,32 @@ impl Gossip {
     }
 }
 
+/// Why a fetch from peers did not bring a principal in step: a peer's
+/// answer was refused, or this node's own storage failed, which is no
+/// peer's fault.
+#[derive(Debug, thiserror::Error)]
+pub enum FetchFault {
+    /// A peer's patch did not verify.
+    #[error("the peer's patch was refused: {0}")]
+    Peer(#[from] cyphr_net::PeerFailure),
+    /// The peer attests a head this node neither holds nor could bind to
+    /// the line it was served.
+    #[error("a head of the peer is not held: {head}")]
+    HeadNotHeld {
+        /// The head the peer states.
+        head: String,
+    },
+    /// The tip this node holds after applying is not the one the peer
+    /// attests.
+    #[error(
+        "the resulting tip is not the one the peer attests: entries were withheld or substituted"
+    )]
+    TipNotAttested,
+    /// This node's storage failed.
+    #[error("local storage: {0}")]
+    Local(#[from] cyphr_storage::engine::EngineError),
+}
+
 /// Ask every peer for the naked revokes of `keys`, as a full pull's last
 /// step does, and record what verified.
 async fn probe_revokes(state: &Arc<AppState>, pinned: &[Pinned<'_>], keys: &[TaggedDigest]) {
@@ -449,10 +475,9 @@ async fn round_principal(
         debug!(principal = %principal_id, peer = %outcome.peer, standing = ?outcome.standing, "gossip: pulled");
     }
 
-    // Verified revokes first, where the engine judges admission and forks
-    // by them (SPEC 6.4, 15.7.1), so a dead key's later commits served in
-    // this same round are refused.
-    record_revokes(state, &report.revoked).await;
+    // The pull has already written each verified revoke through the store
+    // (SPEC 6.4, 15.7.1), so a dead key's later commits served in this same
+    // round are refused.
 
     for fork in &report.forks {
         warn!(principal = %principal_id, height = fork.height, commits = ?fork.commits, "gossip: principal fork");
@@ -476,7 +501,6 @@ async fn round_principal(
         .ingest_pulled(
             principal_id,
             &PulledOffer {
-                revokes: &[],
                 genesis: None,
                 commits: record.bundles_since(mark),
                 branches: &offered,
@@ -586,16 +610,19 @@ fn refused(principal_id: &PrincipalGenesis, err: &cyphr_storage::engine::EngineE
     }
 }
 
-/// Record each verified naked revoke where the server keeps deaths (SPEC
-/// 6.4), in the one order [`crate::revoke::record_everywhere`] fixes: a
-/// revoke the engine refuses reaches neither store. Each is recorded at
-/// this node's own receipt time, never the relayer's (#203). Gossip and a
-/// witness's sync both record through this.
+/// Record each verified naked revoke in the engine (SPEC 6.4), at this
+/// node's own receipt time, never the relayer's (#203). A revoke the engine
+/// refuses is logged and skipped. Gossip and a witness's sync both record
+/// through this.
 pub(crate) async fn record_revokes(state: &AppState, revoked: &[cyphr_net::RevokedKey]) {
     for revoked in revoked {
-        if let Err(err) =
-            crate::revoke::record_everywhere(state, &revoked.tmb, &revoked.envelope).await
-        {
+        let recorded = match serde_json::to_vec(&revoked.envelope) {
+            Ok(envelope) => crate::revoke::record_revoke(state, &revoked.tmb, &envelope).await,
+            Err(e) => Err(crate::error::AppError::internal(format!(
+                "the revoke is not serializable: {e}"
+            ))),
+        };
+        if let Err(err) = recorded {
             warn!(tmb = %revoked.tmb.to_b64(), %err, "naked revoke not recorded");
         }
     }
@@ -618,10 +645,8 @@ async fn fetch_unheld(
     state: &Arc<AppState>,
     peer: &PinnedPeer<'_, HttpConnector>,
     principal_id: &PrincipalGenesis,
-) -> Result<usize, String> {
-    let patch = peer_patch(peer, principal_id, None, &server_store(state), system_clock)
-        .await
-        .map_err(|e| e.to_string())?;
+) -> Result<usize, FetchFault> {
+    let patch = peer_patch(peer, principal_id, None, &server_store(state), system_clock).await?;
     apply_fetched(state, peer, principal_id, patch).await
 }
 
@@ -632,7 +657,7 @@ async fn apply_fetched(
     peer: &PinnedPeer<'_, HttpConnector>,
     principal_id: &PrincipalGenesis,
     patch: cyphr_net::VerifiedPatch,
-) -> Result<usize, String> {
+) -> Result<usize, FetchFault> {
     // In Error `entries` ends with the canonical branch, which is handled
     // with the others below. The counts come off the wire: a peer
     // overstating the canonical branch must not wrap the subtraction.
@@ -713,7 +738,6 @@ async fn apply_fetched(
         .ingest_pulled(
             principal_id,
             &PulledOffer {
-                revokes: &[],
                 genesis: None,
                 commits: &commits,
                 branches: &branches,
@@ -770,34 +794,27 @@ async fn apply_fetched(
                 if state
                     .engine
                     .head_is_bound(principal_id, &head.commit_id, &line, &refused_by_cap)
-                    .await
-                    .map_err(|e| e.to_string())?
+                    .await?
                 {
                     bound = true;
                     break;
                 }
             }
             if !bound {
-                return Err(format!("a head of the peer is not held: {id}"));
+                return Err(FetchFault::HeadNotHeld {
+                    head: id.to_string(),
+                });
             }
         }
     }
     if let Some(report) = &patch.report {
-        let resulting = state
-            .engine
-            .get_tip(principal_id)
-            .await
-            .map_err(|e| e.to_string())?;
+        let resulting = state.engine.get_tip(principal_id).await?;
         let attested = resulting.as_ref().is_some_and(|tip| {
             report.sequence.checked_add(1) == Some(tip.commit_count)
                 && tip.commit_id == report.commit_id.to_string()
         });
         if !attested {
-            return Err(
-                "the resulting tip is not the one the peer attests: entries were withheld or \
-                 substituted"
-                    .into(),
-            );
+            return Err(FetchFault::TipNotAttested);
         }
     }
     Ok(applied)
@@ -844,7 +861,7 @@ pub async fn fetch_from_peers(state: &Arc<AppState>, principal_id: &PrincipalGen
 pub async fn try_fetch_from_peers(
     state: &Arc<AppState>,
     principal_id: &PrincipalGenesis,
-) -> Result<(), String> {
+) -> Result<(), FetchFault> {
     let peers = peers_of(state);
     let pinned = pin_peers(state, &peers).await;
     let dialled = pull_peers(&pinned);
@@ -883,7 +900,7 @@ pub async fn try_fetch_from_peers(
                 }
             }
         },
-        Err(err) => return Err(format!("local tip lookup failed: {err}")),
+        Err(err) => return Err(err.into()),
     }
     refusal.map_or(Ok(()), Err)
 }

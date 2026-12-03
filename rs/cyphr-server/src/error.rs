@@ -259,6 +259,8 @@ impl AppError {
                 Self::internal("internal storage error")
             },
             EngineError::BranchLimit { .. } => Self::conflict(err.to_string()),
+            // The operator's death-set ceiling: refusal, never pruning (507).
+            EngineError::DeathSetFull { ceiling } => Self::death_set_full(*ceiling),
             // A token is good for one admission: presenting it again
             // conflicts with the spend already recorded.
             EngineError::InviteSpent => Self::conflict(err.to_string()),

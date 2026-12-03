@@ -66,7 +66,8 @@ pub struct DerivedRoots {
     pub sr: Option<String>,
     /// `None` for a Dead principal.
     pub ar: Option<String>,
-    pub cr: String,
+    /// `None` while no commit has populated the EML log.
+    pub cr: Option<String>,
 }
 
 /// Stored commits of one principal, replayable: each commit's entry and
@@ -661,7 +662,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             pr: stored.pr,
             sr: stored.sr,
             ar: stored.ar,
-            cr: stored.cr,
+            cr: (!stored.cr.is_empty()).then_some(stored.cr),
         };
         self.roots_at.insert(key, roots.clone());
         Ok(Some(roots))
@@ -1462,9 +1463,8 @@ pub(super) fn roots_of<T: cyphr::eml::Storage>(
     let cr = match principal.cr() {
         Some(cr_obj) => format_multihash_all(cr_obj.as_multihash())?
             .into_iter()
-            .next()
-            .unwrap_or_default(),
-        None => String::new(),
+            .next(),
+        None => None,
     };
 
     Ok(DerivedRoots { pr, sr, ar, cr })
@@ -1481,15 +1481,26 @@ pub(super) fn bundle_czds(bundle: &WireBundle) -> Result<Vec<Vec<u8>>, EngineErr
         .collect())
 }
 
+/// Why an action manifest's stored blobs are not an action-only bundle.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ActionBundleError {
+    /// The manifest names no blob.
+    #[error("not an action-only bundle")]
+    Empty,
+    /// A blob does not decode.
+    #[error("{0}")]
+    Decode(#[from] cyphr::replay::BundleWireError),
+}
+
 /// The action-only bundle of an action manifest's stored blobs, or why
 /// they are not one.
-pub(super) fn action_bundle(blobs: Vec<Vec<u8>>) -> Result<cyphr::replay::Bundle, String> {
+pub(super) fn action_bundle(
+    blobs: Vec<Vec<u8>>,
+) -> Result<cyphr::replay::Bundle, ActionBundleError> {
     if blobs.is_empty() {
-        return Err("not an action-only bundle".into());
+        return Err(ActionBundleError::Empty);
     }
-    WireBundle::actions(blobs)
-        .decode()
-        .map_err(|e| e.to_string())
+    Ok(WireBundle::actions(blobs).decode()?)
 }
 
 /// Order action-only bundles by their earliest `now`, then manifest hash

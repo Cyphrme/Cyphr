@@ -90,12 +90,6 @@ pub struct AppState {
     /// service ([`AppState::with_login_policy`]). Defaults to granting none.
     pub login_policy: Arc<dyn auth::policy::LoginPolicy>,
 
-    /// Serializes a naked revoke's ceiling check and its write, so
-    /// concurrent revokes cannot each pass the check and overshoot
-    /// `[limits] max_dead_keys`. The deaths themselves live in the engine
-    /// alone ([`StorageEngine::record_revoke`]).
-    pub revoke_gate: tokio::sync::Mutex<()>,
-
     /// Reusable HTTP client for witness state sync and upstream calls.
     pub http_client: reqwest::Client,
 
@@ -158,7 +152,8 @@ impl AppState {
                         .max_stored_bytes
                         .map(std::num::NonZeroU64::get),
                 )
-                .with_data_actions(config.accept_data_actions),
+                .with_data_actions(config.accept_data_actions)
+                .with_max_dead_keys(Some(config.limits.max_dead_keys.get())),
         );
 
         let identity = match &config.signing_key_path {
@@ -183,7 +178,6 @@ impl AppState {
             receipt_signer: None,
             challenges: auth::login::ChallengeStore::new(),
             login_policy: Arc::new(auth::policy::NoPermissions),
-            revoke_gate: tokio::sync::Mutex::new(()),
             http_client,
             metrics: metrics::Metrics::default(),
             health,

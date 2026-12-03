@@ -384,7 +384,6 @@ impl<'a> Round<'a> {
             .ingest_pulled(
                 self.identity,
                 &PulledOffer {
-                    revokes: &[],
                     genesis: genesis.as_ref(),
                     commits: if held { commits } else { &[] },
                     branches: if held { branches } else { &[] },

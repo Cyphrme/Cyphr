@@ -24,7 +24,7 @@
 //! deny that one case until the operator raises the quota.
 
 use coz::Thumbprint;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr::revoke::Cutoff;
 
 use crate::error::AppError;
 
@@ -36,10 +36,10 @@ pub struct VerifiedRevoke {
     pub revoked_tmb: Thumbprint,
     /// The revocation timestamp the coz declared.
     pub rvk: i64,
-    /// The full `{pay, sig, keys}` envelope as verified -- self-contained,
-    /// independently re-verifiable evidence to store in the death-set (needs no
-    /// index to re-check).
-    pub evidence: serde_json::Value,
+    /// The full `{pay, sig, keys}` envelope as verified, serialized --
+    /// self-contained, independently re-verifiable evidence to store in the
+    /// death-set (needs no index to re-check).
+    pub envelope: Vec<u8>,
 }
 
 /// The parts of a naked-revoke envelope that are kept as evidence: the
@@ -83,81 +83,38 @@ pub async fn interpret(envelope: &serde_json::Value) -> Result<VerifiedRevoke, A
     // are kept, so nothing else the sender added is stored.
     let evidence: Evidence = serde_json::from_value(envelope.clone())
         .map_err(|e| AppError::bad_request(format!("the revoke is malformed: {e}")))?;
-    let evidence = serde_json::to_value(evidence)
+    let envelope = serde_json::to_vec(&evidence)
         .map_err(|e| AppError::internal(format!("the revoke is not serializable: {e}")))?;
 
     Ok(VerifiedRevoke {
         revoked_tmb: revoke.tmb,
         rvk: revoke.rvk,
-        evidence,
+        envelope,
     })
 }
 
 /// Record a verified naked revoke in the engine, the one store of deaths
-/// every capability consults. `/revoke`, gossip and witness sync all come
-/// through here, so every caller is bounded.
+/// every capability consults. `/revoke` and the gossip and witness-sync
+/// recorders come through here; the cutoff is this node's own receipt
+/// time (#203).
 ///
 /// The engine's blob-store record is the truth (I1; it judges admission
-/// and forks, and a rebuild re-verifies it).
-///
-/// The operator's ceiling (`[limits] max_dead_keys`) bounds the revokes of
-/// keys no stored principal holds, for every caller: past it such a revoke
-/// is refused (507) before anything is written, while the revoke of a held
-/// key is still recorded (SPEC 6.4). A peer that names fresh thumbprints
-/// can therefore grow the set no further than the ceiling plus the keys the
-/// server really holds. Ceiling check and write run under one gate, so
-/// concurrent revokes cannot overshoot it.
+/// and forks, and a rebuild re-verifies it). The engine also holds the
+/// operator's ceiling (`[limits] max_dead_keys`): past it the revoke of a
+/// key no stored principal holds is refused (507) before anything is
+/// written, while the revoke of a held key is still recorded (SPEC 6.4).
 ///
 /// # Errors
 ///
 /// The engine's refusal or storage fault, or the ceiling.
-pub async fn record_everywhere(
+pub async fn record_revoke(
     state: &crate::AppState,
     tmb: &Thumbprint,
-    evidence: &serde_json::Value,
+    envelope: &[u8],
 ) -> Result<(), AppError> {
-    use cyphr_storage::index::Indexer;
-
-    let _one_revoke_at_a_time = state.revoke_gate.lock().await;
-    let tmb_b64 = Base64UrlUnpadded::encode_string(tmb.as_bytes());
-
-    // A death the engine already holds adds nothing to the set's size.
-    if !state
-        .engine
-        .is_revoked(&tmb_b64)
-        .await
-        .map_err(AppError::engine)?
-    {
-        let ceiling = state.config.limits.max_dead_keys.get();
-        let held_dead = state
-            .engine
-            .revoked_count()
-            .await
-            .map_err(AppError::engine)?;
-        if u64::try_from(held_dead).unwrap_or(u64::MAX) >= ceiling {
-            let held = state
-                .engine
-                .indexer()
-                .is_key_held(&tmb_b64)
-                .await
-                .map_err(|e| {
-                    tracing::error!(error = %e, "naked-revoke presence lookup failed");
-                    AppError::internal("key index lookup failed")
-                })?;
-            if !held {
-                return Err(AppError::death_set_full(ceiling));
-            }
-        }
-    }
-
-    // The key's cutoff is this node's own receipt time (#203).
-    let revoke = cyphr::revoke::verify_naked_revoke(evidence)
-        .map_err(|e| AppError::bad_request(e.to_string()))?;
-    let envelope = serde_json::to_vec(evidence)
-        .map_err(|_| AppError::internal("revoke envelope does not serialize"))?;
     state
         .engine
-        .record_revoke(&revoke, &envelope, crate::auth::server_now())
+        .note_revoke(tmb, envelope, Cutoff(crate::auth::server_now()))
         .await
         .map_err(AppError::engine)
 }

@@ -121,8 +121,9 @@ pub(super) async fn pull_revokes<C: Connector, S: VerifierStore>(
         },
     };
     for revoke in found {
-        // Every Coz-valid revoke is accepted; the first of a key sets its
-        // cutoff at our own receipt time, and later ones change nothing.
+        // Every Coz-valid revoke is accepted at our own receipt time; the
+        // store keeps the earliest cutoff of a key, so later ones change
+        // nothing.
         let received = Cutoff((record.clock)());
         if let Err(fault) = note_revoke(pins, &revoke, received).await {
             outcome.standing = PeerStanding::Failed(PeerFailure::Pin(fault));

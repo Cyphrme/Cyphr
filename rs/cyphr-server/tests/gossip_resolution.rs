@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-/// The engine's typed `record_revoke` fed the JSON envelope these tests
+/// The engine's `note_revoke` fed the JSON envelope these tests
 /// build, parsed by the core's own reader first, as a route does.
 trait RecordJson {
     async fn record_revoke_json(
@@ -33,7 +33,8 @@ where
         let revoke = cyphr::revoke::verify_naked_revoke(envelope)
             .map_err(|e| cyphr_storage::engine::EngineError::InvalidInput(e.to_string()))?;
         let bytes = serde_json::to_vec(envelope).expect("an envelope serializes");
-        self.record_revoke(&revoke, &bytes, wrt).await
+        self.note_revoke(&revoke.tmb, &bytes, cyphr::revoke::Cutoff(wrt))
+            .await
     }
 }
 
