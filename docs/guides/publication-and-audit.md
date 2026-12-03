@@ -431,19 +431,19 @@ What none of it establishes:
 
 ### Where receipts come from
 
-Three endpoints on a keyed server hand out a signed statement, and it is
+Four endpoints on a keyed server hand out a signed statement, and it is
 worth knowing which, because the ones that do not are easy to mistake for
 a failure.
 
-| Request                      | Statement                                   |
-| :--------------------------- | :------------------------------------------ |
-| `POST /push`                 | `cyphr-server/receipt/commit`               |
-| `GET /tip?pg=…`              | `cyphr-server/receipt/tip`                  |
-| `GET /patch?pg=…`            | `cyphr-server/receipt/tip`, over the tip    |
-| `GET /patch?pg=…&to=…`       | Unsigned                                    |
-| `GET /server`                | Unsigned                                    |
-| `POST /auth/login`           | Unsigned; the bearer token inside is signed |
-| Anything on a keyless server | Unsigned                                    |
+| Request                      | Statement                                    |
+| :--------------------------- | :------------------------------------------- |
+| `POST /push`                 | `cyphr-server/receipt/commit`                |
+| `GET /tip?pg=…`              | `cyphr-server/receipt/tip`                   |
+| `GET /patch?pg=…`            | `cyphr-server/receipt/tip`, over the tip     |
+| `GET /patch?pg=…&to=…`       | Unsigned                                     |
+| `GET /server`                | `cyphr-server/receipt/server`, naming the pg |
+| `POST /auth/login`           | Unsigned; the bearer token inside is signed  |
+| Anything on a keyless server | Unsigned                                     |
 
 A bounded `/patch` goes unsigned deliberately: the attestation describes
 the principal's current tip, and a response cut short by `to=` does not

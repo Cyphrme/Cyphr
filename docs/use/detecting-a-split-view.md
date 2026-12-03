@@ -88,8 +88,8 @@ it, and none of what follows applies to it.
 
 **Keep the signed answer.** A signed answer stays verifiable without the
 server's cooperation for as long as you hold it, byte-exact. Not every
-answer is signed: a bounded `/patch`, `GET /server`, a login, and
-anything from a keyless server come back unsigned by design. The
+answer is signed: a bounded `/patch`, a login, and anything from
+a keyless server come back unsigned by design. The
 [publication and audit guide](../guides/publication-and-audit.md),
 section "Where receipts come from", lists which requests sign and which
 do not.
@@ -103,9 +103,10 @@ whose server cannot be caught.
 **Compare them yourself.** The comparison is yours to run; no server
 runs it for you and no `cyphr` command does it today. The publication
 and audit guide, section "Checking the evidence", walks the check by
-hand. What does ship is the verifier: `cyphr verify --peer A --peer B` replays
-each peer's chain and reports a fork between them, and `cyphr audit` prints
-the evidence it holds. Two limits apply to the check as it exists:
+hand. What does ship is the verifier: `cyphr verify --identity ID --peer A --peer B`
+reports the record's standing from your local view and those peers, and
+`cyphr audit` runs it and prints the evidence held. Neither compares tip
+reports. Two limits apply to the hand check as it exists:
 
 - The comparison decides only reports at the same sequence. For reports at
   different sequences it answers `DifferentSequence`, which settles
@@ -138,7 +139,7 @@ Height decides nothing. If both branches already have a commit over them,
 a commit leaves the record in Error whichever branch is taller; only a
 proof of possession settles it. A fork the owner settled by a commit
 re-opens if someone extends the abandoned branch later. Every holder of the same commits
-reads the same verdict (`assessment`, `rs/cyphr/src/fork.rs:120`).
+reads the same verdict (`cyphr::fork::assessment`).
 
 A resolution is checked by signature, not by identity. When the fork
 came from a stolen key, whoever holds that key can sign a resolution as
