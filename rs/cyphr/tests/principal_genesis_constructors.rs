@@ -1,5 +1,5 @@
 //! No constructor of `PrincipalGenesis` yields a value with no variants
-//! (FIX-FRAME node ID: the field is private and every constructor refuses
+//! (the field is private and every constructor refuses
 //! an empty value, so `Display` never prints an empty string).
 //!
 //! The constructors are `from_digest`, `from_initial` and `FromStr`. The

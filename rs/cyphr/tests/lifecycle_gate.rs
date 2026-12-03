@@ -12,8 +12,6 @@
 //! the same way and accepts it again after the thaw. Dead, Zombie and
 //! Nuked (`NoActiveKeys`, `AlreadyDeleted`) are not reached: they need a
 //! revoke-everything or level-4 history this walk does not build.
-//!
-//! Red before K1: `require_active` does not exist.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::lifecycle::LifecycleState;

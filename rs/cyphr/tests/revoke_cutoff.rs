@@ -11,11 +11,9 @@
 //!   `KeyRevoked` exactly when `Cutoff(c)` stops `Some(now)`, across a grid that straddles the
 //!   boundary; and two revokes in either order leave the verdict of `earliest`.
 //!
-//! Red before K1: neither `Cutoff` nor `Principal::authorize` is public.
-//! The frame (FIX-FRAME 2.1) gives `Cutoff(i64)`, `stops(self,
-//! Option<i64>) -> bool`, `earliest(self, Cutoff) -> Cutoff`; the tuple
-//! field is taken to be public so storage can build one from a stored
-//! cutoff.
+//!
+//! `Cutoff(i64)` has a public tuple field so storage can build one from a
+//! stored cutoff.
 
 use cyphr::revoke::Cutoff;
 use cyphr::{Error, Principal};

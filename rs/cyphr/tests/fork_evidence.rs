@@ -3,13 +3,12 @@
 //! merged), so a third party can hold both as proof of equivocation.
 //!
 //! Claims backed here:
-//! - F1 (green): branches built on FRESH ancestors both finalize to different PRs, and a linear
-//!   replayer rejects the second branch.
-//! - F2 (green): branches built on FORKS of one ancestor must do the same; each fork owns its
-//!   commit log.
-//! - `clone_independence_property` and `fork_only_over_independent_storage` (green): a fork is
-//!   fully independent of its source, and a principal is copied only by fork over storage that
-//!   copies independently (never `Clone`, never over a durable store).
+//! - `fork_branches_verify_from_fresh_ancestors`: branches built on FRESH ancestors both finalize
+//!   to different PRs, and a linear replayer rejects the second branch.
+//! - branches built on FORKS of one ancestor must do the same; each fork owns its commit log.
+//! - `clone_independence_property` and `fork_only_over_independent_storage`: a fork is fully
+//!   independent of its source, and a principal is copied only by fork over storage that copies
+//!   independently (never `Clone`, never over a durable store).
 //! - `commit_scope_records_to_own_principal_*` (green guard): the fix must not detach a commit
 //!   scope from the principal it was opened on.
 
@@ -126,7 +125,7 @@ async fn replay(p: &mut Principal, wire: &Wire) -> Result<String, Error> {
 }
 
 // Practice: SPEC.md section 15.7.1 and section 15.8: on a fork "witnesses hold both branches and the principal's consensus state is Error" until resolved; with root AGENTS.md invariant I2 ("a fork is detected, never merged"), each conflicting commit must verify independently against the shared ancestor.
-// Claim F1. Mutation that turns this red: a commit verifier that depends on state outside the
+// Mutation that turns this red: a commit verifier that depends on state outside the
 // ancestor plus the commit's cozies, or one that accepts the second branch on top of the first.
 #[tokio::test]
 async fn fork_branches_verify_from_fresh_ancestors() {
@@ -168,7 +167,7 @@ async fn fork_branches_verify_from_fresh_ancestors() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// G0 acceptance: fork independence
+// Fork independence
 // ---------------------------------------------------------------------------------------------
 
 /// Observable state of a principal that a sibling fork must never perturb.

@@ -8,8 +8,7 @@
 //! or changing its `pre`, severs the link; a genesis commit (no `pre`)
 //! extends nothing.
 //!
-//! Red before K1: `Held::extends` does not exist. `parent_of` and
-//! `first_divergence` are in `fork_walk.rs`; `binds` left K1.
+//! `parent_of` and `first_divergence` are covered in `fork_walk.rs`.
 
 use cyphr::fork::Held;
 use proptest::prelude::*;

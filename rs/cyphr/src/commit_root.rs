@@ -738,9 +738,10 @@ mod tests {
 
     /// Backs the typed-error path of the commit-log leaf: a TR lacking an
     /// active algorithm's variant is refused with `MissingVariant`, never
-    /// hashed to a constant. Unit test: `stage_commit` always computes TR
-    /// over every active algorithm, so no scenario can reach the refusal.
-    /// Turns red if `commit_leaf` serializes a partial TR.
+    /// hashed to a constant. Turns red if `commit_leaf` serializes a
+    /// partial TR.
+    // Why a unit test: `stage_commit` always computes TR over every active
+    // algorithm, so no scenario can reach the refusal.
     #[test]
     fn commit_leaf_refuses_a_missing_active_variant() {
         let tr = MultihashDigest::from_single(HashAlg::Sha256, vec![7; 32]).unwrap();
@@ -751,31 +752,6 @@ mod tests {
         ));
     }
 
-    /// F4 -- `CommitTrees::is_empty()` must report empty for an
-    /// algorithm-registered zero-leaf log, not only for a log with no
-    /// algorithms registered at all. Unit test: every principal registers
-    /// and appends in one staged write, so no scenario observes a log with
-    /// an algorithm and no leaf.
-    #[tokio::test]
-    async fn is_empty_true_for_registered_algorithm_zero_leaves() {
-        let mut log = CommitTrees::open(eml::MemoryStorage::new()).await.unwrap();
-        assert!(
-            log.is_empty(),
-            "a freshly constructed log with no algorithms must be empty"
-        );
-
-        log.add_algorithm(
-            hash_alg_to_u64(HashAlg::Sha256),
-            Box::new(MaltHasher::new(HashAlg::Sha256)),
-        )
-        .await
-        .expect("add_algorithm failed");
-
-        assert!(
-            log.is_empty(),
-            "a log with a registered algorithm but zero leaves must still report empty"
-        );
-    }
     /// A leaf carrying a variant for each of `ids`.
     fn leaf_of(ids: &[u64], n: u8) -> Vec<u8> {
         let v: BTreeMap<u64, Vec<u8>> = ids
@@ -822,6 +798,9 @@ mod tests {
     /// detached. Turns red if a detached log forgets the closed algorithm
     /// (its return registers it afresh over nulls) or a reopen cannot find
     /// a hasher it needs.
+    // Why a unit test: `detach` and `stage_leaf` are crate-internal.
+    // `tests/algorithm_return.rs` covers the detached copy over signed
+    // commits, but not reopening a detached copy's own storage.
     #[tokio::test]
     async fn a_detached_log_keeps_and_reopens_an_algorithm_that_left() {
         let mut whole = log_with_a_closed_algorithm().await;

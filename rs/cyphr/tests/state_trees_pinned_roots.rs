@@ -1,11 +1,7 @@
-//! Named regression: the roots of one to 256 items are the ones the
-//! positional tree gave.
-//!
-//! Moved from `arity_roots_up_to_256_items_are_pinned`, an in-source test
-//! of the tree builders ST deletes. The pins are golden values captured
-//! before the node cap was lifted (AR1) and are not to be regenerated:
-//! they say what "no root changes up to 256 items" means. The only change
-//! is the subject, which is now the owner type.
+//! Named regression: the roots of one to 256 items are pinned golden
+//! values. They were captured before the per-component entry cap was lifted
+//! and are not to be regenerated: they say what "no root changes up to 256
+//! items" means.
 
 mod state_trees_support;
 

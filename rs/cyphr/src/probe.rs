@@ -1,5 +1,5 @@
 //! Per-thread counters of the work the core does, for tests that pin its
-//! cost (U3): a count is the one evaluator for "this write copies nothing
+//! cost: a count is the one evaluator for "this write copies nothing
 //! held" and "this read judges nothing again", which no end-to-end
 //! scenario can observe. Per thread, so parallel tests do not see one
 //! another's work; test-only, never compiled into a release.

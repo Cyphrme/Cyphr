@@ -10,9 +10,6 @@
 //! - the key returned is the key asked for;
 //! - metamorphic against the existing predicate: at a `now` after every commit, `authorize`
 //!   succeeds exactly when `is_key_active` says so, for every key of the pool.
-//!
-//! Red before K1: `Principal::authorize` is not public, so the storage,
-//! client and server copies of this rule had nothing to call.
 
 use cyphr::{Error, Principal};
 

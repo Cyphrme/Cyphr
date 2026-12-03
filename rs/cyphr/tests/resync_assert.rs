@@ -237,14 +237,14 @@ proptest! {
     }
 
     /// Catches any verdict that departs from rule E with assertions over
-    /// arbitrary trees and assertion sets (R1-R3 as one property).
+    /// arbitrary trees and assertion sets (the three cases below as one property).
     #[test]
     fn the_verdict_is_rule_e_with_assertions((t, asserted) in asserted_tree(12)) {
         let held = t.held();
         prop_assert_eq!(read(&held, &asserted), reference(&held, &asserted));
     }
 
-    /// R1. Catches re-opening by extension: with one branch asserted, the
+    /// Catches re-opening by extension: with one branch asserted, the
     /// walk follows it, and any commits under the other branch (which may
     /// extend it, so rule E alone would call Error) change nothing.
     // @docket: sc-l2822 :: scripts/docket-run sc-l2822
@@ -270,7 +270,7 @@ proptest! {
         }
     }
 
-    /// R2. Catches a PoP race: assertions in two children are Error at the
+    /// Catches a PoP race: assertions in two children are Error at the
     /// fork point, and no added commit or assertion returns Active.
     // @docket: sc-l2822 :: scripts/docket-run sc-l2822
     #[test]
@@ -295,7 +295,7 @@ proptest! {
         }
     }
 
-    /// R3. Catches pre-emption and regression: assertions at or below the
+    /// Catches pre-emption and regression: assertions at or below the
     /// fork point (the common chain), or naming nothing held, select no
     /// child, so the verdict is rule E's; and an empty set is rule E.
     #[test]
@@ -316,7 +316,7 @@ proptest! {
         prop_assert_eq!(read(&held, &asserted), want);
     }
 
-    /// R4. Catches order dependence: the verdict is invariant under
+    /// Catches order dependence: the verdict is invariant under
     /// permutation and duplication of the held commits and of the asserted
     /// set.
     #[test]

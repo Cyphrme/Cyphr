@@ -8,8 +8,6 @@
 //! The exhaustiveness half (a new variant must not compile without a
 //! name) is the missing-wildcard-arm in `Error::name`; no test outside
 //! the crate can observe it.
-//!
-//! Red before K1: `Error::name` does not exist.
 
 use cyphr::Error;
 use cyphr::state::HashAlg;

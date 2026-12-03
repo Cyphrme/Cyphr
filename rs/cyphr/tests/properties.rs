@@ -551,7 +551,7 @@ proptest! {
     }
 }
 
-/// F40 regression: a genuinely fresh multi-key genesis (2+ keys,
+/// Regression: a genuinely fresh multi-key genesis (2+ keys,
 /// zero prior commits) — signed and applied through the real production
 /// path (`CommitScope::verify_and_apply` + `finalize_with_software`, exactly
 /// as `cyphr-storage`'s write path and the CLI use it) — must accept a
@@ -628,12 +628,12 @@ async fn test_explicit_multi_key_genesis_second_commit_succeeds() {
         .await
         .expect(
             "a second commit signed on top of a fresh multi-key established genesis must finalize \
-             without a state-root mismatch (F40)",
+             without a state-root mismatch",
         );
 }
 
 // Practice: SPEC.md section 7.6 (Idempotency, Uniqueness and Reuse): "For data actions, replaying
-// an previously applied coz is ignored and produces no state change." Claim P1.
+// an previously applied coz is ignored and produces no state change."
 // Mutation that turns this red: `verify_and_record_action` no longer detecting an already-recorded
 // `czd` and returning the current PR without recording it again.
 proptest! {

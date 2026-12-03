@@ -1,6 +1,6 @@
 //! One principal-id spelling: `PrincipalGenesis` parses and prints the
-//! labelled form `ALG:digest` and nothing else (CLOSE-DECISIONS D5/Q1:
-//! "labelled only ... a bare id is refused ... no width-guessing").
+//! labelled form `ALG:digest` and nothing else (a bare id is refused;
+//! the width is never guessed).
 //!
 //! Properties, for every supported hash algorithm and arbitrary digest
 //! bytes of its width:
@@ -10,15 +10,13 @@
 //!   and a label that names no algorithm (the guess a bare normalizer makes from the width must
 //!   never be made by the parser).
 //!
-//! The architect's exact contracts (FIX-FRAME 2.2) add:
+//! The exact contracts add:
 //! - a string with no `:` is refused with exactly `MalformedDigest("unlabelled principal id:
 //!   ...")`, before any decoding;
 //! - `Display` of a value holding several variants prints the first in `HashAlg` order (SHA-256,
 //!   SHA-384, SHA-512);
 //! - equality across spellings is `MultihashDigest::matches`: a value printed and parsed back
 //!   matches the original, and a different digest does not.
-//!
-//! Red before K1: `PrincipalGenesis` has neither `FromStr` nor `Display`.
 
 use std::collections::BTreeMap;
 

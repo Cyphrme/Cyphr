@@ -1,5 +1,5 @@
-//! One parent walk and one divergence point (FIX-FRAME 2.2 "Exact
-//! contracts"): `fork::parent_of` and `fork::first_divergence`.
+//! One parent walk and one divergence point: `fork::parent_of` and
+//! `fork::first_divergence`.
 //!
 //! - `parent_of(held, child)` is the element `child` extends; with several qualifying, the smallest
 //!   `id`, so the answer does not depend on the slice's order. A commit with no `pre`, or whose
@@ -7,8 +7,6 @@
 //! - `first_divergence(ours, theirs)` is the smallest index below both lengths where the ids
 //!   differ; `None` when one is a prefix of the other, equal slices included. Metamorphic:
 //!   symmetric, and unchanged by a common suffix.
-//!
-//! Red before K1: neither function exists.
 
 use cyphr::fork::{Held, first_divergence, parent_of};
 use cyphr::state::{HashAlg, TaggedDigest};

@@ -6,8 +6,6 @@
 //! on the key order the input arrived in (metamorphic: reversing every
 //! object's key order first changes nothing); every object in the result
 //! is in key order; arrays keep their element order.
-//!
-//! Red before K1: `canonicalize` is private to `replay`.
 
 use cyphr::replay::canonicalize;
 use proptest::prelude::*;

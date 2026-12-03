@@ -12,18 +12,13 @@
 //! `begin_commit` / `verify_and_apply` API), so none depends on how the
 //! implementation names its kinds. The nonce `id` is the tagged form
 //! `SHA-256:<b64ut>` (10.2: "associated with a hashing algorithm"; the bare
-//! 10.1 example form is not pinned, see the SPEC ambiguities in the node
-//! report). Bit-length rejection (10.2) lives in `spec_conformance.rs`
-//! (`s10_2_*`).
+//! 10.1 example form is not pinned, see the SPEC ambiguities). Bit-length rejection (10.2) lives in
+//! `spec_conformance.rs` (`s10_2_*`).
 //!
 //! Hand oracle: with no data and no rules, 3.7 promotes a lone child, so
 //! `SR == AR == KR` and `KR = H(sort(tmb..., nonce...))` (rules 1-4). Every
 //! exact digest below is computed here with `sha2` from those rules, never
 //! from the code under test.
-//!
-//! Red-first: until nonces exist every `nonce/*` typ is refused as a
-//! malformed payload, so each RED test fails on its first success assertion.
-//! Run the red ones with `cargo test -p cyphr --test nonce -- --ignored`.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use coz::sha2::{Digest, Sha256};
@@ -247,9 +242,9 @@ fn nonce_bytes(seed: u8) -> [u8; 32] {
 /// Backs the oracle premises of every test below: with two keys, no data
 /// and no nonce, `KR = H(sort(tmb_g, tmb_a))` (3.7.3), `AR` and `SR` promote
 /// `KR` unchanged (3.7 rule 3), and `PR = H(SR || CR)`. Turns red if the
-/// base shape stops matching 3.7, which would make the RED tests assert
+/// base shape stops matching 3.7, which would make the tests below assert
 /// against a moved target. Not end to end: a characterization of the
-/// pre-nonce roots.
+/// roots with no nonce.
 #[tokio::test]
 async fn premise_roots_without_nonce_follow_3_7() {
     let (p, g, a) = base().await;

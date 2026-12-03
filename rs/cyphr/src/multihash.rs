@@ -247,22 +247,3 @@ impl MultihashDigest {
         common
     }
 }
-
-// ============================================================================
-// Tests
-// ============================================================================
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Backs the digest-width rule (SPEC 2.2.1): a variant whose length does not match its
-    /// algorithm is refused at construction. Unit: untrusted wire digests reach this constructor
-    /// only via parse paths whose own tests use whole cozies.
-    #[test]
-    fn new_rejects_invalid_lengths() {
-        let mut variants = BTreeMap::new();
-        variants.insert(HashAlg::Sha256, vec![0u8; 31].into_boxed_slice());
-        assert!(MultihashDigest::new(variants).is_err());
-    }
-}

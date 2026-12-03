@@ -38,7 +38,7 @@ pub mod multihash;
 pub mod nonce;
 pub mod parsed_coz;
 pub mod principal;
-/// Work counters for tests that pin cost (U3).
+/// Work counters for tests that pin cost.
 #[cfg(any(test, feature = "test-utils"))]
 pub mod probe;
 /// Pinned roots and certificates: membership and extension across
@@ -53,7 +53,7 @@ pub mod resync;
 pub mod revoke;
 pub mod signer;
 pub mod state;
-/// The owner of every state-tree component, on eml keyed trees.
+/// The owner of every state-tree component, on canonical-kt (`ckt`) trees.
 mod state_trees;
 // ...
 /// Transaction structure definitions.

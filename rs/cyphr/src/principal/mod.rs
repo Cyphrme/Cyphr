@@ -247,9 +247,8 @@ pub struct PrincipalCore {
     /// `freeze/delete` cozies, as `deleted` is by `principal/delete`.
     pub(crate) frozen: bool,
     /// A fork or invalid chain has been detected (SPEC.md §11.1 `Errored`).
-    /// Orthogonal to the base lifecycle state. No detector sets this yet
-    /// (fork/chain-invalid detection is out of scope for this node); always
-    /// `false` at this node's tip.
+    /// Orthogonal to the base lifecycle state. No detector sets this yet;
+    /// it is always `false`.
     pub(crate) errored: bool,
     /// The KT digests the verifier revealed as embedded principals, with
     /// the tip each is judged against (SPEC §10.3). Verifier knowledge:

@@ -1,17 +1,17 @@
-//! Key-authentication red tests (security sweep D1, D3, D4).
+//! Key-authentication tests.
 //!
 //! Each test states the SPEC property it backs and the defect that turns
 //! it red. All are end-to-end through the public `cyphr` API: genesis,
 //! then mutations, then an independent signature check by the principal.
 //!
-//! - D1: a key's `tmb` must equal `thumbprint(alg, pub)` wherever a `Key` enters a principal
-//!   (genesis, `key/create`, `key/replace`). The signed pay binds only the `tmb`; the `pub` travels
-//!   in an unsigned sidecar, so an unchecked binding lets an attacker substitute the sidecar and
-//!   leave every root unchanged.
-//! - D3: a revoked key is never trusted again (SPEC 6.4); only a deleted key may be re-added (SPEC
-//!   6.2).
-//! - D4: `pay.alg` must equal the signing key's `alg`, and the `czd` is recomputed from the signed
-//!   bytes, never trusted from the caller.
+//! - Key binding: a key's `tmb` must equal `thumbprint(alg, pub)` wherever a `Key` enters a
+//!   principal (genesis, `key/create`, `key/replace`). The signed pay binds only the `tmb`; the
+//!   `pub` travels in an unsigned sidecar, so an unchecked binding lets an attacker substitute the
+//!   sidecar and leave every root unchanged.
+//! - Revoked keys: a revoked key is never trusted again (SPEC 6.4); only a deleted key may be
+//!   re-added (SPEC 6.2).
+//! - Signing algorithm: `pay.alg` must equal the signing key's `alg`, and the `czd` is recomputed
+//!   from the signed bytes, never trusted from the caller.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::signer::SoftwareSigner;
@@ -63,7 +63,7 @@ fn golden_es256() -> Kp {
 }
 
 /// Observable principal state: a rejected operation must leave all of it
-/// untouched (no error variant is pinned for D1/D4 until KA1 names one).
+/// untouched (no error variant is pinned for the binding and algorithm refusals).
 fn snapshot(p: &Principal) -> (cyphr::PrincipalRoot, usize, usize, usize) {
     (
         p.pr().clone(),
@@ -205,7 +205,7 @@ async fn commit_one_closed_by(
 }
 
 // ============================================================================
-// D1 -- tmb must equal H(alg, pub)
+// Key binding -- tmb must equal H(alg, pub)
 // ============================================================================
 
 /// Backs: a `Key` exists only with `tmb == thumbprint(alg, pub)` (implicit
@@ -299,9 +299,9 @@ async fn d1_key_replace_rejects_victim_tmb_with_attacker_pub() {
     assert_eq!(before, snapshot(&p), "a rejected key/replace changed state");
 }
 
-/// Control (passes today and must keep passing): an honest `key/create`
+/// Control: an honest `key/create`
 /// activates K2, and K2's own signature is accepted. Without this, the
-/// D1 rejections above could be satisfied by rejecting everything.
+/// binding rejections above could be satisfied by rejecting everything.
 #[tokio::test]
 async fn d1_control_honest_key_create_activates_signer() {
     let g = kp();
@@ -329,7 +329,7 @@ async fn d1_control_honest_key_create_activates_signer() {
 }
 
 // ============================================================================
-// D3 -- revoked keys are never trusted again
+// Revoked keys are never trusted again
 // ============================================================================
 
 /// genesis g, `key/create` K2, K2 self-revokes. Returns the principal.
@@ -437,7 +437,7 @@ async fn d3_revoked_key_cannot_sign_after_readd_attempt() {
 }
 
 /// Control (SPEC 6.2: re-add of a DELETED key is permitted; must keep
-/// passing so the D3 fix does not over-reject).
+/// passing so the revoked-key rule does not over-reject).
 #[tokio::test]
 async fn d3_control_deleted_key_may_be_readded() {
     let g = kp();
@@ -473,7 +473,7 @@ async fn d3_control_deleted_key_may_be_readded() {
 }
 
 // ============================================================================
-// D4 -- pay.alg == key.alg; czd recomputed, not trusted
+// Signing algorithm -- pay.alg == key.alg; czd recomputed, not trusted
 // ============================================================================
 
 /// Backs: an Ed25519-signed action claiming `"alg":"ES256"` is rejected
@@ -597,7 +597,7 @@ async fn d4_wrong_caller_czd_is_not_recorded_for_commit_cozies() {
 }
 
 // ============================================================================
-// D4 over ES256 (the pool's `golden` key)
+// Signing algorithm over ES256 (the pool's `golden` key)
 // ============================================================================
 
 /// Control: an ES256 action whose `pay.alg` matches its key is accepted, so
