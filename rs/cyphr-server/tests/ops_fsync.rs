@@ -75,8 +75,6 @@ fn copied_files(source: &Path, copy: &Path) -> Vec<String> {
 /// copied files or of the parent directory. Integration: real binary under
 /// strace.
 #[tokio::test]
-#[ignore = "RED(backup-syncs-before-report): backup copies record/ and publishes it with no fsync \
-            of any copied file or directory"]
 async fn backup_syncs_what_it_copied_before_it_reports() {
     let dir = tempfile::tempdir().expect("tempdir");
     let data = dir.path().join("data");
@@ -139,8 +137,6 @@ async fn backup_syncs_what_it_copied_before_it_reports() {
 /// before the index is recreated. Red when: the trace holds no such sync.
 /// Integration: real binary under strace.
 #[tokio::test]
-#[ignore = "RED(restore-syncs-before-report): restore copies the backup into record/ with no fsync \
-            of any copied file or of the data directory"]
 async fn restore_syncs_what_it_copied_before_it_reports() {
     let dir = tempfile::tempdir().expect("tempdir");
     let data = dir.path().join("data");

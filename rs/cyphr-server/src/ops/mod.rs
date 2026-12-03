@@ -139,6 +139,31 @@ impl<'a> PrincipalWalk<'a> {
     }
 }
 
+/// Make `path` (a file or a directory) durable: a file's bytes, or a
+/// directory's entries.
+pub(crate) fn sync_path(path: &std::path::Path) -> Result<(), OpsError> {
+    std::fs::File::open(path)
+        .and_then(|f| f.sync_all())
+        .map_err(OpsError::io("syncing", path))
+}
+
+/// Make every file and directory under `root`, and `root` itself, durable,
+/// so a report that follows holds across a power cut.
+pub(crate) fn sync_tree(root: &std::path::Path) -> Result<(), OpsError> {
+    for entry in std::fs::read_dir(root).map_err(OpsError::io("reading", root))? {
+        let entry = entry.map_err(OpsError::io("reading", root))?;
+        let kind = entry
+            .file_type()
+            .map_err(OpsError::io("inspecting", &entry.path()))?;
+        if kind.is_dir() {
+            sync_tree(&entry.path())?;
+        } else if kind.is_file() {
+            sync_path(&entry.path())?;
+        }
+    }
+    sync_path(root)
+}
+
 /// What a store holds, as a fixed-size summary: how many principals and
 /// commits, and a digest of every principal's id and count in order. Two
 /// stores with equal tallies hold the same counts, with nothing kept per

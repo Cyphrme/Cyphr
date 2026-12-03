@@ -11,8 +11,12 @@
 //! The check detects a torn copy, it does not prevent one: a change that
 //! leaves every commit count as it was would pass it: chain writes always
 //! add a commit, but a naked revoke writes only a blob record (the key
-//! death-set), which adds none, and is not detected. `index/` is derived (ADR-0002) and is neither
-//! copied nor trusted back: a restore drops it and rebuilds from the restored blobs (I1).
+//! death-set), which adds none, and is not detected. The copy is fsynced
+//! (files, then directories) before it is published, and the directory
+//! holding it after, so a report of a backup is never over bytes a power
+//! cut can empty. `index/` is derived (ADR-0002) and is neither copied nor
+//! trusted back: a restore drops it and rebuilds from the restored blobs
+//! (I1).
 //!
 //! **Keys.** The copy is of `record/` only. The server's signing key
 //! lives at `signing_key_path`; a backup refuses to run if that file sits
@@ -23,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use cyphr::PrincipalGenesis;
 
-use super::{OpsError, PrincipalWalk, Tally, open};
+use super::{OpsError, PrincipalWalk, Tally, open, sync_path, sync_tree};
 use crate::config::ServerConfig;
 
 /// Where a displaced `record/` goes on restore.
@@ -142,12 +146,19 @@ pub async fn backup_with(
     partial.push(".partial");
     let partial = PathBuf::from(partial);
     discard_partial(&partial);
-    let verified = verify_copy(config, &partial, &counts).await;
+    let verified = match verify_copy(config, &partial, &counts).await {
+        Ok(()) => sync_tree(&partial),
+        Err(e) => Err(e),
+    };
     if let Err(e) = verified {
         discard_partial(&partial);
         return Err(e);
     }
     std::fs::rename(&partial, dest).map_err(OpsError::io("publishing the backup at", dest))?;
+    sync_path(match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    })?;
     Ok(BackupReport {
         dest: dest.to_owned(),
         principals: counts.principals,
@@ -252,7 +263,12 @@ pub async fn restore(config: &ServerConfig, from: &Path) -> Result<RestoreReport
             ))
         }
     };
-    if let Err(e) = copy_tree(&source, &record) {
+    if let Err(e) = copy_tree(&source, &record)
+        .and_then(|()| sync_tree(&record))
+        // The data directory holds the entries of the new `record/` and of
+        // the displaced one.
+        .and_then(|()| sync_path(&config.data_dir))
+    {
         return Err(put_back(e));
     }
     // The index belongs to the replaced record; it is derived, so drop it
