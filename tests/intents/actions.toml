@@ -189,3 +189,31 @@ typ    = "cyphr.me/action"
 
 [test.expected]
 level = 4
+
+# Test: The SPEC 20.2 golden message, verbatim. Its pay is in written (not
+# key-sorted) member order, which the signature covers, so a verifier must
+# hash and verify the bytes as received (Coz): cad
+# XzrXMGnY0QFwAKkr43Hh-Ku3yUS8NVE0BdzSlMLSuTU, czd
+# xrYMu87EXes58PnEACcDW1t0jF2ez4FCN-njTF0MHNo. The signature is the SPEC's,
+# never re-made.
+[[test]]
+name      = "spec_20_2_message_exact_bytes"
+principal = ["golden"]
+
+[[test.action]]
+czd    = "xrYMu87EXes58PnEACcDW1t0jF2ez4FCN-njTF0MHNo"
+now    = 1623132000
+pay    = '{"msg":"Coz is a cryptographic JSON messaging specification.","alg":"ES256","now":1623132000,"tmb":"U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg","typ":"cyphr.me/msg/create"}'
+sig    = "OJ4_timgp-wxpLF3hllrbe55wdjhzGOLgRYsGO1BmIMYbo4VKAdgZHnYyIU907ZTJkVr8B81A2K8U4nQA6ONEg"
+signer = "golden"
+typ    = "cyphr.me/msg/create"
+
+[[test.commit]]
+tx = [
+  [
+    { now = 1623132001, signer = "golden", typ = "cyphr.me/cyphr/ds/create" },
+  ],
+]
+
+[test.expected]
+level = 4

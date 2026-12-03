@@ -125,6 +125,11 @@ pub struct TxIntent {
     /// where only `commit/create` may carry it (SPEC 4.3).
     #[serde(default)]
     pub arrow: Option<String>,
+    /// Write the pay members in reverse key order. The signature covers the
+    /// bytes as written, so this is a vector of a pay a reader must not
+    /// re-order.
+    #[serde(default)]
+    pub reversed: bool,
 }
 
 /// A naked revoke (SPEC 6.4): the pool key `signer` revokes itself, with its
@@ -196,7 +201,7 @@ pub struct OverrideIntent {
 }
 
 /// An action intent (Level 4).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ActionIntent {
     /// Action type (e.g., "cyphr.me/action").
     pub typ: String,
@@ -210,6 +215,17 @@ pub struct ActionIntent {
     /// Optional payload ID (e.g. for witness/register/*).
     #[serde(default)]
     pub id: Option<String>,
+    /// The pay text stated verbatim, with `sig`: a coz signed elsewhere
+    /// (e.g. the SPEC 20.2 message), carried as it is and never re-signed.
+    #[serde(default)]
+    pub pay: Option<String>,
+    /// The signature (base64url) of `pay`, stated with it.
+    #[serde(default)]
+    pub sig: Option<String>,
+    /// The `czd` the verbatim coz must have; generation fails if it has
+    /// another, so the vector cannot drift from the value it records.
+    #[serde(default)]
+    pub czd: Option<String>,
 }
 
 /// Expected assertions after test execution.

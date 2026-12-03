@@ -75,3 +75,20 @@ typ    = "cyphr.me/action"
 [test.expected]
 key_count = 2
 level     = 4
+
+# Test: A commit whose pays are written in reverse key order. The signature
+# covers the member order as written, so a verifier and a store must keep,
+# hash and replay the pays as received, never key-sorted.
+[[test]]
+name      = "commit_of_key_unsorted_pays"
+principal = ["alice"]
+
+[[test.commit]]
+tx = [
+  [
+    { now = 1700000001, reversed = true, signer = "alice", target = "bob", typ = "cyphr.me/cyphr/key/create" },
+  ],
+]
+
+[test.expected]
+key_count = 2
