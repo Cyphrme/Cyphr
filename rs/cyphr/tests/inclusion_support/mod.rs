@@ -157,6 +157,16 @@ pub async fn world(spec: Spec) -> World {
     World { p, ks }
 }
 
+/// `by` signs `key/create` of `new` dated `now` and closes the commit; the
+/// key reaches the principal carrying `claimed_first_seen`.
+pub async fn add_key(p: &mut Principal, by: &Kp, new: &Kp, claimed_first_seen: i64, now: i64) {
+    let pay = json!({"alg": by.alg, "id": b64(new.tmb.as_bytes()), "now": now,
+                     "tmb": b64(by.tmb.as_bytes()), "typ": format!("{AUTH}/cyphr/key/create")});
+    let coz = sign(by, pay);
+    let key = key_of(new).with_first_seen(claimed_first_seen);
+    commit(p, by, vec![(coz, Some(key))], now).await;
+}
+
 /// Key 0 signs a data action dated `now` and the principal holds it: no
 /// commit follows, so the Data Tree gains it between commits.
 pub async fn hold_action(w: &mut World, now: i64, msg: &str) {
