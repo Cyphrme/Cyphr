@@ -98,6 +98,7 @@ answer as an error.
 | `GET /tip`, in Error; `GET /patch`, Error | `cyphr-server/receipt/held`   | `pg`, `fork_point{height,pre}`, `heads[{commit_id,sequence,held_since}]`; no roots, no tip |
 | `GET /patch`, Active                      | `cyphr-server/receipt/tip`    | as `/tip`; only when `to` is absent and the served range reaches the tip (else `unsigned`) |
 | `POST /push` (201)                        | `cyphr-server/receipt/commit` | `pg`, `sequence`, `commit_id`, `roots{pr,sr,ar,cr}`                                        |
+| `GET /server`, keyed                      | `cyphr-server/receipt/server` | `pg` only: the principal the server is, which a peer pins                                  |
 
 Every statement's `pay` also carries `alg`, `now` and `tmb` (the signer's
 key). `roots.cr` is JSON `null` when no commit root exists yet, never `""`.
@@ -541,7 +542,7 @@ The code serves it at `/e/{digest}`.
 ### `GET /server`
 
 The server's identity and capability tier (`docs/specs/server-identity.md`).
-No parameters. Always `200`, `unsigned`. The payload is tagged by `tier`:
+No parameters. Always `200`; signed on a keyed server (see Signed statements), unsigned on a keyless one. The payload is tagged by `tier`:
 
 ```json
 {

@@ -77,6 +77,21 @@ impl Connector for RouterConnector {
     }
 }
 
+/// Remove and return the statement's `now`, with the signature over it, from
+/// a signed envelope.
+fn take_statement_time(envelope: &mut serde_json::Value) -> i64 {
+    let coz = envelope["statement"]["coz"]
+        .as_object_mut()
+        .expect("a signed statement");
+    coz.remove("sig").expect("a signature");
+    coz["pay"]
+        .as_object_mut()
+        .expect("a pay object")
+        .remove("now")
+        .and_then(|now| now.as_i64())
+        .expect("a numeric now")
+}
+
 /// The pin material `/server` publishes: the server PG and genesis key.
 async fn discover(app: &Router) -> (cyphr::PrincipalGenesis, cyphr::Key) {
     let (_, discovery) = get_json(app.clone(), "/server").await;
@@ -263,11 +278,17 @@ async fn two_principals_authenticate_one_noise_session() {
         .exchange(&Request::get("/server"))
         .await
         .expect("a request through the authenticated session");
-    let (_, over_http) = get_json(app.clone(), "/server").await;
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&over_noise).expect("json body"),
-        over_http,
-        "the transport returns the HTTP body"
+    let (_, mut over_http) = get_json(app.clone(), "/server").await;
+    let mut over_noise: serde_json::Value = serde_json::from_slice(&over_noise).expect("json body");
+    // The statement carries the server's clock in whole seconds, read once
+    // per request, so two reads can straddle a second boundary. The clock
+    // and the signature over it are compared apart from the rest.
+    let noise_now = take_statement_time(&mut over_noise);
+    let http_now = take_statement_time(&mut over_http);
+    assert_eq!(over_noise, over_http, "the transport returns the HTTP body");
+    assert!(
+        (0..=1).contains(&(http_now - noise_now)),
+        "the later read is at most a second after the earlier: {noise_now} then {http_now}"
     );
 
     let second = NoiseConnector::connect(addr, &mut held, &signer, &own_principal)

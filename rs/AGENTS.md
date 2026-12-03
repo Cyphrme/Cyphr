@@ -8,7 +8,7 @@ All active development happens here.
 
 | Crate                          | Role                                                                                                                                                                                                                                                                                                                          |
 | :----------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cyphr`                        | Protocol core: `Principal<S: eml::Storage>`, commit/transaction machinery, the state trees as eml keyed trees (`state_trees`), multihash. Consumer-agnostic (root I4).                                                                                                                                                        |
+| `cyphr`                        | Protocol core: `Principal<S: eml::Storage>`, commit/transaction machinery, the state trees as keyed trees from the `canonical-kt` crate (`ckt`) over eml storage (`state_trees`; no tree code of its own), multihash. Consumer-agnostic (root I4).                                                                            |
 | `cyphr-storage`                | `StorageEngine<B: BlobStore, I: Indexer, S>`: validated write path (`submit_commit`), read paths, recovery (`reindex`), import/export                                                                                                                                                                                         |
 | `cyphr-blob-fjall`             | Durable fjall `BlobStore` + principal-scoped eml storage opener (multitenancy by construction)                                                                                                                                                                                                                                |
 | `cyphr-index-fjall`            | fjall KV-backed `Indexer` (production; the SQLite backend is retired per root R3) -- one keyspace per logical index (length-prefixed commit keys) plus a `meta` keyspace tracking the index keyspaces and schema version                                                                                                      |
@@ -46,8 +46,8 @@ only.
 Each worktree builds into its own default `rs/target`, with no shared
 `target-dir`: concurrent builds into a shared target replace the `debug/cyphr`
 and `debug/cyphr-server` binaries that CLI and scenario tests run by path.
-Test temp files go under the repo's `.scratch/tmp`, never `/tmp`. A worktree is
-removed when its node merges.
+Point `TMPDIR` at a directory inside the checkout for test temp files, never
+`/tmp`.
 
 ## Testing policy
 
@@ -107,7 +107,7 @@ level if and where possible."
 - **I1 — Write-path validation order.** All cryptographic verification
   happens in memory via `cyphr::Principal` before any persistence; there
   is no rollback path. Grounding: `submit_commit`
-  (`cyphr-storage/src/engine/mod.rs`). Signpost: any persist-then-validate
+  (`cyphr-storage/src/engine/ingest.rs`). Signpost: any persist-then-validate
   sequence violates this.
 - **I2 — Multitenancy by construction.** Principal scoping flows through
   the storage factory, never by convention. Every principal's commit log
@@ -182,7 +182,10 @@ Inherited from root (`/AGENTS.md`); resolve there, not locally:
 - U7 — restore watermark;
 - U8 — passphrase root defaults and attestation roots;
 - U9 — witness currency and identity binding;
-- U10 — questions for the SPEC author.
+- U10 — questions for the SPEC author;
+- U11 — recovery admission as trust root;
+- U12 — forge issue #220, waiting on the SPEC author;
+- U13 — post-MVP SPEC scope.
 
 ## Spec Pointers
 
