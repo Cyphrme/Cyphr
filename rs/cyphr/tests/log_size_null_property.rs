@@ -27,7 +27,6 @@ proptest! {
     /// commits: reshaped to any claimed run, it verifies exactly when the
     /// claimed run is the true one.
     #[test]
-    #[ignore = "RED(null-run-height): a leading all-null mountain can be reshaped to any height, so a wrong size and index verify"]
     fn a_leading_null_run_verifies_at_its_true_height_only(
         run in 0usize..3, post in 1usize..3, last in any::<bool>(), claimed in 2u32..11,
     ) {
@@ -55,7 +54,6 @@ proptest! {
     /// restretched to 2, 4 or 8 leaves, whether its middle is null or real:
     /// it verifies exactly at height 2.
     #[test]
-    #[ignore = "RED(null-run-height): a mountain null at both ends can be given another height, so a wrong size and index verify"]
     fn a_mountain_null_at_both_ends_verifies_at_its_true_height_only(
         mixed in any::<bool>(), h2 in 1u32..4,
     ) {

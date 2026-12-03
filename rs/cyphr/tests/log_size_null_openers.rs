@@ -106,7 +106,6 @@ async fn assert_openers_required(p: &Principal, member: u64, stitch: Option<usiz
 /// The null run before a family's first leaf (4 leaves, then a replace and
 /// a commit) is pinned by an opener at the replace.
 #[tokio::test]
-#[ignore = "RED(null-run-openers): a null run before a family's first leaf carries no opener"]
 async fn a_leading_null_run_needs_exactly_its_opener() {
     let p = replaced(3, 1).await;
     assert_openers_required(&p, 5, None).await;
@@ -114,7 +113,6 @@ async fn a_leading_null_run_needs_exactly_its_opener() {
 
 /// The same at a stitch: the tip's tree of 7 leaves has 6 leading nulls.
 #[tokio::test]
-#[ignore = "RED(null-run-openers): a null run at a stitch level carries no opener"]
 async fn a_null_run_at_a_stitch_level_needs_exactly_its_opener() {
     let p = replaced_twice(3, 1, 0).await;
     assert_openers_required(&p, 5, Some(0)).await;

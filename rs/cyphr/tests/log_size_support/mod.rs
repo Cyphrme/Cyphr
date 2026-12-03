@@ -143,17 +143,17 @@ pub fn kp(alg: coz::Alg) -> Kp {
     }
 }
 
-fn key_of(k: &Kp) -> Key {
+pub fn key_of(k: &Kp) -> Key {
     Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
 }
 
-fn signer(k: &Kp) -> SoftwareSigner {
+pub fn signer(k: &Kp) -> SoftwareSigner {
     SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
 }
 
 /// One commit by `by`: `typ` (`create` or `replace`) of `id`. A replace
 /// retires its signer, so the key it introduced closes the commit.
-async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
+pub async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
     let t = |k: &Kp| b64(k.tmb.as_bytes());
     let mut pay = json!({"alg": by.alg, "id": t(id), "now": now, "tmb": t(by),
                          "typ": format!("{AUTHORITY}/cyphr/key/{typ}")});
@@ -174,7 +174,7 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
 
 /// A PR-level nonce create by `by`, as its own commit: a commit that adds
 /// no key, so no hash family opens or closes.
-async fn commit_nonce(p: &mut Principal, by: &Kp, seed: u8, now: i64) {
+pub async fn commit_nonce(p: &mut Principal, by: &Kp, seed: u8, now: i64) {
     let id = format!("SHA-256:{}", b64(&[seed; 32]));
     let mut pay = json!({"alg": by.alg, "id": id, "now": now, "tmb": b64(by.tmb.as_bytes()),
                          "typ": format!("{AUTHORITY}/cyphr/nonce/create")});

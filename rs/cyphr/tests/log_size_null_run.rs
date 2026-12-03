@@ -63,8 +63,6 @@ async fn accepted_reshapes() -> Vec<(u64, u64, usize, u64)> {
 /// accepted set is the honest reshapes (the claimed run equal to the true
 /// one) alone.
 #[tokio::test]
-#[ignore = "RED(null-run-height): a leading all-null mountain can be reshaped to any height, so a \
-            wrong size and index verify"]
 async fn a_leading_null_mountain_cannot_be_given_another_height() {
     let mut expected = Vec::new();
     for (pre, nulls) in RUNS {
@@ -215,8 +213,6 @@ async fn accepted_stitched_reshapes() -> Vec<(u64, u64, u64)> {
 /// A stitched membership is accepted at the true sizes alone, whatever
 /// height the leading null mountains of its levels are given.
 #[tokio::test]
-#[ignore = "RED(null-run-height): a leading all-null mountain can be reshaped to any height, so a \
-            wrong size verifies a stitched membership"]
 async fn a_leading_null_mountain_cannot_be_regrown_in_a_stitch() {
     let honest: Vec<_> = RUNS
         .iter()

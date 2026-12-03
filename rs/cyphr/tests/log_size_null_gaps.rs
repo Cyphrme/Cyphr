@@ -54,8 +54,6 @@ async fn accepted(mixed: bool) -> Vec<(u32, u64)> {
 /// A run of nulls in the middle of a family's tree, a whole mountain of the
 /// log, cannot be given another height: only the honest height (2) verifies.
 #[tokio::test]
-#[ignore = "RED(null-run-height): a middle all-null mountain can be given another height, so a \
-            wrong size and index verify"]
 async fn a_middle_null_mountain_cannot_be_given_another_height() {
     assert_eq!(accepted(false).await, vec![(2, 21)]);
 }
@@ -63,8 +61,6 @@ async fn a_middle_null_mountain_cannot_be_given_another_height() {
 /// A mountain null at both ends and real inside is not pinned by its
 /// boundary either, and cannot be given another height.
 #[tokio::test]
-#[ignore = "RED(null-run-height): a mountain null at both ends can be given another height, so a \
-            wrong size and index verify"]
 async fn a_mountain_null_at_both_ends_cannot_be_given_another_height() {
     assert_eq!(accepted(true).await, vec![(2, 21)]);
 }
