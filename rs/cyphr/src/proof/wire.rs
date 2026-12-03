@@ -692,3 +692,10 @@ impl From<&Cert> for RawCert {
 pub(super) fn terminal_json(t: &Terminal) -> Result<serde_json::Value, serde_json::Error> {
     serde_json::to_value(raw_terminal(t))
 }
+
+/// A commit's opening as the wire's JSON object, for the forger's builders
+/// in test support.
+#[cfg(feature = "test-utils")]
+pub(super) fn opening_json(o: &OpeningW) -> Result<serde_json::Value, serde_json::Error> {
+    serde_json::to_value(raw_opening(o))
+}

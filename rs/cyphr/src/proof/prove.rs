@@ -425,6 +425,20 @@ impl<S: eml::Storage> Principal<S> {
         Ok(super::wire::terminal_json(&Terminal::Path(p)).map_err(storage)?)
     }
 
+    /// Test support: commit `index` opened as a stitch opens it, as the
+    /// wire's opening object.
+    ///
+    /// # Errors
+    ///
+    /// [`ProofError::Unprovable`] if the commit is not held or has no
+    /// arrow or state root to open.
+    #[cfg(feature = "test-utils")]
+    #[doc(hidden)]
+    pub fn log_opening(&self, index: u64) -> Result<serde_json::Value, ProveError> {
+        let o = self.opening_at(index)?;
+        Ok(super::wire::opening_json(&o).map_err(storage)?)
+    }
+
     /// Test support: a consistency proof in family `alg`'s tree between two
     /// sizes, as the wire's terminal object, including sizes at which
     /// `alg` had no tree yet (nulls), as a forger would build.
