@@ -329,7 +329,7 @@ async fn served(
 /// that the fork rule selects (J_3 extends J_2, C_2 is not extended) must
 /// leave the holder where the same two commits pushed one by one leave it:
 /// the served tip is the walk's head, whether the pair or the singles
-/// carried them (P7: the served head is the assessment's head).
+/// carried them.
 #[tokio::test]
 async fn a_pair_that_rule_e_selects_is_promoted_like_two_pushes() {
     let rig = Rig::new(3).await; // C_0..C_2, the head C_2 unextended

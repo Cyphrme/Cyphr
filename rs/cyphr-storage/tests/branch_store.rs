@@ -1465,7 +1465,7 @@ async fn thief_line(e: &Engine, f: &Fork, n: usize) -> cyphr::Principal {
     x
 }
 
-/// Backs: a revoke landing changes nothing a witness answers about a
+/// A revoke landing changes nothing a witness answers about a
 /// principal, even when the commits it holds signed by the revoked key are
 /// dated after the key's cutoff (the thief's X1..X3, dated NOW+300 on, the
 /// revoke received at NOW+100). Tip, patch, verdict, branches and fork
