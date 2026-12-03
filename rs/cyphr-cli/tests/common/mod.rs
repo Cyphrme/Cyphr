@@ -81,19 +81,18 @@ impl Server {
     fn start_with(peers: &[&str], audience: Option<&str>) -> Self {
         let dir = TempDir::new().expect("server tempdir");
         let config = dir.path().join("server.toml");
-        std::fs::write(&config, "").expect("empty config");
+        // The default storage floor reads the host's free space, which a
+        // near-full disk fails at startup; a fixed ceiling replaces it.
+        let mut toml = String::from("[limits]\nmax_stored_bytes = 1099511627776\n");
         if !peers.is_empty() {
             let list = peers
                 .iter()
                 .map(|p| format!("\"{p}\""))
                 .collect::<Vec<_>>()
                 .join(", ");
-            std::fs::write(
-                &config,
-                format!("[gossip]\npeers = [{list}]\ninterval_secs = 1\n"),
-            )
-            .expect("gossip config");
+            toml.push_str(&format!("[gossip]\npeers = [{list}]\ninterval_secs = 1\n"));
         }
+        std::fs::write(&config, toml).expect("server config");
         let mut serve = Command::new(server_bin());
         serve
             .arg("--config")

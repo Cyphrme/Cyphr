@@ -249,7 +249,7 @@ async fn push_through_server(
     id: &cyphr::PrincipalGenesis,
     blobs: &WireBundle,
 ) -> StatusCode {
-    let state = Arc::new(cyphr_server::AppState::new(config.clone()).expect("server opens"));
+    let state = Arc::new(common::app_state(config.clone()).expect("server opens"));
     let app = cyphr_server::build_router(state);
     let (status, body) = common::post_json(app, "/push", push_body(id, blobs)).await;
     assert!(

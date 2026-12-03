@@ -764,7 +764,7 @@ async fn extend_c(
 /// A restarted server over `dir`, its index rebuilt from the blobs.
 async fn reopen(dir: &std::path::Path) -> (axum::Router, std::sync::Arc<cyphr_server::AppState>) {
     let state = std::sync::Arc::new(
-        cyphr_server::AppState::new(cyphr_server::config::ServerConfig {
+        common::app_state(cyphr_server::config::ServerConfig {
             data_dir: dir.to_path_buf(),
             ..Default::default()
         })
@@ -2651,7 +2651,7 @@ async fn witness_syncs_an_authority_in_error_and_holds_both_heads() {
 
     let wdir = tempfile::tempdir().expect("witness dir");
     let witness = std::sync::Arc::new(
-        cyphr_server::AppState::new(ServerConfig {
+        common::app_state(ServerConfig {
             mode: ServerMode::Witness,
             data_dir: wdir.path().join("data"),
             gossip: common::plain_gossip(url),
@@ -2718,7 +2718,7 @@ async fn witness_ahead_of_an_error_authority_reads_the_same_error() {
     create_key(&mut e, &kp(&pool, "golden"), &kp(&pool, "alice"), NOW + 7).await;
     let wdir = tempfile::tempdir().expect("witness dir");
     let wstate = std::sync::Arc::new(
-        cyphr_server::AppState::new(ServerConfig {
+        common::app_state(ServerConfig {
             mode: ServerMode::Witness,
             data_dir: wdir.path().join("data"),
             gossip: common::plain_gossip(url),
@@ -2802,7 +2802,7 @@ async fn witness_accepts_a_head_its_depth_cap_refused() {
 
     let wdir = tempfile::tempdir().expect("witness dir");
     let wstate = std::sync::Arc::new(
-        cyphr_server::AppState::new(ServerConfig {
+        common::app_state(ServerConfig {
             mode: ServerMode::Witness,
             data_dir: wdir.path().join("data"),
             gossip: common::plain_gossip(url),
@@ -3258,7 +3258,7 @@ async fn sync_over_cap(mode: Cap) -> Result<(), String> {
 
     let wdir = tempfile::tempdir().expect("witness dir");
     let wstate = std::sync::Arc::new(
-        cyphr_server::AppState::new(ServerConfig {
+        common::app_state(ServerConfig {
             mode: ServerMode::Witness,
             data_dir: wdir.path().join("data"),
             gossip: common::plain_gossip(proxy_url),

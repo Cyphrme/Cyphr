@@ -83,7 +83,8 @@ fn keyed_appstate(data_dir: &std::path::Path, key_path: &std::path::Path) -> App
         signing_key_path: Some(key_path.to_path_buf()),
         ..Default::default()
     };
-    AppState::new(config).expect("keyed AppState opens")
+    AppState::new_with_free_space(config, Arc::new(cyphr_storage::engine::FixedSpace::roomy()))
+        .expect("keyed AppState opens")
 }
 
 async fn attestor_state(dir: &std::path::Path) -> Arc<AppState> {

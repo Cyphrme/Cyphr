@@ -67,7 +67,10 @@ impl Server {
     fn start() -> Self {
         let dir = TempDir::new().expect("server tempdir");
         let config = dir.path().join("empty.toml");
-        std::fs::write(&config, "").expect("empty config");
+        // The default storage floor reads the host's free space, which a
+        // near-full disk fails at startup; a fixed ceiling replaces it.
+        std::fs::write(&config, "[limits]\nmax_stored_bytes = 1099511627776\n")
+            .expect("server config");
         // Keyed, as every gossip peer is: a verifier pins it first.
         use coz::base64ct::{Base64UrlUnpadded, Encoding};
         let kp = coz::Alg::Ed25519.generate_keypair();
