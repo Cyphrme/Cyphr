@@ -54,6 +54,7 @@ impl FixedSpace {
     pub fn roomy() -> Self {
         Self(FreeSpace {
             total: 1 << 40,
+    #[cfg(any(test, feature = "test-utils"))]
             free: 1 << 39,
         })
     }
