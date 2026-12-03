@@ -19,6 +19,8 @@ pub mod snapshot;
 use std::path::PathBuf;
 
 use cyphr::PrincipalGenesis;
+use cyphr_storage::blob::{Blake3Hash, BlobStore};
+use cyphr_storage::engine::RecordKind;
 use cyphr_storage::index::Indexer;
 
 use crate::AppState;
@@ -139,6 +141,33 @@ impl<'a> PrincipalWalk<'a> {
     }
 }
 
+/// Call `each` with the hash and bytes of every naked-revoke record in the
+/// blob store: the key death set, which no commit carries.
+pub(crate) async fn for_each_death_record(
+    state: &AppState,
+    mut each: impl FnMut(&Blake3Hash, &[u8]) -> Result<(), OpsError>,
+) -> Result<(), OpsError> {
+    let blobs = state.engine.blob_store();
+    let hashes = blobs
+        .iter()
+        .await
+        .map_err(OpsError::store("listing the stored records"))?;
+    for hash in hashes {
+        let hash = hash.map_err(OpsError::store("listing the stored records"))?;
+        let Some(blob) = blobs
+            .get(&hash)
+            .await
+            .map_err(OpsError::store("reading a stored record"))?
+        else {
+            continue;
+        };
+        if RecordKind::of(&blob) == Some(RecordKind::Revoke) {
+            each(&hash, &blob)?;
+        }
+    }
+    Ok(())
+}
+
 /// Make `path` (a file or a directory) durable: a file's bytes, or a
 /// directory's entries.
 pub(crate) fn sync_path(path: &std::path::Path) -> Result<(), OpsError> {
@@ -165,13 +194,15 @@ pub(crate) fn sync_tree(root: &std::path::Path) -> Result<(), OpsError> {
 }
 
 /// What a store holds, as a fixed-size summary: how many principals and
-/// commits, and a digest of every principal's id and count in order. Two
-/// stores with equal tallies hold the same counts, with nothing kept per
-/// principal.
+/// commits, how many key death records, and a digest of every principal's
+/// id and count in order and of the death records. Two stores with equal
+/// tallies hold the same counts and the same death set, with nothing kept
+/// per principal.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Tally {
     pub(crate) principals: usize,
     pub(crate) commits: u64,
+    deaths: u64,
     digest: [u8; 32],
 }
 
@@ -188,9 +219,18 @@ impl Tally {
             hasher.update(&[0]);
             hasher.update(&count.to_be_bytes());
         }
+        // A naked revoke adds no commit, so the counts above cannot see it.
+        let mut deaths = 0u64;
+        for_each_death_record(state, |hash, _| {
+            deaths += 1;
+            hasher.update(hash.as_bytes());
+            Ok(())
+        })
+        .await?;
         Ok(Self {
             principals,
             commits,
+            deaths,
             digest: *hasher.finalize().as_bytes(),
         })
     }

@@ -7,16 +7,21 @@
 //! stores are closed before the copy. The lock cannot be held across the
 //! copy, so a server started mid-copy could tear it. The copy is therefore
 //! checked: it must open and replay cleanly, and hold exactly the commit
-//! counts taken before the copy, or the backup is refused and deleted.
-//! The check detects a torn copy, it does not prevent one: a change that
-//! leaves every commit count as it was would pass it: chain writes always
-//! add a commit, but a naked revoke writes only a blob record (the key
-//! death-set), which adds none, and is not detected. The copy is fsynced
-//! (files, then directories) before it is published, and the directory
-//! holding it after, so a report of a backup is never over bytes a power
-//! cut can empty. `index/` is derived (ADR-0002) and is neither copied nor
-//! trusted back: a restore drops it and rebuilds from the restored blobs
-//! (I1).
+//! counts and the key death records taken before the copy, or the backup
+//! is refused and deleted. A naked revoke writes only a blob record (the
+//! key death set) and adds no commit, so the death records are compared
+//! apart from the counts. The check detects a torn copy, it does not
+//! prevent one. The copy is fsynced (files, then directories) before it is
+//! published, and the directory holding it after, so a report of a backup
+//! is never over bytes a power cut can empty. `index/` is derived
+//! (ADR-0002) and is neither copied nor trusted back: a restore drops it
+//! and rebuilds from the restored blobs (I1).
+//!
+//! **Deaths.** A restore returns the store to an older state, but a key
+//! this store recorded as revoked stays revoked (the guide: there is no
+//! un-revoke). The death records of the displaced store are therefore
+//! carried into the restored one, earliest cutoff of a key standing, and
+//! the report names each key it carried.
 //!
 //! **Keys.** The copy is of `record/` only. The server's signing key
 //! lives at `signing_key_path`; a backup refuses to run if that file sits
@@ -25,9 +30,14 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
+use cyphr::revoke::Cutoff;
+use cyphr_storage::engine::{Record, RecordKind, decode_record};
 
-use super::{OpsError, PrincipalWalk, Tally, open, sync_path, sync_tree};
+use super::{
+    OpsError, PrincipalWalk, Tally, for_each_death_record, open, sync_path, sync_tree,
+};
 use crate::config::ServerConfig;
 
 /// Where a displaced `record/` goes on restore.
@@ -35,6 +45,9 @@ const DISPLACED: &str = "record.pre-restore";
 
 /// The live counts a restore sets aside to compare the restored store with.
 const SPILL: &str = "restore-counts.tmp";
+
+/// The displaced store's key death records, one base64url record per line.
+const DEATH_SPILL: &str = "restore-deaths.tmp";
 
 /// A finished backup.
 #[derive(Debug)]
@@ -62,6 +75,9 @@ impl fmt::Display for BackupReport {
 pub struct RestoreReport {
     pub displaced: Option<PathBuf>,
     pub lost: Vec<Lost>,
+    /// Thumbprints of the keys whose death record came over from the
+    /// displaced store: dead there, not dead in the backup.
+    pub carried: Vec<String>,
 }
 
 /// A principal whose restored chain is shorter than the one it replaced.
@@ -75,7 +91,11 @@ pub struct Lost {
 impl fmt::Display for RestoreReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.lost.is_empty() {
-            write!(f, "restored; no commits lost")?;
+            if self.carried.is_empty() {
+                write!(f, "restored; no commits lost")?;
+            } else {
+                write!(f, "restored")?;
+            }
         } else {
             let commits: u64 = self.lost.iter().map(|l| l.had - l.restored).sum();
             write!(
@@ -90,6 +110,17 @@ impl fmt::Display for RestoreReport {
                     "\nlost {}: had {}, restored {}",
                     l.principal, l.had, l.restored
                 )?;
+            }
+        }
+        if !self.carried.is_empty() {
+            write!(
+                f,
+                "\ncarried {} key death row(s) over from the replaced record; these keys stay \
+                 revoked",
+                self.carried.len()
+            )?;
+            for tmb in &self.carried {
+                write!(f, "\ndeath row carried: {tmb}")?;
             }
         }
         if let Some(d) = &self.displaced {
@@ -179,7 +210,7 @@ fn discard_partial(partial: &Path) {
 }
 
 /// Copy `record/` into `partial` and require the copy to open, replay and
-/// hold exactly `expected`.
+/// hold exactly `expected` (commit counts and death records).
 async fn verify_copy(
     config: &ServerConfig,
     partial: &Path,
@@ -218,7 +249,7 @@ pub async fn restore(config: &ServerConfig, from: &Path) -> Result<RestoreReport
     }
     let record = config.record_dir();
     let displaced = config.data_dir.join(DISPLACED);
-    let (before, kept): (Option<Spill>, Option<PathBuf>) = if record.exists() {
+    let (before, kept): (Option<(Spill, Spill)>, Option<PathBuf>) = if record.exists() {
         if displaced.exists() {
             return Err(OpsError::Refused(format!(
                 "{} exists from an earlier restore; remove it first",
@@ -229,12 +260,14 @@ pub async fn restore(config: &ServerConfig, from: &Path) -> Result<RestoreReport
         // the restored store below can be compared against them with one
         // entry of each in memory.
         let spill = Spill::new(config.data_dir.join(SPILL));
+        let deaths = Spill::new(config.data_dir.join(DEATH_SPILL));
         {
             let state = open(config)?;
             spill.write(&state).await?;
+            deaths.write_deaths(&state).await?;
         }
         std::fs::rename(&record, &displaced).map_err(OpsError::io("setting aside", &record))?;
-        (Some(spill), Some(displaced.clone()))
+        (Some((spill, deaths)), Some(displaced.clone()))
     } else {
         (None, None)
     };
@@ -281,17 +314,20 @@ pub async fn restore(config: &ServerConfig, from: &Path) -> Result<RestoreReport
             e,
         )));
     }
-    let lost = match &before {
-        None => Vec::new(),
-        Some(spill) => match open(config) {
-            Ok(state) => spill.lost_against(&state).await,
-            Err(e) => Err(e),
+    let (lost, carried) = match &before {
+        None => (Vec::new(), Vec::new()),
+        Some((spill, deaths)) => async {
+            let state = open(config)?;
+            let carried = deaths.carry_deaths(&state).await?;
+            Ok((spill.lost_against(&state).await?, carried))
         }
+        .await
         .map_err(put_back)?,
     };
     Ok(RestoreReport {
         displaced: kept,
         lost,
+        carried,
     })
 }
 
@@ -313,6 +349,56 @@ impl Spill {
             writeln!(out, "{id} {count}").map_err(OpsError::io("writing", &self.0))?;
         }
         out.flush().map_err(OpsError::io("writing", &self.0))
+    }
+
+    /// Write every key death record of `state`, one base64url line each.
+    async fn write_deaths(&self, state: &crate::AppState) -> Result<(), OpsError> {
+        use std::io::Write;
+        let file = std::fs::File::create(&self.0).map_err(OpsError::io("creating", &self.0))?;
+        let mut out = std::io::BufWriter::new(file);
+        for_each_death_record(state, |_, blob| {
+            writeln!(out, "{}", Base64UrlUnpadded::encode_string(blob))
+                .map_err(OpsError::io("writing", &self.0))
+        })
+        .await?;
+        out.flush().map_err(OpsError::io("writing", &self.0))
+    }
+
+    /// Record each death of this spill in `state` (the earliest cutoff of a
+    /// key stands, so the result is the union of both death sets) and return
+    /// the thumbprints of the keys it changed.
+    async fn carry_deaths(&self, state: &crate::AppState) -> Result<Vec<String>, OpsError> {
+        use std::io::BufRead;
+        let bad = |why: String| OpsError::Refused(format!("{}: {why}", self.0.display()));
+        let file = std::fs::File::open(&self.0).map_err(OpsError::io("reading", &self.0))?;
+        let mut carried = Vec::new();
+        for line in std::io::BufReader::new(file).lines() {
+            let line = line.map_err(OpsError::io("reading", &self.0))?;
+            let blob = Base64UrlUnpadded::decode_vec(&line).map_err(|e| bad(e.to_string()))?;
+            let Record::Revoke(row) = decode_record(RecordKind::Revoke, &blob)
+                .map_err(|e| bad(format!("a death record: {e}")))?
+            else {
+                return Err(bad("a line that is not a death record".into()));
+            };
+            let revoke = cyphr::revoke::verify_naked_revoke(&row.evidence)
+                .map_err(|e| bad(format!("a death record: {e}")))?;
+            let held = state
+                .engine
+                .cutoff_of(&revoke.tmb)
+                .await
+                .map_err(OpsError::store("reading the death set"))?;
+            let envelope = serde_json::to_vec(&row.evidence)
+                .map_err(|e| bad(format!("a death record: {e}")))?;
+            state
+                .engine
+                .note_revoke(&revoke.tmb, &envelope, Cutoff(row.wrt))
+                .await
+                .map_err(OpsError::store("carrying a key death row"))?;
+            if held.is_none_or(|h| Cutoff(row.wrt) < h) {
+                carried.push(revoke.tmb.to_b64());
+            }
+        }
+        Ok(carried)
     }
 
     /// The principals of this spill whose count in `state` is lower, by one

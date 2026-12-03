@@ -179,8 +179,6 @@ impl Scenario {
 /// row (the key is live again and its commit is admitted). End to end: real
 /// binary, live routes.
 #[tokio::test]
-#[ignore = "RED(restore-keeps-the-death-set): restore replaces record/ and the revoke rows of the \
-            displaced store are lost, so the revoked key signs again"]
 async fn restore_of_an_older_backup_keeps_a_revoked_key_dead() {
     let s = Scenario::genesis().await;
     s.backup();
@@ -219,8 +217,6 @@ async fn restore_of_a_backup_taken_after_the_revoke_keeps_the_key_dead() {
 /// the displaced store's rows. Red when: only the backup's rows survive
 /// (the revoke of `key_a` made after the backup is lost).
 #[tokio::test]
-#[ignore = "RED(restore-unions-the-death-sets): restore keeps only the backup's death rows, \
-            dropping those the displaced store held"]
 async fn restore_leaves_the_union_of_both_death_sets() {
     let s = Scenario::genesis().await;
     s.revoke("golden").await;
@@ -248,8 +244,6 @@ async fn restore_leaves_the_union_of_both_death_sets() {
 /// and does not claim "no commits lost". The wording is not pinned beyond
 /// "death" and the key's thumbprint.
 #[tokio::test]
-#[ignore = "RED(restore-report-names-carried-deaths): the report says 'restored; no commits lost' \
-            and mentions no carried death row"]
 async fn restore_report_names_the_death_rows_it_carried() {
     let s = Scenario::genesis().await;
     s.backup();
@@ -271,8 +265,6 @@ async fn restore_report_names_the_death_rows_it_carried() {
 /// row the source held) cannot be built without private API; the tally
 /// the fix keeps covers both.
 #[tokio::test]
-#[ignore = "RED(backup-checks-the-death-set): the copy is verified against commit counts only, so \
-            a death row written during the copy goes unnoticed"]
 async fn backup_whose_death_set_changes_during_the_copy_is_refused() {
     let s = Scenario::genesis().await;
     let dest = s.data.parent().expect("parent").join("torn");
