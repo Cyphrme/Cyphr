@@ -164,6 +164,7 @@ tokens_path = "/var/lib/cyphr/invites.txt"
 
 [limits]
 max_body_bytes = 2097152
+max_action_bytes = 65536  # per-action size cap (64 KiB); 0 is refused at load
 count_quota = 1000000
 # max_stored_bytes = 107374182400  # unset: the free-space floor applies
 header_read_timeout_secs = 10
@@ -400,11 +401,14 @@ Five commands work on the data directory of a **stopped** server:
 - `cyphr-server backup <dest>` copies `record/` to a directory that does not
   exist yet. It leaves `index/` behind, since that is derived, and it never
   copies the signing key; it refuses a key that sits inside the tree it
-  would copy.
+  would copy. The copy is verified against the store (commit counts and key
+  death records) and fsynced before the command reports.
 - `cyphr-server restore <from>` replaces `record/` with a backup written by
   `backup`, and reports the window of commits the restored store lost. The
   principals re-push to fill it. The record it replaced stays beside it as
-  `record.pre-restore`.
+  `record.pre-restore`. Keys the replaced store had recorded as revoked
+  stay revoked: their death records are carried into the restored store (see
+  "The key death-set" below), and the report names them.
 - `cyphr-server export <out>` writes every stored chain into the directory
   `<out>`, one file per principal.
 - `cyphr-server verify-all` replays every stored chain from the blob store,
@@ -412,6 +416,11 @@ Five commands work on the data directory of a **stopped** server:
   from the replay.
 - `cyphr-server unpin <url>` forgets the pin of a gossip peer; see "Peers are
   pinned on first use" below.
+
+`backup`, `export`, `verify-all` and `unpin` refuse a `--data-dir` that holds
+no `record/`, naming the path, and create nothing, so a mistyped path is an
+error, not an empty store. `restore` is the one command that creates `record/`:
+restoring onto a fresh machine is its purpose.
 
 ```sh
 cyphr-server backup ./bk1 --data-dir ./data --signing-key-path ./signing-key.json
@@ -421,7 +430,9 @@ cyphr-server backup ./bk1 --data-dir ./data --signing-key-path ./signing-key.jso
 backed up 2 principal(s), 3 commit(s) to ./bk1
 ```
 
-A restore that loses nothing says so; one that loses commits names them:
+A restore that loses nothing says so; one that loses commits names them. A
+restore that carried key death records over adds a line per key
+(`death row carried: <thumbprint>`) and does not say "no commits lost":
 
 ```sh
 cyphr-server restore ./bk1 --data-dir ./data
@@ -907,7 +918,9 @@ Three properties matter operationally.
 
 **It is global by thumbprint, not scoped to a principal.** One key can be
 active in several principals; a death record kills it in all of them. There
-is no un-revoke.
+is no un-revoke: a restore carries the death records of the store it
+replaces into the restored one, so restoring an older backup does not revive
+a key.
 
 **It survives anything short of losing the disk.** The record lives in
 `data/record/blobs/`, for the reason given in the backup section: it is not
