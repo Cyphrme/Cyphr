@@ -3,41 +3,19 @@
 # print nothing once the rule has a single owner in rs/cyphr.
 #
 # usage: scripts/one-rule-gate [--crate NAME] [--list] [--self-test] [RULE...]
-#   --crate NAME  keep only hits under rs/NAME/ (judge one node's lane:
-#                 K1 is `--crate cyphr`, K2 `--crate cyphr-storage`, ...)
-#   --list        print each rule with the node(s) that turn it green
+#   --crate NAME  keep only hits under rs/NAME/ (judge one crate's lane)
+#   --list        print the rule names
 #   --self-test   plant each rule's pattern in a scratch git repository and
 #                 assert the rule fires there (and that a clean tree is
 #                 silent); a rule that cannot fire is decoration
 #   RULE...       run only the named rules (default: all)
 # Exit 0 when every selected rule is empty, 1 when any prints a hit.
 #
-# Which node turns which rule green (the final gate is the whole script):
-#   rule             K1 (rs/cyphr)   later nodes
-#   signature        4 core sites    K2 storage, K3 client, K4 server+cli
-#   key-authority    API only        K2, K3, K4 (grep excludes core)
-#   revoke-cutoff    owner = revoke  K2 death.rs, K3 peer/sync
-#   lifecycle        API only        K2/K3/K4 (grep excludes core)
-#   parent-walk      API only        K2, K3, K4 (grep excludes core)
-#   wire-decoding    none (excluded) K2, K3, K4
-#   czd              API only        K2, K3, K4
-#   error-names      golden_fixtures K-test-fixtures lane (P or later)
-#   wall-clock       API only        K2, K3, K4
-#   id-spelling      none            ID
-#   principal-id-type none           ID
-#   pg-private       none            ID
-#   unsigned-claims  none            K3, K4
-#   crate-name       none            ID
-#   in-memory-state  none            K2
-#   labelled-digests    P            (every crate's src)
-#   core-cuts           P            (cyphr only)
-#   commit-shape        P1a          (cyphr only)
-#   no-panic-sites      P            (cyphr only)
-#   state-trees         ST           (every crate's src)
-#
 # Excluded everywhere: tests/, tests.rs, benches/, cyphr-scenarios,
 # test-fixtures, fuzz, and any hit after a line-start `#[cfg(test)]` in
 # the same file (an inline test module sits at the end of its file).
+# Patterns avoid `\b`: the macOS regex library does not read it as a word
+# boundary, so a rule ending in one never fired there.
 # Pathspecs use `:(glob)` because plain `rs/*/src` matches only the
 # directory entry itself and so silently selects no file.
 set -u
@@ -159,7 +137,7 @@ rule_wall_clock()    { git grep -nE 'UNIX_EPOCH|SystemTime::now' -- "$SRC" ':(ex
 rule_id_spelling()   { git grep -nE "split_once\(':'\)|fn bare_digest|fn bare_id|fn bare_principal|ID_LABELS" -- "$SRC" ':(exclude)rs/cyphr/src/state.rs' "${TESTS[@]}"; }
 rule_unsigned_claims() { git grep -nE 'fn fetch_payload|BindingPolicy::NotRequired, None|PeerEntry::Url|pg: Option<' -- rs/cyphr-net/src rs/cyphr-cli/src rs/cyphr-server/src "${TESTS[@]}"; }
 rule_crate_name()    { git grep -nE 'cyphr-client|cyphr_client' -- rs packaging .github docs; git ls-files -- rs/cyphr-client | sed 's|$|:1: crate directory not renamed|'; }
-# D5: no principal id travels as text inside the workspace. `&str` is never
+# No principal id travels as text inside the workspace. `&str` is never
 # a wire DTO, so every parameter spelled `principal_id: &str` (or the
 # short names `pg`, `principal`, `own_principal`, `id` for one) is a place
 # the type was not adopted. Plain `rs/*/src` would match nothing; the
@@ -168,7 +146,7 @@ rule_crate_name()    { git grep -nE 'cyphr-client|cyphr_client' -- rs packaging 
 # black-box harness that drives the CLI and server binaries and holds a
 # principal as the text those programs print (its `Principal` handle),
 # parsing to the type at each call into a library (`Principal::pg`).
-rule_principal_id_type() { git grep -nE 'principal_id: &str|\b(pg|principal|own_principal): &str' -- "$SRC" "${TESTS[@]}"; }
+rule_principal_id_type() { git grep -nE 'principal_id: &str|(^|[^A-Za-z0-9_])(pg|principal|own_principal): &str' -- "$SRC" "${TESTS[@]}"; }
 # The field of `PrincipalGenesis` is private and nothing outside
 # `rs/cyphr/src/state.rs` builds one as a tuple. Tests count here: the
 # frame's grep names tests, and a tuple construction in a test is the
@@ -179,24 +157,24 @@ rule_pg_private() {
 }
 rule_in_memory_state() { git grep -nE 'Mutex<HashMap<PrincipalGenesis, Vec<Retained>>>|struct Revoked\(HashMap|struct Resyncs\(HashMap' -- rs/cyphr-storage/src; }
 
-# Node P. Each is one grep over rs/cyphr/src that must print nothing.
+# Each is one grep over rs/cyphr/src that must print nothing.
 # Every hash is labelled; a bare digest is refused, never matched to a
 # family by its width.
 rule_labelled_digests() { git grep -nE 'alg_of_width|width\(a\) == czd|of_thumbprint|HASH_ALGS.*find_map' -- "$SRC" "${TESTS[@]}"; }
 # Decided cuts and the two `Cutoff` helpers only `timeline` calls.
 rule_core_cuts() { git grep -nE 'fn into_transactions|fn to_cad|pub fn runs_past|pub fn end_of_period_from' -- rs/cyphr/src; }
-# F13: `commit_tx` is a field, not `last().unwrap()`; and the genesis
+# `commit_tx` is a field, not `last().unwrap()`; and the genesis
 # guard `DuplicatePrincipal` made dead.
 rule_no_panic_sites() { git grep -nE '\.last\(\)\.unwrap\(\)' -- rs/cyphr/src/commit.rs; git grep -n 'already established' -- rs/cyphr/src/principal/genesis.rs; }
 
-# P1a: the shape of a commit (a mutation transaction, one `typ` per
+# The shape of a commit (a mutation transaction, one `typ` per
 # transaction, one `arrow` coz alone and last) is tested in one place,
 # `replay::commit_shape`. `commit.rs` held a second `MissingCommit` check, in
 # `Commit::new` and in `finalize`; `commit_shape` is the first and the
 # commit path calls it.
 rule_commit_shape() { git grep -nE 'Error::MissingCommit' -- rs/cyphr/src/commit.rs; }
 
-# Node V. No caller loads every principal at once: the two whole-set loads
+# No caller loads every principal at once: the two whole-set loads
 # (the gossip round, `commit_counts`) page through `principals_after`, and
 # `list_principals` leaves the `Indexer`. The conformance suite is the one
 # place the history of the old method may stay named.
@@ -235,7 +213,7 @@ rule_engine_first_default() {
 # library and the engine; each pattern is a definition or a type that must
 # not return. (`PeerEntry` was the optional-`pg` branch of the configuration.)
 rule_deleted_copies() {
-  git grep -nE 'fn (head_is_bound|tip_matches_report|check_equivocation|receipt_signature_verifies|abandoned|latest_now)\b|PeerEntry|PullPeer' \
+  git grep -nE 'fn (head_is_bound|tip_matches_report|check_equivocation|receipt_signature_verifies|abandoned|latest_now)([^A-Za-z0-9_]|$)|PeerEntry|PullPeer' \
     -- rs/cyphr-server/src rs/cyphr-cli/src
 }
 
@@ -249,7 +227,7 @@ rule_dead_names() {
   git grep -n 'max_clock_skew' -- "$SRC"
 }
 
-# ST. The names of the deleted hand-built tree code stay deleted: the
+# The names of the deleted hand-built tree code stay deleted: the
 # positional tree type `EpochTree` and the flat root, cell-fold and
 # derive-everything functions. This checks those names only; that no other
 # tree has been written is for review.
@@ -274,7 +252,7 @@ while [ $# -gt 0 ]; do
 done
 [ $SELF_TEST -eq 1 ] && self_test
 [ ${#sel[@]} -eq 0 ] && sel=("${RULES[@]}")
-if [ $list -eq 1 ]; then sed -n '/^# Which node/,/^#   no-panic-sites/p' "$0"; exit 0; fi
+if [ $list -eq 1 ]; then printf '%s\n' "${RULES[@]//_/-}"; exit 0; fi
 
 fail=0
 for r in "${sel[@]}"; do
