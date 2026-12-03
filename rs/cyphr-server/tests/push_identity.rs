@@ -123,9 +123,7 @@ async fn push_refuses_genesis_under_wellformed_wrong_id_attestor() {
 /// and the entry's `tmb` untouched.
 fn substitute_sidecar_pub(body: &str, new_pub_b64: &str) -> String {
     let mut req: serde_json::Value = serde_json::from_str(body).expect("push body json");
-    let raw =
-        Base64UrlUnpadded::decode_vec(req["txs"][0][0].as_str().expect("blob str")).expect("b64");
-    let coz: serde_json::Value = serde_json::from_slice(&raw).expect("blob json");
+    let coz = req["txs"][0][0].clone();
     assert_eq!(
         coz["pay"]["typ"], "cyphr.me/cyphr/key/create",
         "premise: transaction 0 is the key/create"

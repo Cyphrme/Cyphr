@@ -33,7 +33,7 @@ use serde_json::Value;
 
 use crate::error::Error;
 use crate::key::Key;
-use crate::parsed_coz::{CozHeader, compute_czd, typ, verify_signed};
+use crate::parsed_coz::{CozHeader, compute_czd, parse_pay, typ, verify_signed};
 use crate::principal::{Arrival, Principal, PrincipalState};
 use crate::state::{HashAlg, PrincipalRoot, TaggedDigest, hash_alg_from_str};
 use crate::transaction_root::TransactionRoot;
@@ -138,9 +138,9 @@ impl KeyEntry {
     }
 }
 
-/// One coz of a stored bundle, decoded and canonicalized: the signed pay
-/// bytes (keys sorted, the form the signature covers), the signature and
-/// its digest.
+/// One coz of a stored bundle, decoded: the pay bytes exactly as received
+/// (the bytes the signature covers, member order included), the signature
+/// and its digest.
 #[derive(Debug, Clone)]
 pub struct StoredCoz {
     pay: Value,
@@ -153,35 +153,33 @@ pub struct StoredCoz {
 }
 
 impl StoredCoz {
-    /// A coz from its `pay` and signature bytes.
+    /// A coz from its `pay` bytes, exactly as received, and signature
+    /// bytes. The bytes are neither re-ordered nor re-serialized: the
+    /// signature and the `czd` cover them as written (Coz, SPEC 20.2).
     ///
     /// # Errors
     ///
-    /// [`WireError::Header`] when the pay fails the core's header parse;
+    /// [`WireError::Header`] when the pay is not JSON, repeats a member
+    /// name or fails the core's header parse;
     /// [`WireError::Protocol`]: [`Error::MalformedPayload`] for a pay with
     /// no `alg`, [`Error::UnknownAlg`] for one the algorithm table does not
     /// hold.
-    pub fn new(pay: &Value, sig: Vec<u8>) -> Result<Self, WireError> {
-        let mut pay = pay.clone();
-        canonicalize(&mut pay);
+    pub fn new(pay_json: &[u8], sig: Vec<u8>) -> Result<Self, WireError> {
+        let pay = parse_pay(pay_json).map_err(WireError::Header)?;
         let header = CozHeader::parse(&pay).map_err(WireError::Header)?;
         let alg = pay
             .get("alg")
             .and_then(Value::as_str)
             .ok_or(WireError::Protocol(Error::MalformedPayload))?
             .to_string();
-        // A `Value` always serializes; `MalformedPayload` names the
-        // impossible case without a panic.
-        let pay_json =
-            serde_json::to_vec(&pay).map_err(|_| WireError::Header(Error::MalformedPayload))?;
         let hash_alg = hash_alg_from_str(&alg).map_err(WireError::Protocol)?;
         // Every algorithm in the table has a coz digest; a `None` here is a
         // table row coz cannot compute, named rather than defaulted.
-        let czd = compute_czd(&pay_json, &sig, &alg)
+        let czd = compute_czd(pay_json, &sig, &alg)
             .ok_or_else(|| WireError::Protocol(Error::UnsupportedAlgorithm(alg.clone())))?;
         Ok(Self {
             pay,
-            pay_json,
+            pay_json: pay_json.to_vec(),
             sig,
             alg,
             hash_alg,
@@ -190,31 +188,53 @@ impl StoredCoz {
         })
     }
 
-    /// A coz from its stored wire form, `{pay, sig}` JSON with `sig` in
-    /// base64url. Key material is never read from a coz: it travels in the
-    /// bundle's `keys` (SPEC 4.6.2).
+    /// A coz from its wire form, the SPEC 4.6.2 object `{"pay": {...},
+    /// "sig": "<base64url>"[, "czd": "<base64url>"]}`. The pay is read as
+    /// the text received. A stated `czd` is checked against the one
+    /// recomputed; an absent one is computed. Key material is never read
+    /// from a coz: it travels in the bundle's `keys` (SPEC 4.6.2).
     ///
     /// # Errors
     ///
-    /// A [`WireError`] naming what is malformed.
+    /// A [`WireError`] naming what is malformed; [`WireError::Protocol`]:
+    /// [`Error::CzdMismatch`] for a stated `czd` that is not the coz's.
     pub fn from_wire(blob: &[u8]) -> Result<Self, WireError> {
-        let value: Value = serde_json::from_slice(blob).map_err(|_| WireError::NotJson)?;
-        let pay = value.get("pay").ok_or(WireError::MissingPay)?;
-        let sig = value
-            .get("sig")
+        #[derive(serde::Deserialize)]
+        struct Members<'a> {
+            #[serde(borrow)]
+            pay: Option<&'a serde_json::value::RawValue>,
+            sig: Option<Value>,
+            czd: Option<Value>,
+        }
+        // Coz refuses a repeated member in `coz` as in `pay` (README, "All JSON
+        // fields must be unique"); a derive reads only the known names.
+        if let Err(Error::DuplicatePayMember) = parse_pay(blob) {
+            return Err(WireError::Header(Error::DuplicatePayMember));
+        }
+        let members: Members<'_> = serde_json::from_slice(blob).map_err(|_| WireError::NotJson)?;
+        let pay = members.pay.ok_or(WireError::MissingPay)?;
+        let sig = members
+            .sig
+            .as_ref()
             .and_then(Value::as_str)
             .and_then(|s| Base64UrlUnpadded::decode_vec(s).ok())
             .ok_or(WireError::BadSig)?;
-        Self::new(pay, sig)
+        let coz = Self::new(pay.get().as_bytes(), sig)?;
+        if let Some(stated) = members.czd
+            && stated.as_str() != Some(coz.czd.to_b64().as_str())
+        {
+            return Err(WireError::Protocol(Error::CzdMismatch));
+        }
+        Ok(coz)
     }
 
-    /// The canonical pay.
+    /// The pay, parsed for reading its members.
     #[must_use]
     pub fn pay(&self) -> &Value {
         &self.pay
     }
 
-    /// The canonical pay bytes the signature covers.
+    /// The pay bytes as received, which the signature covers.
     #[must_use]
     pub fn pay_json(&self) -> &[u8] {
         &self.pay_json
@@ -304,8 +324,10 @@ pub fn canonical_pay(pay: &mut Value) -> Result<Vec<u8>, Error> {
 /// what a push sends, a patch entry serves and the storage engine keeps.
 ///
 /// Serializes as `{"txs": [[coz, ...], ...], "keys": [...], "actions":
-/// [coz, ...]}`, each coz a base64url string of its JSON (the transport
-/// form a coz has on every route), `keys` and `actions` omitted when empty.
+/// [coz, ...]}`, each coz the object SPEC 4.6.2 names (`{"pay": {...},
+/// "sig": "..."[, "czd": "..."]}`) written as the bytes held, `keys` and
+/// `actions` omitted when empty. A coz of any other JSON type is refused on
+/// decode: there is one wire form of a coz.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WireBundle {
     /// Data actions recorded before the transactions.
@@ -317,28 +339,84 @@ pub struct WireBundle {
     pub keys: Vec<KeyEntry>,
 }
 
-/// The JSON shape of [`WireBundle`].
+type RawCoz = Box<serde_json::value::RawValue>;
+
+/// The JSON shape of [`WireBundle`]. A coz is kept as the text received,
+/// so its pay's member order and spelling survive the decode.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct WireBundleJson {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    txs: Vec<Vec<String>>,
+    txs: Vec<Vec<RawCoz>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keys: Vec<KeyEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    actions: Vec<String>,
+    actions: Vec<RawCoz>,
+}
+
+/// The wire form of a list of cozies held as bytes: each the SPEC 4.6.2
+/// object written as the bytes held. For `#[serde(with = ...)]` on a field
+/// that carries cozies outside a [`WireBundle`], so there is one wire form.
+pub mod coz_list {
+    use super::{RawCoz, coz_bytes, coz_raw};
+
+    /// Write each coz as the object it is.
+    ///
+    /// # Errors
+    ///
+    /// A coz that is not JSON.
+    pub fn serialize<S: serde::Serializer>(
+        cozies: &[Vec<u8>],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        use serde::Serialize;
+        cozies
+            .iter()
+            .map(|b| coz_raw::<S::Error>(b))
+            .collect::<Result<Vec<RawCoz>, _>>()?
+            .serialize(serializer)
+    }
+
+    /// Read each coz as the bytes received; any JSON type but an object is
+    /// refused.
+    ///
+    /// # Errors
+    ///
+    /// A list holding a value that is not a JSON object.
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Vec<u8>>, D::Error> {
+        use serde::Deserialize;
+        Vec::<RawCoz>::deserialize(deserializer)?
+            .iter()
+            .map(coz_bytes)
+            .collect()
+    }
+}
+
+fn coz_raw<E: serde::ser::Error>(bytes: &[u8]) -> Result<RawCoz, E> {
+    serde_json::from_slice(bytes).map_err(|e| E::custom(format!("coz is not JSON: {e}")))
+}
+
+fn coz_bytes<E: serde::de::Error>(raw: &RawCoz) -> Result<Vec<u8>, E> {
+    let text = raw.get();
+    if text.starts_with('{') {
+        Ok(text.as_bytes().to_vec())
+    } else {
+        Err(E::custom("coz is not a JSON object"))
+    }
 }
 
 impl serde::Serialize for WireBundle {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let encode = |b: &Vec<u8>| Base64UrlUnpadded::encode_string(b);
+        let encode = |b: &Vec<u8>| coz_raw::<S::Error>(b);
         WireBundleJson {
             txs: self
                 .txs
                 .iter()
                 .map(|tx| tx.iter().map(encode).collect())
-                .collect(),
+                .collect::<Result<_, _>>()?,
             keys: self.keys.clone(),
-            actions: self.actions.iter().map(encode).collect(),
+            actions: self.actions.iter().map(encode).collect::<Result<_, _>>()?,
         }
         .serialize(serializer)
     }
@@ -347,10 +425,7 @@ impl serde::Serialize for WireBundle {
 impl<'de> serde::Deserialize<'de> for WireBundle {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let json = WireBundleJson::deserialize(deserializer)?;
-        let decode = |s: &String| {
-            Base64UrlUnpadded::decode_vec(s)
-                .map_err(|_| serde::de::Error::custom("coz is not base64url"))
-        };
+        let decode = coz_bytes::<D::Error>;
         Ok(Self {
             txs: json
                 .txs

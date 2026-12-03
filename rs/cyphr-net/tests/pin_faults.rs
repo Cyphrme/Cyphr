@@ -131,7 +131,7 @@ async fn a_hint_that_does_not_derive_the_principal_is_a_genesis_mismatch() {
 /// Turns red if it is reported as `NotSignedByIt`, or the refusal is lost.
 #[tokio::test]
 async fn a_chain_that_does_not_replay_is_refused_by_name() {
-    let garbage = serde_json::json!([{ "sequence": 0, "txs": [["bm90LWpzb24"]], "keys": [] }]);
+    let garbage = serde_json::json!([{ "sequence": 0, "txs": [[{ "not": "a coz" }]], "keys": [] }]);
     let err = pinned_as(Tamper::OwnPatch(body(1, garbage))).await;
     match &err {
         PinError::ChainRefused { url, source } => {

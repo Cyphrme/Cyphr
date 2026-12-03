@@ -103,7 +103,9 @@ succeed, so the rejection can only be the rule) where it knows of one.
 #### [rv-coz-wellformed]
 
 A coz that omits `tmb`, `now` or `typ` is rejected as `MalformedPayload`, and
-one that omits `alg` is rejected as `AlgMismatch`. A rejected coz leaves the
+one that omits `alg` is rejected as `AlgMismatch`. A pay that repeats a member
+name is rejected as `DuplicatePayMember`, never read as its last value. A
+rejected coz leaves the
 principal's state untouched. A `key/create` whose `id` is a non-canonical
 base64url spelling of the new key's thumbprint is rejected, so one key has one
 spelling.
@@ -583,7 +585,9 @@ revealed, and that public key must hash to the signed `id`. A `key/create` with
 no revealed key is refused, and the thumbprint does not become active. A
 revealed key whose thumbprint differs from the signed `id` is refused with
 `MalformedPayload`, and `Key::new` refuses a thumbprint that is not the
-thumbprint of its public key with `TmbMismatch`.
+thumbprint of its public key with `TmbMismatch`. Public key bytes that are not
+a key of the algorithm (wrong length, off the curve, a small-order Ed25519
+point) never become a `Key`: `InvalidPublicKey`.
 
 ```claim
 kind: requirement
@@ -779,6 +783,8 @@ paths have no row; its source gives the reason for each.
 | `TimestampFuture`        | `rv-timestamp-future`      |
 | `KeyRevoked`             | `rv-key-active-gate`       |
 | `MalformedPayload`       | `rv-coz-wellformed`        |
+| `DuplicatePayMember`     | `rv-coz-wellformed`        |
+| `InvalidPublicKey`       | `rv-key-material`          |
 | `TmbMismatch`            | `rv-key-material`          |
 | `AlgMismatch`            | `rv-alg-alignment`         |
 | `CzdMismatch`            | `rv-alg-alignment`         |

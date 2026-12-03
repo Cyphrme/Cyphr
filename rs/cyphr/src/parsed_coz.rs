@@ -117,15 +117,17 @@ pub mod typ {
 
     /// Returns true if `typ` is exactly `suffix` (SPEC §7.3: with the
     /// protocol itself as authority) or `<authority>/<suffix>` for a
-    /// non-empty authority. The suffix must start at a path-segment
-    /// boundary, or a foreign segment that merely ends in the suffix text
-    /// would classify.
+    /// non-empty authority that is a single path unit (SPEC `auth`: "the
+    /// first path unit"). The suffix must start at a path-segment boundary,
+    /// or a foreign segment that merely ends in the suffix text would
+    /// classify, and an authority of several units is not read as a core
+    /// authority followed by more path.
     pub fn has_suffix(typ: &str, suffix: &str) -> bool {
         typ == suffix
             || typ
                 .strip_suffix(suffix)
                 .and_then(|authority| authority.strip_suffix('/'))
-                .is_some_and(|authority| !authority.is_empty())
+                .is_some_and(|authority| !authority.is_empty() && !authority.contains('/'))
     }
 }
 
@@ -557,6 +559,93 @@ pub struct CozHeader {
     pub now: i64,
 }
 
+/// Parse `pay_json` as JSON, refusing a repeated member name at any depth
+/// (the Coz README: "duplicate fields must result in an error"). A reader
+/// that keeps the last of two `typ` members would run a different coz than
+/// one that keeps the first, under the one signature.
+///
+/// # Errors
+///
+/// - `MalformedPayload`: `pay_json` is not JSON
+/// - `DuplicatePayMember`: an object repeats a member name
+pub fn parse_pay(pay_json: &[u8]) -> Result<serde_json::Value> {
+    let pay: serde_json::Value =
+        serde_json::from_slice(pay_json).map_err(|_| Error::MalformedPayload)?;
+    // The text parsed as JSON, so the only way the scan can fail is a
+    // repeated member name.
+    serde_json::from_slice::<NoDuplicates>(pay_json).map_err(|_| Error::DuplicatePayMember)?;
+    Ok(pay)
+}
+
+/// A scan that fails on an object with a repeated member name and
+/// otherwise reads nothing.
+struct NoDuplicates;
+
+impl<'de> serde::Deserialize<'de> for NoDuplicates {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        deserializer.deserialize_any(NoDuplicatesVisitor)?;
+        Ok(Self)
+    }
+}
+
+struct NoDuplicatesVisitor;
+
+impl<'de> serde::de::Visitor<'de> for NoDuplicatesVisitor {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JSON with no repeated member name")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_str<E>(self, _: &str) -> std::result::Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+        self,
+        mut seq: A,
+    ) -> std::result::Result<(), A::Error> {
+        while seq.next_element::<NoDuplicates>()?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<(), A::Error> {
+        let mut seen = std::collections::HashSet::new();
+        while let Some(name) = map.next_key::<String>()? {
+            if !seen.insert(name) {
+                return Err(serde::de::Error::custom("duplicate member"));
+            }
+            map.next_value::<NoDuplicates>()?;
+        }
+        Ok(())
+    }
+}
+
 impl CozHeader {
     /// Parse `typ`/`tmb`/`now` from a coz's `pay` JSON value, without
     /// requiring the signer's [`Key`] or any other prerequisite
@@ -666,6 +755,7 @@ pub fn compute_cad(pay_json: &[u8], alg: &str) -> Option<coz::Cad> {
 /// # Errors
 ///
 /// - `MalformedPayload`: `pay` is not a JSON object, has no `alg`, or its `tmb` is not base64url
+/// - `DuplicatePayMember`: `pay` repeats a member name
 /// - `AlgMismatch`: `pay.alg` differs from `key.alg`
 /// - `UnknownKey`: `pay.tmb` is absent or differs from `key.tmb`
 /// - `InvalidSignature`: the signature does not verify
@@ -673,8 +763,7 @@ pub fn compute_cad(pay_json: &[u8], alg: &str) -> Option<coz::Cad> {
 pub fn verify_signed(pay_json: &[u8], sig: &[u8], key: &Key) -> Result<Czd> {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
-    let pay: serde_json::Value =
-        serde_json::from_slice(pay_json).map_err(|_| Error::MalformedPayload)?;
+    let pay = parse_pay(pay_json)?;
     // SPEC 2.3.1: `alg` is a required field, so its absence is a malformed
     // payload; a present `alg` naming another algorithm is a mismatch.
     if pay

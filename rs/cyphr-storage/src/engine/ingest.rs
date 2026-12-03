@@ -145,55 +145,58 @@ pub(crate) enum Built<'p, T: cyphr::eml::Storage> {
 /// applications to add members, so extras are tolerated on the wire but
 /// never stored; `cad`/`czd` are recalculatable, so a present value is
 /// recomputed and a mismatch refused (and the value dropped, as any
-/// consumer can recompute it).
+/// consumer can recompute it). The pay is kept as the bytes received: the
+/// signature covers them as written, so they are never re-ordered.
 ///
 /// One signed coz therefore has one blob address, and a stored wire blob
 /// cannot be shaped like anything else the engine stores.
 pub(super) fn canonical_coz(blob: &[u8], i: usize) -> Result<Vec<u8>, EngineError> {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    use serde_json::value::RawValue;
 
     let bad = |why: String| EngineError::MalformedBlob(format!("blob {i}: {why}"));
-    let value: serde_json::Value = serde_json::from_slice(blob).map_err(|e| bad(e.to_string()))?;
-    let serde_json::Value::Object(members) = value else {
-        return Err(bad("not a JSON object".into()));
-    };
-    let mut pay = members
+    let members: std::collections::HashMap<String, &RawValue> =
+        serde_json::from_slice(blob).map_err(|e| bad(e.to_string()))?;
+    // A map keeps the last of a repeated member; Coz refuses it.
+    if let Err(e) = cyphr::parsed_coz::parse_pay(blob) {
+        return Err(bad(e.to_string()));
+    }
+    let pay = members
         .get("pay")
-        .cloned()
-        .ok_or_else(|| bad("missing 'pay'".into()))?;
+        .ok_or_else(|| bad("missing 'pay'".into()))?
+        .get();
     let sig = members
         .get("sig")
-        .and_then(|s| s.as_str())
+        .and_then(|s| serde_json::from_str::<String>(s.get()).ok())
         .ok_or_else(|| bad("missing 'sig'".into()))?;
-    cyphr::replay::canonicalize(&mut pay);
 
-    let present = |name: &str| -> Result<Option<&str>, EngineError> {
+    let present = |name: &str| -> Result<Option<String>, EngineError> {
         members
             .get(name)
             .map(|v| {
-                v.as_str()
-                    .ok_or_else(|| bad(format!("'{name}' is not a string")))
+                serde_json::from_str::<String>(v.get())
+                    .map_err(|_| bad(format!("'{name}' is not a string")))
             })
             .transpose()
     };
     let (cad, czd) = (present("cad")?, present("czd")?);
     if cad.is_some() || czd.is_some() {
-        let alg = pay
+        let alg = serde_json::from_str::<serde_json::Value>(pay)
+            .map_err(|e| bad(e.to_string()))?
             .get("alg")
-            .and_then(|a| a.as_str())
+            .and_then(|a| a.as_str().map(str::to_owned))
             .ok_or_else(|| bad("missing 'alg' in pay".into()))?;
-        let pay_bytes = serde_json::to_vec(&pay).map_err(|e| bad(format!("pay serialize: {e}")))?;
         let sig_bytes =
-            Base64UrlUnpadded::decode_vec(sig).map_err(|_| bad("invalid sig base64".into()))?;
+            Base64UrlUnpadded::decode_vec(&sig).map_err(|_| bad("invalid sig base64".into()))?;
         if let Some(claimed) = cad {
-            let recomputed = cyphr::parsed_coz::compute_cad(&pay_bytes, alg)
+            let recomputed = cyphr::parsed_coz::compute_cad(pay.as_bytes(), &alg)
                 .ok_or_else(|| bad("cad computation failed".into()))?;
             if claimed != recomputed.to_b64() {
                 return Err(bad("'cad' does not match the pay".into()));
             }
         }
         if let Some(claimed) = czd {
-            let czd = cyphr::parsed_coz::compute_czd(&pay_bytes, &sig_bytes, alg)
+            let czd = cyphr::parsed_coz::compute_czd(pay.as_bytes(), &sig_bytes, &alg)
                 .ok_or_else(|| bad("czd computation failed".into()))?;
             if claimed != czd.to_b64() {
                 return Err(bad("'czd' does not match the pay and sig".into()));
@@ -201,12 +204,8 @@ pub(super) fn canonical_coz(blob: &[u8], i: usize) -> Result<Vec<u8>, EngineErro
         }
     }
 
-    let mut canonical = serde_json::Map::new();
-    canonical.insert("pay".into(), pay);
-    canonical.insert("sig".into(), sig.into());
-    let mut canonical = serde_json::Value::Object(canonical);
-    cyphr::replay::canonicalize(&mut canonical);
-    serde_json::to_vec(&canonical).map_err(|e| bad(format!("serialize: {e}")))
+    let sig = serde_json::to_string(&sig).map_err(|e| bad(format!("serialize: {e}")))?;
+    Ok(format!(r#"{{"pay":{pay},"sig":{sig}}}"#).into_bytes())
 }
 
 /// A pushed bundle in the form the engine verifies and stores: each coz

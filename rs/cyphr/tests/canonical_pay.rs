@@ -32,8 +32,11 @@ fn reversed(v: &Value) -> Value {
 }
 
 proptest! {
+    /// The signing helper emits one byte string for any member order of the
+    /// pay it is given. Only the signer's choice: a verifier hashes the
+    /// received bytes, whatever their order (`exact_pay_bytes.rs`).
     #[test]
-    fn the_bytes_do_not_depend_on_member_order(v in pay()) {
+    fn the_signers_bytes_do_not_depend_on_member_order(v in pay()) {
         let (mut a, mut b) = (v.clone(), reversed(&v));
         prop_assert_eq!(canonical_pay(&mut a).ok(), canonical_pay(&mut b).ok());
     }

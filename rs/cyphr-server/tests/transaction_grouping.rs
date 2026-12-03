@@ -94,13 +94,13 @@ async fn author(p: &mut Principal, txs: &[Vec<Coz<'_>>], closer: &str) -> Result
 }
 
 /// The SPEC 4.6.2 wire form of `commit`, written out by hand: `txs` as a
-/// list of transactions of base64url cozies, `keys` the keys introduced.
+/// list of transactions of coz objects, `keys` the keys introduced.
 fn wire(commit: &Commit) -> Value {
-    let txs: Vec<Vec<String>> = commit
+    let txs: Vec<Vec<Value>> = commit
         .transactions()
         .map(|tx| {
             tx.0.iter()
-                .map(|c| b64(&serde_json::to_vec(c.raw()).expect("coz")))
+                .map(|c| serde_json::to_value(c.raw()).expect("coz"))
                 .collect()
         })
         .collect();
@@ -444,17 +444,11 @@ async fn mixed_typ_transaction_is_refused_by_push_and_import() {
     );
 
     let line = |bundle: &Value| {
-        let decode = |c: &Value| {
-            serde_json::from_slice::<Value>(
-                &Base64UrlUnpadded::decode_vec(c.as_str().unwrap()).unwrap(),
-            )
-            .unwrap()
-        };
         let txs: Vec<Vec<Value>> = bundle["txs"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|tx| tx.as_array().unwrap().iter().map(decode).collect())
+            .map(|tx| tx.as_array().unwrap().clone())
             .collect();
         serde_json::from_value::<cyphr_storage::CommitEntry>(json!({
             "v": 2, "txs": txs, "keys": bundle["keys"],

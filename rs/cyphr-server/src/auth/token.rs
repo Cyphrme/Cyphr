@@ -160,7 +160,9 @@ impl ServerIdentity {
         now: i64,
         ttl_secs: i64,
     ) -> Option<String> {
-        let tmb = coz::Alg::Ed25519.compute_thumbprint(&[7u8; 32])?;
+        // A login key must be a valid key: one derived from a fixed seed.
+        let login_pub = coz::Alg::Ed25519.derive_public_key(&[7u8; 32])?;
+        let tmb = coz::Alg::Ed25519.compute_thumbprint(&login_pub)?;
         self.issue_login_token(pg, &tmb, perms, now, ttl_secs, None)
     }
 
@@ -450,8 +452,8 @@ mod tests {
             r#""tmb":"aaMiqIXTeW8wfSkKY_ME3BDBAfz5t-qPLabapQ1TQfNzUFPOEp4_4KTGYRUHVbe18MOVsXusLb0qAWmmoV3Yvw","#,
             r#""typ":"cyphr.me/user/login/bearer/create","pg":"SHA-256:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA","#,
             r#""exp":1700000900,"perms":["read","write"],"#,
-            r#""ltmb":"OzD0J6wdMqmN0aWu42RcWFRp1DzYJeQW8KYvXdrsLOrNV8Pva_ZpjrNtvsdqWsFL_zpZUDutAiTu4W5OdIL44A"},"#,
-            r#""sig":"TliTebO2uvDiBJHYkDz2y11fPvsimeuCTa-psekNdbgfDm-Cg-KVHdehGhPjpi1NwXDrWU_rtHMfocZ1yYzYBg"}"#,
+            r#""ltmb":"YY6vjQa71uTnqFCv-Lq0woxc5jcZjt9Fz8bqd8mm4RCbe3Cx-ouNB5kX5fxHBB8xpFZAUwWD7LIik5mfPCZP1A"},"#,
+            r#""sig":"0tWkgHx2CIuFxkvtV3GiQR29qK4I-JCq5z-Ms2FL-1gOCchsvrHfvSvmHGIEgSFuBhLnqtrLb-XW1FOklLBZBQ"}"#,
         );
 
         assert_eq!(token, GOLDEN);

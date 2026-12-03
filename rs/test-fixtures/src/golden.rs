@@ -1789,6 +1789,9 @@ impl<'a> Generator<'a> {
         pre: Option<&str>,
         test_name: &str,
     ) -> Result<Vec<u8>, Error> {
+        if let Some(pay) = &action.pay {
+            return Ok(pay.clone().into_bytes());
+        }
         let signer = self.resolve_key(&action.signer)?;
         let signer_tmb = signer.compute_tmb_b64()?;
 
@@ -1827,6 +1830,41 @@ impl<'a> Generator<'a> {
 
         // Resolve signer for signing
         let signer = self.resolve_key(&action.signer)?;
+
+        if let Some(sig) = &action.sig {
+            // Signed elsewhere: carried as stated, its czd checked.
+            let sig_bytes = Base64UrlUnpadded::decode_vec(sig).map_err(|e| Error::Generation {
+                name: test_name.to_string(),
+                reason: format!("invalid sig base64: {}", e),
+            })?;
+            let czd = cyphr::parsed_coz::compute_czd(&pay_json, &sig_bytes, &signer.alg)
+                .ok_or_else(|| Error::UnsupportedAlgorithm {
+                    alg: signer.alg.clone(),
+                })?;
+            let czd_b64 = czd.to_b64();
+            if action.czd.as_ref().is_some_and(|want| *want != czd_b64) {
+                return Err(Error::Generation {
+                    name: test_name.to_string(),
+                    reason: format!("verbatim coz has czd {czd_b64}, not the stated one"),
+                });
+            }
+            let coz = GoldenCoz {
+                pay: RawValue::from_string(String::from_utf8(pay_json).map_err(|e| {
+                    Error::Generation {
+                        name: test_name.to_string(),
+                        reason: format!("verbatim pay is not UTF-8: {e}"),
+                    }
+                })?)
+                .map_err(|e| Error::Generation {
+                    name: test_name.to_string(),
+                    reason: format!("verbatim pay is not JSON: {e}"),
+                })?,
+                sig: sig.clone(),
+                czd: czd_b64,
+                key: None,
+            };
+            return Ok((coz, sig_bytes, czd));
+        }
 
         // Get private and public key bytes
         let prv = signer
@@ -2025,6 +2063,9 @@ impl<'a> Generator<'a> {
         // typ (coz/action type)
         fields.insert("typ".to_string(), Value::String(cz.typ.clone()));
 
+        if cz.reversed {
+            fields.reverse();
+        }
         serde_json::to_value(&fields).map_err(|e| Error::Signing {
             message: format!("failed to build pay value: {}", e),
         })

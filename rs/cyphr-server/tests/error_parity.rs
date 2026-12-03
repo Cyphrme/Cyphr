@@ -41,12 +41,10 @@ async fn refusals(
         &build_second_commit_push_body(&pool, &id, 1_700_000_100, 1_700_000_200).await,
     )
     .expect("push body");
-    let first = Base64UrlUnpadded::decode_vec(body["txs"][0][0].as_str().expect("blob"))
-        .expect("base64url");
-    let mut coz: serde_json::Value = serde_json::from_slice(&first).expect("coz json");
+    let mut coz = body["txs"][0][0].clone();
     defect(coz["pay"].as_object_mut().expect("pay"));
     let defective = serde_json::to_vec(&coz).expect("json");
-    body["txs"][0][0] = Base64UrlUnpadded::encode_string(&defective).into();
+    body["txs"][0][0] = coz.clone();
 
     let replayed = StoredCoz::from_wire(&defective);
     let (status, reply) = post_json(app, "/push", body.to_string()).await;

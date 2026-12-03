@@ -840,3 +840,44 @@ async fn a_flipped_signature_byte_fails_the_naked_revoke_vector() {
         "the loader accepted a vector whose naked revoke has a flipped signature"
     );
 }
+
+/// The SPEC 20.2 message is carried verbatim: its czd is the SPEC's and its
+/// pay text, in written member order, is the one the signature covers.
+#[test]
+fn the_corpus_holds_the_spec_message_verbatim() {
+    let path = golden_dir().join("actions/spec_20_2_message_exact_bytes.json");
+    let text = std::fs::read_to_string(&path).expect("the spec message vector");
+    let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let action = v["commits"]
+        .as_array()
+        .expect("commits")
+        .iter()
+        .find_map(|c| c["actions"].get(0))
+        .expect("a commit line holds the action");
+    assert_eq!(
+        v["digests"][0], "xrYMu87EXes58PnEACcDW1t0jF2ez4FCN-njTF0MHNo",
+        "the vector's czd is not the SPEC's"
+    );
+    let pay: &str = &serde_json::to_string(&action["pay"]).expect("pay");
+    assert_eq!(
+        pay,
+        r#"{"msg":"Coz is a cryptographic JSON messaging specification.","alg":"ES256","now":1623132000,"tmb":"U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg","typ":"cyphr.me/msg/create"}"#
+    );
+}
+
+/// The corpus holds a commit whose pays are written out of key order (the
+/// signature covers that order), so no implementation may sort them.
+#[test]
+fn the_corpus_holds_a_commit_of_key_unsorted_pays() {
+    let path = golden_dir().join("edge_cases/commit_of_key_unsorted_pays.json");
+    let text = std::fs::read_to_string(&path).expect("the unsorted vector");
+    let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let unsorted = v["commits"][1]["txs"][0][0]["pay"]
+        .as_object()
+        .expect("pay")
+        .keys()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|w| w[0] > w[1]);
+    assert!(unsorted, "the vector holds no key-unsorted pay");
+}

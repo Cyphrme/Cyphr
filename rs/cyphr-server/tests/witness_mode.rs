@@ -931,19 +931,12 @@ async fn sync_recovers_after_unverifiable_entry() {
                 return body;
             };
 
-            // Corrupt the first blob's signature: decode the blob, flip the
-            // sig's leading character to a DIFFERENT base64url character, and
-            // re-encode. Everything about the entry still decodes and parses;
-            // only the cryptographic check can reject it.
+            // Corrupt the first coz's signature: flip the sig's leading
+            // character to a DIFFERENT base64url character. Everything about
+            // the entry still decodes and parses; only the cryptographic
+            // check can reject it.
             let mut bad = genuine.clone();
-            let blob_b64 = bad["txs"][0][0]
-                .as_str()
-                .expect("genuine entry blob is a base64 string")
-                .to_string();
-            let blob =
-                Base64UrlUnpadded::decode_vec(&blob_b64).expect("genuine entry blob decodes");
-            let mut coz: serde_json::Value =
-                serde_json::from_slice(&blob).expect("genuine entry blob is coz JSON");
+            let coz = &mut bad["txs"][0][0];
             let mut sig = coz["sig"]
                 .as_str()
                 .expect("genuine coz carries a sig")
@@ -951,8 +944,6 @@ async fn sync_recovers_after_unverifiable_entry() {
             let flipped = if sig.starts_with('A') { "B" } else { "A" };
             sig.replace_range(0..1, flipped);
             coz["sig"] = sig.into();
-            bad["txs"][0][0] =
-                Base64UrlUnpadded::encode_string(&serde_json::to_vec(&coz).unwrap()).into();
 
             entries.insert(0, bad);
             body
@@ -1420,7 +1411,7 @@ async fn decoy_top_entry_withholding_rejected() {
                             "commit_id": e["commit_id"].clone(),
                             "sequence": e["sequence"].clone(),
                             "pr": e["pr"].clone(),
-                            "txs": [[Base64UrlUnpadded::encode_string(b"{}")]],
+                            "txs": [[{}]],
                         });
                     }
                 }
@@ -2197,14 +2188,10 @@ async fn sync_converges_and_refuses_tampered_or_missigned() {
                 .as_array_mut()
                 .expect("authority serves entries");
             for entry in entries {
-                let blob = Base64UrlUnpadded::decode_vec(entry["txs"][0][0].as_str().unwrap())
-                    .expect("entry blob decodes");
-                let mut coz: serde_json::Value = serde_json::from_slice(&blob).unwrap();
+                let coz = &mut entry["txs"][0][0];
                 let sig = coz["sig"].as_str().unwrap().to_string();
                 let flipped = if sig.starts_with('A') { "B" } else { "A" };
                 coz["sig"] = format!("{flipped}{}", &sig[1..]).into();
-                entry["txs"][0][0] =
-                    Base64UrlUnpadded::encode_string(&serde_json::to_vec(&coz).unwrap()).into();
             }
             body
         }),

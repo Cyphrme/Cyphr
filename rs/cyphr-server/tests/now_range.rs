@@ -204,18 +204,12 @@ fn retimed(pool: &test_fixtures::Pool, body: &str, now: i64) -> String {
         .expect("txs array")
         .iter_mut()
         .flat_map(|tx| tx.as_array_mut().expect("a transaction"));
-    for blob in cozies {
-        let raw =
-            Base64UrlUnpadded::decode_vec(blob.as_str().expect("blob string")).expect("blob b64");
-        let mut coz: serde_json::Value = serde_json::from_slice(&raw).expect("blob is JSON");
+    for coz in cozies {
         coz["pay"]["now"] = serde_json::json!(now);
         coz["pay"].as_object_mut().expect("pay object").sort_keys();
         let pay = serde_json::to_vec(&coz["pay"]).expect("serialize pay");
         let (sig, _cad) = coz::sign_json(&pay, &golden.alg, &prv, &pubb).expect("sign");
         coz["sig"] = serde_json::json!(Base64UrlUnpadded::encode_string(&sig));
-        *blob = serde_json::Value::String(Base64UrlUnpadded::encode_string(
-            &serde_json::to_vec(&coz).expect("serialize coz"),
-        ));
     }
     json.to_string()
 }

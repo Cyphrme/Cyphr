@@ -19,8 +19,8 @@ fn hash_alg_strategy() -> impl Strategy<Value = HashAlg> {
 fn key_strategy() -> impl Strategy<Value = Key> {
     (
         prop_oneof![
-            Just(("ES256", 64usize)),
-            Just(("ES384", 96usize)),
+            Just(("ES256", 32usize)),
+            Just(("ES384", 48usize)),
             Just(("Ed25519", 32usize)),
         ],
         prop::collection::vec(any::<u8>(), 96),
@@ -28,9 +28,15 @@ fn key_strategy() -> impl Strategy<Value = Key> {
         any::<bool>(), // true = active, false = revoked
     )
         .prop_map(|((alg, pub_len), mut pub_key, first_seen, active)| {
+            // A private scalar below every curve order (leading byte 1), so
+            // the public key derived from it is a valid key.
             pub_key.truncate(pub_len);
+            pub_key[0] = 1;
+            let pub_key = coz::Alg::from_str(alg)
+                .and_then(|a| a.derive_public_key(&pub_key))
+                .expect("a valid scalar");
             let key = Key::from_pub_key(alg, pub_key)
-                .expect("any bytes of the right length thumbprint")
+                .expect("a derived public key is a key")
                 .with_first_seen(first_seen);
             if active {
                 key

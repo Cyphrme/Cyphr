@@ -303,16 +303,7 @@ async fn fork_evidence_is_served_and_verified_offline() {
         EvidenceFailure::PreMismatch
     ));
     let mut tampered = item.clone();
-    let blob = tampered["b"]["txs"][0][0]
-        .as_str()
-        .expect("blob")
-        .to_owned();
-    let mut raw: serde_json::Value =
-        serde_json::from_slice(&Base64UrlUnpadded::decode_vec(&blob).expect("b64")).expect("json");
-    raw["pay"]["now"] = serde_json::json!(NOW + 99);
-    tampered["b"]["txs"][0][0] = serde_json::json!(Base64UrlUnpadded::encode_string(
-        &serde_json::to_vec(&raw).expect("blob"),
-    ));
+    tampered["b"]["txs"][0][0]["pay"]["now"] = serde_json::json!(NOW + 99);
     assert!(matches!(
         refused(&tampered, &pr.id, &held).await,
         EvidenceFailure::CommitRefused { which: "b", .. }
@@ -352,14 +343,10 @@ async fn fork_evidence_is_served_and_verified_offline() {
         "a commit at the bound is still an item (refused later, by replay)"
     );
 
-    // The order of a pay's members on the wire is not signed: the signature
-    // is over the canonical pay, so a re-ordered blob verifies the same.
+    // The order of a pay's members on the wire is signed: a re-ordered pay
+    // is other bytes than the signer made, so the commit is refused.
     let mut reordered = item.clone();
-    let reorder = |b: &serde_json::Value| {
-        let v: serde_json::Value = serde_json::from_slice(
-            &Base64UrlUnpadded::decode_vec(b.as_str().expect("blob")).expect("b64"),
-        )
-        .expect("json");
+    let reorder = |v: &serde_json::Value| {
         let pay = v["pay"].as_object().expect("pay");
         let backwards: Vec<String> = pay
             .iter()
@@ -373,7 +360,7 @@ async fn fork_evidence_is_served_and_verified_offline() {
             v.get("keys")
                 .map_or(String::new(), |k| format!(",\"keys\":{k}"))
         );
-        serde_json::json!(Base64UrlUnpadded::encode_string(text.as_bytes()))
+        serde_json::from_str::<serde_json::Value>(&text).expect("json")
     };
     let txs: Vec<serde_json::Value> = item["a"]["txs"]
         .as_array()
@@ -382,9 +369,13 @@ async fn fork_evidence_is_served_and_verified_offline() {
         .map(|tx| tx.as_array().expect("tx").iter().map(reorder).collect())
         .collect();
     reordered["a"]["txs"] = serde_json::json!(txs);
-    verify_principal_fork(&reordered, &pr.id, pr.genesis().await, &held)
-        .await
-        .expect("member order on the wire is not part of what is signed");
+    assert!(
+        matches!(
+            refused(&reordered, &pr.id, &held).await,
+            EvidenceFailure::CommitRefused { which: "a", .. }
+        ),
+        "a pay with its members re-ordered must not verify as the signed pay"
+    );
 
     let (status, _) = get_json(app.clone(), "/evidence?pg=probe").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "a malformed id");

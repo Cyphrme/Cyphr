@@ -31,19 +31,10 @@ fn json_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// A golden commit line as a wire bundle: each coz object becomes the
-/// base64url of its JSON, the transport form.
+/// A golden commit line as a wire bundle: its cozies are the SPEC 4.6.2
+/// objects already.
 fn bundle_of(line: &serde_json::Value) -> WireBundle {
-    let enc = |coz: &serde_json::Value| {
-        Base64UrlUnpadded::encode_string(&serde_json::to_vec(coz).expect("coz json"))
-    };
-    let txs: Vec<Vec<String>> = line["txs"]
-        .as_array()
-        .expect("txs")
-        .iter()
-        .map(|tx| tx.as_array().expect("tx").iter().map(enc).collect())
-        .collect();
-    serde_json::from_value(serde_json::json!({ "txs": txs })).expect("a wire bundle")
+    serde_json::from_value(serde_json::json!({ "txs": line["txs"] })).expect("a wire bundle")
 }
 
 /// Catches a commit id that is not the commit's own TR: over every golden

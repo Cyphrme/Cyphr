@@ -159,9 +159,7 @@ async fn s6_no_http_response_carries_private_key_material() {
     ];
     for entry in patch["payload"]["entries"].as_array().expect("entries") {
         for blob in &common::wire_cozies(entry) {
-            let raw = Base64UrlUnpadded::decode_vec(blob.as_str().expect("blob string"))
-                .expect("blob base64url");
-            surfaces.push(String::from_utf8_lossy(&raw).into_owned());
+            surfaces.push(blob.to_string());
         }
     }
     assert!(surfaces.len() > 4, "premise: the patch carried blobs");

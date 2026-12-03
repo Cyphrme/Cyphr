@@ -280,7 +280,11 @@ async fn refused_bundle_writes_nothing() {
         .await
         .expect("commit finalizes");
     let stored = |vc: &cyphr::parsed_coz::VerifiedCoz| {
-        StoredCoz::new(&vc.raw().pay, vc.raw().sig.clone()).expect("stored coz")
+        StoredCoz::new(
+            &serde_json::to_vec(&vc.raw().pay).expect("pay"),
+            vc.raw().sig.clone(),
+        )
+        .expect("stored coz")
     };
     let mut txs: Vec<Vec<StoredCoz>> = commit
         .transactions()
@@ -296,7 +300,6 @@ async fn refused_bundle_writes_nothing() {
 
     let (bpay, mut bsig, _) = sign(golden, key_create(golden, key_b, T + 1));
     bsig[0] ^= 0x01;
-    let bpay: serde_json::Value = serde_json::from_slice(&bpay).expect("pay json");
     let closing = txs.pop().expect("commit/create");
     txs.push(vec![StoredCoz::new(&bpay, bsig).expect("stored coz")]);
     txs.push(closing);

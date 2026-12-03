@@ -105,15 +105,11 @@ fn import_of_an_altered_bundle_is_refused_and_stores_nothing() {
 
     let mut doc: Value =
         serde_json::from_slice(&std::fs::read(&file).expect("read")).expect("json");
-    // Flip a character inside the last commit's signed bytes.
-    let coz = doc["chains"][0]["commits"][1]["txs"][0][0]
-        .as_str()
-        .expect("coz")
-        .to_owned();
-    let mut bytes = coz.into_bytes();
-    let at = bytes.len() / 2;
-    bytes[at] = if bytes[at] == b'A' { b'B' } else { b'A' };
-    doc["chains"][0]["commits"][1]["txs"][0][0] = String::from_utf8(bytes).expect("utf8").into();
+    // Flip a character of the last commit's signature.
+    let sig = &mut doc["chains"][0]["commits"][1]["txs"][0][0]["sig"];
+    let mut bytes = sig.as_str().expect("sig").to_owned().into_bytes();
+    bytes[0] = if bytes[0] == b'A' { b'B' } else { b'A' };
+    *sig = String::from_utf8(bytes).expect("utf8").into();
     std::fs::write(&file, serde_json::to_vec(&doc).expect("ser")).expect("write");
 
     let carol = User::new();

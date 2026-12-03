@@ -117,16 +117,12 @@ fn with_forged_manifest(body: &str, forge: &Forge) -> String {
         .unwrap()
         .last_mut()
         .unwrap();
-    let mut coz: serde_json::Value =
-        serde_json::from_slice(&Base64UrlUnpadded::decode_vec(last.as_str().unwrap()).unwrap())
-            .unwrap();
-    let obj = coz.as_object_mut().unwrap();
+    let obj = last.as_object_mut().unwrap();
     obj.insert("kind".into(), MANIFEST_KIND.into());
     obj.insert(
         "commit".into(),
         serde_json::to_value(forge.commit()).unwrap(),
     );
-    *last = Base64UrlUnpadded::encode_string(&serde_json::to_vec(&coz).unwrap()).into();
     v.to_string()
 }
 
@@ -217,7 +213,7 @@ impl World {
             build_genesis_push_body_with(&self.pool, "alice", "carol", &attacker, 1_700_000_001)
                 .await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let raw = Base64UrlUnpadded::decode_vec(v["txs"][0][0].as_str().unwrap()).unwrap();
+        let raw = serde_json::to_vec(&v["txs"][0][0]).unwrap();
         Blake3Hash::from_bytes(*blake3::hash(&raw).as_bytes())
     }
 
