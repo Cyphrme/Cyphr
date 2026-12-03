@@ -54,7 +54,11 @@ fn payload_form(h: &History, commits: &[Vec<String>]) -> Vec<u8> {
     let mut all = vec![h.genesis.clone()];
     all.extend_from_slice(commits);
     let mut body: Value = serde_json::from_slice(&patch_body(&all)).expect("patch json");
-    body["payload"]["actions"] = h.actions.iter().map(|a| json!({ "blobs": [a] })).collect();
+    body["payload"]["actions"] = h
+        .actions
+        .iter()
+        .map(|a| json!({ "blobs": [blob_object(a)] }))
+        .collect();
     serde_json::to_vec(&body).expect("json")
 }
 
@@ -191,7 +195,7 @@ async fn a_rewritten_served_action_is_a_fork() {
     let tip = held.held_tip().expect("tip");
 
     let mut body: Value = serde_json::from_slice(&payload_form(&h, &h.commits)).expect("json");
-    body["payload"]["actions"] = json!([{ "blobs": [rewrite] }]);
+    body["payload"]["actions"] = json!([{ "blobs": [blob_object(&rewrite)] }]);
     pipe.serve(serde_json::to_vec(&body).expect("json"));
     let forked = held.follow(&pipe).await;
     assert!(
