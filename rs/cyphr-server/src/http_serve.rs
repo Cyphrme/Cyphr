@@ -384,9 +384,16 @@ mod tests {
     /// exchange deadline, long before the idle timeout (120 s here), and the
     /// response is not delivered whole. Turns red if the limit bounds only the
     /// handler, so a dripping reader keeps the connection.
+    ///
+    /// The verdict does not depend on how fast a host's kernel reports the
+    /// cut: the client drips for a window several times the limit plus its
+    /// grace, then reads flat out. A server that has cut the connection has
+    /// nothing past its socket buffers left to send; one that has not
+    /// delivers all of `BIG`.
     /// End-to-end scenario: yes (a real listener and a real socket).
     #[tokio::test]
     async fn a_client_that_drips_its_read_is_cut_off_at_the_deadline() {
+        let window = Duration::from_secs(8);
         let addr = start(limits(1, 16)).await;
         let socket = tokio::net::TcpSocket::new_v4().expect("socket");
         socket.set_recv_buffer_size(4096).expect("rcvbuf");
@@ -397,25 +404,25 @@ mod tests {
             .expect("request");
         let started = StdInstant::now();
         let mut received = 0usize;
-        let mut buf = [0u8; 1024];
-        loop {
-            match client.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut ended = false;
+        while started.elapsed() < window {
+            match client.read(&mut buf[..1024]).await {
+                Ok(0) | Err(_) => {
+                    ended = true;
+                    break;
+                },
                 Ok(n) => received += n,
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
-            assert!(
-                started.elapsed() < Duration::from_secs(15),
-                "still connected after {:?}",
-                started.elapsed()
-            );
+        }
+        while !ended {
+            match client.read(&mut buf).await {
+                Ok(0) | Err(_) => ended = true,
+                Ok(n) => received += n,
+            }
         }
         assert!(received < BIG, "the response was delivered whole");
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "cut off late: {:?}",
-            started.elapsed()
-        );
     }
 
     /// Claim: an exchange the service starts, with no socket read to arm it
