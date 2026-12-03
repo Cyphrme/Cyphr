@@ -157,6 +157,10 @@ pub(super) fn canonical_coz(blob: &[u8], i: usize) -> Result<Vec<u8>, EngineErro
     let bad = |why: String| EngineError::MalformedBlob(format!("blob {i}: {why}"));
     let members: std::collections::HashMap<String, &RawValue> =
         serde_json::from_slice(blob).map_err(|e| bad(e.to_string()))?;
+    // A map keeps the last of a repeated member; Coz refuses it.
+    if let Err(e) = cyphr::parsed_coz::parse_pay(blob) {
+        return Err(bad(e.to_string()));
+    }
     let pay = members
         .get("pay")
         .ok_or_else(|| bad("missing 'pay'".into()))?

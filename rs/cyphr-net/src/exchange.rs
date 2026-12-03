@@ -12,7 +12,6 @@
 //! exporter is a mirror, as any peer is, and a file is no peer to pin, so
 //! it makes no claim a verdict could rest on.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
 use serde::{Deserialize, Serialize};
@@ -45,22 +44,18 @@ pub enum BundleError {
 /// place among the commits.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BundleActions {
-    /// The signed actions, base64url.
-    pub blobs: Vec<String>,
+    /// The signed actions, each the SPEC 4.6.2 coz object.
+    #[serde(with = "cyphr::replay::coz_list")]
+    pub blobs: Vec<Vec<u8>>,
 }
 
 impl BundleActions {
     /// The blobs decoded, as a patch's action bundle carries them.
     pub(crate) fn decoded(&self) -> Result<Vec<Vec<u8>>, EntryDefect> {
-        let blobs = self
-            .blobs
-            .iter()
-            .map(|b| Base64UrlUnpadded::decode_vec(b).map_err(|_| EntryDefect::BadBlobEncoding))
-            .collect::<Result<Vec<_>, _>>()?;
-        if blobs.is_empty() {
+        if self.blobs.is_empty() {
             return Err(EntryDefect::EmptyBlobs);
         }
-        Ok(blobs)
+        Ok(self.blobs.clone())
     }
 }
 
@@ -97,11 +92,7 @@ impl ExchangeBundle {
         for bundle in record.bundles_since(0) {
             if bundle.txs.is_empty() && !bundle.actions.is_empty() {
                 own.actions.push(BundleActions {
-                    blobs: bundle
-                        .actions
-                        .iter()
-                        .map(|b| Base64UrlUnpadded::encode_string(b))
-                        .collect(),
+                    blobs: bundle.actions.clone(),
                 });
             } else {
                 own.commits.push(bundle.clone());

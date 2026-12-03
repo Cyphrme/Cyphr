@@ -746,7 +746,7 @@ async fn a_served_action_its_history_no_longer_authorizes_is_ignored() {
 
     let mut body: serde_json::Value =
         serde_json::from_slice(&peer.patch(&[c1, revoke])).expect("patch json");
-    body["payload"]["actions"] = serde_json::json!([{ "blobs": [action] }]);
+    body["payload"]["actions"] = serde_json::json!([{ "blobs": [blob_object(&action)] }]);
     let pipe = Pipe::new(serde_json::to_vec(&body).expect("json"));
     let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
     held.follow(&pipe)
@@ -807,7 +807,7 @@ async fn an_action_before_a_freeze_or_delete_follows() {
 
         let mut body: serde_json::Value =
             serde_json::from_slice(&peer.patch(&[closing])).expect("patch json");
-        body["payload"]["actions"] = serde_json::json!([{ "blobs": [action] }]);
+        body["payload"]["actions"] = serde_json::json!([{ "blobs": [blob_object(&action)] }]);
         let pipe = Pipe::new(serde_json::to_vec(&body).expect("json"));
         let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
         held.follow(&pipe)

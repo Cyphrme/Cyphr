@@ -268,20 +268,14 @@ pub struct PatchBranchResponse {
 /// One action-only bundle in a patch response.
 #[derive(Debug, Serialize)]
 pub struct PatchActionsResponse {
-    /// Raw coz blobs as base64url strings.
-    pub blobs: Vec<String>,
+    /// The coz objects (SPEC 4.6.2), as received.
+    #[serde(serialize_with = "cyphr::replay::coz_list::serialize")]
+    pub blobs: Vec<Vec<u8>>,
 }
 
 impl PatchActionsResponse {
     fn of(a: cyphr_storage::engine::PatchActions) -> Self {
-        use coz::base64ct::{Base64UrlUnpadded, Encoding};
-        Self {
-            blobs: a
-                .blobs
-                .iter()
-                .map(|b| Base64UrlUnpadded::encode_string(b))
-                .collect(),
-        }
+        Self { blobs: a.blobs }
     }
 }
 

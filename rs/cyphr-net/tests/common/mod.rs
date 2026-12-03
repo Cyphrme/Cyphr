@@ -256,6 +256,12 @@ impl Chain<'_> {
     }
 }
 
+/// A base64url blob as the coz object it holds, the form an action bundle's
+/// `blobs` carry (SPEC 4.6.2).
+pub fn blob_object(blob: &str) -> serde_json::Value {
+    serde_json::from_slice(&Base64UrlUnpadded::decode_vec(blob).expect("b64")).expect("coz json")
+}
+
 /// One entry's cozies, from base64url blobs, as the bundle `/patch` serves
 /// (SPEC 4.6.2, each coz an object): its data actions, each transaction coz
 /// a transaction of its own, and every `key` member moved to the entry's

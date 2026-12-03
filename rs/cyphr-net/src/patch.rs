@@ -18,7 +18,6 @@
 
 use std::fmt::Write as _;
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
 use serde::{Deserialize, Serialize};
@@ -73,8 +72,8 @@ pub enum EntryDefect {
     /// The entry carries no `txs` array, or an action bundle no `blobs`
     /// array.
     NoBlobsArray,
-    /// A blob is not a base64url string, or the entry is not a bundle of
-    /// the SPEC 4.6.2 shape.
+    /// A coz is not a JSON object, or the entry is not a bundle of the
+    /// SPEC 4.6.2 shape.
     BadBlobEncoding,
     /// The entry decodes to no coz.
     EmptyBlobs,
@@ -470,16 +469,10 @@ fn decode_bundle(entry: &Value) -> Result<WireBundle, EntryDefect> {
 fn decode_blobs(entry: &Value) -> Result<Vec<Vec<u8>>, EntryDefect> {
     let blobs = entry
         .get("blobs")
-        .and_then(Value::as_array)
+        .filter(|b| b.is_array())
         .ok_or(EntryDefect::NoBlobsArray)?;
-    let decoded = blobs
-        .iter()
-        .map(|b| {
-            b.as_str()
-                .and_then(|s| Base64UrlUnpadded::decode_vec(s).ok())
-                .ok_or(EntryDefect::BadBlobEncoding)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let decoded = cyphr::replay::coz_list::deserialize(blobs)
+        .map_err(|_: serde_json::Error| EntryDefect::BadBlobEncoding)?;
     if decoded.is_empty() {
         return Err(EntryDefect::EmptyBlobs);
     }

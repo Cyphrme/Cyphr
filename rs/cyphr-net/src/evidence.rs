@@ -162,7 +162,7 @@ fn commit_blobs(commit: Option<&Value>) -> Result<WireBundle, EvidenceFailure> {
         .filter(|c| c.get("txs").is_some_and(Value::is_array))
         .ok_or(EvidenceFailure::Malformed("commit has no txs array"))?;
     let bundle = WireBundle::deserialize(commit)
-        .map_err(|_| EvidenceFailure::Malformed("commit is not a bundle of base64url cozies"))?;
+        .map_err(|_| EvidenceFailure::Malformed("commit is not a bundle of coz objects"))?;
     let count = bundle.cozies().count();
     if count == 0 || count > MAX_COMMIT_BLOBS {
         return Err(EvidenceFailure::Malformed("commit blob count out of range"));

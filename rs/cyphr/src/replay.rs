@@ -206,6 +206,11 @@ impl StoredCoz {
             sig: Option<Value>,
             czd: Option<Value>,
         }
+        // Coz refuses a repeated member in `coz` as in `pay` (README, "All JSON
+        // fields must be unique"); a derive reads only the known names.
+        if let Err(Error::DuplicatePayMember) = parse_pay(blob) {
+            return Err(WireError::Header(Error::DuplicatePayMember));
+        }
         let members: Members<'_> = serde_json::from_slice(blob).map_err(|_| WireError::NotJson)?;
         let pay = members.pay.ok_or(WireError::MissingPay)?;
         let sig = members
@@ -348,12 +353,62 @@ struct WireBundleJson {
     actions: Vec<RawCoz>,
 }
 
+/// The wire form of a list of cozies held as bytes: each the SPEC 4.6.2
+/// object written as the bytes held. For `#[serde(with = ...)]` on a field
+/// that carries cozies outside a [`WireBundle`], so there is one wire form.
+pub mod coz_list {
+    use super::{RawCoz, coz_bytes, coz_raw};
+
+    /// Write each coz as the object it is.
+    ///
+    /// # Errors
+    ///
+    /// A coz that is not JSON.
+    pub fn serialize<S: serde::Serializer>(
+        cozies: &[Vec<u8>],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        use serde::Serialize;
+        cozies
+            .iter()
+            .map(|b| coz_raw::<S::Error>(b))
+            .collect::<Result<Vec<RawCoz>, _>>()?
+            .serialize(serializer)
+    }
+
+    /// Read each coz as the bytes received; any JSON type but an object is
+    /// refused.
+    ///
+    /// # Errors
+    ///
+    /// A list holding a value that is not a JSON object.
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Vec<u8>>, D::Error> {
+        use serde::Deserialize;
+        Vec::<RawCoz>::deserialize(deserializer)?
+            .iter()
+            .map(coz_bytes)
+            .collect()
+    }
+}
+
+fn coz_raw<E: serde::ser::Error>(bytes: &[u8]) -> Result<RawCoz, E> {
+    serde_json::from_slice(bytes).map_err(|e| E::custom(format!("coz is not JSON: {e}")))
+}
+
+fn coz_bytes<E: serde::de::Error>(raw: &RawCoz) -> Result<Vec<u8>, E> {
+    let text = raw.get();
+    if text.starts_with('{') {
+        Ok(text.as_bytes().to_vec())
+    } else {
+        Err(E::custom("coz is not a JSON object"))
+    }
+}
+
 impl serde::Serialize for WireBundle {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let encode = |b: &Vec<u8>| -> Result<RawCoz, S::Error> {
-            serde_json::from_slice(b)
-                .map_err(|e| serde::ser::Error::custom(format!("coz is not JSON: {e}")))
-        };
+        let encode = |b: &Vec<u8>| coz_raw::<S::Error>(b);
         WireBundleJson {
             txs: self
                 .txs
@@ -370,14 +425,7 @@ impl serde::Serialize for WireBundle {
 impl<'de> serde::Deserialize<'de> for WireBundle {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let json = WireBundleJson::deserialize(deserializer)?;
-        let decode = |raw: &RawCoz| {
-            let text = raw.get();
-            if text.starts_with('{') {
-                Ok(text.as_bytes().to_vec())
-            } else {
-                Err(serde::de::Error::custom("coz is not a JSON object"))
-            }
-        };
+        let decode = coz_bytes::<D::Error>;
         Ok(Self {
             txs: json
                 .txs

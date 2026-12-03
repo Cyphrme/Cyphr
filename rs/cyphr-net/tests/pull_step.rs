@@ -191,7 +191,10 @@ impl Connector for Fake {
                 let actions: Vec<Value> = self
                     .actions
                     .iter()
-                    .map(|blobs| json!({ "blobs": blobs }))
+                    .map(|blobs| {
+                        let objects: Vec<Value> = blobs.iter().map(|b| blob_object(b)).collect();
+                        json!({ "blobs": objects })
+                    })
                     .collect();
                 Self::envelope(&json!({ "entries": entries, "actions": actions }))
             },

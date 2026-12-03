@@ -574,8 +574,7 @@ fn fetch_refuses_an_action_by_a_never_held_key() {
     .expect("action");
     let (a, id, peer, _real) = world_serving(true, |chain| {
         let mut body: Value = serde_json::from_slice(&patch_with(chain, false)).expect("patch");
-        body["payload"]["actions"] =
-            serde_json::json!([{"blobs": [Base64UrlUnpadded::encode_string(&action)]}]);
+        body["payload"]["actions"] = serde_json::json!([{"blobs": [serde_json::from_slice::<Value>(&action).expect("action json")]}]);
         serde_json::to_vec(&body).expect("body")
     });
     let r = a.peer_cmd("fetch", &id, &peer.url);
