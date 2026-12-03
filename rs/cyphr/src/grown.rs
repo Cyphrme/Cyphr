@@ -289,78 +289,110 @@ fn merged<'a, K: Ord + 'a, V: 'a>(
     })
 }
 
-// Unit tests: a `Grown` is a cost structure whose reads must not depend on
-// how its content is split between the settled and the added part, and no
-// scenario can observe the split.
+// Why unit tests: `Grown` is crate-internal, and the properties are about its
+// cost (segment count, items copied), which no signed scenario can observe.
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
-    /// Reads answer the same before and after the additions settle, and
-    /// what was settled is kept by the next settle.
-    #[test]
-    fn a_vec_reads_the_same_whether_or_not_it_is_settled() {
-        let mut v = Grown::from_vec(vec![1, 2]);
-        v.push(3);
-        let before: Vec<_> = v.iter().copied().collect();
-        assert_eq!((v.len(), v.is_empty()), (3, false));
-        assert!(Grown::<Vec<u8>>::default().is_empty());
-        v.settle();
-        v.push(4);
-        v.settle();
-        assert_eq!(before, [1, 2, 3]);
-        assert_eq!(v.iter().copied().collect::<Vec<_>>(), [1, 2, 3, 4]);
-        assert_eq!((v.len(), v.last()), (4, Some(&4)));
-        assert_eq!((v.get(1), v.get(3), v.get(4)), (Some(&2), Some(&4), None));
+    /// One step on one of several states that share history: add, settle, or
+    /// fork a state into a new one.
+    #[derive(Debug, Clone)]
+    enum Op {
+        Add(u8, u8),
+        Settle,
+        Fork,
     }
 
-    #[test]
-    fn a_set_holds_every_member_whether_or_not_it_is_settled() {
-        let mut s = Grown::<BTreeSet<u8>>::default();
-        s.insert(1);
-        s.settle();
-        s.insert(2);
-        assert!(s.contains(&1) && s.contains(&2));
-        assert_eq!(s.iter().count(), 2);
-        s.settle();
-        assert!(s.contains(&1) && s.contains(&2) && !s.contains(&3));
+    fn ops() -> impl Strategy<Value = Vec<(usize, Op)>> {
+        let op = prop_oneof![
+            (0u8..24, any::<u8>()).prop_map(|(k, v)| Op::Add(k, v)),
+            Just(Op::Settle),
+            Just(Op::Fork),
+        ];
+        prop::collection::vec((0usize..6, op), 0..60)
     }
 
-    /// A map reads in key order across both parts, holds a key once, and
-    /// keeps what it settled.
-    #[test]
-    fn a_map_reads_in_key_order_across_both_parts() {
-        let mut m = Grown::<BTreeMap<u8, char>>::default();
-        m.insert(2, 'b');
-        m.insert(4, 'd');
-        m.settle();
-        m.insert(1, 'a');
-        m.insert(3, 'c');
-        m.insert(2, 'x');
-        let read =
-            |m: &Grown<BTreeMap<u8, char>>| m.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>();
-        let expected = [(1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')];
-        assert_eq!(read(&m), expected);
-        assert_eq!(m.iter_from(&3).map(|(k, _)| *k).collect::<Vec<_>>(), [3, 4]);
-        assert_eq!((m.len(), m.is_empty()), (4, false));
-        assert!(m.contains_key(&1) && m.contains_key(&4) && !m.contains_key(&5));
-        assert!(Grown::<BTreeMap<u8, u8>>::default().is_empty());
-        m.settle();
-        assert_eq!(read(&m), expected);
-        assert_eq!(m.len(), 4);
-    }
-
-    /// A copy shares the settled part: settling the copy leaves the
-    /// original as it was.
-    #[test]
-    fn settling_a_copy_leaves_the_original_alone() {
-        let mut original = Grown::from_vec(vec![1]);
-        let mut copy = original.clone();
-        copy.push(2);
-        copy.settle();
-        assert_eq!(original.iter().count(), 1);
-        original.push(9);
-        assert_eq!(copy.iter().copied().collect::<Vec<_>>(), [1, 2]);
+    proptest! {
+        /// A `Grown` reads as the plain collection it stands for, whatever
+        /// its split between settled and added parts and whoever shares its
+        /// segments: a vec in push order, a set with every member, a map in
+        /// key order with a key held once (the settled value wins), and a
+        /// settle or an addition to one state never shows in another. Turns
+        /// red if a read skips a part, a settle drops or reorders what it
+        /// folds, or a copy's settle writes through a shared segment.
+        #[test]
+        fn reads_match_the_plain_collection_across_settles_and_forks(ops in ops()) {
+            // Each state with the plain collection it must read as; the map
+            // model keeps which keys are settled, since those never rewrite.
+            let mut vecs = vec![(Grown::<Vec<u8>>::default(), Vec::<u8>::new())];
+            let mut sets = vec![(Grown::<BTreeSet<u8>>::default(), BTreeSet::<u8>::new())];
+            let mut maps = vec![(
+                Grown::<BTreeMap<u8, u8>>::default(),
+                (BTreeMap::<u8, u8>::new(), BTreeMap::<u8, u8>::new()),
+            )];
+            for (which, op) in ops {
+                let i = which % vecs.len();
+                match op {
+                    Op::Add(k, v) => {
+                        vecs[i].0.push(v);
+                        vecs[i].1.push(v);
+                        sets[i].0.insert(k);
+                        sets[i].1.insert(k);
+                        maps[i].0.insert(k, v);
+                        let (settled, added) = &mut maps[i].1;
+                        if !settled.contains_key(&k) {
+                            added.insert(k, v);
+                        }
+                    },
+                    Op::Settle => {
+                        vecs[i].0.settle();
+                        sets[i].0.settle();
+                        maps[i].0.settle();
+                        let (settled, added) = &mut maps[i].1;
+                        settled.append(added);
+                    },
+                    Op::Fork => {
+                        let (v, s, m) = (vecs[i].clone(), sets[i].clone(), maps[i].clone());
+                        vecs.push(v);
+                        sets.push(s);
+                        maps.push(m);
+                    },
+                }
+            }
+            for (g, plain) in &vecs {
+                prop_assert_eq!(g.iter().copied().collect::<Vec<_>>(), plain.clone());
+                prop_assert_eq!((g.len(), g.is_empty()), (plain.len(), plain.is_empty()));
+                prop_assert_eq!(g.last(), plain.last());
+                for at in 0..=plain.len() {
+                    prop_assert_eq!(g.get(at), plain.get(at));
+                }
+            }
+            for (g, plain) in &sets {
+                let mut read: Vec<_> = g.iter().copied().collect();
+                read.sort_unstable();
+                prop_assert_eq!(read, plain.iter().copied().collect::<Vec<_>>());
+                for k in 0..24u8 {
+                    prop_assert_eq!(g.contains(&k), plain.contains(&k));
+                }
+            }
+            for (g, (settled, added)) in &maps {
+                let mut plain = settled.clone();
+                plain.extend(added.iter().map(|(k, v)| (*k, *v)));
+                let read = g.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>();
+                prop_assert_eq!(read, plain.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>());
+                prop_assert_eq!((g.len(), g.is_empty()), (plain.len(), plain.is_empty()));
+                for from in 0..24u8 {
+                    prop_assert_eq!(g.contains_key(&from), plain.contains_key(&from));
+                    prop_assert_eq!(
+                        g.iter_from(&from).map(|(k, v)| (*k, *v)).collect::<Vec<_>>(),
+                        plain.range(from..).map(|(k, v)| (*k, *v)).collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
     }
 
     thread_local! {
