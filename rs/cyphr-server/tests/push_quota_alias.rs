@@ -194,7 +194,6 @@ proptest! {
     /// End-to-end: yes (`POST /push`). Turns red if any spelling reads its
     /// own count: that spelling keeps answering 201 past q.
     #[test]
-    #[ignore = "RED(quota-counts-the-principal-not-the-spelling): alias spellings read their own count and keep getting 201 past count_quota"]
     fn the_quota_counts_the_principal_whatever_the_spelling(
         quota in 2u64..=5,
         spelling_seq in proptest::collection::vec(0usize..4, 6..9),
@@ -227,7 +226,6 @@ proptest! {
     /// End-to-end: yes. Turns red if alternating spellings gets more
     /// acceptances than the single spelling.
     #[test]
-    #[ignore = "RED(quota-counts-the-principal-not-the-spelling): alternating spellings is accepted past the quota a single spelling is refused at"]
     fn alternating_spellings_match_a_single_spelling(
         quota in 2u64..=4,
         n in 5usize..8,
