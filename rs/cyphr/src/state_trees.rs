@@ -1,4 +1,4 @@
-//! The state trees of a principal, as eml keyed trees.
+//! The state trees of a principal, as canonical-kt (`ckt`) trees.
 //!
 //! Five components: the Key, Auth, State, Data and Principal trees. Cyphr
 //! decides what they hold: which components exist and how they nest, each
@@ -14,7 +14,9 @@
 //! - The tip of a principal also keeps the trees in the principal's own [`eml::Storage`], one
 //!   namespace per component ([`StateTrees`]). A commit stages its changes on them and writes them
 //!   in the same `Storage::apply` as the commit log's append (`NaryMerkleLog::commit_with`), so the
-//!   two are one write. Where the stored trees are not the state's, `Tree::rebuild` replaces them.
+//!   two are one write. A read that must see the staged changes goes through [`Batch::overlay`], a
+//!   view of the store with the staged batch laid over it, so nothing is written to answer it.
+//!   Where the stored trees are not the state's, `Tree::rebuild` replaces them.
 //!
 //! # Keys (SPEC 3.7: sort lexicographically unless an order is defined)
 //!
@@ -58,7 +60,7 @@ use crate::multihash::MultihashDigest;
 use crate::nonce::NonceLevel;
 use crate::state::{DataRoot, HashAlg, hash_bytes};
 
-/// A state-tree component: each holds one eml keyed tree.
+/// A state-tree component: each holds one `ckt` tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Component {
     /// KT: key thumbprints and KT nonces; its root is KR.
