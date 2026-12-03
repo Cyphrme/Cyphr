@@ -1,5 +1,5 @@
 //! A principal's state does not depend on whether a naked revoke arrived
-//! before a later commit or after every commit (U3: a state kept past a
+//! before a later commit or after every commit (a state kept past a
 //! revoke must be the one a replay of the same history builds, and a
 //! replay takes revokes in after the commits).
 //!

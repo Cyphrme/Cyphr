@@ -1,4 +1,4 @@
-//! SPEC conformance (SC1): every normative `must` / `must not` / `never` on
+//! SPEC conformance: every normative `must` / `must not` / `never` on
 //! the Levels 1-4 security path of SPEC.md (zami `be0663f`, sections 2-12,
 //! 15.2, 15.8) maps to a test that fails when it breaks. The map is
 //! `docs/architecture/spec-conformance.md`; this file holds the tests that
@@ -530,7 +530,7 @@ async fn s6_4_revoke_now_must_be_a_positive_bounded_integer() {
         .expect("control: now = T is accepted");
     // The in-range control sits at the verifier clock, not at 2^53 - 1: the
     // future-timestamp bound (SPEC 15.9) refuses that value as a message from
-    // the future, which the W1 tests pin separately.
+    // the future, which the `now` bound tests pin separately.
     revoke_outcome(|b| revoke_pay(b, unix_now(), json!(1)))
         .await
         .expect("control: now at the verifier clock is in range");
@@ -622,17 +622,17 @@ async fn s4_6_commit_coz_must_be_last_in_txs() {
 }
 
 // ============================================================================
-// archrev:A1 / A5 / A6 (core): finality, transaction typs, revoked keys
+// Finality, transaction typs, revoked keys
 // ============================================================================
 
-/// archrev:A1. Backs SPEC 4.3: a commit "is finalized with a commit
+/// Backs SPEC 4.3: a commit "is finalized with a commit
 /// transaction, `commit/create`, with the field `arrow`". Scenario: a
 /// `key/create` that carries an `arrow` field must not be accepted as a
 /// finalizer; before the fix the core treated any coz with an `arrow` as
 /// the commit transaction. Turns red if `arrow` on a non-`commit/create`
 /// typ is accepted. End to end: yes (public verify path).
 #[tokio::test]
-async fn archrev_a1_arrow_on_a_non_commit_create_coz_is_refused() {
+async fn an_arrow_on_a_non_commit_create_coz_is_refused() {
     let (mut p, a, _) = two_key_principal().await;
     let k3 = kp();
     let before = snapshot(&p);
@@ -650,14 +650,14 @@ async fn archrev_a1_arrow_on_a_non_commit_create_coz_is_refused() {
     assert_eq!(before, snapshot(&p), "a refused coz changed state");
 }
 
-/// archrev:A5. Backs SPEC 7.6 / 4.1: a transaction is applied through a
+/// Backs SPEC 7.6 / 4.1: a transaction is applied through a
 /// commit, a data action is recorded as an action; the two never mix.
 /// Scenario: recording a signed `key/create` as a data action must be
 /// refused, and the same coz must still apply as a transaction (before the
 /// fix it was recorded as an action, and the real transaction then failed
 /// as COZ_REUSE). End to end: yes (public action and commit APIs).
 #[tokio::test]
-async fn archrev_a5_transaction_typ_is_not_a_data_action() {
+async fn a_transaction_typ_is_not_a_data_action() {
     let (mut p, a, _) = two_key_principal().await;
     let k3 = kp();
     let before = snapshot(&p);
@@ -674,13 +674,13 @@ async fn archrev_a5_transaction_typ_is_not_a_data_action() {
     assert!(p.is_key_active(&k3.tmb));
 }
 
-/// archrev:A6. Backs SPEC 6.4: "a revoked key is never trusted again".
+/// Backs SPEC 6.4: "a revoked key is never trusted again".
 /// Scenario: a `Key` already marked revoked, offered through `key/create`,
 /// must be refused with `KeyRevoked`; before the fix it entered the key
 /// set, its algorithm left the active set, and the roots diverged. End to
 /// end: yes (public commit API).
 #[tokio::test]
-async fn archrev_a6_key_create_refuses_an_already_revoked_key() {
+async fn a_key_create_refuses_an_already_revoked_key() {
     let (mut p, a, _) = two_key_principal().await;
     let k3 = kp();
     let before = snapshot(&p);
@@ -700,11 +700,11 @@ async fn archrev_a6_key_create_refuses_an_already_revoked_key() {
     assert_eq!(before, snapshot(&p), "a refused key/create changed state");
 }
 
-/// archrev:A6. Backs SPEC 6.4 as above, for `key/replace`: it reaches the
+/// Backs SPEC 6.4 as above, for `key/replace`: it reaches the
 /// same key-set insert as `key/create`, and before the fix a pre-revoked
 /// key swapped in for the signer. End to end: yes (public commit API).
 #[tokio::test]
-async fn archrev_a6_key_replace_refuses_an_already_revoked_key() {
+async fn a_key_replace_refuses_an_already_revoked_key() {
     let (mut p, a, _) = two_key_principal().await;
     let k3 = kp();
     let before = snapshot(&p);
@@ -1209,9 +1209,9 @@ fn split_ref(r: &str) -> (&str, &str, Option<&str>) {
 /// in its file (a golden `[vector]` to a file under `tests/golden/`), and
 /// each row's disposition agrees with its tests' ignore state: `covered`
 /// rows name no ignored test; `red-existing` and `red-new` rows name an
-/// ignored `RED(..)` test (in another file / in this node's files);
-/// `not-testable` and `out-of-scope` rows name none. Every ignore in this
-/// node's files is `RED(..)` and is named by a row, and the summary counts
+/// ignored `RED(..)` test (in another file or this one);
+/// `not-testable` and `out-of-scope` rows name none. Every ignore in
+/// this file is `RED(..)` and is named by a row, and the summary counts
 /// equal the rows. Turns red if a row names a renamed or deleted test, a fix
 /// lands and un-ignores a test the map still calls red, or a red is
 /// ignored without a row.
@@ -1409,7 +1409,7 @@ async fn s7_6_transaction_coz_reuse_by_the_same_principal_is_rejected() {
 }
 
 // ----------------------------------------------------------------------------
-// N09 acceptance: typed COZ_REUSE, first inclusion authoritative, per-principal
+// Typed COZ_REUSE, first inclusion authoritative, per-principal
 // scope, and replay under another encoding or digest width of the same coz.
 // ----------------------------------------------------------------------------
 
@@ -1610,7 +1610,7 @@ fn unix_now() -> i64 {
 /// `key/create` dated a day ahead of the clock are applied; the same coz
 /// dated at the clock is the control. Turns red if a message far beyond the
 /// tolerance is accepted. The backdated side (a first message far in the past)
-/// is not tested: the whole corpus uses fixed 2023 timestamps (question Q10).
+/// is not tested: the whole corpus uses fixed 2023 timestamps (an open question).
 /// End to end: yes.
 #[tokio::test]
 async fn s15_9_future_dated_message_is_rejected_by_default() {
@@ -1660,7 +1660,7 @@ async fn s15_9_future_dated_message_is_rejected_by_default() {
 }
 
 // ============================================================================
-// W1: the `now` bound on every entry path
+// The `now` bound on every entry path
 // ============================================================================
 
 /// Apply the same `now` through both entry paths (a data action and a
@@ -2180,8 +2180,7 @@ async fn s3_1_last_key_ends_with_a_naked_revoke_and_a_dead_principal_records_no_
 /// not a blanket ban. The `id` is the tagged `<alg>:<b64ut>` form.
 /// Turns red if any width mismatch is accepted (a missing or one-sided
 /// length check, such as `len >= n` or a check on the label alone), or if a
-/// correct width is refused. RED: nonces are not implemented, so the
-/// control fails first (`MalformedPayload`). End to end: yes.
+/// correct width is refused. End to end: yes.
 // @docket: sc-l1673 :: scripts/docket-run sc-l1673
 // @docket: sc-l1674 :: scripts/docket-run sc-l1674
 #[tokio::test]

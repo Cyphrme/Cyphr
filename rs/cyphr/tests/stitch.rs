@@ -535,7 +535,7 @@ async fn commit_nonce_id(p: &mut Principal, by: &Kp, id: &str, now: i64) {
         .expect("commit");
 }
 
-/// F1's chain: Ed25519 genesis, a PR-level SHA-512 nonce `N` (the root of
+/// The re-partition forgery's chain: Ed25519 genesis, a PR-level SHA-512 nonce `N` (the root of
 /// a tree of two chosen fake leaves `l0`, `l1`), a replace to ES256, two
 /// data commits. The stitch at the replace (commit 2) opens `PR_1`, whose
 /// cells are `[SR, CR, N]`.
@@ -1730,7 +1730,7 @@ async fn planning_a_walk_does_not_scan_the_last_epoch() {
     }
 }
 
-// ---- security review: F1 (framing), roles, F3 and F4 (bounds) ----
+// ---- framing, roles and bounds ----
 
 /// Edit the child lists of stitch `i`'s opening.
 fn edit_lists(w: &mut Wire, i: usize, f: impl FnOnce(&mut Lists)) {
@@ -1740,7 +1740,7 @@ fn edit_lists(w: &mut Wire, i: usize, f: impl FnOnce(&mut Lists)) {
     o["pt_children"] = lists_json(&l);
 }
 
-// F1, the cell re-partition forgery: the PT fold concatenates the cells'
+// The cell re-partition forgery: the PT fold concatenates the cells'
 // variants with no framing, so `[SR, CR, N]` and `[SR||CR, N, ""]` fold to
 // the same PR. The forged stitch reads N as `CR_1[SHA-512]`; N is the root
 // of two leaves the forger chose, so it forges membership at index 0 of a
@@ -2042,9 +2042,9 @@ async fn an_opened_pr_that_differs_from_a_pin_is_refused() {
     assert!(refused_at_parse_or_fold(&r), "{r:?}");
 }
 
-// F3: an honest chain with more epoch flips than the parser's old stitch
-// cap (64) must round-trip through the wire form and verify: 140 replaces
-// alternating ES256 and ES384 give one stitch per flip from the tip.
+// An honest chain with more epoch flips than an earlier stitch cap of 64 must round-trip through
+// the wire form and verify: 140 replaces alternating ES256 and ES384 give one stitch per flip from
+// the tip.
 #[tokio::test]
 async fn a_chain_with_many_epoch_flips_round_trips_and_verifies() {
     let mut keys = vec![kp(coz::Alg::Ed25519)];
@@ -2075,7 +2075,7 @@ async fn a_chain_with_many_epoch_flips_round_trips_and_verifies() {
     );
 }
 
-// F4: a field far over any honest size is refused at parse, before any
+// A field far over any honest size is refused at parse, before any
 // hashing (1 MiB in a Principal Tree child, a coz, a leaf map, a fwd).
 #[tokio::test]
 async fn an_oversized_field_is_refused_before_any_hashing() {

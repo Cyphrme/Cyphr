@@ -1,4 +1,4 @@
-//! U3: what a write and a read cost does not grow with what the principal
+//! What a write and a read cost does not grow with what the principal
 //! already holds. Unit tests on counters (`crate::probe`): the work they
 //! count is invisible to any end-to-end scenario, whose answers are
 //! identical either way (`rs/cyphr-storage/tests/kept_state.rs` pins that

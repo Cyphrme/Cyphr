@@ -1,5 +1,4 @@
-//! Genesis-key validation (N12). Checkpoint restore is cut, so its tests
-//! are gone with it.
+//! Genesis-key validation.
 //!
 //! - `genesis_*`: the genesis key is validated: a pre-revoked key is refused with `KeyRevoked`, the
 //!   refusal `key/create` gives a revoked tmb (SPEC be0663f 7.7: every key, the first included,

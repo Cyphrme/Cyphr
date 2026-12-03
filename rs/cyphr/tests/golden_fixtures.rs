@@ -743,7 +743,7 @@ async fn test_golden_embedding() {
 }
 
 // ============================================================================
-// The naked-revoke vector (SPEC 6.4; R2)
+// The naked-revoke vector (SPEC 6.4)
 // ============================================================================
 
 const NAKED_REVOKE_VECTOR: &str = "last_key_ends_with_naked_revoke";

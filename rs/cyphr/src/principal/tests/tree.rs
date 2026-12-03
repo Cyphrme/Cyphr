@@ -60,9 +60,9 @@ fn make_principal_create_tx<S: eml::Storage>(
     }
 }
 
-/// `establish_pg` (reached via a `principal/create` coz) must work for `Principal<storage_fjall::FjallStorage>` — a
-/// storage backend with no `Default` impl — without requiring `S:
-/// Default` and without a fake/panicking `Default` on `FjallStorage`.
+/// `establish_pg` (reached via a `principal/create` coz) must work for
+/// `Principal<storage_fjall::FjallStorage>` — a storage backend with no `Default` impl — without
+/// requiring `S: Default` and without a fake/panicking `Default` on `FjallStorage`.
 /// PG must be set exactly once, and byte-identical to what the same
 /// operations produce under `Principal<eml::MemoryStorage>`.
 // Why a unit test: the second `principal/create` within the genesis commit

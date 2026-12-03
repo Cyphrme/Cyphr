@@ -2,13 +2,13 @@
 //! exact `Error` variant so a change of rejection path turns the test red.
 //!
 //! Claims backed here:
-//! - C1: an ES256 signature with high `S` is rejected (signature malleability would let a third
-//!   party mint a second `czd` for the same signed action).
-//! - C2: an Ed25519 signature with non-canonical `s` (`s + L`) is rejected, for the same reason.
-//! - C3: a data action is authorized by the key active at its own `now` (SPEC 6.2, 6.5). A key
-//!   removed by `key/delete` still authorizes an action dated inside its old active period (C3a),
-//!   cannot sign one dated after the delete (C3b), and an action spliced into history before the
-//!   delete commit does not change the PR it signed (C3c).
+//! - An ES256 signature with high `S` is rejected (signature malleability would let a third party
+//!   mint a second `czd` for the same signed action).
+//! - An Ed25519 signature with non-canonical `s` (`s + L`) is rejected, for the same reason.
+//! - A data action is authorized by the key active at its own `now` (SPEC 6.2, 6.5). A key removed
+//!   by `key/delete` still authorizes an action dated inside its old active period, cannot sign one
+//!   dated after the delete, and an action spliced into history before the delete commit does not
+//!   change the PR it signed.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::{Error, Key, Principal};
@@ -89,7 +89,7 @@ async fn record(p: &mut Principal, (pay, sig, czd): Signed) -> Result<(), Error>
 }
 
 // ---------------------------------------------------------------------------
-// C1 / C2: signature malleability
+// Signature malleability
 // ---------------------------------------------------------------------------
 
 /// P-256 group order n, big-endian.
@@ -137,7 +137,7 @@ fn replace_s(sig: &[u8], s: &[u8]) -> Vec<u8> {
 // Practice: https://www.bitcoin.org/bip-0062 section "Low S values in signatures" (BIP-0062 rule 5) requires S <= n/2 so an ECDSA signature has one valid encoding; BIP-0062 is secp256k1 and is applied here by analogy to P-256, since SEC 1 v2 itself does not mandate low-S. The attacker is a relay that flips S to n-S: the flipped signature still verifies, but the coz digest `czd` covers `sig`, so the relay mints a second identity for one signed action.
 // The direct source of the rule is the Coz spec's low-S requirement, enforced in coz-rs 0.4.1
 // key.rs (ES256 verify, "Coz spec requires low-S only"); BIP-0062 is the cited external practice.
-// Claim C1. Mutation that turns this red: dropping the low-S check in coz-rs verify (coz-rs key.rs)
+// Mutation that turns this red: dropping the low-S check in coz-rs verify (coz-rs key.rs)
 // or swapping to a verifier that accepts both S and n-S.
 // @docket: rv-sig-verifies :: scripts/docket-run rv-sig-verifies
 #[tokio::test]
@@ -184,7 +184,7 @@ async fn es256_high_s_signature_is_rejected() {
 }
 
 // Practice: https://www.rfc-editor.org/rfc/rfc8032#section-5.1.7 section 5.1.7 (Verify) requires 0 <= s < L, rejecting s + L, which would otherwise give a second valid encoding of one signature (the czd covers sig).
-// Claim C2. Mutation that turns this red: building ed25519-dalek with the `legacy_compatibility`
+// Mutation that turns this red: building ed25519-dalek with the `legacy_compatibility`
 // feature, or any verifier that reduces s mod L before checking.
 #[tokio::test]
 async fn ed25519_non_canonical_s_is_rejected() {
@@ -224,7 +224,7 @@ async fn ed25519_non_canonical_s_is_rejected() {
 }
 
 // ---------------------------------------------------------------------------
-// C3: deleted-key backdating
+// Deleted-key backdating
 // ---------------------------------------------------------------------------
 
 /// The `ds/create` (SPEC 4.8.2) golden signs at t=100 to include DR, `id`
@@ -291,7 +291,7 @@ async fn principal_with_deleted_key(golden: &Signer, key_a: &Signer) -> Principa
 // are interpreted" and "Past signatures from previous active periods remain valid even after the
 // key is no longer active"; section 6.5 is the key timeline table that answers "was a particular
 // key authorized for this principal at a particular timestamp?". An action is judged by the key
-// set the commits dated at or before its `now` left. Claim C3a. Mutation that turns this red:
+// set the commits dated at or before its `now` left. Mutation that turns this red:
 // checking the signer against the key set at the tip instead of at the action's `now`.
 #[tokio::test]
 async fn deleted_key_action_dated_inside_old_active_period_is_accepted() {
@@ -311,7 +311,7 @@ async fn deleted_key_action_dated_inside_old_active_period_is_accepted() {
 }
 
 // Practice: SPEC.md section 6.2 (`key/delete`): "actions signed after it has been removed are
-// ignored"; a deleted key has no authority after its delete commit. Claim C3b. Mutation that turns
+// ignored"; a deleted key has no authority after its delete commit. Mutation that turns
 // this red: accepting data actions from a key absent from the current KT.
 // @docket: rv-key-active-gate :: scripts/docket-run rv-key-active-gate
 #[tokio::test]
@@ -327,7 +327,7 @@ async fn deleted_key_action_dated_after_delete_is_rejected() {
 
 // Practice: SPEC.md section 4.8.2 (the DR transaction updates DR to its `id`) with section 2.3.3
 // (DT is a point-in-time snapshot): the delete commit's `ds/create` signed DR as it stood, so
-// history rewritten to hold a later forged action still replays to the honest PR. Claim C3c.
+// history rewritten to hold a later forged action still replays to the honest PR.
 // Mutation that turns this red: deriving DR from the actions a replayer holds instead of the
 // signed `id`.
 // @docket: rv-state-recomputed :: scripts/docket-run rv-state-recomputed
@@ -413,7 +413,7 @@ async fn principal_with_key_a(golden: &Signer, key_a: &Signer) -> Principal {
 
 // Practice: SPEC.md section 6.4 (`key/revoke`): a key "should never be trusted again", and a
 // naked revoke, signed outside a commit, "does not mutate PR, but further use of the revoked key
-// must be rejected". A revoke takes effect from its own `now`. Claim C3d. Mutation that turns
+// must be rejected". A revoke takes effect from its own `now`. Mutation that turns
 // this red: ignoring a verified naked revoke on the data-action path, or applying it to actions
 // dated before it.
 #[tokio::test]
@@ -436,7 +436,7 @@ async fn naked_revoke_takes_effect_from_its_own_now() {
 // Practice: SPEC.md section 6.2: "Past signatures from previous active periods remain valid even
 // after the key is no longer active", with 6.4: a revoke ends the key's authority from then on.
 // A key revoked in a commit at t=100 still authorizes an action dated t=50, and not one dated
-// t=150. Claim C3e. Mutation that turns this red: judging a data action's signer at the tip.
+// t=150. Mutation that turns this red: judging a data action's signer at the tip.
 #[tokio::test]
 async fn revoked_key_signature_dated_before_its_revoke_verifies() {
     let (golden, key_a) = (signer("golden"), signer("key_a"));

@@ -375,8 +375,8 @@ impl PrincipalState {
         // actions are possible on a closed account". PrincipalDelete,
         // FreezeCreate, and FreezeDelete manage their own deleted/frozen PRE
         // checks in their match arms below (untouched by this gate).
-        // CommitCreate is conditionally exempted (F35 narrowing): it is the
-        // mandatory finalizer every commit must carry (stage_commit
+        // CommitCreate is conditionally exempted (narrowed to the commit that applied the delete):
+        // it is the mandatory finalizer every commit must carry (stage_commit
         // rejects a commit whose last cozy lacks the arrow) and its own arm
         // is a pure no-op that grants no mutation power (principal.rs, the
         // CommitCreate match arm below). CommitScope applies cozies
@@ -423,7 +423,7 @@ impl PrincipalState {
         // until thawed, so every transaction is refused except the ones that
         // manage the lifecycle themselves: freeze/delete (the thaw) and
         // freeze/create (typed AlreadyFrozen in its arm), principal/delete
-        // (close is permitted from Frozen, SPEC §11.4; R1/F5), and
+        // (close is permitted from Frozen, SPEC §11.4), and
         // CommitCreate, the finalizer of the commit that froze or thawed.
         // Exhaustive, so a new CozKind must be classified here.
         let frozen_exempt = match &cz.kind {
@@ -592,7 +592,7 @@ impl PrincipalState {
                 // State references are verified during commit finalization
             },
             CozKind::PrincipalDelete { id } => {
-                // Close (SPEC §11.4, R1/F5 ruling): permitted from Active or
+                // Close (SPEC §11.4): permitted from Active or
                 // Frozen, rejected if already Deleted
                 // ([no-transactions-on-deleted] applied to itself).
                 if self.deleted {
@@ -605,12 +605,12 @@ impl PrincipalState {
                 core.deleted = true;
                 core.deleted_pending = true;
                 // Deleted subsumes Frozen (SPEC §11.2 mutual
-                // exclusivity; R1/F5): unconditionally clear frozen even if
+                // exclusivity): unconditionally clear frozen even if
                 // it was set going in.
                 core.frozen = false;
             },
             CozKind::FreezeCreate { id } => {
-                // Self-freeze (SPEC §14.9.1, R1/F5 ruling): rejected if
+                // Self-freeze (SPEC §14.9.1): rejected if
                 // already Deleted or already Frozen.
                 if self.deleted {
                     return Err(Error::AlreadyDeleted);
@@ -624,7 +624,7 @@ impl PrincipalState {
                 self.core_unjudged_mut().frozen = true;
             },
             CozKind::FreezeDelete { id } => {
-                // Thaw (SPEC §14.9.3, R1/F5 ruling): requires currently
+                // Thaw (SPEC §14.9.3): requires currently
                 // Frozen.
                 if !self.frozen {
                     return Err(Error::NotFrozen);

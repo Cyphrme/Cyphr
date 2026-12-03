@@ -1,13 +1,12 @@
-//! Property net for the three mechanisms the principal restructure
-//! collapses to one definition each: the Arrow, `PrincipalCore`
-//! construction, and the active-signer lookup.
+//! Property net for three mechanisms that each have one definition every
+//! call site must agree on: the Arrow, `PrincipalCore` construction, and
+//! the active-signer lookup.
 //!
-//! These live under `src/` rather than `tests/` because two of the call
-//! sites they pin are crate-private (`Principal::record_action` and the
-//! unverified `CommitScope::apply` path behind
-//! `VerifiedCoz::from_transaction_unsafe`), which an integration test
-//! cannot reach. They are property tests over invariants, not scenarios:
-//! each one states the claim it backs and the defect that turns it red.
+//! Why unit tests: the signer-lookup test calls two crate-private sites
+//! (`Principal::record_action` and the unverified `CommitScope::apply`
+//! behind `VerifiedCoz::from_transaction_unsafe`), which an integration
+//! test cannot reach. The Arrow property shares its fixtures with it. Each
+//! states the claim it backs and the defect that turns it red.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use proptest::prelude::*;
