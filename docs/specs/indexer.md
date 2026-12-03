@@ -63,26 +63,31 @@ TYPE IndexableCoz = {
 }
 
 -- Index-Level Types (serialized representations, not live protocol objects)
+-- Ids are `PrincipalGenesis` values (a tagged digest, `ALG:<b64ut>`).
 TYPE IndexableCommit = {
-    principal_id:      String,       -- Principal genesis identifier
-    commit_ids:        [String],     -- Commit ID variants (tagged digest strings)
-    sequence:          u64,          -- 0-indexed within principal
+    principal_id:      PrincipalGenesis,
+    commit_ids:        [TaggedDigest], -- Commit ID variants; first is primary, at least one
+    sequence:          u64,            -- 0-indexed within principal
     pre:               Option<String>, -- Prior PR (None for genesis)
-    prs:               [String],     -- Principal Root variants (post-commit)
-    srs:               [String],     -- State Root variants (post-commit)
-    ars:               [String],     -- Auth Root variants (post-commit)
-    blob_hashes:       [Blake3Hash], -- BLAKE3 hashes of coz blobs in this commit
+    prs:               [TaggedDigest], -- Principal Root variants (post-commit), at least one
+    srs:               [TaggedDigest], -- State Root variants (post-commit)
+    ars:               [TaggedDigest], -- Auth Root variants (post-commit)
+    crs:               [TaggedDigest], -- Commit Root variants; empty at genesis only
+    blob_hashes:       [Blake3Hash],   -- BLAKE3 hashes of coz blobs in this commit
     cozies:            [IndexableCoz], -- Per-coz metadata for the event log
-    timestamp:         i64,          -- From the commit transaction's `now` field
-    keys:              [PublicKeyInfo]
+    timestamp:         i64,            -- From the commit transaction's `now` field
+    keys:              [PublicKeyInfo],
+    pg:                [PrincipalGenesis], -- Set only on the PG-establishing commit
+    manifest:          Option<Blake3Hash>  -- The manifest blob recording this commit
 }
 
 TYPE TipState = {
-    principal_id:  String,
-    pr:            String,     -- Current Principal Root
-    sr:            String,     -- Current State Root
-    ar:            String,     -- Current Auth Root
-    commit_id:     String,     -- Most recent Commit ID
+    principal_id:  PrincipalGenesis,
+    pr:            String,           -- Current Principal Root
+    sr:            Option<String>,   -- Current State Root (None: Dead, no data)
+    ar:            Option<String>,   -- Current Auth Root (None: Dead, no keys)
+    cr:            String,           -- Current Commit Root ("" before the first EML commit)
+    commit_id:     String,           -- Most recent Commit ID
     commit_count:  u64,
     last_updated:  i64
 }
@@ -92,19 +97,39 @@ TYPE CommitRef = {
     sequence:    u64,
     pre:         Option<String>,   -- Prior PR (chain link)
     pr:          String,           -- Principal Root after this commit
-    sr:          String,           -- State Root after this commit
-    ar:          String,           -- Auth Root after this commit
+    sr:          Option<String>,   -- State Root after this commit
+    ar:          Option<String>,   -- Auth Root after this commit
+    cr:          String,           -- Commit Root after this commit ("" if none yet)
     blob_hashes: [Blake3Hash],
+    manifest:    Option<Blake3Hash>
 }
 
 TYPE EntityRef = {
-    digest:      String,
-    blob_hash:   Blake3Hash,
-    entity_type: EntityType
+    digest:         String,
+    blob_hash:      Blake3Hash,
+    entity_type:    EntityType,
+    sequence:       Option<u64>,             -- Position the digest was produced at
+    principal_id:   Option<PrincipalGenesis>, -- Locator hint only; never authorization
+    principal_root: bool                     -- Whether the digest is a Principal Root variant
 }
 
-TYPE EntityType     = COMMIT | TRANSACTION | ACTION
+TYPE EntityType       = COMMIT | TRANSACTION | ACTION
 TYPE PrincipalSummary = { principal_id, pr, commit_count, created, last_updated }
+
+-- Fork-state rows. Each is a cache of a record in the blob store (I1):
+-- a rebuild clears and refills it.
+TYPE BranchRow = {            -- a rival commit held beside a principal's chain
+    sequence: u64,  id: TaggedDigest,  pre: Option<TaggedDigest>,
+    pr: TaggedDigest,  signed: [Thumbprint],  signer: Thumbprint,
+    seen: i64,  blobs: [Blake3Hash],  manifest: Blake3Hash
+}
+TYPE ResyncRow = { pr: TaggedDigest, record: Blake3Hash }
+TYPE PinRow    = { pg: Option<PrincipalGenesis>, seq: u64, record: Blake3Hash }
+TYPE PositionRow = {
+    seq: u64,  height: u64,  tip: [TaggedDigest],
+    latest_now: i64,  record: Blake3Hash
+}
+TYPE Death     = (Cutoff, Blake3Hash)  -- a key's cutoff and the record proving it
 
 -- NOTE: `public_key` bytes are sourced from the unsigned `keys` auxiliary
 -- field of the commit wire format, NOT from chain-committed state. Only
@@ -192,33 +217,80 @@ in implementation crates.
 
 ## Trait Signature
 
+The surface is two traits, split so that reading is unrestricted and writing
+is reachable only from the engine's derivation path (see
+[no-external-index-write]). Every future below is
+`impl Future<Output = Result<_, IndexerError>> + Send`; it is elided to `Fut<T>`
+here. Ids are `&PrincipalGenesis`, not `&str`.
+
 ```rust
 pub trait Indexer: Send + Sync {
-    fn index_commit(&self, commit: &IndexableCommit)
-        -> impl Future<Output = Result<(), IndexerError>> + Send;
+    // Chain and tip. A PG hash variant resolves to the one stored principal.
+    fn get_tip(&self, principal_id: &PrincipalGenesis) -> Fut<Option<TipState>>;
+    fn is_pg_established(&self, principal_id: &PrincipalGenesis) -> Fut<bool>;
+    fn get_commit_chain(&self, principal_id: &PrincipalGenesis,
+                        from: Option<u64>, to: Option<u64>) -> Fut<Vec<CommitRef>>;
+    fn principals_after(&self, cursor: Option<&PrincipalGenesis>,
+                        limit: usize) -> Fut<Vec<PrincipalSummary>>;
 
-    fn get_tip(&self, principal_id: &str)
-        -> impl Future<Output = Result<Option<TipState>, IndexerError>> + Send;
+    // Digests and blobs.
+    fn resolve_digest(&self, digest: &TaggedDigest) -> Fut<Option<EntityRef>>;
+    fn resolve_digest_holders(&self, digest: &TaggedDigest) -> Fut<Vec<EntityRef>>; // default
+    fn is_blob_indexed(&self, hash: &Blake3Hash) -> Fut<bool>;
 
-    fn get_commit_chain(&self, principal_id: &str, from: Option<u64>, to: Option<u64>)
-        -> impl Future<Output = Result<Vec<CommitRef>, IndexerError>> + Send;
+    // Keys.
+    fn is_key_held(&self, thumbprint: &str) -> Fut<bool>;
+    fn key_holders(&self, thumbprint: &str) -> Fut<Vec<PrincipalGenesis>>;
 
-    fn resolve_digest(&self, digest: &TaggedDigest)
-        -> impl Future<Output = Result<Option<EntityRef>, IndexerError>> + Send;
+    // Fork state.
+    fn branches(&self, principal_id: &PrincipalGenesis) -> Fut<Vec<BranchRow>>;
+    fn branch_count(&self, principal_id: &PrincipalGenesis) -> Fut<usize>;
+    fn cutoff(&self, thumbprint: &coz::Thumbprint) -> Fut<Option<Death>>;
+    fn death_count(&self) -> Fut<u64>;
+    fn resyncs(&self, principal_id: &PrincipalGenesis) -> Fut<Vec<ResyncRow>>;
+    fn actions(&self, principal_id: &PrincipalGenesis) -> Fut<Vec<Blake3Hash>>;
+    fn action_count(&self, principal_id: &PrincipalGenesis) -> Fut<u64>; // default
+    fn pin_of(&self, url: &str) -> Fut<Option<PinRow>>;
+    fn position_of(&self, principal_id: &PrincipalGenesis) -> Fut<Option<PositionRow>>;
+}
 
-    fn list_principals(&self)
-        -> impl Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send;
-
-    fn clear(&self)
-        -> impl Future<Output = Result<(), IndexerError>> + Send;
-
-    fn is_blob_indexed(&self, hash: &Blake3Hash)
-        -> impl Future<Output = Result<bool, IndexerError>> + Send;
-
-    fn is_key_held(&self, thumbprint: &str)
-        -> impl Future<Output = Result<bool, IndexerError>> + Send;
+pub trait IndexerWrite: Send + Sync {
+    // Every method also takes `token: &DeriveToken`, elided below.
+    fn check_commit(&self, commit: &IndexableCommit) -> Fut<()>;   // dry run; writes nothing
+    fn index_commit(&self, commit: &IndexableCommit) -> Fut<()>;
+    fn replace_chain_from(&self, principal_id: &PrincipalGenesis, sequence: u64,
+                          commits: &[IndexableCommit]) -> Fut<()>;
+    fn clear(&self) -> Fut<()>;
+    fn set_quarantined(&self, manifests: &[(Blake3Hash, String)]) -> Fut<()>;
+    fn quarantined(&self) -> Fut<Vec<(Blake3Hash, String)>>;
+    fn keep_branch(&self, principal_id: &PrincipalGenesis, row: &BranchRow) -> Fut<()>;
+    fn drop_branch(&self, principal_id: &PrincipalGenesis,
+                   commit_id: &TaggedDigest) -> Fut<()>;
+    fn note_death(&self, thumbprint: &coz::Thumbprint, cutoff: Cutoff,
+                  record: Blake3Hash) -> Fut<()>;
+    fn keep_resync(&self, principal_id: &PrincipalGenesis, row: &ResyncRow) -> Fut<()>;
+    fn keep_action(&self, principal_id: &PrincipalGenesis, manifest: &Blake3Hash) -> Fut<()>;
+    fn keep_pin(&self, url: &str, row: &PinRow) -> Fut<()>;
+    fn keep_position(&self, principal_id: &PrincipalGenesis, row: &PositionRow) -> Fut<()>;
 }
 ```
+
+**[no-external-index-write]**: Every `IndexerWrite` method MUST take a
+`DeriveToken`, a type `cyphr-storage` alone can construct in production.
+Outside that crate a token can be built only behind the
+`conformance-tests` feature (`DeriveToken::for_conformance_tests`), which
+test builds enable. In production only the storage engine writes the index;
+a crate that holds an index handle can read it but cannot write it.
+
+**[fork-state-derived]**: The fork-state tables (`branches`, `cutoff`,
+`resyncs`, `actions`, `pin_of`, `position_of`) are caches of records in the
+BlobStore. `clear` MUST empty them, and a rebuild MUST refill them from the
+blobs alone. The quarantine set is the one exception: `clear` keeps it,
+because only a replaying rebuild rewrites it.
+
+**[earliest-cutoff-stands]**: `note_death` MUST keep the earliest cutoff for a
+key, and between equal cutoffs the record with the smaller hash, so the
+stored answer does not depend on the order deaths were noted in.
 
 ## Forbidden States
 

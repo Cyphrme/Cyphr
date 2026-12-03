@@ -300,33 +300,32 @@ After a keyed server has run once:
 ```
 data/
 ├── record/            what the server was told; irrecoverable if lost
-│   ├── blobs/              the commits themselves, and each principal's
-│   │                       chain (including its EML commit-tree keyspaces
-│   │                       -- record data, not a derived projection), and
-│   │                       the key death-set
-│   ├── admission/          spent invite tokens (policy = "invite" only)
-│   └── server-principal.json
+│   └── blobs/              the commits themselves, each principal's chain
+│                           (including its EML commit-tree keyspaces --
+│                           record data, not a derived projection), the
+│                           spent invite tokens, and the key death-set
 └── index/             what the server works out, rebuildable from record/
 ```
 
-Each of `blobs/` and `admission/` is a separate embedded database; `server-principal.json` is a plain file. The `record/` / `index/`
-split is not arbitrary and it decides your backup policy: everything under
-`record/` is irrecoverable if lost, and `index/` is the only directory you
-may ever `rm -rf`.
+`blobs/` is one embedded database. The `record/` / `index/` split decides
+your backup policy: everything under `record/` is irrecoverable if lost, and
+`index/` is the only directory you may ever `rm -rf`. The server's own
+identity is not a file in the data directory. Its principal is an ordinary
+chain in `record/blobs/`, and the server finds it at boot by asking the key
+index which principal has the signing key active (see "The server's own
+principal" below).
 
-| Path                           | Rebuildable?                  | Lose it and…                                                                      |
-| :----------------------------- | :---------------------------- | :-------------------------------------------------------------------------------- |
-| `record/blobs/`                | No — this is the data         | Every principal you host is gone, and every key declared dead comes back to life. |
-| `index/`                       | Yes, from `record/`           | Nothing, after a rebuild.                                                         |
-| `record/admission/`            | No                            | Every spent invite token becomes reusable.                                        |
-| `record/server-principal.json` | By hand, from the signing key | The server will not start. See below.                                             |
+| Path            | Rebuildable?          | Lose it and…                                                                                                                 |
+| :-------------- | :-------------------- | :--------------------------------------------------------------------------------------------------------------------------- |
+| `record/blobs/` | No — this is the data | Every principal you host is gone, every key declared dead comes back to life, and every spent invite token becomes reusable. |
+| `index/`        | Yes, from `record/`   | Nothing. The server rebuilds it from `record/blobs/` at the next start, or you run `rebuild-index`.                          |
 
 **The invite tokens file belongs in your backup plan even though it is not
 in this table.** Under `policy = "invite"` it does not have to live inside
 the data directory -- the example above uses `./invites.txt` -- and it is
-not rebuildable. Lose it and every outstanding, unspent invite is dead; the
-`data/record/admission/` spent-set backs up the tokens already used, not the
-ones still good.
+not rebuildable. Lose it and every outstanding, unspent invite is dead. The
+spent set is different: it lives in `record/blobs/` and is covered by
+`backup`.
 
 **The key death-set lives in `record/blobs/`, not in the index.** A key
 declared dead by its holder is not recorded on anyone's chain — a naked revoke
@@ -356,57 +355,31 @@ curl -s -X POST http://127.0.0.1:3000/push -H 'content-type: application/json' -
 }
 ```
 
-**`record/server-principal.json` is the file nobody expects to matter.** It
-holds the PG and the genesis key record. Delete it while leaving the blob
-store intact, and the server refuses to start — but now names the problem:
+**The server's own principal.** On a keyed boot the server heals the
+index from `record/blobs/`, then asks the key index which principal has the
+signing key active and closing its commits. If one does, that is the server's
+principal and its `pg` is unchanged across boots and rotations. If none ever
+did, the store is fresh and the server creates a genesis chain for the key and
+logs `server principal established pg=…`. There is no separate file to lose
+or rebuild: the principal is recoverable from `record/blobs/` and the signing
+key alone.
+
+Two refusals protect that lookup. Start the server with a key that some
+principal introduced but none has active (the key was rotated out and the
+key file is stale) and it exits with:
 
 ```
-ERROR cyphr_server: server exited with error error=missing data/record/server-principal.json for an already-established server principal (pg=SHA-512:…); see docs/guides/operating-a-server.md for the recovery procedure
+ERROR cyphr_server: server exited with error error=the configured signing key is not an active key of the server principal's chain
 ```
 
-That detection only works before the signing key's first rotation — it
-recomputes the genesis key from the _current_ key to check whether the
-engine already has a chain there, which is the genesis key only pre-rotation.
-After a rotation, a missing sidecar goes undetected: the server assumes a
-fresh boot and creates a second, unrelated principal instead of erring.
-Either way, you rebuild the sidecar by hand from two values: the public
-key, which is `pub_key` in your signing key file, and the genesis
-thumbprint, which is your PG with its hash-algorithm prefix stripped. The
-server cannot tell you the second one — it will not start — so it has to
-come from something you kept: the `server principal established pg=…` line
-in an old log, or the value a client pinned.
+Start it with a key active in more than one principal and it exits naming
+them (`the signing key is active in more than one principal: …`), because it
+cannot tell which is its own. A key merely listed in someone else's chain does
+not count; only a principal the key has signed a commit of can be the
+server's.
 
-Neither the `SHA-…:` prefix nor the `alg` field is a fixed value — both
-come from the key's own algorithm, sitting right there in
-`jq -r .alg signing-key.json` next to the `pub_key` line above. The prefix
-tracks that algorithm's hash: SHA-256 for ES256, SHA-384 for ES384, and
-SHA-512 for ES512 as well as Ed25519. The recipe reads both off the key
-file, so it is not tied to one algorithm.
-
-```sh
-TMB=Aq8NJWSDFrFsjmcxQjFAZz5hKv4mtQ3u_RU25jX3Vay9sD_FgGs114dOBu4CXU4GfwIhDJfERsYSITvsWFJqHw
-PUB=$(jq -r .pub_key signing-key.json)
-ALG=$(jq -r .alg signing-key.json)
-case "$ALG" in
-  ES256)         HASH=SHA-256 ;;
-  ES384)         HASH=SHA-384 ;;
-  ES512|Ed25519) HASH=SHA-512 ;;
-  *) echo "unrecognized alg: $ALG" >&2; exit 1 ;;
-esac
-jq -n --arg pg "$HASH:$TMB" --arg pub "$PUB" --arg tmb "$TMB" --arg alg "$ALG" \
-  '{pg:$pg, genesis_key:{alg:$alg, pub_key:$pub, tmb:$tmb, first_seen:0}}' \
-  > data/record/server-principal.json
-```
-
-That restores the original PG and the server starts, on one condition: the
-index already has this principal's tip. If you are restoring from a
-blobs-only backup, run `rebuild-index` first -- starting with a stale or
-empty index makes the sidecar load fail with a different error,
-`server principal genesis record does not match the configured key or its
-chain`, because the server cannot confirm the chain it just described is
-actually there. Back the sidecar file up anyway — this reconstruction also
-leans on the genesis key still being the current key, which stops being
-true after a rotation.
+A blobs-only restore needs no extra step: start the server, or run
+`rebuild-index` first if you want to inspect the index before serving.
 
 **Back up the signing key somewhere other than the data directory.** It is
 the only irreplaceable thing you hold: with it and an empty disk you can
@@ -588,12 +561,12 @@ curl -s -X POST http://127.0.0.1:3000/push \
 Three behaviors are worth knowing before you hand tokens to users. Single
 use is enforced durably — the same token on a second, different principal
 is refused, and it is still refused after a restart, because the spent set
-lives in `data/record/admission/`. A token is only spent on success; a push
+lives in `data/record/blobs/`. A token is only spent on success; a push
 that fails for a protocol reason refunds it. And once a principal is
 resident, its later commits need no token at all, so a token buys a user an
 identity, not a subscription.
 
-An `invite` server whose `data/record/admission/` you restore from an older
+An `invite` server whose `data/record/` you restore from an older
 backup un-spends every token issued since. There is no expiry and no
 revocation list; a leaked token is live until someone uses it.
 
