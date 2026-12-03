@@ -1388,7 +1388,7 @@ async fn a_revoke_rejudges_no_held_rival() {
     );
 }
 
-/// A2: a deleted key's signatures from its active period stand (SPEC
+/// A deleted key's signatures from its active period stand (SPEC
 /// 6.2). `eve` was active at position n and the owner has since deleted
 /// it on-chain (A then D at n+1). Its holder pushes B at n and B' over B:
 /// B' ties D, so the principal is in Error: A (extended by D) and B
@@ -1444,7 +1444,7 @@ async fn a_deleted_keys_extended_branch_keeps_the_fork_in_error() {
     assert_eq!(tip_payload(app, &id).await, tip);
 }
 
-/// A3: live and rebuilt state disagree. K (`eve`) is revoked first as of
+/// Live and rebuilt state must not disagree. K (`eve`) is revoked first as of
 /// NOW+5, which invalidates X and Y but leaves no alternative, so live
 /// keeps Y. Then B and B' (dated NOW+3, below `rvk`) arrive by gossip
 /// ingest (`submit_commit`, which the server's dead-key gate does not
@@ -1473,7 +1473,7 @@ async fn live_and_rebuild_disagree() {
     );
 }
 
-/// A4: re-signed revokes store nothing. The earliest receipt of a key's
+/// Re-signed revokes store nothing. The earliest receipt of a key's
 /// revoke stands (SPEC 6.4; the spec author on #203: the cutoff is the
 /// witness's receipt time of it), so a later receipt of it, whatever its
 /// `now`, `rvk` or `msg`, adds no blob; only a receipt earlier than the one

@@ -29,17 +29,17 @@
 //!
 //! - [`compare_physical`]: raw fjall keyspace-name-set equality plus per-keyspace key/value
 //!   equality, reached with NO new capability -- this crate's existing dev-dependency on `fjall` is
-//!   enough. Catches m2 (one divergent row, planted physically) at the storage layer directly,
+//!   enough. Catches a divergent row (planted physically) at the storage layer directly,
 //!   independent of any read path.
-//! - The registry compare (m3, and folded into the clean case for assurance): calls
-//!   `FjallIndexer::registry()`, an accessor reporting derivation output. This is deliberately a
-//!   SEPARATE check from `compare_physical`: `registry()` must report a claim the deriver itself
-//!   produces and durably records, not a value recomputed by scanning physical keyspace existence
-//!   at call time -- if it were the latter, m3 (a registry entry present but never produced by any
-//!   derivation) would be physically indistinguishable from m1, and the three named mutations would
-//!   collapse to two.
+//! - The registry compare (a registry entry no derivation produced, and folded into the clean case
+//!   for assurance): calls `FjallIndexer::registry()`, an accessor reporting derivation output.
+//!   This is deliberately a SEPARATE check from `compare_physical`: `registry()` must report a
+//!   claim the deriver itself produces and durably records, not a value recomputed by scanning
+//!   physical keyspace existence at call time -- if it were the latter, that entry (a registry
+//!   entry present but never produced by any derivation) would be physically indistinguishable from
+//!   a missing keyspace, and the three named mutations would collapse to two.
 //!
-//! m3's mutation writes directly into the `index_meta` keyspace (the
+//! The registry mutation writes directly into the `index_meta` keyspace (the
 //! same keyspace `cyphr-index-fjall/src/lib.rs`'s current write-once
 //! `IndexMeta` occupies), using a locally mirrored struct with today's
 //! `{version, partitions}` shape -- exactly the "mirror a private type
@@ -80,7 +80,7 @@ struct RawManifest<'a> {
 }
 
 /// Mirrors `cyphr-index-fjall/src/lib.rs`'s private `IndexMeta`
-/// shape, for m3's out-of-band registry tamper. See this file's module
+/// shape, for the out-of-band registry tamper. See this file's module
 /// doc for why the mirror -- not a shared type -- is deliberate.
 #[derive(serde::Serialize)]
 struct RawIndexMeta {
@@ -89,8 +89,8 @@ struct RawIndexMeta {
 }
 
 /// The fixed partition names `cyphr-index-fjall/src/lib.rs`
-/// opens today. Mirrored here only to name the EXISTING keyspace m2
-/// tampers with (`index_tips`) and the baseline set m3's bogus registry
+/// opens today. Mirrored here only to name the EXISTING keyspace the
+/// row mutation tampers with (`index_tips`) and the baseline set the bogus registry
 /// entry is appended to -- not a claim about what the generated registry
 /// must contain going forward.
 const META_KEYSPACE: &str = "index_meta";
@@ -288,29 +288,29 @@ fn compare_physical(fresh_path: &Path, live_path: &Path) -> Result<(), String> {
 }
 
 /// Overwrite one EXISTING row's value directly, bypassing the deriver
-/// (m2). Targets `index_tips`'s entry for "alice", who the corpus gives
+/// (the divergent row). Targets `index_tips`'s entry for "alice", who the corpus gives
 /// two commits, so the untampered value is well-defined and non-trivial.
 fn plant_divergent_row(path: &Path) {
     let db = fjall::Database::builder(path)
         .open()
-        .expect("reopen live raw db for m2");
+        .expect("reopen live raw db for the row tamper");
     let tips = db
         .keyspace("index_tips", KeyspaceCreateOptions::default)
         .expect("open index_tips");
     tips.insert(b"alice", b"tampered-out-of-band-not-a-real-tip")
         .expect("insert divergent row");
     db.persist(fjall::PersistMode::SyncAll)
-        .expect("persist m2 tamper");
+        .expect("persist row tamper");
 }
 
 /// Append a bogus name to the store's registry claim WITHOUT producing
 /// any corresponding physical partition for it -- "a registry entry
-/// present but not produced by the derivation" (m3), planted by writing
+/// present but not produced by the derivation" (the registry mutation), planted by writing
 /// straight into the `index_meta` keyspace's tracking record.
 fn plant_bogus_registry_entry(path: &Path) {
     let db = fjall::Database::builder(path)
         .open()
-        .expect("reopen live raw db for m3");
+        .expect("reopen live raw db for the registry tamper");
     let meta = db
         .keyspace(META_KEYSPACE, KeyspaceCreateOptions::default)
         .expect("open index_meta");
@@ -335,7 +335,7 @@ fn plant_bogus_registry_entry(path: &Path) {
     )
     .expect("insert bogus registry entry");
     db.persist(fjall::PersistMode::SyncAll)
-        .expect("persist m3 tamper");
+        .expect("persist registry tamper");
 }
 
 /// Clean case: two independent derivations of identical blob content
@@ -378,9 +378,9 @@ async fn clean_rebuild_matches_physically_and_by_registry() {
     );
 }
 
-/// m2: one divergent row planted out-of-band reds the physical compare.
+/// One divergent row planted out-of-band reds the physical compare.
 #[tokio::test]
-async fn m2_divergent_row_reds_the_compare() {
+async fn divergent_row_reds_the_compare() {
     let dir = tempfile::tempdir().expect("tempdir");
     let blob_db = fjall::Database::builder(dir.path().join("blobs"))
         .open()
@@ -407,14 +407,14 @@ async fn m2_divergent_row_reds_the_compare() {
     );
 }
 
-/// m3: a registry entry present but not produced by any derivation reds
-/// the registry set-compare specifically -- distinct from m1's physical
+/// A registry entry present but not produced by any derivation reds
+/// the registry set-compare specifically -- distinct from the physical
 /// compare, since the bogus name here names no physical partition at
 /// all (see this file's module doc for why that distinction only holds
 /// if `registry()` reports a derivation-produced claim rather than a
 /// live rescan of physical keyspace existence).
 #[tokio::test]
-async fn m3_unproduced_registry_entry_reds_the_registry_compare() {
+async fn unproduced_registry_entry_reds_the_registry_compare() {
     let dir = tempfile::tempdir().expect("tempdir");
     let blob_db = fjall::Database::builder(dir.path().join("blobs"))
         .open()

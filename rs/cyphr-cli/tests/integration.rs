@@ -263,7 +263,7 @@ fn test_exported_commits_carry_real_auth_root_and_state_root() {
     );
 }
 
-/// Backs: inspect at genesis shows PG unset and PR/KS/AS equal to the sole key's labelled
+/// Backs: inspect at genesis shows PG unset and PR/KR/AR equal to the sole key's labelled
 /// thumbprint (SPEC 2.2.10 singleton promotion, 2.3.2 PG).
 #[test]
 fn test_inspect_genesis() {
@@ -291,7 +291,7 @@ fn test_inspect_genesis() {
 
 /// Backs: inspect after a key add shows the PG established (the CLI commits the
 /// genesis before its first key add; a single-key PG is the key's thumbprint),
-/// the new KS, two commits (genesis, add) and two active keys.
+/// the new KR, two commits (genesis, add) and two active keys.
 #[test]
 fn test_inspect_after_transactions() {
     let cli = CliTest::new();
@@ -316,7 +316,7 @@ fn test_inspect_after_transactions() {
     assert_ne!(
         inspect["kr"].as_str().unwrap(),
         genesis_tmb,
-        "KS should change after key add"
+        "KR should change after key add"
     );
     assert_eq!(inspect["commit_count"], 2, "genesis commit + key add");
 

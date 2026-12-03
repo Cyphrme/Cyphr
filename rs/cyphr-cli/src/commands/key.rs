@@ -312,8 +312,9 @@ fn naked_revoke(
             cyphr::parsed_coz::typ::KEY_REVOKE
         )),
     );
-    let pay = serde_json::to_value(&pay_map)?;
-    let (sig, _czd) = super::common::sign_pay(&signer, &serde_json::to_vec(&pay)?)?;
+    let mut pay = serde_json::to_value(&pay_map)?;
+    let pay_bytes = cyphr::replay::canonical_pay(&mut pay)?;
+    let (sig, _czd) = super::common::sign_pay(&signer, &pay_bytes)?;
     let envelope = serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),

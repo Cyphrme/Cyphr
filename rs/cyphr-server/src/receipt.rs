@@ -350,6 +350,8 @@ async fn sign_statement<const N: usize>(
         pay.extra.insert(name.to_string(), value);
     }
 
+    // Not `canonical_pay`: a receipt signs `coz::Pay`'s own member order,
+    // which the pinned receipt vectors fix; sorting changes the signed bytes.
     let pay_json = serde_json::to_vec(&pay).map_err(|e| ReceiptError::Compose(e.to_string()))?;
     let cad = cyphr::parsed_coz::compute_cad(&pay_json, alg)
         .ok_or(ReceiptError::Key("algorithm cannot hash a payload"))?;

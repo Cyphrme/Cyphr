@@ -348,7 +348,7 @@ pub enum Commands {
         algo: coz::Alg,
 
         /// Use existing key from keystore (by thumbprint)
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         key: Option<String>,
 
         /// Create a multi-key genesis (comma-separated thumbprints; the first
@@ -357,7 +357,7 @@ pub enum Commands {
             long,
             allow_hyphen_values = true,
             value_delimiter = ',',
-            value_parser = bare_thumbprint
+            value_parser = keystore_thumbprint
         )]
         keys: Option<Vec<String>>,
 
@@ -471,7 +471,7 @@ pub enum Commands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of the key to sign with
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         signer: String,
 
         /// The service signed in to: the authority segment of the login
@@ -524,7 +524,7 @@ pub enum Commands {
 
         /// Thumbprint of the key to sign with (default: the first keystore
         /// key active at the local tip)
-        #[arg(long, value_parser = bare_thumbprint)]
+        #[arg(long, value_parser = keystore_thumbprint)]
         signer: Option<String>,
     },
 
@@ -739,11 +739,11 @@ pub enum KeyCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of key to add (if omitted, generates new key)
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         key: Option<String>,
 
         /// Thumbprint of signing key
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         signer: String,
 
         /// On a Level 1 identity (no genesis commit), create its genesis
@@ -759,11 +759,11 @@ pub enum KeyCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of the key to remove
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         key: String,
 
         /// Thumbprint of signing key
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         signer: String,
     },
 
@@ -774,11 +774,11 @@ pub enum KeyCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of the new key (if omitted, generates one)
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         key: Option<String>,
 
         /// Thumbprint of the key to replace, which signs
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         signer: String,
 
         /// Sign with this `now` (unix seconds) instead of the clock
@@ -792,7 +792,7 @@ pub enum KeyCommands {
     /// accepts it refuses further use of the key.
     NakedRevoke {
         /// Thumbprint of the key to revoke, which must be in the keystore
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         key: String,
 
         /// Why the key is compromised
@@ -811,11 +811,11 @@ pub enum KeyCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of key to revoke
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         key: String,
 
         /// Thumbprint of signing key
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         signer: String,
     },
 
@@ -852,7 +852,7 @@ pub enum KeyCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of the signing key
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         signer: String,
 
         /// The pairing request file
@@ -885,7 +885,7 @@ pub enum DataCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of the signing key
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         signer: String,
 
         /// Message the `comment/create` action carries
@@ -913,7 +913,7 @@ pub enum DataCommands {
         identity: cyphr::PrincipalGenesis,
 
         /// Thumbprint of the signing key
-        #[arg(long, allow_hyphen_values = true, value_parser = bare_thumbprint)]
+        #[arg(long, allow_hyphen_values = true, value_parser = keystore_thumbprint)]
         signer: String,
 
         /// On a Level 1 identity (no genesis commit), create the genesis
@@ -976,7 +976,7 @@ pub(crate) fn labelled_digest(
 
 /// A thumbprint typed as an argument, labelled (`ALG:digest`, as the CLI
 /// prints one), read as the bare digest the keystore holds it under.
-fn bare_thumbprint(typed: &str) -> std::result::Result<String, String> {
+fn keystore_thumbprint(typed: &str) -> std::result::Result<String, String> {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
     labelled_digest(typed).map(|d| Base64UrlUnpadded::encode_string(d.as_bytes()))
 }
