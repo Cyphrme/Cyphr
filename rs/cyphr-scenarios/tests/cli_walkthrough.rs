@@ -8,7 +8,8 @@
 // and unpins.
 //
 // Two harness additions, neither a rewrite of a page command: the blocks
-// share their variables through a state file, and the page's example peer port 8080 is replaced by
+// share their variables through a state file, a server config lifts the
+// disk-fullness write floor, and the page's example peer port 8080 is replaced by
 // a free port, so a busy 8080 cannot fail the run. Nothing else is rewritten.
 
 use std::path::{Path, PathBuf};
@@ -147,12 +148,21 @@ async fn cli_walkthrough_runs_as_written() {
         "the first session verifies and inspects:\n{session}"
     );
 
+    // The server reads `./cyphr-server.toml`. Without a byte cap it refuses
+    // writes once the disk is within 10% of full, which a busy workstation
+    // can be; the cap is the harness's own (peer.rs sets the same one).
+    std::fs::write(
+        work.join("cyphr-server.toml"),
+        "[limits]\nmax_stored_bytes = 1099511627776\n",
+    )
+    .expect("server config");
     run(&work, &path, "server key generate", &servers[0]).await;
     let mut serve = shell(&work, &path, &format!("exec {}", servers[1]));
     test_fixtures::spawn::die_with_parent(serve.as_std_mut());
+    let log = root.path().join("server.log");
     let _server = serve
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(&log).expect("server log"))
         .kill_on_drop(true)
         .spawn()
         .expect("spawn the server");
@@ -170,7 +180,11 @@ async fn cli_walkthrough_runs_as_written() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(up, "the page's server command did not come up on {peer}");
+    assert!(
+        up,
+        "the page's server command did not come up on {peer}:\n{}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
 
     let second = format!("source state.sh\n{}", blocks[1]);
     let second = run(&work, &path, "the second session", &second).await;
