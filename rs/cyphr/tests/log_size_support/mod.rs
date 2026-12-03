@@ -3,10 +3,11 @@
 #![allow(dead_code)]
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr::eml::Hasher as _;
 use cyphr::proof::{Anchor, Certificate, Claim, ProofError, Root, verify};
 use cyphr::replay::WireBundle;
 use cyphr::signer::SoftwareSigner;
-use cyphr::{Key, Principal};
+use cyphr::{HashAlg, Key, MaltHasher, Principal};
 use serde_json::{Value, json};
 
 pub const T: i64 = 1_700_000_000;
@@ -162,7 +163,7 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&v, &sig, czd, Some(key_of(id)))
+        .verify_and_apply(&v, &sig, czd, (typ != "delete").then(|| key_of(id)))
         .expect("stage");
     let closer = if typ == "replace" { id } else { by };
     scope
@@ -304,5 +305,101 @@ pub async fn replaced_twice(pre: usize, mid: usize, post: usize) -> Principal {
         commit_nonce(&mut p, &c, k as u8 + 201, now).await;
     }
     assert_eq!(p.commit_count(), pre + mid + post + 3, "setup");
+    p
+}
+
+/// A level's boundary openings with the mountain that starts at leaf `first`
+/// and is `2^h` leaves, whose first and last leaf are null, restretched to
+/// `2^h2` leaves: a null leaf climbing from a null beside a null is a null,
+/// so a step of that kind added under (or dropped from) both boundary paths
+/// gives the mountain another height with the same peak. The openings after
+/// it keep their own steps and move by the difference.
+pub fn restretched_bounds(bounds: &Value, first: u64, h: u32, h2: u32) -> Value {
+    let nil = b64(&MaltHasher::new(HashAlg::Sha256).leaf(&[]));
+    let (last, last2) = (first + (1u64 << h) - 1, first + (1u64 << h2) - 1);
+    let shift = (1u64 << h2).wrapping_sub(1u64 << h);
+    let mut out = Vec::new();
+    for b in bounds.as_array().expect("bounds") {
+        let i = b["index"].as_u64().expect("index");
+        let mut b = b.clone();
+        if i == first || i == last {
+            let position = if i == first { 0 } else { 1 };
+            let mut steps: Vec<Value> = b["steps"].as_array().expect("steps").clone();
+            if h2 >= h {
+                for _ in h..h2 {
+                    steps.insert(0, json!({"position": position, "siblings": [nil.clone()]}));
+                }
+            } else {
+                steps.drain(0..(h - h2) as usize);
+            }
+            b["steps"] = Value::Array(steps);
+            b["index"] = json!(if i == first { first } else { last2 });
+        } else if i > last {
+            b["index"] = json!(i.wrapping_add(shift));
+        }
+        out.push(b);
+    }
+    Value::Array(out)
+}
+
+/// `honest` with a mountain restretched (see [`restretched_bounds`]) and the
+/// size and index it states for `member` (past the mountain) moved with it.
+pub fn restretched(
+    honest: &Value,
+    first: u64,
+    h: u32,
+    h2: u32,
+    member: u64,
+) -> (Certificate, u64, u64) {
+    let mut w = honest.clone();
+    let shift = (1u64 << h2).wrapping_sub(1u64 << h);
+    w["bounds"] = restretched_bounds(&honest["bounds"], first, h, h2);
+    let size = w["terminal"]["size"]
+        .as_u64()
+        .expect("a path terminal")
+        .wrapping_add(shift);
+    let index = member.wrapping_add(shift);
+    w["terminal"]["size"] = json!(size);
+    w["terminal"]["index"] = json!(index);
+    (serde_json::from_value(w).expect("certificate"), size, index)
+}
+
+/// Genesis by an ES256 key `a` (SHA-256), which creates an Ed25519 key `b`
+/// (SHA-512), then nonce commits until `before` commits (a power of two) have
+/// SHA-256 leaves; then `b` deletes `a`, so SHA-256 leaves are null until `b`
+/// creates an ES256 key again. With `mixed` false the null run is `run`
+/// commits (the delete and the nonces after it) and the log ends at the
+/// re-adding commit; with `mixed` true the run is the shape null, real, real,
+/// null (`run` is 4) and the log ends at a second re-adding commit.
+pub async fn gapped(before: usize, run: usize, mixed: bool) -> Principal {
+    let (a, b) = (kp(coz::Alg::ES256), kp(coz::Alg::Ed25519));
+    let mut p = Principal::implicit(key_of(&a)).await.expect("principal");
+    p.commit_genesis(&signer(&a), &[], T, AUTHORITY)
+        .await
+        .expect("genesis");
+    let mut now = T;
+    let mut tick = || {
+        now += 10;
+        now
+    };
+    commit_key(&mut p, &a, "create", &b, tick()).await;
+    for k in 0..before - 2 {
+        commit_nonce(&mut p, &a, k as u8 + 1, tick()).await;
+    }
+    commit_key(&mut p, &b, "delete", &a, tick()).await;
+    if mixed {
+        let a2 = kp(coz::Alg::ES256);
+        commit_key(&mut p, &b, "create", &a2, tick()).await;
+        commit_nonce(&mut p, &b, 150, tick()).await;
+        commit_key(&mut p, &b, "delete", &a2, tick()).await;
+        commit_key(&mut p, &b, "create", &kp(coz::Alg::ES256), tick()).await;
+        assert_eq!(p.commit_count(), before + 5, "setup");
+    } else {
+        for k in 0..run - 1 {
+            commit_nonce(&mut p, &b, k as u8 + 151, tick()).await;
+        }
+        commit_key(&mut p, &b, "create", &kp(coz::Alg::ES256), tick()).await;
+        assert_eq!(p.commit_count(), before + run + 1, "setup");
+    }
     p
 }
