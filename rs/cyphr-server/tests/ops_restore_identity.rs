@@ -17,6 +17,7 @@ use cyphr_server::auth::principal::{ServerPrincipal, ServerPrincipalError};
 
 mod common;
 use common::ops::*;
+use test_fixtures::spawn::SpawnTied;
 
 /// What `serve` did within the wait: announced an address, or exited.
 enum Boot {
@@ -55,7 +56,7 @@ fn serve(data: &Path, key: &Path) -> Boot {
         .arg(key)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .expect("spawn serve");
     let stdout = child.stdout.take().expect("piped stdout");
     let mut stderr = child.stderr.take().expect("piped stderr");
