@@ -345,6 +345,32 @@ impl Gossip {
     }
 }
 
+/// Why a fetch from peers did not bring a principal in step: a peer's
+/// answer was refused, or this node's own storage failed, which is no
+/// peer's fault.
+#[derive(Debug, thiserror::Error)]
+pub enum FetchFault {
+    /// A peer's patch did not verify.
+    #[error("the peer's patch was refused: {0}")]
+    Peer(#[from] cyphr_net::PeerFailure),
+    /// The peer attests a head this node neither holds nor could bind to
+    /// the line it was served.
+    #[error("a head of the peer is not held: {head}")]
+    HeadNotHeld {
+        /// The head the peer states.
+        head: String,
+    },
+    /// The tip this node holds after applying is not the one the peer
+    /// attests.
+    #[error(
+        "the resulting tip is not the one the peer attests: entries were withheld or substituted"
+    )]
+    TipNotAttested,
+    /// This node's storage failed.
+    #[error("local storage: {0}")]
+    Local(#[from] cyphr_storage::engine::EngineError),
+}
+
 /// Ask every peer for the naked revokes of `keys`, as a full pull's last
 /// step does, and record what verified.
 async fn probe_revokes(state: &Arc<AppState>, pinned: &[Pinned<'_>], keys: &[TaggedDigest]) {
@@ -619,10 +645,8 @@ async fn fetch_unheld(
     state: &Arc<AppState>,
     peer: &PinnedPeer<'_, HttpConnector>,
     principal_id: &PrincipalGenesis,
-) -> Result<usize, String> {
-    let patch = peer_patch(peer, principal_id, None, &server_store(state), system_clock)
-        .await
-        .map_err(|e| e.to_string())?;
+) -> Result<usize, FetchFault> {
+    let patch = peer_patch(peer, principal_id, None, &server_store(state), system_clock).await?;
     apply_fetched(state, peer, principal_id, patch).await
 }
 
@@ -633,7 +657,7 @@ async fn apply_fetched(
     peer: &PinnedPeer<'_, HttpConnector>,
     principal_id: &PrincipalGenesis,
     patch: cyphr_net::VerifiedPatch,
-) -> Result<usize, String> {
+) -> Result<usize, FetchFault> {
     // In Error `entries` ends with the canonical branch, which is handled
     // with the others below. The counts come off the wire: a peer
     // overstating the canonical branch must not wrap the subtraction.
@@ -770,34 +794,27 @@ async fn apply_fetched(
                 if state
                     .engine
                     .head_is_bound(principal_id, &head.commit_id, &line, &refused_by_cap)
-                    .await
-                    .map_err(|e| e.to_string())?
+                    .await?
                 {
                     bound = true;
                     break;
                 }
             }
             if !bound {
-                return Err(format!("a head of the peer is not held: {id}"));
+                return Err(FetchFault::HeadNotHeld {
+                    head: id.to_string(),
+                });
             }
         }
     }
     if let Some(report) = &patch.report {
-        let resulting = state
-            .engine
-            .get_tip(principal_id)
-            .await
-            .map_err(|e| e.to_string())?;
+        let resulting = state.engine.get_tip(principal_id).await?;
         let attested = resulting.as_ref().is_some_and(|tip| {
             report.sequence.checked_add(1) == Some(tip.commit_count)
                 && tip.commit_id == report.commit_id.to_string()
         });
         if !attested {
-            return Err(
-                "the resulting tip is not the one the peer attests: entries were withheld or \
-                 substituted"
-                    .into(),
-            );
+            return Err(FetchFault::TipNotAttested);
         }
     }
     Ok(applied)
@@ -844,7 +861,7 @@ pub async fn fetch_from_peers(state: &Arc<AppState>, principal_id: &PrincipalGen
 pub async fn try_fetch_from_peers(
     state: &Arc<AppState>,
     principal_id: &PrincipalGenesis,
-) -> Result<(), String> {
+) -> Result<(), FetchFault> {
     let peers = peers_of(state);
     let pinned = pin_peers(state, &peers).await;
     let dialled = pull_peers(&pinned);
@@ -883,7 +900,7 @@ pub async fn try_fetch_from_peers(
                 }
             }
         },
-        Err(err) => return Err(format!("local tip lookup failed: {err}")),
+        Err(err) => return Err(err.into()),
     }
     refusal.map_or(Ok(()), Err)
 }

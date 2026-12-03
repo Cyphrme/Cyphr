@@ -3108,7 +3108,7 @@ enum Cap {
     Hostile,
 }
 
-async fn sync_over_cap(mode: Cap) -> Result<(), String> {
+async fn sync_over_cap(mode: Cap) -> Result<(), cyphr_server::gossip::FetchFault> {
     use cyphr_server::config::{ServerConfig, ServerMode};
 
     let t = theft(false).await;

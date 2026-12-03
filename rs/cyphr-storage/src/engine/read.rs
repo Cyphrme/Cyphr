@@ -1481,15 +1481,26 @@ pub(super) fn bundle_czds(bundle: &WireBundle) -> Result<Vec<Vec<u8>>, EngineErr
         .collect())
 }
 
+/// Why an action manifest's stored blobs are not an action-only bundle.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ActionBundleError {
+    /// The manifest names no blob.
+    #[error("not an action-only bundle")]
+    Empty,
+    /// A blob does not decode.
+    #[error("{0}")]
+    Decode(#[from] cyphr::replay::BundleWireError),
+}
+
 /// The action-only bundle of an action manifest's stored blobs, or why
 /// they are not one.
-pub(super) fn action_bundle(blobs: Vec<Vec<u8>>) -> Result<cyphr::replay::Bundle, String> {
+pub(super) fn action_bundle(
+    blobs: Vec<Vec<u8>>,
+) -> Result<cyphr::replay::Bundle, ActionBundleError> {
     if blobs.is_empty() {
-        return Err("not an action-only bundle".into());
+        return Err(ActionBundleError::Empty);
     }
-    WireBundle::actions(blobs)
-        .decode()
-        .map_err(|e| e.to_string())
+    Ok(WireBundle::actions(blobs).decode()?)
 }
 
 /// Order action-only bundles by their earliest `now`, then manifest hash

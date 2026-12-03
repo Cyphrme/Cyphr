@@ -191,16 +191,29 @@ pub struct ResyncRecord {
     pub key: KeyEntry,
 }
 
+/// Why a stored resync record no longer checks out on rebuild.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ResyncCheckError {
+    /// The signer's key as the record holds it is unreadable.
+    #[error("the record's key is unreadable: {0}")]
+    Key(#[from] cyphr::replay::WireError),
+    /// The proof does not verify against that key.
+    #[error("the proof does not verify: {0}")]
+    Proof(#[from] cyphr::resync::ResyncFailure),
+    /// The record's tip is not the proof's id.
+    #[error("the record's tip is not the proof's id")]
+    TipMismatch,
+}
+
 impl ResyncRecord {
     /// The signature check a rebuild repeats. That the signer was active
     /// at the tip was checked on acceptance; like a retained branch's
     /// manifest, the record is not replayed on rebuild.
-    pub(super) fn check(&self) -> Result<(), String> {
-        let key = self.key.to_key().map_err(|e| e.to_string())?;
-        let resync =
-            cyphr::resync::verify_resync(&self.evidence, &key).map_err(|e| e.to_string())?;
+    pub(super) fn check(&self) -> Result<(), ResyncCheckError> {
+        let key = self.key.to_key()?;
+        let resync = cyphr::resync::verify_resync(&self.evidence, &key)?;
         if resync.id != self.tip {
-            return Err("the record's tip is not the proof's id".into());
+            return Err(ResyncCheckError::TipMismatch);
         }
         Ok(())
     }

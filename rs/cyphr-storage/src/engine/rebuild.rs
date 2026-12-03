@@ -315,7 +315,7 @@ impl Scan {
     ) -> Result<(), EngineError> {
         let checked = decode_as::<ResyncRecord>(RecordKind::Resync, data)
             .map_err(|e| e.to_string())
-            .and_then(|r| r.check().map(|()| r));
+            .and_then(|r| r.check().map(|()| r).map_err(|e| e.to_string()));
         let malformed = |why: String| QuarantineReason::Malformed(format!("resync record: {why}"));
         match checked {
             Ok(r) => match r.tip.parse::<TaggedDigest>() {
