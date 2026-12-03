@@ -705,9 +705,10 @@ kind: requirement
 evaluator: none
 ```
 
-Unbound. Unit tests in `rs/cyphr/src/principal/tests/lifecycle.rs` assert both
-errors; no test for the `StateMismatch` case was found. They live in the crate's source tree. Binding needs a change whose file
-surface includes that file.
+Unbound. A unit test in `rs/cyphr/src/principal/tests/lifecycle.rs` asserts
+`AlreadyFrozen`, and `freeze_delete_on_non_frozen_is_rejected` in
+`rs/cyphr/tests/lifecycle_refusals.rs` asserts `NotFrozen`; no test for the
+`StateMismatch` case was found.
 
 #### [rv-commit-nonempty]
 

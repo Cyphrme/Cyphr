@@ -2039,8 +2039,9 @@ async fn anchor_digest_rejects_malformed() {
 
     // Digest-shaped (right "ALG:" prefix) but the wrong byte length for
     // SHA-256 -- the exact `DigestLengthMismatch` case
-    // `cyphr::state::TaggedDigest`'s own unit tests already pin
-    // (rs/cyphr/src/state.rs's `tagged_digest_length_mismatch`).
+    // `cyphr::state::TaggedDigest`'s own property tests already pin
+    // (rs/cyphr/tests/digest_widths.rs's
+    // `tagged_digest_accepts_only_the_algorithms_width`).
     let malformed = "SHA-256:AAAAAAAAAAAAAAAAAAAAAA";
     let (status, resp) = get_json(
         auth_app.clone(),

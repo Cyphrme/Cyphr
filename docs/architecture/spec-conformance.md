@@ -228,8 +228,8 @@ SPEC 2.3.2, line 252. Disposition: `covered`.
 - tests:
   - `rs/cyphr/tests/spec_conformance.rs::s11_2_frozen_principal_rejects_key_mutations`
   - `rs/cyphr/tests/spec_conformance.rs::frozen_principal_rejects_data_actions_until_thawed`
-  - `rs/cyphr/src/principal/tests/lifecycle.rs::key_create_on_deleted_principal_is_rejected`
-  - `rs/cyphr/src/principal/tests/lifecycle.rs::data_action_on_deleted_principal_is_rejected`
+  - `rs/cyphr/tests/lifecycle_refusals.rs::a_deleted_principal_refuses_every_later_transaction`
+  - `rs/cyphr/tests/action_fold.rs::a_new_action_is_refused_on_a_frozen_or_deleted_principal_whatever_its_now`
 - fails when: a frozen principal accepts a key mutation or a data action (its lifecycle cozies freeze/delete, freeze/create, principal/delete and the commit finalizer are the only transactions it takes), or a deleted principal accepts any transaction or action.
 
 ```claim
@@ -929,9 +929,8 @@ SPEC 11.2, line 1863. Disposition: `covered`.
 - disposition: covered
 - spec-text: - **Deleted**: The principal signed `principal/delete`. No new transactions or
 - tests:
-  - `rs/cyphr/src/principal/tests/lifecycle.rs::key_create_on_deleted_principal_is_rejected`
-  - `rs/cyphr/src/principal/tests/lifecycle.rs::key_delete_on_deleted_principal_is_rejected`
-  - `rs/cyphr/src/principal/tests/lifecycle.rs::data_action_on_deleted_principal_is_rejected`
+  - `rs/cyphr/tests/lifecycle_refusals.rs::a_deleted_principal_refuses_every_later_transaction`
+  - `rs/cyphr/tests/action_fold.rs::a_new_action_is_refused_on_a_frozen_or_deleted_principal_whatever_its_now`
   - `rs/cyphr/tests/golden_fixtures.rs::test_golden_lifecycle[lifecycle/freeze_after_delete_is_rejected]`
 - fails when: a deleted principal accepts a key mutation, a data action, or a freeze.
 
@@ -966,8 +965,8 @@ SPEC 11.2, line 1875. Disposition: `covered`.
 - disposition: covered
 - spec-text: `Deleted` and `Frozen` are mutually exclusive (a principal cannot be frozen and
 - tests:
-  - `rs/cyphr/src/principal/tests/lifecycle.rs::principal_delete_from_frozen_succeeds_and_clears_frozen`
-  - `rs/cyphr/src/principal/tests/lifecycle.rs::freeze_create_on_deleted_is_rejected`
+  - `rs/cyphr/tests/lifecycle_refusals.rs::principal_delete_from_frozen_succeeds_and_clears_frozen`
+  - `rs/cyphr/tests/lifecycle_refusals.rs::a_deleted_principal_refuses_every_later_transaction`
 - fails when: a principal can be both frozen and deleted: a delete leaves `frozen` set, or a freeze is accepted on a deleted principal.
 
 ```claim
@@ -985,7 +984,7 @@ SPEC 11.4, line 1898. Disposition: `covered`.
 - spec-text: Delete, Level 3+). Closed principals are permanently closed and cannot be
 - tests:
   - `rs/cyphr/src/principal/tests/lifecycle.rs::later_commit_bare_finalizer_on_already_deleted_is_rejected`
-  - `rs/cyphr/src/principal/tests/lifecycle.rs::self_revoke_on_deleted_principal_is_rejected`
+  - `rs/cyphr/tests/lifecycle_refusals.rs::a_deleted_principal_refuses_every_later_transaction`
 - fails when: a later commit, including a bare finalizer, is accepted on a closed principal.
 
 ```claim
@@ -1411,7 +1410,7 @@ SPEC 19.5, line 3353. Disposition: `covered`.
 - spec-text: - Not apply partial state changes (atomic)
 - tests:
   - `rs/cyphr/tests/spec_conformance.rs::s19_5_failed_commit_leaves_no_partial_state`
-  - `rs/cyphr/src/principal/tests/tree.rs::abandoned_commit_scope_does_not_leak_state`
+  - `rs/cyphr/tests/principal_trees.rs::abandoned_commit_scope_does_not_leak_state`
 - fails when: the first transaction of a failed commit is visible in the principal.
 
 ```claim
