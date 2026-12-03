@@ -76,6 +76,9 @@ PLANTS=(
   'campaign_labels|rs/cyphr-server/src/p.rs|/// here (S3: sequence is metadata).'
   'campaign_labels|rs/cyphr-storage/src/q.rs|// (S0.1: the anchor root is PR)'
   'campaign_labels|tests/intents/p.toml|# archrev:A1, SPEC 4.3'
+  'campaign_labels|rs/cyphr-storage/tests/t.rs|/// Backs F0-1: a revoke landing'
+  'campaign_labels|rs/cyphr-server/tests/u.rs|/// (the SC0-F0 red covers a day)'
+  'campaign_labels|rs/cyphr-server/tests/v.rs|//! SPEC conformance (SC0), server'
 )
 
 self_test() {
@@ -253,7 +256,7 @@ rule_state_trees() {
 # narrow tokens are deliberate: a short key or peer name in a test is not
 # a label, so bare ids are left to review.
 rule_campaign_labels() {
-  git grep -nE "(^|[^A-Za-z0-9_])Node [A-Z][A-Z0-9]*[ ,.:]|FIX-FRAME|CLOSE-(DECISIONS|READINESS)|the frame('s)? (leaves|names|says|gives|settles|means|default)|frame rule|(hacker|attacker)'s (first|second|third) round|archrev|(Red|Fails) at [0-9a-f]{7}|Red on base|(^|[^A-Za-z0-9_])ac-[a-z]+-[a-z-]+|(^|[^A-Za-z0-9_])c-[a-z]+-[a-z-]+[ ,):/]|merge-gate|(^|[^A-Za-z0-9_])(N[0-9]{2}|S[0-9]\\.[0-9]|S[0-9][:)]|S[0-9] (baseline|wedge))([^0-9A-Za-z_]|$)|archrev" \
+  git grep -nE "(^|[^A-Za-z0-9_])Node [A-Z][A-Z0-9]*[ ,.:]|FIX-FRAME|CLOSE-(DECISIONS|READINESS)|the frame('s)? (leaves|names|says|gives|settles|means|default)|frame rule|(hacker|attacker)'s (first|second|third) round|archrev|(Red|Fails) at [0-9a-f]{7}|Red on base|(^|[^A-Za-z0-9_])ac-[a-z]+-[a-z-]+|(^|[^A-Za-z0-9_])c-[a-z]+-[a-z-]+[ ,):/]|merge-gate|(^|[^A-Za-z0-9_])(N[0-9]{2}|S[0-9]\\.[0-9]|S[0-9][:)]|S[0-9] (baseline|wedge))([^0-9A-Za-z_]|$)|archrev|(^|[^A-Za-z0-9_])(F[0-9]+-[0-9]+|SC[0-9]+(-F[0-9]+)?|AC-[A-Z0-9-]+|TD[0-9]+)([^0-9A-Za-z_]|$)" \
     -- rs docs tests/intents AGENTS.md ':(exclude)docs/proposals' ':(exclude)docs/sites/blog' ':(exclude)rs/Cargo.lock'
 }
 
