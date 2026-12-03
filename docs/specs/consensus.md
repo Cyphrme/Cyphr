@@ -60,7 +60,7 @@ inferable from SPEC.md at `be0663f`," not "implemented in `rs/` or
 `go/`."** What `rs/` does at this revision:
 
 - **Partly implemented:** the consensus states. `cyphr::fork::Consensus`
-  has only `Active` and `Error` (`rs/cyphr/src/fork.rs:12`), and the
+  has only `Active` and `Error` (`rs/cyphr/src/fork.rs`), and the
   storage engine reads it from the held commits
   (`assess` in `rs/cyphr-storage/src/engine/branches.rs`). Pending, Resync, Offline,
   Ignore and Client Mismatch have no counterpart: `git grep` over `rs/`
@@ -71,7 +71,7 @@ inferable from SPEC.md at `be0663f`," not "implemented in `rs/` or
   within caps, and `GET /branches` lists them.
 - **Implemented:** proof-of-error retention and service. A held rival is
   the proof of error, and `GET /evidence` serves each principal fork
-  (`rs/cyphr-server/src/routes.rs:705-721`). No `ProofOfError` type
+  (the `evidence` handler in `rs/cyphr-server/src/routes.rs`). No `ProofOfError` type
   exists; the evidence is the retained commits.
 - **Not implemented:** state jumping. `git grep` over `rs/` finds no
   `state_jump` or `jump_to_ps`.

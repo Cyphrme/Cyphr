@@ -79,7 +79,7 @@ struct RawManifest<'a> {
     seen: i64,
 }
 
-/// Mirrors `cyphr-index-fjall/src/lib.rs:54-58`'s private `IndexMeta`
+/// Mirrors `cyphr-index-fjall/src/lib.rs`'s private `IndexMeta`
 /// shape, for m3's out-of-band registry tamper. See this file's module
 /// doc for why the mirror -- not a shared type -- is deliberate.
 #[derive(serde::Serialize)]
@@ -88,7 +88,7 @@ struct RawIndexMeta {
     partitions: Vec<String>,
 }
 
-/// The fixed partition names `cyphr-index-fjall/src/lib.rs:167-172`
+/// The fixed partition names `cyphr-index-fjall/src/lib.rs`
 /// opens today. Mirrored here only to name the EXISTING keyspace m2
 /// tampers with (`index_tips`) and the baseline set m3's bogus registry
 /// entry is appended to -- not a claim about what the generated registry

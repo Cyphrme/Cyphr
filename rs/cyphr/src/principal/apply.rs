@@ -381,7 +381,7 @@ impl PrincipalState {
         // is a pure no-op that grants no mutation power (principal.rs, the
         // CommitCreate match arm below). CommitScope applies cozies
         // sequentially to a projected principal within one commit
-        // (commit.rs:319-383), so a commit whose own earlier transaction is
+        // (`commit.rs`), so a commit whose own earlier transaction is
         // principal/delete has already set `self.deleted` by the time its
         // own commit/create finalizer runs here -- rejecting it would make
         // a principal impossible to ever actually close. But that

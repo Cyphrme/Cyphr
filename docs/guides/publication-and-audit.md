@@ -88,7 +88,7 @@ builds the request by hand with `curl`, so that you hold the raw response
 and its receipt. The CLI reports `status` `accepted` when it sent commits,
 `up_to_date` when the peer already held everything, and `peer_in_error`
 when the peer answered `423` because the principal is in Error there
-(`rs/cyphr-cli/src/commands/network.rs:221-227`):
+(`push` in `rs/cyphr-cli/src/commands/network.rs`):
 
 ```sh
 PR=$(cyphr --format json key generate --algo ES256 | jq -r .tmb)
