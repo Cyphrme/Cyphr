@@ -395,7 +395,7 @@ impl User {
             "key",
             "add",
             &format!("--identity={id}"),
-            &format!("--signer={}", tmb(id)),
+            &format!("--signer={id}"),
         ]);
     }
 
@@ -479,7 +479,7 @@ fn world_serving(
         "key",
         "add",
         &format!("--identity={id}"),
-        &format!("--signer={}", tmb(&id)),
+        &format!("--signer={id}"),
         &format!("--key={key}"),
     ]);
     assert!(added.ok, "setup key add: {}", added.stderr);
@@ -776,10 +776,4 @@ fn redirect_is_not_followed() {
         "the redirect target was contacted: {:?}",
         elsewhere.hits()
     );
-}
-
-/// The bare digest of a labelled id: the genesis key's thumbprint, which
-/// is what `--signer` and the keystore take.
-fn tmb(id: &str) -> &str {
-    id.split_once(':').map_or(id, |(_, digest)| digest)
 }

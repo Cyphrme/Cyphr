@@ -36,9 +36,12 @@ Every command accepts these flags:
 Keys in the keystore are software-held and unencrypted. Keep the keystore in a
 directory only you can reach; the CLI warns when it is not.
 
-Identities and keys are written with their hash label: a principal is
-`SHA-256:...`, a key thumbprint is `SHA-256:...`. Flags that take an
-`--identity` take the Principal Genesis (PG) in that form.
+Every hash is written with its algorithm label, `ALG:digest` (for example
+`SHA-256:...`), whether the CLI prints it or reads it: principals, key
+thumbprints, anchors and roots. Every flag that takes a thumbprint, an
+`--identity` (the Principal Genesis, PG) or an `--anchor` requires that form. A
+bare digest is refused with an error showing the labelled form; the CLI never
+guesses an algorithm from a digest's width.
 
 Commands that report a standing or send to a peer (`verify`, `audit`, `push`)
 exit `1` after printing their answer when a peer is behind or forked, the
@@ -60,10 +63,10 @@ cyphr init
 cyphr init --algo Ed25519
 
 # Implicit genesis — using an existing key from the keystore
-cyphr init --key <thumbprint>
+cyphr init --key <ALG:thumbprint>
 
 # Explicit genesis — multiple keys (Level 3)
-cyphr init --keys <tmb1>,<tmb2>
+cyphr init --keys <ALG:tmb1>,<ALG:tmb2>
 
 # Implicit genesis, and publish the genesis commit now
 cyphr init --genesis-commit
@@ -75,6 +78,9 @@ cyphr init --genesis-commit
 | `--key`            | —       | Use existing key from keystore (by thumbprint)                                                                                                         |
 | `--keys`           | —       | Comma-separated thumbprints for explicit (multi-key) genesis                                                                                           |
 | `--genesis-commit` | off     | Also sign and store the genesis commit (single-key `init` otherwise leaves a principal with no commit; `--keys` with more than one key always commits) |
+
+`init` prints the identity under its name: `pg:` once the genesis commit exists,
+`pr:` (the Principal Root, which names the principal before then) otherwise.
 
 A principal with no commit has nothing for `cyphr push` to send, and `key add`,
 `data action` and `data commit` refuse it. `cyphr upgrade` commits it later.
@@ -125,12 +131,12 @@ cyphr key add --identity <pg> --key <tmb> --signer <signer-tmb>
 cyphr key add --identity <pg> --signer <signer-tmb>
 ```
 
-| Flag         | Required | Description                                                      |
-| ------------ | -------- | ---------------------------------------------------------------- |
-| `--identity` | yes      | Principal Genesis                                                |
-| `--key`      | no       | Thumbprint of key to add (generates one if omitted)              |
-| `--signer`   | yes      | Thumbprint of the signing key (must be active)                   |
-| `--upgrade`  | no       | On a Level 1 identity, make the genesis commit first, not refuse |
+| Flag         | Required | Description                                                        |
+| ------------ | -------- | ------------------------------------------------------------------ |
+| `--identity` | yes      | Principal Genesis                                                  |
+| `--key`      | no       | Thumbprint (`ALG:digest`) of key to add (generates one if omitted) |
+| `--signer`   | yes      | Thumbprint of the signing key (must be active)                     |
+| `--upgrade`  | no       | On a Level 1 identity, make the genesis commit first, not refuse   |
 
 ### `cyphr key delete`
 
@@ -232,7 +238,7 @@ once against a server's per-principal write quota.
 ### `cyphr inspect`
 
 Display the identity's state: its PR (Principal Root), PG (Principal Genesis),
-the KS and AS digests, its active keys, and its commit count.
+the KR and AR digests, its active keys, and its commit count.
 
 ```bash
 cyphr inspect --identity <pg>
@@ -246,8 +252,8 @@ Identity: SHA-256:5HSWa4GHnC7lMdWm_yMHcQcu48vdFAPXfxYlh6S9ohE
 State:
   PR: SHA-256:ocjme6wOZieVX1gxQdhtrWmjXWmRbZAu2fQjK_VPVyE
   PG: SHA-256:5HSWa4GHnC7lMdWm_yMHcQcu48vdFAPXfxYlh6S9ohE
-  KS: SHA-256:OwiVuCvS9ekm3t5UxcO0GZiQjm56fvyWwQ6oO2k-5YI
-  AS: SHA-256:OwiVuCvS9ekm3t5UxcO0GZiQjm56fvyWwQ6oO2k-5YI
+  KR: SHA-256:OwiVuCvS9ekm3t5UxcO0GZiQjm56fvyWwQ6oO2k-5YI
+  AR: SHA-256:OwiVuCvS9ekm3t5UxcO0GZiQjm56fvyWwQ6oO2k-5YI
 
 Active Keys (2):
   SHA-256:5HSWa4GHnC7lMdWm_yMHcQcu48vdFAPXfxYlh6S9ohE (ES256) [-]
@@ -280,7 +286,7 @@ Verification: OK
   Identity: SHA-256:5HSWa4GHnC7lMdWm_yMHcQcu48vdFAPXfxYlh6S9ohE
   Commits: 2 verified
   Transactions: 5 verified
-  PR: ocjme6wOZieVX1gxQdhtrWmjXWmRbZAu2fQjK_VPVyE
+  PR: SHA-256:ocjme6wOZieVX1gxQdhtrWmjXWmRbZAu2fQjK_VPVyE
 ```
 
 ### `cyphr export`
@@ -338,16 +344,17 @@ cyphr verify --identity <pg> --peer http://127.0.0.1:8080 --peer http://127.0.0.
 ```text
 Standing: Active
   tip: SHA-256:NzP_1qCRDmKvc-s9UUKtxOgkFnlLGMqGXxN-JVpnGN0
+  anchor: SHA-256:5HSWa4GHnC7lMdWm_yMHcQcu48vdFAPXfxYlh6S9ohE (trusted-genesis)
   peer http://127.0.0.1:8080: current (answered 1796239454)
   freshness: newest pull 0s ago; principal's newest now 6s ago (verifier clock)
 ```
 
-| Flag               | Description                                                             |
-| ------------------ | ----------------------------------------------------------------------- |
-| `--peer`           | Peer base URL to ask (repeatable)                                       |
-| `--anchor`         | Trust anchor: the genesis key or genesis commit id (never the PG alone) |
-| `--choices`        | TOML file with `anchor`, `peers` and `freshness_secs`; flags win        |
-| `--freshness-secs` | View age beyond which the answer reports the view as stale              |
+| Flag               | Description                                                                       |
+| ------------------ | --------------------------------------------------------------------------------- |
+| `--peer`           | Peer base URL to ask (repeatable)                                                 |
+| `--anchor`         | Trust anchor, labelled: the genesis key or genesis commit id (never the PG alone) |
+| `--choices`        | TOML file with `anchor`, `peers` and `freshness_secs`; flags win                  |
+| `--freshness-secs` | View age beyond which the answer reports the view as stale                        |
 
 An answer of Active means no fork was seen among the peers that answered, not
 that none exists. A single peer cannot show a fork that peer does not hold, so
@@ -484,8 +491,8 @@ cyphr --format json inspect --identity <pg>
 {
   "pr": "SHA-256:ocjme6wOZieVX1gxQdhtrWmjXWmRbZAu2fQjK_VPVyE",
   "pg": "SHA-256:5HSWa4GHnC7lMdWm_yMHcQcu48vdFAPXfxYlh6S9ohE",
-  "ks": "SHA-256:OwiVuCvS9ekm3t5UxcO0GZiQjm56fvyWwQ6oO2k-5YI",
-  "as": "SHA-256:OwiVuCvS9ekm3t5UxcO0GZiQjm56fvyWwQ6oO2k-5YI",
+  "kr": "SHA-256:OwiVuCvS9ekm3t5UxcO0GZiQjm56fvyWwQ6oO2k-5YI",
+  "ar": "SHA-256:OwiVuCvS9ekm3t5UxcO0GZiQjm56fvyWwQ6oO2k-5YI",
   "active_keys": [...],
   "commit_count": 2,
   "tip": "SHA-256:14JHnJVvd8U4pSAhRhavNFZlTdAL8vMXJb-EhRRbvSc"

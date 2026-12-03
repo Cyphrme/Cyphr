@@ -137,7 +137,7 @@ fn genesis_only_principal_is_published_with_one_key() {
     let server = Server::start_keyed("svc.example");
     let a = User::new();
     let init = a.setup(&["init", "--algo", "Ed25519", "--genesis-commit"]);
-    let id = common::labelled("Ed25519", init["keys"][0].as_str().expect("genesis key"));
+    let id = init["keys"][0].as_str().expect("genesis key").to_owned();
     accepted(&a.push(&id, &server.url), "genesis-only push");
 
     let reader = User::new();
@@ -176,7 +176,7 @@ fn genesis_bundle_carries_key_create_principal_create_commit_create() {
     let server = Server::start_keyed("svc.example");
     let a = User::new();
     let init = a.setup(&["init", "--algo", "Ed25519", "--genesis-commit"]);
-    let id = common::labelled("Ed25519", init["keys"][0].as_str().expect("genesis key"));
+    let id = init["keys"][0].as_str().expect("genesis key").to_owned();
     accepted(&a.push(&id, &server.url), "genesis push");
 
     let reader = User::new();
@@ -242,16 +242,10 @@ fn multi_key_genesis_is_published_with_every_key_created() {
     let k0 = a.setup(&["key", "generate", "--algo", "ES256"])["tmb"]
         .as_str()
         .expect("tmb")
-        .rsplit(':')
-        .next()
-        .expect("a digest")
         .to_owned();
     let k1 = a.setup(&["key", "generate", "--algo", "Ed25519"])["tmb"]
         .as_str()
         .expect("tmb")
-        .rsplit(':')
-        .next()
-        .expect("a digest")
         .to_owned();
     let init = a.setup(&["init", &format!("--keys={k0},{k1}"), "--genesis-commit"]);
     let id = init["pg"].as_str().expect("identity").to_owned();
@@ -292,16 +286,10 @@ fn paired_device_of_multi_key_principal_trusts_the_remote() {
     let k0 = a.setup(&["key", "generate", "--algo", "ES256"])["tmb"]
         .as_str()
         .expect("tmb")
-        .rsplit(':')
-        .next()
-        .expect("a digest")
         .to_owned();
     let k1 = a.setup(&["key", "generate", "--algo", "Ed25519"])["tmb"]
         .as_str()
         .expect("tmb")
-        .rsplit(':')
-        .next()
-        .expect("a digest")
         .to_owned();
     let init = a.setup(&["init", &format!("--keys={k0},{k1}"), "--genesis-commit"]);
     let id = init["pg"].as_str().expect("identity").to_owned();
@@ -316,13 +304,7 @@ fn paired_device_of_multi_key_principal_trusts_the_remote() {
         &format!("--identity={id}"),
         &format!("--file={}", request.display()),
     ]);
-    let phone_tmb = req["tmb"]
-        .as_str()
-        .expect("tmb")
-        .rsplit(':')
-        .next()
-        .expect("a digest")
-        .to_owned();
+    let phone_tmb = req["tmb"].as_str().expect("tmb").to_owned();
     a.setup(&[
         "key",
         "accept",
@@ -419,7 +401,7 @@ fn data_commit_includes_only_the_actions_it_names() {
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &server.url), "push of the genesis history");
-    let signer = format!("--signer={}", common::tmb(&id));
+    let signer = format!("--signer={id}");
     let ident = format!("--identity={id}");
     // `push` reports `up_to_date` only when the peer's tip is this device's
     // last commit, and fails stale when the peer holds any other tip, so it
@@ -478,10 +460,7 @@ fn data_push_sends_actions_ahead_of_their_ds_create() {
     let server = Server::start_keyed("svc.example");
     let a = User::new();
     let id = a.new_identity();
-    let (ident, signer) = (
-        format!("--identity={id}"),
-        format!("--signer={}", common::tmb(&id)),
-    );
+    let (ident, signer) = (format!("--identity={id}"), format!("--signer={id}"));
     a.setup(&["data", "action", &ident, &signer, "--msg=one"]);
     a.setup(&["data", "action", &ident, &signer, "--msg=two"]);
     let made = a.setup(&["data", "commit", &ident, &signer]);
@@ -514,19 +493,13 @@ fn trust_remote_discards_only_diverged_commits_and_keeps_actions() {
     let id = a.new_identity();
     accepted(&a.push(&id, &server.url), "base push");
     let b = a.clone_identity(&id);
-    let (ident, signer) = (
-        format!("--identity={id}"),
-        format!("--signer={}", common::tmb(&id)),
-    );
+    let (ident, signer) = (format!("--identity={id}"), format!("--signer={id}"));
 
     // A key A adds is naked-revoked, and B's store records the revoke (the
     // pull step does): a record outside any commit, which adopting must keep.
     let k2 = a.setup(&["key", "add", &ident, &signer])["added_key"]
         .as_str()
         .expect("added key")
-        .rsplit(':')
-        .next()
-        .expect("a digest")
         .to_owned();
     accepted(&a.push(&id, &server.url), "A's key add");
     a.setup(&[
@@ -546,7 +519,10 @@ fn trust_remote_discards_only_diverged_commits_and_keeps_actions() {
             .expect("runtime")
             .block_on(async {
                 engine.rebuild_index_from_manifests().await.expect("heal");
-                engine.is_revoked(&k2).await.expect("verdict")
+                engine
+                    .is_revoked(k2.rsplit(':').next().unwrap_or(&k2))
+                    .await
+                    .expect("verdict")
             })
     };
     assert!(revoked_in(&b), "B holds the revoke record before adopting");
@@ -671,7 +647,7 @@ fn a_save_survives_a_held_action_whose_signer_was_revoked() {
         "key",
         "add",
         &format!("--identity={id}"),
-        &format!("--signer={}", common::tmb(&id)),
+        &format!("--signer={id}"),
     ])["added_key"]
         .as_str()
         .expect("added_key")
@@ -728,7 +704,7 @@ fn a_save_survives_a_held_action_whose_signer_was_revoked() {
         "data",
         "action",
         &format!("--identity={id}"),
-        &format!("--signer={}", common::tmb(&id)),
+        &format!("--signer={id}"),
         "--msg=next",
     ]);
     assert!(
@@ -759,7 +735,7 @@ fn naked_revoke_is_sent_past_an_unreachable_peer() {
         "key",
         "add",
         &format!("--identity={id}"),
-        &format!("--signer={}", common::tmb(&id)),
+        &format!("--signer={id}"),
     ])["added_key"]
         .as_str()
         .expect("added_key")
@@ -921,8 +897,7 @@ fn verify_choices_file_sets_anchor_peers_freshness() {
         &choices,
         format!(
             "anchor = \"{}\"\npeers = [\"{}\"]\nfreshness_secs = 7\n",
-            common::tmb(&id),
-            server.url
+            id, server.url
         ),
     )
     .expect("write choices");
@@ -935,11 +910,7 @@ fn verify_choices_file_sets_anchor_peers_freshness() {
     );
     let v = r.json();
     assert_answer_shape(&v);
-    assert_eq!(
-        v["anchor"]["value"],
-        common::tmb(&id),
-        "anchor from file: {v}"
-    );
+    assert_eq!(v["anchor"]["value"], id.as_str(), "anchor from file: {v}");
     assert_eq!(v["peers_queried"], 1, "peer from file was queried: {v}");
     assert_eq!(v["freshness_secs"], 7, "freshness from file: {v}");
 }
@@ -1157,7 +1128,7 @@ fn login_signs_in_to_a_server_by_timestamp_and_by_challenge() {
         let mut args = vec![
             "login".to_owned(),
             format!("--identity={id}"),
-            format!("--signer={}", common::tmb(&id)),
+            format!("--signer={id}"),
             format!("--peer={}", server.url),
         ];
         args.extend(extra.iter().map(|s| (*s).to_owned()));

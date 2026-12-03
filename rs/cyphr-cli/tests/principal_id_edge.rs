@@ -16,24 +16,20 @@ mod common;
 use common::{Ran, User};
 use cyphr::PrincipalGenesis;
 
-/// An implicit-genesis principal on a fresh key of `algo`, with its label
-/// and bare digest. Setup is written to hold on both sides of ID: the
-/// identity argument is tried labelled, then bare.
+/// An implicit-genesis principal on a fresh key of `algo`: its labelled id
+/// (what `key generate` prints) and the bare digest that id spells.
 fn identity(user: &User, algo: &str, hash: &str) -> (String, String) {
-    let tmb = user.setup(&["key", "generate", "--algo", algo])["tmb"]
+    let labelled = user.setup(&["key", "generate", "--algo", algo])["tmb"]
         .as_str()
         .expect("tmb")
-        .rsplit(':')
-        .next()
-        .expect("a digest")
         .to_owned();
-    let labelled = format!("{hash}:{tmb}");
-    let upgraded = |id: &str| user.run(&["upgrade", &format!("--identity={id}")]).ok;
-    assert!(
-        upgraded(&labelled) || upgraded(&tmb),
-        "setup: upgrade accepted neither spelling of the identity"
-    );
-    (labelled, tmb)
+    let bare = labelled
+        .strip_prefix(&format!("{hash}:"))
+        .expect("the printed id carries the hash's label")
+        .to_owned();
+    let upgraded = user.run(&["upgrade", &format!("--identity={labelled}")]);
+    assert!(upgraded.ok, "setup: upgrade refused: {}", upgraded.stderr);
+    (labelled, bare)
 }
 
 fn inspect(user: &User, id: &str) -> Ran {

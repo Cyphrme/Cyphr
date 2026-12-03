@@ -196,12 +196,12 @@ fn test_key_list_accepts_thumbprint_starting_with_dash() {
         .map(|_| {
             let key = cli.run_json(&["key", "generate", "--algo", "ES256"]);
             let printed = key["tmb"].as_str().unwrap();
-            printed.rsplit(':').next().unwrap().to_owned()
+            printed.to_owned()
         })
-        .find(|tmb| tmb.starts_with('-'))
+        .find(|tmb| tmb.split_once(':').is_some_and(|(_, d)| d.starts_with('-')))
         .expect("no thumbprint starting with '-' in 1000 keys");
 
-    let identity_arg = format!("--identity=SHA-256:{tmb}");
+    let identity_arg = format!("--identity={tmb}");
     let signer_arg = format!("--signer={tmb}");
     cli.run_ok(&["upgrade", &identity_arg]);
     cli.run_ok(&["key", "add", &identity_arg, &signer_arg]);
@@ -281,8 +281,8 @@ fn test_inspect_genesis() {
     // At genesis, PG is not yet established
     assert_eq!(inspect["pg"].as_str().unwrap(), "<none>");
     assert_eq!(inspect["pr"].as_str().unwrap(), genesis_tmb);
-    assert_eq!(inspect["ks"].as_str().unwrap(), genesis_tmb);
-    assert_eq!(inspect["as"].as_str().unwrap(), genesis_tmb);
+    assert_eq!(inspect["kr"].as_str().unwrap(), genesis_tmb);
+    assert_eq!(inspect["ar"].as_str().unwrap(), genesis_tmb);
     assert_eq!(inspect["commit_count"], 0);
 
     let keys = inspect["active_keys"].as_array().unwrap();
@@ -314,7 +314,7 @@ fn test_inspect_after_transactions() {
     // single-key genesis it is that key's thumbprint.
     assert_eq!(inspect["pg"].as_str().unwrap(), genesis_tmb);
     assert_ne!(
-        inspect["ks"].as_str().unwrap(),
+        inspect["kr"].as_str().unwrap(),
         genesis_tmb,
         "KS should change after key add"
     );

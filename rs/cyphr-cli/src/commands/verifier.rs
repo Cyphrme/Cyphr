@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use coz::Thumbprint;
+use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::system_clock;
 use cyphr::replay::WireBundle;
 use cyphr::resync::Resync;
@@ -43,8 +44,8 @@ use cyphr_storage::index::{Indexer, IndexerWrite};
 use serde_json::{Value, json};
 
 use super::common::{
-    CliStorageEngine, block_on, current_timestamp, labelled_held, parse_store, raw_chain,
-    store_path,
+    CliStorageEngine, block_on, current_timestamp, labelled_held, labelled_key, parse_store,
+    raw_chain, store_path,
 };
 use crate::choices::Choices;
 use crate::keystore::KeyBackend;
@@ -236,18 +237,18 @@ fn choose_anchor(
 ) -> crate::Result<(Anchor, String, &'static str)> {
     let opener = first.and_then(|b| opener_of(b).ok());
     if let Some(value) = given {
-        if let Some(key) = keystore_key(keystore, value)
-            .or_else(|| opener.clone().filter(|k| k.tmb().to_b64() == value))
+        let typed = crate::labelled_digest(value).map_err(Error::AnchorRule)?;
+        let bare = Base64UrlUnpadded::encode_string(typed.as_bytes());
+        if let Some(key) = keystore_key(keystore, &bare)
+            .or_else(|| opener.clone().filter(|k| k.tmb().to_b64() == bare))
         {
-            let tmb = key.tmb().to_b64();
+            let tmb = labelled_key(&key)?;
             return Ok((Anchor::GenesisKey(key), tmb, "pinned"));
         }
-        // The principal genesis alone is no anchor, and neither is a value
-        // that is not a labelled commit id.
+        // The principal genesis alone is no anchor.
         if value
             .parse::<PrincipalGenesis>()
             .is_ok_and(|pg| pg == *identity)
-            || !value.contains(':')
         {
             return Err(anchor_rule(value));
         }
@@ -258,12 +259,12 @@ fn choose_anchor(
         ));
     }
     if let Some(key) = keystore_key(keystore, &super::common::keystore_name(identity)?) {
-        let tmb = key.tmb().to_b64();
+        let tmb = labelled_key(&key)?;
         return Ok((Anchor::GenesisKey(key), tmb, "trusted-genesis"));
     }
     match opener {
         Some(key) => {
-            let tmb = key.tmb().to_b64();
+            let tmb = labelled_key(&key)?;
             Ok((Anchor::GenesisKey(key), tmb, "hint"))
         },
         None => Err(Error::AnchorRule(format!(
@@ -856,7 +857,7 @@ async fn settle(
         // When the anchor is the identity itself the check cannot fail, so
         // it vouches for nothing.
         "anchor": {"value": round.anchor_value, "source": round.anchor_source,
-            "is_identity": super::common::keystore_name(round.identity)? == round.anchor_value},
+            "is_identity": round.identity.to_string() == round.anchor_value},
         "verdict": match assessed.consensus {
             Consensus::Active => "Active",
             Consensus::Error => "Error",

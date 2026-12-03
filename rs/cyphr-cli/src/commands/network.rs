@@ -692,10 +692,16 @@ fn adopt_remote(
 
     // The data actions recorded locally, which a rebuild from the peer's
     // history must not lose (I1: the blob store is the source of truth).
-    let local_actions: Vec<(Vec<u8>, Vec<u8>)> =
+    let local_actions: Vec<(cyphr::HashAlg, Vec<u8>, Vec<u8>)> =
         load_principal_from_engine(&old, &keystore, identity)?
             .actions()
-            .map(|a| Ok((a.czd().as_bytes().to_vec(), serde_json::to_vec(a.raw())?)))
+            .map(|a| {
+                Ok((
+                    a.hash_alg(),
+                    a.czd().as_bytes().to_vec(),
+                    serde_json::to_vec(a.raw())?,
+                ))
+            })
             .collect::<crate::Result<_>>()?;
 
     let mut tmp = path.clone().into_os_string();
@@ -733,13 +739,16 @@ fn adopt_remote(
             .actions()
             .map(|a| a.czd().as_bytes().to_vec())
             .collect();
-        for (czd, blob) in local_actions.iter().filter(|(czd, _)| !held.contains(czd)) {
+        for (alg, czd, blob) in local_actions
+            .iter()
+            .filter(|(_, czd, _)| !held.contains(czd))
+        {
             let one = WireBundle::actions(vec![blob.clone()]);
             match block_on(new.submit_commit(principal_id, Some(genesis.clone()), &one))? {
                 Ok(_) => {},
                 Err(cyphr_storage::engine::EngineError::Protocol(e)) => {
                     dropped.push(json!({
-                        "czd": Base64UrlUnpadded::encode_string(czd),
+                        "czd": cyphr::state::TaggedDigest::new(*alg, czd.clone())?.to_string(),
                         "reason": e.to_string(),
                     }));
                 },

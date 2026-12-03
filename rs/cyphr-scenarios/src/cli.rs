@@ -318,6 +318,16 @@ pub fn field(v: &Value, name: &str) -> ActionResult<String> {
         .ok_or_else(|| ActionError::Failed(format!("cyphr answered without `{name}`: {v}")))
 }
 
+/// A czd field of a CLI answer, read as the labelled digest it must be and
+/// returned in its canonical spelling, so two czds compare as digests.
+pub fn czd_field(v: &Value, name: &str) -> ActionResult<String> {
+    let printed = field(v, name)?;
+    printed
+        .parse::<cyphr::state::TaggedDigest>()
+        .map(|d| d.to_string())
+        .map_err(|e| ActionError::Failed(format!("`{name}` is `{printed}`, not ALG:digest: {e}")))
+}
+
 // The keystore file is the CLI's own format (a flat map of thumbprint to
 // `{alg, pub_key, prv_key, tag}` plus a version `v`). The harness edits it
 // only to carry a PUBLIC key between devices, the step a pairing channel

@@ -131,9 +131,9 @@ pub fn run(
 
     // The identity printed: PG once established; before genesis (L1/L2) the
     // genesis identifier is the PR.
-    let identity = match principal.pg() {
-        Some(pg) => pg.clone(),
-        None => principal.pr_id()?,
+    let (name, identity) = match principal.pg() {
+        Some(pg) => ("pg", pg.clone()),
+        None => ("pr", principal.pr_id()?),
     };
 
     // Store the identity
@@ -143,16 +143,19 @@ pub fn run(
     // Output result
     match cli.format {
         OutputFormat::Json => {
-            let keys: Vec<_> = principal.active_keys().map(|k| k.tmb().to_b64()).collect();
+            let keys = principal
+                .active_keys()
+                .map(labelled_key)
+                .collect::<crate::Result<Vec<_>>>()?;
             let output = serde_json::json!({
-                "pg": identity,
+                name: identity,
                 "keys": keys,
             });
             outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
             outln!("Created identity");
-            outln!("  pg: {identity}");
+            outln!("  {name}: {identity}");
             outln!("  keys:");
             for key in principal.active_keys() {
                 let tag_str = key.tag().unwrap_or("-");

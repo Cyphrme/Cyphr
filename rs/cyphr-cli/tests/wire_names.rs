@@ -29,7 +29,7 @@ fn login_prints_tmb_and_no_key() {
     let a = User::new();
     let id = a.new_identity();
     accepted(&a.push(&id, &server.url), "publish the principal");
-    let signer = format!("--signer={}", common::tmb(&id));
+    let signer = format!("--signer={id}");
     let ident = format!("--identity={id}");
 
     let signed = a.setup(&[
@@ -73,7 +73,7 @@ fn accept(laptop: &User, pr: &str, file: &Path) -> common::Ran {
         "key",
         "accept",
         &format!("--identity={pr}"),
-        &format!("--signer={}", common::tmb(pr)),
+        &format!("--signer={pr}"),
         &format!("--file={}", file.display()),
     ])
 }
@@ -153,7 +153,20 @@ fn thumbprints(v: &Value, into: &mut Vec<String>) {
         Value::Object(map) => {
             for (name, value) in map {
                 match (name.as_str(), value) {
-                    ("tmb" | "signer", Value::String(s)) => into.push(s.clone()),
+                    (
+                        "tmb" | "signer" | "pr" | "pg" | "kr" | "ar" | "tip" | "computed_pr"
+                        | "czd",
+                        Value::String(s),
+                    ) => into.push(s.clone()),
+                    // A signed coz is the wire object itself: its pay names
+                    // its key bare, as the signed bytes do.
+                    ("coz", _) => {},
+                    ("anchor", Value::Object(a)) => {
+                        into.extend(a.get("value").and_then(Value::as_str).map(str::to_owned));
+                    },
+                    ("keys", Value::Array(items)) if items.iter().all(Value::is_string) => {
+                        into.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
+                    },
                     _ => thumbprints(value, into),
                 }
             }
@@ -196,9 +209,26 @@ fn table_thumbprints(user: &User, args: &[&str]) -> Vec<String> {
         .lines()
         .filter_map(|l| {
             let t = l.trim_start();
-            let by_label = ["tmb: ", "key: ", "signed by: ", "old key: ", "new key: "]
-                .iter()
-                .find_map(|p| t.strip_prefix(p));
+            let by_label = [
+                "tmb: ",
+                "key: ",
+                "signed by: ",
+                "old key: ",
+                "new key: ",
+                "PR: ",
+                "PG: ",
+                "KR: ",
+                "AR: ",
+                "pg: ",
+                "pr: ",
+                "tip: ",
+                "anchor: ",
+                "Identity: ",
+                "Signed data action ",
+            ]
+            .iter()
+            .find_map(|p| t.strip_prefix(p))
+            .map(|v| v.split_once(" (").map_or(v, |(w, _)| w));
             let by_listing = t
                 .split_once(" (")
                 .filter(|_| t.ends_with(']'))
@@ -260,5 +290,156 @@ fn every_thumbprint_the_cli_prints_is_alg_colon_digest() {
                 parses_as_labelled(t, &format!("{algo} table {args:?}"));
             }
         }
+    }
+}
+
+/// Claim: every hash `verify`, `audit`, `watch`, `tx verify`, `inspect` and
+/// `init` print (the anchor, the tip, the roots, the PR, the PG, each listed
+/// key), in the JSON and the table form, is `ALG:digest`; a command that
+/// prints no hash fails the walk.
+///
+/// Turns red on the first bare digest (today: the verify anchor, `tx
+/// verify`'s PR, `init`'s key list) and on a command that prints none.
+#[test]
+fn every_hash_the_verifier_commands_print_is_alg_colon_digest() {
+    let server = Server::start_keyed("svc.example");
+    for algo in ["ES256", "ES384", "Ed25519"] {
+        let a = User::new();
+        let id = a.new_identity_alg(algo);
+        accepted(&a.push(&id, &server.url), "publish the principal");
+        let ident = format!("--identity={id}");
+        let peer = format!("--peer={}", server.url);
+        let commands: [&[&str]; 5] = [
+            &["verify", &ident, &peer],
+            &["audit", &ident, &peer],
+            &["watch", &ident, &peer, "--rounds=1", "--interval-secs=1"],
+            &["tx", "verify", &ident],
+            &["inspect", &ident],
+        ];
+        for args in commands {
+            let mut found = Vec::new();
+            let out = a.run(args).stdout;
+            for v in serde_json::Deserializer::from_str(&out).into_iter::<Value>() {
+                thumbprints(
+                    &v.unwrap_or_else(|e| panic!("{algo} {args:?}: {e}: {out}")),
+                    &mut found,
+                );
+            }
+            assert!(!found.is_empty(), "{algo} {args:?} printed no hash");
+            found
+                .iter()
+                .for_each(|t| parses_as_labelled(t, &format!("{algo} {args:?}")));
+            let table = table_thumbprints(&a, args);
+            assert!(!table.is_empty(), "{algo} table {args:?} printed no hash");
+            table
+                .iter()
+                .for_each(|t| parses_as_labelled(t, &format!("{algo} table {args:?}")));
+        }
+    }
+    let inspected = User::new();
+    let id = inspected.new_identity();
+    let state = inspected.setup(&["inspect", &format!("--identity={id}")]);
+    assert!(
+        state["kr"].is_string() && state["ar"].is_string() && state.get("ks").is_none(),
+        "inspect names the roots KR and AR (SPEC), not KS and AS: {state}"
+    );
+    let a = User::new();
+    for args in [&["init"][..], &["init", "--genesis-commit"]] {
+        let mut found = Vec::new();
+        thumbprints(&a.setup(args), &mut found);
+        assert!(!found.is_empty(), "{args:?} printed no hash");
+        found
+            .iter()
+            .for_each(|t| parses_as_labelled(t, &format!("{args:?}")));
+        let table = table_thumbprints(&a, args);
+        assert!(!table.is_empty(), "table {args:?} printed no hash");
+        table
+            .iter()
+            .for_each(|t| parses_as_labelled(t, &format!("table {args:?}")));
+    }
+}
+
+/// Claim: a thumbprint or anchor typed without its algorithm label is
+/// refused, with an error that shows the labelled form, and commits
+/// nothing; the same value labelled is accepted.
+///
+/// Turns red if any bare spelling is accepted (today `key add --key <bare>
+/// --signer <bare>` exits 0), or the refusal does not show `ALG:digest`.
+#[test]
+fn a_bare_thumbprint_is_refused_with_the_labelled_form() {
+    let server = Server::start_keyed("svc.example");
+    let a = User::new();
+    let id = a.new_identity();
+    accepted(&a.push(&id, &server.url), "publish the principal");
+    let ident = format!("--identity={id}");
+    let peer = format!("--peer={}", server.url);
+    let bare = common::tmb(&id).to_owned();
+    let before = a.commit_count(&id);
+
+    let new_key = a.setup(&["key", "generate", "--algo", "ES256"])["tmb"]
+        .as_str()
+        .expect("tmb")
+        .to_owned();
+    let other = common::tmb(&new_key).to_owned();
+    let refused: [(&str, &[&str]); 3] = [
+        (&bare, &["key", "add", &ident, &format!("--signer={bare}")]),
+        (
+            &other,
+            &[
+                "key",
+                "add",
+                &ident,
+                &format!("--key={other}"),
+                &format!("--signer={id}"),
+            ],
+        ),
+        (
+            &bare,
+            &["verify", &ident, &peer, &format!("--anchor={bare}")],
+        ),
+    ];
+    for (typed, args) in refused {
+        let r = a.run(args);
+        assert!(!r.ok, "{args:?} accepted a bare digest: {}", r.stdout);
+        assert!(
+            r.stderr.contains("not labelled") && r.stderr.contains(&format!("SHA-256:{typed}")),
+            "{args:?}: the refusal shows the labelled form: {}",
+            r.stderr
+        );
+    }
+    assert_eq!(a.commit_count(&id), before, "a refusal commits nothing");
+    let ok = a.run(&["key", "add", &ident, &format!("--signer={id}")]);
+    assert!(ok.ok, "labelled is accepted: {}", ok.stderr);
+}
+
+/// Claim: the czd `data action` prints (JSON and table) and `tx list` prints
+/// is `ALG:digest`, in the hash of the signing key's algorithm, for each
+/// algorithm a key can have.
+///
+/// Turns red on a bare czd (today: `data action`, `tx list`) or on a
+/// command that prints none.
+#[test]
+fn every_czd_the_cli_prints_is_alg_colon_digest() {
+    for algo in ["ES256", "ES384", "Ed25519"] {
+        let a = User::new();
+        let id = a.new_identity_alg(algo);
+        let (ident, signer) = (format!("--identity={id}"), format!("--signer={id}"));
+        let commands: [&[&str]; 2] = [
+            &["data", "action", &ident, &signer, "--msg=hello"],
+            &["tx", "list", &ident],
+        ];
+        for args in commands {
+            let mut found = Vec::new();
+            thumbprints(&a.setup(args), &mut found);
+            assert!(!found.is_empty(), "{algo} {args:?} printed no hash");
+            found
+                .iter()
+                .for_each(|t| parses_as_labelled(t, &format!("{algo} {args:?}")));
+        }
+        let table = table_thumbprints(&a, &["data", "action", &ident, &signer, "--msg=again"]);
+        assert!(!table.is_empty(), "{algo} table data action printed no czd");
+        table
+            .iter()
+            .for_each(|t| parses_as_labelled(t, &format!("{algo} table data action")));
     }
 }

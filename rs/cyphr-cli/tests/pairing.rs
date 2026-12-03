@@ -24,10 +24,7 @@ fn request(phone: &User, laptop: &User, pr: &str) -> (PathBuf, String) {
         &format!("--file={}", file.display()),
     ]);
     let printed = v["tmb"].as_str().expect("tmb");
-    (
-        file,
-        printed.rsplit(':').next().expect("a digest").to_owned(),
-    )
+    (file, printed.to_owned())
 }
 
 fn accept(laptop: &User, pr: &str, file: &Path, extra: &[&str]) -> Ran {
@@ -35,7 +32,7 @@ fn accept(laptop: &User, pr: &str, file: &Path, extra: &[&str]) -> Ran {
         "key".to_owned(),
         "accept".to_owned(),
         format!("--identity={pr}"),
-        format!("--signer={}", common::tmb(pr)),
+        format!("--signer={pr}"),
         format!("--file={}", file.display()),
     ];
     args.extend(extra.iter().map(|s| (*s).to_owned()));
@@ -67,7 +64,8 @@ fn pairing_enrolls_the_new_devices_own_key_without_exporting_it() {
     let (file, tmb) = request(&phone, &laptop, &pr);
     let text = std::fs::read_to_string(&file).unwrap();
     let keystore = std::fs::read_to_string(phone.keystore()).unwrap();
-    let prv = serde_json::from_str::<Value>(&keystore).unwrap()[&tmb]["prv_key"]
+    let prv = serde_json::from_str::<Value>(&keystore).unwrap()[tmb.rsplit(':').next().unwrap()]
+        ["prv_key"]
         .as_str()
         .expect("the phone holds its private key")
         .to_owned();
@@ -194,13 +192,7 @@ fn pairing_refuses_a_request_under_another_authority() {
         &format!("--file={}", file.display()),
     ]);
     assert!(r.ok, "{}", r.stderr);
-    let tmb = r.json()["tmb"]
-        .as_str()
-        .unwrap()
-        .rsplit(':')
-        .next()
-        .unwrap()
-        .to_owned();
+    let tmb = r.json()["tmb"].as_str().unwrap().to_owned();
     let r = accept(&laptop, &pr, &file, &[]);
     assert!(!r.ok && r.stderr.contains("is not `"), "{}", r.stderr);
     assert!(!holds(&laptop, &pr, &tmb));

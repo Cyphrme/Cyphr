@@ -194,7 +194,7 @@ impl Harness {
         crate::cli::put_key(keystore, &self.genesis_tmb(p)?, self.genesis_of(p)?)
     }
 
-    /// The thumbprint of `p`'s genesis key, the anchor a relying party is
+    /// The labelled thumbprint (`ALG:digest`) of `p`'s genesis key, the anchor a relying party is
     /// enrolled with. A principal opened by one key has that thumbprint as
     /// its PG, so a session subject that resolves under this key names the
     /// enrolled principal and not merely a handle spelled like it.
@@ -212,9 +212,13 @@ impl Harness {
             .as_str()
             .and_then(|s| Base64UrlUnpadded::decode_vec(s).ok())
             .ok_or_else(|| fail("genesis entry has no pub_key".into()))?;
-        coz::compute_thumbprint_for_alg(alg, &public)
-            .map(|t| t.to_b64())
-            .ok_or_else(|| fail(format!("no thumbprint for a {alg} genesis key")))
+        let key = cyphr::Key::from_pub_key(alg, public)
+            .map_err(|e| fail(format!("a {alg} genesis key does not load: {e}")))?;
+        key.tmb_tagged().map(|t| t.to_string()).map_err(|e| {
+            fail(format!(
+                "no labelled thumbprint for a {alg} genesis key: {e}"
+            ))
+        })
     }
 
     /// Spaces the observer's direct reads of one peer at least

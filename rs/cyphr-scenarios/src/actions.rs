@@ -20,7 +20,7 @@ use std::time::Duration;
 use cyphr_net::transport::NoiseConnector;
 
 use crate::capability::Capability;
-use crate::cli::{self, Device, field};
+use crate::cli::{self, Device, czd_field, field};
 use crate::harness::Harness;
 
 #[derive(Debug, thiserror::Error)]
@@ -764,7 +764,7 @@ impl Client<'_> {
                 ActionError::Failed(format!("inspect answered without commit_count: {v}"))
             })?,
             pr: field(&v, "pr")?,
-            ar: field(&v, "as")?,
+            ar: field(&v, "ar")?,
         })
     }
 
@@ -1055,7 +1055,7 @@ impl Client<'_> {
                 &format!("--msg={msg}"),
             ])
             .await?;
-        field(&v, "czd")
+        czd_field(&v, "czd")
     }
 
     /// Pull the peers' latest state for `p` into this device's local view
@@ -1146,7 +1146,7 @@ impl Client<'_> {
             .map(Vec::as_slice)
             .unwrap_or_default()
             .iter()
-            .map(|r| field(r, "czd"))
+            .map(|r| czd_field(r, "czd"))
             .collect::<ActionResult<Vec<_>>>()?;
         let discarded = v["discarded"]
             .as_array()
@@ -1568,7 +1568,7 @@ impl Client<'_> {
         Ok(Session {
             login,
             token: Token(session.token),
-            key: KeyRef(session.key.to_b64()),
+            key: KeyRef(field(&signed, "tmb")?),
             principal: Principal(session.principal.to_string()),
         })
     }
@@ -1841,7 +1841,10 @@ impl RelyingParty<'_> {
             .as_ref()
             .ok_or_else(|| ActionError::Failed("no principal is signed in".into()))?;
         match enrolled.party.anchor() {
-            cyphr_net::Anchor::GenesisKey(key) => Ok(key.tmb().to_b64()),
+            cyphr_net::Anchor::GenesisKey(key) => key
+                .tmb_tagged()
+                .map(|t| t.to_string())
+                .map_err(|e| ActionError::Failed(format!("the anchor key has no label: {e}"))),
             other => Err(ActionError::Failed(format!(
                 "the relying party is enrolled at {other:?}, not a genesis key"
             ))),
