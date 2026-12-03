@@ -239,7 +239,7 @@ impl User {
     /// Commit one key addition, signed by the identity's genesis key.
     pub fn add_key(&self, identity: &str) {
         let id = format!("--identity={identity}");
-        let signer = format!("--signer={}", tmb(identity));
+        let signer = format!("--signer={}", identity);
         self.setup(&["key", "add", &id, &signer]);
     }
 

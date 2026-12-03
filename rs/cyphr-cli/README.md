@@ -34,7 +34,7 @@ This generates a new ECDSA keypair, creates an implicit Level 1 Principal, and s
 cyphr init --algo ES256 --genesis-commit
 ```
 
-`--keys <tmb1>,<tmb2>` creates a multi-key principal, which always commits its genesis.
+`--keys <ALG:tmb1>,<ALG:tmb2>` creates a multi-key principal, which always commits its genesis.
 
 ### Move a Level 1 Principal up
 
@@ -62,8 +62,8 @@ cyphr key list --identity KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc
 On a principal that already has its genesis commit (see above):
 
 ```bash
-cyphr key add --identity KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc \
-             --signer KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc
+cyphr key add --identity SHA-256:KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc \
+             --signer SHA-256:KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc
 ```
 
 ### Inspect Principal state

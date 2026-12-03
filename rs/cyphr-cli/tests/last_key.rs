@@ -19,7 +19,7 @@
 
 mod common;
 
-use common::{User, tmb};
+use common::User;
 
 /// `(kind, signer)` of the last coz of the identity's chain.
 fn closing(user: &User, id: &str) -> (String, String) {
@@ -39,7 +39,7 @@ fn closing(user: &User, id: &str) -> (String, String) {
 /// the key `new_identity` adds.
 fn two_keys(user: &User) -> (String, String, String) {
     let id = user.new_identity();
-    let genesis = tmb(&id).to_owned();
+    let genesis = id.clone();
     let added = user.setup(&[
         "key",
         "add",
@@ -66,7 +66,7 @@ fn active(user: &User, id: &str) -> Vec<String> {
 fn one_key(user: &User) -> (String, String) {
     let key = user.setup(&["key", "generate", "--algo", "ES256"]);
     let id = key["tmb"].as_str().expect("tmb").to_owned();
-    let genesis = id.rsplit(':').next().expect("a digest").to_owned();
+    let genesis = id.to_owned();
     user.setup(&["upgrade", &format!("--identity={id}")]);
     (id, genesis)
 }

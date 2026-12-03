@@ -125,29 +125,26 @@ pub fn verify(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
     }
 
     // Verify state digests from commits match computed state
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
     let Some(last_commit) = commits.last() else {
         return Ok(());
     };
-    let computed_pr = principal
-        .pr()
-        .as_multihash()
-        .first_variant()
-        .map(Base64UrlUnpadded::encode_string)?;
-
-    // Parse stored pr which may be in "alg:digest" format
-    let stored_pr_digest = last_commit
-        .pr
-        .split(':')
-        .next_back()
-        .unwrap_or(&last_commit.pr);
-
-    if computed_pr != stored_pr_digest {
+    // The stored PR is labelled; compare on the algorithm it names.
+    let stored: cyphr::state::TaggedDigest =
+        last_commit.pr.parse().map_err(|e| Error::PrMismatch {
+            computed: String::new(),
+            stored: format!("{} (not a labelled digest: {e})", last_commit.pr),
+        })?;
+    let computed_bytes = principal.pr().get(stored.alg());
+    if computed_bytes != Some(stored.as_bytes()) {
+        let computed = computed_bytes
+            .and_then(|b| cyphr::state::TaggedDigest::new(stored.alg(), b.to_vec()).ok())
+            .map_or_else(|| format!("no {} variant", stored.alg()), |d| d.to_string());
         return Err(Error::PrMismatch {
-            computed: computed_pr,
-            stored: stored_pr_digest.to_owned(),
+            computed,
+            stored: stored.to_string(),
         });
     }
+    let computed_pr = stored.to_string();
 
     let tx_count: usize = principal.iter_all_cozies().count();
 

@@ -956,15 +956,27 @@ pub enum TxCommands {
     },
 }
 
-/// A thumbprint typed as an argument: labelled (`ALG:digest`, as the CLI
-/// prints one) or bare (the digest the keystore holds it under), read as
-/// the bare digest.
-fn bare_thumbprint(typed: &str) -> std::result::Result<String, String> {
+/// A digest typed as an argument or config value: it must carry its
+/// algorithm label (`ALG:digest`). A bare one names no algorithm, and the
+/// CLI never guesses one from its width, so it is refused with the labelled
+/// form shown.
+pub(crate) fn labelled_digest(
+    typed: &str,
+) -> std::result::Result<cyphr::state::TaggedDigest, String> {
     if !typed.contains(':') {
-        return Ok(typed.to_owned());
+        return Err(format!(
+            "`{typed}` is not labelled: write it as `ALG:digest`, naming the hash algorithm (for \
+             example `SHA-256:{typed}`)"
+        ));
     }
     typed
-        .parse::<cyphr::state::TaggedDigest>()
-        .map(|_| typed.rsplit(':').next().unwrap_or(typed).to_owned())
+        .parse()
         .map_err(|e| format!("`{typed}` is not a labelled thumbprint: {e}"))
+}
+
+/// A thumbprint typed as an argument, labelled (`ALG:digest`, as the CLI
+/// prints one), read as the bare digest the keystore holds it under.
+fn bare_thumbprint(typed: &str) -> std::result::Result<String, String> {
+    use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    labelled_digest(typed).map(|d| Base64UrlUnpadded::encode_string(d.as_bytes()))
 }

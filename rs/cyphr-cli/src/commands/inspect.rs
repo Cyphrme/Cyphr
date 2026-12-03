@@ -29,8 +29,8 @@ pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
             let output = serde_json::json!({
                 "pr": format_pr(&principal),
                 "pg": format_pg(&principal),
-                "ks": format_ks(&principal),
-                "as": format_as(&principal),
+                "kr": format_kr(&principal),
+                "ar": format_ar(&principal),
                 "active_keys": active_keys,
                 "commit_count": principal.commits().count(),
                 "tip": cyphr_storage::export_commits(&principal)?
@@ -46,8 +46,8 @@ pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
             outln!("State:");
             outln!("  PR: {}", format_pr(&principal));
             outln!("  PG: {}", format_pg(&principal));
-            outln!("  KS: {}", format_ks(&principal));
-            outln!("  AS: {}", format_as(&principal));
+            outln!("  KR: {}", format_kr(&principal));
+            outln!("  AR: {}", format_ar(&principal));
             outln!();
 
             let active: Vec<_> = principal.active_keys().collect();
@@ -78,7 +78,7 @@ fn labelled(alg: cyphr::HashAlg, bytes: &[u8]) -> String {
 }
 
 /// Format KeyRoot for display.
-fn format_ks(principal: &CliPrincipal) -> String {
+fn format_kr(principal: &CliPrincipal) -> String {
     let alg = principal.hash_alg();
     // A Dead principal has no KR (SPEC 3.7).
     let Some(ks) = principal.key_root() else {
@@ -89,7 +89,7 @@ fn format_ks(principal: &CliPrincipal) -> String {
 }
 
 /// Format AuthRoot for display.
-fn format_as(principal: &CliPrincipal) -> String {
+fn format_ar(principal: &CliPrincipal) -> String {
     let alg = principal.hash_alg();
     // A Dead principal has no AR (SPEC 3.7).
     let Some(auth_root) = principal.auth_root() else {

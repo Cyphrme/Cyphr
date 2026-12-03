@@ -8,7 +8,7 @@
 mod common;
 
 use common::proxy::Proxy;
-use common::{Server, User, accepted, tmb};
+use common::{Server, User, accepted};
 
 /// A user with a pushed identity, a server for `svc.example`, and a proxy.
 fn rig() -> (Server, Proxy, User, String) {
@@ -24,7 +24,7 @@ fn login(a: &User, id: &str, peer: &str, extra: &[&str]) -> common::Ran {
     let mut args = vec![
         "login".to_owned(),
         format!("--identity={id}"),
-        format!("--signer={}", tmb(id)),
+        format!("--signer={id}"),
         "--audience=svc.example".to_owned(),
         format!("--peer={peer}"),
     ];

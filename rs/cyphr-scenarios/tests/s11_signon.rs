@@ -50,7 +50,7 @@ async fn s11_signon() {
         "the relying party must report the genesis key it was handed"
     );
     assert!(
-        !pr.0.ends_with(&format!(":{enrolled}")),
+        pr.0 != enrolled,
         "the fixture must separate the PG from the anchor"
     );
     assert_eq!(
@@ -59,7 +59,7 @@ async fn s11_signon() {
         "the token's subject is not the principal's PG"
     );
     assert!(
-        !session.principal.0.ends_with(&format!(":{enrolled}")),
+        session.principal.0 != enrolled,
         "the subject is the principal, not the anchor key"
     );
     assert!(

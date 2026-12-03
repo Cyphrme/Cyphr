@@ -39,10 +39,7 @@ fn generation(user: &User, identity: &str) -> u64 {
 fn data_commits_leave_the_log_at_generation_zero() {
     let user = User::new();
     let id = user.new_identity();
-    let (ident, signer) = (
-        format!("--identity={id}"),
-        format!("--signer={}", common::tmb(&id)),
-    );
+    let (ident, signer) = (format!("--identity={id}"), format!("--signer={id}"));
     for n in 0..5 {
         user.setup(&["data", "action", &ident, &signer, &format!("--msg=m{n}")]);
         user.setup(&["data", "commit", &ident, &signer]);
@@ -61,7 +58,7 @@ fn key_add_leaves_the_log_at_generation_zero() {
     let user = User::new();
     let id = user.new_identity();
     user.add_key(&id);
-    let signer = format!("--signer={}", common::tmb(&id));
+    let signer = format!("--signer={id}");
     let ident = format!("--identity={id}");
     user.setup(&["data", "action", &ident, &signer, "--msg=after"]);
     user.setup(&["data", "commit", &ident, &signer]);
