@@ -103,7 +103,9 @@ succeed, so the rejection can only be the rule) where it knows of one.
 #### [rv-coz-wellformed]
 
 A coz that omits `tmb`, `now` or `typ` is rejected as `MalformedPayload`, and
-one that omits `alg` is rejected as `AlgMismatch`. A rejected coz leaves the
+one that omits `alg` is rejected as `AlgMismatch`. A pay that repeats a member
+name is rejected as `DuplicatePayMember`, never read as its last value. A
+rejected coz leaves the
 principal's state untouched. A `key/create` whose `id` is a non-canonical
 base64url spelling of the new key's thumbprint is rejected, so one key has one
 spelling.
@@ -779,6 +781,7 @@ paths have no row; its source gives the reason for each.
 | `TimestampFuture`        | `rv-timestamp-future`      |
 | `KeyRevoked`             | `rv-key-active-gate`       |
 | `MalformedPayload`       | `rv-coz-wellformed`        |
+| `DuplicatePayMember`     | `rv-coz-wellformed`        |
 | `TmbMismatch`            | `rv-key-material`          |
 | `AlgMismatch`            | `rv-alg-alignment`         |
 | `CzdMismatch`            | `rv-alg-alignment`         |

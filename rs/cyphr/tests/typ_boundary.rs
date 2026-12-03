@@ -82,7 +82,7 @@ fn typ_boundary_key_introducing_requires_slash_before_suffix() {
             "{spoof} was classified as key-introducing"
         );
     }
-    for ok in ["cyphr.me/cyphr/key/create", "a.b/c/cyphr/key/replace"] {
+    for ok in ["cyphr.me/cyphr/key/create", "a.b/cyphr/key/replace"] {
         assert!(typ::is_key_introducing(ok), "control: {ok} must classify");
     }
 }

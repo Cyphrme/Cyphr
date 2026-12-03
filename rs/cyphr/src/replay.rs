@@ -33,7 +33,7 @@ use serde_json::Value;
 
 use crate::error::Error;
 use crate::key::Key;
-use crate::parsed_coz::{CozHeader, compute_czd, typ, verify_signed};
+use crate::parsed_coz::{CozHeader, compute_czd, parse_pay, typ, verify_signed};
 use crate::principal::{Arrival, Principal, PrincipalState};
 use crate::state::{HashAlg, PrincipalRoot, TaggedDigest, hash_alg_from_str};
 use crate::transaction_root::TransactionRoot;
@@ -165,8 +165,7 @@ impl StoredCoz {
     /// no `alg`, [`Error::UnknownAlg`] for one the algorithm table does not
     /// hold.
     pub fn new(pay_json: &[u8], sig: Vec<u8>) -> Result<Self, WireError> {
-        let pay: Value = serde_json::from_slice(pay_json)
-            .map_err(|_| WireError::Header(Error::MalformedPayload))?;
+        let pay = parse_pay(pay_json).map_err(WireError::Header)?;
         let header = CozHeader::parse(&pay).map_err(WireError::Header)?;
         let alg = pay
             .get("alg")
@@ -362,11 +361,7 @@ impl serde::Serialize for WireBundle {
                 .map(|tx| tx.iter().map(encode).collect())
                 .collect::<Result<_, _>>()?,
             keys: self.keys.clone(),
-            actions: self
-                .actions
-                .iter()
-                .map(encode)
-                .collect::<Result<_, _>>()?,
+            actions: self.actions.iter().map(encode).collect::<Result<_, _>>()?,
         }
         .serialize(serializer)
     }

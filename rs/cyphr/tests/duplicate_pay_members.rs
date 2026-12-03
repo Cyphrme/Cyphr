@@ -106,7 +106,6 @@ proptest! {
 
     /// Catches: a repeated pay member that verifies, the last value winning.
     #[test]
-    #[ignore = "RED(duplicate-pay-member): a pay with a repeated member verifies and is stored, the last value winning"]
     fn a_pay_with_a_repeated_member_is_refused(
         extra in proptest::collection::btree_map("x[a-z]{1,3}", "[a-z0-9]{0,5}", 0..4),
         of in any::<prop::sample::Index>(),
@@ -136,7 +135,6 @@ proptest! {
     /// Catches: a typ spelled with extra leading path units read as a core
     /// transaction by a loose suffix match.
     #[test]
-    #[ignore = "RED(first-unit-authority): a multi-segment authority is classified as a core transaction"]
     fn a_typ_with_a_multi_segment_authority_is_no_core_transaction(
         extra in "[a-z0-9]{1,8}",
         authority in "[a-z0-9.]{1,8}",
@@ -156,8 +154,6 @@ proptest! {
 /// `key/delete` last-wins is not accepted as a `key/delete` through a
 /// duplicate `typ`, in either member order.
 #[test]
-#[ignore = "RED(duplicate-pay-member): a duplicate typ lets a signed last-wins pay run as another \
-            transaction"]
 fn a_duplicate_typ_cannot_change_what_a_signed_pay_is() {
     let c = case();
     for (first, last) in [

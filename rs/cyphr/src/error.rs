@@ -39,6 +39,11 @@ pub enum Error {
     #[error("malformed payload")]
     MalformedPayload,
 
+    /// A pay repeats a member name: a reader keeping the last value would
+    /// run another coz than the signer's other readers do.
+    #[error("duplicate member in pay")]
+    DuplicatePayMember,
+
     /// A key's `tmb` is not the thumbprint of its public key.
     #[error("key tmb does not match its public key")]
     TmbMismatch,
@@ -239,6 +244,7 @@ impl Error {
             Self::TimestampFuture => "TimestampFuture",
             Self::KeyRevoked => "KeyRevoked",
             Self::MalformedPayload => "MalformedPayload",
+            Self::DuplicatePayMember => "DuplicatePayMember",
             Self::TmbMismatch => "TmbMismatch",
             Self::AlgMismatch => "AlgMismatch",
             Self::CzdMismatch => "CzdMismatch",

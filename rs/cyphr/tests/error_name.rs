@@ -24,6 +24,7 @@ fn variants() -> Vec<Error> {
         Error::TimestampFuture,
         Error::KeyRevoked,
         Error::MalformedPayload,
+        Error::DuplicatePayMember,
         Error::TmbMismatch,
         Error::AlgMismatch,
         Error::CzdMismatch,
