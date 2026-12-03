@@ -41,10 +41,10 @@
 //!
 //! ## Noise implementation record
 //!
-//! - Crate: `snow`, pinned `=0.10.0`.
-//! - Audit: CI's `rust-audit` job (`rustsec/audit-check`) audits this crate at `=0.10.0`; it is the
+//! - Crate: `snow`, pinned `=0.10.2`.
+//! - Audit: CI's `rust-audit` job (`rustsec/audit-check`) audits this crate at `=0.10.2`; it is the
 //!   check of record. RUSTSEC-2024-0011 (unauthenticated nonce increment in the stateful
-//!   `TransportState`) is patched from 0.9.5, so 0.10.0 is not affected by it.
+//!   `TransportState`) is patched from 0.9.5, so 0.10.2 is not affected by it.
 //!
 //! # Wire format
 //!

@@ -1,0 +1,6 @@
+# curve25519-dalek 4.1.3 defaults to its SIMD backend on x86_64, which
+# includes an AVX-512 path chosen at run time (RUSTSEC-2026-0620). Forcing
+# the serial backend removes that path; the fix exists only in 5.x.
+# Setting RUSTFLAGS in the environment overrides this, so CI must not.
+[build]
+rustflags = ["--cfg", 'curve25519_dalek_backend="serial"']
