@@ -158,7 +158,7 @@ rule_error_names()   { git grep -n '"UnknownError"' -- rs; }
 rule_wall_clock()    { git grep -nE 'UNIX_EPOCH|SystemTime::now' -- "$SRC" ':(exclude)rs/cyphr/src/principal/mod.rs' "${TESTS[@]}"; }
 rule_id_spelling()   { git grep -nE "split_once\(':'\)|fn bare_digest|fn bare_id|fn bare_principal|ID_LABELS" -- "$SRC" ':(exclude)rs/cyphr/src/state.rs' "${TESTS[@]}"; }
 rule_unsigned_claims() { git grep -nE 'fn fetch_payload|BindingPolicy::NotRequired, None|PeerEntry::Url|pg: Option<' -- rs/cyphr-net/src rs/cyphr-cli/src rs/cyphr-server/src "${TESTS[@]}"; }
-rule_crate_name()    { git grep -nE 'cyphr-client|cyphr_client' -- rs packaging .github; git ls-files -- rs/cyphr-client | sed 's|$|:1: crate directory not renamed|'; }
+rule_crate_name()    { git grep -nE 'cyphr-client|cyphr_client' -- rs packaging .github docs; git ls-files -- rs/cyphr-client | sed 's|$|:1: crate directory not renamed|'; }
 # D5: no principal id travels as text inside the workspace. `&str` is never
 # a wire DTO, so every parameter spelled `principal_id: &str` (or the
 # short names `pg`, `principal`, `own_principal`, `id` for one) is a place
