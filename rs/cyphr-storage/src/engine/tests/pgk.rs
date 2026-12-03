@@ -346,7 +346,7 @@ async fn alias_race_equal_pg_ingests_leave_one_winner_and_no_residue() {
 }
 
 // ---------------------------------------------------------------------------
-// N13 guarantees (characterization: green now, must stay green after rekey)
+// Guarantees (characterization: green now, must stay green after rekey)
 // ---------------------------------------------------------------------------
 
 struct Kp {

@@ -101,7 +101,7 @@ pub struct PatchQuery {
     /// [`cyphr::state::TaggedDigest`] and refuses a malformed value with the
     /// app's JSON error envelope, matching the `GET /e/{digest}` handler's
     /// precedent. Omit to resync from genesis. Sequence is never accepted
-    /// here (S3: sequence is metadata, not a trust anchor).
+    /// here (sequence is metadata, not a trust anchor).
     pub from: Option<String>,
     /// End sequence (inclusive). Omit for tip.
     pub to: Option<u64>,
@@ -1004,7 +1004,7 @@ pub async fn patch(
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
-    // Retyped from a bare sequence to a content digest (Zami #140; S0.1: the
+    // Retyped from a bare sequence to a content digest (Zami #140: the
     // anchor root is PR). Parsed here, once, at the same boundary the
     // existing `GET /e/{digest}` handler (`entity`, below) parses a digest
     // path parameter -- a malformed anchor is refused with the app's JSON

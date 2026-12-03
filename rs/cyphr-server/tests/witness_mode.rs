@@ -434,7 +434,7 @@ async fn responses_carry_freshness() {
 // entry-binding check, not a broken signature, is what must catch it); the
 // fixed mock serves a hand-crafted body a real server would never emit.
 //
-// Contract these tests pin (delegated shapes made concrete, honoring S3/S6):
+// Contract these tests pin (delegated shapes made concrete):
 //   * A `[gossip]` peer entry `{ url, pg }` names the peer's server principal; its chain, held by
 //     the witness, supplies the keys a signed report is checked against.
 //   * With a `pg`, the witness MUST verify the patch envelope's signature against a key active in
@@ -830,7 +830,7 @@ async fn witness_pinned(authority: &RunningAuthority, url: &str) -> (Arc<AppStat
 /// a witness stalled by one malformed entry still applies a later good
 /// entry -- no permanent wedge.
 ///
-/// The sync audit's S4 wedge: an entry whose `blobs` array is empty aborts the
+/// The wedge: an entry whose `blobs` array is empty aborts the
 /// entire apply loop, and because nothing advanced, every later sync refetches
 /// and re-aborts on the same entry -- a permanent, silent stall that also
 /// blocks every GENUINE entry positioned after it. Here the malformed entry is
@@ -1592,12 +1592,9 @@ async fn stripped_statement_fails_closed_when_configured() {
 //   resume.
 // - `anchor_digest_rejects_malformed`: the anchor rejects malformed input.
 //
-// RED against the current code: `PatchQuery.from` is `Option<u64>` and
-// `sync.rs` builds `from={from_seq}` from `commit_count` (sync.rs:39-47,
-// routes.rs:35-37). Every positive assertion below sends a TAGGED DIGEST
-// STRING (e.g. `SHA-256:...`) as `from` -- that fails to parse as a `u64` at
-// all today, so each test's own positive control is what fails for the
-// right reason, not merely a checked-but-vacuous negative. See Zami #140
+// Every positive assertion below sends a TAGGED DIGEST STRING (e.g.
+// `SHA-256:...`) as `from`, so each test's own positive control is what
+// fails for the right reason, not merely a checked-but-vacuous negative. See Zami #140
 // ("Content addressed digest for everything... Sequence is metadata") for
 // why the fork test constructs a genuine two-branch equivocation rather than
 // asserting the property abstractly.
@@ -1718,7 +1715,7 @@ async fn spawn_observing_patch_proxy(
 ///
 /// A witness that already synced a genesis commit, then resumes after the
 /// authority gains a second commit, MUST anchor its resync request on the
-/// CONTENT DIGEST of its own current tip's PR (S0.1 -- the specification
+/// CONTENT DIGEST of its own current tip's PR (the specification
 /// owner's ruling that PR is the anchor root), not on a bare sequence
 /// number. Pinned two ways: functionally, the witness must actually apply
 /// exactly the one new commit (`applied: 1`, not a full resync and not
@@ -1816,8 +1813,8 @@ async fn sync_resumes_from_digest_anchor() {
 /// resolve to the canonical chain's own sequence-1 position merely because
 /// the two share a sequence number.
 ///
-/// Differential, not a bare assertion (per the composer's note that a prior
-/// suite in this campaign asserted a property no fixture could exercise):
+/// Differential, not a bare assertion (a bare assertion would test a property no
+/// fixture could exercise):
 /// the HONEST digest anchor's resume tail is the POSITIVE control (this
 /// alone is RED against the current `u64` anchor -- a tagged digest string
 /// never parses as a sequence number), and the FORK's digest -- despite
@@ -1942,7 +1939,7 @@ async fn fork_shares_sequence_rejected_by_digest_anchor() {
 ///
 /// A request whose ONLY anchor is a raw sequence number -- exactly what the
 /// legacy `from={from_seq}` path sent -- MUST NOT resume the same way the
-/// genuine digest anchor does; sequence becomes metadata (S3), never a de
+/// genuine digest anchor does; sequence becomes metadata, never a de
 /// facto anchor, including under a THIRD spelling the grep for the two
 /// known literal forms cannot catch. Paired with the same positive control
 /// as the fork test: the digest anchor resuming correctly to exactly one
@@ -2076,7 +2073,7 @@ async fn anchor_digest_rejects_malformed() {
 /// UNBOUNDED request IS signed. Without the control, "unsigned" here could
 /// be misread as "this server never signs" rather than "this specific
 /// response was refused a signature" -- exactly the vacuity class this
-/// campaign's earlier suites (N4 included) were built to close.
+/// earlier suites were built to close.
 #[tokio::test]
 async fn patch_bounded_to_is_unsigned_on_attestor() {
     let now = 1_700_500_000;

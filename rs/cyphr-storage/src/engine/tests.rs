@@ -161,7 +161,7 @@ async fn get_patch_with_range() {
 }
 
 /// An anchor digest never indexed for ANY principal must refuse, not
-/// silently degrade to a full resync (S3: an unrecognized anchor is not
+/// silently degrade to a full resync (an unrecognized anchor is not
 /// evidence of a position, sequence zero least of all).
 #[tokio::test]
 async fn get_patch_unknown_anchor_is_not_found() {

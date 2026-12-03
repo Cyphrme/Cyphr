@@ -216,7 +216,7 @@ async fn two_principals_one_key_each_addressed_by_its_own_pg() {
 /// SAME nonce is the same principal (same PG), so pushing it twice never
 /// yields a second principal, and its second push cannot move or fork the
 /// first one's tip. Every refusal is fine; a second principal, a moved
-/// tip or a 5xx is not. Also pins N13's chain-position idempotency through
+/// tip or a 5xx is not. Also pins chain-position idempotency through
 /// the PG key: the replay of position 0 is a no-op or a typed refusal,
 /// never position 1. Turns red if the engine files the twin under another
 /// key than the PG (a second chain, or a tip that advances), or if the

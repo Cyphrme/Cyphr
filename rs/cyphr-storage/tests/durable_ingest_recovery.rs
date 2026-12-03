@@ -178,9 +178,8 @@ async fn rebuild_index_from_manifests_survives_index_deletion() {
     // Confirm the index is genuinely gone before rebuilding. Probed via
     // the raw indexer accessor: `recovery_engine.get_tip()` itself would
     // now auto-heal from the manifests still present in the shared blob
-    // store on its first call (S3-ingest-crash-recovery's heal-at-open
-    // wiring) -- the raw accessor is the documented escape hatch outside
-    // that guarantee, needed here to observe the genuinely fresh state.
+    // store on its first call (the heal-at-open wiring) -- the raw accessor is the documented
+    // escape hatch outside that guarantee, needed here to observe the genuinely fresh state.
     assert!(
         recovery_engine
             .indexer()

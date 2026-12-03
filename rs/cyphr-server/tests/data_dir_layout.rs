@@ -1,4 +1,4 @@
-//! Acceptance suite for S2's storage-layering-by-authority regroup
+//! Acceptance suite for the storage-layering-by-authority regroup
 //! (`docs/adr/0002-storage-layering-by-authority.md`).
 //!
 //! The proposal (`docs/proposals/storage-layering.md`) and the ADR ask one
@@ -26,11 +26,11 @@
 //!   reconstructibility is not the authority test (ADR-0002 Decision 3, 6) -- attestation is. A
 //!   test that only checked "does `rm -rf index/` + rebuild recover the same answers?" would still
 //!   pass even if the commit tree's bytes physically lived inside `index/`, because replay from the
-//!   blob store reconstructs the EML tree regardless of where its keyspaces currently sit (see the
-//!   S1 baseline, `cyphr-storage/tests/eml_keyspace_recovery.rs`). This test checks placement
-//!   directly instead: it opens the two physical fjall databases by path and asserts which one
-//!   actually holds the keyspaces, so a commit tree filed under the disposable half fails here even
-//!   though it would still "recover" under the other test.
+//!   blob store reconstructs the EML tree regardless of where its keyspaces currently sit (see
+//!   `cyphr-storage/tests/eml_keyspace_recovery.rs`). This test checks placement directly instead:
+//!   it opens the two physical fjall databases by path and asserts which one actually holds the
+//!   keyspaces, so a commit tree filed under the disposable half fails here even though it would
+//!   still "recover" under the other test.
 //! - [`index_deletion_and_rebuild_restores_identical_answers`] -- the behavioral promise for the
 //!   side that *is* disposable: deleting `index/` and rebuilding must not be observable from
 //!   outside.
@@ -190,7 +190,7 @@ async fn fresh_boot_creates_exact_record_and_index_tree() {
 /// one at `index/` -- checked directly by opening both databases at their
 /// expected final paths and probing keyspace presence, not inferred from
 /// whether the tree can be reconstructed (it always can: see the module
-/// doc's trap explanation and the S1 baseline,
+/// doc's trap explanation and
 /// `cyphr-storage/tests/eml_keyspace_recovery.rs`).
 ///
 /// Currently RED: `record/blobs` does not exist yet at all (today's blob
@@ -213,7 +213,7 @@ async fn eml_commit_tree_lives_under_record_blobs_not_index() {
     // Drop every handle onto the physical databases (the engine, the blob
     // store, the indexer, all reachable only through `state`) before
     // reopening them independently below -- fjall databases are exclusive
-    // per open handle, mirroring the S1 baseline's own
+    // per open handle, mirroring `eml_keyspace_recovery.rs`'s own
     // populate-then-drop-then-reopen structure.
     drop(state);
 

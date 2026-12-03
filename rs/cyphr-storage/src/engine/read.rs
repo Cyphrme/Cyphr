@@ -317,8 +317,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// neither trait can serve this alone.
     ///
     /// `from` is a content-digest resync anchor (Zami #140: "Content
-    /// addressed digest for everything… Sequence is metadata"; S0.1 of the
-    /// campaign IBC settles the anchor root as PR). It is resolved to the
+    /// addressed digest for everything… Sequence is metadata"; the anchor root is
+    /// PR). It is resolved to the
     /// chain position it was produced at and the response starts
     /// immediately AFTER that position — sequence itself is never accepted
     /// as an anchor (see [`Self::resolve_anchor_position`]). `to` remains a

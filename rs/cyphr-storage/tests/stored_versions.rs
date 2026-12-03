@@ -1,5 +1,5 @@
 //! Stored formats are versioned, and an incompatible one is refused with a
-//! typed error rather than read as if it were current (N13).
+//! typed error rather than read as if it were current.
 //!
 //! Conventions pinned here: a JSON document carries a top-level integer `v`;
 //! a refusal is a typed `UnsupportedVersion` variant of the format's own
