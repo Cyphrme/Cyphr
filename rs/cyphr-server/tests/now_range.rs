@@ -136,8 +136,8 @@ async fn now_outcomes(at: i64) -> (cyphr::error::Result<()>, cyphr::error::Resul
 /// dated 2^53 - 1 (the largest in-range value, centuries ahead) and
 /// `i64::MAX` are applied. In-range-but-future must be the typed
 /// `TimestampFuture`; `i64::MAX` is out of range and need only be refused.
-/// Turns red if a far-future `now` is accepted on any path (the SC1-F5 red
-/// covers a day ahead; this covers the extremes, where a clock-plus-drift sum
+/// Turns red if a far-future `now` is accepted on any path (the SPEC conformance
+/// test covers a day ahead; this covers the extremes, where a clock-plus-drift sum
 /// can also overflow). Unit-level on purpose: the extremes cannot be authored
 /// through the server builder. Lives here, not in the core `spec_conformance.rs`,
 /// because that file's map test demands a docs row for every red there.

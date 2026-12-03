@@ -1,4 +1,4 @@
-//! SPEC conformance (SC1), server tier. The map is
+//! SPEC conformance, server tier. The map is
 //! `docs/architecture/spec-conformance.md`; the core-tier scenarios live in
 //! `rs/cyphr/tests/spec_conformance.rs`. This file holds the one row whose
 //! requirement is only observable through the HTTP write path.

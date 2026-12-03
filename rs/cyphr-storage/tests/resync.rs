@@ -437,7 +437,7 @@ async fn many_pops_for_one_tip_store_one_record() {
     );
 }
 
-/// Hacker F3. A PoP from a key the principal never held is refused before
+/// A PoP from a key the principal never held is refused before
 /// any line work: the answer is the same whether the carried line verifies
 /// or breaks at its second commit, so it was decided without reading the
 /// line, and it is not the answer a held signer gets over the same broken
