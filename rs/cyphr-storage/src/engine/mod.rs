@@ -409,7 +409,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// through 1) of the filesystem `source` reads free
     /// ([`EngineError::StorageFull`]). The source is read now and again every
     /// `every_writes` writes, so the store can overshoot the floor by what
-    /// the writes between reads add. A fixed ceiling
+    /// the blobs written between reads add (the index and logs beside them are
+    /// not counted). A fixed ceiling
     /// ([`Self::with_storage_ceiling`]) overrides it, whichever is set first.
     #[must_use]
     pub fn with_free_space_floor(

@@ -961,7 +961,8 @@ refused at start.
 `[limits] max_stored_bytes` bounds what the blob store may hold. Unset, a
 write is refused once it would leave less than 10% of the filesystem under
 `data_dir` free; free space is re-read every 64 writes, so the store can
-overshoot that line by what 64 writes add. Set, the figure replaces that
+overshoot that line by the blobs 64 writes add, plus the index and log growth
+beside them, which the count does not include. Set, the figure replaces that
 floor, so size it to the disk under `data_dir`. The engine counts the
 bytes it finds when it scans the store at start and adds each new blob it
 writes. A write past the ceiling is refused with `507` and kind
