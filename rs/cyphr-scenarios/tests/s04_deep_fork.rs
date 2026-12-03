@@ -475,9 +475,7 @@ async fn the_owner_answers_a_thiefs_tip_through_the_cli() {
 
     // The thief takes the tip and fills the key's quota at every server.
     // An export line carries each coz as a JSON object, as the push body does.
-    let wire = |line: &serde_json::Value| {
-        serde_json::json!({"principal_id": pr.0, "txs": line["txs"], "keys": line["keys"]})
-    };
+    let wire = |line: &serde_json::Value| serde_json::json!({"principal_id": pr.0, "txs": line["txs"], "keys": line["keys"]});
     let post = async |peer: &str, line: &serde_json::Value| {
         h.http
             .post(format!("http://{}/push", h.peer(peer).addr()))

@@ -280,7 +280,11 @@ async fn refused_bundle_writes_nothing() {
         .await
         .expect("commit finalizes");
     let stored = |vc: &cyphr::parsed_coz::VerifiedCoz| {
-        StoredCoz::new(&serde_json::to_vec(&vc.raw().pay).expect("pay"), vc.raw().sig.clone()).expect("stored coz")
+        StoredCoz::new(
+            &serde_json::to_vec(&vc.raw().pay).expect("pay"),
+            vc.raw().sig.clone(),
+        )
+        .expect("stored coz")
     };
     let mut txs: Vec<Vec<StoredCoz>> = commit
         .transactions()

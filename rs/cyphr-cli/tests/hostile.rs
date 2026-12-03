@@ -257,8 +257,8 @@ fn serve(
 }
 
 /// A patch envelope serving `chain`, with every coz re-serialized the way
-/// a different but honest JSON writer would: members in reverse order. Signatures and digests are untouched, so a canonical
-/// reader sees exactly the victim's history.
+/// a different but honest JSON writer would: members in reverse order. Signatures and digests are
+/// untouched, so a canonical reader sees exactly the victim's history.
 fn reserialized_patch(chain: &[WireBundle]) -> Vec<u8> {
     patch_with(chain, false)
 }
