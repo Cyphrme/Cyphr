@@ -469,14 +469,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.ceiling.set_fixed(ceiling);
     }
 
-    /// How many action bundles the engine holds in memory: none, since
-    /// data actions are read from storage, so this stays 0 whatever has
-    /// been accepted.
-    #[cfg(any(test, feature = "test-utils"))]
-    pub fn action_cache_len(&self) -> usize {
-        0
-    }
-
     /// Bytes the blob store holds, as this engine counts them.
     pub fn stored_bytes(&self) -> u64 {
         self.stored_bytes.load(std::sync::atomic::Ordering::SeqCst)

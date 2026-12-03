@@ -2,21 +2,8 @@
 //! every accepted action bundle (D4), a per-action size cap, and the
 //! ceiling still bounds them.
 //!
-//! Red at eefca3e8:
-//! - `an_action_over_the_cap_is_refused` fails on its assertion (the engine stores any size);
-//! - `actions_do_not_grow_what_the_engine_holds` does not compile:
-//!   `StorageEngine::action_cache_len` (test-utils; the number of action bundles the engine holds
-//!   in memory) is missing. It must count the real structure, whatever replaces `ActionStore`; if
-//!   the structure is gone the accessor returns what the engine still holds per action (0), and the
-//!   test stays as the regression that none comes back.
-//!
-//! Not red, and kept as controls: an action up to the cap is read back
-//! byte for byte, and the ceiling already refuses an action that would
-//! pass it (`store_actions` calls `ensure_room`).
-//!
-//! The "quota" half of the frame's red test 2 has no storage seam: the
-//! per-principal count quota lives in `cyphr-server/src/rate_limit.rs`
-//! and reads the index's commit count, so it belongs to node V.
+//! The per-principal count quota has no storage seam: it lives in
+//! `cyphr-server/src/rate_limit.rs` and reads the index's commit count.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
@@ -110,38 +97,6 @@ async fn an_action_over_the_cap_is_refused() {
     assert!(answer.is_err(), "an over-cap action was accepted");
     assert_eq!(e.stored_bytes(), before, "a refusal stores nothing");
     assert!(stored_actions(&rig, &e).await.is_empty());
-}
-
-/// What the engine holds in memory for actions is the same whether it has
-/// taken 1, 100 or 10,000 of them.
-#[tokio::test(flavor = "multi_thread")]
-async fn actions_do_not_grow_what_the_engine_holds() {
-    let mut held = Vec::new();
-    for (n, per_bundle) in [(1usize, 1usize), (100, 1), (10_000, 5_000)] {
-        let rig = Rig::new(1).await;
-        let e = rig.fed(0).await;
-        let mut at = NOW + 10;
-        for _ in 0..(n / per_bundle) {
-            let blobs: Vec<_> = (0..per_bundle)
-                .map(|_| {
-                    at += 1;
-                    action_of_len(&rig.golden, at, 0)
-                })
-                .collect();
-            e.submit_commit(
-                &rig.id,
-                Some(rig.genesis.clone()),
-                &WireBundle::actions(blobs),
-            )
-            .await
-            .expect("an action is accepted");
-        }
-        held.push((n, e.action_cache_len()));
-    }
-    assert!(
-        held.windows(2).all(|w| w[0].1 == w[1].1),
-        "memory held for actions varies with their number (n, bundles held): {held:?}"
-    );
 }
 
 /// Control: the ceiling refuses an action that would pass it, storing
