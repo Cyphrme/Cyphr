@@ -7,6 +7,17 @@
 **Proposal:** `docs/proposals/storage-layering.md`, ratified at commit
 `2121304`
 
+**Superseded in part:** the `record/` / `index/` split, the authority rule
+and the EML-as-record ruling still hold. The directory listing in
+Decision 1 does not. Of the three stores it places beside `blobs/` under
+`record/`, none is a separate directory now: the key death-set and the
+spent invite tokens are records inside the `record/blobs/` database, and
+the server's own principal is a chain in that database, found at boot
+through the key index, with no `server-principal.json`. `record/` holds
+`blobs/` alone. The text below is left as ratified; read Decision 1's
+listing and the migration cost in Consequences (Negative, item 1) with
+that correction.
+
 ---
 
 ## Context
