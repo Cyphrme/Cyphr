@@ -1656,6 +1656,15 @@ async fn a_root_at_an_earlier_size_is_a_read_not_a_refold() {
 
 // Bound: the server's certificate for an old commit across the rotation
 // reads O(log n) commits, not every earlier one.
+//
+// Cost: the tip's tree of n leaves begins with a run of n - 4 nulls. At
+// n = 8 that run is half of the one mountain of 8, which ends in a commit,
+// so it is pinned and needs nothing. At n = 40 the run's 32 leaves are the
+// first mountain, null at both ends, so the certificate carries an opener,
+// the commit at 36 where the family begins: 2 reads to open it (it and the
+// one before it), 2 to read the family its arrow binds, and the boundary
+// of that family's tree of 36 leaves, `2 popcount(36)` = 4 more: 8 in all,
+// a cap of 28 at n = 40 against the 40 commits a scan of history reads.
 #[tokio::test]
 async fn a_stitch_opening_does_not_scan_history() {
     for n in [8usize, 40] {
@@ -1663,7 +1672,12 @@ async fn a_stitch_opening_does_not_scan_history() {
         let before = cyphr::probe::commits_read();
         p.prove(n as u64, &claim_m(&p, 0)).await.expect("prove");
         let read = cyphr::probe::commits_read() - before;
-        let cap = 2 * log2_ceil(n) + 8;
+        let opener = if n == 40 {
+            2 + 2 + 2 * 36u64.count_ones() as u64
+        } else {
+            0
+        };
+        let cap = 2 * log2_ceil(n) + 8 + opener;
         assert!(read <= cap, "n={n}: {read} commits read, cap {cap}");
     }
 }
