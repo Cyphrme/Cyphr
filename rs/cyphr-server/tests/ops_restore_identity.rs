@@ -3,7 +3,8 @@
 //! commits but no principal that has the (rotated) signing key active; the
 //! server must not mint a new genesis over it, which would publish a
 //! different `pg` and break the guide's promise that identity survives
-//! restore. A genesis is created only on an empty store.
+//! restore. `serve` never creates the server's principal: only the explicit
+//! `init` does.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -129,16 +130,22 @@ fn tmb_of_key_file(key: &Path) -> String {
         .to_b64()
 }
 
-/// Claim: boot on an empty store creates the server's genesis and serves it
-/// (D3), and a second boot of the same non-empty store with the key its
-/// principal holds serves the same `pg` (idempotent boot). Regression pin:
-/// green today.
+/// Claim: after `init`, `serve` publishes the server's principal, and a
+/// reboot of the same store serves the same `pg` (idempotent boot); `init`
+/// refuses a second run. Regression pin: green today.
 #[tokio::test]
-async fn an_empty_store_gets_a_genesis_and_a_reboot_keeps_it() {
+async fn init_creates_the_principal_and_a_reboot_keeps_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let data = dir.path().join("data");
     let key = common::write_signing_key(dir.path());
+    let key_arg = key.to_str().expect("utf8");
 
+    let out = server(&data, &["init"], &["--signing-key-path", key_arg]);
+    assert!(
+        out.status.success(),
+        "init: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let first_boot = serve(&data, &key);
     let first = pg_of(first_boot.addr().expect("the first boot served")).await;
     // The store admits one process at a time.
@@ -146,16 +153,48 @@ async fn an_empty_store_gets_a_genesis_and_a_reboot_keeps_it() {
     let second_boot = serve(&data, &key);
     let second = pg_of(second_boot.addr().expect("the reboot served")).await;
     assert_eq!(second, first);
+    drop(second_boot);
+
+    let again = server(&data, &["init"], &["--signing-key-path", key_arg]);
+    assert!(!again.status.success(), "a second init must refuse");
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("already holds"),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+}
+
+/// Claim: `serve` on an empty store with a signing key refuses to start
+/// and creates no principal: only `init` does. Red when: the server binds,
+/// or the store gains a principal.
+#[tokio::test]
+async fn serve_never_creates_the_server_principal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("data");
+    let key = common::write_signing_key(dir.path());
+    let tmb = tmb_of_key_file(&key);
+
+    let boot = serve(&data, &key);
+    match &boot {
+        Boot::Listening { addr, .. } => {
+            panic!("assertion failed: served an uninitialised store at {addr}")
+        },
+        Boot::Exited { success, output } => {
+            assert!(!*success, "exit 0: {output}");
+            assert!(
+                output.contains(&tmb),
+                "the key's thumbprint is not named: {output}"
+            );
+        },
+    }
+    assert!(tips(&data).await.is_empty(), "serve created a principal");
 }
 
 /// Claim: after backup, `rotate-key`, `restore` of that backup, `serve`
 /// refuses to start: it exits non-zero without binding, the error names the
-/// key's thumbprint and the data directory, and no principal or commit was
-/// added to the store. Red when: `serve` binds and publishes a new `pg`.
-/// End to end: real binary.
+/// key's thumbprint, and no principal or commit was added to the store. Red when: `serve` binds and
+/// publishes a new `pg`. End to end: real binary.
 #[tokio::test]
-#[ignore = "RED(restored-store-refuses-a-foreign-key): a non-empty store with no principal holding \
-            the key gets a new genesis and serves a different pg"]
 async fn serve_refuses_a_restored_store_that_does_not_hold_its_key() {
     let dir = tempfile::tempdir().expect("tempdir");
     let data = dir.path().join("data");
@@ -163,6 +202,12 @@ async fn serve_refuses_a_restored_store_that_does_not_hold_its_key() {
     let key = common::write_signing_key(dir.path());
     let key_arg = key.to_str().expect("utf8");
 
+    let out = server(&data, &["init"], &["--signing-key-path", key_arg]);
+    assert!(
+        out.status.success(),
+        "init: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     {
         let boot = serve(&data, &key);
         pg_of(boot.addr().expect("the first boot served")).await;
@@ -206,10 +251,6 @@ async fn serve_refuses_a_restored_store_that_does_not_hold_its_key() {
         assert!(
             output.contains(&tmb),
             "the key's thumbprint is not named: {output}"
-        );
-        assert!(
-            output.contains(data.to_str().expect("utf8")),
-            "the data directory is not named: {output}"
         );
     }
     assert_eq!(

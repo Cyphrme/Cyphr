@@ -54,6 +54,7 @@ async fn a_generated_key_starts_the_server_and_is_never_overwritten() {
         format!("[limits]\n{}\n", common::ROOMY_STORAGE),
     )
     .expect("empty config");
+    common::ops::ensure_server_init(&dir.path().join("data"), &key);
     let mut child = Command::new(env!("CARGO_BIN_EXE_cyphr-server"))
         .arg("--config")
         .arg(dir.path().join("none.toml"))

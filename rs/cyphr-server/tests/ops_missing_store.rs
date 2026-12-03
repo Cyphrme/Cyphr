@@ -6,8 +6,8 @@
 //! The commands are read from the binary's own `--help`, so an offline
 //! command added later is covered without editing this file. Those that
 //! open no store (`serve` creates one on an empty directory by design,
-//! `key` and `invite` touch no store, `restore` is the one offline command
-//! that may create `record/`) are excluded by name below.
+//! `key` and `invite` touch no store, `restore` and `init` are the offline
+//! commands that may create `record/`) are excluded by name below.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -19,7 +19,9 @@ use test_fixtures::spawn::SpawnTied;
 const BIN: &str = env!("CARGO_BIN_EXE_cyphr-server");
 
 /// Commands that do not open an existing store: see the module comment.
-const NOT_STORE_OPENING: [&str; 5] = ["serve", "restore", "key", "invite", "help"];
+/// `init` creates the server's principal, and so the store of a fresh
+/// server, like `serve`.
+const NOT_STORE_OPENING: [&str; 6] = ["serve", "restore", "init", "key", "invite", "help"];
 
 /// The subcommand names `cyphr-server --help` lists.
 fn offline_commands() -> Vec<String> {

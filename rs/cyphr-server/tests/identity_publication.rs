@@ -122,7 +122,7 @@ async fn keyed_bootstrapped_server_publishes_attestor_identity() {
     let mut state = keyed_appstate(&dir.path().join("data"), &key_path);
     let identity = state.identity().cloned().expect("keyed state has identity");
 
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity.clone(), &key_path)
+    let sp = ServerPrincipal::create(&state.engine, identity.clone(), &key_path)
         .await
         .expect("bootstrap the server principal");
     let pg = sp.pg().to_string();
@@ -169,7 +169,7 @@ async fn published_pg_is_stable_across_a_reboot() {
 
     let mut state1 = keyed_appstate(&data_dir, &key_path);
     let identity1 = state1.identity().cloned().expect("identity");
-    let sp1 = ServerPrincipal::bootstrap(&state1.engine, identity1, &key_path)
+    let sp1 = ServerPrincipal::create(&state1.engine, identity1, &key_path)
         .await
         .expect("first boot bootstraps");
     state1.establish(Arc::new(sp1)).expect("keyed");
@@ -179,7 +179,7 @@ async fn published_pg_is_stable_across_a_reboot() {
 
     let mut state2 = keyed_appstate(&data_dir, &key_path);
     let identity2 = state2.identity().cloned().expect("identity");
-    let sp2 = ServerPrincipal::bootstrap(&state2.engine, identity2, &key_path)
+    let sp2 = ServerPrincipal::load(&state2.engine, &identity2, &key_path)
         .await
         .expect("second boot loads the existing principal");
     state2.establish(Arc::new(sp2)).expect("keyed");

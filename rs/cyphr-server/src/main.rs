@@ -134,6 +134,9 @@ fn main() -> ExitCode {
                 },
             }
         },
+        Command::Init(_) => {
+            return run_op(ops::init::init(&config));
+        },
         Command::Backup { dest, .. } => {
             return run_op(ops::snapshot::backup(&config, &dest));
         },

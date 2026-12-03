@@ -90,13 +90,27 @@ pub fn keyed_appstate(data_dir: &Path, key_path: &Path) -> AppState {
     app_state(config).expect("keyed AppState opens")
 }
 
+/// The server's principal as `init` then `serve` leave it: the one holding
+/// the key, created first when the store has none. A test that boots the
+/// same store twice goes through here, since `create` refuses a second run.
+pub async fn find_or_create_server_principal(state: &AppState, key_path: &Path) -> ServerPrincipal {
+    let identity = state.identity().cloned().expect("keyed state has identity");
+    let engine = &state.engine;
+    if let Some(found) = ServerPrincipal::find(engine, &identity, key_path)
+        .await
+        .expect("find the server principal")
+    {
+        return found;
+    }
+    ServerPrincipal::create(engine, identity, key_path)
+        .await
+        .expect("create the server principal")
+}
+
 /// Bootstrap `state`'s server principal from `key_path` and establish it,
 /// which makes a keyed state an attestor: the one way a test builds one.
 pub async fn establish_server_principal(state: &mut AppState, key_path: &Path) {
-    let identity = state.identity().cloned().expect("keyed state has identity");
-    let principal = ServerPrincipal::bootstrap(&state.engine, identity, key_path)
-        .await
-        .expect("bootstrap the server principal");
+    let principal = find_or_create_server_principal(state, key_path).await;
     state
         .establish(Arc::new(principal))
         .expect("a keyed state establishes");

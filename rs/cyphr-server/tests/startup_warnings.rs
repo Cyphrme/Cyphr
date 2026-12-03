@@ -18,6 +18,13 @@ fn boot_and_read_log(dir: &Path, extra: &[&str]) -> String {
     let config = dir.join("empty.toml");
     std::fs::write(&config, format!("[limits]\n{}\n", common::ROOMY_STORAGE))
         .expect("empty config");
+    if let Some(key) = extra
+        .iter()
+        .position(|a| *a == "--signing-key-path")
+        .and_then(|i| extra.get(i + 1))
+    {
+        common::ops::ensure_server_init(&dir.join("data"), Path::new(key));
+    }
     let log_path = dir.join("server.log");
     let log = std::fs::File::create(&log_path).expect("log file");
     let mut child = Command::new(env!("CARGO_BIN_EXE_cyphr-server"))

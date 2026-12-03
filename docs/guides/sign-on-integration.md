@@ -34,9 +34,12 @@ their phone in a lake and is signing in with a key your server has never seen.
 ## Stand up a server
 
 Point the server at a data directory, give it a signing key, and tell it what
-audience it answers to:
+audience it answers to. The server's own principal is created once with
+`init`; `serve` only finds it, and refuses to start on a store where no
+principal holds the key:
 
 ```sh
+cyphr-server init --data-dir ./data --signing-key-path ./signing-key.json
 cyphr-server serve \
   --listen 127.0.0.1:3999 \
   --data-dir ./data \

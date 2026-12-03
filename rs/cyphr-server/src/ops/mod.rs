@@ -1,6 +1,6 @@
 //! Offline operator commands over a stopped server's data directory:
-//! `backup`, `restore` ([`snapshot`]) and `export`, `verify-all`
-//! ([`chains`]), and `unpin` ([`pins`]).
+//! `backup`, `restore` ([`snapshot`]), `export`, `verify-all`
+//! ([`chains`]), `unpin` ([`pins`]) and `init` ([`init`]).
 //!
 //! Peers are mirrors of principal-signed objects: a restored
 //! peer holds an older prefix of every chain it lost and catches up by
@@ -13,6 +13,7 @@
 //! "the server is stopped" check.
 
 pub mod chains;
+pub mod init;
 pub mod pins;
 pub mod snapshot;
 

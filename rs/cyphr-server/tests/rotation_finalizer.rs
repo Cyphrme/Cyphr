@@ -51,7 +51,7 @@ async fn a_rotation_is_closed_by_the_new_key() {
     })
     .expect("keyed AppState opens");
     let identity = state.identity().cloned().expect("identity");
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
+    let sp = ServerPrincipal::create(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
 
@@ -108,6 +108,7 @@ fn server_cmd(
         sub,
     ]);
     if sub == "serve" {
+        common::ops::ensure_server_init(data_dir, key_path);
         cmd.args(["--listen", "127.0.0.1:0"]);
     }
     cmd.args([
@@ -155,7 +156,7 @@ async fn closing_signer(data_dir: &std::path::Path, key_path: &std::path::Path) 
     })
     .expect("open the stopped server's store");
     let identity = state.identity().cloned().expect("identity");
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, key_path)
+    let sp = ServerPrincipal::load(&state.engine, &identity, key_path)
         .await
         .expect("load the server principal");
     let chain = state

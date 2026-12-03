@@ -29,6 +29,7 @@ fn server_cmd(data_dir: &Path, sub: &str, key_path: &Path) -> Command {
         sub,
     ]);
     if sub == "serve" {
+        common::ops::ensure_server_init(data_dir, key_path);
         cmd.args(["--listen", "127.0.0.1:0"]);
     }
     cmd.args([

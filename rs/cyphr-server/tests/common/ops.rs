@@ -66,6 +66,25 @@ pub fn server(data: &Path, args: &[&str], tail: &[&str]) -> Output {
         .expect("spawn cyphr-server")
 }
 
+/// Run `cyphr-server init` for the key at `key` on the store at `data`
+/// unless the store already holds the server's principal (the key is held,
+/// or was rotated out of its chain): a server is initialised once, and a
+/// test that boots the same store again must not initialise it twice.
+pub fn ensure_server_init(data: &Path, key: &Path) {
+    let out = server(
+        data,
+        &["init"],
+        &["--signing-key-path", key.to_str().expect("utf8")],
+    );
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        out.status.success()
+            || said.contains("already holds")
+            || said.contains("not an active key"),
+        "init: {said}"
+    );
+}
+
 /// `(commit_count, pr)` of every principal in the store at `data`.
 pub async fn tips(data: &Path) -> Vec<(cyphr::PrincipalGenesis, u64, String)> {
     let state = super::app_state(config_at(data)).expect("open store");

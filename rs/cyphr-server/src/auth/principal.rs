@@ -88,12 +88,27 @@ pub enum ServerPrincipalError {
     AmbiguousKey(Vec<String>),
 
     /// An offline command needs an established server principal, and this
-    /// data directory has none: the server was never booted keyed here.
+    /// data directory has none: `cyphr-server init` was never run here.
     #[error(
-        "no server principal in {0}: start the server once with this signing key to establish it, \
-         then stop it and retry"
+        "no server principal in {0}: run `cyphr-server init` with this signing key to create it, \
+         then retry"
     )]
     NotEstablished(String),
+
+    /// No principal in the store holds the signing key, so the server has
+    /// no identity here and does not make one. Typical cause: the store was
+    /// restored from a backup taken before the key rotated, or the key file
+    /// is not this server's.
+    #[error(
+        "no principal in the store holds the signing key {0}: refusing to start; fetch the \
+         server's newer commits from a peer, restore the key file that matches this store, or \
+         create a new server identity deliberately with `cyphr-server init`"
+    )]
+    NoServerPrincipal(String),
+
+    /// `cyphr-server init` found the key already held by a principal.
+    #[error("a principal already holds the signing key: {0}; nothing to create")]
+    AlreadyEstablished(PrincipalGenesis),
 }
 
 /// The point at which [`ServerPrincipal::rotate_through`] stops.
@@ -136,23 +151,30 @@ pub struct ServerPrincipal {
 }
 
 impl ServerPrincipal {
-    /// Create the server's principal on first keyed boot, or find it on a
-    /// later boot. Idempotent: a second boot with the same key finds the
-    /// existing chain and creates no duplicate.
+    /// Create the server's principal: the one-time `cyphr-server init`.
+    /// Nothing else creates it; `serve` only [`load`](Self::load)s it, so a
+    /// store that does not hold the server's key (restored from before a
+    /// rotation, or the wrong key file) never silently gets a second
+    /// identity.
     ///
     /// `identity` is the key currently on disk at `signing_key_path`; the
     /// path is retained so [`rotate`](Self::rotate) can rewrite the file.
-    pub async fn bootstrap(
+    /// The genesis key (and therefore the PG) is deterministic from the
+    /// identity. The store may already hold other principals (a witness
+    /// that becomes keyed).
+    ///
+    /// # Errors
+    ///
+    /// [`ServerPrincipalError::AlreadyEstablished`] when a principal already
+    /// holds the key, and everything [`find`](Self::find) refuses.
+    pub async fn create(
         engine: &ServerEngine,
         identity: Arc<ServerIdentity>,
         signing_key_path: &Path,
     ) -> Result<Self, ServerPrincipalError> {
         if let Some(found) = Self::find(engine, &identity, signing_key_path).await? {
-            return Ok(found);
+            return Err(ServerPrincipalError::AlreadyEstablished(found.pg));
         }
-
-        // No principal holds the key: a fresh store. The genesis key (and
-        // therefore the PG) is deterministic from the identity.
         let genesis_key = genesis_key_from_identity(&identity)?;
         let (pg, bundle) = build_genesis(&identity, &genesis_key).await?;
         engine
@@ -167,6 +189,26 @@ impl ServerPrincipal {
             genesis_key,
             signing_key_path: signing_key_path.to_path_buf(),
         })
+    }
+
+    /// The server's principal, found by asking the key index which
+    /// principal holds `identity`'s key. Nothing is created.
+    ///
+    /// # Errors
+    ///
+    /// [`ServerPrincipalError::NoServerPrincipal`] when no principal holds
+    /// the key, and everything [`find`](Self::find) refuses.
+    pub async fn load(
+        engine: &ServerEngine,
+        identity: &ServerIdentity,
+        signing_key_path: &Path,
+    ) -> Result<Self, ServerPrincipalError> {
+        match Self::find(engine, identity, signing_key_path).await? {
+            Some(found) => Ok(found),
+            None => Err(ServerPrincipalError::NoServerPrincipal(
+                identity_thumbprint(identity)?.to_b64(),
+            )),
+        }
     }
 
     /// The principal that has `identity`'s key active, found by asking the

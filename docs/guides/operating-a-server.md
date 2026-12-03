@@ -67,7 +67,18 @@ curl -s http://127.0.0.1:3000/server
 ```
 
 Give it a key and an audience and it becomes an attestor — a server that
-signs receipts for what it stores and issues login tokens:
+signs receipts for what it stores and issues login tokens. The server's own
+principal is created once, by an explicit command, and `serve` only finds it:
+
+```sh
+cyphr-server init --data-dir ./data --signing-key-path ./signing-key.json
+```
+
+```
+created server principal SHA-512:Aq8NJWSDFrFsjmcxQjFAZz5hKv4mtQ3u_RU25jX3Vay9...
+```
+
+`init` refuses when a principal in the store already holds the key. Then:
 
 ```sh
 cyphr-server serve \
@@ -240,9 +251,9 @@ curl -s -X POST http://127.0.0.1:3000/auth/challenge
 reasonable thing to run if you want a durable, replicable store of key
 history and you are not in the business of authenticating anyone.
 
-A **keyed server** (`attestor`) additionally signs. On first keyed boot it
-establishes its own principal — the server is an ordinary principal in its
-own store — and publishes it:
+A **keyed server** (`attestor`) additionally signs. Its own principal — the
+server is an ordinary principal in its own store — is created by `cyphr-server
+init`, and `serve` finds it and publishes it:
 
 ```sh
 curl -s http://127.0.0.1:3000/server | jq .payload
@@ -271,9 +282,19 @@ cannot distinguish a redeployment from an attack. So the `pg` is a promise
 you are making, and the rest of this guide's advice about backups exists to
 let you keep it.
 
-The `pg` is derived from the signing key. The same key in a completely
-empty data directory produces the same `pg`, which is the property that
-makes a rebuild survivable.
+The `pg` is derived from the signing key. `init` with the same key in a
+completely empty data directory produces the same `pg`, which is the
+property that makes a rebuild survivable.
+
+**`serve` never creates the server's principal.** It asks the key index which
+principal holds the configured key, and when none does it refuses to start,
+naming the key's thumbprint, before it binds a port. That is the case after
+restoring a backup taken before a key rotation (the store holds the old key,
+the key file holds the new one) or starting with the wrong key file. What to
+do is the operator's call: fetch the server's newer commits from a peer,
+restore the key file that matches the store, or create a new identity
+deliberately with `cyphr-server init`. A witness that becomes keyed runs
+`init` once, and keeps the principals it already holds.
 
 **The audience is separate from the key and equally required for login.**
 Every login signature names the service the user believes they are signing
@@ -493,11 +514,15 @@ this: the server owns it, creates it owner-only (mode 0600), and deletes
 or renames it at the next `serve` or `rotate-key`. Do not use that name for
 anything else.
 
-`rotate-key` refuses a data directory the server has never booted keyed on:
-start the server once with the key first, stop it, then rotate.
+`rotate-key` refuses a data directory with no server principal: run
+`cyphr-server init` with the key first, then rotate.
 
 Back up the new key file after a rotation. A backup of the retired key no
-longer matches the chain.
+longer matches the chain. Restoring a store backup taken before a rotation
+puts a chain behind the new key file: `serve` then refuses to start, naming
+the key, rather than creating a second identity. Restore a backup taken after
+the rotation, fetch the newer commits from a peer, or restore the matching key
+file.
 
 ## Admission: who may create a principal
 

@@ -106,9 +106,9 @@ async fn a_principal_that_lists_the_key_is_not_the_server() {
         } else {
             None
         };
-        let first = ServerPrincipal::bootstrap(&state.engine, identity.clone(), &key_path)
+        let first = ServerPrincipal::create(&state.engine, identity.clone(), &key_path)
             .await
-            .expect("the server bootstraps beside a foreign listing");
+            .expect("init creates the server beside a foreign listing");
         let foreign = match foreign {
             Some(f) => f,
             None => push_foreign(&state, &identity).await,
@@ -121,7 +121,7 @@ async fn a_principal_that_lists_the_key_is_not_the_server() {
         drop((state, identity));
 
         let (state, identity) = boot().await;
-        let again = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
+        let again = ServerPrincipal::load(&state.engine, &identity, &key_path)
             .await
             .expect("a restart finds the server's own principal");
         assert_eq!(again.pg(), first.pg(), "the same principal at a restart");
