@@ -213,3 +213,96 @@ pub async fn replaced(pre: usize, post: usize) -> Principal {
     assert_eq!(p.commit_count(), pre + post + 2, "setup");
     p
 }
+
+/// A level's boundary openings with its leading null mountain of
+/// `true_nulls` leaves (a power of two of at least 4, a whole mountain of
+/// the level's tree) reshaped to `claimed_nulls`: every all-null subtree
+/// collapses to the single null digest, so the mountain can be given any
+/// height with the same sibling digest, and the openings after it keep
+/// their own steps and move by the difference.
+pub fn reshaped_bounds(bounds: &Value, true_nulls: u64, claimed_nulls: u64) -> Value {
+    let nil = bounds[0]["steps"][0]["siblings"][0].clone();
+    let shift = claimed_nulls.wrapping_sub(true_nulls);
+    let true_levels = true_nulls.trailing_zeros() as usize;
+    let levels = claimed_nulls.trailing_zeros() as usize;
+    // The null mountain's bag step: the step past its levels in the honest
+    // leaf-0 path.
+    let bag = bounds[0]["steps"][true_levels].clone();
+    let mut out = Vec::new();
+    for (index, position) in [(0u64, 0), (claimed_nulls - 1, 1)] {
+        let mut steps: Vec<Value> = (0..levels)
+            .map(|_| json!({"position": position, "siblings": [nil.clone()]}))
+            .collect();
+        steps.push(bag.clone());
+        out.push(json!({"index": index, "steps": steps}));
+    }
+    for b in bounds.as_array().expect("bounds") {
+        let i = b["index"].as_u64().expect("index");
+        if i >= true_nulls {
+            let mut b = b.clone();
+            b["index"] = json!(i.wrapping_add(shift));
+            out.push(b);
+        }
+    }
+    Value::Array(out)
+}
+
+/// `honest` (a membership certificate whose terminal tree begins with a
+/// whole null mountain of `true_nulls` leaves) with that mountain reshaped
+/// to `claimed_nulls`. Returns the certificate and the size and index it now
+/// states for `member` (a commit after the nulls).
+pub fn null_reshaped(
+    honest: &Value,
+    true_nulls: u64,
+    claimed_nulls: u64,
+    member: u64,
+) -> (Certificate, u64, u64) {
+    let mut w = honest.clone();
+    let shift = claimed_nulls.wrapping_sub(true_nulls);
+    w["bounds"] = reshaped_bounds(&honest["bounds"], true_nulls, claimed_nulls);
+    let size = w["terminal"]["size"]
+        .as_u64()
+        .expect("a path terminal")
+        .wrapping_add(shift);
+    let index = member.wrapping_add(shift);
+    w["terminal"]["size"] = json!(size);
+    w["terminal"]["index"] = json!(index);
+    (serde_json::from_value(w).expect("certificate"), size, index)
+}
+
+/// Genesis by an Ed25519 key (SHA-512), `pre` nonce commits, a `key/replace`
+/// to an ES256 key (SHA-256) at index `pre + 1`, `mid` nonce commits, a
+/// `key/replace` to an ES384 key (SHA-384) at index `pre + mid + 2`, then
+/// `post` nonce commits: a commit of the middle era is a member of the tip
+/// through one stitch, and the SHA-256 and SHA-384 trees each begin with a
+/// run of nulls.
+pub async fn replaced_twice(pre: usize, mid: usize, post: usize) -> Principal {
+    let (a, b, c) = (
+        kp(coz::Alg::Ed25519),
+        kp(coz::Alg::ES256),
+        kp(coz::Alg::ES384),
+    );
+    let mut p = Principal::implicit(key_of(&a)).await.expect("principal");
+    p.commit_genesis(&signer(&a), &[], T, AUTHORITY)
+        .await
+        .expect("genesis");
+    let mut now = T;
+    for k in 0..pre {
+        now += 10;
+        commit_nonce(&mut p, &a, k as u8 + 1, now).await;
+    }
+    now += 10;
+    commit_key(&mut p, &a, "replace", &b, now).await;
+    for k in 0..mid {
+        now += 10;
+        commit_nonce(&mut p, &b, k as u8 + 101, now).await;
+    }
+    now += 10;
+    commit_key(&mut p, &b, "replace", &c, now).await;
+    for k in 0..post {
+        now += 10;
+        commit_nonce(&mut p, &c, k as u8 + 201, now).await;
+    }
+    assert_eq!(p.commit_count(), pre + mid + post + 3, "setup");
+    p
+}

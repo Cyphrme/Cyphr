@@ -14,12 +14,14 @@
 mod log_size_support;
 
 use cyphr::Principal;
-use log_size_support::{at, bundle, honest, is_refusal, principal, restated};
+use log_size_support::{at, bundle, honest, is_refusal, principal, replaced, restated};
 
 /// Every (claimed commit, certificate's commit, stated size, stated index)
 /// the verifier accepts, over stated sizes 1..=2n and indexes below the
-/// size, with the certificate of the claimed commit and of its neighbour.
-async fn accepted(p: &Principal) -> Vec<(usize, usize, u64, u64)> {
+/// size, with the certificate of the claimed commit and of its neighbour,
+/// for the commits from `first` on (a commit before the family of the
+/// terminal tree needs a stitch, whose sizes are not the terminal's).
+async fn accepted(p: &Principal, first: usize) -> Vec<(usize, usize, u64, u64)> {
     let n = p.commit_count();
     let real = p.root_at(n as u64).expect("root");
     let mut certs = Vec::new();
@@ -27,8 +29,8 @@ async fn accepted(p: &Principal) -> Vec<(usize, usize, u64, u64)> {
         certs.push(honest(p, k).await);
     }
     let (mut accepted, mut odd) = (Vec::new(), Vec::new());
-    for c in 0..n {
-        let mut ks = vec![c, (c + 1) % n];
+    for c in first..n {
+        let mut ks = vec![c, first + (c + 1 - first) % (n - first)];
         ks.dedup();
         for k in ks {
             for m in 1..=2 * n as u64 {
@@ -47,8 +49,8 @@ async fn accepted(p: &Principal) -> Vec<(usize, usize, u64, u64)> {
     accepted
 }
 
-fn honest_only(n: usize) -> Vec<(usize, usize, u64, u64)> {
-    (0..n).map(|c| (c, c, n as u64, c as u64)).collect()
+fn honest_only(first: usize, n: usize) -> Vec<(usize, usize, u64, u64)> {
+    (first..n).map(|c| (c, c, n as u64, c as u64)).collect()
 }
 
 /// A commit is accepted if and only if the stated size is the true size
@@ -57,7 +59,11 @@ fn honest_only(n: usize) -> Vec<(usize, usize, u64, u64)> {
 async fn only_the_true_size_and_index_verify() {
     for n in 1..=9 {
         let p = principal(n, false).await;
-        assert_eq!(accepted(&p).await, honest_only(n), "log of {n} commits");
+        assert_eq!(
+            accepted(&p, 0).await,
+            honest_only(0, n),
+            "log of {n} commits"
+        );
     }
 }
 
@@ -66,7 +72,28 @@ async fn only_the_true_size_and_index_verify() {
 async fn only_the_true_size_and_index_verify_with_two_hash_algorithms() {
     for n in 2..=9 {
         let p = principal(n, true).await;
-        assert_eq!(accepted(&p).await, honest_only(n), "log of {n} commits");
+        assert_eq!(
+            accepted(&p, 0).await,
+            honest_only(0, n),
+            "log of {n} commits"
+        );
+    }
+}
+
+/// The same truth table on principals whose terminal family begins with a
+/// whole null mountain of 4, 8 and 16 leaves (a replace after 3, 7 and 15
+/// commits, then one more commit): only the stated size and index of the
+/// honest certificate are restated here.
+#[tokio::test]
+async fn only_the_true_size_and_index_verify_after_a_null_run() {
+    for pre in [3usize, 7, 15] {
+        let p = replaced(pre, 1).await;
+        let n = p.commit_count();
+        assert_eq!(
+            accepted(&p, pre + 1).await,
+            honest_only(pre + 1, n),
+            "replace after {pre}"
+        );
     }
 }
 
