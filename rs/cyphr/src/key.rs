@@ -58,10 +58,13 @@ impl Key {
     ///
     /// # Errors
     ///
-    /// - `UnknownAlg`: `alg` is unknown or `pub_key` is malformed for it
+    /// - `UnknownAlg`: `alg` is unknown
+    /// - `InvalidPublicKey`: `pub_key` is not a key of `alg` (coz's check)
     pub fn from_pub_key(alg: impl Into<String>, pub_key: Vec<u8>) -> Result<Self> {
         let alg = coz::Alg::from_str(&alg.into()).ok_or(Error::UnknownAlg)?;
-        let tmb = coz::compute_thumbprint_for_alg(alg.name(), &pub_key).ok_or(Error::UnknownAlg)?;
+        // `alg` is known here, so coz's refusal is of the key bytes.
+        let tmb =
+            coz::compute_thumbprint_for_alg(alg.name(), &pub_key).ok_or(Error::InvalidPublicKey)?;
         Ok(Self {
             alg,
             tmb,

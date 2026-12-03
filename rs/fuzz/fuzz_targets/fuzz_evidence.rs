@@ -27,7 +27,8 @@ fn b64(bytes: &[u8]) -> String {
 }
 
 async fn genesis() -> Option<cyphr::Principal<MemoryStorage>> {
-    let key = cyphr::Key::from_pub_key("Ed25519", vec![7; 32]).ok()?;
+    let public = coz::Alg::from_str("Ed25519")?.derive_public_key(&[7; 32])?;
+    let key = cyphr::Key::from_pub_key("Ed25519", public).ok()?;
     cyphr::Principal::implicit(key).await.ok()
 }
 

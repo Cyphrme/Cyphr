@@ -26,8 +26,6 @@ fn generated(alg: &str) -> Vec<u8> {
 /// Catches: `Key::from_pub_key` that only hashes the bytes. Accepts first,
 /// so the refusals cannot pass because every key is refused.
 #[test]
-#[ignore = "RED(public-key-validation): from_pub_key hashes any bytes and returns Ok for malformed \
-            keys"]
 fn a_generated_key_is_accepted_and_its_malformed_variants_are_refused() {
     for alg in ALGS {
         let bytes = generated(alg);
@@ -60,7 +58,6 @@ proptest! {
 
     /// Catches: a curve key accepted though it is not a point on the curve.
     #[test]
-    #[ignore = "RED(public-key-validation): from_pub_key accepts right-length bytes that are not a curve point"]
     fn a_right_length_key_off_the_curve_is_refused(
         alg in prop::sample::select(vec!["ES256", "ES384", "ES512"]),
         at in any::<prop::sample::Index>(),
@@ -105,8 +102,6 @@ fn small_order_points() -> Vec<Vec<u8>> {
 /// points are tried over many messages, since which verify depends on the
 /// message hash. A construction refusal satisfies the property.
 #[test]
-#[ignore = "RED(forged-signature-verifies): the Ed25519 identity key verifies an arbitrary message \
-            under an arbitrary signature"]
 fn a_signature_no_key_made_does_not_verify_under_a_small_order_key() {
     let mut forged = 0;
     for point in small_order_points() {

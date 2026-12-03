@@ -453,7 +453,7 @@ async fn anti_griefing_attacker_naming_victim_cannot_throttle_victim() {
     // VICTIM's principal_id. Garbage blobs never commit (the handler rejects
     // them), so the victim's chain is untouched -- but a per-principal rate
     // fence keyed on the named principal would drain the victim's bucket.
-    let garbage = push_body(&victim_id, &[b"not a valid commit".to_vec()]);
+    let garbage = push_body(&victim_id, &[br#"{"not":"a valid commit"}"#.to_vec()]);
     let _ = server
         .burst("POST", "/push", Some(&garbage), "127.0.0.3", BURST)
         .await;

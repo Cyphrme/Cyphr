@@ -21,9 +21,14 @@ const SIG: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 
 fn genesis() -> Genesis {
     Genesis::Implicit(
-        cyphr::Key::from_pub_key("ES256", vec![0xAA; 64])
-            .expect("dummy key")
-            .with_first_seen(1000),
+        cyphr::Key::from_pub_key(
+            "ES256",
+            coz::Alg::from_str("ES256")
+                .and_then(|alg| alg.derive_public_key(&[0xAA; 32]))
+                .expect("a valid scalar"),
+        )
+        .expect("test key")
+        .with_first_seen(1000),
     )
 }
 

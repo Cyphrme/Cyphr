@@ -25,9 +25,14 @@ const _: () = {
     let _ = <Principal<eml::MemoryStorage> as AmbiguousIfClone<_>>::assert;
 };
 
+/// A key of ES256 whose private scalar is `id` repeated: a distinct valid
+/// public key for each small `id` (a public key must be on the curve).
 fn make_test_key(id: u8) -> Key {
-    Key::from_pub_key("ES256", vec![id; 64])
-        .expect("dummy key")
+    let pub_key = coz::Alg::from_str("ES256")
+        .and_then(|alg| alg.derive_public_key(&[id.max(1); 32]))
+        .expect("a valid scalar");
+    Key::from_pub_key("ES256", pub_key)
+        .expect("test key")
         .with_first_seen(1000)
 }
 

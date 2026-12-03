@@ -585,7 +585,9 @@ revealed, and that public key must hash to the signed `id`. A `key/create` with
 no revealed key is refused, and the thumbprint does not become active. A
 revealed key whose thumbprint differs from the signed `id` is refused with
 `MalformedPayload`, and `Key::new` refuses a thumbprint that is not the
-thumbprint of its public key with `TmbMismatch`.
+thumbprint of its public key with `TmbMismatch`. Public key bytes that are not
+a key of the algorithm (wrong length, off the curve, a small-order Ed25519
+point) never become a `Key`: `InvalidPublicKey`.
 
 ```claim
 kind: requirement
@@ -782,6 +784,7 @@ paths have no row; its source gives the reason for each.
 | `KeyRevoked`             | `rv-key-active-gate`       |
 | `MalformedPayload`       | `rv-coz-wellformed`        |
 | `DuplicatePayMember`     | `rv-coz-wellformed`        |
+| `InvalidPublicKey`       | `rv-key-material`          |
 | `TmbMismatch`            | `rv-key-material`          |
 | `AlgMismatch`            | `rv-alg-alignment`         |
 | `CzdMismatch`            | `rv-alg-alignment`         |

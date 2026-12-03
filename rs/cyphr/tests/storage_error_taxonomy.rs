@@ -17,7 +17,10 @@ use cyphr::key::Key;
 /// A minimal single-key genesis key, sufficient to reach
 /// `Principal::open`'s `CommitTrees::open` call.
 fn genesis_key() -> Key {
-    Key::from_pub_key("ES256".to_string(), vec![0u8; 64]).expect("key binds its tmb")
+    let pub_key = coz::Alg::from_str("ES256")
+        .and_then(|alg| alg.derive_public_key(&[1u8; 32]))
+        .expect("a valid scalar");
+    Key::from_pub_key("ES256".to_string(), pub_key).expect("key binds its tmb")
 }
 
 /// Always-failing storage error, standing in for a real infrastructure

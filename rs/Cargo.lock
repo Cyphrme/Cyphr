@@ -449,9 +449,9 @@ checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
 name = "coz-rs"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f7da6b52747038223e12854979a1fbe5357a5f9820a8ca17118687981e5b2eb"
+checksum = "b96a724414da6ea00fe0703f9ac4a06681c7dbad368b2362c6567e6db2a987a3"
 dependencies = [
  "base64ct",
  "digest 0.10.7",
@@ -2815,7 +2815,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0136791f7c95b1f6dd99f9cc786b91bb81c3800b639b3478e561ddb7be95e5f1"
 dependencies = [
  "fastrand",
- "getrandom 0.4.1",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.52.0",
