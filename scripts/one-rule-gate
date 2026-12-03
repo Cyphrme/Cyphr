@@ -72,7 +72,7 @@ PLANTS=(
   'campaign_labels|rs/cyphr-storage/tests/q.rs|fn archrev_a3_rebuild() {}'
   'campaign_labels|docs/p.md|per FIX-FRAME 2.5 and the frame names no number.'
   'campaign_labels|rs/cyphr-server/tests/r.rs|/// (ac-commit-receipt) and the hacker second round.'
-  'campaign_labels|rs/cyphr-server/tests/s.rs|//! the format (N13).'
+  'campaign_labels|rs/cyphr-server/tests/s.rs|//! the format (N07).'
   'campaign_labels|rs/cyphr-server/src/p.rs|/// here (S3: sequence is metadata).'
   'campaign_labels|rs/cyphr-storage/src/q.rs|// (S0.1: the anchor root is PR)'
   'campaign_labels|tests/intents/p.toml|# archrev:A1, SPEC 4.3'
