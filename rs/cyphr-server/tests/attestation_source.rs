@@ -115,7 +115,7 @@ async fn roots_derive_from_blobs() {
     assert_eq!(index_tip.pr, corrupt_pr(principal_id));
     assert_eq!(index_tip.sr, Some(corrupt_sr(principal_id)));
     assert_eq!(index_tip.ar, Some(corrupt_ar(principal_id)));
-    assert_eq!(index_tip.cr, corrupt_cr(principal_id));
+    assert_eq!(index_tip.cr, Some(corrupt_cr(principal_id)));
 
     // 3. GET /tip MUST NOT return a receipt signed over corrupted index values (all 4 root fields).
     let (tip_status, tip_body) = get_json(app.clone(), &format!("/tip?pg={principal_id}")).await;

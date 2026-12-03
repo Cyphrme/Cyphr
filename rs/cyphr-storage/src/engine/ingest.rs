@@ -1349,7 +1349,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 pr: t.pr,
                 sr: t.sr,
                 ar: t.ar,
-                cr: (!t.cr.is_empty()).then_some(t.cr),
+                cr: t.cr,
             })
         });
         // The actions are held on the state already: it is the

@@ -91,8 +91,9 @@ use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 /// keys `index_public_keys` by thumbprint and principal, so a key names the
 /// principals that introduced it. Version 13 stores no value in those rows:
 /// the key's material was never read back, so an older index is rebuilt
-/// without it.
-const SCHEMA_VERSION: u32 = 13;
+/// without it. Version 14 records an absent commit root as `null` where
+/// older rows held an empty string, so an older index is rebuilt.
+const SCHEMA_VERSION: u32 = 14;
 
 /// Fixed key under which the `meta` partition stores its single tracking
 /// record.
@@ -1426,7 +1427,7 @@ impl Staged {
                 pr: primary.pr.to_string(),
                 sr: commit.srs.first().map(ToString::to_string),
                 ar: commit.ars.first().map(ToString::to_string),
-                cr: primary.cr.map_or_else(String::new, ToString::to_string),
+                cr: primary.cr.map(ToString::to_string),
                 blob_hashes: commit.blob_hashes.clone(),
                 manifest: commit.manifest,
             },
@@ -1500,7 +1501,7 @@ impl Staged {
                 pr: pr.clone(),
                 sr: tip.srs.first().map(ToString::to_string),
                 ar: tip.ars.first().map(ToString::to_string),
-                cr: primary.cr.map_or_else(String::new, ToString::to_string),
+                cr: primary.cr.map(ToString::to_string),
                 commit_id: primary.commit_id.to_string(),
                 commit_count,
                 last_updated: tip.timestamp,

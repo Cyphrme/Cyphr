@@ -71,7 +71,7 @@ async fn earlier_commit_reads_cost_no_replay() {
         pr: at.pr.clone(),
         sr: at.sr.clone(),
         ar: at.ar.clone(),
-        cr: at.cr.clone().unwrap_or_default(),
+        cr: at.cr.clone(),
         commit_id: at.commit_id.clone(),
         commit_count: 2,
         last_updated: 0,

@@ -63,7 +63,7 @@ async fn tip_after_bootstrap() {
         .expect("tip exists");
     assert_eq!(
         tip["cr"].as_str().expect("tip payload carries cr"),
-        engine_tip.cr,
+        engine_tip.cr.as_deref().expect("the engine's tip has a cr"),
         "tip payload's cr must match the engine's TipState.cr exactly ([envelope-r-cr])"
     );
 }

@@ -348,7 +348,7 @@ async fn run_engine_recovery_test<B, I>(
         // still landing on the same PR (e.g. by chance collision in a
         // malformed fold) would slip past a PR-only check.
         assert!(
-            !original_tip.cr.is_empty(),
+            original_tip.cr.is_some(),
             "fixture with real commits should produce a non-empty CR"
         );
         assert_eq!(recovered_tip.cr, original_tip.cr);

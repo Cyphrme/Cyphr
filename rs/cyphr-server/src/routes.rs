@@ -140,13 +140,6 @@ pub struct PushRequest {
 // Response types
 // ========================================================================
 
-/// A stored commit root as the wire states it: the index's tip row reports
-/// "no commit root yet" as an empty string, and every response (payload and
-/// signed statement, `/tip` and `/push`) states it as JSON `null` (#147).
-fn absent_cr(cr: &str) -> Option<String> {
-    (!cr.is_empty()).then(|| cr.to_owned())
-}
-
 /// Response for `GET /tip`.
 #[derive(Debug, Serialize)]
 pub struct TipResponse {
@@ -417,7 +410,7 @@ pub async fn tip(
         pr: t.pr.clone(),
         sr: t.sr.clone(),
         ar: t.ar.clone(),
-        cr: absent_cr(&t.cr),
+        cr: t.cr.clone(),
         commit_id: t.commit_id.clone(),
         commit_count: t.commit_count,
         root,
@@ -880,11 +873,7 @@ async fn attested_roots(state: &Arc<AppState>, t: &TipState) -> Result<receipt::
             ))
         })?;
 
-    if derived.pr != t.pr
-        || derived.sr != t.sr
-        || derived.ar != t.ar
-        || derived.cr != absent_cr(&t.cr)
-    {
+    if derived.pr != t.pr || derived.sr != t.sr || derived.ar != t.ar || derived.cr != t.cr {
         return Err(AppError::internal(format!(
             "attestation roots disagree with the index for commit {} of {}",
             t.commit_id, t.principal_id
@@ -1788,7 +1777,7 @@ mod commit_count_underflow_tests {
         assert_eq!(committed.commit_id, indexed.commit_id);
         assert_eq!(
             (committed.pr, committed.sr, committed.ar, committed.cr),
-            (indexed.pr, indexed.sr, indexed.ar, absent_cr(&indexed.cr))
+            (indexed.pr, indexed.sr, indexed.ar, indexed.cr)
         );
     }
 
@@ -1931,7 +1920,7 @@ mod push_response_tests {
     /// only on a heal-reindexed mock genesis, which no ordinary push
     /// reaches.
     #[tokio::test]
-    async fn archrev_a7_absent_cr_is_null_in_payload_and_statement() {
+    async fn absent_cr_is_null_in_payload_and_statement() {
         let (identity, _dir) = identity();
         let (result, mut tip) = committed(digest(5));
         tip.cr = None;
@@ -1948,10 +1937,6 @@ mod push_response_tests {
         let signed_cr = &wire["statement"]["coz"]["pay"]["roots"]["cr"];
         assert_eq!(payload_cr, signed_cr, "wire: {wire}");
         assert!(signed_cr.is_null(), "wire: {wire}");
-        // The `/tip` payload maps through the same function; its handler
-        // cannot reach an empty `cr` through a real push either.
-        assert_eq!(absent_cr(""), None);
-        assert_eq!(absent_cr("SHA-256:x").as_deref(), Some("SHA-256:x"));
     }
 
     /// Backs: a receipt-signing failure never turns a committed push into an error; the commit is

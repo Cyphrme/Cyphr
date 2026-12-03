@@ -1813,7 +1813,7 @@ mod replay {
                     Some(&c.pr),
                     c.sr.as_ref(),
                     c.ar.as_ref(),
-                    Some(&c.cr),
+                    c.cr.as_ref(),
                 ]
                 .into_iter()
                 .flatten()

@@ -662,7 +662,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             pr: stored.pr,
             sr: stored.sr,
             ar: stored.ar,
-            cr: (!stored.cr.is_empty()).then_some(stored.cr),
+            cr: stored.cr,
         };
         self.roots_at.insert(key, roots.clone());
         Ok(Some(roots))
