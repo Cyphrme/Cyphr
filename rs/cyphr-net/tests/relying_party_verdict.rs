@@ -18,6 +18,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer};
 use cyphr_net::{
     Anchor, ChannelBinding, ConnectError, Connector, Refusal, RelyingParty, Request, RpConfig,
+    Session, Trust,
 };
 use gossip::*;
 use serde_json::{Value, json};
@@ -423,11 +424,10 @@ async fn the_bounded_budget_refusal_survives_a_restart() {
     );
 }
 
-/// The `Debug` text of the `Trust` a successful `check_session` returns and
-/// of the `Session` `sign_in` returns, after `names` all answered with the
-/// same one-key-more chain. These are `Debug` assertions: they upgrade to
-/// typed field reads when the verdict carries the fields.
-async fn verdict_text(names: &[&str], a: &Kp, b: &Kp) -> (String, String) {
+/// The `Trust` a successful `check_session` returns and the `Session`
+/// `sign_in` returns, after `names` all answered with the same one-key-more
+/// chain.
+async fn verdict_of(names: &[&str], a: &Kp, b: &Kp) -> (Trust, Session) {
     let (line, pg) = genesis_over(a, &[b]).await;
     let mirror = Mirror::of(line);
     RESTART_CLOCK.store(T0 + 100, Ordering::SeqCst);
@@ -446,6 +446,12 @@ async fn verdict_text(names: &[&str], a: &Kp, b: &Kp) -> (String, String) {
     let c = rp.challenge().expect("challenge");
     let session = rp.sign_in(&login(b, &pg, AUDIENCE, &c)).expect("signed in");
     let trust = rp.check_session(&session.token).expect("session stands");
+    (trust, session)
+}
+
+/// The `Debug` text of the verdict, for the one phrase it may not say.
+async fn verdict_text(names: &[&str], a: &Kp, b: &Kp) -> (String, String) {
+    let (trust, session) = verdict_of(names, a, b).await;
     (format!("{trust:?}"), format!("{session:?}"))
 }
 
@@ -455,16 +461,17 @@ async fn verdict_text(names: &[&str], a: &Kp, b: &Kp) -> (String, String) {
 ///
 /// Turns red if `Trust` carries neither the peer URLs nor the anchor.
 #[tokio::test]
-#[ignore = "RED(verdict-names-peers-and-anchor): Trust carries no peers and no anchor"]
 async fn the_verdict_names_its_peers_and_anchor() {
     let (a, b) = (kp(), kp());
-    let anchor = format!("SHA-256:{}", a.tmb.to_b64());
-    let (trust, session) = verdict_text(&["peer-a.example", "peer-b.example"], &a, &b).await;
-    for (what, text) in [("trust", &trust), ("session", &session)] {
-        for name in ["peer-a.example", "peer-b.example"] {
-            assert!(text.contains(name), "{what} names {name}: {text}");
-        }
-        assert!(text.contains(&anchor), "{what} names the anchor: {text}");
+    let anchor = format!("SHA-512:{}", a.tmb.to_b64());
+    let (trust, session) = verdict_of(&["peer-a.example", "peer-b.example"], &a, &b).await;
+    for (what, trust) in [("trust", &trust), ("session", &session.trust)] {
+        assert_eq!(
+            trust.peers,
+            ["peer-a.example", "peer-b.example"],
+            "{what} names the peers"
+        );
+        assert_eq!(trust.anchor, anchor, "{what} names the anchor");
     }
 }
 
@@ -474,17 +481,17 @@ async fn the_verdict_names_its_peers_and_anchor() {
 ///
 /// Turns red if the verdict carries no warning for a lone peer.
 #[tokio::test]
-#[ignore = "RED(verdict-warns-on-a-single-peer): the single-peer warning exists only in the CLI's \
-            stderr"]
 async fn a_single_peer_verdict_carries_a_warning_and_two_peers_do_not() {
     let (a, b) = (kp(), kp());
-    let single = |text: &str| text.to_lowercase().contains("single");
-    let (one, _) = verdict_text(&["peer-a.example"], &a, &b).await;
-    assert!(single(&one), "one peer warns: {one}");
-    let (same, _) = verdict_text(&["peer-a.example", "peer-a.example/"], &a, &b).await;
-    assert!(single(&same), "one peer under two spellings warns: {same}");
-    let (two, _) = verdict_text(&["peer-a.example", "peer-b.example"], &a, &b).await;
-    assert!(!single(&two), "two distinct peers do not warn: {two}");
+    let (one, _) = verdict_of(&["peer-a.example"], &a, &b).await;
+    assert!(one.warning.is_some(), "one peer warns: {one:?}");
+    let (same, _) = verdict_of(&["peer-a.example", "peer-a.example/"], &a, &b).await;
+    assert!(
+        same.warning.is_some(),
+        "one peer under two spellings warns: {same:?}"
+    );
+    let (two, _) = verdict_of(&["peer-a.example", "peer-b.example"], &a, &b).await;
+    assert_eq!(two.warning, None, "two distinct peers do not warn");
 }
 
 /// Claim: the verdict states the pull age beside any currency and never
