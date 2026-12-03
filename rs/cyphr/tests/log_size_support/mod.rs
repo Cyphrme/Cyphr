@@ -403,3 +403,84 @@ pub async fn gapped(before: usize, run: usize, mixed: bool) -> Principal {
     }
     p
 }
+
+pub fn alg_of(k: u8) -> coz::Alg {
+    match k % 3 {
+        0 => coz::Alg::ES256,
+        1 => coz::Alg::ES384,
+        _ => coz::Alg::Ed25519,
+    }
+}
+
+/// The history `ops` names: each `(op, alg)` is a nonce, a key created, a
+/// key replaced or the newest key deleted (a nonce when only one key is
+/// held), by the oldest key held.
+pub async fn history(ops: &[(u8, u8)]) -> Principal {
+    let first = kp(alg_of(ops.first().map_or(0, |o| o.1)));
+    let mut p = Principal::implicit(key_of(&first))
+        .await
+        .expect("principal");
+    p.commit_genesis(&signer(&first), &[], T, AUTHORITY)
+        .await
+        .expect("genesis");
+    let mut held: Vec<Kp> = vec![first];
+    let mut now = T;
+    for (seed, &(op, a)) in ops.iter().skip(1).enumerate() {
+        now += 10;
+        match op % 4 {
+            1 => {
+                let k = kp(alg_of(a));
+                commit_key(&mut p, &held[0], "create", &k, now).await;
+                held.push(k);
+            },
+            2 => {
+                let k = kp(alg_of(a));
+                commit_key(&mut p, &held[0], "replace", &k, now).await;
+                held.remove(0);
+                held.push(k);
+            },
+            3 if held.len() > 1 => {
+                let gone = held.pop().expect("a second key");
+                commit_key(&mut p, &held[0], "delete", &gone, now).await;
+            },
+            _ => commit_nonce(&mut p, &held[0], seed as u8, now).await,
+        }
+    }
+    p
+}
+
+/// Genesis by an ES256 key `a` (SHA-256), which creates an Ed25519 key `b`;
+/// SHA-256 leaves are real for 16 commits, null for 8 (`b` deletes `a`), real
+/// for 4 (an ES256 key created again), null for 2 (deleted again), then real
+/// at the last of 31 commits: peaks 16, 8, 4, 2, 1, the nulls in two runs
+/// (the second and the fourth), each ended by a commit that re-adds the family.
+pub async fn gapped_twice() -> Principal {
+    let (a, b) = (kp(coz::Alg::ES256), kp(coz::Alg::Ed25519));
+    let mut p = Principal::implicit(key_of(&a)).await.expect("principal");
+    p.commit_genesis(&signer(&a), &[], T, AUTHORITY)
+        .await
+        .expect("genesis");
+    let mut now = T;
+    let mut tick = || {
+        now += 10;
+        now
+    };
+    commit_key(&mut p, &a, "create", &b, tick()).await;
+    for k in 0..14 {
+        commit_nonce(&mut p, &a, k as u8 + 1, tick()).await;
+    }
+    commit_key(&mut p, &b, "delete", &a, tick()).await;
+    for k in 0..7 {
+        commit_nonce(&mut p, &b, k as u8 + 101, tick()).await;
+    }
+    let a2 = kp(coz::Alg::ES256);
+    commit_key(&mut p, &b, "create", &a2, tick()).await;
+    for k in 0..3 {
+        commit_nonce(&mut p, &b, k as u8 + 151, tick()).await;
+    }
+    commit_key(&mut p, &b, "delete", &a2, tick()).await;
+    commit_nonce(&mut p, &b, 201, tick()).await;
+    commit_key(&mut p, &b, "create", &kp(coz::Alg::ES256), tick()).await;
+    assert_eq!(p.commit_count(), 31, "setup");
+    p
+}
