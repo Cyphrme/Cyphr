@@ -5,7 +5,7 @@
 //! reached it binds: all of a pinned Principal Root's, at the ends; at a
 //! stitch, what the arrow's `pre` binds under the conversion rule.
 
-use super::wire::{Cert, Children, ConsW, OpeningW, PathW, StitchW, Terminal, width};
+use super::wire::{Cert, Children, ConsW, EndW, OpeningW, PathW, StitchW, Terminal, width};
 use super::{Anchor, Cause as ProofError, Certificate, Root};
 use crate::commit_root::{MaltHasher, hash_alg_to_u64};
 use crate::multihash::MultihashDigest;
@@ -141,6 +141,61 @@ fn reaches(alg: HashAlg, leaf: &[u8], p: &PathW, root: &[u8]) -> bool {
     )
 }
 
+/// Whether the log of `size` leaves under `root` in family `alg` is shown by
+/// `ends`: exactly the first and last leaf of each of its mountains (less
+/// `skip`, which the claim itself shows), each the commit its bundle is at
+/// its position, or a null where the family had no leaf. This is what binds
+/// the size: a digest that no bundle opens may be a leaf or a subtree as the
+/// size pleases, and these openings are the leaves that cannot be both.
+fn open_bounds(
+    alg: HashAlg,
+    size: u64,
+    root: &[u8],
+    ends: &[EndW],
+    skip: Option<u64>,
+) -> Result<(), ProofError> {
+    let expected: Vec<u64> = crate::commit_root::boundary_leaves(size)
+        .into_iter()
+        .filter(|&i| Some(i) != skip)
+        .collect();
+    if !ends.iter().map(|e| e.index).eq(expected.iter().copied()) {
+        return Err(mismatch(format!(
+            "the certificate does not open the boundary of a log of {size}"
+        )));
+    }
+    let hasher = MaltHasher::new(alg);
+    let w = width(alg);
+    if ends.iter().any(|e| {
+        e.steps
+            .iter()
+            .flat_map(|s| &s.siblings)
+            .any(|d| d.len() != w)
+    }) {
+        return Err(framing(format!("a boundary digest not {w} bytes")));
+    }
+    for e in ends {
+        let path = eml::InclusionProof {
+            path: e.steps.clone(),
+        };
+        let reached = match &e.txs {
+            None => crate::commit_root::verify_null_inclusion(&hasher, e.index, size, &path, root),
+            Some(txs) => {
+                let bundle = crate::replay::WireBundle {
+                    txs: txs.clone(),
+                    ..Default::default()
+                };
+                let tr = tr_of_bundle(&bundle, alg)?;
+                let leaf = tr.get(alg).ok_or(ProofError::Family)?;
+                crate::commit_root::verify_inclusion(&hasher, leaf, e.index, size, &path, root)
+            },
+        };
+        if !reached {
+            return Err(ProofError::Path);
+        }
+    }
+    Ok(())
+}
+
 /// What the arrow's `pre` binds, from the children of `PR_{s-1}`'s Principal Tree
 /// root the lists give, under Cyphr's component conversion rule: the arrow family's variant
 /// if the Principal Root has it (that family alone is bound), else the one
@@ -268,6 +323,7 @@ fn walk(mut roots: Roots, mut size: u64, stitches: &[StitchW]) -> Result<(Roots,
             return Err(ProofError::Path);
         }
         let (next, _) = open_stitch(st.alg, digest, o)?;
+        open_bounds(st.alg, size, root, &st.bounds, None)?;
         roots = next;
         size = leaf.index;
     }
@@ -339,7 +395,7 @@ pub(super) fn membership(
     if own.is_some_and(|own| own.get(path.alg) != tr.get(path.alg)) {
         return Err(mismatch("not the transaction root of that commit"));
     }
-    Ok(())
+    open_bounds(path.alg, cur, root, &cert.bounds, Some(index))
 }
 
 pub(super) fn extension(
@@ -375,9 +431,8 @@ pub(super) fn extension(
             new,
         ),
     };
-    if holds {
-        Ok(())
-    } else {
-        Err(ProofError::NotAnExtension)
+    if !holds {
+        return Err(ProofError::NotAnExtension);
     }
+    open_bounds(*alg, cur, new, &cert.bounds, None)
 }

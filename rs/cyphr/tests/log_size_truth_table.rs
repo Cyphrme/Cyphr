@@ -54,8 +54,6 @@ fn honest_only(n: usize) -> Vec<(usize, usize, u64, u64)> {
 /// A commit is accepted if and only if the stated size is the true size
 /// and the stated index its real one.
 #[tokio::test]
-#[ignore = "RED(boundary-opened-size): a stated size other than the true one verifies when the \
-            skeleton shape coincides"]
 async fn only_the_true_size_and_index_verify() {
     for n in 1..=9 {
         let p = principal(n, false).await;
@@ -65,8 +63,6 @@ async fn only_the_true_size_and_index_verify() {
 
 /// The same truth table on a principal carrying two hash algorithms.
 #[tokio::test]
-#[ignore = "RED(boundary-opened-size): a stated size other than the true one verifies when the \
-            skeleton shape coincides"]
 async fn only_the_true_size_and_index_verify_with_two_hash_algorithms() {
     for n in 2..=9 {
         let p = principal(n, true).await;
@@ -76,7 +72,6 @@ async fn only_the_true_size_and_index_verify_with_two_hash_algorithms() {
 
 /// True 3 claimed 2: genuine commit 2 as commit 1 of a 2-commit log.
 #[tokio::test]
-#[ignore = "RED(boundary-opened-size): a smaller stated size re-indexes a genuine commit"]
 async fn a_genuine_commit_is_not_commit_one_of_a_smaller_log() {
     let p = principal(3, false).await;
     let real = p.root_at(3).expect("root");
@@ -91,7 +86,6 @@ async fn a_genuine_commit_is_not_commit_one_of_a_smaller_log() {
 /// True 4 claimed 6, at index 4: the genuine commit 2, whose path folds
 /// the same way under a log of six.
 #[tokio::test]
-#[ignore = "RED(boundary-opened-size): a larger stated size re-indexes a genuine commit"]
 async fn a_genuine_commit_is_not_index_four_of_a_larger_log() {
     let p = principal(4, false).await;
     let real = p.root_at(4).expect("root");
@@ -107,7 +101,6 @@ async fn a_genuine_commit_is_not_index_four_of_a_larger_log() {
 /// certificate's and the verifier's), everything else byte-identical, and
 /// the claim must stop verifying.
 #[tokio::test]
-#[ignore = "RED(boundary-opened-size): changing only the stated size leaves the claim verifying"]
 async fn changing_only_the_stated_size_flips_accept_to_refuse() {
     let mut offenders = Vec::new();
     for n in [3usize, 4, 6, 8] {

@@ -138,6 +138,54 @@ pub fn verify_inclusion(
         && eml::verify_inclusion(hasher, leaf_hash, &skeleton, &proof.path, root)
 }
 
+/// Verify that the leaf at `index` of the tree of `tree_size` leaves is a
+/// null (the family had no commit there), under the same trusted-parameter
+/// contract and length pin as [`verify_inclusion`].
+///
+/// Unlike [`verify_inclusion`] it does not refuse a step that climbs from a
+/// value its siblings equal: a family's first commits are a run of nulls, so
+/// an honest path to one climbs from a null beside a null. The refusal
+/// exists because a collapsing node proves nothing about the depth of its
+/// child, but a null is a leaf at the depth the path has: no node equals the
+/// null constant, whose preimage is the four bytes `null`, not a run of
+/// digests.
+#[must_use]
+pub fn verify_null_inclusion(
+    hasher: &dyn eml::Hasher,
+    index: u64,
+    tree_size: u64,
+    proof: &eml::InclusionProof,
+    root: &[u8],
+) -> bool {
+    let Some(skeleton) = eml::mountain_skeleton(eml::LOG_ARITY, tree_size, index) else {
+        return false;
+    };
+    proof.path.len() == skeleton.len()
+        && eml::verify_inclusion(hasher, &hasher.leaf(&[]), &skeleton, &proof.path, root)
+}
+
+/// The leaves a log of `size` is shown by: the first and last of each of its
+/// mountains, ascending. Showing each as a commit, at its position under the
+/// root, leaves only one log it can be (a left-filled run of perfect
+/// mountains), so a size no other than the true one satisfies. At most two
+/// per mountain, so about `2·log2(size)`, and computed without touching
+/// `size` leaves.
+#[must_use]
+pub fn boundary_leaves(size: u64) -> Vec<u64> {
+    let Some(arity) = log_arity() else {
+        return Vec::new();
+    };
+    let mut leaves: Vec<u64> = eml::frontier_for_size(size, arity)
+        .into_iter()
+        .flat_map(|(first, height)| {
+            let width = eml::LOG_ARITY.checked_pow(height).unwrap_or(1);
+            [first, first.saturating_add(width.saturating_sub(1))]
+        })
+        .collect();
+    leaves.dedup();
+    leaves
+}
+
 /// Whether some step of `path` climbs from a value that all its siblings
 /// equal (SPEC 3.7 step 3: a node of equal children is its child). Such a
 /// step proves nothing about depth, so a proof may not use one; refusing it

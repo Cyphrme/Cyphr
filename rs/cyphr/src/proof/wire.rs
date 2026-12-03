@@ -32,6 +32,9 @@ pub(super) const MAX_COZ: usize = 4096;
 const MAX_SIBLINGS: usize = 256;
 const MAX_STEPS: usize = 64;
 const MAX_PEAKS: usize = 64;
+/// Most openings of one level's boundary: the first and last leaf of each
+/// of at most 64 mountains.
+const MAX_ENDS: usize = 2 * MAX_PEAKS;
 /// Most children of a Principal Tree root: a bucket's 256 entries, or a
 /// split's 256 byte-children and the entry at the prefix itself.
 const MAX_CHILDREN: usize = 257;
@@ -85,6 +88,18 @@ impl<'de, const N: usize> Deserialize<'de> for Capped<N> {
 
 /// A list of at most `N` items, refused as it grows past that.
 pub(super) struct Lim<T, const N: usize>(pub Vec<T>);
+
+impl<T, const N: usize> Lim<T, N> {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<T, const N: usize> Default for Lim<T, N> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
 
 impl<T: Serialize, const N: usize> Serialize for Lim<T, N> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -196,11 +211,24 @@ pub(super) struct OpeningW {
     pub cells: Children,
 }
 
+/// A boundary leaf of a tree of the size a level states: the first or last
+/// leaf of one of its mountains, shown as the commit it is.
+#[derive(Clone, Debug)]
+pub(super) struct EndW {
+    pub index: u64,
+    /// The commit's transactions, each its cozies in signed order; `None`
+    /// where the family had no leaf at `index` (a null).
+    pub txs: Option<Vec<Vec<Vec<u8>>>>,
+    pub steps: Vec<eml::ProofStep>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct StitchW {
     pub alg: HashAlg,
     pub leaf: PathW,
     pub opening: OpeningW,
+    /// The boundary of the tree this stitch is taken in.
+    pub bounds: Vec<EndW>,
 }
 
 /// A parsed certificate.
@@ -210,6 +238,8 @@ pub(super) struct Cert {
     pub base: Option<Children>,
     pub stitches: Vec<StitchW>,
     pub terminal: Terminal,
+    /// The boundary of the tree the terminal is taken in.
+    pub bounds: Vec<EndW>,
 }
 
 // ---- the raw wire ----
@@ -241,10 +271,20 @@ struct RawOpening {
 }
 
 #[derive(Serialize, Deserialize)]
+struct RawEnd {
+    index: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    txs: Option<Vec<Vec<Capped<MAX_COZ>>>>,
+    steps: Lim<RawStep, MAX_STEPS>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct RawStitch {
     alg: String,
     leaf: RawPath,
     opening: RawOpening,
+    #[serde(default, skip_serializing_if = "Lim::is_empty")]
+    bounds: Lim<RawEnd, MAX_ENDS>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -280,6 +320,8 @@ pub(super) struct RawCert {
     base: Option<RawEnds>,
     stitches: Vec<RawStitch>,
     terminal: RawTerminal,
+    #[serde(default, skip_serializing_if = "Lim::is_empty")]
+    bounds: Lim<RawEnd, MAX_ENDS>,
 }
 
 fn steps_of(raw: Vec<RawStep>, w: usize) -> Result<Vec<eml::ProofStep>, String> {
@@ -357,6 +399,47 @@ fn raw_path(p: &PathW) -> RawPath {
     }
 }
 
+/// A level's boundary openings. A sibling's width is the family's, which the
+/// verifier checks where it knows the family the level is verified in, not
+/// the family a certificate names for it.
+fn ends_of(raw: Lim<RawEnd, MAX_ENDS>) -> Vec<EndW> {
+    raw.0
+        .into_iter()
+        .map(|e| EndW {
+            index: e.index,
+            txs: e.txs.map(|txs| {
+                txs.into_iter()
+                    .map(|tx| tx.into_iter().map(|c| c.0).collect())
+                    .collect()
+            }),
+            steps: e
+                .steps
+                .0
+                .into_iter()
+                .map(|s| eml::ProofStep {
+                    position: s.position,
+                    siblings: s.siblings.0.into_iter().map(|d| d.0).collect(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn raw_ends(ends: &[EndW]) -> Lim<RawEnd, MAX_ENDS> {
+    Lim(ends
+        .iter()
+        .map(|e| RawEnd {
+            index: e.index,
+            txs: e.txs.as_ref().map(|txs| {
+                txs.iter()
+                    .map(|tx| tx.iter().map(|c| Capped(c.clone())).collect())
+                    .collect()
+            }),
+            steps: raw_steps(&e.steps),
+        })
+        .collect())
+}
+
 impl TryFrom<RawCert> for Cert {
     type Error = String;
 
@@ -389,6 +472,7 @@ impl TryFrom<RawCert> for Cert {
                 }
                 Ok(StitchW {
                     alg: alg_named(&s.alg)?,
+                    bounds: ends_of(s.bounds),
                     leaf: path_of(s.leaf)?,
                     opening: OpeningW {
                         tr_map: o.tr_map.0,
@@ -402,6 +486,7 @@ impl TryFrom<RawCert> for Cert {
             .collect::<Result<Vec<_>, String>>()?;
         let t = raw.terminal;
         let alg = alg_named(&t.alg)?;
+        let bounds = ends_of(raw.bounds);
         let terminal = match (t.steps, t.peak_path) {
             (Some(steps), None) => Terminal::Path(PathW {
                 alg,
@@ -449,6 +534,7 @@ impl TryFrom<RawCert> for Cert {
             base: raw.base.map(|b| children_of(b.pt_children)).transpose()?,
             stitches,
             terminal,
+            bounds,
         })
     }
 }
@@ -493,6 +579,7 @@ impl From<&Cert> for RawCert {
                 RawStitch {
                     alg: s.alg.to_string(),
                     leaf: raw_path(&s.leaf),
+                    bounds: raw_ends(&s.bounds),
                     opening: RawOpening {
                         tr_map: Capped(o.tr_map.clone()),
                         txs: o.txs.clone(),
@@ -517,6 +604,7 @@ impl From<&Cert> for RawCert {
             }),
             stitches,
             terminal,
+            bounds: raw_ends(&c.bounds),
         }
     }
 }

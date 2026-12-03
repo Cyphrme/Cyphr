@@ -43,7 +43,6 @@ async fn accepted_extensions(p: &Principal, holder: bool) -> Vec<(usize, u64)> {
 
 /// An extension is accepted at the true head size and no other.
 #[tokio::test]
-#[ignore = "RED(boundary-opened-size): a head size other than the true one verifies an extension"]
 async fn only_the_true_head_size_verifies_an_extension_to_a_pinned_root() {
     let p = principal(6, false).await;
     let honest: Vec<_> = (1..6).map(|from| (from, 6)).collect();
@@ -52,7 +51,6 @@ async fn only_the_true_head_size_verifies_an_extension_to_a_pinned_root() {
 
 /// The same, for a verifier that holds the chain it extends.
 #[tokio::test]
-#[ignore = "RED(boundary-opened-size): a head size other than the true one verifies an extension"]
 async fn only_the_true_head_size_verifies_an_extension_of_a_held_chain() {
     let p = principal(6, false).await;
     let honest: Vec<_> = (1..6).map(|from| (from, 6)).collect();
@@ -66,7 +64,6 @@ async fn only_the_true_head_size_verifies_an_extension_of_a_held_chain() {
 /// replace commit's index), and the terminal's `index`. The sweep restates
 /// the first two over every pair, with the terminal's `index` honest.
 #[tokio::test]
-#[ignore = "RED(boundary-opened-size): a stitch restated at a false size and index verifies"]
 async fn only_the_true_sizes_verify_a_stitched_membership() {
     let p = replaced(2, 3).await;
     let n = p.commit_count() as u64;

@@ -2,7 +2,7 @@
 //! it needs from the commits (their roots and Principal Tree children) and,
 //! for the paths and consistency proofs, from the log.
 
-use super::wire::{Cert, Children, ConsW, OpeningW, PathW, StitchW, Terminal};
+use super::wire::{Cert, Children, ConsW, EndW, OpeningW, PathW, StitchW, Terminal};
 use super::{Cause as ProofError, Certificate, Claim, ProveError, Root};
 use crate::commit_root::hash_alg_to_u64;
 use crate::state::TaggedDigest;
@@ -238,6 +238,36 @@ impl<S: eml::Storage> Principal<S> {
         })
     }
 
+    /// The boundary of `alg`'s tree of `size` leaves (less `skip`): each
+    /// leaf shown as its commit, or as a null where `alg` had no leaf.
+    async fn bounds(
+        &self,
+        alg: HashAlg,
+        size: u64,
+        skip: Option<u64>,
+    ) -> Result<Vec<EndW>, ProofError> {
+        let mut out = Vec::new();
+        for index in crate::commit_root::boundary_leaves(size) {
+            if Some(index) == skip {
+                continue;
+            }
+            let commit = self.held(index)?;
+            let txs = if commit.tr().0.get(alg).is_some() {
+                let bundle = crate::replay::WireBundle::of_commit(commit)
+                    .map_err(|e| unprovable(e.to_string()))?;
+                Some(bundle.txs)
+            } else {
+                None
+            };
+            out.push(EndW {
+                index,
+                txs,
+                steps: self.path(alg, index, size).await?.steps,
+            });
+        }
+        Ok(out)
+    }
+
     async fn stitches(&self, hops: &[Hop]) -> Result<Vec<StitchW>, ProofError> {
         let mut out = Vec::with_capacity(hops.len());
         for hop in hops {
@@ -245,6 +275,7 @@ impl<S: eml::Storage> Principal<S> {
                 alg: hop.family,
                 leaf: self.path(hop.family, hop.s, hop.size).await?,
                 opening: self.opening_at(hop.s)?,
+                bounds: self.bounds(hop.family, hop.size, None).await?,
             });
         }
         Ok(out)
@@ -287,6 +318,7 @@ impl<S: eml::Storage> Principal<S> {
             base: None,
             stitches,
             terminal,
+            bounds: self.bounds(family, cur, Some(index)).await?,
         })
     }
 
@@ -306,6 +338,7 @@ impl<S: eml::Storage> Principal<S> {
             base: Some(base),
             stitches,
             terminal,
+            bounds: self.bounds(family, cur, None).await?,
         })
     }
 
