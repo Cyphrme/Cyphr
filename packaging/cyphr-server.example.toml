@@ -38,10 +38,12 @@ mode       = "service"        # or "witness": refuses writes, follows its peers
 policy = "open" # or "invite" with tokens_path = "/var/lib/cyphr/invites.txt"
 
 [limits]
-count_quota    = 1000000
-login          = { per_second = 50, burst = 100 }
-max_body_bytes = 2097152
-per_ip         = { per_second = 100, burst = 200 }
-push           = { per_second = 50, burst = 100 }
-read           = { per_second = 100, burst = 200 }
-revoke         = { per_second = 50, burst = 100 }
+count_quota = 1000000
+login       = { per_second = 50, burst = 100 }
+# Most bytes one stored data action may take (default 64 KiB); 0 is refused.
+max_action_bytes = 65536
+max_body_bytes   = 2097152
+per_ip           = { per_second = 100, burst = 200 }
+push             = { per_second = 50, burst = 100 }
+read             = { per_second = 100, burst = 200 }
+revoke           = { per_second = 50, burst = 100 }
