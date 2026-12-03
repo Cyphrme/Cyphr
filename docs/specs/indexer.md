@@ -276,10 +276,11 @@ pub trait IndexerWrite: Send + Sync {
 ```
 
 **[no-external-index-write]**: Every `IndexerWrite` method MUST take a
-`DeriveToken`, a type only `cyphr-storage` can construct. The engine's
-derivation path (`ingest_commit`, `rebuild_index_from_manifests`,
-`rebuild_index_from_scratch`) is the sole production caller; a crate that
-holds an index handle can read it but cannot write it.
+`DeriveToken`, a type `cyphr-storage` alone can construct in production.
+Outside that crate a token can be built only behind the
+`conformance-tests` feature (`DeriveToken::for_conformance_tests`), which
+test builds enable. In production only the storage engine writes the index;
+a crate that holds an index handle can read it but cannot write it.
 
 **[fork-state-derived]**: The fork-state tables (`branches`, `cutoff`,
 `resyncs`, `actions`, `pin_of`, `position_of`) are caches of records in the

@@ -24,8 +24,8 @@ and replay the server's own chain through the ordinary storage surface to
 verify any later key.
 
 **Target System:** `rs/cyphr-server` -- one route (`GET /server`), its
-handler, and its response payload type. It reads two `AppState` fields
-and writes nothing.
+handler, and its response payload type. It reads the server's signing state
+(`AppState::identity()` and `AppState::principal()`) and writes nothing.
 
 **Scope boundary:** This document covers exactly the tier declaration and
 the identity fields that accompany it. It does NOT define a fuller
@@ -46,8 +46,8 @@ capability surface this design explicitly does not build (see Roadmap
 below), and a route name should not promise more than its handler
 delivers.
 
-`build_router` registers `GET /server` in
-`rs/cyphr-server/src/lib.rs:154`.
+`build_router` in `rs/cyphr-server/src/lib.rs` registers `GET /server`
+(`.route("/server", …)`).
 
 ## Wire shape
 
@@ -105,7 +105,7 @@ bootstrapped:
   anything, never trust it on discovery's say-so alone.
 
 Implemented by `GenesisKeyInfo` and `IdentityResponse` in
-`rs/cyphr-server/src/routes.rs:104-137`, tagged with
+`rs/cyphr-server/src/routes.rs`, tagged with
 `#[serde(tag = "tier", rename_all = "lowercase")]`.
 
 ### `[identity-r-absence]` Repository carries no identity-shaped fields
@@ -125,21 +125,23 @@ Covered by `rs/cyphr-server/tests/identity_publication.rs`'s
 `keyed_but_unbootstrapped_principal_declares_repository`
 (`payload.get("pg").is_none()`, etc.).
 
-### `[identity-r-both-options]` Attestor requires both AppState options
+### `[identity-r-both-options]` Attestor requires both a key and a principal
 
-The handler declares `attestor` if and only if `AppState.principal` AND
-`AppState.identity` are both `Some`. These are two independently settable
-fields (`AppState` construction sets `identity` from
-`config.signing_key_path`; `principal` is set later, only inside
-`serve` (`rs/cyphr-server/src/lib.rs`), by bootstrapping against the
-engine) -- a keyed-but-not-yet-bootstrapped process is possible whenever
-the router is built directly rather than through `serve()` (every
-integration test in this crate does exactly that). The handler matches
-the pair explicitly; it never assumes one field's presence implies the
-other's.
+The handler declares `attestor` if and only if the server holds both a
+signing identity and an established principal. `AppState` keeps them in
+the private `Signing` enum in `rs/cyphr-server/src/lib.rs`, with three
+states: `Keyless`, `Keyed` (a key, no principal yet) and `Attestor` (a key
+and the principal established from it). The identity is set from
+`config.signing_key_path` at construction; the principal is set later,
+only inside `serve`, by bootstrapping against the engine -- a
+keyed-but-not-yet-bootstrapped process is possible whenever the router is
+built directly rather than through `serve()` (every integration test in
+this crate does exactly that). Both are read through accessors
+(`AppState::identity()`, `AppState::principal()`).
 
-Implemented by `identity()` in `rs/cyphr-server/src/routes.rs:327-352`,
-via `AppState::attestor()`, the single accessor for this condition.
+Implemented by the `identity` handler in
+`rs/cyphr-server/src/routes.rs`, via `AppState::attestor()`, the single
+accessor for this condition.
 
 ### `[identity-r-principal-not-key]` Tier tracks the principal, not the key file
 
@@ -150,30 +152,32 @@ replaying a chain. A signing key alone is not that -- until the principal
 is bootstrapped there is no genesis commit, no PG, and no chain to
 replay. Declaring `attestor` here would let a client pin a PG that might
 never be reachable through `/tip`. The tier therefore tracks
-`AppState.principal` (has an established, servable chain been created or
-loaded?), not `AppState.identity` (is a key file configured?).
+`AppState::principal()` (has an established, servable chain been created
+or loaded?), not `AppState::identity()` (is a key file configured?).
 
 Covered by `rs/cyphr-server/tests/identity_publication.rs`'s
 `keyed_but_unbootstrapped_principal_declares_repository`.
 
 ### `[identity-r-current-key]` Key material comes from the live identity, never the files
 
-`alg`, `pub`, and `tmb` are read exclusively from `AppState.identity` --
+`alg`, `pub`, and `tmb` are read exclusively from the live identity
+(`AppState::identity()`) --
 the same live, rotation-refreshed handle `auth::login` and
 `auth::middleware` sign and verify with
 (`AppState::rotate_signing_key` refreshes it after a rotation). `pg` and
-`genesis` are read exclusively from `AppState.principal`, via
+`genesis` are read exclusively from the principal
+(`AppState::principal()`), via
 `ServerPrincipal::pg()` and `ServerPrincipal::genesis_key()`
 respectively -- the genesis key never changes across a rotation, so it
 needs no rotation-refresh path of its own. The handler never reads the
-signing-key file or the store directly: `AppState.principal` is loaded at
+signing-key file or the store directly: the principal is loaded at
 boot from the chain in the blob store (found by asking the key index which
 principal has the signing key active), so each fact has exactly one source
 of truth in memory, and that source is already kept current by the rotation
 path this endpoint does not need to know about.
 
-See `rs/cyphr-server/src/routes.rs:327-352` and
-`AppState::rotate_signing_key` in `rs/cyphr-server/src/lib.rs:104-137`.
+See the `identity` handler in `rs/cyphr-server/src/routes.rs` and
+`AppState::rotate_signing_key` in `rs/cyphr-server/src/lib.rs`.
 
 ### `[identity-r-501-pointer]` The keyless auth rejection points here
 
@@ -186,7 +190,7 @@ that gets rejected has somewhere honest to look rather than being left
 to guess whether the server is keyless by design or genuinely broken.
 
 Implemented by `keyless_identity_rejection()` in
-`rs/cyphr-server/src/auth/login.rs:359-364`; covered by
+`rs/cyphr-server/src/auth/login.rs`; covered by
 `rs/cyphr-server/tests/keyless_matrix.rs`'s capability-absence
 assertions, which check `message.contains("/server")`.
 
