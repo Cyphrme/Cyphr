@@ -54,10 +54,10 @@ pub struct FixedSpace(pub FreeSpace);
 
 impl FixedSpace {
     /// A disk with room to spare: 1 TiB, half of it free.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn roomy() -> Self {
         Self(FreeSpace {
             total: 1 << 40,
-    #[cfg(any(test, feature = "test-utils"))]
             free: 1 << 39,
         })
     }
