@@ -422,3 +422,88 @@ async fn the_bounded_budget_refusal_survives_a_restart() {
         "the overflow refusal outlives the process"
     );
 }
+
+/// The `Debug` text of the `Trust` a successful `check_session` returns and
+/// of the `Session` `sign_in` returns, after `names` all answered with the
+/// same one-key-more chain. These are `Debug` assertions: they upgrade to
+/// typed field reads when the verdict carries the fields.
+async fn verdict_text(names: &[&str], a: &Kp, b: &Kp) -> (String, String) {
+    let (line, pg) = genesis_over(a, &[b]).await;
+    let mirror = Mirror::of(line);
+    RESTART_CLOCK.store(T0 + 100, Ordering::SeqCst);
+    let mut rp = RelyingParty::new(
+        &pg,
+        Anchor::GenesisKey(a.domain_key(T0)),
+        config(),
+        restart_clock,
+    );
+    let mut rigs = Vec::new();
+    for name in names {
+        rigs.push(peer(name, &mirror, restart_clock).await);
+    }
+    let peers: Vec<_> = rigs.iter().map(|r| r.as_peer()).collect();
+    rp.refresh(&peers, &MemPins::default()).await;
+    let c = rp.challenge().expect("challenge");
+    let session = rp.sign_in(&login(b, &pg, AUDIENCE, &c)).expect("signed in");
+    let trust = rp.check_session(&session.token).expect("session stands");
+    (format!("{trust:?}"), format!("{session:?}"))
+}
+
+/// Claim: the verdict names the peers that answered and the anchor it
+/// replayed from (its labelled `ALG:<b64ut>` form), so a reader can tell
+/// what the verdict rests on.
+///
+/// Turns red if `Trust` carries neither the peer URLs nor the anchor.
+#[tokio::test]
+#[ignore = "RED(verdict-names-peers-and-anchor): Trust carries no peers and no anchor"]
+async fn the_verdict_names_its_peers_and_anchor() {
+    let (a, b) = (kp(), kp());
+    let anchor = format!("SHA-256:{}", a.tmb.to_b64());
+    let (trust, session) = verdict_text(&["peer-a.example", "peer-b.example"], &a, &b).await;
+    for (what, text) in [("trust", &trust), ("session", &session)] {
+        for name in ["peer-a.example", "peer-b.example"] {
+            assert!(text.contains(name), "{what} names {name}: {text}");
+        }
+        assert!(text.contains(&anchor), "{what} names the anchor: {text}");
+    }
+}
+
+/// Claim: exactly one distinct peer (compared with the trailing slash
+/// removed) yields a single-peer warning in the verdict; two distinct peers
+/// do not.
+///
+/// Turns red if the verdict carries no warning for a lone peer.
+#[tokio::test]
+#[ignore = "RED(verdict-warns-on-a-single-peer): the single-peer warning exists only in the CLI's \
+            stderr"]
+async fn a_single_peer_verdict_carries_a_warning_and_two_peers_do_not() {
+    let (a, b) = (kp(), kp());
+    let single = |text: &str| text.to_lowercase().contains("single");
+    let (one, _) = verdict_text(&["peer-a.example"], &a, &b).await;
+    assert!(single(&one), "one peer warns: {one}");
+    let (same, _) = verdict_text(&["peer-a.example", "peer-a.example/"], &a, &b).await;
+    assert!(single(&same), "one peer under two spellings warns: {same}");
+    let (two, _) = verdict_text(&["peer-a.example", "peer-b.example"], &a, &b).await;
+    assert!(!single(&two), "two distinct peers do not warn: {two}");
+}
+
+/// Claim: the verdict states the pull age beside any currency and never
+/// claims the principal is current as a fact.
+///
+/// Pin: green today; guards a verdict field that says the principal is
+/// current or up to date.
+#[tokio::test]
+async fn the_verdict_never_claims_currency() {
+    let (a, b) = (kp(), kp());
+    let (trust, session) = verdict_text(&["peer-a.example", "peer-b.example"], &a, &b).await;
+    for text in [trust, session] {
+        let lower = text.to_lowercase();
+        for claim in ["is current", "up to date", "up-to-date", "currently"] {
+            assert!(!lower.contains(claim), "claims `{claim}`: {text}");
+        }
+        assert!(
+            lower.contains("pull_age"),
+            "the pull age is beside it: {text}"
+        );
+    }
+}
