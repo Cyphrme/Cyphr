@@ -345,9 +345,9 @@ pub async fn sign_request<S: Signer>(
             Base64UrlUnpadded::encode_string(h).into(),
         );
     }
-    pay.sort_keys();
-    let pay = Value::Object(pay);
-    let pay_bytes = serde_json::to_vec(&pay).map_err(|e| SignError::Canonicalize(e.to_string()))?;
+    let mut pay = Value::Object(pay);
+    let pay_bytes = cyphr::replay::canonical_pay(&mut pay)
+        .map_err(|e| SignError::Canonicalize(e.to_string()))?;
     let cad = cyphr::parsed_coz::compute_cad(&pay_bytes, signer.alg()).ok_or_else(|| {
         SignError::Canonicalize(format!("no canonical hash for {}", signer.alg()))
     })?;
@@ -454,9 +454,9 @@ pub fn issue_challenge(
         "typ".into(),
         format!("{audience}{CHALLENGE_TYP_SUFFIX}").into(),
     );
-    pay.sort_keys();
-    let pay = Value::Object(pay);
-    let pay_bytes = serde_json::to_vec(&pay).map_err(|e| SignError::Canonicalize(e.to_string()))?;
+    let mut pay = Value::Object(pay);
+    let pay_bytes = cyphr::replay::canonical_pay(&mut pay)
+        .map_err(|e| SignError::Canonicalize(e.to_string()))?;
     let sig = issuer.sign(&pay_bytes)?;
     Ok(CozJson { pay, sig })
 }

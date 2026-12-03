@@ -331,21 +331,19 @@ impl ServerPrincipal {
             .compute_thumbprint(&new_keypair.pub_bytes)
             .ok_or_else(|| ServerPrincipalError::Signing(new_keypair.alg.name().to_string()))?;
         let new_tmb_b64 = Base64UrlUnpadded::encode_string(new_tmb.as_bytes());
-        let new_key = cyphr::Key::new(
+        let new_key = cyphr::Key::from_pub_key(
             new_keypair.alg.name().to_string(),
-            new_tmb.clone(),
             new_keypair.pub_bytes.clone(),
-        )
-        .expect("key binds its tmb")
+        )?
         .with_first_seen(now);
 
-        let pay = canonical_pay(json!({
+        let pay = cyphr::replay::canonical_pay(&mut json!({
             "alg": alg,
             "id": new_tmb_b64,
             "now": now,
             "tmb": signer_tmb_b64,
             "typ": format!("{CHAIN_AUTHORITY}/{}", cyphr::parsed_coz::typ::KEY_REPLACE),
-        }));
+        }))?;
         let (sig, czd) = sign_pay(&current, &pay)?;
 
         let mut scope = principal.begin_commit();
@@ -505,13 +503,13 @@ async fn build_genesis(
     // independent of timestamps, so it is the same every time this key
     // bootstraps.
     let pg = scope.genesis_id().await?;
-    let pc_pay = canonical_pay(json!({
+    let pc_pay = cyphr::replay::canonical_pay(&mut json!({
         "alg": alg,
         "id": pg,
         "now": now,
         "tmb": tmb_b64,
         "typ": format!("{CHAIN_AUTHORITY}/{}", cyphr::parsed_coz::typ::PRINCIPAL_CREATE),
-    }));
+    }))?;
     let (pc_sig, _) = identity
         .sign(&pc_pay)
         .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
@@ -535,15 +533,6 @@ async fn build_genesis(
         ..WireBundle::default()
     };
     Ok((pg, bundle))
-}
-
-/// Serialize a pay object with keys sorted, matching the server's
-/// re-canonicalization so the signature verifies against re-derived bytes.
-fn canonical_pay(mut pay: serde_json::Value) -> Vec<u8> {
-    pay.as_object_mut()
-        .expect("pay is a JSON object")
-        .sort_keys();
-    serde_json::to_vec(&pay).expect("a serde_json::Value re-serializes")
 }
 
 /// Assemble a wire coz blob (`{pay, sig}`) as `submit_commit` parses it.
