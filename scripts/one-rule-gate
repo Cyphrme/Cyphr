@@ -246,8 +246,8 @@ rule_state_trees() {
 # frame that scoped it, an acceptance-criterion id, a baseline sha a test
 # once failed at. A shipped file must read whole to a stranger holding only
 # the repository, and these name planning state that never ships. The
-# narrow tokens are deliberate: a bare `K2` or `P1` is a key or a peer in a
-# test, so the generic ids are left to review.
+# narrow tokens are deliberate: a short key or peer name in a test is not
+# a label, so bare ids are left to review.
 rule_campaign_labels() {
   git grep -nE "(^|[^A-Za-z0-9_])Node [A-Z][A-Z0-9]*[ ,.:]|FIX-FRAME|CLOSE-(DECISIONS|READINESS)|the frame('s)? (leaves|names|says|gives|settles|means|default)|frame rule|(hacker|attacker)'s (first|second|third) round|archrev|(Red|Fails) at [0-9a-f]{7}|Red on base|(^|[^A-Za-z0-9_])ac-[a-z]+-[a-z-]+|(^|[^A-Za-z0-9_])c-[a-z]+-[a-z-]+[ ,):/]|merge-gate" \
     -- rs docs AGENTS.md ':(exclude)docs/proposals' ':(exclude)docs/sites/blog' ':(exclude)rs/Cargo.lock'
