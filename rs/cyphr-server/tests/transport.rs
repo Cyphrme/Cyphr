@@ -279,8 +279,7 @@ async fn two_principals_authenticate_one_noise_session() {
         .await
         .expect("a request through the authenticated session");
     let (_, mut over_http) = get_json(app.clone(), "/server").await;
-    let mut over_noise: serde_json::Value =
-        serde_json::from_slice(&over_noise).expect("json body");
+    let mut over_noise: serde_json::Value = serde_json::from_slice(&over_noise).expect("json body");
     // The statement carries the server's clock in whole seconds, read once
     // per request, so two reads can straddle a second boundary. The clock
     // and the signature over it are compared apart from the rest.
