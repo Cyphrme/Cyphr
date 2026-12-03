@@ -52,8 +52,6 @@ fn ingest(text: &str) -> Result<Vec<(Vec<u8>, StoredCoz)>, String> {
 /// Catches: a bundle decoder that reads every coz as a base64url string, so
 /// the SPEC 4.6.2 object is refused, and one that re-orders the pay it keeps.
 #[test]
-#[ignore = "RED(object-form-coz): the bundle decoder reads each coz as a base64url string, so the \
-            SPEC 4.6.2 object is refused"]
 fn an_object_form_coz_is_accepted_and_keeps_the_received_pay_bytes() {
     let kp = keypair();
     let pay = unsorted_pay(&kp);
@@ -87,8 +85,6 @@ fn an_object_form_coz_is_accepted_and_keeps_the_received_pay_bytes() {
 /// Catches: an encode/decode pair that is not the identity on coz bytes
 /// and commit id, or that still writes the base64 form.
 #[tokio::test]
-#[ignore = "RED(object-form-coz): the bundle decoder reads and writes each coz as a base64url \
-            string, not the SPEC 4.6.2 object"]
 async fn decode_encode_decode_is_the_identity_on_coz_bytes_and_commit_id() {
     let path =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
@@ -155,7 +151,6 @@ async fn decode_encode_decode_is_the_identity_on_coz_bytes_and_commit_id() {
 /// object form (one path). Which stage refuses, and with which error, is the
 /// implementation's; that something typed does is the property.
 #[test]
-#[ignore = "RED(object-only-coz-wire): the decoder accepts the base64url-string coz form"]
 fn the_base64_string_form_of_a_coz_is_refused() {
     let kp = keypair();
     let pay = unsorted_pay(&kp);
@@ -180,7 +175,6 @@ fn the_base64_string_form_of_a_coz_is_refused() {
 /// says), or one the decoder requires. The correct form is asserted first,
 /// so the refusal below cannot pass merely because the object form is.
 #[test]
-#[ignore = "RED(object-form-coz): the bundle decoder refuses the object form that carries a czd"]
 fn a_stated_czd_must_match_the_recomputed_one() {
     let kp = keypair();
     let pay = unsorted_pay(&kp);

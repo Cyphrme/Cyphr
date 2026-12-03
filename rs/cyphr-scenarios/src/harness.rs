@@ -630,26 +630,11 @@ impl Harness {
         )
         .map_err(|e| e.to_string())?
         .to_string();
-        // The fixture's genesis commit, pushed in the wire form: each coz
-        // of each transaction as a base64url string, the keys as stated.
+        // The fixture's genesis commit, pushed in the wire form: its coz
+        // objects and keys as stated.
         let commit = &fixture["commits"][0];
-        let txs = commit["txs"]
-            .as_array()
-            .ok_or("fixture commit has no txs")?
-            .iter()
-            .map(|tx| {
-                tx.as_array()
-                    .ok_or("fixture transaction is not an array")?
-                    .iter()
-                    .map(|coz| {
-                        serde_json::to_vec(coz)
-                            .map(|b| Base64UrlUnpadded::encode_string(&b))
-                            .map_err(|e| e.to_string())
-                    })
-                    .collect::<Result<Vec<_>, String>>()
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let body = serde_json::json!({"principal_id": id, "txs": txs, "keys": commit["keys"]});
+        let body =
+            serde_json::json!({"principal_id": id, "txs": commit["txs"], "keys": commit["keys"]});
         for peer in peers {
             let addr = self.upstream(peer);
             let r = self

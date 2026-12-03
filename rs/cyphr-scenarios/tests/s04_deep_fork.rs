@@ -474,20 +474,9 @@ async fn the_owner_answers_a_thiefs_tip_through_the_cli() {
     h.ok(ty.commit_data(&pr, "junk y").await);
 
     // The thief takes the tip and fills the key's quota at every server.
-    // An export line carries each coz as a JSON object; the push body
-    // carries it as the base64url of its JSON.
+    // An export line carries each coz as a JSON object, as the push body does.
     let wire = |line: &serde_json::Value| {
-        use coz::base64ct::{Base64UrlUnpadded, Encoding};
-        let enc = |coz: &serde_json::Value| {
-            Base64UrlUnpadded::encode_string(&serde_json::to_vec(coz).expect("coz json"))
-        };
-        let txs: Vec<Vec<String>> = line["txs"]
-            .as_array()
-            .expect("txs")
-            .iter()
-            .map(|tx| tx.as_array().expect("tx").iter().map(enc).collect())
-            .collect();
-        serde_json::json!({"principal_id": pr.0, "txs": txs, "keys": line["keys"]})
+        serde_json::json!({"principal_id": pr.0, "txs": line["txs"], "keys": line["keys"]})
     };
     let post = async |peer: &str, line: &serde_json::Value| {
         h.http

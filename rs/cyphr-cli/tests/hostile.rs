@@ -256,9 +256,8 @@ fn serve(
     }
 }
 
-/// A patch envelope serving `chain`, with every blob re-serialized the way
-/// a different but honest JSON writer would: pretty-printed, members in
-/// reverse order. Signatures and digests are untouched, so a canonical
+/// A patch envelope serving `chain`, with every coz re-serialized the way
+/// a different but honest JSON writer would: members in reverse order. Signatures and digests are untouched, so a canonical
 /// reader sees exactly the victim's history.
 fn reserialized_patch(chain: &[WireBundle]) -> Vec<u8> {
     patch_with(chain, false)
@@ -268,7 +267,7 @@ fn reserialized_patch(chain: &[WireBundle]) -> Vec<u8> {
 /// an unsigned top-level member and each `keys` entry a different `tag` and
 /// `now`, none of which a signature binds.
 fn patch_with(chain: &[WireBundle], unsigned_extras: bool) -> Vec<u8> {
-    let rewrite = |b: &Vec<u8>| {
+    let rewrite = |b: &Vec<u8>| -> Value {
         let Value::Object(mut m) = serde_json::from_slice::<Value>(b).expect("json") else {
             panic!("blob is not an object")
         };
@@ -276,20 +275,18 @@ fn patch_with(chain: &[WireBundle], unsigned_extras: bool) -> Vec<u8> {
             m.insert("lm_extra".into(), 1.into());
         }
         let reversed: serde_json::Map<String, Value> = m.into_iter().rev().collect();
-        Base64UrlUnpadded::encode_string(
-            &serde_json::to_vec_pretty(&Value::Object(reversed)).expect("pretty"),
-        )
+        Value::Object(reversed)
     };
     let entries: Vec<Value> = chain
         .iter()
         .enumerate()
         .map(|(i, bundle)| {
-            let txs: Vec<Vec<String>> = bundle
+            let txs: Vec<Vec<Value>> = bundle
                 .txs
                 .iter()
                 .map(|tx| tx.iter().map(rewrite).collect())
                 .collect();
-            let actions: Vec<String> = bundle.actions.iter().map(rewrite).collect();
+            let actions: Vec<Value> = bundle.actions.iter().map(rewrite).collect();
             let keys: Vec<Value> = bundle
                 .keys
                 .iter()

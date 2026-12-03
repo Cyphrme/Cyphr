@@ -67,10 +67,15 @@ fn b64(t: &coz::Thumbprint) -> String {
     Base64UrlUnpadded::encode_string(t.as_bytes())
 }
 
-fn sign_bytes(k: &Kp, pay: &serde_json::Value) -> Vec<u8> {
+/// The pay as signed and stored: members sorted, compact.
+fn pay_bytes(pay: &serde_json::Value) -> Vec<u8> {
     let mut pay = pay.clone();
     pay.as_object_mut().expect("pay object").sort_keys();
-    let v = serde_json::to_vec(&pay).expect("serialize pay");
+    serde_json::to_vec(&pay).expect("serialize pay")
+}
+
+fn sign_bytes(k: &Kp, pay: &serde_json::Value) -> Vec<u8> {
+    let v = pay_bytes(pay);
     coz::sign_json(&v, &k.alg, &k.prv, &k.pubb).expect("sign").0
 }
 
@@ -78,7 +83,7 @@ fn sign_bytes(k: &Kp, pay: &serde_json::Value) -> Vec<u8> {
 fn create(by: &Kp, target: &Kp, now: i64) -> StoredCoz {
     let pay = json!({"alg": by.alg, "id": b64(&target.tmb), "now": now,
                      "tmb": b64(&by.tmb), "typ": "cyphr.me/cyphr/key/create"});
-    StoredCoz::new(&pay, sign_bytes(by, &pay)).expect("stored coz")
+    StoredCoz::new(&pay_bytes(&pay), sign_bytes(by, &pay)).expect("stored coz")
 }
 
 /// A principal over `ks[0]` and `ks[1]`.
@@ -279,7 +284,7 @@ proptest! {
             let tip = genesis(&ks).await;
             let pay = json!({"alg": restated, "id": b64(&ks[2].tmb), "now": T + 10,
                              "tmb": b64(&ks[0].tmb), "typ": "cyphr.me/cyphr/key/create"});
-            let c = StoredCoz::new(&pay, sign_bytes(&ks[0], &pay)).expect("stored coz");
+            let c = StoredCoz::new(&pay_bytes(&pay), sign_bytes(&ks[0], &pay)).expect("stored coz");
             let b = Bundle::new(vec![], vec![vec![c]], vec![key_of(&ks[2])]).expect("bundle");
             refused(&bundle_signers(tip.state(), &b, &[])) == Some(0)
         });
@@ -342,7 +347,7 @@ async fn a_held_tmb_with_another_keys_signature_has_no_signers() {
     let pay = json!({"alg": ks[0].alg, "id": b64(&ks[2].tmb), "now": T + 10,
                      "tmb": b64(&ks[0].tmb), "typ": "cyphr.me/cyphr/key/create"});
     let bundle = |signed_by: &Kp| {
-        let c = StoredCoz::new(&pay, sign_bytes(signed_by, &pay)).expect("stored coz");
+        let c = StoredCoz::new(&pay_bytes(&pay), sign_bytes(signed_by, &pay)).expect("stored coz");
         Bundle::new(vec![], vec![vec![c]], vec![key_of(&ks[2])]).expect("bundle")
     };
     assert_eq!(

@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use common::*;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_net::PatchEntry;
 use cyphr_net::evidence::verify_fork_items;
@@ -93,16 +92,10 @@ impl Fixture {
             // A bad signature on the rival's commit.
             0 => {
                 let mut v = self.valid(2);
-                let tx = v["b"]["txs"][0][0].as_str().expect("tx").to_owned();
-                let mut coz: Value =
-                    serde_json::from_slice(&Base64UrlUnpadded::decode_vec(&tx).expect("b64"))
-                        .expect("coz");
+                let coz = &mut v["b"]["txs"][0][0];
                 let sig = coz["sig"].as_str().expect("sig");
                 let flipped = if sig.starts_with('A') { "B" } else { "A" };
                 coz["sig"] = json!(format!("{flipped}{}", &sig[1..]));
-                v["b"]["txs"][0][0] = json!(Base64UrlUnpadded::encode_string(
-                    &serde_json::to_vec(&coz).expect("json")
-                ));
                 v
             },
             // An extension naming the holder's chain as its `pre`.

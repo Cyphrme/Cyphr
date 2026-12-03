@@ -154,8 +154,7 @@ them in order, because the server refuses a first push that is not a genesis
 commit:
 
 ```sh
-jq -c --arg pid "$PR" '{principal_id: $pid, keys: .keys,
-  txs: [.txs[] | map(tojson | @base64 | gsub("\\+";"-") | gsub("/";"_") | gsub("=";""))]}' \
+jq -c --arg pid "$PR" '{principal_id: $pid, keys: .keys, txs: .txs}' \
   ./export.jsonl |
 while IFS= read -r body; do
   curl -s -X POST http://127.0.0.1:3999/push \
@@ -187,9 +186,8 @@ done
 
 The exported line already holds the commit's `txs` (an array of
 transactions, each an array of coz objects, the commit transaction last) and
-the `keys` it introduces. The `jq` rewrites each coz as base64url of its JSON,
-which is the form `/push` wants; standard base64 will not do, which is what
-the `gsub` chain is for. The loop sends every exported commit in order and
+the `keys` it introduces. The `jq` adds the principal id; each coz is already
+the `{pay, sig}` object `/push` wants. The loop sends every exported commit in order and
 prints one response per commit (`201` each for a new principal). To add
 a commit to a principal the server already holds, send only the lines it
 lacks: re-sending one it already holds is an error.

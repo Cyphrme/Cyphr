@@ -97,15 +97,15 @@ async fn patch_after_bootstrap() {
         "patch should have one entry per commit"
     );
 
-    // Each entry should have base64url-encoded blobs.
+    // Each entry should carry its cozies as SPEC 4.6.2 objects.
     for entry in entries {
         let blobs = common::wire_cozies(entry);
         assert!(!blobs.is_empty(), "each commit entry should contain blobs");
-        // Verify each blob is valid base64url.
-        for blob_str in blobs {
-            let s = blob_str.as_str().unwrap();
-            Base64UrlUnpadded::decode_vec(s)
-                .unwrap_or_else(|_| panic!("blob should be valid base64url: {s}"));
+        for coz in blobs {
+            assert!(
+                coz["pay"].is_object() && coz["sig"].is_string(),
+                "a coz should be a {{pay, sig}} object: {coz}"
+            );
         }
     }
 }
@@ -617,11 +617,7 @@ async fn push_new_principal_happy_path() {
     let blobs = common::wire_cozies(&body);
     let typs: Vec<String> = blobs
         .iter()
-        .map(|b| {
-            let bytes = Base64UrlUnpadded::decode_vec(b.as_str().expect("b64")).expect("blob");
-            let coz: serde_json::Value = serde_json::from_slice(&bytes).expect("coz json");
-            coz["pay"]["typ"].as_str().expect("typ").to_string()
-        })
+        .map(|coz| coz["pay"]["typ"].as_str().expect("typ").to_string())
         .collect();
     assert_eq!(
         typs,

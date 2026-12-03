@@ -111,11 +111,11 @@ pub struct PatchQuery {
 /// SPEC 4.6.2 wire form, `{principal_id, txs, keys, actions}`.
 ///
 /// `txs` holds the commit's transactions, each an array of `{pay, sig}`
-/// coz envelopes (base64url strings for JSON transport), the commit
+/// coz objects, the commit
 /// transaction last; `keys` the public keys its key-introducing cozies
 /// name; `actions` data actions recorded before the transactions. A bundle
 /// of `actions` alone records them and forms no commit.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct PushRequest {
     /// Principal genesis identifier.
     pub principal_id: PrincipalGenesis,
@@ -134,6 +134,34 @@ pub struct PushRequest {
     /// The bundle.
     #[serde(flatten)]
     pub bundle: cyphr::replay::WireBundle,
+}
+
+/// `principal_id`, `token` and `parent` of a push body: the members that
+/// are not the bundle.
+#[derive(Deserialize)]
+struct PushHead {
+    principal_id: PrincipalGenesis,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    parent: Option<cyphr::replay::WireBundle>,
+}
+
+impl<'de> Deserialize<'de> for PushRequest {
+    /// The body is read twice, as the head and as the bundle, from its
+    /// received text: a flattened bundle would be buffered first, and a
+    /// buffered coz no longer holds the pay bytes that were sent.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        let head: PushHead = serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
+        let bundle = serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            principal_id: head.principal_id,
+            token: head.token,
+            parent: head.parent,
+            bundle,
+        })
+    }
 }
 
 // ========================================================================

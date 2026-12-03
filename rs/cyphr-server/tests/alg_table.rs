@@ -38,16 +38,13 @@ async fn server_and_key_create() -> (
         &build_second_commit_push_body(&pool, &id, 1_700_000_100, 1_700_000_200).await,
     )
     .expect("push body");
-    let blob = Base64UrlUnpadded::decode_vec(body["txs"][0][0].as_str().expect("blob"))
-        .expect("base64url");
-    let coz = serde_json::from_slice(&blob).expect("coz json");
+    let coz = body["txs"][0][0].clone();
     (app, body, coz, dir)
 }
 
 /// `body` with its first blob replaced by `coz`.
 fn with_blob(mut body: serde_json::Value, coz: &serde_json::Value) -> String {
-    body["txs"][0][0] =
-        Base64UrlUnpadded::encode_string(&serde_json::to_vec(coz).expect("json")).into();
+    body["txs"][0][0] = coz.clone();
     body.to_string()
 }
 

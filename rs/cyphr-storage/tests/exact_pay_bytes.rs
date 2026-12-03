@@ -79,8 +79,6 @@ async fn chain() -> Chain {
 /// serves and replays is not what was signed. Precondition: the pays sent
 /// really are out of key order, so the property is not met by accident.
 #[tokio::test]
-#[ignore = "RED(exact-pay-bytes): ingest key-sorts each pay, so a commit of written-order pays is \
-            refused or stored in another form"]
 async fn a_commit_of_unsorted_pays_is_stored_served_and_replayed_unchanged() {
     let c = chain().await;
     let unsorted = c.commit.cozies().any(|coz| {

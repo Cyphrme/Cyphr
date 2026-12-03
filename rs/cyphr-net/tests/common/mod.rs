@@ -256,10 +256,11 @@ impl Chain<'_> {
     }
 }
 
-/// One entry's base64url cozies as the bundle `/patch` serves (SPEC
-/// 4.6.2): its data actions, each transaction coz a transaction of its own,
-/// and every `key` member moved to the entry's `keys`. A coz with no
-/// parseable `key` member keeps its exact bytes. Actions travel before
+/// One entry's cozies, from base64url blobs, as the bundle `/patch` serves
+/// (SPEC 4.6.2, each coz an object): its data actions, each transaction coz
+/// a transaction of its own, and every `key` member moved to the entry's
+/// `keys`. A blob that is not a JSON object is carried as the object
+/// `{"blob": "<the blob>"}`, so the wire stays well-formed. Actions travel before
 /// the transactions, so an action listed after one is a test defect.
 pub fn entry_bundle(i: usize, blobs: &[String]) -> serde_json::Value {
     let (mut actions, mut txs, mut keys) =
@@ -267,16 +268,17 @@ pub fn entry_bundle(i: usize, blobs: &[String]) -> serde_json::Value {
     for blob in blobs {
         let mut coz: serde_json::Value =
             serde_json::from_slice(&Base64UrlUnpadded::decode_vec(blob).expect("b64"))
-                .unwrap_or_default();
-        let mut wire = blob.clone();
+                .ok()
+                .filter(serde_json::Value::is_object)
+                .unwrap_or_else(|| serde_json::json!({ "blob": blob }));
         let key = coz.get("key").cloned();
         if let Some(key) = key.filter(|k| k.get("tmb").is_some() && k.get("pub").is_some()) {
             coz.as_object_mut().expect("coz object").remove("key");
-            wire = Base64UrlUnpadded::encode_string(&serde_json::to_vec(&coz).expect("json"));
             if !keys.iter().any(|k| k["tmb"] == key["tmb"]) {
                 keys.push(key);
             }
         }
+        let wire = coz.clone();
         let is_action = coz["pay"]["typ"]
             .as_str()
             .is_some_and(|t| !cyphr::parsed_coz::typ::is_transaction(t));

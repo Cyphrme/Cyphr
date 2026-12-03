@@ -218,7 +218,15 @@ fn stored_bundle(
                 index,
                 message: "invalid base64 signature".into(),
             })?;
-        StoredCoz::new(pay, sig).map_err(|e| wire_error(e, commit_idx, Some(position)))
+        // A parsed `Value` keeps member order, so this is the pay as stored.
+        let pay = serde_json::to_vec(pay).map_err(|_| {
+            wire_error(
+                cyphr::replay::WireError::Header(cyphr::Error::MalformedPayload),
+                commit_idx,
+                Some(position),
+            )
+        })?;
+        StoredCoz::new(&pay, sig).map_err(|e| wire_error(e, commit_idx, Some(position)))
     };
     let actions = commit
         .actions

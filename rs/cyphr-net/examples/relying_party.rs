@@ -242,8 +242,7 @@ async fn publish(
     let mut txs = Vec::new();
     let mut keys = Vec::new();
     for cz in commit.iter_all_cozies() {
-        let raw = serde_json::to_vec(cz.raw()).map_err(|e| e.to_string())?;
-        txs.push(vec![Base64UrlUnpadded::encode_string(&raw)]);
+        txs.push(vec![serde_json::to_value(cz.raw()).map_err(|e| e.to_string())?]);
         if let Some(key) = cz.new_key() {
             keys.push(json!({
                 "alg": key.alg(),

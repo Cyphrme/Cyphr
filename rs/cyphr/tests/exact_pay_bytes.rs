@@ -100,8 +100,6 @@ fn extras() -> impl Strategy<Value = Vec<(String, String)>> {
 /// Catches: ingestion that key-sorts the pay before hashing, so the SPEC's
 /// own golden message gets a czd the SPEC does not give it.
 #[test]
-#[ignore = "RED(exact-pay-bytes): ingest key-sorts the pay, so the SPEC golden message is kept and \
-            hashed in another order"]
 fn the_spec_golden_message_keeps_its_written_bytes_and_digests() {
     let sig = b64(GOLDEN_SIG);
     let stored = StoredCoz::from_wire(&wire(GOLDEN_PAY, &sig)).expect("the golden coz ingests");
@@ -128,7 +126,6 @@ proptest! {
 
     /// Catches: ingestion that re-orders a signed pay, for any member order.
     #[test]
-    #[ignore = "RED(exact-pay-bytes): ingest key-sorts the pay, so the kept bytes are not the received member order"]
     fn a_pay_signed_in_any_member_order_is_kept_and_verifies(
         extra in extras(),
         seed in any::<u64>(),
@@ -153,7 +150,6 @@ proptest! {
     /// Catches: a store that lets a pay with members swapped verify as the
     /// pay that was signed (a sorted store maps both to one byte string).
     #[test]
-    #[ignore = "RED(exact-pay-bytes): ingest key-sorts the pay, so a swapped copy of a sorted pay verifies as the signed one"]
     fn a_pay_with_two_members_swapped_does_not_verify(
         extra in extras(),
         i in 0usize..4,
@@ -181,7 +177,6 @@ proptest! {
     /// (the cad of the kept bytes, since an ECDSA czd differs per signature
     /// whatever the bytes).
     #[test]
-    #[ignore = "RED(exact-pay-bytes): ingest key-sorts the pay, so two member orders are kept as one byte string"]
     fn swapped_members_re_signed_are_kept_as_different_bytes(
         extra in extras(),
         i in 0usize..4,

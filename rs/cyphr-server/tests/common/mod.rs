@@ -208,8 +208,8 @@ pub fn bundle_of(blobs: &[Vec<u8>]) -> WireBundle {
     bundle
 }
 
-/// Every coz a push body or a served bundle carries, as its base64url
-/// string: the data actions, then each transaction's cozies, in order.
+/// Every coz a push body or a served bundle carries, as its object:
+/// the data actions, then each transaction's cozies, in order.
 pub fn wire_cozies(bundle: &serde_json::Value) -> Vec<serde_json::Value> {
     let actions = bundle["actions"].as_array().into_iter().flatten();
     let txs = bundle["txs"]
