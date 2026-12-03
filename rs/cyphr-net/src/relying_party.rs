@@ -194,6 +194,33 @@ pub struct Trust {
     /// Age of the principal's newest signed `now`, on the same clock;
     /// reported, never decisive.
     pub principal_now_age: Option<Duration>,
+    /// The peers that answered the pull this determination rests on (a peer
+    /// that failed is not listed), each once, as pinned.
+    pub peers: Vec<String>,
+    /// The anchor the chain was replayed from, labelled `ALG:<b64ut>`: the
+    /// genesis key's thumbprint or the genesis commit id.
+    pub anchor: String,
+    /// Set when the answering peers are one distinct peer
+    /// ([`Trust::single_peer_warning`]). Absent for two or more.
+    pub warning: Option<&'static str>,
+}
+
+impl Trust {
+    /// The warning a verdict carries when `urls` name one distinct peer
+    /// (compared without a trailing slash): one peer is allowed, but it
+    /// cannot show a fork it does not hold. The one rule for the relying
+    /// party and the command line.
+    #[must_use]
+    pub fn single_peer_warning<S: AsRef<str>>(urls: &[S]) -> Option<&'static str> {
+        let distinct: std::collections::BTreeSet<&str> = urls
+            .iter()
+            .map(|u| u.as_ref().trim_end_matches('/'))
+            .collect();
+        (distinct.len() == 1).then_some(
+            "only one peer; a verdict from a single peer cannot show a fork that peer does not \
+             hold. Name more peers with --peer, or `peers` in the choices file",
+        )
+    }
 }
 
 /// A signed-in session.
@@ -229,6 +256,8 @@ pub struct RelyingParty {
     clock: Clock,
     /// Clock reading at the newest successful pull.
     last_pull: Option<i64>,
+    /// The peers that answered that pull, each once.
+    answered: Vec<String>,
     /// The commits pulls verified off the record's chain, by commit id: the
     /// rivals of every fork shown and the commits past them. Kept across
     /// pulls, so a pull the rival peer misses forgets nothing; whether
@@ -283,6 +312,7 @@ impl RelyingParty {
             config,
             clock,
             last_pull: None,
+            answered: Vec::new(),
             branches: BTreeMap::new(),
             asserted: std::collections::BTreeSet::new(),
             pops: Vec::new(),
@@ -384,6 +414,7 @@ impl RelyingParty {
                 return report;
             }
             self.last_pull = Some(pulled_at);
+            self.answered = answered_urls(&report);
             self.asserted.extend(found.verified);
             self.unverified = found
                 .unverified
@@ -740,6 +771,13 @@ impl RelyingParty {
             .record
             .tip()
             .ok_or(Refusal::Stale(UnmetCurrency::NoPull))?;
+        let anchor = match self.record.anchor() {
+            Anchor::GenesisKey(key) => key
+                .tmb_tagged()
+                .map_err(|_| Refusal::Malformed("the anchor key has no labelled thumbprint"))?
+                .to_string(),
+            Anchor::GenesisCommit(id) => id.clone(),
+        };
         Ok(Trust {
             principal: self.record.principal_id().clone(),
             key: key.clone(),
@@ -749,8 +787,25 @@ impl RelyingParty {
                 .record
                 .latest_now()
                 .map(|t| Duration::from_secs(u64::try_from(now - t).unwrap_or(0))),
+            warning: Trust::single_peer_warning(&self.answered),
+            peers: self.answered.clone(),
+            anchor,
         })
     }
+}
+
+/// The URLs of the peers that did not fail, each once, spelt as pinned.
+fn answered_urls(report: &PullReport) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    for outcome in &report.peers {
+        let normal = outcome.peer.trim_end_matches('/');
+        if !matches!(outcome.standing, PeerStanding::Failed(_))
+            && !urls.iter().any(|u| u.trim_end_matches('/') == normal)
+        {
+            urls.push(outcome.peer.clone());
+        }
+    }
+    urls
 }
 
 #[cfg(test)]

@@ -1034,20 +1034,12 @@ fn settings(inputs: &Inputs<'_>) -> crate::Result<(Vec<String>, Option<String>, 
     ))
 }
 
-/// A verdict from one peer is that peer's word alone: it cannot show a fork
-/// it does not hold. One peer is allowed, with this warning, stated once per
-/// run however many rounds `watch` makes.
+/// Print the relying party's single-peer warning, once per run however many
+/// rounds `watch` makes.
 fn warn_if_single_peer(urls: &[String]) {
     static WARNED: std::sync::Once = std::sync::Once::new();
-    let distinct: std::collections::BTreeSet<&str> =
-        urls.iter().map(|u| u.trim_end_matches('/')).collect();
-    if distinct.len() == 1 {
-        WARNED.call_once(|| {
-            eprintln!(
-                "warning: only one peer; a verdict from a single peer cannot show a fork that \
-                 peer does not hold. Name more peers with --peer, or `peers` in the choices file"
-            );
-        });
+    if let Some(warning) = cyphr_net::Trust::single_peer_warning(urls) {
+        WARNED.call_once(|| eprintln!("warning: {warning}"));
     }
 }
 

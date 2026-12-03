@@ -515,17 +515,30 @@ impl PeerChain {
                 },
             };
             let bundle = decode_entry(&bundle).map_err(|refusal| entry_failure(index, refusal))?;
-            decoded.push((index, bundle));
+            decoded.push((index, !bundle.txs().is_empty(), bundle));
         }
-        if let Some(index) = self
-            .bundles
-            .iter()
-            .zip(&decoded)
-            .position(|(h, (_, o))| !o.cozies().map(|c| c.czd()).eq(h.czds.iter()))
+        // Commits and action-only bundles are two sequences: an action holds
+        // no chain position, so a peer that grows after an action was held
+        // must not have the action compared against its next commit.
+        let (held_commits, held_actions): (Vec<&BundleId>, Vec<&BundleId>) =
+            self.bundles.iter().partition(|h| h.tr.is_some());
+        let (offered_commits, offered_actions): (Vec<_>, Vec<_>) =
+            decoded.iter().partition(|(_, is_commit, _)| *is_commit);
+        for (held, offered) in [
+            (&held_commits, &offered_commits),
+            (&held_actions, &offered_actions),
+        ] {
+            if let Some((index, ..)) = held
+                .iter()
+                .zip(offered)
+                .find(|(h, (_, _, o))| !o.cozies().map(|c| c.czd()).eq(h.czds.iter()))
+                .map(|(_, o)| o)
+            {
+                return Err(PeerFailure::Fork { index: *index });
+            }
+        }
+        if offered_commits.len() < held_commits.len() || offered_actions.len() < held_actions.len()
         {
-            return Err(PeerFailure::Fork { index });
-        }
-        if decoded.len() < self.bundles.len() {
             return Err(PeerFailure::Behind {
                 held: self.bundles.len(),
                 offered: decoded.len(),
@@ -538,7 +551,11 @@ impl PeerChain {
             .map_err(|source| PeerFailure::Replay { commit: 0, source })?;
         candidate.set_clock(self.clock);
         let mut offered = self.bundles.clone();
-        for (index, bundle) in decoded.iter().skip(self.bundles.len()) {
+        let new = offered_commits
+            .into_iter()
+            .skip(held_commits.len())
+            .chain(offered_actions.into_iter().skip(held_actions.len()));
+        for (index, _, bundle) in new {
             offered.push(
                 replay_held(&mut candidate, bundle)
                     .await
