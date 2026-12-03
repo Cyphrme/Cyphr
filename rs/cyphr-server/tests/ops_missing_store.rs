@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 mod common;
+use test_fixtures::spawn::SpawnTied;
 
 const BIN: &str = env!("CARGO_BIN_EXE_cyphr-server");
 
@@ -81,8 +82,6 @@ fn said(o: &Output) -> String {
 /// it was. Red when: a command exits 0, or `record/` or `index/` appears.
 /// End to end: real binary.
 #[test]
-#[ignore = "RED(missing-store-is-refused): opening a store path creates it, so a mistyped data \
-            directory yields an empty store and exit 0"]
 fn every_offline_command_refuses_a_directory_without_a_store() {
     for name in offline_commands() {
         for existing in [false, true] {
@@ -195,7 +194,7 @@ fn serve_on_a_missing_directory_creates_a_store() {
         .arg(&data)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_tied()
         .expect("spawn serve");
     let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
     let listening = lines

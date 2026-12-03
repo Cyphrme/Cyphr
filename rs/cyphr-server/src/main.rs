@@ -100,6 +100,10 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 },
             };
+            if let Err(e) = ops::require_store(&resolved_config) {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
             if let Err(e) = rt.block_on(async {
                 let state = cyphr_server::AppState::new(resolved_config)?;
                 tracing::info!(

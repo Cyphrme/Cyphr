@@ -28,6 +28,7 @@ fn key_path(config: &ServerConfig) -> Result<PathBuf, BoxError> {
 /// rotated-in key's thumbprint. The new key is generated here with the
 /// current key's algorithm.
 pub async fn rotate_key(config: ServerConfig) -> Result<String, BoxError> {
+    cyphr_server::ops::require_store(&config)?;
     let path = key_path(&config)?;
     reconcile_key_rotation(&config).await?;
 
