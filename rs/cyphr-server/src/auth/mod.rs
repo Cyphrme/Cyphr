@@ -72,6 +72,19 @@ pub enum AuthError {
     Unversioned,
 }
 
+impl AuthError {
+    /// Whether the file's bytes do not parse (a write cut short, or not
+    /// JSON at all), as opposed to a file that could not be read.
+    pub(crate) fn is_torn_write(&self) -> bool {
+        match self {
+            Self::Malformed(_) => true,
+            // `read_to_string` reports bytes that are not UTF-8 as this.
+            Self::Io(e) => e.kind() == std::io::ErrorKind::InvalidData,
+            _ => false,
+        }
+    }
+}
+
 /// The format version of the signing-key file. A file with no `v` predates versions and is v1 (same
 /// layout).
 pub(crate) const FILE_FORMAT_VERSION: u32 = 1;
@@ -268,13 +281,16 @@ pub fn next_key_path(path: &Path) -> PathBuf {
 /// This is step one of a crash-safe key replacement (see [`principal`]): the
 /// new key must be on stable storage before the chain commits to it, or a
 /// crash after the commit could leave a chain whose active private key
-/// exists nowhere. The file is fsynced before returning. It is created
+/// exists nowhere. The file and the directory entry that names it are fsynced before returning. It is created
 /// owner-only (0600) whether or not a live key file exists: the staging
 /// path is the one moment the private key is on disk under a name the
 /// operator did not create, and the later rename carries that mode onto
 /// the live file.
 pub(crate) fn stage_key_file(path: &Path, kp: &coz::KeyPair) -> Result<(), AuthError> {
-    write_key_file(&next_key_path(path), kp, false)
+    let next = next_key_path(path);
+    write_key_file(&next, kp, false)?;
+    sync_parent_dir(&next)?;
+    Ok(())
 }
 
 /// A freshly generated signing key whose private half is wiped when it

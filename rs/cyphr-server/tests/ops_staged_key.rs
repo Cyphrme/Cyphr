@@ -30,8 +30,6 @@ async fn reconcile(
 /// Integration: real binary under strace.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-#[ignore = "RED(staged-key-entry-is-synced): the staged key file is fsynced but the directory \
-            entry of the .next file is not, before the chain commits"]
 async fn rotate_key_syncs_the_directory_of_the_staged_key_before_promoting_it() {
     use common::ops::{fd_path, traced};
 
@@ -143,8 +141,6 @@ async fn a_staged_key_that_cannot_be_read_as_a_file_is_reported_and_kept() {
 /// covers root).
 #[cfg(unix)]
 #[tokio::test]
-#[ignore = "RED(unreadable-staged-key-is-kept): any load error, an I/O failure included, discards \
-            the staged key"]
 async fn a_staged_key_with_no_read_permission_is_reported_and_kept() {
     use std::os::unix::fs::PermissionsExt;
 

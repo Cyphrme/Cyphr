@@ -117,7 +117,7 @@ pub enum KeyReconciliation {
     /// a rotation committed but did not finish.
     Adopted,
     /// A `.next` the chain does not know (an unfinished or failed rotation,
-    /// or an unreadable file) was removed.
+    /// or a torn one) was removed.
     Discarded,
 }
 
@@ -229,14 +229,17 @@ impl ServerPrincipal {
         if !super::next_key_path(signing_key_path).exists() {
             return Ok(KeyReconciliation::Clean);
         }
-        // An unreadable `.next` is a torn staging write; it cannot be active
-        // on any chain.
+        // Only a `.next` whose bytes do not parse is a torn staging write,
+        // which cannot be active on any chain. A file that could not be
+        // read at all (permissions, I/O) may hold a key the chain already
+        // has: it is kept and the boot refuses.
         let vouched = match ServerIdentity::load_from_path(super::next_key_path(signing_key_path)) {
             Ok(staged) => {
                 let (_, active) = active_holders(engine, &identity_thumbprint(&staged)?).await?;
                 !active.is_empty()
             },
-            Err(_) => false,
+            Err(e) if e.is_torn_write() => false,
+            Err(e) => return Err(e.into()),
         };
         if vouched {
             super::promote_staged_key(signing_key_path)?;
