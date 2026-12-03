@@ -144,7 +144,7 @@ async fn digest_holder_writes_do_not_grow_with_the_holder_count() {
 }
 
 // ---------------------------------------------------------------------
-// N13: the index schema version is read and checked at open.
+// The index schema version is read and checked at open.
 // ---------------------------------------------------------------------
 
 /// Index a commit into a fresh store at `dir` (stamping the current schema),

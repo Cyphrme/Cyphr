@@ -7,7 +7,7 @@
 //
 // Required capabilities: transport,relying-party,session-binding.
 // Session binding is observed on a signed-in session; the scenario then
-// stops at remove_key, which needs key pairing (N22).
+// stops at remove_key, which needs key pairing.
 
 use std::time::Instant;
 

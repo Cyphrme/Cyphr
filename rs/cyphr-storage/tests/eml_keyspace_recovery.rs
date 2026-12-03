@@ -215,7 +215,7 @@ async fn replay_reconstructs_eml_after_keyspace_deletion() {
         )
         .await;
 
-        // c-real-deletion's other half: the pre-deletion state must
+        // The other half of the deletion check: the pre-deletion state must
         // genuinely differ from empty, or the deletion below would be
         // proving nothing.
         assert!(

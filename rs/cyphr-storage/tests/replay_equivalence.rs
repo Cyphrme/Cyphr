@@ -434,7 +434,7 @@ async fn check_chain(chain: &Chain) {
         let core_cr = core
             .cr()
             .map(|cr| cr.as_multihash().tagged_first().expect("cr").to_string());
-        assert_eq!(Some(tip.cr.clone()), core_cr, "{}: ingest CR", chain.name);
+        assert_eq!(tip.cr.clone(), core_cr, "{}: ingest CR", chain.name);
         for commit in core.commits() {
             let tr = &commit.tr().0;
             for alg in tr.algorithms() {

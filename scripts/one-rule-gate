@@ -67,6 +67,15 @@ PLANTS=(
   'dead_names|rs/cyphr-index-fjall/src/p.rs|fn get_key() {}'
   'dead_names|rs/cyphr-storage/src/index/mod.rs|NotFound(String),'
   'dead_names|rs/cyphr/src/p.rs|max_clock_skew'
+  'campaign_labels|rs/cyphr-net/tests/p.rs|//! Node K3, the import.'
+  'campaign_labels|rs/cyphr-storage/tests/p.rs|//! Red at 34c5bb67: does not compile.'
+  'campaign_labels|rs/cyphr-storage/tests/q.rs|fn archrev_a3_rebuild() {}'
+  'campaign_labels|docs/p.md|per FIX-FRAME 2.5 and the frame names no number.'
+  'campaign_labels|rs/cyphr-server/tests/r.rs|/// (ac-commit-receipt) and the hacker second round.'
+  'campaign_labels|rs/cyphr-server/tests/s.rs|//! the format (N07).'
+  'campaign_labels|rs/cyphr-server/src/p.rs|/// here (S3: sequence is metadata).'
+  'campaign_labels|rs/cyphr-storage/src/q.rs|// (S0.1: the anchor root is PR)'
+  'campaign_labels|tests/intents/p.toml|# archrev:A1, SPEC 4.3'
 )
 
 self_test() {
@@ -237,11 +246,23 @@ rule_state_trees() {
   git grep -nE 'EpochTree|fn compute_dr|fn compute_kr|fn compute_ar|fn compute_sr|fn fold_cells|fn derive_state_roots' -- ':(glob)rs/*/src/**'
 }
 
+# Words of the campaigns that built this tree: a node or finding label, the
+# frame that scoped it, an acceptance-criterion id, a baseline sha a test
+# once failed at. A shipped file must read whole to a stranger holding only
+# the repository, and these name planning state that never ships. The
+# narrow tokens are deliberate: a short key or peer name in a test is not
+# a label, so bare ids are left to review.
+rule_campaign_labels() {
+  git grep -nE "(^|[^A-Za-z0-9_])Node [A-Z][A-Z0-9]*[ ,.:]|FIX-FRAME|CLOSE-(DECISIONS|READINESS)|the frame('s)? (leaves|names|says|gives|settles|means|default)|frame rule|(hacker|attacker)'s (first|second|third) round|archrev|(Red|Fails) at [0-9a-f]{7}|Red on base|(^|[^A-Za-z0-9_])ac-[a-z]+-[a-z-]+|(^|[^A-Za-z0-9_])c-[a-z]+-[a-z-]+[ ,):/]|merge-gate|(^|[^A-Za-z0-9_])(N[0-9]{2}|S[0-9]\\.[0-9]|S[0-9][:)]|S[0-9] (baseline|wedge))([^0-9A-Za-z_]|$)|archrev" \
+    -- rs docs tests/intents AGENTS.md ':(exclude)docs/proposals' ':(exclude)docs/sites/blog' ':(exclude)rs/Cargo.lock'
+}
+
 RULES=(signature key_authority revoke_cutoff lifecycle parent_walk
   wire_decoding czd error_names wall_clock id_spelling unsigned_claims
   crate_name principal_id_type pg_private in_memory_state labelled_digests core_cuts
   commit_shape no_panic_sites paged_principals netsim_text_digests orphan_spawns cli_stdout
-  indexer_defaults engine_first_default deleted_copies dead_names state_trees)
+  indexer_defaults engine_first_default deleted_copies dead_names state_trees
+  campaign_labels)
 
 crate=''; list=0; sel=()
 while [ $# -gt 0 ]; do

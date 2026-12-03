@@ -1,5 +1,5 @@
 //! Stored formats are versioned, and an incompatible one is refused with a
-//! typed error rather than read as if it were current (N13).
+//! typed error rather than read as if it were current.
 //!
 //! Conventions pinned here: a JSON document carries a top-level integer `v`;
 //! a refusal is a typed `UnsupportedVersion` variant of the format's own
@@ -266,14 +266,14 @@ async fn a_manifest_posing_as_a_wire_blob_is_quarantined_not_read() {
 
 // ---- unknown engine blob version: reported, never skipped -----------------
 
-/// archrev:A4. A blob in the engine's own keyspace whose version this build
+/// A blob in the engine's own keyspace whose version this build
 /// does not know (a newer engine's `commit-manifest/v2`, `action-manifest/v2`
 /// and so on) is not a wire blob. A rebuild that skipped it would report a
 /// clean store with those principals missing (R6), so each is quarantined
 /// as `Unsupported`, naming itself, while the rest of the store is indexed.
 /// Turns red if any is silently skipped.
 #[tokio::test]
-async fn archrev_a4_unknown_engine_blob_version_is_quarantined() {
+async fn unknown_engine_blob_version_is_quarantined() {
     use cyphr_storage::engine::QuarantineReason;
 
     let fx = golden("freeze_create_transitions_to_frozen");

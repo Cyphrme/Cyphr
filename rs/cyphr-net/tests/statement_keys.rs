@@ -2,8 +2,6 @@
 //! array of exactly one key (SPEC 4.6.1: "the plural is always used";
 //! "`key` - Use `keys`"), the shape a naked revoke already has. The
 //! singular `key` is refused, as `verify_naked_revoke` refuses it.
-//!
-//! Node K3, acceptance: "a statement carrying `key` is refused".
 
 mod common;
 

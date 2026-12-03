@@ -105,7 +105,6 @@ fn push_stale_is_refused_then_trusting_the_remote_is_accepted() {
 /// End-to-end: yes (CLI process, real server).
 /// Turns red on: an identity parser that assumes SHA-256, which refuses
 /// Ed25519 and ES384 with "digest length mismatch" before any request.
-/// Red on base: ed25519 and ES384 pushes fail with that error.
 #[test]
 fn push_accepts_ed25519_and_other_key_algorithms() {
     let server = Server::start_keyed("svc.example");
@@ -131,7 +130,6 @@ fn push_accepts_ed25519_and_other_key_algorithms() {
 /// genesis commit that also adds a key (two active keys), or a
 /// principal/create whose id is not the SR (the server refuses the push,
 /// or the fetched PG differs from the identity).
-/// Red on base: `init` has no `--genesis-commit`, so the setup fails.
 #[test]
 fn genesis_only_principal_is_published_with_one_key() {
     let server = Server::start_keyed("svc.example");
@@ -169,8 +167,6 @@ fn genesis_only_principal_is_published_with_one_key() {
 /// second client).
 /// Turns red on: a genesis bundle without the key/create (the key is only
 /// implicit in the principal), or a PG that is not the identity.
-/// Red on base 6c9f48a: the bundle held only principal/create and
-/// commit/create (the core refused to re-add the genesis key).
 #[test]
 fn genesis_bundle_carries_key_create_principal_create_commit_create() {
     let server = Server::start_keyed("svc.example");
@@ -234,7 +230,6 @@ fn genesis_bundle_carries_key_create_principal_create_commit_create() {
 /// Turns red on: a multi-key genesis the CLI refuses to commit, one whose
 /// bundle lacks a key's key/create (the server refuses it), or a server
 /// that cannot read a multi-key genesis from its blobs.
-/// Red on base 6c9f48a: `--genesis-commit` conflicted with `--keys`.
 #[test]
 fn multi_key_genesis_is_published_with_every_key_created() {
     let server = Server::start_keyed("svc.example");
@@ -393,8 +388,6 @@ fn push_fetch_pulls_peer_history() {
 /// red while `/patch` carries no actions (the replay of the `ds/create`
 /// finds an empty DT: state mismatch, #202), or carries the left-out action
 /// as included.
-/// Red on base: `data` is an unknown subcommand, so the first `data action`
-/// fails.
 #[test]
 fn data_commit_includes_only_the_actions_it_names() {
     let server = Server::start_keyed("svc.example");
@@ -935,7 +928,7 @@ fn verify_forked_principal_is_error_with_evidence() {
     let p1 = format!("--peer={}", s1.url);
     let p2 = format!("--peer={}", s2.url);
     let r = a.run(&verify_args(&format!("--identity={id}"), &[&p1, &p2]));
-    // The answer is printed, and the exit is 1 for the verdict (D6).
+    // The answer is printed, and the exit is 1 for the verdict.
     assert_eq!(
         r.code,
         Some(1),

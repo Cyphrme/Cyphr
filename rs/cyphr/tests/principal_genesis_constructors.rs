@@ -10,10 +10,6 @@
 //!
 //! The "cannot be written from outside the crate" half is the
 //! `compile_fail` doctests on `PrincipalGenesis` in `src/state.rs`.
-//!
-//! Red before ID: `from_initial` returns `Self`, so the `Result` methods
-//! used below do not exist (a compile error naming `from_initial`'s
-//! return type).
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::state::{HASH_ALGS, HashAlg};

@@ -12,7 +12,7 @@
 //! - [`MemoryIndexer`] — `HashMap`-backed (testing)
 //! - `FjallIndexer` (in `cyphr-index-fjall`) — fjall KV-backed (production)
 //!
-//! ## Write invariant (S3a, c-unwritable)
+//! ## Write invariant
 //!
 //! The index is a strictly DERIVED projection: every write must
 //! originate from the engine's own derivation path (blob-store record →
@@ -68,16 +68,17 @@ use crate::blob::Blake3Hash;
 
 /// Capability token proving a write to the index originates from this
 /// crate's own derivation path — the mechanism the write invariant
-/// (S3a, c-unwritable) depends on. See the module docs' "Write
+/// depends on. See the module docs' "Write
 /// invariant" section for why this closes *calls* where a
 /// sealed-supertrait alone would only close *implementations*.
 pub struct DeriveToken(());
 
 impl DeriveToken {
     /// Mint a token. Private to this crate (the tuple field is private,
-    /// and this constructor is `pub(crate)`) — the engine's derivation
-    /// path (`ingest_commit`, `rebuild_index_from_manifests`, `rebuild_index_from_scratch`)
-    /// is the intended, and only production, caller.
+    /// and this constructor is `pub(crate)`) — the engine's
+    /// derivation paths are the intended, and only production, callers: commit
+    /// ingest, the index rebuilds, branch retention, death recording and
+    /// action keeping.
     pub(crate) fn new() -> Self {
         DeriveToken(())
     }

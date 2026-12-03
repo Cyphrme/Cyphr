@@ -2,7 +2,7 @@
 #
 # These declare the target PRE/POST scenarios for the three lifecycle
 # transactions RED-tested at the parse boundary
-# (rs/cyphr/tests/lifecycle_transactions.rs) and implemented by N03:
+# (rs/cyphr/tests/lifecycle_transactions.rs) and implemented:
 # principal/delete, freeze/create, freeze/delete.
 #
 # Unlike key/create, key/delete, etc., these transactions target the
@@ -75,7 +75,7 @@ level     = 3
 # principal/delete can never also be Frozen. Per SPEC.md §11.4, a closed
 # (Deleted) principal permits no further transactions at all
 # ([no-transactions-on-deleted]), so the freeze/create commit below is
-# expected to be REJECTED once N03 implements both transactions, not
+# expected to be REJECTED, not
 # silently applied.
 [[test]]
 name      = "freeze_after_delete_is_rejected"

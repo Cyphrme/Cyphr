@@ -965,7 +965,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// Offer a rival line root `parent` together with its one extension
-    /// `bundle` (frame rule X): the two are kept both or neither. A root
+    /// `bundle` (rule X): the two are kept both or neither. A root
     /// whose caps refuse it alone changes no verdict, so a holder whose
     /// quota is full could never place the extension that makes the fork
     /// two extended branches; the pair is judged as one offer, and kept
@@ -1349,7 +1349,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 pr: t.pr,
                 sr: t.sr,
                 ar: t.ar,
-                cr: (!t.cr.is_empty()).then_some(t.cr),
+                cr: t.cr,
             })
         });
         // The actions are held on the state already: it is the

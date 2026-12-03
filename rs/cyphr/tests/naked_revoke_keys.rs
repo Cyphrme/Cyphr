@@ -7,9 +7,6 @@
 //! how the key is given. A singular `key`, no key field, an empty array,
 //! two keys, or a non-array are each `Malformed`, and none is read as the
 //! disclosed key.
-//!
-//! Red before the rename: `keys` is not read, so the accepted shape is
-//! refused and the prohibited `key` is accepted.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::revoke::{RevokeFailure, verify_naked_revoke};

@@ -2,8 +2,6 @@
 //! imported file that carries revokes and no chain is the case a failure
 //! was once dropped silently in: the import returns the fault, and the
 //! record already refuses the revoked key.
-//!
-//! Node K3, the import's store fault.
 
 mod common;
 #[path = "common/gossip.rs"]

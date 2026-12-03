@@ -407,8 +407,9 @@ pub struct LimitsConfig {
     /// stored; reads, and the revoke of a held key, still work. Unset by
     /// default, and then a write is refused once the store would leave less
     /// than 10% of the data directory's filesystem free (free space is
-    /// re-read every 64 writes, so the store can overshoot that line by up
-    /// to 128 MiB). Set, this figure replaces that floor: size it to the
+    /// re-read every 64 writes, so the store can overshoot that line by the
+    /// blobs admitted in between, up to 128 MiB, plus the index and log growth
+    /// beside them). Set, this figure replaces that floor: size it to the
     /// disk the data directory sits on, leaving room for the index
     /// (rebuildable) and the server's other stores. Storage pressure is
     /// relieved by refusing writes, never by pruning history.
@@ -607,9 +608,7 @@ impl ServerConfig {
 }
 
 /// The `record/` subtree's directory name (ADR-0002 Decision 1) -- the
-/// single spelling every construction site under `record/` joins onto,
-/// shared with [`crate::auth::principal`] which builds its own sidecar
-/// path from a bare `data_dir` rather than a [`ServerConfig`].
+/// single spelling every construction site under `record/` joins onto.
 pub const RECORD_DIR_NAME: &str = "record";
 
 /// The longest a login session may live: an hour.

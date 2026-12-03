@@ -1,4 +1,4 @@
-//! One encode and one decode per record kind (F17). The engine writes
+//! One encode and one decode per record kind. The engine writes
 //! seven kinds of record into the blob store beside the wire blobs
 //! (commit, branch and action manifests; revoke, resync, pin and position
 //! records). For each kind: the decode of an encode is the value, and the
@@ -7,16 +7,6 @@
 //! The blobs under test are the ones a real engine writes (a scenario
 //! that produces every kind), so the codec is held to the bytes already
 //! stored, not to a value the test invents.
-//!
-//! Red at eefca3e8: does not compile. The missing API, public (the
-//! prefixes already are):
-//! - `cyphr_storage::engine::RecordKind`: the seven kinds, with `RecordKind::ALL: [RecordKind; 7]`
-//!   and `prefix(self) -> &'static [u8]`;
-//! - `cyphr_storage::engine::Record`: a decoded record (`Debug`, `PartialEq`), with `kind(&self) ->
-//!   RecordKind`;
-//! - `cyphr_storage::engine::decode_record(kind: RecordKind, blob: &[u8]) -> Result<Record,
-//!   EngineError>`, which refuses a blob whose prefix is not `kind`'s;
-//! - `cyphr_storage::engine::encode_record(record: &Record) -> Result<Vec<u8>, EngineError>`.
 //!
 //! At that tip each kind is written by its own ad hoc code and read back
 //! by its own `strip_prefix` site in `rebuild.rs`, with no function to

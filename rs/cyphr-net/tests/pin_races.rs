@@ -5,7 +5,7 @@
 //! library proves a position extends the one it read, and the store only
 //! guarantees the position has not moved since.
 //!
-//! Node K3, B1 and B2 (the hacker's second round): a rollback at the held
+//! The cases: a rollback at the held
 //! height, and a fork above it, taken concurrently with an honest advance.
 //! A gate store makes the interleaving exact: both calls read the position
 //! before either writes, and the loser's first write waits until the

@@ -1,10 +1,6 @@
 //! Removing a pin is an explicit command. A peer is pinned on first use; when
 //! the server at that address becomes another principal the verifier refuses
 //! it, and only `cyphr unpin --peer URL` lets the next run pin it anew.
-//!
-//! The command's name is this test's proposal (the frame leaves it to the
-//! worker). Red at 34c5bb67: there is no `unpin` command, so the last step
-//! cannot run.
 
 mod common;
 

@@ -1,6 +1,6 @@
-//! The conformance suite every `VerifierStore` meets, the tests' fake and K4's
-//! server and CLI stores alike (FIX-FRAME 2.4: the compare-and-set `advance`
-//! and the verifier's state in the store). One test per contract item:
+//! The conformance suite every `VerifierStore` meets, the tests' fake and the
+//! server and CLI stores alike (the compare-and-set `advance` and the
+//! verifier's state in the store). One test per contract item:
 //!
 //! 1. `position(pg)` returns the last position advanced to for `pg` through any URL;
 //! 2. `pinned(url)` returns the `pg` bound to that URL with that same position;
@@ -14,7 +14,7 @@
 //! 7. a fault is an error, never "no pin", "no position", "no cutoff" or "no acceptance", and a
 //!    failed write leaves nothing behind;
 //! 8. `note_death(tmb, cutoff, envelope)` keeps the earliest cutoff, per key, and `cutoff(tmb)`
-//!    reads it, durably; the envelope is the verified naked revoke as received (FIX-FRAME 2.5);
+//!    reads it, durably; the envelope is the verified naked revoke as received;
 //! 9. `accept(pg, proof, envelope)` keeps a resync proof once, per principal, and `accepted(pg)`
 //!    reads them, durably; the envelope is the verified `{pay, sig}` proof as received.
 //!
@@ -24,7 +24,7 @@
 //! `crate::store_conformance!(YourHarness)` in a test crate that declares
 //! this file as `mod store_conformance;` at its root and has `proptest` and
 //! `tokio` (macros, rt) as dev-dependencies. The method shapes the suite
-//! assumes for the verifier's state, where the frame names only the verbs:
+//! assumes for the verifier's state:
 //! `cutoff(&Thumbprint) -> Result<Option<Cutoff>, PinError>`,
 //! `note_death(&Thumbprint, Cutoff, &[u8]) -> Result<(), PinError>`,
 //! `accepted(&PrincipalGenesis) -> Result<Vec<cyphr::resync::Resync>, PinError>`,

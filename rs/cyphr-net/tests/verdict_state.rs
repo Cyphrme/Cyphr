@@ -6,8 +6,7 @@
 //! learned must stop the key on the gossip path, not only for the record's
 //! own keys.
 //!
-//! Node K3, B4 and B5 (the hacker's second round), at the shapes the frame
-//! settles: `VerifierStore::{cutoff(&Thumbprint) -> Option<Cutoff>,
+//! The shapes: `VerifierStore::{cutoff(&Thumbprint) -> Option<Cutoff>,
 //! note_death(&Thumbprint, Cutoff) -> Result<(), PinError>` (earliest
 //! kept)`, accepted(&PrincipalGenesis) -> Vec<Resync>,
 //! accept(&PrincipalGenesis, &Resync)}` and the async `Record::asserted(pops,

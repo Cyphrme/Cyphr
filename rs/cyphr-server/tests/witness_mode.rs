@@ -1,15 +1,12 @@
-//! Acceptance test suite for Node N2: Witness Mode.
+//! Acceptance test suite for witness mode.
 //!
-//! Evaluates criteria N2.1 – N2.6:
-//! - `witness_mode_starts` (N2.1): Server starts successfully when configured in witness mode.
-//! - `all_write_routes_refused` (N2.2): Structural write refusal for all write routes in witness
-//!   mode.
-//! - `syncs_from_authority` (N2.3): Witness node syncs state from authority node.
-//! - `rejects_unverifiable_delta` (N2.4): Witness node rejects unverifiable state deltas.
-//! - `serves_only_self_verified` (N2.5): Adversarial check ensuring only self-verified state is
-//!   served.
-//! - `responses_carry_freshness` (N2.6): Responses from witness node carry required freshness
-//!   indicators.
+//! Criteria:
+//! - `witness_mode_starts`: Server starts successfully when configured in witness mode.
+//! - `all_write_routes_refused`: Structural write refusal for all write routes in witness mode.
+//! - `syncs_from_authority`: Witness node syncs state from authority node.
+//! - `rejects_unverifiable_delta`: Witness node rejects unverifiable state deltas.
+//! - `serves_only_self_verified`: Adversarial check ensuring only self-verified state is served.
+//! - `responses_carry_freshness`: Responses from witness node carry required freshness indicators.
 
 use std::sync::Arc;
 
@@ -41,10 +38,10 @@ fn reported_id(principal_id: &cyphr::PrincipalGenesis) -> String {
 }
 
 // ========================================================================
-// Acceptance Criteria N2.1 – N2.6
+// Acceptance criteria
 // ========================================================================
 
-/// N2.2: `all_write_routes_refused`
+/// `all_write_routes_refused`
 ///
 /// Structural write refusal: In Witness mode, ALL state-mutating (write) endpoints
 /// (`POST /push`, `POST /revoke`,
@@ -123,7 +120,7 @@ async fn all_write_routes_refused() {
     );
 }
 
-/// N2.3: `syncs_from_authority`
+/// `syncs_from_authority`
 ///
 /// Verifies that a witness node configured to sync from an authority node (via authority TCP URL)
 /// pulls state and commits from the authority node so that queries to the witness node return the
@@ -194,7 +191,7 @@ async fn syncs_from_authority() {
     );
 }
 
-/// N2.4: `rejects_unverifiable_delta`
+/// `rejects_unverifiable_delta`
 ///
 /// Verifies that a witness node configured with authority TCP URL REJECTS unverifiable,
 /// corrupted, or forged state deltas from an authority node, refusing to apply them to its local
@@ -344,7 +341,7 @@ async fn rejects_unverifiable_delta() {
     );
 }
 
-/// N2.6: `responses_carry_freshness`
+/// `responses_carry_freshness`
 ///
 /// Verifies that all read API responses from a witness node carry required protocol
 /// freshness metadata (non-zero timestamp 'now' or 'last_updated', envelope version v=1,
@@ -437,7 +434,7 @@ async fn responses_carry_freshness() {
 // entry-binding check, not a broken signature, is what must catch it); the
 // fixed mock serves a hand-crafted body a real server would never emit.
 //
-// Contract these tests pin (delegated shapes made concrete, honoring S3/S6):
+// Contract these tests pin (delegated shapes made concrete):
 //   * A `[gossip]` peer entry `{ url, pg }` names the peer's server principal; its chain, held by
 //     the witness, supplies the keys a signed report is checked against.
 //   * With a `pg`, the witness MUST verify the patch envelope's signature against a key active in
@@ -830,10 +827,10 @@ async fn witness_pinned(authority: &RunningAuthority, url: &str) -> (Arc<AppStat
     (state, app)
 }
 
-/// N2.1: a witness stalled by one malformed entry still applies a later good
+/// a witness stalled by one malformed entry still applies a later good
 /// entry -- no permanent wedge.
 ///
-/// The sync audit's S4 wedge: an entry whose `blobs` array is empty aborts the
+/// The wedge: an entry whose `blobs` array is empty aborts the
 /// entire apply loop, and because nothing advanced, every later sync refetches
 /// and re-aborts on the same entry -- a permanent, silent stall that also
 /// blocks every GENUINE entry positioned after it. Here the malformed entry is
@@ -895,7 +892,7 @@ async fn sync_recovers_after_bad_entry() {
     );
 }
 
-/// N2.1 (sibling): a witness stalled by one UNVERIFIABLE entry still applies
+/// a witness stalled by one UNVERIFIABLE entry still applies
 /// a later good entry -- the wedge's SECOND trigger site.
 ///
 /// The fetch's per-entry loop wedges at two structurally
@@ -987,7 +984,7 @@ async fn sync_recovers_after_unverifiable_entry() {
     );
 }
 
-/// N2.4b: a patch whose entries were TRUNCATED after signing is rejected --
+/// a patch whose entries were TRUNCATED after signing is rejected --
 /// the post-apply reconciliation catches that local state falls short of
 /// what the signed report attests.
 ///
@@ -1094,7 +1091,7 @@ async fn genuine_entries_and_identity(
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "genesis push: {body:?}");
-    // `from` omitted entirely (genesis onward) -- the pre-N4 fixture used
+    // `from` omitted entirely (genesis onward) -- the earlier fixture used
     // `from=0` for this under sequence-anchor semantics, which is no longer
     // a valid anchor (Zami #140: sequence is metadata, not a digest).
     let (pstatus, patch) = get_json(app.clone(), &format!("/patch?pg={principal}")).await;
@@ -1117,7 +1114,7 @@ async fn genuine_entries_and_identity(
     (entries, report, identity, dir, state)
 }
 
-/// N2.8 (reject direction): a witness refuses to ingest a report that fails
+/// a witness refuses to ingest a report that fails
 /// `TipReport::parse`, even when it is validly signed by the expected authority.
 ///
 /// This is the load-bearing half of the cross-node equivocation closure: ND
@@ -1226,7 +1223,7 @@ async fn witness_rejects_malformed_report_at_ingestion() {
     );
 }
 
-// N2.8 (accept direction): a report with an ABSENT commit root -- a
+// a report with an ABSENT commit root -- a
 // principal legitimately in the no-commit-root state -- must be accepted
 // at ingestion, not over-rejected. Formerly pinned here as an
 // integration test; cut because no push path on this authority produces a
@@ -1336,7 +1333,7 @@ async fn spawn_query_rewriting_proxy(
     (format!("http://{addr}"), handle)
 }
 
-/// N2 rework, fix 1: cross-principal state substitution is rejected before
+/// cross-principal state substitution is rejected before
 /// any entry is applied.
 ///
 /// An on-path proxy rewrites only the OUTBOUND request's `pr` from A to B;
@@ -1370,7 +1367,7 @@ async fn cross_principal_substitution_rejected() {
         "principal A genesis push: {body:?}"
     );
 
-    // `from` omitted (genesis onward for B) -- the pre-N4 fixture rewrote it
+    // `from` omitted (genesis onward for B) -- the earlier fixture rewrote it
     // to `from=0` under sequence-anchor semantics; that string is no longer
     // a valid digest anchor and is immaterial to what this test pins (the
     // rewritten `pr`, not `from`).
@@ -1397,7 +1394,7 @@ async fn cross_principal_substitution_rejected() {
     }
 }
 
-/// N2 rework, fix 2 (part a): a decoy top entry that preserves its victim's
+/// a decoy top entry that preserves its victim's
 /// declared `(sequence, commit_id)` labels while swapping in junk `blobs` no
 /// longer defeats the channel -- the witness's post-apply resulting state,
 /// not any label carried on the wire, is what gets compared against the
@@ -1454,7 +1451,7 @@ async fn decoy_top_entry_withholding_rejected() {
     );
 }
 
-/// N2 rework, fix 2 (part b): wholesale-emptying the `entries` array of a
+/// wholesale-emptying the `entries` array of a
 /// genuine, genuinely-signed response no longer reads as `UpToDate`. The
 /// signed report the witness just verified proves the authority is two
 /// commits ahead; the post-apply comparison against the witness's own
@@ -1488,7 +1485,7 @@ async fn empty_entries_with_advanced_report_rejected() {
     );
 }
 
-/// N2 rework, fix 2 (part c) -- the variant NO response-integrity mechanism
+/// the variant NO response-integrity mechanism
 /// can ever catch: the on-path party never touches the response at all, only
 /// the OUTBOUND request's `from`. The authority answers completely
 /// honestly -- an empty entry set (nothing new past the huge `from`) plus its
@@ -1504,7 +1501,7 @@ async fn request_side_from_rewrite_withholding_rejected() {
     // The authority's own current tip PR digest -- a legitimately resolving
     // anchor, so its honest response's entries are genuinely EMPTY (nothing
     // new past its own tip). This is the digest-anchor era's equivalent of
-    // the pre-N4 fixture's `from=999999` (an innocuous huge sequence past
+    // the earlier fixture's `from=999999` (an innocuous huge sequence past
     // the tip): both make the on-path `from` rewrite produce an honestly
     // "already caught up" response, which is exactly what this test needs
     // K10's post-apply reconciliation (not the response body) to catch.
@@ -1584,25 +1581,22 @@ async fn stripped_statement_fails_closed_when_configured() {
 }
 
 // ========================================================================
-// Node N4: content-addressed resync anchor (#140)
+// Content-addressed resync anchor (#140)
 // ========================================================================
 //
-// Evaluates the test-shaped acceptance criteria N4.1, N4.2, N4.4, N4.5:
-// - `sync_resumes_from_digest_anchor` (N4.1): a witness resumes sync from a content-digest anchor.
-// - `fork_shares_sequence_rejected_by_digest_anchor` (N4.2): a fork reaching the same sequence as
-//   the canonical chain is NOT accepted via the digest anchor.
-// - `sequence_only_anchor_does_not_resume` (N4.4): a request whose ONLY anchor is a sequence does
-//   not resume.
-// - `anchor_digest_rejects_malformed` (N4.5): the anchor rejects malformed input.
+// The tests:
+// - `sync_resumes_from_digest_anchor`: a witness resumes sync from a content-digest anchor.
+// - `fork_shares_sequence_rejected_by_digest_anchor`: a fork reaching the same sequence as the
+//   canonical chain is NOT accepted via the digest anchor.
+// - `sequence_only_anchor_does_not_resume`: a request whose ONLY anchor is a sequence does not
+//   resume.
+// - `anchor_digest_rejects_malformed`: the anchor rejects malformed input.
 //
-// RED against the current code: `PatchQuery.from` is `Option<u64>` and
-// `sync.rs` builds `from={from_seq}` from `commit_count` (sync.rs:39-47,
-// routes.rs:35-37). Every positive assertion below sends a TAGGED DIGEST
-// STRING (e.g. `SHA-256:...`) as `from` -- that fails to parse as a `u64` at
-// all today, so each test's own positive control is what fails for the
-// right reason, not merely a checked-but-vacuous negative. See Zami #140
+// Every positive assertion below sends a TAGGED DIGEST STRING (e.g.
+// `SHA-256:...`) as `from`, so each test's own positive control is what
+// fails for the right reason, not merely a checked-but-vacuous negative. See Zami #140
 // ("Content addressed digest for everything... Sequence is metadata") for
-// why N4.2 constructs a genuine two-branch equivocation rather than
+// why the fork test constructs a genuine two-branch equivocation rather than
 // asserting the property abstractly.
 
 /// Build a genuinely CHAINING sequence of push bodies for one principal: its
@@ -1717,11 +1711,11 @@ async fn spawn_observing_patch_proxy(
     (format!("http://{addr}"), handle)
 }
 
-/// N4.1: `sync_resumes_from_digest_anchor`
+/// `sync_resumes_from_digest_anchor`
 ///
 /// A witness that already synced a genesis commit, then resumes after the
 /// authority gains a second commit, MUST anchor its resync request on the
-/// CONTENT DIGEST of its own current tip's PR (S0.1 -- the specification
+/// CONTENT DIGEST of its own current tip's PR (the specification
 /// owner's ruling that PR is the anchor root), not on a bare sequence
 /// number. Pinned two ways: functionally, the witness must actually apply
 /// exactly the one new commit (`applied: 1`, not a full resync and not
@@ -1807,7 +1801,7 @@ async fn sync_resumes_from_digest_anchor() {
     );
 }
 
-/// N4.2: `fork_shares_sequence_rejected_by_digest_anchor`
+/// `fork_shares_sequence_rejected_by_digest_anchor`
 ///
 /// The point of #140: a sequence number cannot bind a specific history, a
 /// content digest can. Constructs a genuine equivocation -- two
@@ -1819,8 +1813,8 @@ async fn sync_resumes_from_digest_anchor() {
 /// resolve to the canonical chain's own sequence-1 position merely because
 /// the two share a sequence number.
 ///
-/// Differential, not a bare assertion (per the composer's note that a prior
-/// suite in this campaign asserted a property no fixture could exercise):
+/// Differential, not a bare assertion (a bare assertion would test a property no
+/// fixture could exercise):
 /// the HONEST digest anchor's resume tail is the POSITIVE control (this
 /// alone is RED against the current `u64` anchor -- a tagged digest string
 /// never parses as a sequence number), and the FORK's digest -- despite
@@ -1941,12 +1935,12 @@ async fn fork_shares_sequence_rejected_by_digest_anchor() {
     );
 }
 
-/// N4.4: `sequence_only_anchor_does_not_resume`
+/// `sequence_only_anchor_does_not_resume`
 ///
 /// A request whose ONLY anchor is a raw sequence number -- exactly what the
 /// legacy `from={from_seq}` path sent -- MUST NOT resume the same way the
-/// genuine digest anchor does; sequence becomes metadata (S3), never a de
-/// facto anchor, including under a THIRD spelling the N4.3 grep for the two
+/// genuine digest anchor does; sequence becomes metadata, never a de
+/// facto anchor, including under a THIRD spelling the grep for the two
 /// known literal forms cannot catch. Paired with the same positive control
 /// as the fork test: the digest anchor resuming correctly to exactly one
 /// entry is what's actually RED against the current `u64`-typed `from`,
@@ -2011,7 +2005,7 @@ async fn sequence_only_anchor_does_not_resume() {
     );
 }
 
-/// N4.5: `anchor_digest_rejects_malformed`
+/// `anchor_digest_rejects_malformed`
 ///
 /// A malformed `from` anchor MUST be refused with the app's structured JSON
 /// error envelope -- the same `AppError::bad_request` pattern the existing
@@ -2065,7 +2059,7 @@ async fn anchor_digest_rejects_malformed() {
     );
 }
 
-/// Merge-gate C1 (F1): the bounded-`to` unsigned guard in `routes.rs`'s
+/// The bounded-`to` unsigned guard in `routes.rs`'s
 /// `patch` handler is a deliberate, security-relevant refusal-to-sign --
 /// signing the authority's CURRENT tip attestation over a response that may
 /// stop short of it (a bounded `to`) would misdescribe what was actually
@@ -2079,7 +2073,7 @@ async fn anchor_digest_rejects_malformed() {
 /// UNBOUNDED request IS signed. Without the control, "unsigned" here could
 /// be misread as "this server never signs" rather than "this specific
 /// response was refused a signature" -- exactly the vacuity class this
-/// campaign's earlier suites (N4 included) were built to close.
+/// earlier suites were built to close.
 #[tokio::test]
 async fn patch_bounded_to_is_unsigned_on_attestor() {
     let now = 1_700_500_000;

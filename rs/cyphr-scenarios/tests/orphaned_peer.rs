@@ -3,9 +3,6 @@
 //! orphan bug: two servers lived 4.5 days). A helper process (this test
 //! binary run again) starts a peer through `Harness::start`; the test kills
 //! the helper with SIGKILL and the peer must stop answering within a bound.
-//!
-//! Red at 34c5bb67: the peer is a plain child with `kill_on_drop`, which a
-//! killed parent never runs.
 
 use std::io::{BufRead, BufReader};
 use std::net::TcpStream;

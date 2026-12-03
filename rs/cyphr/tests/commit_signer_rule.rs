@@ -5,9 +5,6 @@
 //!
 //! Property: over any sequence of cozies, `commit_signer` is the signer of
 //! the last `commit/create` among them, and `None` when there is none.
-//!
-//! Red before the fallback is cut: a sequence with no `commit/create`
-//! returns the last coz's signer.
 
 use cyphr::replay::commit_signer;
 use proptest::prelude::*;

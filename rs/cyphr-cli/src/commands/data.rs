@@ -69,10 +69,7 @@ pub(super) fn sign(
 ) -> crate::Result<Signed> {
     fields["alg"] = signer.alg().into();
     fields["tmb"] = signer.tmb().to_b64().into();
-    if let Some(obj) = fields.as_object_mut() {
-        obj.sort_keys();
-    }
-    let pay_bytes = serde_json::to_vec(&fields)?;
+    let pay_bytes = cyphr::replay::canonical_pay(&mut fields)?;
     let (sig, czd) = super::common::sign_pay(signer, &pay_bytes)?;
     let hash_alg = cyphr::state::hash_alg_from_str(signer.alg())?;
     Ok(Signed {

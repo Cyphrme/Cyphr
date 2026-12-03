@@ -1,10 +1,10 @@
 //! Durable ingest: proves the crash-window closure and order
 //! retention added to `StorageEngine::ingest_commit` (see
-//! `cyphr-storage/src/engine/mod.rs`'s `CommitManifest`) against real,
+//! `CommitManifest` in `cyphr-storage/src/engine/records.rs`) against real,
 //! disk-backed backends.
 //!
-//! c4 (root `AGENTS.md` invariant I1: the blob store is the sole source
-//! of truth): if the index is deleted entirely and rebuilt from the blob
+//! Root `AGENTS.md` invariant I1 (the blob store is the sole source of
+//! truth): if the index is deleted entirely and rebuilt from the blob
 //! store alone via `StorageEngine::rebuild_index_from_manifests`, the
 //! commit chain -- including each commit's exact intra-commit blob order
 //! -- must come back byte-identical, using only the durable manifests
@@ -54,7 +54,7 @@ fn build_bundle(commit: &serde_json::Value) -> cyphr::replay::WireBundle {
         .expect("fixture bundle")
 }
 
-/// F25 — a `freeze/create` commit submitted through the real
+/// A `freeze/create` commit submitted through the real
 /// `submit_commit` path must be recognized as a transaction (not
 /// silently misfiled as a deferred action) and its effect must survive a
 /// full reload of the principal from the durable blob/index store, not
@@ -178,9 +178,8 @@ async fn rebuild_index_from_manifests_survives_index_deletion() {
     // Confirm the index is genuinely gone before rebuilding. Probed via
     // the raw indexer accessor: `recovery_engine.get_tip()` itself would
     // now auto-heal from the manifests still present in the shared blob
-    // store on its first call (S3-ingest-crash-recovery's heal-at-open
-    // wiring) -- the raw accessor is the documented escape hatch outside
-    // that guarantee, needed here to observe the genuinely fresh state.
+    // store on its first call (the heal-at-open wiring) -- the raw accessor is the documented
+    // escape hatch outside that guarantee, needed here to observe the genuinely fresh state.
     assert!(
         recovery_engine
             .indexer()

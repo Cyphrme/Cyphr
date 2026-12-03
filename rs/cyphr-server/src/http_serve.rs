@@ -416,12 +416,18 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        while !ended {
-            match client.read(&mut buf).await {
-                Ok(0) | Err(_) => ended = true,
-                Ok(n) => received += n,
+        // A server that neither cuts the connection nor sends fails the test
+        // here instead of hanging it until the idle timeout.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !ended {
+                match client.read(&mut buf).await {
+                    Ok(0) | Err(_) => ended = true,
+                    Ok(n) => received += n,
+                }
             }
-        }
+        })
+        .await
+        .expect("the connection was neither cut nor drained within 30 s");
         assert!(received < BIG, "the response was delivered whole");
     }
 

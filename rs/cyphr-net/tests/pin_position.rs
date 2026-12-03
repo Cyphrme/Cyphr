@@ -8,8 +8,7 @@
 //! under it is used, and a store failure refuses the peer. A statement must
 //! also not be earlier than the stored `latest_now`.
 //!
-//! Node K3, H2 and H3, at the shapes the frame settles: `pin(addr,
-//! connector, pins, clock)`, `Pinned { pg, height, tip, latest_now }`, and
+//! The shapes: `pin(addr, connector, pins, clock)`, `Pinned { pg, height, tip, latest_now }`, and
 //! the faults `RolledBack { url, held, offered }`, `Diverged { url, at }`
 //! (`at` the position whose PR differs: `height - 1`), `Skewed { url, now,
 //! clock }` and `Stale { url, latest, offered }`. The clock is injected, so

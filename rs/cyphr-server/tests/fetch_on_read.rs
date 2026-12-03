@@ -2,9 +2,6 @@
 //! principal the node holds makes no request to any peer (the gossip timer is
 //! what keeps held principals current); a read of one it does not hold asks
 //! the peers. A counting peer shows which.
-//!
-//! Red at 34c5bb67: a read of a held principal runs a gossip round for it, so
-//! the peer is asked.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

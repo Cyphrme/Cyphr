@@ -11,9 +11,6 @@
 //!   position `a` and removed (deleted, revoked or replaced) at `r` is returned for `a..r` and for
 //!   no other position, against a plain interval model.
 //! - `a_key_never_held_is_none_at_every_position`.
-//!
-//! Red at the commit these were written on: `key_at_position` does not
-//! exist.
 
 use cyphr::signer::SoftwareSigner;
 use cyphr::{Key, Principal};

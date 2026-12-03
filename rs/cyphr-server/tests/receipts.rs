@@ -81,7 +81,7 @@ fn assert_signed_envelope_claims<'a>(
 
 /// An attestor's push response carries a signed commit-acceptance receipt
 /// whose claims match the accepted commit's resulting state, claim by
-/// claim (ac-commit-receipt).
+/// claim.
 #[tokio::test]
 async fn attestor_push_response_carries_signed_commit_receipt() {
     let (state, identity, _dir) = attestor_server().await;
@@ -113,7 +113,7 @@ async fn attestor_push_response_carries_signed_commit_receipt() {
 }
 
 /// An attestor's tip response carries a signed tip report whose claims
-/// match the tip payload (ac-tip-report).
+/// match the tip payload.
 #[tokio::test]
 async fn attestor_tip_response_carries_signed_tip_report() {
     let (state, identity, _dir) = attestor_server().await;
@@ -156,7 +156,7 @@ async fn attestor_tip_response_carries_signed_tip_report() {
 /// (#147, GREEN under the landed fix): `receipt::Roots.cr` was a plain
 /// `String`, and storage's own convention for "no commit root yet" -- a
 /// principal that is key-established but has not finalized a data commit
-/// (`rs/cyphr-storage/src/engine/mod.rs`'s `roots_of`:
+/// (`roots_of` in `rs/cyphr-storage/src/engine/read.rs`:
 /// `DerivedRoots.cr: String::new()` when `principal.cr()` is `None`) -- was
 /// a bare empty string, with nothing in the TYPE distinguishing it from
 /// "the empty digest." The consuming side already fixed this in its own
@@ -174,19 +174,12 @@ async fn attestor_tip_response_carries_signed_tip_report() {
 /// `sign_tip_attestation`/`push`), so this test exercises the receipt
 /// layer's own half of the contract directly, the same no-live-server,
 /// no-push pattern the golden-vector tests below already use for `Roots`.
-/// (A genuinely empty `cr` was checked NOT to be reachable via an ordinary
-/// genesis push in this codebase today: `PrincipalState::stage_commit`
-/// unconditionally appends a leaf and writes a real `cr` for every
-/// finalized commit, key-only or not -- confirmed empirically while
-/// drafting this suite. The one reachable path found,
-/// `StorageEngine::heal`'s mock-genesis reindex recovery at
-/// `rs/cyphr-storage/src/engine/mod.rs:1426-1441`, requires fabricating
-/// legacy raw blob-store content and is out of this node's reasonable
-/// test surface; see this node's test deposit.)
+/// (A genuinely empty `cr` is not reachable via an ordinary genesis push:
+/// `PrincipalState::stage_commit` unconditionally appends a leaf and writes
+/// a real `cr` for every finalized commit, key-only or not.)
 ///
-/// Pins the stronger, wire-visible reading of this node's own
-/// `ac-defects-closed` ("genesis receipts carry absent cr, not empty
-/// string"): the signed claim is JSON `null`, never `""`.
+/// Pins the stronger, wire-visible reading of "genesis receipts carry
+/// absent cr, not empty string": the signed claim is JSON `null`, never `""`.
 ///
 /// RESOLVED (was flagged, not silently assumed): issue #147's own text
 /// permits the weaker reading -- keep `""` on the wire, change only
@@ -199,9 +192,7 @@ async fn attestor_tip_response_carries_signed_tip_report() {
 /// and the wire-reading half of the contract
 /// (`receipt::TipReport::parse`) now accepts `null` as absence and
 /// rejects `""` as a malformed digest like any other non-digest string --
-/// this is a genuine wire-shape delta from what existed before this node,
-/// reported here per this node's IBC `reserved` clause rather than landed
-/// silently.
+/// this is a wire-shape change from what existed before.
 #[tokio::test]
 async fn commit_receipt_with_sentinel_empty_cr_signs_typed_absence_not_empty_string() {
     let (_dir, identity) = fixed_identity();
@@ -240,7 +231,7 @@ async fn commit_receipt_with_sentinel_empty_cr_signs_typed_absence_not_empty_str
 }
 
 // ========================================================================
-// Non-attestor configurations stay honestly unsigned (c-attestor-only-signs)
+// Non-attestor configurations stay honestly unsigned
 // ========================================================================
 
 /// A keyed-but-unbootstrapped server (only reachable when the router is
@@ -275,7 +266,7 @@ async fn keyed_but_unbootstrapped_push_and_tip_responses_stay_unsigned() {
 }
 
 // ========================================================================
-// Discovery: genesis-key hint (ac-discovery-extended)
+// Discovery: genesis-key hint
 // ========================================================================
 
 /// An attestor's discovery payload carries the genesis-key fields the
@@ -443,7 +434,7 @@ async fn offline_verification_replays_chain_and_verifies_commit_receipt() {
 }
 
 // ========================================================================
-// Golden vectors: byte-exact receipt payloads (ac-vectors)
+// Golden vectors: byte-exact receipt payloads
 // ========================================================================
 
 /// A fixed principal genesis id (digest bytes 0x01..0x20), reused from the
@@ -501,7 +492,7 @@ fn golden(name: &str) -> String {
 }
 
 /// Backs: the commit receipt wire bytes are pinned by a golden vector
-/// (ac-commit-receipt); a field-order or encoding drift turns it red.
+/// a field-order or encoding drift turns it red.
 #[tokio::test]
 async fn commit_receipt_matches_golden_vector() {
     let (_dir, identity) = fixed_identity();
@@ -528,7 +519,7 @@ async fn commit_receipt_matches_golden_vector() {
 }
 
 /// Backs: the tip report wire bytes are pinned by a golden vector
-/// (ac-tip-report); a field-order or encoding drift turns it red.
+/// a field-order or encoding drift turns it red.
 #[tokio::test]
 async fn tip_report_matches_golden_vector() {
     let (_dir, identity) = fixed_identity();

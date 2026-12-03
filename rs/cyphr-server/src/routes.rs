@@ -101,7 +101,7 @@ pub struct PatchQuery {
     /// [`cyphr::state::TaggedDigest`] and refuses a malformed value with the
     /// app's JSON error envelope, matching the `GET /e/{digest}` handler's
     /// precedent. Omit to resync from genesis. Sequence is never accepted
-    /// here (S3: sequence is metadata, not a trust anchor).
+    /// here (sequence is metadata, not a trust anchor).
     pub from: Option<String>,
     /// End sequence (inclusive). Omit for tip.
     pub to: Option<u64>,
@@ -139,13 +139,6 @@ pub struct PushRequest {
 // ========================================================================
 // Response types
 // ========================================================================
-
-/// A stored commit root as the wire states it: the index's tip row reports
-/// "no commit root yet" as an empty string, and every response (payload and
-/// signed statement, `/tip` and `/push`) states it as JSON `null` (#147).
-fn absent_cr(cr: &str) -> Option<String> {
-    (!cr.is_empty()).then(|| cr.to_owned())
-}
 
 /// Response for `GET /tip`.
 #[derive(Debug, Serialize)]
@@ -417,7 +410,7 @@ pub async fn tip(
         pr: t.pr.clone(),
         sr: t.sr.clone(),
         ar: t.ar.clone(),
-        cr: absent_cr(&t.cr),
+        cr: t.cr.clone(),
         commit_id: t.commit_id.clone(),
         commit_count: t.commit_count,
         root,
@@ -880,11 +873,7 @@ async fn attested_roots(state: &Arc<AppState>, t: &TipState) -> Result<receipt::
             ))
         })?;
 
-    if derived.pr != t.pr
-        || derived.sr != t.sr
-        || derived.ar != t.ar
-        || derived.cr != absent_cr(&t.cr)
-    {
+    if derived.pr != t.pr || derived.sr != t.sr || derived.ar != t.ar || derived.cr != t.cr {
         return Err(AppError::internal(format!(
             "attestation roots disagree with the index for commit {} of {}",
             t.commit_id, t.principal_id
@@ -1015,7 +1004,7 @@ pub async fn patch(
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
-    // Retyped from a bare sequence to a content digest (Zami #140; S0.1: the
+    // Retyped from a bare sequence to a content digest (Zami #140: the
     // anchor root is PR). Parsed here, once, at the same boundary the
     // existing `GET /e/{digest}` handler (`entity`, below) parses a digest
     // path parameter -- a malformed anchor is refused with the app's JSON
@@ -1114,13 +1103,12 @@ pub async fn patch(
     // request is served through to that tip. A bounded `to` can stop short
     // of the tip -- signing the current-tip attestation over a response
     // that does not actually reach it would misdescribe what was served
-    // (flagged at this node's dispatch as the bounded-`to` attestation
-    // edge). Resolved here by refusing to sign a bounded response rather
-    // than attesting a state later than what was actually served -- the
-    // simpler of S3's two sanctioned resolutions, since re-deriving roots
-    // AT an arbitrary bounded position is a materially larger change than
-    // this node's digest-anchor surface calls for. `to=None` (every
-    // existing caller and test) is unaffected.
+    // (the bounded-`to` attestation edge). Resolved here by refusing to
+    // sign a bounded response rather than attesting a state later than what
+    // was actually served -- the simpler of the two resolutions, since
+    // re-deriving roots AT an arbitrary bounded position is a materially
+    // larger change. `to=None` (every existing caller and test) is
+    // unaffected.
     //
     // Unlike `/tip`, a failure to sign is NOT otherwise propagated as a
     // hard error: `/patch`'s entries are independently re-verified by every
@@ -1648,7 +1636,7 @@ mod commit_count_underflow_tests {
     /// and is never answered with a newer commit's roots. Red where the
     /// attestation moves to the newer tip (the retry the budget loop did).
     #[tokio::test]
-    async fn u3_a_stale_tip_attests_the_commit_it_names() {
+    async fn a_stale_tip_attests_the_commit_it_names() {
         let (state, _dir) = attestor_state().await;
         let g = push_test_genesis_full(&state, 1_700_300_000).await;
         let principal_id = g.principal_id.clone();
@@ -1788,7 +1776,7 @@ mod commit_count_underflow_tests {
         assert_eq!(committed.commit_id, indexed.commit_id);
         assert_eq!(
             (committed.pr, committed.sr, committed.ar, committed.cr),
-            (indexed.pr, indexed.sr, indexed.ar, absent_cr(&indexed.cr))
+            (indexed.pr, indexed.sr, indexed.ar, indexed.cr)
         );
     }
 
@@ -1801,9 +1789,8 @@ mod commit_count_underflow_tests {
     /// Once the subtraction is checked, this test passes either
     /// because the call returns an explicit error or because it falls
     /// back to unsigned (`Ok(None)`) -- either is an acceptable "typed
-    /// absence" per this node's IBC, which leaves the exact
-    /// representation delegated; only signing a receipt at all is
-    /// disallowed.
+    /// absence"; the exact representation is left open, and only signing a
+    /// receipt at all is disallowed.
     ///
     /// Driven through `tokio::spawn` (not an in-place `.await`) so a
     /// debug-mode overflow panic is CAUGHT as a `JoinError` rather than
@@ -1850,7 +1837,7 @@ mod commit_count_underflow_tests {
             },
             Ok(Ok(None)) | Ok(Err(_)) => {
                 // Acceptable: refused to sign, one way or the other -- the
-                // exact representation is this node's delegated call.
+                // exact representation is left open.
             },
         }
     }
@@ -1925,13 +1912,12 @@ mod push_response_tests {
         (result, tip)
     }
 
-    /// archrev:A7. The payload and the signed statement of one response
+    /// The payload and the signed statement of one response
     /// state "no commit root yet" the same way: JSON `null` (#147 retired
-    /// the `""` sentinel on the wire). Unit: storage reports an empty `cr`
-    /// only on a heal-reindexed mock genesis, which no ordinary push
-    /// reaches.
+    /// the `""` sentinel on the wire). Unit: no ordinary push reaches a tip
+    /// with no commit root.
     #[tokio::test]
-    async fn archrev_a7_absent_cr_is_null_in_payload_and_statement() {
+    async fn absent_cr_is_null_in_payload_and_statement() {
         let (identity, _dir) = identity();
         let (result, mut tip) = committed(digest(5));
         tip.cr = None;
@@ -1948,10 +1934,6 @@ mod push_response_tests {
         let signed_cr = &wire["statement"]["coz"]["pay"]["roots"]["cr"];
         assert_eq!(payload_cr, signed_cr, "wire: {wire}");
         assert!(signed_cr.is_null(), "wire: {wire}");
-        // The `/tip` payload maps through the same function; its handler
-        // cannot reach an empty `cr` through a real push either.
-        assert_eq!(absent_cr(""), None);
-        assert_eq!(absent_cr("SHA-256:x").as_deref(), Some("SHA-256:x"));
     }
 
     /// Backs: a receipt-signing failure never turns a committed push into an error; the commit is

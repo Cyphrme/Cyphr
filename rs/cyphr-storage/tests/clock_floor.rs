@@ -1,11 +1,6 @@
 //! A write when the engine's clock reads below 1 is refused, as the
-//! core's `check_now` refuses it, and nothing of it is stored (D9: `seen`
+//! core's `check_now` refuses it, and nothing of it is stored (`seen`
 //! is a required, positive time).
-//!
-//! Red at eefca3e8: does not compile.
-//! `StorageEngine::with_clock(cyphr::principal::Clock)` (the engine's
-//! source of `seen`; `system_clock` by default) is missing. At that tip
-//! the write is stamped `seen: 0` and accepted.
 
 use cyphr_storage::blob::{BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::COMMIT_MANIFEST_PREFIX;

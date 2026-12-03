@@ -153,9 +153,9 @@ pub struct TipState {
     pub sr: Option<String>,
     /// Current Auth Root; `None` for a Dead principal (no keys).
     pub ar: Option<String>,
-    /// Current Commit Root (empty string if no commit has populated the EML
-    /// log yet).
-    pub cr: String,
+    /// Current Commit Root; `None` if no commit has populated the EML log
+    /// yet.
+    pub cr: Option<String>,
     /// Most recent Commit ID.
     pub commit_id: String,
     /// Total number of commits for this principal.
@@ -183,8 +183,8 @@ pub struct CommitRef {
     pub sr: Option<String>,
     /// Auth Root after this commit (`None` if absent).
     pub ar: Option<String>,
-    /// Commit Root after this commit (empty string if none yet).
-    pub cr: String,
+    /// Commit Root after this commit (`None` if none yet).
+    pub cr: Option<String>,
     /// BLAKE3 hashes of blobs belonging to this commit.
     pub blob_hashes: Vec<Blake3Hash>,
     /// The manifest blob that records the commit ([`IndexableCommit::manifest`]).

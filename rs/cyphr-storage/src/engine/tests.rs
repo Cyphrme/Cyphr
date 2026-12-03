@@ -161,7 +161,7 @@ async fn get_patch_with_range() {
 }
 
 /// An anchor digest never indexed for ANY principal must refuse, not
-/// silently degrade to a full resync (S3: an unrecognized anchor is not
+/// silently degrade to a full resync (an unrecognized anchor is not
 /// evidence of a position, sequence zero least of all).
 #[tokio::test]
 async fn get_patch_unknown_anchor_is_not_found() {
@@ -357,7 +357,7 @@ async fn rebuild_from_scratch_drops_entries_no_manifest_backs() {
 }
 
 // ========================================================================
-// F40: multi-key genesis + second commit (StorageEngine::submit_commit's
+// multi-key genesis + second commit (StorageEngine::submit_commit's
 // real replay-based reload path)
 // ========================================================================
 
@@ -380,7 +380,7 @@ fn pool_key_to_domain(pk: &test_fixtures::PoolKey) -> cyphr::Key {
     cyphr::Key::new(pk.alg.clone(), tmb, pub_bytes).expect("key binds its tmb")
 }
 
-/// Backs the KA1/D2 claim: `submit_commit` refuses any `principal_id` that
+/// Backs the claim: `submit_commit` refuses any `principal_id` that
 /// is not the id the genesis derives (SPEC §3.1), before touching storage.
 /// Fails if `ensure_genesis_derived_id` is removed: the valid genesis commit
 /// would then be accepted under the unrelated id and leave a tip behind.

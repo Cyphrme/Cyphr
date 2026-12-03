@@ -716,7 +716,7 @@ fn fork_clock() -> i64 {
     FORK_CLOCK.load(Ordering::SeqCst)
 }
 
-/// archrev:B1. Claim: a fork the relying party has proved stays recorded
+/// Claim: a fork the relying party has proved stays recorded
 /// (SPEC 15.7.1 "Witnesses should keep such transaction as proof of
 /// error"): a later pull that only the honest peer answers must not clear
 /// it, or sign-in resumes just because the peer that showed the fork went
@@ -726,7 +726,7 @@ fn fork_clock() -> i64 {
 /// End-to-end scenario: yes (two diverging real chains, then a pull the
 /// rival peer does not answer).
 #[tokio::test]
-async fn archrev_b1_proved_fork_survives_a_pull_the_rival_peer_misses() {
+async fn proved_fork_survives_a_pull_the_rival_peer_misses() {
     let (g, device, rival_key) = (kp(), kp(), kp());
     let pg = g.pg();
     let mut honest = Chain::new(&g).await;

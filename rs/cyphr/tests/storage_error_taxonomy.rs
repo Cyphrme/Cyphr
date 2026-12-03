@@ -79,8 +79,8 @@ impl Storage for FailingStorage {
     }
 }
 
-/// ac-storage-error-honest: `CommitTrees::open` (principal.rs's
-/// `open`, one of the 16 enumerated sites) must surface a
+/// `CommitTrees::open` (principal.rs's
+/// `open`) must surface a
 /// backend failure as `Error::Storage`, not `Error::UnsupportedAlgorithm` —
 /// the genesis key's algorithm is valid and fully supported; only the
 /// storage backend is broken.

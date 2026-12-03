@@ -514,7 +514,7 @@ tx = [
 [test.expected]
 error = "DuplicateNonce"
 
-# archrev:A1, SPEC 4.3: a commit is finalized by commit/create alone, which
+# SPEC 4.3: a commit is finalized by commit/create alone, which
 # alone carries `arrow`. A key/create carrying one is no finalizer and is
 # refused.
 [[test]]

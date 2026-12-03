@@ -1,6 +1,6 @@
 //! Every format the server reads back carries a version that is checked, so
 //! an incompatible file, store or peer fails closed with a typed error naming
-//! the format (N13).
+//! the format.
 //!
 //! Pinned conventions (the implementer may change an encoding by editing the
 //! constants below, predicate unchanged):

@@ -5,7 +5,7 @@
 //! messages"). Without it a relay, or anyone at the peer's URL, replays an
 //! old signed head as the peer's current word.
 //!
-//! Node K3, H3. The faults are `PinError::Skewed { url, now, clock }` and
+//! The faults are `PinError::Skewed { url, now, clock }` and
 //! `PinError::Undated { url }`, reaching the caller as
 //! `PeerFailure::Pin(..)`.
 
@@ -52,7 +52,7 @@ async fn heads_dated(at: Option<i64>) -> Result<(), PeerFailure> {
 
 /// Claim: a head dated within 360 s of the verifier's clock is taken,
 /// either side, edges included; one 361 s away is `Skewed` naming the head's
-/// date and the clock, either side, down to the hacker's Unix second 1.
+/// date and the clock, either side, down to Unix second 1.
 ///
 /// Turns red if any head is taken whatever its date, or an edge is off by
 /// one.

@@ -1,5 +1,5 @@
 //! The CLI verifier's `VerifierStore`, over a real engine on disk: the same
-//! conformance suite the server's store passes (FIX-FRAME 2.5, test 2), run
+//! conformance suite the server's store passes, run
 //! over the CLI's own thin adapter. The logic is in the engine; the adapter
 //! converts types and errors and nothing else, so both adapters meet one
 //! contract.
@@ -7,9 +7,6 @@
 //! Names assumed, as in `cyphr-server/tests/verifier_store.rs`:
 //! `cyphr_cli::commands::verifier::CliStore<B, I, S = MemoryStorage>`, built
 //! by `CliStore::new(Arc<StorageEngine<B, I, S>>)`.
-//!
-//! Red at 56ecf8e5: `cyphr-cli` does not build there (4 errors, the adoption
-//! sites of 2.5), and then `CliStore` does not exist.
 
 #[path = "../../cyphr-net/tests/common/mod.rs"]
 mod common;
@@ -70,10 +67,6 @@ async fn record_and_revoke_bundle(g: &common::Kp) -> (Record, ExchangeBundle) {
 /// restart a fresh record of the chain still honours the key until it has
 /// loaded the store's cutoffs, and refuses it once it has (every caller of
 /// `authorizes` loads them first; the readers answer from what was loaded).
-///
-/// Fails at 56ecf8e5: `CliStore` does not exist; once it does, a store that
-/// kept the cutoff in memory, or an engine that refused the revoke record,
-/// leaves the key authorized after the load.
 #[tokio::test]
 async fn a_revoke_in_a_bundle_is_honoured_after_the_cutoffs_are_loaded() {
     let g = kp();
@@ -102,11 +95,6 @@ async fn a_revoke_in_a_bundle_is_honoured_after_the_cutoffs_are_loaded() {
 
 /// An import whose store write fails is `Err`, which is no verdict: the
 /// import reports the fault, and the store holds no cutoff for the key.
-///
-/// Fails at 56ecf8e5: `CliStore` does not exist. The command itself stops
-/// with that record on this `Err` and prints no standing; a store fault
-/// cannot be induced under a running `cyphr gossip import` from outside, so
-/// the contract is pinned here, at the adapter the command runs over.
 #[tokio::test]
 async fn a_failed_store_write_is_an_error_and_notes_no_cutoff() {
     let g = kp();

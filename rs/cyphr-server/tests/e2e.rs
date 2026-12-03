@@ -63,7 +63,7 @@ async fn tip_after_bootstrap() {
         .expect("tip exists");
     assert_eq!(
         tip["cr"].as_str().expect("tip payload carries cr"),
-        engine_tip.cr,
+        engine_tip.cr.as_deref().expect("the engine's tip has a cr"),
         "tip payload's cr must match the engine's TipState.cr exactly ([envelope-r-cr])"
     );
 }
@@ -593,7 +593,7 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
 // Unlike every test above (which bootstraps via the engine's explicit-genesis
 // API and only exercises HTTP for reads/error paths), this drives a brand new principal's
 // first-ever commit through the real `POST /push` path end to end, including `resolve_genesis`'s
-// genesis=None auto-detection (`rs/cyphr-storage/src/engine/mod.rs`).
+// genesis=None auto-detection .
 
 /// A brand new principal's first-ever push -- its genesis commit (SPEC
 /// 5.1), in which the genesis key creates itself and a second key, then

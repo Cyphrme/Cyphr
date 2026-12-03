@@ -5,7 +5,7 @@
 //!
 //! The engine does not own storage or indexing logic — it orchestrates
 //! both to serve assembled responses. This is the layer that the HTTP
-//! server (Phase 4) programs against.
+//! server programs against.
 //!
 //! ## Read Path
 //!
@@ -409,7 +409,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// through 1) of the filesystem `source` reads free
     /// ([`EngineError::StorageFull`]). The source is read now and again every
     /// `every_writes` writes, so the store can overshoot the floor by what
-    /// the writes between reads add. A fixed ceiling
+    /// the blobs written between reads add (the index and logs beside them are
+    /// not counted). A fixed ceiling
     /// ([`Self::with_storage_ceiling`]) overrides it, whichever is set first.
     #[must_use]
     pub fn with_free_space_floor(
@@ -467,14 +468,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[cfg(any(test, feature = "test-utils"))]
     pub fn set_storage_ceiling(&mut self, ceiling: Option<u64>) {
         self.ceiling.set_fixed(ceiling);
-    }
-
-    /// How many action bundles the engine holds in memory: none, since
-    /// data actions are read from storage, so this stays 0 whatever has
-    /// been accepted.
-    #[cfg(any(test, feature = "test-utils"))]
-    pub fn action_cache_len(&self) -> usize {
-        0
     }
 
     /// Bytes the blob store holds, as this engine counts them.

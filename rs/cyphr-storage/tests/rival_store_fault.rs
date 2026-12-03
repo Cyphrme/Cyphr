@@ -11,10 +11,6 @@
 //! (`follow_held` -> `held_tip`), the one store read inside the swallowed
 //! calls; the sweep over `n` covers every `get_tip` of the whole write, so
 //! the read inside the trial is among them.
-//!
-//! Red at eefca3e8: `a_store_fault_while_a_rival_is_tried_is_never_swallowed`
-//! fails for the `n` that lands in the trial: the write answers the
-//! protocol's fork refusal, and the rival is not kept.
 
 use std::future::Future;
 use std::sync::Arc;

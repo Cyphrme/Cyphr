@@ -1,4 +1,4 @@
-//! The default storage ceiling is a free-space floor (D2): a write is
+//! The default storage ceiling is a free-space floor: a write is
 //! refused once the store would leave less than 10% of the data
 //! directory's filesystem free; free space is re-read every N stored
 //! writes (default 64); a fixed `max_stored_bytes` overrides it.

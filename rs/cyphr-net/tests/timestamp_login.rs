@@ -1,10 +1,10 @@
 //! SPEC 17.2 Option B at a relying party: a login signed with the
 //! signer's current `now` and no challenge, decided by a freshness window
 //! (`login::in_window`) and a replay cache that expires by the same window.
-//! Challenge-response stays the default (nrd, D7: "I think the more secure
+//! Challenge-response stays the default (nrd: "I think the more secure
 //! option should be the default.").
 //!
-//! Node K3, `RelyingParty` Option B. The relying party pulls its view through
+//! The relying party pulls its view through
 //! a pinned peer, as the rest of the suite does.
 
 mod common;

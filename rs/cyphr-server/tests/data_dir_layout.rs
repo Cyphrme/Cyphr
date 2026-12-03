@@ -1,4 +1,4 @@
-//! Acceptance suite for S2's storage-layering-by-authority regroup
+//! Acceptance suite for the storage-layering-by-authority regroup
 //! (`docs/adr/0002-storage-layering-by-authority.md`).
 //!
 //! The proposal (`docs/proposals/storage-layering.md`) and the ADR ask one
@@ -26,11 +26,11 @@
 //!   reconstructibility is not the authority test (ADR-0002 Decision 3, 6) -- attestation is. A
 //!   test that only checked "does `rm -rf index/` + rebuild recover the same answers?" would still
 //!   pass even if the commit tree's bytes physically lived inside `index/`, because replay from the
-//!   blob store reconstructs the EML tree regardless of where its keyspaces currently sit (see the
-//!   S1 baseline, `cyphr-storage/tests/eml_keyspace_recovery.rs`). This test checks placement
-//!   directly instead: it opens the two physical fjall databases by path and asserts which one
-//!   actually holds the keyspaces, so a commit tree filed under the disposable half fails here even
-//!   though it would still "recover" under the other test.
+//!   blob store reconstructs the EML tree regardless of where its keyspaces currently sit (see
+//!   `cyphr-storage/tests/eml_keyspace_recovery.rs`). This test checks placement directly instead:
+//!   it opens the two physical fjall databases by path and asserts which one actually holds the
+//!   keyspaces, so a commit tree filed under the disposable half fails here even though it would
+//!   still "recover" under the other test.
 //! - [`index_deletion_and_rebuild_restores_identical_answers`] -- the behavioral promise for the
 //!   side that *is* disposable: deleting `index/` and rebuilding must not be observable from
 //!   outside.
@@ -124,7 +124,7 @@ async fn get_bytes(app: axum::Router, uri: &str) -> (StatusCode, Vec<u8>) {
 }
 
 // ========================================================================
-// Test 1 -- ac-layout / c-layout-exact
+// Test 1 -- layout
 // ========================================================================
 
 /// A fresh keyed boot under `policy = "invite"` must create exactly
@@ -190,7 +190,7 @@ async fn fresh_boot_creates_exact_record_and_index_tree() {
 /// one at `index/` -- checked directly by opening both databases at their
 /// expected final paths and probing keyspace presence, not inferred from
 /// whether the tree can be reconstructed (it always can: see the module
-/// doc's trap explanation and the S1 baseline,
+/// doc's trap explanation and
 /// `cyphr-storage/tests/eml_keyspace_recovery.rs`).
 ///
 /// Currently RED: `record/blobs` does not exist yet at all (today's blob
@@ -213,7 +213,7 @@ async fn eml_commit_tree_lives_under_record_blobs_not_index() {
     // Drop every handle onto the physical databases (the engine, the blob
     // store, the indexer, all reachable only through `state`) before
     // reopening them independently below -- fjall databases are exclusive
-    // per open handle, mirroring the S1 baseline's own
+    // per open handle, mirroring `eml_keyspace_recovery.rs`'s own
     // populate-then-drop-then-reopen structure.
     drop(state);
 
@@ -257,7 +257,7 @@ async fn eml_commit_tree_lives_under_record_blobs_not_index() {
 }
 
 // ========================================================================
-// Test 3 -- ac-rebuild / c-index-disposable
+// Test 3 -- the index is disposable
 // ========================================================================
 
 /// `rm -rf <data_dir>/index` followed by a full rebuild must restore
@@ -275,15 +275,13 @@ async fn eml_commit_tree_lives_under_record_blobs_not_index() {
 /// login request body is replayed against both boots and must succeed
 /// both times and authenticate the same principal both times -- which is
 /// the property that would break if `resolve_genesis`/`load_principal`
-/// (both index-served, `routes.rs`/`engine/mod.rs`) failed to recover
+/// (both index-served, `routes.rs`/`engine/`) failed to recover
 /// after the index rebuild.
 ///
-/// This is `index/`'s literal, top-level path unchanged by this node
-/// (ADR-0002 Decision 1: `index/` is regrouped, not moved -- `rm -rf
-/// data/index` stays correct, `docs/guides/operating-a-server.md:327-333`),
-/// so unlike Tests 1-2 this property does not depend on the record/
-/// regroup landing first; it independently pins the disposability
-/// guarantee this node's rewiring must not regress.
+/// This is `index/`'s literal, top-level path (ADR-0002 Decision 1: `index/`
+/// is regrouped, not moved -- `rm -rf data/index` stays correct, see
+/// `docs/guides/operating-a-server.md`). It pins the disposability
+/// guarantee independently of the record/ regrouping.
 #[tokio::test]
 async fn index_deletion_and_rebuild_restores_identical_answers() {
     const AUDIENCE: &str = "cyphr.me";
@@ -370,7 +368,7 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
     let index_path = data_dir.join("index");
     assert!(
         index_path.exists(),
-        "index/ must exist before deletion, or this test is not exercising c-index-disposable"
+        "index/ must exist before deletion, or this test is not exercising the deletion"
     );
     std::fs::remove_dir_all(&index_path).expect("remove index directory");
 

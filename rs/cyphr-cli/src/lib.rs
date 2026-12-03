@@ -965,8 +965,8 @@ pub(crate) fn labelled_digest(
 ) -> std::result::Result<cyphr::state::TaggedDigest, String> {
     if !typed.contains(':') {
         return Err(format!(
-            "`{typed}` is not labelled: write it as `ALG:digest`, naming the hash algorithm (for \
-             example `SHA-256:{typed}`)"
+            "`{typed}` is not labelled: write it as `ALG:{typed}`, where ALG names the hash \
+             algorithm"
         ));
     }
     typed

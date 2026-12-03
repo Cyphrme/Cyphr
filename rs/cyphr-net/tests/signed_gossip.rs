@@ -1,10 +1,10 @@
 //! Gossip is signed: a peer's answer is acted on only when it is a signed
 //! statement verified against the pinned principal, and an answer that
 //! does not verify refuses that peer for the round. There is no unsigned
-//! path and no "answered, unsigned" verdict (nrd, Q3: "gossip should rely
+//! path and no "answered, unsigned" verdict (nrd: "gossip should rely
 //! on signed messages").
 //!
-//! Node K3, "Gossip is signed". The peers here serve a real chain and say
+//! The peers here serve a real chain and say
 //! nothing the chain does not already prove, so the only thing wrong with
 //! them is that their statement of their own heads is not signed. Each is
 //! pinned over a signed front, which then withholds its signature.

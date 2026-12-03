@@ -88,7 +88,7 @@ fn state_on_disk(dir: &std::path::Path, ceiling: Option<u64>, free: u64) -> Arc<
     Arc::new(AppState::new_with_free_space(config, Arc::new(Disk { free })).expect("state"))
 }
 
-/// Claim (D2): a server on default config refuses a push that would leave
+/// Claim: a server on default config refuses a push that would leave
 /// under 10% of the filesystem free, `507` with nothing stored, and takes
 /// the same push with room to spare. Turns red while the server default
 /// sets no ceiling.
@@ -113,7 +113,7 @@ async fn a_default_server_refuses_a_push_into_less_than_ten_percent_free() {
     assert_eq!(status, StatusCode::CREATED, "{json:?}");
 }
 
-/// Claim (D2): an explicit `max_stored_bytes` overrides the default: a
+/// Claim: an explicit `max_stored_bytes` overrides the default: a
 /// generous figure accepts on a nearly full disk. Turns red if the floor
 /// outranks the operator's figure.
 #[tokio::test]

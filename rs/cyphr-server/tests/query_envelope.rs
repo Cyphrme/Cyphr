@@ -1,9 +1,6 @@
 //! A query string that does not parse is refused with the JSON envelope like
-//! every other refusal, not with axum's plain-text rejection (F21): `AppQuery`
+//! every other refusal, not with axum's plain-text rejection: `AppQuery`
 //! in place of the bare `Query<..>` on each route that takes one.
-//!
-//! Red at 34c5bb67: each route answers 400 with a plain-text body, which is
-//! not an envelope.
 
 use axum::http::StatusCode;
 use cyphr_server::build_router;

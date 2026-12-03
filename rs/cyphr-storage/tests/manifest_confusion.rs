@@ -12,8 +12,8 @@
 //! - the transaction path (`ingest_commit`'s blobs). The server's witness sync (`sync.rs`) calls
 //!   this same `submit_commit`, so this test is also its test; a separate witness-sync test would
 //!   re-run the identical engine code.
-//! - the action-only path (`engine/mod.rs`, "Action-only bundle"), which stores blobs raw with no
-//!   manifest at all.
+//! - the action-only path (`engine/ingest.rs`, "Action-only bundle"), which stores blobs raw with
+//!   no manifest at all.
 //!
 //! Fix-agnostic: each red test accepts `Ok` or `Err` from the crafted
 //! submit and runs the rebuild and the index assertions either way, so it
@@ -1463,7 +1463,7 @@ mod replay {
         .unwrap()
     }
 
-    /// F-A: the attacker replays the victim's signed `key/create(golden)`
+    /// The attacker replays the victim's signed `key/create(golden)`
     /// in its own commit first; the victim then pushes the same coz in its
     /// own commit.
     pub async fn replay_transaction<B: BlobStore, I: Indexer + IndexerWrite>(
@@ -1638,7 +1638,7 @@ mod replay {
         StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new())
     }
 
-    /// F-A claim: a coz someone else replayed first does not block the
+    /// A coz someone else replayed first does not block the
     /// victim, and the replayed coz resolves to both principals.
     pub async fn assert_victim_not_blocked<B: BlobStore, I: Indexer + IndexerWrite>(
         e: &StorageEngine<B, I>,
@@ -1664,7 +1664,7 @@ mod replay {
         );
     }
 
-    /// Backs F-A (see `assert_victim_not_blocked`) on the durable backend, the
+    /// Backs the same claim (see `assert_victim_not_blocked`) on the durable backend, the
     /// only backend the server runs.
     #[tokio::test]
     async fn replay_victim_transaction_does_not_block_victim_fjall() {
@@ -1813,7 +1813,7 @@ mod replay {
                     Some(&c.pr),
                     c.sr.as_ref(),
                     c.ar.as_ref(),
-                    Some(&c.cr),
+                    c.cr.as_ref(),
                 ]
                 .into_iter()
                 .flatten()

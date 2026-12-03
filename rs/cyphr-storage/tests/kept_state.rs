@@ -332,7 +332,7 @@ async fn replayed_by_next_write(e: &Engine, n: usize) -> u64 {
 /// kept state checks only the extension. Red with `with_kept_states(0)`
 /// (every write replays: 8 and 40), green with the default.
 #[tokio::test]
-async fn u3_a_write_replays_a_bounded_number_of_commits() {
+async fn a_write_replays_a_bounded_number_of_commits() {
     let (e, _dir) = engine(128, false);
     let short = replayed_by_next_write(&e, 8).await;
     let (e, _dir) = engine(128, false);
@@ -514,7 +514,7 @@ proptest! {
     /// (the engine's shadow check, on, replays cold at every use and fails the
     /// write on a difference).
     #[test]
-    fn u3_the_kept_path_equals_the_replay(ops in ops()) {
+    fn the_kept_path_equals_the_replay(ops in ops()) {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -527,7 +527,7 @@ proptest! {
 /// next write replay. A reused commit and a damaged signature are refused
 /// and the next honest write is still served from the kept state.
 #[tokio::test]
-async fn u3_a_refusal_costs_the_kept_state_nothing() {
+async fn a_refusal_costs_the_kept_state_nothing() {
     let (e, _dir) = engine(8, false);
     let mut w = history(&e, 3).await;
     let (hits, misses) = (e.kept_hits(), e.kept_misses());
@@ -750,7 +750,7 @@ async fn a_strangers_key_buys_no_read_of_a_victims_history() {
 /// commits than the state. `Principal::resume` is the core's one check of
 /// it; the engine falls back to the replay on the refusal.
 #[tokio::test]
-async fn u3_resume_refuses_a_log_that_is_not_the_states() {
+async fn resume_refuses_a_log_that_is_not_the_states() {
     use cyphr_storage::engine::LogFactory;
 
     let (e, logs, _dir) = engine_with_logs(8, false);
@@ -775,7 +775,7 @@ async fn u3_resume_refuses_a_log_that_is_not_the_states() {
 /// logs) a kept state could never resume, so the engine keeps none rather
 /// than copy every principal's state at every write for nothing.
 #[tokio::test]
-async fn u3_an_engine_over_in_memory_logs_keeps_nothing() {
+async fn an_engine_over_in_memory_logs_keeps_nothing() {
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     let mut w = World::new().await;
     for bundle in [w.last(), {
@@ -804,14 +804,14 @@ fn action_blob(k: &Kp, now: i64) -> Vec<u8> {
     .expect("blob")
 }
 
-/// U3 merge-gate case, SPEC 6.2/6.5: a held action signed by `key_a` at
+/// SPEC 6.2/6.5: a held action signed by `key_a` at
 /// T+100, then a commit dated T+50 that deletes `key_a`. A replay judges
 /// the action against the whole key timeline and leaves it out of DT; a
 /// state kept after the action must not answer otherwise. The principal
 /// with the held action is kept; the shadow check fails the second write
 /// if the kept state and the replay disagree on the action.
 #[tokio::test]
-async fn u3_a_held_action_then_a_commit_that_removes_its_signer_before_it() {
+async fn a_held_action_then_a_commit_that_removes_its_signer_before_it() {
     let (e, _dir) = engine(8, true);
     let mut w = history(&e, 2).await;
     let action = WireBundle::actions(vec![action_blob(&kp("key_a"), NOW + 100)]);
@@ -872,7 +872,7 @@ async fn a_held_action_sent_again_after_its_signer_was_retired_is_a_no_op() {
 /// U3, the cost of an action: an action-only write steps the kept state
 /// instead of invalidating it, so the writes around it replay nothing.
 #[tokio::test]
-async fn u3_an_action_only_write_is_served_from_the_kept_state() {
+async fn an_action_only_write_is_served_from_the_kept_state() {
     let (e, _dir) = engine(8, false);
     let mut w = history(&e, 3).await;
     let (hits, misses, replayed) = (e.kept_hits(), e.kept_misses(), e.commits_replayed());
@@ -898,7 +898,7 @@ async fn u3_an_action_only_write_is_served_from_the_kept_state() {
 /// signatures once, not once to stage it and again to hold it. A count of
 /// checks: the verdicts are the same either way, so no scenario can tell.
 #[tokio::test]
-async fn u3_an_action_only_write_verifies_each_signature_once() {
+async fn an_action_only_write_verifies_each_signature_once() {
     let (e, _dir) = engine(8, false);
     let w = history(&e, 2).await;
     let actions = WireBundle::actions(vec![
@@ -915,7 +915,7 @@ async fn u3_an_action_only_write_verifies_each_signature_once() {
 /// an action and is refused (a damaged signature) leaves the kept state
 /// as it was, and the next honest write is served from it.
 #[tokio::test]
-async fn u3_a_refused_bundle_carrying_an_action_costs_no_replay() {
+async fn a_refused_bundle_carrying_an_action_costs_no_replay() {
     let (e, _dir) = engine(8, false);
     let mut w = history(&e, 3).await;
     let (next, mut bundle) = w.toggle("alice", NOW + 100).await.expect("toggle");

@@ -1,10 +1,7 @@
 //! The server finds its own principal by asking the key index which principal
-//! holds its signing key, not by reading a sidecar (D3). A restart after
+//! holds its signing key, not by reading a sidecar. A restart after
 //! `rotate-key` keeps the same server genesis, and no `server-principal.json`
 //! exists on disk, before or after.
-//!
-//! Red at 34c5bb67: `record/server-principal.json` is written on the first
-//! keyed boot and a boot without it is refused.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};

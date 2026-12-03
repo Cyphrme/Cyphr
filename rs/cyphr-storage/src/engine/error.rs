@@ -96,8 +96,8 @@ pub enum EngineError {
     /// refused and nothing of it stored. `free` is as last read, so it may
     /// lag the disk by up to the re-read interval.
     #[error(
-        "storage is below its free-space floor: {free} bytes free, the floor is {line}, and this \
-         write adds {incoming}"
+        "this write would leave storage below its free-space floor: {free} bytes free, the floor \
+         is {line}, and this write adds {incoming}"
     )]
     FreeSpaceFloor {
         /// Free bytes on the filesystem, as last read.

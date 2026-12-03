@@ -57,9 +57,9 @@ pub fn request(
     pay_map.insert("pg".into(), Value::String(identity.to_string()));
     pay_map.insert("tmb".into(), Value::String(tmb.clone()));
     pay_map.insert("typ".into(), Value::String(pairing_typ(&cli.authority)));
-    pay_map.sort_keys();
-    let pay = serde_json::to_value(&pay_map)?;
-    let (sig, _czd) = sign_pay(&signer, &serde_json::to_vec(&pay)?)?;
+    let mut pay = serde_json::to_value(&pay_map)?;
+    let pay_bytes = cyphr::replay::canonical_pay(&mut pay)?;
+    let (sig, _czd) = sign_pay(&signer, &pay_bytes)?;
     let envelope = serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),

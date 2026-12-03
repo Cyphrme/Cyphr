@@ -1,5 +1,5 @@
 //! Server gossip pins each configured URL through `cyphr_net::gossip::pin`
-//! and refuses a peer it cannot pin for the round (FIX-FRAME 2.5, test 3):
+//! and refuses a peer it cannot pin for the round:
 //! a URL whose `/server` changes principal is `IdentityChanged`, a peer
 //! serving a chain shorter than the one pinned is `RolledBack`. Each refusal
 //! is logged at error level naming the URL, and nothing is ingested from the
@@ -9,10 +9,6 @@
 //! net crate's signed identity over an honest mirror), reached at one URL
 //! that a test re-points; the verifier is a server run by its own gossip
 //! timer, configured as `serve --gossip-peer URL` is.
-//!
-//! Red at 56ecf8e5: `cyphr-server` does not build there. Built, today's
-//! gossip does not pin: it would ingest `c1` from the new principal and from
-//! the rolled-back chain, and log nothing at error level.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};

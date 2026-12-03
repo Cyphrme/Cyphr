@@ -410,7 +410,7 @@ fn index_one(state: &mut MemoryState, commit: &IndexableCommit) -> Result<(), In
     let primary_pr = primary.pr.to_string();
     let primary_sr = commit.srs.first().map(ToString::to_string);
     let primary_ar = commit.ars.first().map(ToString::to_string);
-    let primary_cr = primary.cr.map_or_else(String::new, ToString::to_string);
+    let primary_cr = primary.cr.map(ToString::to_string);
 
     // Build CommitRef.
     let commit_ref = CommitRef {

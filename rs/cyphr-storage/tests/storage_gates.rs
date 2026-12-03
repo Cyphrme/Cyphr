@@ -1,17 +1,10 @@
-//! Source gate of node S: no function under `engine/` is longer than the
+//! Source gate: no function under `engine/` is longer than the
 //! gate's limit. The greps that sat beside it are rules of
 //! `scripts/one-rule-gate`; this one stays a cargo test because it is a
 //! brace-aware scanner with its own self-test, and a shell copy would be a
 //! second, worse one.
 //!
-//! Red at eefca3e8 on `submit_commit_with` and `rebuild_pass_on`, each
-//! several hundred lines; widened to every file under `engine/`, red at
-//! bfba830a on `submit_resync` (254 lines) and `retain_pair` (139).
-//!
-//! `MAX_FN_LINES` is a placeholder. The frame names no number ("the
-//! length the lead-maintainer's gate sets"); the lead-maintainer sets it
-//! here before the gate is final. It is well below the two functions D11
-//! splits, so the red result does not depend on the choice.
+//! `MAX_FN_LINES` is the lead-maintainer's limit.
 
 use std::path::{Path, PathBuf};
 

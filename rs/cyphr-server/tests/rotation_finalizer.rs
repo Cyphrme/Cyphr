@@ -9,9 +9,6 @@
 //! which is what a restart and a following client both judge. Two
 //! rotations in a row, so the closing signer is read where the retired key
 //! is itself a rotated-in one.
-//!
-//! Red while `rotate` finalizes with the key it replaces
-//! (`auth/principal.rs`, `finalize_with_software` over the current key).
 
 mod common;
 

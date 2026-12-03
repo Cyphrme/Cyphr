@@ -1,6 +1,6 @@
 [package]
 categories             = ["web-programming::http-server", "cryptography"]
-description            = "Cyphr Protocol authority server (MSS API)"
+description            = "Cyphr Protocol server (MSS API)"
 documentation          = "https://docs.rs/cyphr-server"
 edition.workspace      = true
 homepage.workspace     = true

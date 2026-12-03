@@ -133,7 +133,7 @@ the private `Signing` enum in `rs/cyphr-server/src/lib.rs`, with three
 states: `Keyless`, `Keyed` (a key, no principal yet) and `Attestor` (a key
 and the principal established from it). The identity is set from
 `config.signing_key_path` at construction; the principal is set later,
-only inside `serve`, by bootstrapping against the engine -- a
+only inside `serve` (or the offline `rotate` command), by bootstrapping against the engine -- a
 keyed-but-not-yet-bootstrapped process is possible whenever the router is
 built directly rather than through `serve()` (every integration test in
 this crate does exactly that). Both are read through accessors

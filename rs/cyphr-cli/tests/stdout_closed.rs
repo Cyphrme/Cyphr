@@ -1,8 +1,5 @@
 //! A command whose stdout reader has gone (`cyphr inspect ... | head -1`)
-//! ends cleanly: exit 0, no panic message (F1).
-//!
-//! Red at 34c5bb67: `println!` panics on the broken pipe and the process
-//! exits 101.
+//! ends cleanly: exit 0, no panic message.
 
 mod common;
 

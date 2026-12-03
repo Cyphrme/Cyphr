@@ -1,11 +1,7 @@
-//! A spent invite is the engine's record (Q5): admission opens no database of
+//! A spent invite is the engine's record: admission opens no database of
 //! its own and keeps no latch. A token spent once stays spent across a
 //! restart and across an index rebuild, and no `record/admission/` directory
 //! exists.
-//!
-//! Red at 34c5bb67: admission opens `SpentSet` under `record/admission/`, so
-//! that directory exists after the first admission. (The refusals after a
-//! restart and a rebuild already hold, and stay as the controls.)
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;

@@ -1,4 +1,4 @@
-//! F40 investigation: does a genuinely fresh explicit multi-key genesis
+//! A genuinely fresh explicit multi-key genesis
 //! (2+ keys, zero prior commits), signed and submitted through the real
 //! production path, accept a second commit on top of it?
 //!
@@ -76,7 +76,7 @@ fn commit_tx_raw_blob(commit: &cyphr::commit::Commit, n: usize) -> Vec<u8> {
     serde_json::to_vec(raw).expect("serialize raw coz json")
 }
 
-/// F40: an established multi-key genesis accepts a second commit through
+/// An established multi-key genesis accepts a second commit through
 /// `submit_commit` on a *durable* fjall database (shared across both calls
 /// in-process, as `multitenancy.rs` wires it). `load_principal`'s replay of
 /// commit #1 during the second call hits fjall's `already_durable` branch
@@ -249,6 +249,6 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
         .await
         .expect(
             "a second commit signed on top of a fresh multi-key established genesis must submit \
-             without a state-root mismatch (F40), through a durable backend",
+             without a state-root mismatch, through a durable backend",
         );
 }

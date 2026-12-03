@@ -1,12 +1,11 @@
-//! Ingest crash-window closure at engine open (GitHub issue #31, ruling
-//! D2: heal at open, no cross-domain atomic batching).
+//! Ingest crash-window closure at engine open (GitHub issue #31: heal at
+//! open, no cross-domain atomic batching).
 //!
 //! `StorageEngine::store_blobs_and_manifest` durably writes a
 //! `CommitManifest` blob before `ingest_commit`'s subsequent
 //! `indexer.index_commit` call. A process crash between those two writes
 //! leaves a manifest durably stored with no index entry -- recoverable by
-//! `StorageEngine::rebuild_index_from_manifests` (see
-//! `rs/cyphr-storage/src/engine/mod.rs:429-489`), but only if something
+//! `StorageEngine::rebuild_index_from_manifests`, but only if something
 //! actually calls it. This file proves that call now happens
 //! automatically the next time the engine is opened, per
 //! docs/specs/storage-engine.md's [recovery-reindex] clause -- no caller
@@ -25,12 +24,12 @@ use cyphr_storage::blob::{Blake3Hash, BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::{IndexableCommit, IndexableCoz, MemoryIndexer};
 
-/// Mirrors the private `COMMIT_MANIFEST_KIND` constant at
-/// `rs/cyphr-storage/src/engine/mod.rs:116`.
+/// Mirrors the private `COMMIT_MANIFEST_KIND` constant in
+/// `rs/cyphr-storage/src/engine/records.rs`.
 const COMMIT_MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v1";
 
-/// Mirrors the private `CommitManifest` struct at
-/// `rs/cyphr-storage/src/engine/mod.rs:129` -- only the JSON shape needs
+/// Mirrors the private `CommitManifest` struct in
+/// `rs/cyphr-storage/src/engine/records.rs` -- only the JSON shape needs
 /// to match, so this crate doesn't need access to the real type.
 #[derive(serde::Serialize)]
 struct RawManifest<'a> {
@@ -117,7 +116,7 @@ async fn write_orphan_manifest(blob_store: &MemoryBlobStore, commit: &IndexableC
     blob_store.put(&bytes).await.expect("manifest put");
 }
 
-/// ac-crash-heals-at-open / c-red-first-crash: a manifest left with no
+/// A manifest left with no
 /// index entry (simulated crash) must serve a fully-healed index after a
 /// plain engine open -- construct, then first use -- with no explicit
 /// `rebuild_index_from_manifests()` call anywhere in this test.
@@ -145,7 +144,7 @@ async fn crash_heals_at_plain_engine_open() {
     assert_eq!(tip.pr, commit.prs[0].to_string());
 }
 
-/// ac-heal-idempotent / c-idempotent-heal: independent opens of the same
+/// Independent opens of the same
 /// crashed store must converge to the identical healed result, and
 /// repeated reads against an already-healed instance must not
 /// double-index or otherwise mutate the tip.

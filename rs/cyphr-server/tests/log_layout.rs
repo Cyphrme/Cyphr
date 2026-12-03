@@ -64,8 +64,7 @@ fn record_keyspaces(data_dir: &Path) -> Vec<String> {
 
 /// Behaviour: the keyspace set of the record database does not depend on
 /// how many principals it holds, from none (so a first push of a
-/// never-seen principal creates none) to several. Red at base: three
-/// keyspaces per principal.
+/// never-seen principal creates none) to several: not one set of keyspaces per principal.
 #[tokio::test]
 async fn record_keyspace_set_is_fixed_across_principal_counts() {
     let mut sets = Vec::new();

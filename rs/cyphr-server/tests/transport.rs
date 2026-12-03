@@ -489,7 +489,7 @@ async fn responder_signing_with_a_retired_key_is_refused() {
 }
 
 /// Claim: every format a client reads back carries a checked version, over
-/// the transport too (N13). A peer serving envelope `v=99` inside an
+/// the transport too. A peer serving envelope `v=99` inside an
 /// authenticated Noise session makes the client fail closed with the typed
 /// `UnsupportedVersion`, handing back nothing to apply.
 ///

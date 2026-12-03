@@ -1,6 +1,6 @@
 //! # Cyphr Server
 //!
-//! Authority server for the Cyphr Protocol, exposing the MSS API
+//! Server for the Cyphr Protocol, exposing the MSS API
 //! over HTTP.
 //!
 //! The server is structured as a library + binary crate:

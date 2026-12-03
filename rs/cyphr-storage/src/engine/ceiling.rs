@@ -7,8 +7,10 @@
 //!
 //! The floor reads the filesystem once when set and again every so many
 //! writes, not on every write. Between reads the figure held is stale, so
-//! the store may overshoot the floor by what those writes add together;
-//! the interval times the largest write bounds it.
+//! the store may overshoot the floor by what those writes add together. The
+//! interval times the largest write bounds the blob bytes admitted between
+//! reads; the log, tree records and index grow beside the blobs and are not
+//! counted, so the real growth is larger by that write amplification.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,7 +22,8 @@ use super::EngineError;
 pub const DEFAULT_MIN_FREE_FRACTION: f64 = 0.10;
 
 /// How many writes pass between reads of the filesystem by default. With
-/// pushes capped at 2 MiB the overshoot past the floor is at most 128 MiB.
+/// pushes capped at 2 MiB, at most 128 MiB of blobs are admitted between
+/// reads; the index and logs written beside them are not counted.
 pub const DEFAULT_RECHECK_EVERY_WRITES: u32 = 64;
 
 /// The figure of a floor not yet read, or whose read failed.
@@ -51,6 +54,7 @@ pub struct FixedSpace(pub FreeSpace);
 
 impl FixedSpace {
     /// A disk with room to spare: 1 TiB, half of it free.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn roomy() -> Self {
         Self(FreeSpace {
             total: 1 << 40,

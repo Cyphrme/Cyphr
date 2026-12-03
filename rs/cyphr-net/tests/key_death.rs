@@ -3,8 +3,8 @@
 //! login by that key is refused. A green guard over the record's
 //! no-`now` key check that the revoke-cutoff work must not loosen.
 //!
-//! Node K3, "Revoke cutoff"; the login is the challenge flow's, whose
-//! `now` the relying party does not window. These pull through a pinned
+//! The login is the challenge flow's, whose `now` the relying party does
+//! not window. These pull through a pinned
 //! peer like the rest of the suite.
 
 mod common;

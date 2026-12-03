@@ -1,7 +1,5 @@
 //! `cyphr-server key generate --out <path>` writes a signing key the server
-//! starts with, mode 0600, and refuses to overwrite (D13b).
-//!
-//! Red at 34c5bb67: there is no `key` subcommand.
+//! starts with, mode 0600, and refuses to overwrite.
 
 mod common;
 

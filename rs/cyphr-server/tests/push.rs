@@ -29,9 +29,9 @@ fn non_canonical_principal_id() -> PrincipalGenesis {
 /// never durably accept the commit AND ALSO report the write as failed.
 /// Today it does both: `POST /push` returns `500`
 /// ("commit receipt signing unavailable") from
-/// `rs/cyphr-server/src/routes.rs:553`-561 AFTER
-/// `state.engine.submit_commit` (line 497, earlier in the same handler)
-/// has already landed the write durably.
+/// the `push` handler in `rs/cyphr-server/src/routes.rs` AFTER
+/// `state.engine.submit_commit`, earlier in the same handler, has already
+/// landed the write durably.
 ///
 /// Bound two ways, independent of which of #168's two sanctioned fixes
 /// lands (refuse pre-commit, or make post-commit receipt formatting
