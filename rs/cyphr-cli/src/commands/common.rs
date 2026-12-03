@@ -498,6 +498,11 @@ pub fn generate_key(
     Ok((info.tmb, key))
 }
 
+/// A czd named outside a coz, labelled with the hash it is in (`ALG:digest`).
+pub fn labelled_czd(alg: cyphr::HashAlg, czd: &coz::Czd) -> crate::Result<String> {
+    Ok(cyphr::state::TaggedDigest::new(alg, czd.as_bytes().to_vec())?.to_string())
+}
+
 /// Sign the pay `pay_bytes` as it stands through `signer`, as
 /// `coz::sign_json` does with raw key bytes: the signature over the pay's
 /// canonical hash, and the czd of the signed coz.

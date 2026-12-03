@@ -154,9 +154,13 @@ fn thumbprints(v: &Value, into: &mut Vec<String>) {
             for (name, value) in map {
                 match (name.as_str(), value) {
                     (
-                        "tmb" | "signer" | "pr" | "pg" | "kr" | "ar" | "tip" | "computed_pr",
+                        "tmb" | "signer" | "pr" | "pg" | "kr" | "ar" | "tip" | "computed_pr"
+                        | "czd",
                         Value::String(s),
                     ) => into.push(s.clone()),
+                    // A signed coz is the wire object itself: its pay names
+                    // its key bare, as the signed bytes do.
+                    ("coz", _) => {},
                     ("anchor", Value::Object(a)) => {
                         into.extend(a.get("value").and_then(Value::as_str).map(str::to_owned));
                     },
@@ -220,6 +224,7 @@ fn table_thumbprints(user: &User, args: &[&str]) -> Vec<String> {
                 "tip: ",
                 "anchor: ",
                 "Identity: ",
+                "Signed data action ",
             ]
             .iter()
             .find_map(|p| t.strip_prefix(p))
@@ -405,4 +410,36 @@ fn a_bare_thumbprint_is_refused_with_the_labelled_form() {
     assert_eq!(a.commit_count(&id), before, "a refusal commits nothing");
     let ok = a.run(&["key", "add", &ident, &format!("--signer={id}")]);
     assert!(ok.ok, "labelled is accepted: {}", ok.stderr);
+}
+
+/// Claim: the czd `data action` prints (JSON and table) and `tx list` prints
+/// is `ALG:digest`, in the hash of the signing key's algorithm, for each
+/// algorithm a key can have.
+///
+/// Turns red on a bare czd (today: `data action`, `tx list`) or on a
+/// command that prints none.
+#[test]
+fn every_czd_the_cli_prints_is_alg_colon_digest() {
+    for algo in ["ES256", "ES384", "Ed25519"] {
+        let a = User::new();
+        let id = a.new_identity_alg(algo);
+        let (ident, signer) = (format!("--identity={id}"), format!("--signer={id}"));
+        let commands: [&[&str]; 2] = [
+            &["data", "action", &ident, &signer, "--msg=hello"],
+            &["tx", "list", &ident],
+        ];
+        for args in commands {
+            let mut found = Vec::new();
+            thumbprints(&a.setup(args), &mut found);
+            assert!(!found.is_empty(), "{algo} {args:?} printed no hash");
+            found
+                .iter()
+                .for_each(|t| parses_as_labelled(t, &format!("{algo} {args:?}")));
+        }
+        let table = table_thumbprints(&a, &["data", "action", &ident, &signer, "--msg=again"]);
+        assert!(!table.is_empty(), "{algo} table data action printed no czd");
+        table
+            .iter()
+            .for_each(|t| parses_as_labelled(t, &format!("{algo} table data action")));
+    }
 }

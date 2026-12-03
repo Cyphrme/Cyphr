@@ -20,7 +20,7 @@ use std::time::Duration;
 use cyphr_net::transport::NoiseConnector;
 
 use crate::capability::Capability;
-use crate::cli::{self, Device, field};
+use crate::cli::{self, Device, czd_field, field};
 use crate::harness::Harness;
 
 #[derive(Debug, thiserror::Error)]
@@ -1055,7 +1055,7 @@ impl Client<'_> {
                 &format!("--msg={msg}"),
             ])
             .await?;
-        field(&v, "czd")
+        czd_field(&v, "czd")
     }
 
     /// Pull the peers' latest state for `p` into this device's local view
@@ -1146,7 +1146,7 @@ impl Client<'_> {
             .map(Vec::as_slice)
             .unwrap_or_default()
             .iter()
-            .map(|r| field(r, "czd"))
+            .map(|r| czd_field(r, "czd"))
             .collect::<ActionResult<Vec<_>>>()?;
         let discarded = v["discarded"]
             .as_array()

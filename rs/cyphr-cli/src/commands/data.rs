@@ -50,6 +50,8 @@ pub(super) struct Signed {
     pay_bytes: Vec<u8>,
     sig: Vec<u8>,
     czd: coz::Czd,
+    /// The hash the czd is in: the signing key's.
+    hash_alg: cyphr::HashAlg,
 }
 
 impl Signed {
@@ -72,7 +74,9 @@ pub(super) fn sign(
     }
     let pay_bytes = serde_json::to_vec(&fields)?;
     let (sig, czd) = super::common::sign_pay(signer, &pay_bytes)?;
+    let hash_alg = cyphr::state::hash_alg_from_str(signer.alg())?;
     Ok(Signed {
+        hash_alg,
         pay: fields,
         pay_bytes,
         sig,
@@ -121,7 +125,7 @@ fn action(
         &signer,
         json!({"msg": msg, "now": now, "typ": format!("{}/comment/create", cli.authority)}),
     )?;
-    let czd = signed.czd.to_b64();
+    let czd = super::common::labelled_czd(signed.hash_alg, &signed.czd)?;
 
     if let Some((store, mut principal)) = recorded {
         block_on(principal.verify_and_record_action(

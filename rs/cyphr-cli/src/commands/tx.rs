@@ -33,7 +33,7 @@ fn list(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                         "kind": tx.kind().to_string(),
                         "signer": labelled_signer(tx)?,
                         "timestamp": tx.now(),
-                        "czd": tx.czd().to_b64(),
+                        "czd": super::common::labelled_czd(tx.hash_alg(), tx.czd())?,
                     }))
                 })
                 .collect::<crate::Result<Vec<serde_json::Value>>>()?;
