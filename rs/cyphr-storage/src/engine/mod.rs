@@ -5,7 +5,7 @@
 //!
 //! The engine does not own storage or indexing logic — it orchestrates
 //! both to serve assembled responses. This is the layer that the HTTP
-//! server (Phase 4) programs against.
+//! server programs against.
 //!
 //! ## Read Path
 //!

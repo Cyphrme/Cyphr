@@ -72,8 +72,8 @@ pub enum AuthError {
     Unversioned,
 }
 
-/// The format version of the signing-key file and the server-principal
-/// sidecar. A file with no `v` predates versions and is v1 (same layout).
+/// The format version of the signing-key file. A file with no `v` predates versions and is v1 (same
+/// layout).
 pub(crate) const FILE_FORMAT_VERSION: u32 = 1;
 
 /// The version a JSON document states: absent means v1.

@@ -608,9 +608,7 @@ impl ServerConfig {
 }
 
 /// The `record/` subtree's directory name (ADR-0002 Decision 1) -- the
-/// single spelling every construction site under `record/` joins onto,
-/// shared with [`crate::auth::principal`] which builds its own sidecar
-/// path from a bare `data_dir` rather than a [`ServerConfig`].
+/// single spelling every construction site under `record/` joins onto.
 pub const RECORD_DIR_NAME: &str = "record";
 
 /// The longest a login session may live: an hour.
