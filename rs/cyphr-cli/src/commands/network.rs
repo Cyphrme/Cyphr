@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::common::{
     RawCommit, block_on, current_timestamp, load_principal_from_engine, local_genesis, open_store,
-    parse_store, raw_chain, store_path, submit_history,
+    parse_or_create_store, parse_store, raw_chain, store_path, submit_history,
 };
 use super::verifier::CliStore;
 use crate::keystore::KeyBackend;
@@ -419,7 +419,7 @@ pub fn fetch(
     peer_url: &str,
     trust_remote: bool,
 ) -> crate::Result<()> {
-    let store = Arc::new(parse_store(cli)?);
+    let store = Arc::new(parse_or_create_store(cli)?);
     let verifier = CliStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
     let principal_id = identity;

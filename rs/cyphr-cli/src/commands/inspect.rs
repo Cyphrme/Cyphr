@@ -2,13 +2,13 @@
 
 use cyphr::{PrincipalGenesis, StateDigest};
 
-use super::common::{CliPrincipal, labelled_key, load_principal_from_engine, parse_store};
+use super::common::{CliPrincipal, labelled_key, load_principal_from_engine, parse_store_for};
 use crate::{Cli, OutputFormat};
 
 /// Run the inspect command.
 pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
-    let store = parse_store(cli)?;
     let keystore = super::common::open_backend(cli)?;
+    let store = parse_store_for(cli, &keystore, identity)?;
     let principal = load_principal_from_engine(&store, &keystore, identity)?;
 
     match cli.format {

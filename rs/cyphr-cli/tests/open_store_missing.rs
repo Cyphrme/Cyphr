@@ -30,8 +30,6 @@ fn tx_list(user: &User, store: &str, id: &str) -> Output {
 /// anything in it. Red when: the open creates `blobs/` and `index/` there.
 /// End to end: real binary.
 #[test]
-#[ignore = "RED(missing-store-is-refused): the CLI's store open creates the directory, so a \
-            mistyped --store becomes an empty store"]
 fn a_read_command_on_a_missing_store_creates_nothing() {
     let user = User::new();
     let id = user.new_identity();

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::common::{
     CliPrincipal, block_on, current_timestamp, get_principal_id_from_principal,
-    load_principal_from_engine, local_genesis, parse_store, save_principal_to_engine,
+    load_principal_from_engine, local_genesis, parse_store_for, save_principal_to_engine,
 };
 use crate::keystore::KeyBackend;
 use crate::net::Peer;
@@ -105,7 +105,7 @@ fn action(
     // is signed, and the genesis commit is made only on the user's `--upgrade`.
     let mut recorded = None;
     if !sign_only {
-        let store = parse_store(cli)?;
+        let store = parse_store_for(cli, &keystore, identity)?;
         let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
         if principal.pg().is_none() {
             if !upgrade {
@@ -181,7 +181,7 @@ fn commit(
     upgrade: bool,
 ) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
-    let store = parse_store(cli)?;
+    let store = parse_store_for(cli, &keystore, identity)?;
     let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
     if principal.pg().is_none() && upgrade {
         super::init::commit_genesis(&mut principal, &keystore, &[], &cli.authority)?;

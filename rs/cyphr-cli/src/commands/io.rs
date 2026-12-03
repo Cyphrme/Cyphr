@@ -8,8 +8,8 @@ use cyphr::PrincipalGenesis;
 use cyphr_storage::{CommitEntry, Genesis, load_principal_from_commits};
 
 use super::common::{
-    block_on, extract_genesis_from_commits, get_commits_from_engine, parse_store,
-    save_principal_to_engine,
+    block_on, extract_genesis_from_commits, get_commits_from_engine, parse_or_create_store,
+    parse_store, save_principal_to_engine,
 };
 use crate::{Cli, Error, OutputFormat};
 
@@ -66,7 +66,7 @@ pub fn export(cli: &Cli, identity: &PrincipalGenesis, output: &Path) -> crate::R
 /// Run the import command.
 pub fn import(cli: &Cli, input: &Path) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
-    let store = parse_store(cli)?;
+    let store = parse_or_create_store(cli)?;
 
     // Read commits from JSONL file
     let file = File::open(input)?;

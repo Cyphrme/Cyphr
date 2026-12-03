@@ -179,8 +179,38 @@ fn entry_key(entry: &cyphr_storage::KeyEntry) -> crate::Result<Key> {
     })
 }
 
-/// Parse the CLI options into a CliStorageEngine.
+/// Open the store the CLI options name, refusing a path that holds none:
+/// for a command that reads or changes an identity that already exists, so
+/// a mistyped `--store` is an error, not a new empty store.
 pub fn parse_store(cli: &crate::Cli) -> crate::Result<CliStorageEngine> {
+    let path = store_path(cli)?;
+    refuse_interrupted_swap(path)?;
+    open_existing_store(path, cli.total_check)
+}
+
+/// Open the store for a command that acts on `identity`, which may be one
+/// the keystore holds and no store yet does (a Level 1 identity lives in
+/// the keystore until its first commit, so that command's first write
+/// makes the store). A missing store is created only for such an identity;
+/// for any other, the identity cannot be resolved without the store, so the
+/// command refuses and creates nothing.
+pub fn parse_store_for(
+    cli: &crate::Cli,
+    keystore: &impl KeyBackend,
+    identity: &PrincipalGenesis,
+) -> crate::Result<CliStorageEngine> {
+    let path = store_path(cli)?;
+    if holds_store(path) || keystore.public(&keystore_name(identity)?).is_ok() {
+        return parse_or_create_store(cli);
+    }
+    refuse_interrupted_swap(path)?;
+    Err(Error::UnresolvableGenesis(identity.to_string()))
+}
+
+/// Open the store the CLI options name, creating it if absent: for a
+/// command whose job is to start a store (`init`, `upgrade`, `import`,
+/// `fetch`, `gossip import`, `pair accept`, the verifier's own store).
+pub fn parse_or_create_store(cli: &crate::Cli) -> crate::Result<CliStorageEngine> {
     let path = store_path(cli)?;
     refuse_interrupted_swap(path)?;
     open_store(path, cli.total_check)
@@ -236,6 +266,25 @@ pub fn store_path(cli: &crate::Cli) -> crate::Result<&std::path::Path> {
                 cli.store
             ))
         })
+}
+
+/// Whether `path` holds a store: the directories `open_store` makes.
+fn holds_store(path: &std::path::Path) -> bool {
+    path.join("blobs").is_dir() || path.join("index").is_dir()
+}
+
+/// Open the store rooted at `path`, refusing a path that holds none.
+pub fn open_existing_store(
+    path: &std::path::Path,
+    total_check: bool,
+) -> crate::Result<CliStorageEngine> {
+    if !holds_store(path) {
+        return Err(Error::InvalidArgument(format!(
+            "{} holds no store; check --store",
+            path.display()
+        )));
+    }
+    open_store(path, total_check)
 }
 
 /// Open (creating if absent) the store rooted at `path`.

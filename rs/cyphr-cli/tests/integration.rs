@@ -470,9 +470,12 @@ fn test_full_workflow() {
     let keystore_list = cli.run_json(&["key", "list"]);
     assert_eq!(keystore_list.as_array().unwrap().len(), 1);
 
-    // 3. Check tx list at genesis (0 cozies)
-    let tx_list = cli.run_json(&["tx", "list", &identity_arg]);
-    assert_eq!(tx_list["transaction_count"], 0);
+    // 3. A read-only command has no store to list before the first write:
+    // it refuses, and creates nothing.
+    let refused = cli
+        .run(&["--format", "json", "tx", "list", &identity_arg])
+        .expect_err("tx list must refuse a store that does not exist yet");
+    assert!(refused.contains("holds no store"), "{refused}");
 
     // 4. Check inspect at genesis
     let inspect = cli.run_json(&["inspect", &identity_arg]);
