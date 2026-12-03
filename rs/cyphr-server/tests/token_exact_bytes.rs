@@ -1,0 +1,52 @@
+//! A bearer token is verified over the pay bytes that were signed and
+//! received, in their written member order, never a key-sorted form.
+
+use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr_server::auth::ServerIdentity;
+use cyphr_server::auth::token::BEARER_TOKEN_TYP;
+
+/// Regression pin: a token whose pay is written out of key order verifies,
+/// and the same pay with two members swapped, not re-signed, does not.
+#[test]
+fn a_token_is_verified_over_the_received_member_order() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("server.key");
+    let kp = coz::Alg::Ed25519.generate_keypair();
+    cyphr_server::auth::create_key_file(&path, &kp).expect("key file");
+    let id = ServerIdentity::load_from_path(&path).expect("identity");
+    let tmb = id
+        .alg()
+        .compute_thumbprint(id.pub_key())
+        .expect("tmb")
+        .to_b64();
+    let pg = format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&[1u8; 32]));
+    let members = [
+        format!(r#""typ":"{BEARER_TOKEN_TYP}""#),
+        r#""perms":["read"]"#.to_string(),
+        format!(r#""pg":"{pg}""#),
+        r#""now":1700000000"#.to_string(),
+        r#""exp":4102444800"#.to_string(),
+        format!(r#""tmb":"{tmb}""#),
+        r#""alg":"Ed25519""#.to_string(),
+    ];
+    let pay = format!("{{{}}}", members.join(","));
+    let (sig, _) = id.sign(pay.as_bytes()).expect("sign");
+    let token = |pay: &str| {
+        format!(
+            r#"{{"pay":{pay},"sig":"{}"}}"#,
+            Base64UrlUnpadded::encode_string(&sig)
+        )
+    };
+    let claims = id
+        .verify_token(&token(&pay), 1_700_000_001)
+        .expect("a token signed in written order verifies");
+    assert_eq!(claims.perms, vec!["read".to_string()]);
+
+    let mut swapped = members.clone();
+    swapped.swap(0, 6);
+    let swapped = format!("{{{}}}", swapped.join(","));
+    assert!(
+        id.verify_token(&token(&swapped), 1_700_000_001).is_err(),
+        "a reordered token verified as the one that was signed"
+    );
+}
