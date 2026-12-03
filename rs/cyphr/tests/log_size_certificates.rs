@@ -106,3 +106,47 @@ async fn only_the_true_sizes_verify_a_stitched_membership() {
     }
     assert_eq!(accepted, vec![(1, n, 3), (2, n, 3)]);
 }
+
+/// The `(true from, stated from)` pairs a thin client accepts: it pins the
+/// root of the log of `from` commits but is told the size `stated`, and the
+/// certificate (built for the true `from`) opens that root as its base. The
+/// stated size ranges over 1..=n.
+async fn accepted_from_sizes(p: &Principal) -> Vec<(usize, usize)> {
+    let n = p.commit_count();
+    let mut accepted = Vec::new();
+    for from in 1..n {
+        let cert = p.prove(n as u64, &extends(p, from)).await.expect("prove");
+        let pr = p.root_at(from as u64).expect("root").pr;
+        for stated in 1..=n {
+            let anchor = Anchor::pin(Root {
+                size: stated as u64,
+                pr: pr.clone(),
+            });
+            if verify(&anchor, &cert, n as u64, &extends(p, stated)).is_ok() {
+                accepted.push((from, stated));
+            }
+        }
+    }
+    accepted
+}
+
+/// An extension is accepted from the true base size and from no other: a
+/// pinned root stated at a size it does not have, whose consistency proof
+/// is the genuine one for the true size, is refused (by the consistency
+/// proof, which binds both sizes; the base has no boundary opening of its own).
+#[tokio::test]
+async fn only_the_true_base_size_verifies_an_extension() {
+    for multi in [false, true] {
+        let p = principal(7, multi).await;
+        let honest: Vec<_> = (1..7).map(|from| (from, from)).collect();
+        assert_eq!(accepted_from_sizes(&p).await, honest, "multi={multi}");
+    }
+}
+
+/// The same across a replace: the extension crosses one stitch.
+#[tokio::test]
+async fn only_the_true_base_size_verifies_an_extension_across_a_replace() {
+    let p = replaced(2, 3).await;
+    let honest: Vec<_> = (1..7).map(|from| (from, from)).collect();
+    assert_eq!(accepted_from_sizes(&p).await, honest);
+}
