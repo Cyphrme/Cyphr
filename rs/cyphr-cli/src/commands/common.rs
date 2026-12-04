@@ -188,28 +188,15 @@ pub fn parse_store(cli: &crate::Cli) -> crate::Result<CliStorageEngine> {
     open_existing_store(path, cli.total_check)
 }
 
-/// Open the store for a command that acts on `identity`, which may be one
-/// the keystore holds and no store yet does (a Level 1 identity lives in
-/// the keystore until its first commit, so that command's first write
-/// makes the store). A missing store is created only for such an identity;
-/// for any other, the identity cannot be resolved without the store, so the
-/// command refuses and creates nothing.
-pub fn parse_store_for(
-    cli: &crate::Cli,
-    keystore: &impl KeyBackend,
-    identity: &PrincipalGenesis,
-) -> crate::Result<CliStorageEngine> {
-    let path = store_path(cli)?;
-    if holds_store(path) || keystore.public(&keystore_name(identity)?).is_ok() {
-        return parse_or_create_store(cli);
-    }
-    refuse_interrupted_swap(path)?;
-    Err(Error::UnresolvableGenesis(identity.to_string()))
+/// Whether the store the CLI options name exists.
+pub fn store_exists(cli: &crate::Cli) -> crate::Result<bool> {
+    Ok(holds_store(store_path(cli)?))
 }
 
 /// Open the store the CLI options name, creating it if absent: for a
-/// command whose job is to start a store (`init`, `upgrade`, `import`,
-/// `fetch`, `gossip import`, `pair accept`, the verifier's own store).
+/// command whose job is to start a store (`init`, `upgrade`, a `--upgrade`
+/// that makes an identity's first commit, `import`, `fetch`, `gossip
+/// import`, `pair accept`, the verifier's own store).
 pub fn parse_or_create_store(cli: &crate::Cli) -> crate::Result<CliStorageEngine> {
     let path = store_path(cli)?;
     refuse_interrupted_swap(path)?;
@@ -360,18 +347,32 @@ pub fn load_principal_from_engine(
         if let Some(at_tip) = engine.at_tip(identity).await? {
             return Ok(at_tip.detach().await?);
         }
-        // `identity` matching a keystore thumbprint directly IS implicit
-        // (single-key) genesis, independent of whether a tip has been
-        // stored yet. A multi-key principal exists only through its
-        // genesis commit (SPEC 5.1), so with no tip there is nothing to
-        // resolve it from.
-        let tmb = keystore_name(identity)?;
-        if keystore.public(&tmb).is_err() {
-            return Err(crate::Error::UnresolvableGenesis(identity.to_string()));
-        }
-        let genesis_key = load_key_from_keystore(keystore, &tmb)?;
-        Ok(cyphr::Principal::implicit(genesis_key).await?)
+        keystore_principal(keystore, identity).await
     })?
+}
+
+/// The principal of `identity` when it matches a keystore thumbprint
+/// directly: that IS implicit (single-key) genesis, independent of whether
+/// a tip has been stored yet. A multi-key principal exists only through its
+/// genesis commit (SPEC 5.1), so with no tip there is nothing to resolve it
+/// from. Reads only the keystore; no store is opened.
+pub fn load_principal_from_keystore(
+    keystore: &impl KeyBackend,
+    identity: &PrincipalGenesis,
+) -> crate::Result<CliPrincipal> {
+    block_on(keystore_principal(keystore, identity))?
+}
+
+async fn keystore_principal(
+    keystore: &impl KeyBackend,
+    identity: &PrincipalGenesis,
+) -> crate::Result<CliPrincipal> {
+    let tmb = keystore_name(identity)?;
+    if keystore.public(&tmb).is_err() {
+        return Err(crate::Error::UnresolvableGenesis(identity.to_string()));
+    }
+    let genesis_key = load_key_from_keystore(keystore, &tmb)?;
+    Ok(cyphr::Principal::implicit(genesis_key).await?)
 }
 
 /// Resolve `principal`'s genesis from its own `genesis_key()` and the local

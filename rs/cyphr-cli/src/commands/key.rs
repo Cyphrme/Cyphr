@@ -6,8 +6,8 @@ use serde_json::Value;
 
 use super::common::{
     CliPrincipal, block_on, current_timestamp, generate_key, labelled_held, labelled_key,
-    labelled_tmb, load_key_from_keystore, load_principal_from_engine, parse_store, parse_store_for,
-    save_principal_to_engine,
+    labelled_tmb, load_key_from_keystore, load_principal_from_engine, parse_or_create_store,
+    parse_store, save_principal_to_engine,
 };
 use crate::keystore::KeyBackend;
 use crate::net::Peer;
@@ -101,7 +101,12 @@ fn add(
     upgrade: bool,
 ) -> crate::Result<()> {
     let mut keystore = super::common::open_backend(cli)?;
-    let store = parse_store_for(cli, &keystore, identity)?;
+    // Only the first commit of an identity makes a store.
+    let store = if upgrade {
+        parse_or_create_store(cli)?
+    } else {
+        parse_store(cli)?
+    };
     let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
     // Refused before a key is generated or anything is signed.
     if principal.pg().is_none() && !upgrade {
@@ -169,7 +174,7 @@ fn revoke(
     authority: &str,
 ) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
-    let store = parse_store_for(cli, &keystore, identity)?;
+    let store = parse_store(cli)?;
     let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
 
     apply_key_revoke(&mut principal, &keystore, key_tmb, signer_tmb, authority)?;
@@ -206,7 +211,7 @@ fn delete(
     authority: &str,
 ) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
-    let store = parse_store_for(cli, &keystore, identity)?;
+    let store = parse_store(cli)?;
     let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
 
     apply_key_delete(&mut principal, &keystore, key_tmb, signer_tmb, authority)?;
@@ -241,7 +246,7 @@ fn replace(
     authority: &str,
 ) -> crate::Result<()> {
     let mut keystore = super::common::open_backend(cli)?;
-    let store = parse_store_for(cli, &keystore, identity)?;
+    let store = parse_store(cli)?;
     let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
 
     let (new_key_tmb, new_key) = match key_tmb {

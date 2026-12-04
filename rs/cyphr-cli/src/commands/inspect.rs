@@ -2,14 +2,22 @@
 
 use cyphr::{PrincipalGenesis, StateDigest};
 
-use super::common::{CliPrincipal, labelled_key, load_principal_from_engine, parse_store_for};
+use super::common::{
+    CliPrincipal, labelled_key, load_principal_from_engine, load_principal_from_keystore,
+    parse_store, store_exists,
+};
 use crate::{Cli, OutputFormat};
 
 /// Run the inspect command.
 pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
-    let store = parse_store_for(cli, &keystore, identity)?;
-    let principal = load_principal_from_engine(&store, &keystore, identity)?;
+    // A read opens no store that is not there: an identity not yet
+    // committed is read from the keystore alone.
+    let principal = if store_exists(cli)? {
+        load_principal_from_engine(&parse_store(cli)?, &keystore, identity)?
+    } else {
+        load_principal_from_keystore(&keystore, identity)?
+    };
 
     match cli.format {
         OutputFormat::Json => {
