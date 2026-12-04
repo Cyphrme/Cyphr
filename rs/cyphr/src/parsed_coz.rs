@@ -115,13 +115,13 @@ pub mod typ {
     ];
 
     /// Returns true if `typ` is in the protocol namespace: `cyphr/...`, or
-    /// one authority unit then `cyphr/...` (the single-unit rule of
-    /// [`has_suffix`]).
+    /// one path unit then `cyphr/...`. An empty unit counts: `/cyphr/...`
+    /// is no valid typ (SPEC 7.3) and must not pass as opaque data.
     pub fn is_protocol_namespace(typ: &str) -> bool {
         typ.starts_with("cyphr/")
-            || typ.split_once('/').is_some_and(|(authority, rest)| {
-                !authority.is_empty() && rest.starts_with("cyphr/")
-            })
+            || typ
+                .split_once('/')
+                .is_some_and(|(_, rest)| rest.starts_with("cyphr/"))
     }
 
     /// Returns true if `typ` may be recorded as a data action: it is not a

@@ -123,8 +123,9 @@ fn run<T>(f: impl std::future::Future<Output = T>) -> T {
         .block_on(f)
 }
 
-/// Every `typ` this file offers as a protocol-namespace data action: three
-/// authority forms (the empty one is the bare `cyphr/...`, SPEC 7.3) over a
+/// Every `typ` this file offers as a protocol-namespace data action: four
+/// authority forms (the bare `cyphr/...`, SPEC 7.3, and the empty authority
+/// `/cyphr/...`, which is no valid typ) over a
 /// fixed list of acts the core does not implement and generated ones, less
 /// every core transaction and the witness pair.
 fn protocol_typs() -> impl Strategy<Value = String> {
@@ -136,14 +137,16 @@ fn protocol_typs() -> impl Strategy<Value = String> {
         Just("key/upsert".to_string()),
         "[a-z]{1,6}(/[a-z]{1,6}){0,2}",
     ];
-    (prop_oneof![Just("cyphr.me"), Just("a.b"), Just("")], act)
-        .prop_map(|(auth, act)| {
-            if auth.is_empty() {
-                format!("cyphr/{act}")
-            } else {
-                format!("{auth}/cyphr/{act}")
-            }
-        })
+    (
+        prop_oneof![
+            Just("cyphr.me/cyphr/"),
+            Just("a.b/cyphr/"),
+            Just("cyphr/"),
+            Just("/cyphr/")
+        ],
+        act,
+    )
+        .prop_map(|(prefix, act)| format!("{prefix}{act}"))
         .prop_filter("a core transaction or a witness registration", |t| {
             !is_transaction(t)
                 && !WITNESS
