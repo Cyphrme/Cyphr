@@ -14,6 +14,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// returns. `true` when this call spent it, `false` when it was already
     /// spent.
     ///
+    /// Records are kept: one is dead weight once its challenge expires but
+    /// is never dropped, and growth is bounded by authenticated redemptions,
+    /// since only a login signed by an active key reaches this.
+    ///
     /// # Errors
     ///
     /// [`EngineError::StorageFull`] when the record would pass the ceiling;
@@ -23,9 +27,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let digest = *blake3::hash(&bytes).as_bytes();
         let address = Blake3Hash::from_bytes(digest);
         // Held across the check and the write, so two redemptions of one
-        // nonce cannot both find it unspent. The record's own hash is the
-        // key: a 32-byte value no invite token hash will ever equal.
-        let lock = self.named_lock(LockKey::Invite(digest));
+        // nonce cannot both find it unspent.
+        let lock = self.named_lock(LockKey::Challenge(digest));
         let _one_spend = lock.lock().await;
         if self.blob_store.exists(&address).await? {
             return Ok(false);

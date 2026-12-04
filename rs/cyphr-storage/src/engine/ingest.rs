@@ -332,6 +332,8 @@ pub(super) enum LockKey {
     PgAlias(String),
     /// The one record of a spent invite, by the hash of its token.
     Invite([u8; 32]),
+    /// The one record of a spent login challenge, by the hash of its record.
+    Challenge([u8; 32]),
 }
 
 type LockMap = std::sync::Mutex<std::collections::HashMap<LockKey, Arc<tokio::sync::Mutex<()>>>>;
