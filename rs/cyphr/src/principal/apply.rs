@@ -88,9 +88,7 @@ impl<S: eml::Storage> Principal<S> {
         cozies.push(scope.create_principal(signer, now, authority).await?);
         let commit = scope.finalize_with_signer(signer, now, authority).await?;
         let closing = commit.commit_tx().0.first().ok_or(Error::MissingCommit)?;
-        let closing = serde_json::from_str(closing.raw().wire().get())
-            .map_err(|_| Error::MalformedPayload)?;
-        cozies.push(closing);
+        cozies.push(closing.raw().wire().to_owned());
         Ok(cozies)
     }
 
