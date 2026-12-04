@@ -155,9 +155,13 @@ pub fn parse_login(
 /// `principal` is the one named by `login.pg`, already loaded by the
 /// caller. The key is looked up in *this* principal only -- never a
 /// global `tmb` index -- which is what closes the key-sharing ambiguity.
+///
+/// Key state is judged at `now`, the server's own clock: a login's `now` is
+/// the client's claim and never decides whether a key may sign.
 pub fn authorize_login<S: eml::Storage>(
     login: ParsedRequest,
     principal: &cyphr::Principal<S>,
+    now: i64,
 ) -> Result<VerifiedRequest, LoginError> {
     // The key must be one this claimed principal knows. `get_key` returns
     // active or revoked keys; an unknown key (active only in some *other*
@@ -170,9 +174,9 @@ pub fn authorize_login<S: eml::Storage>(
     let login = login.verify(key)?;
 
     // A present-but-revoked key proves possession but is no longer active:
-    // the core's one rule for whether a key may sign at the login's `now`.
+    // the core's one rule for whether a key may sign at the server's `now`.
     principal
-        .authorize(login.tmb(), login.now())
+        .authorize(login.tmb(), now)
         .map_err(|_| LoginError::KeyNotActive)?;
 
     // Only an Active principal may log in (reject Frozen/Deleted/Dead/...).
@@ -338,6 +342,9 @@ pub async fn login(
     body: String,
 ) -> Result<Json<Envelope<LoginResponse>>, AppError> {
     let (identity, audience) = login_capability(&state)?;
+    // One reading of the server's clock judges the whole login: key state,
+    // the window, the redeem and the token's issue date.
+    let now = server_now();
 
     let request: LoginRequest = serde_json::from_str(&body).map_err(|e| {
         AppError::bad_request(format!(
@@ -358,7 +365,7 @@ pub async fn login(
         .await
         .map_err(map_load_error)?
         .ok_or_else(|| AppError::unauthorized("login: unknown principal"))?;
-    let parsed = authorize_login(parsed, &principal)?;
+    let parsed = authorize_login(parsed, &principal, now)?;
     // A fork leaves the lifecycle base state Active (SPEC 11.1: Errored is
     // orthogonal), so `authorize_login` cannot see it; the engine's verdict
     // can (SPEC 17.2: reject Errored).
@@ -416,7 +423,6 @@ pub async fn login(
     }
 
     // Replay defense: the two flows diverge only here.
-    let now = server_now();
     if parsed.nonce().is_some() || parsed.challenge().is_some() {
         state.challenges.redeem(identity, &parsed, now)?;
     } else if !parsed.in_window(now) {
