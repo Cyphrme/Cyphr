@@ -424,12 +424,6 @@ impl User {
     fn peer_cmd(&self, cmd: &str, id: &str, peer: &str) -> Ran {
         self.run(&[cmd, &format!("--identity={id}"), &format!("--peer={peer}")])
     }
-
-    fn commit_count(&self, id: &str) -> u64 {
-        self.setup(&["inspect", &format!("--identity={id}")])["commit_count"]
-            .as_u64()
-            .expect("commit_count")
-    }
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -443,14 +437,6 @@ fn copy_dir(from: &Path, to: &Path) {
             std::fs::copy(entry.path(), dest).expect("copy");
         }
     }
-}
-
-fn siblings(store: &Path, prefix: &str) -> Vec<String> {
-    std::fs::read_dir(store.parent().expect("parent"))
-        .expect("read parent")
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.starts_with(prefix))
-        .collect()
 }
 
 // ------------------------------------------------- 1. canonical identity
@@ -644,94 +630,7 @@ fn unsigned_additions_are_not_a_fork_in_fetch() {
     assert_eq!(r.json()["fetched"], 0);
 }
 
-// ------------------------------------------------- 2. failed adoption scratch
-
-/// Claim: an adoption (`fetch --trust-remote`) that fails while building the
-/// new store leaves no scratch directory behind, so the next one is not
-/// refused for it, and the original store is intact. Turns red on a leftover
-/// `data.adopt`.
-#[test]
-fn failed_adoption_cleans_up_its_scratch_store() {
-    let real = Server::start();
-    let a = User::new();
-    let id = a.new_identity();
-    let b = a.clone_identity();
-    b.add_key(&id);
-    assert!(b.peer_cmd("push", &id, &real.url).ok, "B pushes");
-    a.add_key(&id);
-
-    // The peer serves B's chain with the last commit's signature damaged.
-    let mut chain = real.chain(&id);
-    let last = chain
-        .last_mut()
-        .and_then(|c| c.txs.last_mut())
-        .and_then(|tx| tx.last_mut())
-        .expect("a blob");
-    let mut v: Value = serde_json::from_slice(last).expect("json");
-    let sig = v["sig"].as_str().expect("sig").to_owned();
-    let flipped = if sig.starts_with('A') { 'B' } else { 'A' };
-    v["sig"] = format!("{flipped}{}", &sig[1..]).into();
-    *last = serde_json::to_vec(&v).expect("json");
-    let body = reserialized_patch(&chain);
-    let peer = Hostile::start(move |_| Reply::Body(body.clone()));
-
-    let first = a.run(&[
-        "fetch",
-        &format!("--identity={id}"),
-        &format!("--peer={}", peer.url),
-        "--trust-remote",
-    ]);
-    assert!(!first.ok, "a damaged peer chain must fail the adoption");
-    assert!(
-        siblings(&a.store(), "data.").is_empty(),
-        "scratch left: {:?}",
-        siblings(&a.store(), "data.")
-    );
-    let second = a.run(&[
-        "fetch",
-        &format!("--identity={id}"),
-        &format!("--peer={}", peer.url),
-        "--trust-remote",
-    ]);
-    assert!(
-        !second.stderr.contains("swap workspace"),
-        "the retry must fail for the real cause, not the leftover: {}",
-        second.stderr
-    );
-    assert_eq!(
-        a.commit_count(&id),
-        3,
-        "the original store is intact: genesis, setup add, our add"
-    );
-}
-
-// ------------------------------------------------- 3. interrupted swap
-
-/// Claim: a store that has gone missing next to a swap backup (the
-/// process died between the two renames) is refused with an error naming
-/// the backup, never silently replaced by a new empty store. Turns red on
-/// a CLI that creates `data` afresh.
-#[test]
-fn interrupted_swap_is_refused_not_emptied() {
-    let a = User::new();
-    let id = a.new_identity();
-    let backup = a.dir.path().join("data.pre-adopt-1700000000");
-    std::fs::rename(a.store(), &backup).expect("simulate the first rename");
-
-    let r = a.run(&["inspect", &format!("--identity={id}")]);
-    assert!(!r.ok, "must refuse to open a store that is missing");
-    let msg = r.stderr.lines().last().unwrap_or("");
-    assert!(
-        msg.contains("data.pre-adopt-1700000000"),
-        "names the backup: {msg}"
-    );
-    assert!(
-        !a.store().exists(),
-        "no empty store may be created in its place"
-    );
-}
-
-// ------------------------------------------------- 4. bounded peer I/O
+// ------------------------------------------------- 2. bounded peer I/O
 
 /// Claim: a peer that accepts and never answers fails the command with the
 /// typed `unreachable` kind within the timeout, instead of hanging.

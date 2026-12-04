@@ -195,26 +195,6 @@ pub enum Error {
     #[error("identity {0} already has a genesis commit; there is nothing to upgrade")]
     AlreadyCommitted(String),
 
-    /// The store directory is missing but a store swap left siblings next to
-    /// it: the process likely died between the two renames of the swap.
-    #[error(
-        "store {} is missing but a swap left {}; the previous store is the `.pre-adopt-*` entry \
-         (the rebuilt one is `.adopt`): move the right one back to {} and retry",
-        store.display(),
-        found.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "),
-        store.display()
-    )]
-    InterruptedSwap {
-        /// The missing store directory.
-        store: PathBuf,
-        /// The leftovers found beside it.
-        found: Vec<PathBuf>,
-    },
-
-    /// A store swap found its scratch store directory already present.
-    #[error("swap workspace {} already exists; remove it and retry", .0.display())]
-    SwapWorkspace(PathBuf),
-
     /// Load error (importing/replaying commits).
     #[error("{0}")]
     Load(#[from] cyphr_storage::LoadError),
@@ -435,7 +415,7 @@ pub enum Commands {
     ///
     /// A peer whose history differs from the local one is refused, with the
     /// parting point and the commits each side holds after it. The user
-    /// chooses: `cyphr fetch --trust-remote` adopts the peer's, or
+    /// chooses: `cyphr fetch --trust-remote` resolves toward the peer's, or
     /// `--assert-local` pushes the local commits as a fork.
     Push {
         /// Principal Genesis, labelled (`ALG:digest`)
@@ -532,13 +512,10 @@ pub enum Commands {
     ///
     /// Local commits that differ from the peer's are refused, with the
     /// parting point and what each side holds after it; nothing changes.
-    /// `--trust-remote` discards only the local commits after the parting
-    /// point and adopts the peer's. The store keeps no commit once it is
-    /// written, so it is rebuilt beside the old one and swapped; the old
-    /// store is kept as `<store>.pre-adopt-<unix seconds>` (`-<n>` appended
-    /// if that name is taken). Recorded data actions survive when the
-    /// adopted history accepts them as signed; any other is dropped and
-    /// listed under `dropped_actions`, never re-signed.
+    /// `--trust-remote` ingests the peer's line beside the local one and
+    /// resolves toward it as a resync does, signing a proof with a keystore
+    /// key active at the peer's tip. The local commits after the parting
+    /// point stay held as a retained branch; nothing is removed.
     Fetch {
         /// Principal Genesis, labelled (`ALG:digest`)
         #[arg(long, allow_hyphen_values = true)]
@@ -548,8 +525,8 @@ pub enum Commands {
         #[arg(long)]
         peer: String,
 
-        /// On divergence, trust the peer: discard the local commits after
-        /// the parting point
+        /// On divergence, trust the peer: resolve toward its line, keeping
+        /// the local commits as a retained branch
         #[arg(long)]
         trust_remote: bool,
     },

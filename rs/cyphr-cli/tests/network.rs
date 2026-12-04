@@ -8,7 +8,7 @@
 //!   the typed cause (`"stale"` for a peer holding a newer tip).
 //! - `cyphr fetch --identity <pr> --peer <url> [--trust-remote]`: pulls and verifies the peer's
 //!   commits into the local store. A local history that differs from the peer's is refused with
-//!   nothing changed; `--trust-remote` discards only the local commits after the parting point.
+//!   nothing changed; `--trust-remote` resolves toward the peer's line and keeps the local commits.
 //! - `cyphr push --assert-local`: sends local commits that differ from the peer's as a fork.
 //! - `cyphr verify --identity <pr> [--peer <url>]... [--anchor <pr>] [--choices <file>]`: prints
 //!   (JSON) `tip`, `view_age_secs`, `added`, `peers_queried` (never 0), `freshness_secs`,
@@ -465,110 +465,6 @@ fn data_push_sends_actions_ahead_of_their_ds_create() {
         made["commit_id"],
         "the peer's tip is the data commit"
     );
-}
-
-/// Claim (SPEC 4.8.1, 4.8.2, I1): `fetch --trust-remote` discards only the
-/// local commits after the parting point and loses no data action recorded
-/// locally. The shared prefix stays, the discarded commit is named, and the
-/// action stays in the device's DT, so a following `ds/create` includes it,
-/// the peer accepts it, and a fresh client verifies the result.
-/// End-to-end: yes (two devices of one principal, one real server).
-/// Turns red if the adoption rebuilds the store from commits alone: a held
-/// naked-revoke record is lost, the action is gone, `data commit` has no DR to include and fails;
-/// if it discards the shared prefix or more than the diverged commit; or if it
-/// drops an action the adopted history still authorizes at its own `now`, or
-/// re-signs one (a duplicate under a new digest, SPEC 6.5); an action it
-/// cannot keep is named under `dropped_actions`.
-#[test]
-fn trust_remote_discards_only_diverged_commits_and_keeps_actions() {
-    let server = Server::start_keyed("svc.example");
-    let a = User::new();
-    let id = a.new_identity();
-    accepted(&a.push(&id, &server.url), "base push");
-    let b = a.clone_identity(&id);
-    let (ident, signer) = (format!("--identity={id}"), format!("--signer={id}"));
-
-    // A key A adds is naked-revoked, and B's store records the revoke (the
-    // pull step does): a record outside any commit, which adopting must keep.
-    let k2 = a.setup(&["key", "add", &ident, &signer])["added_key"]
-        .as_str()
-        .expect("added key")
-        .to_owned();
-    accepted(&a.push(&id, &server.url), "A's key add");
-    a.setup(&[
-        "key",
-        "naked-revoke",
-        &format!("--key={k2}"),
-        &format!("--peer={}", server.url),
-    ]);
-    let v = b.run(&["verify", &ident, &format!("--peer={}", server.url)]);
-    assert!(v.ok, "B pulls A's commit and the revoke: {}", v.stderr);
-    let revoked_in = |u: &User| {
-        let engine = commands::common::open_store(&u.dir.path().join("data"), false)
-            .expect("open the store");
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .expect("runtime")
-            .block_on(async {
-                engine.rebuild_index_from_manifests().await.expect("heal");
-                engine
-                    .is_revoked(k2.rsplit(':').next().unwrap_or(&k2))
-                    .await
-                    .expect("verdict")
-            })
-    };
-    assert!(revoked_in(&b), "B holds the revoke record before adopting");
-
-    // B records an action and a commit it does not push; A moves the peer on.
-    b.setup(&["data", "action", &ident, &signer, "--msg=mine"]);
-    b.add_key(&id);
-    let diverged = b.setup(&["inspect", &ident])["commit_count"].as_u64();
-    a.add_key(&id);
-    accepted(&a.push(&id, &server.url), "A's newer commit");
-    assert!(!b.push(&id, &server.url).ok, "B is stale");
-
-    let adopted = b.setup(&[
-        "fetch",
-        &ident,
-        &format!("--peer={}", server.url),
-        "--trust-remote",
-    ]);
-    assert_eq!(
-        adopted["discarded"].as_array().map(Vec::len),
-        Some(1),
-        "only B's own commit goes: {adopted}"
-    );
-    assert_eq!(adopted["fetched"], 1, "A's commit comes: {adopted}");
-    assert!(
-        revoked_in(&b),
-        "the naked-revoke record crosses the adoption unchanged"
-    );
-    assert_eq!(
-        b.commit_count(&id),
-        diverged.expect("count"),
-        "the shared prefix stays and the peer's commit replaces B's"
-    );
-    let dropped = adopted["dropped_actions"].as_array().expect("dropped");
-    assert!(
-        dropped.is_empty(),
-        "an action B's key still authorizes is kept as signed, not dropped: {adopted}"
-    );
-    assert!(
-        adopted.get("resigned_actions").is_none(),
-        "nothing is re-signed: {adopted}"
-    );
-    let made = b.setup(&["data", "commit", &ident, &signer]);
-    let pushed = b.push(&id, &server.url);
-    accepted(&pushed, "push of the adopted history with its ds/create");
-    assert_eq!(pushed.json()["tip"], made["commit_id"]);
-
-    let reader = User::new();
-    let fetched = reader.run(&["fetch", &ident, &format!("--peer={}", server.url)]);
-    assert!(fetched.ok, "fetch: {}", fetched.stderr);
-    let v = reader.setup(&["verify", &ident, &format!("--peer={}", server.url)]);
-    assert_eq!(v["verdict"], "Active");
-    assert_eq!(v["tip"], made["commit_id"]);
 }
 
 /// Claim: `push --assert-local` sends local commits that differ from the

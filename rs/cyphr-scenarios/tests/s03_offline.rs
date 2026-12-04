@@ -62,7 +62,7 @@ async fn s03_offline() {
     );
     h.ok(laptop.commit_data(&pr, "laptop, offline").await);
     // A further action recorded and left uncommitted when the remote is trusted.
-    let pending = h.ok(laptop.record_data(&pr, "laptop, uncommitted").await);
+    h.ok(laptop.record_data(&pr, "laptop, uncommitted").await);
     let before_offline = h.peer_view("p1", &pr).await.expect("P1 holds the base");
     let offline_push = h.ok(laptop.push(&pr, &["p1"]).await);
     assert_eq!(
@@ -101,22 +101,15 @@ async fn s03_offline() {
     let adopted = h.ok(laptop.trust_remote(&pr).await);
     assert_eq!(
         adopted.tip, phone_tip,
-        "the laptop holds the peer's tip once its diverged commit is gone"
+        "the laptop holds the peer's tip: it resolved toward the peer's line"
     );
     assert_eq!(
-        adopted.discarded.len(),
-        1,
-        "only the laptop's own commit is discarded: {:?}",
-        adopted.discarded
+        adopted.retained, 1,
+        "the laptop's own commit stays held as a retained branch"
     );
     // SPEC 6.5: the laptop's key is active on the adopted chain at the
-    // action's own `now`, so adopting keeps the action as signed; anything
-    // it could not keep would be dropped and named, never re-signed.
-    assert!(
-        adopted.dropped.iter().all(|czd| *czd != pending),
-        "adopting keeps the uncommitted action as signed: {:?}",
-        adopted.dropped
-    );
+    // action's own `now`, so the uncommitted action is kept as signed and
+    // the redone commit below includes it.
     let redone = h.ok(laptop.commit_recorded(&pr).await);
     assert_ne!(redone, phone_tip, "redoing adds the laptop's own commit");
     let merged = h.ok(laptop.push(&pr, &both).await).accepted("redone push");

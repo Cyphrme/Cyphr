@@ -332,14 +332,12 @@ pub struct RpConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Backup(pub String);
 
-/// What trusting the remote left: the local tip, the local commits it
-/// discarded and the czds of recorded actions it dropped because the adopted
-/// history does not accept them as signed. It never re-signs.
+/// What trusting the remote left: the local tip, and how many local commits
+/// after the parting point stay held as a retained branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adopted {
     pub tip: Tip,
-    pub discarded: Vec<String>,
-    pub dropped: Vec<String>,
+    pub retained: usize,
 }
 
 /// How a token reaches a relying party.
@@ -1123,9 +1121,10 @@ impl Client<'_> {
 
     /// Trust the peer over local commits that diverge from it, after a
     /// stale refusal (`cyphr fetch --trust-remote` from the first peer this
-    /// device knows for `p`): the local commits after the parting point are
-    /// discarded and recorded data actions survive. The caller redoes what
-    /// it meant to do on the adopted tip.
+    /// device knows for `p`): the device resolves toward the peer's line, the
+    /// local commits after the parting point stay held as a retained branch
+    /// and recorded data actions survive. The caller redoes what it meant to
+    /// do on the adopted tip.
     pub async fn trust_remote(&self, p: &Principal) -> ActionResult<Adopted> {
         let peer = self.known(p).into_iter().next().ok_or_else(|| {
             ActionError::Failed(format!("`{}` knows no peer for {}", self.name, p.0))
@@ -1141,24 +1140,14 @@ impl Client<'_> {
                 "--trust-remote",
             ])
             .await?;
-        let dropped = v["dropped_actions"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .map(|r| czd_field(r, "czd"))
-            .collect::<ActionResult<Vec<_>>>()?;
-        let discarded = v["discarded"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|d| d.as_str().map(str::to_owned))
-            .collect();
+        let retained = v["retained"].as_u64().ok_or_else(|| {
+            ActionError::Failed(format!(
+                "`fetch --trust-remote` reported no `retained`: {v}"
+            ))
+        })?;
         Ok(Adopted {
             tip: self.local_tip(p, &peer).await?,
-            discarded,
-            dropped,
+            retained: retained as usize,
         })
     }
 

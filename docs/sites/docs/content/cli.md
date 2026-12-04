@@ -311,7 +311,7 @@ cyphr import --input principal.jsonl
 Send the commits (and recorded data actions) a peer lacks. A peer holding a
 newer tip is refused, as is a peer whose history differs from the local one:
 the command prints the parting point and what each side holds after it, and you
-choose. `cyphr fetch --trust-remote` adopts the peer's history;
+choose. `cyphr fetch --trust-remote` resolves toward the peer's line;
 `--assert-local` sends the local commits as a fork.
 
 ```bash
@@ -321,9 +321,10 @@ cyphr push --identity <pg> --peer http://127.0.0.1:8080
 ### `cyphr fetch`
 
 Pull and verify a peer's commits into the local store. Local commits that differ
-from the peer's are refused and nothing changes. `--trust-remote` discards only
-the local commits after the parting point and adopts the peer's; the old store
-is kept beside the new one as `<store>.pre-adopt-<unix seconds>`.
+from the peer's are refused and nothing changes. `--trust-remote` ingests the
+peer's line beside the local one and resolves toward it as `resync` does,
+signing a proof with a keystore key active at the peer's tip. The local commits
+after the parting point stay held as a retained branch; nothing is removed.
 
 ```bash
 cyphr fetch --identity <pg> --peer http://127.0.0.1:8080
