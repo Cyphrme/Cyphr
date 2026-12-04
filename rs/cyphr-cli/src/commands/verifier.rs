@@ -30,9 +30,9 @@ use cyphr::revoke::Cutoff;
 use cyphr::{Key, PrincipalGenesis, Tip, TipSource};
 use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
 use cyphr_net::{
-    Anchor, BundleError, ExchangeBundle, GossipTips, HttpConnector, HttpOptions, PatchFailure, PeerAddr,
-    PeerFailure, PeerStanding, PinnedPeer, PullReport, Record, branch_bundles, branch_lines,
-    fetch_resyncs, import_bundle, opener_of, peer_patch, pin, pull_with,
+    Anchor, BundleError, ExchangeBundle, GossipTips, HttpConnector, HttpOptions, PatchFailure,
+    PeerAddr, PeerFailure, PeerStanding, PinnedPeer, PullReport, Record, branch_bundles,
+    branch_lines, fetch_resyncs, import_bundle, opener_of, peer_patch, pin, pull_with,
 };
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::BlobStore;

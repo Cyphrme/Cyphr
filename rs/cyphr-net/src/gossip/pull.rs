@@ -1,10 +1,10 @@
 //! The pull step: fetch one peer's chain and classify it against the record.
 
+use cyphr::TipSource;
 use cyphr::fork::Held as HeldCommit;
 use cyphr::proof::Root;
 use cyphr::replay::WireBundle;
 use cyphr::state::TaggedDigest;
-use cyphr::TipSource;
 use serde_json::Value;
 
 use super::fork::*;

@@ -45,7 +45,15 @@ pub async fn import_bundle(
             rejected_revokes: Vec::new(),
             revoke_fetch: None,
         };
-        match compare_chain(record, &entries, &actions, &mut report.branches, &mut NoTips).await {
+        match compare_chain(
+            record,
+            &entries,
+            &actions,
+            &mut report.branches,
+            &mut NoTips,
+        )
+        .await
+        {
             Ok((standing, forks)) => {
                 outcome.standing = standing;
                 for fork in forks {

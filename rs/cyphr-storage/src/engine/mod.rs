@@ -694,10 +694,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         own_id: &PrincipalGenesis,
     ) -> Result<Option<cyphr::Tip>, EngineError> {
         self.ensure_healed().await?;
-        Ok(self
-            .held_tip(member, own_id)
-            .await?
-            .map(|(tip, ..)| tip))
+        Ok(self.held_tip(member, own_id).await?.map(|(tip, ..)| tip))
     }
 
     /// How many accepted commits have had their commit-log append fail

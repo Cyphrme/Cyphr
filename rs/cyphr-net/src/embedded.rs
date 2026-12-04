@@ -169,7 +169,8 @@ impl<C: Connector, S: VerifierStore> GossipTips<'_, C, S> {
         for peer in self.peers {
             // A member's own embeddings are not followed: one level only
             // (SPEC 10).
-            let pulled = pull_with(record, std::slice::from_ref(peer), self.pins, &mut NoTips).await;
+            let pulled =
+                pull_with(record, std::slice::from_ref(peer), self.pins, &mut NoTips).await;
             report.forked |= !pulled.forks.is_empty();
             report.peers.push(PeerPull {
                 peer: peer.peer.url.clone(),
