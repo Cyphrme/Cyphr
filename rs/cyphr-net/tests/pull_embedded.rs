@@ -370,8 +370,8 @@ async fn a_chain_that_never_held_the_pr_is_not_kept_as_the_member() {
     );
     let kept: Vec<_> = located
         .iter()
-        .filter(|(_, record)| record.tip().is_some())
-        .map(|(m, record)| (m, record.tip()))
+        .filter(|record| record.tip().is_some())
+        .map(|record| (record.principal_id().to_string(), record.tip()))
         .collect();
     assert!(
         kept.is_empty(),

@@ -358,7 +358,7 @@ pub async fn pull_a_located(
     peers: &[Peer],
     a_pg: &PrincipalGenesis,
     alice: &Kp,
-) -> (Record, PullReport, Vec<(String, Record)>) {
+) -> (Record, PullReport, Vec<Record>) {
     let pins = MemPins::default();
     let rigs = rigs(peers, &pins).await;
     let pinned: Vec<_> = rigs.iter().map(Rig::as_peer).collect();

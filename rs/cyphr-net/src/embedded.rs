@@ -124,14 +124,13 @@ impl<'a, C: Connector, S: VerifierStore> GossipTips<'a, C, S> {
         self
     }
 
-    /// The members this source located and pulled, each with the record
-    /// its pulls filled, by the tagged digest the embedder's Key Tree holds:
-    /// what a holder that keeps chains stores beside the embedder's.
+    /// The records of the members this source located and pulled: what a
+    /// holder that keeps chains stores beside the embedder's.
     #[must_use]
-    pub fn into_located(self) -> Vec<(String, Record)> {
+    pub fn into_located(self) -> Vec<Record> {
         self.located
-            .into_iter()
-            .filter_map(|(member, l)| l.record.map(|record| (member, record)))
+            .into_values()
+            .filter_map(|l| l.record)
             .collect()
     }
 
@@ -147,9 +146,12 @@ impl<C: Connector, S: VerifierStore> GossipTips<'_, C, S> {
     /// signed answer that is not the member itself (a PG, which names no
     /// one chain, so nothing is requested for it).
     async fn locate(&self, member: &str) -> Option<PrincipalGenesis> {
+        // Whether the answer names the member itself is judged by value, in
+        // any hash variant: a PG prints one variant only.
+        let claimed = member.parse::<PrincipalGenesis>().ok();
         for peer in self.peers {
             if let Ok(Some(pg)) = peer_locates(peer, member, self.pins, self.clock).await
-                && pg.to_string() != member
+                && !claimed.as_ref().is_some_and(|c| pg.has_variant(c))
             {
                 return Some(pg);
             }

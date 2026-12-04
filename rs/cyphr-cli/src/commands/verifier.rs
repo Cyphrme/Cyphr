@@ -393,8 +393,8 @@ impl<'a> Round<'a> {
     /// (each held its committed PR, [`Anchor::HeldPr`]), before the
     /// embedder: the store admits a commit signed by an embedded
     /// principal's key only against the tip it holds of that principal.
-    async fn keep_embedded(&self, located: &[(String, Record)]) -> crate::Result<()> {
-        for (_, record) in located {
+    async fn keep_embedded(&self, located: &[Record]) -> crate::Result<()> {
+        for record in located {
             let bundles = record.bundles_since(0);
             let Some(first) = bundles.first() else {
                 continue;
@@ -632,7 +632,7 @@ struct Gathered {
     branches: Vec<WireBundle>,
     resyncs: Vec<(Vec<Value>, Vec<WireBundle>)>,
     /// The embedded principals the pull located, each with its record.
-    embedded: Vec<(String, Record)>,
+    embedded: Vec<Record>,
 }
 
 /// The tips of embedded principals the verifier's store holds, for the
