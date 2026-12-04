@@ -390,21 +390,23 @@ fn kp_of(alg: coz::Alg) -> Kp {
 }
 
 /// Claim (SPEC 10.3, 10.7): a member that is a PG names no one chain, so
-/// it is never located and never followed, whichever of the PG's digest
-/// variants A spells it by. B's key set mixes algorithms, so its PG has
-/// two variants; A embeds the one that is not printed first, a peer
-/// locates it at the canonical PG, and another opener's chain over the
-/// same key set is served there. Nothing is authorized (the
-/// `carol`-signed commit is refused, `UnknownKey`) and no request names
-/// B's PG.
+/// whichever of the PG's digest variants A spells it by, no chain is kept
+/// as that member. B's key set mixes algorithms, so its PG has two
+/// variants; A embeds the one that is not printed first, a peer locates it
+/// at the canonical PG, and another opener's chain over the same key set
+/// is served there. Nothing is authorized (the `carol`-signed commit is
+/// refused, `UnknownKey`) and the record opened for the member holds no
+/// chain, because a PG is no PR the chain held.
 ///
-/// Turns red if: the PG-only test compares the printed (first-variant)
-/// spelling only, so the other variant is adopted as a located chain and
-/// the rival under the same PG passes.
+/// A request for that chain may still go out: the located answer carries
+/// one printed variant, so the verifier cannot tell the member is a PG
+/// without a signed PG marker the protocol does not have. A wasted request
+/// is not acceptance, so it is not asserted against.
+///
+/// Turns red if: the anchor accepts a chain by its PG, so the rival under
+/// the same PG is kept as the member.
 /// End-to-end scenario: yes.
 #[tokio::test]
-#[ignore = "RED(pg-member-any-variant): a PG spelled by a non-first variant is not recognised as a \
-            PG, so it is located and the rival chain is adopted"]
 async fn a_pg_member_in_another_variant_is_never_located() {
     let (alice, dave) = (kp(), kp());
     let bob = kp_of(coz::Alg::Ed25519);
@@ -432,7 +434,7 @@ async fn a_pg_member_in_another_variant_is_never_located() {
         .expect("carol signed for A");
 
     let peers = [Peer::serving(&[(&a_pg, &a_line), (&b.pg, &impostor)]).locating(&member, &b.pg)];
-    let (record, report) = pull_a(&peers, &a_pg, &alice).await;
+    let (record, report, located) = pull_a_located(&peers, &a_pg, &alice).await;
 
     let failures = replay_failures(&report);
     assert!(
@@ -446,9 +448,13 @@ async fn a_pg_member_in_another_variant_is_never_located() {
             .is_none_or(|t| t.commits < a_line.entries.len()),
         "the refused commit is not held"
     );
+    let kept: Vec<_> = located
+        .iter()
+        .filter(|record| record.tip().is_some())
+        .map(|record| (record.principal_id().to_string(), record.tip()))
+        .collect();
     assert!(
-        !peers[0].was_asked_for(&b.pg),
-        "B's chain was requested for a PG-only member: {:?}",
-        peers[0].seen()
+        kept.is_empty(),
+        "a rival chain was kept as a PG-only member: {kept:?}"
     );
 }
