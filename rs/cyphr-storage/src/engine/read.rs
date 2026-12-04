@@ -1123,7 +1123,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// it names no principal held, or several, which no verifier can follow
     /// to one tip. The index is a locator only: what B's key history says
     /// is replayed from B's blobs.
-    pub(super) async fn principal_named(
+    pub async fn principal_named(
         &self,
         member: &str,
     ) -> Result<Option<PrincipalGenesis>, EngineError> {

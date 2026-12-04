@@ -32,7 +32,6 @@ fn enc(id: &str) -> String {
 /// a state root) and is pinned by the storage locator's own tests.
 /// End-to-end scenario: yes (HTTP pushes of real signed chains).
 #[tokio::test]
-#[ignore = "RED(tip-by-principal-root): /tip takes only pg, so a request naming pr is a 400"]
 async fn tip_locates_a_principal_by_a_root_it_held() {
     let (state, _dir) = keyless_server();
     let app = build_router(state);
