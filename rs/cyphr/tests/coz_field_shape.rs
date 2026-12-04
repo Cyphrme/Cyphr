@@ -243,8 +243,6 @@ proptest! {
 /// hash the width must match is not asserted: that is open with the spec
 /// author.
 #[test]
-#[ignore = "RED(key-id-width): try_extract_id decodes a key id of any length, so from_pay accepts \
-            a width no supported hash outputs"]
 fn a_key_id_of_an_impossible_width_is_malformed() {
     for t in [typ::KEY_CREATE, typ::KEY_DELETE, typ::KEY_REPLACE] {
         for len in [1, 20, 31, 33, 100] {

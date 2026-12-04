@@ -444,9 +444,19 @@ impl ParsedCoz {
         }
     }
 
-    /// Extract `id` field (target key thumbprint) from pay.extra.
+    /// Extract `id` field (target key thumbprint) from pay.extra. A
+    /// thumbprint is a digest (SPEC 2.2.3), so a width no supported hash
+    /// outputs is malformed.
     fn extract_id(pay: &Pay) -> Result<Thumbprint> {
-        Self::try_extract_id(pay).ok_or(Error::MalformedPayload)
+        let id = Self::try_extract_id(pay).ok_or(Error::MalformedPayload)?;
+        if crate::state::HASH_ALGS
+            .iter()
+            .any(|alg| alg.digest_size() == id.as_bytes().len())
+        {
+            Ok(id)
+        } else {
+            Err(Error::MalformedPayload)
+        }
     }
 
     /// Try to extract `id` field, returning None if not present.
