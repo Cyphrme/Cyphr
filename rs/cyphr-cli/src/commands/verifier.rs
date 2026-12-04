@@ -27,12 +27,12 @@ use cyphr::principal::system_clock;
 use cyphr::replay::WireBundle;
 use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
-use cyphr::{Key, PrincipalGenesis};
+use cyphr::{Key, PrincipalGenesis, Tip, TipSource};
 use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
 use cyphr_net::{
-    Anchor, BundleError, ExchangeBundle, HttpConnector, HttpOptions, PatchFailure, PeerAddr,
+    Anchor, BundleError, ExchangeBundle, GossipTips, HttpConnector, HttpOptions, PatchFailure, PeerAddr,
     PeerFailure, PeerStanding, PinnedPeer, PullReport, Record, branch_bundles, branch_lines,
-    fetch_resyncs, import_bundle, opener_of, peer_patch, pin, pull,
+    fetch_resyncs, import_bundle, opener_of, peer_patch, pin, pull_with,
 };
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::BlobStore;
@@ -343,12 +343,19 @@ impl<'a> Round<'a> {
                     .collect()
             })
             .unwrap_or_default();
-        Record::from_entries(
+        // A commit signed by an embedded principal's key replays through the
+        // tip the store holds of that principal, as it was admitted.
+        let mut tips = StoreTips {
+            store: &self.store,
+            identity: self.identity,
+        };
+        Record::from_entries_with(
             self.identity,
             self.anchor.clone(),
             system_clock,
             &entries,
             &actions,
+            &mut tips,
         )
         .await
         .map_err(|e| {
@@ -378,11 +385,46 @@ impl<'a> Round<'a> {
                 opener_of(first).map_err(|e| Error::InvalidArgument(e.to_owned()))?,
             )),
         };
+        self.offer(self.identity, genesis, commits, branches, resyncs)
+            .await
+    }
+
+    /// Hand the store the embedded principals the pull located and verified
+    /// (each held its committed PR, [`Anchor::HeldPr`]), before the
+    /// embedder: the store admits a commit signed by an embedded
+    /// principal's key only against the tip it holds of that principal.
+    async fn keep_embedded(&self, located: &[(String, Record)]) -> crate::Result<()> {
+        for (_, record) in located {
+            let bundles = record.bundles_since(0);
+            let Some(first) = bundles.first() else {
+                continue;
+            };
+            let opener = opener_of(first).map_err(|e| Error::InvalidArgument(e.to_owned()))?;
+            self.offer(
+                record.principal_id(),
+                Some(Genesis::Implicit(opener)),
+                bundles,
+                &[],
+                &[],
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn offer(
+        &self,
+        identity: &PrincipalGenesis,
+        genesis: Option<Genesis>,
+        commits: &[WireBundle],
+        branches: &[WireBundle],
+        resyncs: &[ResyncOffer<'_>],
+    ) -> crate::Result<()> {
         let held = genesis.is_some();
         let answers = self
             .store
             .ingest_pulled(
-                self.identity,
+                identity,
                 &PulledOffer {
                     genesis: genesis.as_ref(),
                     commits: if held { commits } else { &[] },
@@ -589,6 +631,27 @@ struct Gathered {
     report: PullReport,
     branches: Vec<WireBundle>,
     resyncs: Vec<(Vec<Value>, Vec<WireBundle>)>,
+    /// The embedded principals the pull located, each with its record.
+    embedded: Vec<(String, Record)>,
+}
+
+/// The tips of embedded principals the verifier's store holds, for the
+/// replay of the principal `identity` that embeds them (SPEC 10.7). A store
+/// that cannot be read gives no tip, which authorizes nothing: the replay
+/// then refuses the embedded principal's signer.
+struct StoreTips<'a> {
+    store: &'a CliStorageEngine,
+    identity: &'a PrincipalGenesis,
+}
+
+impl TipSource for StoreTips<'_> {
+    async fn tip(&mut self, member: &str) -> Option<Tip> {
+        self.store
+            .embedded_tip(member, self.identity)
+            .await
+            .ok()
+            .flatten()
+    }
 }
 
 /// A URL that could not be pinned for the round, and why; `version` is set
@@ -623,7 +686,9 @@ async fn pull_round(
     // The pull notes each verified revoke in the store at this verifier's
     // clock, where the store refuses a dead key's commits at admission and
     // judges forks by them.
-    let report = pull(&mut pulled, peers, &store).await;
+    let mut tips = GossipTips::new(peers, &store, system_clock);
+    let report = pull_with(&mut pulled, peers, &store, &mut tips).await;
+    let embedded = tips.into_located();
     let branches = branch_bundles(&pulled, &report, peers, &store).await;
     // Resync proofs (SPEC 15.8 item 2) move no head, so a pull never shows
     // one: the peers' are fetched and offered to the store with the peer's
@@ -657,6 +722,7 @@ async fn pull_round(
             report,
             branches,
             resyncs,
+            embedded,
         },
         &names,
         prefailed,
@@ -688,6 +754,7 @@ async fn import_round(round: &Round<'_>, bundle: &ExchangeBundle) -> crate::Resu
             report,
             branches,
             resyncs: Vec::new(),
+            embedded: Vec::new(),
         },
         &names,
         &[],
@@ -709,6 +776,7 @@ async fn settle(
         report,
         branches,
         resyncs: served,
+        embedded,
     } = gathered;
     let state_path = path_for(store_path(round.cli)?);
     let mut state = VerifierState::load(&state_path)?;
@@ -718,6 +786,7 @@ async fn settle(
         .iter()
         .map(|(pops, chain)| ResyncOffer { pops, chain })
         .collect();
+    round.keep_embedded(&embedded).await?;
     round.keep(&pulled, &commits, &branches, &resyncs).await?;
 
     let answered: Vec<&str> = report

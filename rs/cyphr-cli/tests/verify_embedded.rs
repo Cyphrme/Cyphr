@@ -124,8 +124,6 @@ fn push(server: &Server, principal: &str, bundle: &WireBundle) {
 /// the server fails, and the verdict is not `Active` at A's tip.
 /// End-to-end scenario: yes (a real server and the CLI; a few seconds).
 #[tokio::test]
-#[ignore = "RED(embedded-signer-replays): the pull step replays without a tip source, so a commit \
-            signed by an embedded principal's key is UnknownKey"]
 async fn verify_honours_a_commit_signed_by_an_embedded_principals_key() {
     let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
 

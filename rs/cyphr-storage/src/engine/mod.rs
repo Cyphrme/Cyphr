@@ -678,6 +678,28 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(Some(AtTip::new(verified.principal)))
     }
 
+    /// The tip this store holds of the principal `member` names (its PG or
+    /// a PR it held, tagged), for a verifier replaying the principal
+    /// `own_id` that embeds it (SPEC 10.7): read at its tip from the state
+    /// the store keeps, the naked revokes held applied, `Error` marked.
+    /// `None` when `member` names no principal held, several, or `own_id`
+    /// itself. The store is the source of the tip, never a network.
+    ///
+    /// # Errors
+    ///
+    /// An [`EngineError`] when the held principal cannot be read.
+    pub async fn embedded_tip(
+        &self,
+        member: &str,
+        own_id: &PrincipalGenesis,
+    ) -> Result<Option<cyphr::Tip>, EngineError> {
+        self.ensure_healed().await?;
+        Ok(self
+            .held_tip(member, own_id)
+            .await?
+            .map(|(tip, ..)| tip))
+    }
+
     /// How many accepted commits have had their commit-log append fail
     /// after their manifest was stored, over this engine's lifetime. Each
     /// is repaired by the next load of its principal; a count that keeps
