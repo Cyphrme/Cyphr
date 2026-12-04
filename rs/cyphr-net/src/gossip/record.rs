@@ -14,7 +14,10 @@ use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{WireBundle, replay_held};
 use cyphr::revoke::Cutoff;
 use cyphr::state::TaggedDigest;
-use cyphr::{Commit, Key, Principal, PrincipalGenesis, StateDigest as _, Tip, TipSource};
+use cyphr::{
+    Commit, Key, MultihashDigest, Principal, PrincipalGenesis, PrincipalRoot, StateDigest as _,
+    TipSource,
+};
 use serde_json::Value;
 
 use super::heads::*;
@@ -625,9 +628,7 @@ impl Record {
             return Err(PeerFailure::AnchorMismatch);
         }
         if let Anchor::HeldPr(member) = &self.anchor
-            && !member
-                .parse()
-                .is_ok_and(|m| Tip::new(&held.principal, 0).names(&m))
+            && !held_pr(&held.principal, member)
         {
             return Err(PeerFailure::AnchorMismatch);
         }
@@ -819,6 +820,16 @@ async fn replay_following<T: TipSource>(
     replay_held(principal, &decoded)
         .await
         .map_err(|e| EntryRefusal::Replay(e.source))
+}
+
+/// Whether `principal` has held the PR `member` names (tagged), under the
+/// member's algorithm. Its PG is no held PR.
+fn held_pr(principal: &Principal<MemoryStorage>, member: &str) -> bool {
+    member
+        .parse::<TaggedDigest>()
+        .ok()
+        .and_then(|t| MultihashDigest::from_single(t.alg(), t.as_bytes()).ok())
+        .is_some_and(|digest| principal.has_held(&PrincipalRoot(digest)))
 }
 
 pub(super) fn entry_failure(index: usize, refusal: EntryRefusal) -> PeerFailure {
