@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use cyphr::resync::Resync;
 
 use super::branches::{Retained, retained_line};
-use super::ingest::WriteLock;
 use super::*;
 
 /// The Principal Roots each principal's held resync proofs assert, as a
@@ -167,11 +166,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             line: &line,
         };
 
-        let (key, carried) = self.resync_signer(&call, &write).await?;
+        // The chain's state, read once under the lock: the signer and the
+        // verdict both judge against it, and it is kept back below.
+        let tip =
+            self.indexer.get_tip(principal_id).await?.ok_or_else(|| {
+                EngineError::NotFound(format!("principal {principal_id} has no tip"))
+            })?;
+        let chain = self
+            .verified(principal_id, Some(&genesis), &tip, &write)
+            .await?;
+        let state = chain.principal.state();
+
+        let (key, carried) = self.resync_signer(&call, state).await?;
         cyphr::resync::verify_resync(&pop, &key)
             .map_err(|_| EngineError::Protocol(cyphr::Error::InvalidSignature))?;
         let verdict = self
-            .resync_verdict(principal_id, resync, &carried, &write)
+            .resync_verdict(principal_id, resync, &carried, &tip, state)
             .await?;
 
         let built: Vec<IndexableCommit> = carried.iter().map(|(c, _)| c.clone()).collect();
@@ -181,6 +191,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.keep_resync_record(principal_id, resync, &pop, KeyEntry::of(&key), &asserted_pr)
             .await?;
         if !verdict.promote {
+            // The chain is unchanged: its state stands for the next use.
+            self.keep(
+                state.clone(),
+                &tip.commit_id,
+                tip.commit_count,
+                chain.embeds,
+                &write,
+            );
             return Ok(receipt(true, false));
         }
         self.promote_asserted_line(&call, verdict.head, built)
@@ -228,7 +246,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     async fn resync_signer(
         &self,
         call: &ResyncCall<'_>,
-        write: &WriteLock<'_>,
+        state: &cyphr::PrincipalState,
     ) -> Result<(cyphr::Key, Carried), EngineError> {
         let ResyncCall {
             principal_id,
@@ -242,15 +260,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // The asserted tip is on the chain: the signer's key history,
             // read off the state at the chain's tip, says whether it was
             // active at that position, so nothing is replayed.
-            let tip = self.indexer.get_tip(principal_id).await?.ok_or_else(|| {
-                EngineError::NotFound(format!("principal {principal_id} has no tip"))
-            })?;
-            let verified = self
-                .verified(principal_id, Some(genesis), &tip, write)
-                .await?;
-            let key = verified
-                .principal
-                .state()
+            let key = state
                 .key_at_position(&resync.tmb, at as u64)
                 .cloned()
                 .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))?;
@@ -273,19 +283,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 resync.id
             )))
         } else {
-            let tip = self.indexer.get_tip(principal_id).await?.ok_or_else(|| {
-                EngineError::NotFound(format!("principal {principal_id} has no tip"))
-            })?;
-            let verified = self
-                .verified(principal_id, Some(genesis), &tip, write)
-                .await?;
             let attached = self
                 .attach_line(
                     principal_id,
                     genesis,
                     stored,
                     rivals,
-                    verified.principal.state(),
+                    state,
                     line,
                     &resync.id,
                 )
@@ -336,33 +340,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal_id: &PrincipalGenesis,
         resync: &Resync,
         carried: &Carried,
-        write: &WriteLock<'_>,
+        tip: &TipState,
+        chain: &cyphr::PrincipalState,
     ) -> Result<ResyncVerdict, EngineError> {
         let lowest = carried.iter().map(|(c, _)| c.sequence).min();
         let mut asserted = self.asserted(principal_id).await?;
         let held = self.held_with(principal_id, lowest).await?;
         let before = assessment(&held, &asserted);
-        let chain_tip = self
-            .indexer
-            .get_tip(principal_id)
-            .await?
-            .map(|t| t.commit_id);
+        let chain_tip = Some(tip.commit_id.as_str());
         // A fork already resolved keeps the chain; a PoP cannot reopen it
         // with a key the kept line never held (SPEC 15.8: keys only added
         // in the abandoned branch are not part of KR). An unresolved fork
         // keeps its PoP exit.
         if before.consensus == Consensus::Active
-            && before.heads.first().map(String::as_str) == chain_tip.as_deref()
+            && before.heads.first().map(String::as_str) == chain_tip
         {
-            let tip = self.indexer.get_tip(principal_id).await?.ok_or_else(|| {
-                EngineError::NotFound(format!("principal {principal_id} has no tip"))
-            })?;
-            let kept = self.verified(principal_id, None, &tip, write).await?;
-            let on_kept_line = kept
-                .principal
-                .state()
-                .ever_held_keys()
-                .contains(&resync.tmb);
+            let on_kept_line = chain.ever_held_keys().contains(&resync.tmb);
             if !on_kept_line {
                 return Err(EngineError::Protocol(cyphr::Error::UnknownKey));
             }
@@ -374,8 +367,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         asserted.push(resync.id.clone());
         let after = assessment(&with_line, &asserted);
         let head = after.heads.first().cloned();
-        let promote =
-            after.consensus == Consensus::Active && head.as_deref() != chain_tip.as_deref();
+        let promote = after.consensus == Consensus::Active && head.as_deref() != chain_tip;
         let force =
             promote || after.consensus != before.consensus || after.fork_point != before.fork_point;
         Ok(ResyncVerdict {
