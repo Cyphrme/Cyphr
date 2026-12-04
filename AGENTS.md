@@ -56,7 +56,10 @@ of PR #23 is the candidate list for what comes after.
   and tooling; Rust pinned by `rs/rust-toolchain.toml`.
 - **Test scope:** a worker runs only the tests pertinent to its change
   (`cargo test -p <crate>`, or the one test target). The full suite,
-  `cd rs && cargo test --workspace`, runs once, at the merge gate.
+  `cd rs && cargo test --workspace` (about 3 minutes of test time on a
+  quiet machine, plus a cold build), runs once, at the merge gate. The
+  network simulations are `large:`-ignored and run at MVP close:
+  `cargo test --workspace -- --ignored`.
 - **Formatting:** `treefmt` from the repo root (nix shell) — covers
   rs/go/toml/md/json/yaml/nix/sh. CI enforces
   `nix-shell --run "treefmt --fail-on-change"`. `treefmt` is authoritative
