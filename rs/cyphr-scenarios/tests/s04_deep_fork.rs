@@ -68,7 +68,15 @@ async fn deep_fork_converges_on_error() {
         CONVERGE,
         || async {
             let v = bob.verdict(&pr, &all).await?;
-            Ok(v.standing == Standing::Error
+            // A peer serves a fork only once gossip has given it both
+            // branches; the oracle checks the verdict against what the
+            // peers serve, so wait for both in one iteration.
+            let mut served = true;
+            for peer in all {
+                served &= h.peer_evidence_items(peer, &pr).await > 0;
+            }
+            Ok(served
+                && v.standing == Standing::Error
                 && v.evidence.contains(&Evidence::PrincipalFork(pr.clone())))
         },
     )
