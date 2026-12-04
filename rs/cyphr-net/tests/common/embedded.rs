@@ -10,7 +10,8 @@ use std::sync::Mutex;
 
 use cyphr::{Principal, PrincipalGenesis, Tip};
 use cyphr_net::{
-    Anchor, ChannelBinding, ConnectError, Connector, PullReport, Record, Request, pull,
+    Anchor, ChannelBinding, ConnectError, Connector, GossipTips, PullReport, Record, Request, pull,
+    pull_with,
 };
 use serde_json::{Value, json};
 
@@ -349,6 +350,22 @@ pub async fn pull_a(peers: &[Peer], a_pg: &PrincipalGenesis, alice: &Kp) -> (Rec
     let mut record = Record::new(a_pg, Anchor::GenesisKey(alice.domain_key(T0))).with_clock(clock);
     let report = pull(&mut record, &pinned, &pins).await;
     (record, report)
+}
+
+/// [`pull_a`], through a [`GossipTips`] kept so the records it located can
+/// be read: the member's tagged digest with the record its pulls filled.
+pub async fn pull_a_located(
+    peers: &[Peer],
+    a_pg: &PrincipalGenesis,
+    alice: &Kp,
+) -> (Record, PullReport, Vec<(String, Record)>) {
+    let pins = MemPins::default();
+    let rigs = rigs(peers, &pins).await;
+    let pinned: Vec<_> = rigs.iter().map(Rig::as_peer).collect();
+    let mut record = Record::new(a_pg, Anchor::GenesisKey(alice.domain_key(T0))).with_clock(clock);
+    let mut tips = GossipTips::new(&pinned, &pins, clock);
+    let report = pull_with(&mut record, &pinned, &pins, &mut tips).await;
+    (record, report, tips.into_located())
 }
 
 /// The refusals the peers' replays met, as `(commit, why)`.

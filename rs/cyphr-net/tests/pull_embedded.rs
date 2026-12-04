@@ -337,3 +337,44 @@ async fn a_peer_that_locates_the_pr_at_another_chain_authorizes_nothing() {
         );
     }
 }
+
+/// Pin for the anchor check itself (the held-PR anchor, not the core's
+/// `names` filter that also yields `UnknownKey`): when a peer locates B's
+/// PR at a chain that never held it, the record the source opened for that
+/// member holds nothing of the rival, so no chain a lie chose is kept as
+/// B. It turns red if the anchor stops refusing a chain that lacks the PR.
+#[tokio::test]
+async fn a_chain_that_never_held_the_pr_is_not_kept_as_the_member() {
+    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let b = b_of(&bob, &carol).await;
+    let (_, impostor, impostor_pg) = genesis_over(&carol, &[&bob]).await;
+    assert_eq!(impostor_pg, b.pg, "one key set, one PG");
+    let member = b.genesis_pr();
+    let (mut a, mut a_line, a_pg) = a_embedding(&alice, &member).await;
+    a.reveal_embedded(&member, Tracking::Pin(Box::new(b.pin(T0 + 15))))
+        .expect("reveal B");
+    add_key(&mut a, &mut a_line, &carol, &dave, T0 + 20)
+        .await
+        .expect("carol signed for A");
+
+    let peers = [
+        Peer::serving(&[(&a_pg, &a_line), (&impostor_pg, &impostor)])
+            .locating(&member, &impostor_pg),
+    ];
+    let (_, _, located) = pull_a_located(&peers, &a_pg, &alice).await;
+
+    assert!(
+        peers[0].was_located(&member),
+        "the member was never located: {:?}",
+        peers[0].seen()
+    );
+    let kept: Vec<_> = located
+        .iter()
+        .filter(|(_, record)| record.tip().is_some())
+        .map(|(m, record)| (m, record.tip()))
+        .collect();
+    assert!(
+        kept.is_empty(),
+        "a rival chain was kept as the member: {kept:?}"
+    );
+}
