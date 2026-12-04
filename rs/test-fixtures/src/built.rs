@@ -5,12 +5,12 @@
 //! features of every member are on in one, off in the other), so it rebuilds
 //! the server's whole dependency graph, a minute spent inside the first
 //! test. The binary the test run already built sits beside the test's own
-//! profile directory; this finds it. It is used only when all of these
-//! hold: it lies under this workspace's own target directory
-//! (`CARGO_TARGET_DIR` when set, else `<workspace>/target`), so a binary
-//! another tree or commit left in a shared target directory is never taken;
-//! and no `Cargo.toml`, `Cargo.lock` or member `src` of the workspace is
-//! newer than it.
+//! profile directory; this finds it. It is used only when both hold: it
+//! lies under `<workspace>/target` (canonical paths), so a binary in any
+//! other target directory, a shared `CARGO_TARGET_DIR` among them, is never
+//! taken, since nothing in a binary says which tree built it; and no
+//! `Cargo.toml`, `Cargo.lock` or member `src` of the workspace is newer
+//! than it.
 //!
 //! It does not see anything that is not a workspace file: `.cargo/config`,
 //! `RUSTFLAGS`, a toolchain change, or a binary built earlier with different
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// The binary `name` in the profile directory the running test executable
-/// lives under, if it is under the workspace's own target directory and at
+/// lives under, if it is under `<workspace>/target` and at
 /// least as new as every source under `workspace` (`Cargo.toml`,
 /// `Cargo.lock` and each member's `src`). `None` means build it: no such
 /// binary, a foreign target directory, or anything unreadable.
@@ -34,13 +34,9 @@ pub fn built(name: &str, workspace: &Path) -> Option<PathBuf> {
         .take(6)
         .map(|dir| dir.join(name))
         .find(|p| p.is_file())?;
-    let target = match std::env::var_os("CARGO_TARGET_DIR") {
-        Some(dir) => PathBuf::from(dir),
-        None => workspace.join("target"),
-    };
     if !std::fs::canonicalize(&bin)
         .ok()?
-        .starts_with(std::fs::canonicalize(target).ok()?)
+        .starts_with(std::fs::canonicalize(workspace.join("target")).ok()?)
     {
         return None;
     }
@@ -87,4 +83,27 @@ fn newest_under(dir: &Path) -> Option<SystemTime> {
         walk(&src, &mut newest)?;
     }
     Some(newest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A binary found beside the running test, but outside the workspace's
+    /// own `target`, is refused though the workspace's sources are older than
+    /// it. Red if the target-directory check is dropped.
+    #[test]
+    fn a_binary_outside_the_workspace_target_is_refused() {
+        let exe = std::env::current_exe().expect("test exe");
+        let name = exe.file_name().expect("exe name").to_owned();
+        let workspace = std::env::temp_dir().join(format!("built-refusal-{}", std::process::id()));
+        std::fs::create_dir_all(workspace.join("target")).expect("workspace");
+        for file in ["Cargo.toml", "Cargo.lock"] {
+            let f = std::fs::File::create(workspace.join(file)).expect("file");
+            f.set_modified(SystemTime::UNIX_EPOCH).expect("age it");
+        }
+        let found = built(&name.to_string_lossy(), &workspace);
+        std::fs::remove_dir_all(&workspace).expect("clean up");
+        assert_eq!(found, None);
+    }
 }
