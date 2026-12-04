@@ -30,14 +30,25 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// the invited genesis write puts this before the commit's manifest and
     /// syncs once for both.
     pub(super) async fn put_spent(&self, token_hash: &[u8; 32]) -> Result<(), EngineError> {
-        let bytes = spent_invite_record(token_hash);
-        let address = Blake3Hash::from_bytes(*blake3::hash(&bytes).as_bytes());
+        if self.put_once(&spent_invite_record(token_hash)).await? {
+            Ok(())
+        } else {
+            Err(EngineError::InviteSpent)
+        }
+    }
+
+    /// Put the spent record `bytes` unless its blob is already held: `true`
+    /// when this call wrote it. The one check-and-write of every spend path;
+    /// the caller holds the record's lock, so two spends cannot both find it
+    /// unheld, and persists.
+    pub(super) async fn put_once(&self, bytes: &[u8]) -> Result<bool, EngineError> {
+        let address = Blake3Hash::from_bytes(*blake3::hash(bytes).as_bytes());
         if self.blob_store.exists(&address).await? {
-            return Err(EngineError::InviteSpent);
+            return Ok(false);
         }
         self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
-        self.put_counted(&bytes).await?;
-        Ok(())
+        self.put_counted(bytes).await?;
+        Ok(true)
     }
 
     /// Whether the invite whose token hashes to `token_hash` was spent.

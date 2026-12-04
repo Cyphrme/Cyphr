@@ -211,8 +211,7 @@ fn functions(src: &str) -> Vec<Function> {
 /// braces that live in strings, raw strings, comments and char literals.
 #[test]
 fn the_scanner_measures_what_it_should() {
-    let src =
-        "fn a() {\n    let s = \"}{\";\n    let c = '}';\n    let r = r#\"}\"#;\n    // }\n    \
+    let src = "fn a() {\n    let s = \"}{\";\n    let c = '}';\n    let r = r#\"}\"#;\n    // }\n    \
          let l: &'static str = \"x\";\n}\n\ntrait T {\n    fn m(&self);\n}\n\nfn b() {\n    fn \
          inner() {\n    }\n}\n";
     let got = functions(src);
