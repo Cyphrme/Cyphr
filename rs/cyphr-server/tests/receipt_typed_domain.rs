@@ -261,10 +261,12 @@ proptest! {
     /// server signed a tip report is a claim of the statement, and the
     /// typed value a verifier compares must carry it, as signed, for any
     /// instant. A `now` that is not an integer is malformed, never
-    /// coerced to an absent one. Turns red if the parse drops `now`, reads
+    /// coerced to an absent one. The instants range over what Coz signs,
+    /// `0..=2^53-1`: `sign_json` refuses a `now` outside it, so no signer
+    /// states one. Turns red if the parse drops `now`, reads
     /// it as another value, or treats a non-integer as absent.
     #[test]
-    fn the_signed_now_survives_the_typed_parse(now in any::<i64>()) {
+    fn the_signed_now_survives_the_typed_parse(now in 0..=(1i64 << 53) - 1) {
         let (_dir, identity) = identity_with_seed(0x47);
         let root = digest_string(&[7u8; 32]);
         let roots = Roots { pr: root.clone(), sr: None, ar: None, cr: None };

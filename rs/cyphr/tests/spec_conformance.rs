@@ -63,11 +63,14 @@ fn b64(t: &coz::Thumbprint) -> String {
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
 
-/// Sign `pay` (keys sorted) with `k`.
+/// Sign `pay` (keys sorted) with `k`, below `coz::sign_json`: it refuses a
+/// `now` or `rvk` outside the safe-integer range, and these tests put such
+/// pays to the verifier on purpose. The refusal they pin is the verifier's
+/// (`coz::verify_json` applies the same range rule), not the signer's.
 fn sign(k: &Kp, mut pay: serde_json::Value) -> Signed {
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, &k.prv, &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (v, sig, czd)
 }

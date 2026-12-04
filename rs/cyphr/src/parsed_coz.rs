@@ -566,7 +566,7 @@ pub struct CozHeader {
 ///
 /// # Errors
 ///
-/// - `MalformedPayload`: `pay_json` is not JSON
+/// - `MalformedPayload`: `pay_json` is not a JSON object
 /// - `DuplicatePayMember`: an object repeats a member name
 pub fn parse_pay(pay_json: &[u8]) -> Result<serde_json::Value> {
     let pay: serde_json::Value =

@@ -71,10 +71,13 @@ fn b64(t: &coz::Thumbprint) -> String {
     Base64UrlUnpadded::encode_string(t.as_bytes())
 }
 
+/// Signed below `coz::sign_json`, which refuses an out-of-range `now`: the
+/// refusal under test is the verifier's, `coz::verify_json` applies the same
+/// range rule.
 fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, &k.prv, &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (v, sig, czd)
 }
@@ -196,7 +199,6 @@ fn retimed(pool: &test_fixtures::Pool, body: &str, now: i64) -> String {
     let golden = pool.get("golden").expect("golden in pool");
     let prv =
         Base64UrlUnpadded::decode_vec(golden.prv.as_ref().expect("golden prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&golden.pub_key).expect("pub b64");
 
     let mut json: serde_json::Value = serde_json::from_str(body).expect("push body is JSON");
     let cozies = json["txs"]
@@ -208,7 +210,9 @@ fn retimed(pool: &test_fixtures::Pool, body: &str, now: i64) -> String {
         coz["pay"]["now"] = serde_json::json!(now);
         coz["pay"].as_object_mut().expect("pay object").sort_keys();
         let pay = serde_json::to_vec(&coz["pay"]).expect("serialize pay");
-        let (sig, _cad) = coz::sign_json(&pay, &golden.alg, &prv, &pubb).expect("sign");
+        // Below `coz::sign_json`, which refuses the out-of-range `now`s this
+        // probes; the verifier's range rule is what refuses them here.
+        let (sig, _cad) = test_fixtures::sign_unchecked(&golden.alg, &prv, &pay).expect("sign");
         coz["sig"] = serde_json::json!(Base64UrlUnpadded::encode_string(&sig));
     }
     json.to_string()
