@@ -82,8 +82,8 @@ fn the_singular_tx_and_key_labels_are_refused() {
                 if alone { "alone" } else { "beside the plural" }
             ),
             Err(e) => assert!(
-                e.to_string().contains(label),
-                "the refusal does not name `{label}`: {e}"
+                e.to_string().contains(&format!("`{label}` is a prohibited label")),
+                "the refusal does not name `{label}` as prohibited: {e}"
             ),
         }
     }
