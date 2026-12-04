@@ -4,8 +4,8 @@
 /// §11.2 States).
 ///
 /// `Errored` (SPEC.md §11.1) is not a variant here: it is an orthogonal flag
-/// that may accompany any base state, observable separately via
-/// [`crate::principal::Principal::is_errored`].
+/// that may accompany any base state, found by the fork assessment
+/// ([`crate::fork::assessment`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LifecycleState {

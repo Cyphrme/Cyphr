@@ -93,7 +93,7 @@ impl Tip {
     /// Whether B is in `Error`.
     #[must_use]
     pub fn is_errored(&self) -> bool {
-        self.errored || self.state.is_errored()
+        self.errored
     }
 
     /// Whether this tip is a state of the principal `member` names: B's PG,

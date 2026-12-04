@@ -250,10 +250,6 @@ pub struct PrincipalCore {
     /// (SPEC.md §11.1 `Frozen`). Set and cleared by the `freeze/create` and
     /// `freeze/delete` cozies, as `deleted` is by `principal/delete`.
     pub(crate) frozen: bool,
-    /// A fork or invalid chain has been detected (SPEC.md §11.1 `Errored`).
-    /// Orthogonal to the base lifecycle state. No detector sets this yet;
-    /// it is always `false`.
-    pub(crate) errored: bool,
     /// The KT digests the verifier revealed as embedded principals, with
     /// the tip each is judged against (SPEC §10.3). Verifier knowledge:
     /// never hashed into a root.
@@ -444,7 +440,6 @@ impl PrincipalCore {
             deleted_pending: false,
             genesis_pending: false,
             frozen: false,
-            errored: false,
             embedded: crate::embedded::Members::default(),
         }
     }

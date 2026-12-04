@@ -282,13 +282,6 @@ impl PrincipalState {
             .is_empty()
     }
 
-    /// Whether a fork or invalid chain has been detected (SPEC.md §11.1
-    /// `Errored`). Orthogonal to [`Principal::lifecycle_state`]: any base
-    /// state may be errored (SPEC.md §11.1).
-    pub fn is_errored(&self) -> bool {
-        self.errored
-    }
-
     /// Derive the current lifecycle base state (SPEC.md §11.2).
     ///
     /// `CanDataAction` is wired as `level() >= L4 && HasActiveKeys` — the
