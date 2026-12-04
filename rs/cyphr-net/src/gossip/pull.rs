@@ -1,5 +1,6 @@
 //! The pull step: fetch one peer's chain and classify it against the record.
 
+use cyphr::TipSource;
 use cyphr::fork::Held as HeldCommit;
 use cyphr::proof::Root;
 use cyphr::replay::WireBundle;
@@ -13,6 +14,7 @@ use super::revokes::*;
 use super::verdict::*;
 use super::{PinnedPeer, VerifierStore};
 use crate::connector::Connector;
+use crate::embedded::GossipTips;
 use crate::extension::{ExtensionFailure, ExtensionOffer, verify_extension_at};
 use crate::patch::{ActionBundle, PatchEntry, PatchFailure, percent_encode_query_value};
 use crate::peer::PeerFailure;
@@ -25,10 +27,27 @@ use crate::peer::PeerFailure;
 /// store at the verifier's clock. A peer that fails, or whose answer is not signed
 /// by the principal it was pinned as, is reported and skipped; the record
 /// changes only by commits that replay and revokes that verify.
+///
+/// A commit signed by a key the record's principal does not hold is judged
+/// by the embedded principals its Key Tree names (SPEC 10.3), each located
+/// and pulled from the same peers once per call ([`GossipTips`]), and the
+/// record keeps the tips it followed so it can authorize those keys after.
 pub async fn pull<C: Connector, S: VerifierStore>(
     record: &mut Record,
     peers: &[PinnedPeer<'_, C>],
     pins: &S,
+) -> PullReport {
+    let mut tips = GossipTips::new(peers, pins, record.clock);
+    pull_with(record, peers, pins, &mut tips).await
+}
+
+/// [`pull`], judging signers of embedded principals through `tips`: for a
+/// holder that keeps the chains of the principals `tips` located.
+pub async fn pull_with<C: Connector, S: VerifierStore, T: TipSource>(
+    record: &mut Record,
+    peers: &[PinnedPeer<'_, C>],
+    pins: &S,
+    tips: &mut T,
 ) -> PullReport {
     let mut report = PullReport::default();
     // A peer is a principal, not a URL: the first URL of each principal to
@@ -73,7 +92,7 @@ pub async fn pull<C: Connector, S: VerifierStore>(
             extensions: &mut report.extensions,
             branches: &mut report.branches,
         };
-        match pull_commits(record, peer, pins, &mut keys, &mut outcome, &mut sink).await {
+        match pull_commits(record, peer, pins, &mut keys, &mut outcome, &mut sink, tips).await {
             Ok((standing, forks)) => {
                 if !matches!(standing, PeerStanding::Failed(_)) {
                     kept.push((&peer.peer.pg, &peer.peer.url));
@@ -93,6 +112,9 @@ pub async fn pull<C: Connector, S: VerifierStore>(
     for ((peer, outcome), keys) in peers.iter().zip(&mut report.peers).zip(&peer_keys) {
         pull_revokes(record, peer, pins, keys, outcome, &mut report.revoked).await;
     }
+    if let Some(held) = &mut record.held {
+        crate::embedded::follow_kt(&mut held.principal, tips).await;
+    }
     report
 }
 
@@ -104,13 +126,14 @@ pub(super) struct Sink<'a> {
 }
 
 /// Fetch and classify one peer's chain against the record.
-pub(super) async fn pull_commits<C: Connector, S: VerifierStore>(
+pub(super) async fn pull_commits<C: Connector, S: VerifierStore, T: TipSource>(
     record: &mut Record,
     peer: &PinnedPeer<'_, C>,
     pins: &S,
     peer_keys: &mut Vec<TaggedDigest>,
     outcome: &mut PeerOutcome,
     sink: &mut Sink<'_>,
+    tips: &mut T,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
     let connector = peer.connector;
     // What the peer says is believed only as the principal it was pinned
@@ -141,7 +164,7 @@ pub(super) async fn pull_commits<C: Connector, S: VerifierStore>(
         },
         // A peer in Error states no canonical head, and one whose head the
         // record lacks may be ahead: either way the chain is fetched.
-        _ => reach(record, connector, &session, &tip, sink.branches).await?,
+        _ => reach(record, connector, &session, &tip, sink.branches, tips).await?,
     };
     // An Active peer's signed tip names one head and hides a rival it
     // retains beside its canonical chain, so its evidence is asked for. A
@@ -171,12 +194,13 @@ pub(super) fn check_cap(offered: usize) -> Result<(), PeerFailure> {
 
 /// The peer's canonical head is not one the record holds: fetch what is
 /// past the record's tip, or the whole chain if the peer lacks that tip.
-pub(super) async fn reach<C: Connector, S: VerifierStore>(
+pub(super) async fn reach<C: Connector, S: VerifierStore, T: TipSource>(
     record: &mut Record,
     connector: &C,
     session: &Session<'_, S>,
     tip_payload: &Value,
     branches: &mut Vec<HeldCommit>,
+    tips: &mut T,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
     let tip = match &record.held {
         Some(held) => Some(
@@ -222,14 +246,14 @@ pub(super) async fn reach<C: Connector, S: VerifierStore>(
                     .as_ref()
                     .is_some_and(|f| held_count as u64 > f.fork_point.height)
                 {
-                    return compare_whole_chain(record, connector, session, branches).await;
+                    return compare_whole_chain(record, connector, session, branches, tips).await;
                 }
                 tip_in_chain(&patch, held_count, &patch.entries, record.held.as_ref())?;
                 if patch.entries.is_empty() && patch.actions.is_empty() {
                     return Ok((PeerStanding::Current, Vec::new()));
                 }
                 record
-                    .extend(&patch.entries, &patch.actions, offered.as_deref())
+                    .extend(&patch.entries, &patch.actions, offered.as_deref(), tips)
                     .await?;
                 return Ok((
                     PeerStanding::Extended {
@@ -244,7 +268,7 @@ pub(super) async fn reach<C: Connector, S: VerifierStore>(
             Err(other) => return Err(other),
         }
     }
-    compare_whole_chain(record, connector, session, branches).await
+    compare_whole_chain(record, connector, session, branches, tips).await
 }
 
 /// What a peer's answer to a request for the proof that its tip extends
@@ -352,25 +376,27 @@ pub(super) fn standing_by_ids(record: &Record, entries: &[PatchEntry]) -> Option
     })
 }
 
-pub(super) async fn compare_whole_chain<C: Connector, S: VerifierStore>(
+pub(super) async fn compare_whole_chain<C: Connector, S: VerifierStore, T: TipSource>(
     record: &mut Record,
     connector: &C,
     session: &Session<'_, S>,
     branches: &mut Vec<HeldCommit>,
+    tips: &mut T,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
     let patch = signed_patch(connector, session, &record.id, None).await?;
     check_cap(patch.entries.len())?;
     tip_in_chain(&patch, 0, &patch.entries, None)?;
-    compare_chain(record, &patch.entries, &patch.actions, branches).await
+    compare_chain(record, &patch.entries, &patch.actions, branches, tips).await
 }
 
 /// How a whole chain, however it reached the verifier, relates to the
 /// record: replayed from the anchor on its own signatures, then compared.
-pub(super) async fn compare_chain(
+pub(super) async fn compare_chain<T: TipSource>(
     record: &mut Record,
     entries: &[PatchEntry],
     actions: &[ActionBundle],
     branches: &mut Vec<HeldCommit>,
+    tips: &mut T,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
     check_cap(entries.len())?;
     if entries.is_empty() {
@@ -384,7 +410,7 @@ pub(super) async fn compare_chain(
     }
     // Replayed from the anchor, never from the record: the peer's chain
     // must stand on its own signatures.
-    let theirs = record.replay_full(entries, actions).await?;
+    let theirs = record.replay_full(entries, actions, tips).await?;
     let Some(mine) = &record.held else {
         let added = theirs.principal.commit_count();
         record.held = Some(theirs);
@@ -404,7 +430,7 @@ pub(super) async fn compare_chain(
             // takes only the commits past its tip, onto the state it has,
             // so what it keeps stays what it verified.
             let held = mine_links.len();
-            record.extend(&entries[held..], actions, None).await?;
+            record.extend(&entries[held..], actions, None, tips).await?;
             Ok((
                 PeerStanding::Extended {
                     added: their_links.len() - held,

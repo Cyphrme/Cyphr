@@ -11,19 +11,23 @@ use coz::Thumbprint;
 use cyphr::eml::MemoryStorage;
 use cyphr::fork::Held as HeldCommit;
 use cyphr::principal::{Clock, system_clock};
-use cyphr::replay::WireBundle;
+use cyphr::replay::{WireBundle, replay_held};
 use cyphr::revoke::Cutoff;
 use cyphr::state::TaggedDigest;
-use cyphr::{Commit, Key, Principal, PrincipalGenesis, StateDigest as _};
+use cyphr::{
+    Commit, Key, MultihashDigest, Principal, PrincipalGenesis, PrincipalRoot, StateDigest as _,
+    TipSource,
+};
 use serde_json::Value;
 
 use super::heads::*;
 use super::verdict::*;
 use super::{PinError, VerifierStore};
+use crate::embedded::{NoTips, follow_kt};
 use crate::evidence::pg_names;
 use crate::extension::{ExtensionOffer, confirm_extension};
 use crate::patch::{ActionBundle, PatchEntry, Step, replay_order};
-use crate::peer::{EntryRefusal, PeerFailure, replay_entry};
+use crate::peer::{EntryRefusal, PeerFailure, decode_entry};
 
 /// Most patch entries one pull replays from one peer; the same bound
 /// [`PeerLimits`](crate::PeerLimits) defaults to.
@@ -44,6 +48,12 @@ pub enum Anchor {
     /// read from the genesis commit a peer serves, and the replayed commit
     /// must have exactly this id.
     GenesisCommit(String),
+    /// A Principal Root the principal held, as `ALG:digest`: how an
+    /// embedder's Key Tree names an embedded principal. The opener key is
+    /// read from the served genesis commit, and the chain must have held
+    /// this root: a root includes the commit root, so it names one chain,
+    /// which the PG of a key set another opener also derives does not.
+    HeldPr(String),
 }
 
 /// The verifier's own record of one principal: the chain it has replayed,
@@ -138,9 +148,26 @@ impl Record {
         entries: &[PatchEntry],
         actions: &[ActionBundle],
     ) -> Result<Self, PeerFailure> {
+        Self::from_entries_with(principal_id, anchor, clock, entries, actions, &mut NoTips).await
+    }
+
+    /// [`from_entries`](Self::from_entries) judging the signers of embedded
+    /// principals (SPEC 10.3) by the tips `tips` holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`from_entries`](Self::from_entries).
+    pub async fn from_entries_with<T: TipSource>(
+        principal_id: &PrincipalGenesis,
+        anchor: Anchor,
+        clock: Clock,
+        entries: &[PatchEntry],
+        actions: &[ActionBundle],
+        tips: &mut T,
+    ) -> Result<Self, PeerFailure> {
         let mut record = Self::new(principal_id, anchor).with_clock(clock);
         if !entries.is_empty() {
-            record.held = Some(record.replay_full(entries, actions).await?);
+            record.held = Some(record.replay_full(entries, actions, tips).await?);
         }
         Ok(record)
     }
@@ -280,11 +307,19 @@ impl Record {
     /// own clock, never at a date the signer chose.
     #[must_use]
     pub fn authorizes(&self, tmb: &Thumbprint, now: i64) -> bool {
-        !self.stopped(tmb, Some(now))
-            && self
-                .held
-                .as_ref()
-                .is_some_and(|h| h.principal.authorize(tmb, now).is_ok())
+        self.authorized_key(tmb, now).is_some()
+    }
+
+    /// The key `tmb` signs with for the principal at `now`, if
+    /// [`authorizes`](Self::authorizes): the chain's own key, or the key of
+    /// an embedded principal the record followed (SPEC 10.3). How a relying
+    /// party reads the public half it verifies a login against.
+    #[must_use]
+    pub fn authorized_key(&self, tmb: &Thumbprint, now: i64) -> Option<&Key> {
+        if self.stopped(tmb, Some(now)) {
+            return None;
+        }
+        self.held.as_ref()?.principal.authorize(tmb, now).ok()
     }
 
     /// Whether a verified naked revoke of `tmb` stops a statement dated
@@ -409,7 +444,7 @@ impl Record {
                 sequence: (line.height + i) as u64,
                 bundle: Ok(b.clone()),
             }));
-            if let Ok(h) = self.replay_full(&entries, &[]).await {
+            if let Ok(h) = self.replay_full(&entries, &[], &mut NoTips).await {
                 replayed.push((line.height, entries, h));
             }
         }
@@ -451,7 +486,7 @@ impl Record {
                     entries.get(..=at).map(<[PatchEntry]>::to_vec)
                 });
                 match prefix {
-                    Some(entries) => match self.replay_full(&entries, &[]).await {
+                    Some(entries) => match self.replay_full(&entries, &[], &mut NoTips).await {
                         Ok(state) => state
                             .principal
                             .key_at_position(&resync.tmb, (entries.len() as u64).saturating_sub(1))
@@ -479,13 +514,6 @@ impl Record {
             }
         }
         Ok(out)
-    }
-
-    /// The record's key `tmb` as the replayed chain holds it, active or
-    /// not: how a relying party reads the public half it verifies against.
-    #[must_use]
-    pub fn key(&self, tmb: &Thumbprint) -> Option<&Key> {
-        self.held.as_ref()?.principal.get_key(tmb)
     }
 
     /// Whether the replayed chain's lifecycle state is `Active` (not
@@ -556,29 +584,31 @@ impl Record {
     }
 
     /// Extend the held chain by `entries` and `actions`, all or nothing.
-    pub(super) async fn extend(
+    pub(super) async fn extend<T: TipSource>(
         &mut self,
         entries: &[PatchEntry],
         actions: &[ActionBundle],
         claim: Option<&ExtensionOffer>,
+        tips: &mut T,
     ) -> Result<(), PeerFailure> {
         let Some(held) = &mut self.held else {
-            self.held = Some(self.replay_full(entries, actions).await?);
+            self.held = Some(self.replay_full(entries, actions, tips).await?);
             return Ok(());
         };
-        held.extend(entries, actions, claim, self.clock, &self.replayed)
+        held.extend(entries, actions, claim, self.clock, &self.replayed, tips)
             .await
     }
 
     /// The chain `entries` form from the anchor, replayed from scratch.
-    pub(super) async fn replay_full(
+    pub(super) async fn replay_full<T: TipSource>(
         &self,
         entries: &[PatchEntry],
         actions: &[ActionBundle],
+        tips: &mut T,
     ) -> Result<Held, PeerFailure> {
         let root = match &self.anchor {
             Anchor::GenesisKey(key) => key.clone(),
-            Anchor::GenesisCommit(_) => opener_key(entries)?,
+            Anchor::GenesisCommit(_) | Anchor::HeldPr(_) => opener_key(entries)?,
         };
         let mut principal = Principal::implicit(root)
             .await
@@ -591,9 +621,14 @@ impl Record {
             entries: Vec::with_capacity(entries.len()),
             log: Vec::new(),
         };
-        held.replay(entries, actions, &self.replayed).await?;
+        held.replay(entries, actions, &self.replayed, tips).await?;
         if let Anchor::GenesisCommit(want) = &self.anchor
             && held.commit_id_at(0).as_ref() != Some(want)
+        {
+            return Err(PeerFailure::AnchorMismatch);
+        }
+        if let Anchor::HeldPr(member) = &self.anchor
+            && !held_pr(&held.principal, member)
         {
             return Err(PeerFailure::AnchorMismatch);
         }
@@ -610,11 +645,12 @@ impl Held {
     /// Replay `entries` (the commits after the ones held) and the action
     /// bundles that go with them onto this chain: every commit, then every
     /// action bundle ([`patch::replay_order`]).
-    pub(super) async fn replay(
+    pub(super) async fn replay<T: TipSource>(
         &mut self,
         entries: &[PatchEntry],
         actions: &[ActionBundle],
         tally: &AtomicU64,
+        tips: &mut T,
     ) -> Result<(), PeerFailure> {
         for step in replay_order(self.principal.commit_count(), entries, actions) {
             match step {
@@ -623,7 +659,7 @@ impl Held {
                         index,
                         defect: *defect,
                     })?;
-                    replay_entry(&mut self.principal, bundle)
+                    replay_following(&mut self.principal, bundle, tips)
                         .await
                         .map_err(|refusal| entry_failure(index, refusal))?;
                     tally.fetch_add(1, Ordering::Relaxed);
@@ -642,7 +678,7 @@ impl Held {
                     if self.holds_actions(&only) {
                         continue;
                     }
-                    replay_entry(&mut self.principal, &only)
+                    replay_following(&mut self.principal, &only, tips)
                         .await
                         .map_err(|refusal| entry_failure(index, refusal))?;
                     self.log.push(only);
@@ -727,13 +763,14 @@ impl Held {
     /// replay runs on a copy of the principal and the held lists grow only
     /// as it succeeds, so a patch that does not replay leaves the record as
     /// it was without copying what it already holds.
-    pub(super) async fn extend(
+    pub(super) async fn extend<T: TipSource>(
         &mut self,
         entries: &[PatchEntry],
         actions: &[ActionBundle],
         claim: Option<&ExtensionOffer>,
         clock: Clock,
         tally: &AtomicU64,
+        tips: &mut T,
     ) -> Result<(), PeerFailure> {
         let mut principal = self
             .principal
@@ -748,7 +785,7 @@ impl Held {
         std::mem::swap(&mut self.principal, &mut principal);
         // The claim is held to the replayed log before the chain is kept, so
         // a claim the commits contradict leaves the chain as it was.
-        let replayed = match self.replay(entries, actions, tally).await {
+        let replayed = match self.replay(entries, actions, tally, tips).await {
             Ok(()) => claim.map_or(Ok(()), |c| {
                 confirm_extension(&self.principal, c).map_err(PeerFailure::from)
             }),
@@ -761,6 +798,38 @@ impl Held {
         }
         replayed
     }
+}
+
+/// Decode and replay one entry's bundle, after following the embedded
+/// principals a signer of it outside the principal's own keys may belong
+/// to (SPEC 10.7: a reference triggers tip retrieval when authentication
+/// needs it), so the core judges that signer by the tip `tips` retrieved
+/// (SPEC 10.5). With every signer an own key there is nothing to retrieve.
+async fn replay_following<T: TipSource>(
+    principal: &mut Principal<MemoryStorage>,
+    bundle: &WireBundle,
+    tips: &mut T,
+) -> Result<cyphr::replay::BundleId, EntryRefusal> {
+    let decoded = decode_entry(bundle)?;
+    if decoded
+        .cozies()
+        .any(|coz| principal.state().get_key(&coz.header().tmb).is_none())
+    {
+        follow_kt(principal, tips).await;
+    }
+    replay_held(principal, &decoded)
+        .await
+        .map_err(|e| EntryRefusal::Replay(e.source))
+}
+
+/// Whether `principal` has held the PR `member` names (tagged), under the
+/// member's algorithm. Its PG is no held PR.
+fn held_pr(principal: &Principal<MemoryStorage>, member: &str) -> bool {
+    member
+        .parse::<TaggedDigest>()
+        .ok()
+        .and_then(|t| MultihashDigest::from_single(t.alg(), t.as_bytes()).ok())
+        .is_some_and(|digest| principal.has_held(&PrincipalRoot(digest)))
 }
 
 pub(super) fn entry_failure(index: usize, refusal: EntryRefusal) -> PeerFailure {

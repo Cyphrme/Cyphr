@@ -31,7 +31,7 @@ pub use gossip::{
     ForkFinding, MAX_RESYNCS, Peer, PeerAddr, PeerHeads, PeerOutcome, PeerStanding, PinError,
     Pinned, PinnedPeer, PullReport, Record, RecordTip, RevokedKey, VerifierStore, branch_bundles,
     branch_lines, fetch_resyncs, fetch_revoked, import_bundle, opener_of, peer_heads, peer_patch,
-    pin, pull, verified_revokes,
+    pin, pull, pull_with, verified_revokes,
 };
 pub use relying_party::{
     Refusal, RelyingParty, RpConfig, Session, SessionBinding, Trust, UnmetCurrency,

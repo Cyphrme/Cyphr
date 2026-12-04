@@ -207,6 +207,11 @@ pub fn query_of(target: &str) -> (&str, BTreeMap<String, String>) {
     (path, pairs)
 }
 
+/// Marks the reads a [`Signed`] front makes of its inner peer to build a
+/// statement, which are not requests of the verifier and so are not
+/// recorded as seen.
+pub const FRONT_READ: &str = "&via=front";
+
 /// A server principal in front of an unsigned test peer `inner`. It is the
 /// peer's own identity: it answers `/server` with a statement it signs, and
 /// serves its own chain at `/patch?pg=<its pg>`. Everything the suite's
@@ -323,10 +328,27 @@ impl<'a, F: Connector> Signed<'a, F> {
         tip_only: bool,
     ) -> Result<serde_json::Value, ConnectError> {
         let (_, q) = query_of(target);
-        let pg = q.get("pg").cloned().unwrap_or_default();
+        // A tip asked for by a principal root names its principal in the
+        // inner peer's answer: that is the principal the statement is about.
+        let pg = match (q.get("pg"), q.get("pr")) {
+            (Some(pg), _) => pg.clone(),
+            (None, Some(pr)) => {
+                let located = self
+                    .inner
+                    .exchange(&Request::get(format!("/tip?pr={pr}{FRONT_READ}")))
+                    .await?;
+                let located: serde_json::Value =
+                    serde_json::from_slice(&located).expect("inner json");
+                located["payload"]["principal_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            },
+            (None, None) => String::new(),
+        };
         let body = self
             .inner
-            .exchange(&Request::get(format!("/branches?pg={pg}")))
+            .exchange(&Request::get(format!("/branches?pg={pg}{FRONT_READ}")))
             .await?;
         let body: serde_json::Value = serde_json::from_slice(&body).expect("inner json");
         let heads = body["payload"]["branches"]

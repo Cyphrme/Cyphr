@@ -61,9 +61,10 @@ mod verdict;
 
 pub use bundle::{BUNDLE_PEER, import_bundle};
 pub use fork::branch_bundles;
+pub(crate) use heads::peer_locates;
 pub use heads::{PeerHeads, peer_heads, peer_patch};
 pub use pin::{Peer, PeerAddr, PinError, Pinned, PinnedPeer, VerifierStore, pin};
-pub use pull::pull;
+pub use pull::{pull, pull_with};
 pub use record::{
     Anchor, ChainSource, DEFAULT_PATCH_CAP, MAX_RESYNCS, Record, RecordTip, opener_of,
 };

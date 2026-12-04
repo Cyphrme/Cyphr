@@ -21,11 +21,24 @@ use crate::{AppState, receipt};
 // Request types
 // ========================================================================
 
-/// Query parameters for `GET /tip`.
+/// Query parameters of the routes that name a principal by its PG.
 #[derive(Debug, Deserialize)]
-pub struct TipQuery {
+pub struct PgQuery {
     /// Principal genesis identifier (tagged digest).
     pub pg: PrincipalGenesis,
+}
+
+/// Query parameters for `GET /tip`: exactly one of `pg` and `pr`. They are
+/// selectors of a request, not claims a peer makes; the handler refuses a
+/// request that names neither or both.
+#[derive(Debug, Deserialize)]
+pub struct TipQuery {
+    /// The principal by its genesis identifier (tagged digest), query
+    /// parameter `pg`.
+    #[serde(rename = "pg")]
+    genesis: Option<PrincipalGenesis>,
+    /// The principal that held a principal root, tagged (SPEC 13).
+    pr: Option<String>,
 }
 
 /// Query parameters for `GET /revoked`.
@@ -390,21 +403,43 @@ async fn fetch_on_read(state: &Arc<AppState>, principal_id: &PrincipalGenesis) {
     crate::gossip::fetch_on_read(state, principal_id).await;
 }
 
-/// `GET /tip?pg=<PG>` — current principal state.
+/// The principal a `/tip` request names: its `pg`, or the principal a `pr`
+/// locates (a PG, or a PR the principal held; one the node does not hold
+/// or two principals hold is not found, SPEC 13).
+async fn tip_principal(
+    state: &Arc<AppState>,
+    query: TipQuery,
+) -> Result<PrincipalGenesis, AppError> {
+    match (query.genesis, query.pr) {
+        (Some(pg), None) => Ok(pg),
+        (None, Some(pr)) => state
+            .engine
+            .principal_named(&pr)
+            .await
+            .map_err(AppError::engine)?
+            .ok_or_else(|| AppError::not_found(format!("no principal named {pr}"))),
+        _ => Err(AppError::bad_request(
+            "exactly one of `pg` and `pr` is required",
+        )),
+    }
+}
+
+/// `GET /tip?pg=<PG>` or `GET /tip?pr=<principal root>` — current principal state.
 #[tracing::instrument(skip(state))]
 pub async fn tip(
     State(state): State<Arc<AppState>>,
     AppQuery(query): AppQuery<TipQuery>,
 ) -> Result<impl IntoResponse, AppError> {
-    fetch_on_read(&state, &query.pg).await;
+    let located = tip_principal(&state, query).await?;
+    fetch_on_read(&state, &located).await;
 
     let tip = state
         .engine
-        .get_tip(&query.pg)
+        .get_tip(&located)
         .await
         .map_err(AppError::engine)?;
 
-    let t = tip.ok_or_else(|| AppError::not_found(format!("principal {} not found", query.pg)))?;
+    let t = tip.ok_or_else(|| AppError::not_found(format!("principal {located} not found")))?;
 
     // In Error no commit is the tip (SPEC 15.5): the answer is the fork and
     // its heads, and nothing canonical is attested.
@@ -413,7 +448,7 @@ pub async fn tip(
     // to the tip it may have corrupted.
     if let Some(error) = state
         .engine
-        .error_state(&query.pg)
+        .error_state(&located)
         .await
         .map_err(|e| AppError::internal(format!("fork state unreadable from the index: {e}")))?
     {
@@ -528,7 +563,7 @@ async fn held_statement(
 #[tracing::instrument(skip(state))]
 pub async fn branches(
     State(state): State<Arc<AppState>>,
-    AppQuery(query): AppQuery<TipQuery>,
+    AppQuery(query): AppQuery<PgQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
@@ -719,7 +754,7 @@ pub async fn proof(
 #[tracing::instrument(skip(state))]
 pub async fn evidence(
     State(state): State<Arc<AppState>>,
-    AppQuery(query): AppQuery<TipQuery>,
+    AppQuery(query): AppQuery<PgQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 

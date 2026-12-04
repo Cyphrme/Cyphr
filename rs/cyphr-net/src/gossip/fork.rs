@@ -325,7 +325,7 @@ pub(super) async fn fork_context(
     let prefix = record.chain_entries(count).await?;
     let root = match &record.anchor {
         Anchor::GenesisKey(key) => Ok(key.clone()),
-        Anchor::GenesisCommit(_) => opener_key(&prefix),
+        Anchor::GenesisCommit(_) | Anchor::HeldPr(_) => opener_key(&prefix),
     };
     const NOT_OPENED: &str = "the record's genesis does not open a principal";
     let root = root.map_err(|_| NOT_OPENED)?;
