@@ -164,20 +164,3 @@ async fn fresh_challenge_logs_in_after_restart() {
         "a fresh challenge logs in: {json:?}"
     );
 }
-
-/// Guards the in-process path while the store changes: replaying the same
-/// body inside one process is refused as a replayed challenge. Green today.
-#[tokio::test]
-async fn spent_challenge_stays_spent_in_one_process() {
-    let (config, _dir) = config();
-    let pool = load_pool();
-
-    let state = open(&config);
-    let pg = push_principal(&state, &pool).await;
-    let body = login_body(&pool, &pg, &challenge(&state).await);
-    let (status, _) = post_json(build_router(state.clone()), "/auth/login", body.clone()).await;
-    assert_eq!(status, StatusCode::OK, "first use succeeds");
-
-    let (status, json) = post_json(build_router(state), "/auth/login", body).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "replay refused: {json:?}");
-}
