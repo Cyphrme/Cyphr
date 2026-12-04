@@ -1543,8 +1543,8 @@ async fn first_and_last_of_the_commit_transaction_coincide_on_every_admitted_com
         .expect("genesis");
     let tx = &g.commit_at(0).expect("genesis commit").commit_tx().0;
     assert_eq!(
-        cozies.last().expect("closing"),
-        &serde_json::to_value(tx[0].raw()).expect("raw"),
+        cozies.last().expect("closing").get(),
+        tx[0].raw().wire().get(),
         "commit_genesis returns the commit transaction's first coz as the closing one"
     );
     let chains = [

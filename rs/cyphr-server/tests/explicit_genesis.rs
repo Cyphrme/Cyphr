@@ -75,7 +75,7 @@ async fn genesis_bundle(kps: &[coz::KeyPair]) -> (cyphr::PrincipalGenesis, Vec<V
         .iter()
         .zip(created)
         .map(|(c, k)| {
-            let mut c = c.clone();
+            let mut c: serde_json::Value = serde_json::from_str(c.get()).unwrap();
             c["key"] = serde_json::to_value(cyphr_storage::KeyEntry::of(&k)).unwrap();
             serde_json::to_vec(&c).unwrap()
         })

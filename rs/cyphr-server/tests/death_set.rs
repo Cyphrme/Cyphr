@@ -208,10 +208,13 @@ async fn genesis_push(
         .await
         .expect("genesis");
     let mut scope = p.begin_commit();
-    let mut cozies = scope
+    let mut cozies: Vec<serde_json::Value> = scope
         .create_genesis_keys(&signer_of(g), &[key_of(r)], *NOW, "cyphr.me")
         .await
-        .expect("genesis key/creates");
+        .expect("genesis key/creates")
+        .iter()
+        .map(|c| serde_json::from_str(c.get()).expect("coz json"))
+        .collect();
     // Each key/create carries the key it creates for `push_blobs` to move
     // into the bundle's `keys`.
     for (coz, key) in cozies.iter_mut().zip([key_of(g), key_of(r)]) {
@@ -237,10 +240,14 @@ async fn genesis_push(
     }));
     let pid = scope.genesis_id().await.expect("PG");
     cozies.push(
-        scope
-            .create_principal(&signer_of(g), *NOW, "cyphr.me")
-            .await
-            .expect("principal/create"),
+        serde_json::from_str(
+            scope
+                .create_principal(&signer_of(g), *NOW, "cyphr.me")
+                .await
+                .expect("principal/create")
+                .get(),
+        )
+        .expect("coz json"),
     );
     let commit = scope
         .finalize_with_software(&signer_of(g), *NOW, "cyphr.me")

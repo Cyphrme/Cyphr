@@ -80,7 +80,7 @@ impl<S: eml::Storage> Principal<S> {
         others: &[Key],
         now: i64,
         authority: &str,
-    ) -> Result<Vec<serde_json::Value>> {
+    ) -> Result<Vec<crate::replay::RawCoz>> {
         let mut scope = self.begin_commit();
         let mut cozies = scope
             .create_genesis_keys(signer, others, now, authority)

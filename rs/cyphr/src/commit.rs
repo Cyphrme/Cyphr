@@ -1014,7 +1014,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         others: &[crate::key::Key],
         now: i64,
         authority: &str,
-    ) -> crate::error::Result<Vec<serde_json::Value>> {
+    ) -> crate::error::Result<Vec<crate::replay::RawCoz>> {
         let mut cozies = Vec::with_capacity(others.len() + 1);
         for prepared in self.prepare_genesis_keys(signer, others, now, authority)? {
             let sig = signer.sign(prepared.cad()).await?;
@@ -1036,7 +1036,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         signer: &K,
         now: i64,
         authority: &str,
-    ) -> crate::error::Result<serde_json::Value> {
+    ) -> crate::error::Result<crate::replay::RawCoz> {
         let prepared = self
             .prepare_create_principal(signer, now, authority)
             .await?;
@@ -1047,7 +1047,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     /// Apply a prepared coz with its signature `sig` (the finish step after
     /// [`prepare_genesis_keys`](Self::prepare_genesis_keys) or
     /// [`prepare_create_principal`](Self::prepare_create_principal)), and
-    /// return it as a wire coz, `{pay, sig}`. The key a `key/create`
+    /// return it as a wire coz, `{pay, sig}`, the pay as signed. The key a `key/create`
     /// discloses travels in its bundle's `keys` (SPEC 4.6.2), never on the
     /// coz.
     ///
@@ -1060,11 +1060,9 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         &mut self,
         prepared: PreparedCoz,
         sig: Vec<u8>,
-    ) -> crate::error::Result<serde_json::Value> {
-        use coz::base64ct::{Base64UrlUnpadded, Encoding};
-
+    ) -> crate::error::Result<crate::replay::RawCoz> {
         let PreparedCoz {
-            pay,
+            pay: _,
             pay_vec,
             alg,
             cad,
@@ -1073,10 +1071,9 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         let czd =
             coz::czd_for_alg(&cad, &sig, &alg).ok_or(crate::error::Error::MalformedPayload)?;
         self.verify_and_apply(&pay_vec, &sig, czd, key)?;
-        Ok(serde_json::json!({
-            "pay": pay,
-            "sig": Base64UrlUnpadded::encode_string(&sig),
-        }))
+        Ok(crate::parsed_coz::SignedCoz::new(&pay_vec, &sig)?
+            .wire()
+            .to_owned())
     }
 }
 
