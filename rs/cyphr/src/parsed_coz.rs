@@ -571,78 +571,12 @@ pub struct CozHeader {
 pub fn parse_pay(pay_json: &[u8]) -> Result<serde_json::Value> {
     let pay: serde_json::Value =
         serde_json::from_slice(pay_json).map_err(|_| Error::MalformedPayload)?;
-    // The text parsed as JSON, so the only way the scan can fail is a
-    // repeated member name.
-    serde_json::from_slice::<NoDuplicates>(pay_json).map_err(|_| Error::DuplicatePayMember)?;
-    Ok(pay)
-}
-
-/// A scan that fails on an object with a repeated member name and
-/// otherwise reads nothing.
-struct NoDuplicates;
-
-impl<'de> serde::Deserialize<'de> for NoDuplicates {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        deserializer.deserialize_any(NoDuplicatesVisitor)?;
-        Ok(Self)
-    }
-}
-
-struct NoDuplicatesVisitor;
-
-impl<'de> serde::de::Visitor<'de> for NoDuplicatesVisitor {
-    type Value = ();
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("JSON with no repeated member name")
-    }
-
-    fn visit_bool<E>(self, _: bool) -> std::result::Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_i64<E>(self, _: i64) -> std::result::Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_u64<E>(self, _: u64) -> std::result::Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_f64<E>(self, _: f64) -> std::result::Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_str<E>(self, _: &str) -> std::result::Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_unit<E>(self) -> std::result::Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(
-        self,
-        mut seq: A,
-    ) -> std::result::Result<(), A::Error> {
-        while seq.next_element::<NoDuplicates>()?.is_some() {}
-        Ok(())
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(
-        self,
-        mut map: A,
-    ) -> std::result::Result<(), A::Error> {
-        let mut seen = std::collections::HashSet::new();
-        while let Some(name) = map.next_key::<String>()? {
-            if !seen.insert(name) {
-                return Err(serde::de::Error::custom("duplicate member"));
-            }
-            map.next_value::<NoDuplicates>()?;
-        }
-        Ok(())
+    // The text parsed as JSON, so a failure of coz's scan is a repeated
+    // name, or an input that is no object (which no pay is).
+    match coz::check_unique_members(pay_json) {
+        Ok(()) => Ok(pay),
+        Err(coz::Error::DuplicateMember(_)) => Err(Error::DuplicatePayMember),
+        Err(_) => Err(Error::MalformedPayload),
     }
 }
 
