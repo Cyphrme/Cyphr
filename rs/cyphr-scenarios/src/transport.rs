@@ -307,9 +307,9 @@ mod tests {
     // Claim: the Transport probe observes a real principal-authenticated
     // handshake, not an announcement. Positive control: the shipped keyed
     // peer completes it (both statements verify, a request is served).
-    // Negative control: the same handshake aimed at the peer's HTTP port,
-    // which is not the transport, fails, so a probe that always says
-    // present cannot pass.
+    // Negative control: the same handshake aimed at a stub listener that
+    // answers HTTP and closes, with pin material from the peer's real HTTP
+    // face, fails, so a probe that always says present cannot pass.
     // Turns red if: the probe reads a banner, or the handshake helper
     // never verifies the peer.
     #[tokio::test(flavor = "multi_thread")]
