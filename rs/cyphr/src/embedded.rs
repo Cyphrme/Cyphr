@@ -98,7 +98,8 @@ impl Tip {
 
     /// Whether this tip is a state of the principal `member` names: B's PG,
     /// or a PR B has held, under the member's algorithm.
-    fn names(&self, member: &TaggedDigest) -> bool {
+    #[must_use]
+    pub fn names(&self, member: &TaggedDigest) -> bool {
         let same = |d: Option<&[u8]>| d == Some(member.as_bytes());
         self.state.pg().is_some_and(|pg| same(pg.get(member.alg())))
             || self

@@ -374,7 +374,7 @@ impl<'a> Round<'a> {
         let genesis = match (&self.anchor, record.bundles_since(0).first()) {
             (_, None) => None,
             (Anchor::GenesisKey(key), Some(_)) => Some(Genesis::Implicit(key.clone())),
-            (Anchor::GenesisCommit(_), Some(first)) => Some(Genesis::Implicit(
+            (Anchor::GenesisCommit(_) | Anchor::HeldPr(_), Some(first)) => Some(Genesis::Implicit(
                 opener_of(first).map_err(|e| Error::InvalidArgument(e.to_owned()))?,
             )),
         };

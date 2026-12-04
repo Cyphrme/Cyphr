@@ -7,6 +7,7 @@ use super::record::*;
 use super::revokes::*;
 use super::verdict::*;
 use super::{PinError, VerifierStore};
+use crate::embedded::NoTips;
 use crate::exchange::ExchangeBundle;
 use crate::patch::{ActionBundle, PatchEntry};
 
@@ -44,7 +45,7 @@ pub async fn import_bundle(
             rejected_revokes: Vec::new(),
             revoke_fetch: None,
         };
-        match compare_chain(record, &entries, &actions, &mut report.branches).await {
+        match compare_chain(record, &entries, &actions, &mut report.branches, &mut NoTips).await {
             Ok((standing, forks)) => {
                 outcome.standing = standing;
                 for fork in forks {

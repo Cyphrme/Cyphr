@@ -97,8 +97,6 @@ async fn a_with_own_key(
 /// `carol` is not in it (`KeyNotActive` or `InvalidSignature`).
 /// End-to-end scenario: yes.
 #[tokio::test]
-#[ignore = "RED(embedded-key-signs-in): the relying party never follows an embedded principal, so \
-            a key B authorizes is not in the replayed key set"]
 async fn a_key_the_embedded_principal_authorizes_signs_in() {
     let (alice, bob, carol, frank) = (kp(), kp(), kp(), kp());
     let b = b_of(&bob, &carol).await;

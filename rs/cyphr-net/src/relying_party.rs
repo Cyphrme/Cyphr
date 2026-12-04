@@ -776,7 +776,7 @@ impl RelyingParty {
                 .tmb_tagged()
                 .map_err(|_| Refusal::Malformed("the anchor key has no labelled thumbprint"))?
                 .to_string(),
-            Anchor::GenesisCommit(id) => id.clone(),
+            Anchor::GenesisCommit(id) | Anchor::HeldPr(id) => id.clone(),
         };
         Ok(Trust {
             principal: self.record.principal_id().clone(),

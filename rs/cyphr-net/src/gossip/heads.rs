@@ -222,11 +222,7 @@ pub(super) async fn signed_head<C: Connector, S: VerifierStore>(
         "/tip?pg={}",
         percent_encode_query_value(&principal_id.to_string())
     );
-    let Answer { payload, statement } = fetch_answer(connector, &target).await?;
-    let Statement::Signed(coz) = statement else {
-        return Err(PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned));
-    };
-    let (by, now) = accept_statement(session, &coz).await?;
+    let (coz, payload, by, now) = signed_tip(connector, session, &target).await?;
     let heads = if let Ok(report) = TipReport::parse(&coz) {
         if report.pg != *principal_id {
             return Err(PeerFailure::Tip(PatchFailure::PrincipalMismatch));
@@ -260,6 +256,53 @@ pub(super) async fn signed_head<C: Connector, S: VerifierStore>(
         return Err(PeerFailure::Tip(PatchFailure::MalformedReport));
     };
     Ok((Attested::new(by, Some(now), PeerHeads(heads)), payload))
+}
+
+/// The peer's answer to a `/tip` request, taken only as a statement its
+/// pinned principal signed: the statement, the answer's own payload, who
+/// signed and when.
+async fn signed_tip<C: Connector, S: VerifierStore>(
+    connector: &C,
+    session: &Session<'_, S>,
+    target: &str,
+) -> Result<(coz::CozJson, Value, coz::Thumbprint, i64), PeerFailure> {
+    let Answer { payload, statement } = fetch_answer(connector, target).await?;
+    let Statement::Signed(coz) = statement else {
+        return Err(PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned));
+    };
+    let (by, now) = accept_statement(session, &coz).await?;
+    Ok((coz, payload, by, now))
+}
+
+/// The principal `peer` says `member` names (a PG or a PR it held, tagged),
+/// as the principal it was pinned as signed it: the `pg` of the tip or held
+/// statement a `/tip?pr=` request is answered with. `None` when the peer
+/// holds no such principal (404). The answer only decides which chain to
+/// fetch; that chain is believed only if it held `member`
+/// ([`Anchor::HeldPr`]).
+///
+/// # Errors
+///
+/// A [`PeerFailure`] when the peer cannot be reached, its principal's chain
+/// cannot be followed, or its answer is not a statement that principal
+/// signed.
+pub(crate) async fn peer_locates<C: Connector, S: VerifierStore>(
+    peer: &PinnedPeer<'_, C>,
+    member: &str,
+    pins: &S,
+    clock: Clock,
+) -> Result<Option<PrincipalGenesis>, PeerFailure> {
+    let session = Session::open(peer, pins, clock).await?;
+    let target = format!("/tip?pr={}", percent_encode_query_value(member));
+    match signed_tip(peer.connector, &session, &target).await {
+        Ok((coz, ..)) => TipReport::parse(&coz)
+            .map(|report| report.pg)
+            .or_else(|_| HeldReport::parse(&coz).map(|report| report.pg))
+            .map(Some)
+            .map_err(|_| PeerFailure::Tip(PatchFailure::MalformedReport)),
+        Err(PeerFailure::Patch(PatchFailure::NonSuccess(404))) => Ok(None),
+        Err(other) => Err(other),
+    }
 }
 
 /// A patch of `principal_id` whose statement the peer's pinned principal

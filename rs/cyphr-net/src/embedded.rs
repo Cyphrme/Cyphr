@@ -10,14 +10,23 @@
 //! fork. What the pulls saw is kept as a [`FollowReport`]: when each peer
 //! was pulled, which peers answered, and B's newest `now`. A followed tip
 //! is never reported as current: it is as old as its pull.
+//!
+//! A member the verifier holds no record for is located and pulled by
+//! [`GossipTips`] itself: each peer is asked where the member (a PR the
+//! embedder's Key Tree commits) is, and the principal it names is pulled
+//! under [`Anchor::HeldPr`], so the chain counts only if it held that PR.
+//! What a peer answers decides what to fetch, never what to believe.
 
 use std::collections::BTreeMap;
 
+use cyphr::eml::MemoryStorage;
 use cyphr::principal::Clock;
-use cyphr::{Tip, TipSource};
+use cyphr::{Principal, PrincipalGenesis, Tip, TipSource, Tracking};
 
 use crate::connector::Connector;
-use crate::gossip::{PeerStanding, PinnedPeer, Record, VerifierStore, pull};
+use crate::gossip::{
+    Anchor, PeerStanding, PinnedPeer, Record, VerifierStore, peer_locates, pull_with,
+};
 
 /// One peer's part in a follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,12 +75,29 @@ impl FollowReport {
     }
 }
 
+/// Most members one [`GossipTips`] locates: the Key Tree of the principal
+/// followed is its own word, so each digest it holds that names no
+/// principal would otherwise cost every peer a request, and each that does
+/// a chain held in memory until the round ends. A digest past the bound has
+/// no tip, which authorizes nothing.
+const MAX_LOCATED: usize = 16;
+
+/// A member this source located: the tip its pulls came to, and the
+/// record they filled.
+struct Located {
+    tip: Option<Tip>,
+    record: Option<Record>,
+}
+
 /// A [`TipSource`] that pulls each followed principal from `peers`.
 pub struct GossipTips<'a, C, S> {
     peers: &'a [PinnedPeer<'a, C>],
     pins: &'a S,
     clock: Clock,
+    /// The records the verifier supplied, pulled again at every retrieval.
     records: BTreeMap<String, Record>,
+    /// The members located by this source, each located and pulled once.
+    located: BTreeMap<String, Located>,
     reports: Vec<FollowReport>,
 }
 
@@ -85,6 +111,7 @@ impl<'a, C: Connector, S: VerifierStore> GossipTips<'a, C, S> {
             pins,
             clock,
             records: BTreeMap::new(),
+            located: BTreeMap::new(),
             reports: Vec::new(),
         }
     }
@@ -97,6 +124,17 @@ impl<'a, C: Connector, S: VerifierStore> GossipTips<'a, C, S> {
         self
     }
 
+    /// The members this source located and pulled, each with the record
+    /// its pulls filled, by the tagged digest the embedder's Key Tree holds:
+    /// what a holder that keeps chains stores beside the embedder's.
+    #[must_use]
+    pub fn into_located(self) -> Vec<(String, Record)> {
+        self.located
+            .into_iter()
+            .filter_map(|(member, l)| l.record.map(|record| (member, record)))
+            .collect()
+    }
+
     /// What each retrieval saw, oldest first.
     #[must_use]
     pub fn reports(&self) -> &[FollowReport] {
@@ -104,9 +142,23 @@ impl<'a, C: Connector, S: VerifierStore> GossipTips<'a, C, S> {
     }
 }
 
-impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
-    async fn tip(&mut self, member: &str) -> Option<Tip> {
-        let record = self.records.get_mut(member)?;
+impl<C: Connector, S: VerifierStore> GossipTips<'_, C, S> {
+    /// The principal a peer, asked in order, places `member` at: the first
+    /// signed answer that is not the member itself (a PG, which names no
+    /// one chain, so nothing is requested for it).
+    async fn locate(&self, member: &str) -> Option<PrincipalGenesis> {
+        for peer in self.peers {
+            if let Ok(Some(pg)) = peer_locates(peer, member, self.pins, self.clock).await
+                && pg.to_string() != member
+            {
+                return Some(pg);
+            }
+        }
+        None
+    }
+
+    /// `record` pulled from every peer in turn, as the tip it comes to.
+    async fn follow_record(&mut self, member: &str, record: &mut Record) -> Option<Tip> {
         let mut report = FollowReport {
             member: member.to_owned(),
             peers: Vec::with_capacity(self.peers.len()),
@@ -115,7 +167,9 @@ impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
             store_fault: None,
         };
         for peer in self.peers {
-            let pulled = pull(record, std::slice::from_ref(peer), self.pins).await;
+            // A member's own embeddings are not followed: one level only
+            // (SPEC 10).
+            let pulled = pull_with(record, std::slice::from_ref(peer), self.pins, &mut NoTips).await;
             report.forked |= !pulled.forks.is_empty();
             report.peers.push(PeerPull {
                 peer: peer.peer.url.clone(),
@@ -145,4 +199,67 @@ impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
         self.reports.push(report);
         tip
     }
+}
+
+impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
+    async fn tip(&mut self, member: &str) -> Option<Tip> {
+        if let Some(mut record) = self.records.remove(member) {
+            let tip = self.follow_record(member, &mut record).await;
+            self.records.insert(member.to_owned(), record);
+            return tip;
+        }
+        if let Some(settled) = self.located.get(member) {
+            return settled.tip.clone();
+        }
+        if self.located.len() >= MAX_LOCATED {
+            return None;
+        }
+        let mut located = Located {
+            tip: None,
+            record: None,
+        };
+        if let Some(pg) = self.locate(member).await {
+            let mut record =
+                Record::new(&pg, Anchor::HeldPr(member.to_owned())).with_clock(self.clock);
+            located.tip = self.follow_record(member, &mut record).await;
+            located.record = Some(record);
+        }
+        let tip = located.tip.clone();
+        self.located.insert(member.to_owned(), located);
+        tip
+    }
+}
+
+/// A [`TipSource`] that holds no tip: a source for a replay that follows
+/// nothing, and the way to list a principal's Key Tree digests.
+pub(crate) struct NoTips;
+
+impl TipSource for NoTips {
+    async fn tip(&mut self, _member: &str) -> Option<Tip> {
+        None
+    }
+}
+
+/// Reveal every Key Tree digest of `principal` as an embedded principal to
+/// follow, and follow each through `tips` (SPEC 10.7). The core reports
+/// every Key Tree digest but offers no list of them, and only a revealed
+/// digest is followed, so a source with no tips names them first. A digest
+/// that cannot be revealed stays opaque, which authorizes nothing.
+pub(crate) async fn follow_kt<T: TipSource>(
+    principal: &mut Principal<MemoryStorage>,
+    tips: &mut T,
+) {
+    if !principal.has_kt_digests() {
+        return;
+    }
+    let members: Vec<String> = principal
+        .follow_embedded(&mut NoTips)
+        .await
+        .into_iter()
+        .map(|report| report.member)
+        .collect();
+    for member in &members {
+        let _opaque_if_refused = principal.reveal_embedded(member, Tracking::Follow);
+    }
+    principal.follow_embedded(tips).await;
 }

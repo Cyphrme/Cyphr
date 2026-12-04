@@ -24,8 +24,6 @@ use embedded::*;
 /// `Failed`s at that commit.
 /// End-to-end scenario: yes (real chains, a signed front, the pull step).
 #[tokio::test]
-#[ignore = "RED(embedded-signer-replays): the pull step replays without a tip source, so a commit \
-            signed by an embedded principal's key is UnknownKey"]
 async fn a_commit_signed_by_an_embedded_key_replays() {
     let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
     let b = b_of(&bob, &carol).await;
@@ -60,8 +58,6 @@ async fn a_commit_signed_by_an_embedded_key_replays() {
 /// by B's state at the wrong time and accepts the commit.
 /// End-to-end scenario: yes.
 #[tokio::test]
-#[ignore = "RED(embedded-signer-by-key-history): no view of the embedded principal, so the refusal \
-            is UnknownKey instead of the removed key's KeyRevoked"]
 async fn a_key_the_embedded_principal_removed_is_refused_as_revoked() {
     let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
     let mut b = b_of(&bob, &carol).await;
@@ -101,8 +97,6 @@ async fn a_key_the_embedded_principal_removed_is_refused_as_revoked() {
 /// `Error` does not reach A's commit and it is accepted.
 /// End-to-end scenario: yes (two peers serving rival chains of B).
 #[tokio::test]
-#[ignore = "RED(embedded-error-refuses-signer): no view of the embedded principal, so the refusal \
-            is UnknownKey instead of EmbeddedErrored"]
 async fn a_forked_embedded_principal_refuses_its_signers() {
     let (alice, bob, carol, dave, eve, frank) = (kp(), kp(), kp(), kp(), kp(), kp());
     let b = b_of(&bob, &carol).await;
@@ -152,9 +146,9 @@ async fn a_forked_embedded_principal_refuses_its_signers() {
 /// Pin (SPEC 10.7 and the fail-closed rule for a PG-only member): A names
 /// B by its PG only and the verifier holds no anchor for B, so the member
 /// is unavailable, the `carol`-signed commit is refused (`UnknownKey`), and
-/// no request for B's chain goes out. Green today because nothing is
-/// followed; it turns red if a resolver pulls a chain it has no anchor
-/// for, or lets the commit through.
+/// the verifier asks where the member is but stops there: no request for
+/// B's chain goes out. It turns red if a resolver pulls a chain it has no
+/// anchor for, never asks, or lets the commit through.
 #[tokio::test]
 async fn a_pg_only_member_with_no_anchor_fails_closed_unrequested() {
     let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
@@ -182,6 +176,11 @@ async fn a_pg_only_member_with_no_anchor_fails_closed_unrequested() {
         peers[0].seen()
     );
     assert!(
+        peers[0].was_located(&member),
+        "the member was never located: {:?}",
+        peers[0].seen()
+    );
+    assert!(
         record
             .tip()
             .is_none_or(|t| t.commits < a_line.entries.len()),
@@ -192,9 +191,8 @@ async fn a_pg_only_member_with_no_anchor_fails_closed_unrequested() {
 /// Pin (SPEC 10.3, opener confusion): A embeds B by a committed PR, and
 /// the peer serves another opener's chain over the same key set, which
 /// derives B's PG too. That chain is not B (it names no PR A committed),
-/// so A's commit signed by `carol` is refused (`UnknownKey`). Green today
-/// because nothing is followed; it turns red if a resolver adopts a chain
-/// by its PG alone.
+/// so A's commit signed by `carol` is refused (`UnknownKey`). It turns red
+/// if a resolver adopts a chain by its PG alone.
 #[tokio::test]
 async fn another_openers_chain_under_the_same_pg_is_not_the_member() {
     let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
@@ -232,9 +230,8 @@ async fn another_openers_chain_under_the_same_pg_is_not_the_member() {
 
 /// Pin (SPEC 10.5, acceptance wins): a commit signed by a key A itself
 /// holds replays whatever B shows: unavailable, forked, or having removed
-/// that same key. Embedding never withdraws an own-key grant. Green today
-/// because B is never consulted; it turns red if B's refusal reaches a key
-/// A's own key set accepts.
+/// that same key. Embedding never withdraws an own-key grant. It turns red
+/// if B's refusal reaches a key A's own key set accepts.
 #[tokio::test]
 async fn an_own_key_commit_replays_whatever_the_embedded_principal_shows() {
     let (alice, bob, carol, dave, eve, frank) = (kp(), kp(), kp(), kp(), kp(), kp());
@@ -301,8 +298,6 @@ async fn an_own_key_commit_replays_whatever_the_embedded_principal_shows() {
 /// checking that it held the PR, and accepts the commit.
 /// End-to-end scenario: yes.
 #[tokio::test]
-#[ignore = "RED(locate-by-pr-is-checked): the pull step never locates an embedded PR, so no peer \
-            is asked where it is"]
 async fn a_peer_that_locates_the_pr_at_another_chain_authorizes_nothing() {
     let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
     let b = b_of(&bob, &carol).await;
