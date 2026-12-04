@@ -586,8 +586,10 @@ no revealed key is refused, and the thumbprint does not become active. A
 revealed key whose thumbprint differs from the signed `id` is refused with
 `MalformedPayload`, and `Key::new` refuses a thumbprint that is not the
 thumbprint of its public key with `TmbMismatch`. Public key bytes that are not
-a key of the algorithm (wrong length, off the curve, a small-order Ed25519
-point) never become a `Key`: `InvalidPublicKey`.
+a key of the algorithm (wrong length, or off the curve for ECDSA) never become
+a `Key`: `InvalidPublicKey`. Ed25519 follows ZIP-215 (forge #16): any 32 bytes
+that decode as a point are a key, small-order and non-canonical encodings
+included, and verification is cofactored.
 
 ```claim
 kind: requirement
