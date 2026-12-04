@@ -368,8 +368,10 @@ struct WireBundleJson {
     keys: Vec<KeyEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     actions: Vec<RawCoz>,
+    #[expect(dead_code, reason = "present only so decoding refuses the label")]
     #[serde(default, skip_serializing, deserialize_with = "prohibited_tx")]
     tx: (),
+    #[expect(dead_code, reason = "present only so decoding refuses the label")]
     #[serde(default, skip_serializing, deserialize_with = "prohibited_key")]
     key: (),
 }
