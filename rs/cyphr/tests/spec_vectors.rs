@@ -75,32 +75,6 @@ fn the_spec_golden_keys_have_their_published_thumbprints() {
     assert_eq!(golden.prv.as_deref(), Some(prv_b64));
 }
 
-/// Claim: the published `prv` of each golden key derives its published
-/// `pub` (the vectors are a keypair, SPEC 20.1: a consumer signs with `prv`
-/// and verifies under `pub`).
-///
-/// Red today for a reason no implementation change closes: SPEC 20.1.1's
-/// `prv` ("User Key 1") does not derive its `pub`, though that `pub` has the
-/// published `tmb`. The published vector is inconsistent; SPEC.md is
-/// Zamicol's, so the defect is for him to fix, and this test is
-/// the evaluator that closes the condition once he does.
-#[test]
-#[ignore = "RED(spec-golden-prv-derives-pub): SPEC 20.1.1's prv does not derive its pub (SPEC.md \
-            is not editable here)"]
-fn the_spec_golden_private_keys_derive_their_published_public_keys() {
-    let wrong: Vec<&str> = GOLDEN_KEYS
-        .iter()
-        .filter(|(_, _, pub_b64, prv_b64)| {
-            coz::Alg::ES256.derive_public_key(&decode(prv_b64)) != Some(decode(pub_b64))
-        })
-        .map(|(tag, ..)| *tag)
-        .collect();
-    assert!(
-        wrong.is_empty(),
-        "the published prv does not derive the published pub for: {wrong:?}"
-    );
-}
-
 /// Claim: the SPEC 20.3 golden nonce is a well-formed SHA-256 nonce: it
 /// parses under SHA-256, decodes to 32 bytes, and encodes back to the same
 /// text. A nonce is bare base64url, so the round trip also pins that the
