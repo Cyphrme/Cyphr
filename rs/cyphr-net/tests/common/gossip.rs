@@ -207,6 +207,11 @@ pub fn query_of(target: &str) -> (&str, BTreeMap<String, String>) {
     (path, pairs)
 }
 
+/// Marks the reads a [`Signed`] front makes of its inner peer to build a
+/// statement, which are not requests of the verifier and so are not
+/// recorded as seen.
+pub const FRONT_READ: &str = "&via=front";
+
 /// A server principal in front of an unsigned test peer `inner`. It is the
 /// peer's own identity: it answers `/server` with a statement it signs, and
 /// serves its own chain at `/patch?pg=<its pg>`. Everything the suite's
@@ -330,7 +335,7 @@ impl<'a, F: Connector> Signed<'a, F> {
             (None, Some(pr)) => {
                 let located = self
                     .inner
-                    .exchange(&Request::get(format!("/tip?pr={pr}")))
+                    .exchange(&Request::get(format!("/tip?pr={pr}{FRONT_READ}")))
                     .await?;
                 let located: serde_json::Value =
                     serde_json::from_slice(&located).expect("inner json");
@@ -343,7 +348,7 @@ impl<'a, F: Connector> Signed<'a, F> {
         };
         let body = self
             .inner
-            .exchange(&Request::get(format!("/branches?pg={pg}")))
+            .exchange(&Request::get(format!("/branches?pg={pg}{FRONT_READ}")))
             .await?;
         let body: serde_json::Value = serde_json::from_slice(&body).expect("inner json");
         let heads = body["payload"]["branches"]

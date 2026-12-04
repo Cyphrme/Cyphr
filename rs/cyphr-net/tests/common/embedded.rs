@@ -269,7 +269,9 @@ impl Connector for Peer {
 
     async fn exchange(&self, request: &Request) -> Result<Vec<u8>, ConnectError> {
         let target = request.target.replace("%3A", ":");
-        self.seen.lock().expect("seen").push(target.clone());
+        if !target.contains(FRONT_READ) {
+            self.seen.lock().expect("seen").push(target.clone());
+        }
         let (path, q) = query_of(&target);
         let held = q.get("pg").and_then(|pg| self.lines.get(pg));
         if path == "/tip" {
@@ -299,9 +301,17 @@ impl Connector for Peer {
                 "tip": line.tip(), "sequence": line.entries.len() - 1, "canonical": true,
             }]}),
             ("/patch", Some(line)) => {
-                let start = q.get("from").map_or(0, |pr| {
-                    line.prs.iter().position(|p| p == pr).map_or(0, |i| i + 1)
-                });
+                // As a server: an anchor this chain never reached is a 404,
+                // which is how a verifier learns the chains differ.
+                let start = match q.get("from") {
+                    None => 0,
+                    Some(pr) => line
+                        .prs
+                        .iter()
+                        .position(|p| p == pr)
+                        .map(|i| i + 1)
+                        .ok_or(ConnectError::NonSuccess(404))?,
+                };
                 let entries: Vec<Value> = (start..line.entries.len())
                     .map(|i| entry_bundle(i, &line.entries[i]))
                     .collect();
