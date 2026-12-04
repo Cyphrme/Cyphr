@@ -404,6 +404,13 @@ async fn open_commit_trees<S: eml::Storage>(
 }
 
 impl PrincipalCore {
+    /// Whether this chain ever revoked `tmb`, even if `key/delete` has since
+    /// removed it (SPEC 6.4: never trusted again). The one rule behind every
+    /// refusal of a revoked key.
+    pub(crate) fn ever_revoked(&self, tmb: &Thumbprint) -> bool {
+        self.auth.ever_revoked.contains(&tmb.to_b64())
+    }
+
     /// Assemble a principal's state from its genesis key and the root every
     /// component of a one-key principal is (SPEC 3.2: the thumbprint). The caller has refused a
     /// revoked key, so the active set never holds one. Every construction ends here, so a
@@ -461,7 +468,7 @@ impl PrincipalCore {
         if let Some(key) = self.auth.keys.get(&tmb_b64) {
             return Ok(key);
         }
-        if self.auth.revoked.contains_key(&tmb_b64) {
+        if self.ever_revoked(tmb) {
             return Err(Error::KeyRevoked);
         }
         self.embedded

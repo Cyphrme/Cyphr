@@ -183,13 +183,6 @@ impl PrincipalState {
         self.auth.revoked.contains_key(&tmb.to_b64())
     }
 
-    /// Whether this chain ever revoked `tmb`, even if `key/delete` has since
-    /// removed it (SPEC 6.4: never trusted again). The one rule behind every
-    /// refusal of a revoked key.
-    pub(crate) fn ever_revoked(&self, tmb: &Thumbprint) -> bool {
-        self.auth.ever_revoked.contains(&tmb.to_b64())
-    }
-
     /// Get all cozies (across all commits).
     pub fn iter_all_cozies(&self) -> impl Iterator<Item = &VerifiedCoz> {
         self.auth.commits.iter().flat_map(|c| c.iter_all_cozies())

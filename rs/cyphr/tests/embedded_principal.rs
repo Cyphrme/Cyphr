@@ -300,6 +300,48 @@ async fn a_revoked_then_deleted_key_of_b_is_refused_as_revoked() {
     ));
 }
 
+/// Pin for the one "ever revoked" rule on A itself (SPEC 6.4): A holds
+/// `carol`, which B also holds and never revoked. A revokes then deletes
+/// her; a transaction she signs in A is `KeyRevoked`, not accepted through
+/// B's copy of the key. Red if the host's revoke is forgotten once the key
+/// is deleted.
+#[tokio::test]
+async fn a_key_a_revoked_and_deleted_is_not_rescued_by_b_holding_it() {
+    let World {
+        mut a,
+        b,
+        alice,
+        carol,
+        ..
+    } = world().await;
+    let mut src = Fake::default();
+    src.tips.push_back(Tip::new(&b, T + 5));
+    a.follow_embedded(&mut src).await;
+
+    let add = sign(&alice, "key/create", &tmb_id(&carol), T + 10);
+    commit(&mut a, &alice, add, Some(key_of(&carol)), T + 10)
+        .await
+        .expect("A adds carol");
+    let (pay, sig, czd) = revoke_by(&carol, T + 20);
+    let mut scope = a.begin_commit();
+    scope
+        .verify_and_apply(&pay, &sig, czd, None)
+        .expect("carol revokes herself on A");
+    scope
+        .finalize_with_software(&software(&alice), T + 21, "cyphr.me")
+        .await
+        .expect("alice closes the revoke commit");
+    let delete = sign(&alice, "key/delete", &tmb_id(&carol), T + 30);
+    commit(&mut a, &alice, delete, None, T + 30)
+        .await
+        .expect("A deletes carol");
+
+    assert!(matches!(
+        b_adds(&mut a, &carol, &pool_key("key_a"), T + 40).await,
+        Err(Error::KeyRevoked)
+    ));
+}
+
 /// A `key/revoke` of `k` by itself, dated `now`.
 fn revoke_by(k: &Kp, now: i64) -> Signed {
     let mut pay = json!({"alg": k.alg, "now": now, "rvk": now,
