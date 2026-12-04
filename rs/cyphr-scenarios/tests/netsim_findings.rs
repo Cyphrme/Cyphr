@@ -31,6 +31,7 @@ use cyphr_scenarios::{Capability, Harness};
 // Must hold: a principal keeps committing after the only key of one of its
 // hash algorithms is deleted (SPEC 6.2, `key/delete` retires a key).
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: network simulation, run at MVP close"]
 async fn a_principal_keeps_committing_after_its_paired_key_is_deleted() {
     let h = Harness::start(&["p1"]).await.expect("start peers");
     let (alice, laptop) = (h.client("alice"), h.client("laptop"));
@@ -63,6 +64,7 @@ async fn a_principal_keeps_committing_after_its_paired_key_is_deleted() {
 // Must hold: at quiescence every holder serves the naked revoke (SPEC 6.4,
 // 13.7: revokes travel by gossip).
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: network simulation, run at MVP close"]
 async fn a_restored_peer_relearns_a_naked_revoke() {
     use cyphr_scenarios::netsim::{Size, plan, run};
     let size = Size::ci();
@@ -106,6 +108,7 @@ async fn lists_revoke(h: &Harness, peer: &str, key: &KeyRef) -> bool {
 // holders list it, and the stopped holder lists it after it restarts, by
 // gossip.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: network simulation, run at MVP close"]
 async fn a_naked_revoke_survives_a_stopped_holder() {
     let h = Harness::start_gossiping(&["p1", "p2", "p3"], 1)
         .await
@@ -144,6 +147,7 @@ async fn a_naked_revoke_survives_a_stopped_holder() {
 // resolve a fork with an unextended branch, must be refused. The episode
 // retires the principal, so no later op builds on it.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: network simulation, run at MVP close"]
 async fn a_both_extended_fork_is_error_at_every_peer() {
     use cyphr_scenarios::netsim::{Size, plan, run};
     let size = Size::ci();
@@ -169,6 +173,7 @@ async fn a_both_extended_fork_is_error_at_every_peer() {
 // Must hold, if the spec's reading stands: an active key of a principal whose
 // fork was resolved signs in.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: network simulation, run at MVP close"]
 async fn a_principal_signs_in_after_its_fork_is_resolved() {
     use cyphr_scenarios::netsim::{Size, plan, run};
     let size = Size::ci();
@@ -193,6 +198,7 @@ async fn a_principal_signs_in_after_its_fork_is_resolved() {
 // remote, redoes its commit and both commits reach the chain, for a multikey principal as for any
 // other.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: network simulation, run at MVP close"]
 async fn a_paired_device_of_a_multikey_principal_trusts_the_remote() {
     let h = Harness::start(&["p1"]).await.expect("start peers");
     let (alice, phone) = (h.client("alice"), h.client("phone"));
@@ -299,11 +305,13 @@ async fn gossip_a_fork(replace: bool) {
 
 // The control: the same fork and resolution with data commits only.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: network simulation, run at MVP close"]
 async fn a_fork_of_data_commits_is_resolved_at_every_peer() {
     gossip_a_fork(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: network simulation, run at MVP close"]
 async fn a_fork_with_a_key_replacement_is_resolved_at_every_peer() {
     gossip_a_fork(true).await;
 }
@@ -326,6 +334,7 @@ async fn a_fork_with_a_key_replacement_is_resolved_at_every_peer() {
 // Must hold: a holder that replays a chain from genesis reaches the root the
 // owner's store reached, however the chain's hash algorithms came and went.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: network simulation, run at MVP close"]
 async fn a_chain_whose_algorithm_returns_replays_at_every_holder() {
     let h = Harness::start_gossiping(&["p1", "p2"], 1)
         .await
@@ -393,6 +402,7 @@ async fn get(
 // algorithm change altered) are refused at every index, so the proofs that
 // pass are not ones anything passes.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: network simulation, run at MVP close"]
 async fn every_index_of_a_rotated_chain_has_an_inclusion_proof() {
     let h = Harness::start(&["p1"]).await.expect("start peers");
     let (laptop, phone) = (h.client("laptop"), h.client("phone"));

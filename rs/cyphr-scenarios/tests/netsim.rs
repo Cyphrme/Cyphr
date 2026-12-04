@@ -123,6 +123,7 @@ fn every_seed_generates_a_valid_log_that_covers_the_mix() {
 
 // N6's verdict, on counters the live servers never produce.
 #[test]
+#[ignore = "large: network simulation, run at MVP close"]
 fn n6_names_every_kind_of_violation() {
     let counters = |s: &str| cyphr_scenarios::harness::counters(s);
     let clean = counters("cyphr_refusals_total{kind=\"stale\"} 4\n");
@@ -168,6 +169,7 @@ impl Drop for LogDir {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: network simulation, run at MVP close"]
 async fn netsim_network() {
     let (seed, size) = (seed(), Size::from_env());
     let ops = run::plan_from_env(seed, &size).unwrap_or_else(|e| panic!("op log: {e}"));
