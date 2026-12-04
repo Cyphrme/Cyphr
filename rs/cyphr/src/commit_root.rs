@@ -138,6 +138,64 @@ pub fn verify_inclusion(
         && eml::verify_inclusion(hasher, leaf_hash, &skeleton, &proof.path, root)
 }
 
+/// Verify that the leaf at `index` of the tree of `tree_size` leaves is a
+/// null (the family had no commit there), under the same trusted-parameter
+/// contract and length pin as [`verify_inclusion`].
+///
+/// Unlike [`verify_inclusion`] it does not refuse a step that climbs from a
+/// value its siblings equal: a family's first commits are a run of nulls, so
+/// an honest path to one climbs from a null beside a null, so the refusal
+/// cannot apply. The price is that such a path does not fix the height of
+/// its mountain (a step of a null beside a null yields a null, so any
+/// number can be put under it): a mountain whose boundary leaves are all
+/// null is pinned by the opener of the verifier's `open_bounds`, never by
+/// this path. What the path does show is that the leaf is the null
+/// constant, which no node equals (its preimage is the four bytes `null`,
+/// not a run of digests).
+#[must_use]
+pub fn verify_null_inclusion(
+    hasher: &dyn eml::Hasher,
+    index: u64,
+    tree_size: u64,
+    proof: &eml::InclusionProof,
+    root: &[u8],
+) -> bool {
+    let Some(skeleton) = eml::mountain_skeleton(eml::LOG_ARITY, tree_size, index) else {
+        return false;
+    };
+    proof.path.len() == skeleton.len()
+        && eml::verify_inclusion(hasher, &hasher.leaf(&[]), &skeleton, &proof.path, root)
+}
+
+/// The mountains of a log of `size` leaves, left to right: the first leaf
+/// of each and its leaf count (a power of two, decreasing), computed
+/// without touching `size` leaves. At most 64.
+#[must_use]
+pub fn mountains(size: u64) -> Vec<(u64, u64)> {
+    let Some(arity) = log_arity() else {
+        return Vec::new();
+    };
+    eml::frontier_for_size(size, arity)
+        .into_iter()
+        .map(|(first, height)| (first, eml::LOG_ARITY.checked_pow(height).unwrap_or(1)))
+        .collect()
+}
+
+/// The leaves a log of `size` is shown by: the first and last of each of its
+/// mountains, ascending. Showing each as a commit, at its position under the
+/// root, leaves only one log it can be (a left-filled run of perfect
+/// mountains), so a size no other than the true one satisfies. At most two
+/// per mountain, so about `2·log2(size)`.
+#[must_use]
+pub fn boundary_leaves(size: u64) -> Vec<u64> {
+    let mut leaves: Vec<u64> = mountains(size)
+        .into_iter()
+        .flat_map(|(first, leaves)| [first, first.saturating_add(leaves - 1)])
+        .collect();
+    leaves.dedup();
+    leaves
+}
+
 /// Whether some step of `path` climbs from a value that all its siblings
 /// equal (SPEC 3.7 step 3: a node of equal children is its child). Such a
 /// step proves nothing about depth, so a proof may not use one; refusing it

@@ -32,6 +32,16 @@ pub(super) const MAX_COZ: usize = 4096;
 const MAX_SIBLINGS: usize = 256;
 const MAX_STEPS: usize = 64;
 const MAX_PEAKS: usize = 64;
+/// Most openings of one level's boundary: the first and last leaf of each
+/// of at most 64 mountains.
+const MAX_ENDS: usize = 2 * MAX_PEAKS;
+/// Most openers of one level (one for each run of null leaves that a
+/// mountain follows) and deepest nesting of openers (an opener's own level
+/// can need openers). An honest log exceeds them only when one family
+/// enters the Principal Root more than 32 times, or 16 families' runs
+/// nest on one path.
+const MAX_OPENERS: usize = 32;
+pub(super) const MAX_OPENER_DEPTH: usize = 16;
 /// Most children of a Principal Tree root: a bucket's 256 entries, or a
 /// split's 256 byte-children and the entry at the prefix itself.
 const MAX_CHILDREN: usize = 257;
@@ -85,6 +95,18 @@ impl<'de, const N: usize> Deserialize<'de> for Capped<N> {
 
 /// A list of at most `N` items, refused as it grows past that.
 pub(super) struct Lim<T, const N: usize>(pub Vec<T>);
+
+impl<T, const N: usize> Lim<T, N> {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<T, const N: usize> Default for Lim<T, N> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
 
 impl<T: Serialize, const N: usize> Serialize for Lim<T, N> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -196,11 +218,37 @@ pub(super) struct OpeningW {
     pub cells: Children,
 }
 
+/// A boundary leaf of a tree of the size a level states: the first or last
+/// leaf of one of its mountains, shown as the commit it is.
+#[derive(Clone, Debug)]
+pub(super) struct EndW {
+    pub index: u64,
+    /// The commit's transactions, each its cozies in signed order; `None`
+    /// where the family had no leaf at `index` (a null).
+    pub txs: Option<Vec<Vec<Vec<u8>>>>,
+    pub steps: Vec<eml::ProofStep>,
+}
+
+/// The commit that ends a run of null leaves in a family's tree, opened as a
+/// stitch opens one: its path, its transaction opening, and the levels of
+/// the family its arrow binds, whose `pre` fixes where the commit sits.
+#[derive(Clone, Debug)]
+pub(super) struct OpenerW {
+    pub index: u64,
+    pub leaf: PathW,
+    pub opening: OpeningW,
+    pub bounds: Vec<EndW>,
+    pub openers: Vec<OpenerW>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct StitchW {
     pub alg: HashAlg,
     pub leaf: PathW,
     pub opening: OpeningW,
+    /// The boundary of the tree this stitch is taken in.
+    pub bounds: Vec<EndW>,
+    pub openers: Vec<OpenerW>,
 }
 
 /// A parsed certificate.
@@ -210,6 +258,9 @@ pub(super) struct Cert {
     pub base: Option<Children>,
     pub stitches: Vec<StitchW>,
     pub terminal: Terminal,
+    /// The boundary of the tree the terminal is taken in.
+    pub bounds: Vec<EndW>,
+    pub openers: Vec<OpenerW>,
 }
 
 // ---- the raw wire ----
@@ -241,10 +292,33 @@ struct RawOpening {
 }
 
 #[derive(Serialize, Deserialize)]
+struct RawEnd {
+    index: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    txs: Option<Vec<Vec<Capped<MAX_COZ>>>>,
+    steps: Lim<RawStep, MAX_STEPS>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawOpener {
+    index: u64,
+    leaf: RawPath,
+    opening: RawOpening,
+    #[serde(default, skip_serializing_if = "Lim::is_empty")]
+    bounds: Lim<RawEnd, MAX_ENDS>,
+    #[serde(default, skip_serializing_if = "Lim::is_empty")]
+    openers: Lim<RawOpener, MAX_OPENERS>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct RawStitch {
     alg: String,
     leaf: RawPath,
     opening: RawOpening,
+    #[serde(default, skip_serializing_if = "Lim::is_empty")]
+    bounds: Lim<RawEnd, MAX_ENDS>,
+    #[serde(default, skip_serializing_if = "Lim::is_empty")]
+    openers: Lim<RawOpener, MAX_OPENERS>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -280,6 +354,10 @@ pub(super) struct RawCert {
     base: Option<RawEnds>,
     stitches: Vec<RawStitch>,
     terminal: RawTerminal,
+    #[serde(default, skip_serializing_if = "Lim::is_empty")]
+    bounds: Lim<RawEnd, MAX_ENDS>,
+    #[serde(default, skip_serializing_if = "Lim::is_empty")]
+    openers: Lim<RawOpener, MAX_OPENERS>,
 }
 
 fn steps_of(raw: Vec<RawStep>, w: usize) -> Result<Vec<eml::ProofStep>, String> {
@@ -357,6 +435,124 @@ fn raw_path(p: &PathW) -> RawPath {
     }
 }
 
+/// A level's boundary openings. A sibling's width is the family's, which the
+/// verifier checks where it knows the family the level is verified in, not
+/// the family a certificate names for it.
+fn ends_of(raw: Lim<RawEnd, MAX_ENDS>) -> Vec<EndW> {
+    raw.0
+        .into_iter()
+        .map(|e| EndW {
+            index: e.index,
+            txs: e.txs.map(|txs| {
+                txs.into_iter()
+                    .map(|tx| tx.into_iter().map(|c| c.0).collect())
+                    .collect()
+            }),
+            steps: e
+                .steps
+                .0
+                .into_iter()
+                .map(|s| eml::ProofStep {
+                    position: s.position,
+                    siblings: s.siblings.0.into_iter().map(|d| d.0).collect(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn raw_ends(ends: &[EndW]) -> Lim<RawEnd, MAX_ENDS> {
+    Lim(ends
+        .iter()
+        .map(|e| RawEnd {
+            index: e.index,
+            txs: e.txs.as_ref().map(|txs| {
+                txs.iter()
+                    .map(|tx| tx.iter().map(|c| Capped(c.clone())).collect())
+                    .collect()
+            }),
+            steps: raw_steps(&e.steps),
+        })
+        .collect())
+}
+
+fn opening_of(o: RawOpening) -> Result<OpeningW, String> {
+    let txs = o
+        .txs
+        .into_iter()
+        .map(|tx| {
+            if tx.is_empty() {
+                return Err("a transaction of no coz".to_owned());
+            }
+            Ok(tx)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut fwd: Vec<(HashAlg, Vec<u8>)> = Vec::new();
+    for (name, bytes) in o.fwd_variants.0 {
+        let alg = alg_named(&name)?;
+        if bytes.0.len() != width(alg) || fwd.iter().any(|(a, _)| *a == alg) {
+            return Err(format!(
+                "a {alg} forward variant of {} bytes",
+                bytes.0.len()
+            ));
+        }
+        fwd.push((alg, bytes.0));
+    }
+    Ok(OpeningW {
+        tr_map: o.tr_map.0,
+        txs,
+        coz: o.coz.0,
+        fwd,
+        cells: children_of(o.pt_children)?,
+    })
+}
+
+fn raw_opening(o: &OpeningW) -> RawOpening {
+    RawOpening {
+        tr_map: Capped(o.tr_map.clone()),
+        txs: o.txs.clone(),
+        coz: Capped(o.coz.clone()),
+        fwd_variants: Lim(o
+            .fwd
+            .iter()
+            .map(|(a, b)| (a.to_string(), Capped(b.clone())))
+            .collect()),
+        pt_children: raw_children(&o.cells),
+    }
+}
+
+/// The openers of a level, `depth` levels of them deep.
+fn openers_of(raw: Lim<RawOpener, MAX_OPENERS>, depth: usize) -> Result<Vec<OpenerW>, String> {
+    if !raw.0.is_empty() && depth > MAX_OPENER_DEPTH {
+        return Err(format!("openers nested over {MAX_OPENER_DEPTH} deep"));
+    }
+    raw.0
+        .into_iter()
+        .map(|o| {
+            Ok(OpenerW {
+                index: o.index,
+                leaf: path_of(o.leaf)?,
+                opening: opening_of(o.opening)?,
+                bounds: ends_of(o.bounds),
+                openers: openers_of(o.openers, depth + 1)?,
+            })
+        })
+        .collect()
+}
+
+fn raw_openers(openers: &[OpenerW]) -> Lim<RawOpener, MAX_OPENERS> {
+    Lim(openers
+        .iter()
+        .map(|o| RawOpener {
+            index: o.index,
+            leaf: raw_path(&o.leaf),
+            opening: raw_opening(&o.opening),
+            bounds: raw_ends(&o.bounds),
+            openers: raw_openers(&o.openers),
+        })
+        .collect())
+}
+
 impl TryFrom<RawCert> for Cert {
     type Error = String;
 
@@ -365,43 +561,19 @@ impl TryFrom<RawCert> for Cert {
             .stitches
             .into_iter()
             .map(|s| {
-                let o = s.opening;
-                let txs = o
-                    .txs
-                    .into_iter()
-                    .map(|tx| {
-                        if tx.is_empty() {
-                            return Err("a transaction of no coz".to_owned());
-                        }
-                        Ok(tx)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut fwd: Vec<(HashAlg, Vec<u8>)> = Vec::new();
-                for (name, bytes) in o.fwd_variants.0 {
-                    let alg = alg_named(&name)?;
-                    if bytes.0.len() != width(alg) || fwd.iter().any(|(a, _)| *a == alg) {
-                        return Err(format!(
-                            "a {alg} forward variant of {} bytes",
-                            bytes.0.len()
-                        ));
-                    }
-                    fwd.push((alg, bytes.0));
-                }
                 Ok(StitchW {
                     alg: alg_named(&s.alg)?,
+                    bounds: ends_of(s.bounds),
+                    openers: openers_of(s.openers, 1)?,
                     leaf: path_of(s.leaf)?,
-                    opening: OpeningW {
-                        tr_map: o.tr_map.0,
-                        txs,
-                        coz: o.coz.0,
-                        fwd,
-                        cells: children_of(o.pt_children)?,
-                    },
+                    opening: opening_of(s.opening)?,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
         let t = raw.terminal;
         let alg = alg_named(&t.alg)?;
+        let bounds = ends_of(raw.bounds);
+        let openers = openers_of(raw.openers, 1)?;
         let terminal = match (t.steps, t.peak_path) {
             (Some(steps), None) => Terminal::Path(PathW {
                 alg,
@@ -449,6 +621,8 @@ impl TryFrom<RawCert> for Cert {
             base: raw.base.map(|b| children_of(b.pt_children)).transpose()?,
             stitches,
             terminal,
+            bounds,
+            openers,
         })
     }
 }
@@ -488,23 +662,12 @@ impl From<&Cert> for RawCert {
         let stitches = c
             .stitches
             .iter()
-            .map(|s| {
-                let o = &s.opening;
-                RawStitch {
-                    alg: s.alg.to_string(),
-                    leaf: raw_path(&s.leaf),
-                    opening: RawOpening {
-                        tr_map: Capped(o.tr_map.clone()),
-                        txs: o.txs.clone(),
-                        coz: Capped(o.coz.clone()),
-                        fwd_variants: Lim(o
-                            .fwd
-                            .iter()
-                            .map(|(a, b)| (a.to_string(), Capped(b.clone())))
-                            .collect()),
-                        pt_children: raw_children(&o.cells),
-                    },
-                }
+            .map(|s| RawStitch {
+                alg: s.alg.to_string(),
+                leaf: raw_path(&s.leaf),
+                bounds: raw_ends(&s.bounds),
+                openers: raw_openers(&s.openers),
+                opening: raw_opening(&s.opening),
             })
             .collect();
         let terminal = raw_terminal(&c.terminal);
@@ -517,6 +680,8 @@ impl From<&Cert> for RawCert {
             }),
             stitches,
             terminal,
+            bounds: raw_ends(&c.bounds),
+            openers: raw_openers(&c.openers),
         }
     }
 }
@@ -526,4 +691,11 @@ impl From<&Cert> for RawCert {
 #[cfg(feature = "test-utils")]
 pub(super) fn terminal_json(t: &Terminal) -> Result<serde_json::Value, serde_json::Error> {
     serde_json::to_value(raw_terminal(t))
+}
+
+/// A commit's opening as the wire's JSON object, for the forger's builders
+/// in test support.
+#[cfg(feature = "test-utils")]
+pub(super) fn opening_json(o: &OpeningW) -> Result<serde_json::Value, serde_json::Error> {
+    serde_json::to_value(raw_opening(o))
 }

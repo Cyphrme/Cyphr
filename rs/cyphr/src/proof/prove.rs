@@ -2,11 +2,17 @@
 //! it needs from the commits (their roots and Principal Tree children) and,
 //! for the paths and consistency proofs, from the log.
 
-use super::wire::{Cert, Children, ConsW, OpeningW, PathW, StitchW, Terminal};
+use std::future::Future;
+use std::pin::Pin;
+
+use super::wire::{Cert, Children, ConsW, EndW, OpenerW, OpeningW, PathW, StitchW, Terminal};
 use super::{Cause as ProofError, Certificate, Claim, ProveError, Root};
 use crate::commit_root::hash_alg_to_u64;
 use crate::state::TaggedDigest;
 use crate::{Commit, HashAlg, Principal};
+
+/// A level's boundary openings and its openers.
+type Level = (Vec<EndW>, Vec<OpenerW>);
 
 /// One hop of a plan: the stitch at leaf `s` in `family`'s tree of `size`
 /// leaves.
@@ -238,13 +244,97 @@ impl<S: eml::Storage> Principal<S> {
         })
     }
 
+    /// The boundary of `alg`'s tree of `size` leaves (less `skip`): each
+    /// leaf shown as its commit, or as a null where `alg` had no leaf; and
+    /// an opener for each run of null mountains that is not last, at the
+    /// first leaf `alg` has after it. `member` is the leaf the level's own
+    /// path reaches, which pins its mountain.
+    fn bounds(
+        &self,
+        alg: HashAlg,
+        size: u64,
+        skip: Option<u64>,
+        member: Option<u64>,
+    ) -> Pin<Box<dyn Future<Output = Result<Level, ProofError>> + Send + '_>> {
+        Box::pin(async move {
+            let mut ends = Vec::new();
+            for index in crate::commit_root::boundary_leaves(size) {
+                if Some(index) == skip {
+                    continue;
+                }
+                let commit = self.held(index)?;
+                let txs = if commit.tr().0.get(alg).is_some() {
+                    let bundle = crate::replay::WireBundle::of_commit(commit)
+                        .map_err(|e| unprovable(e.to_string()))?;
+                    Some(bundle.txs)
+                } else {
+                    None
+                };
+                ends.push(EndW {
+                    index,
+                    txs,
+                    steps: self.path(alg, index, size).await?.steps,
+                });
+            }
+            let mut openers = Vec::new();
+            let mut in_run = false;
+            for (first, leaves) in crate::commit_root::mountains(size) {
+                let within = |i: u64| first <= i && i - first < leaves;
+                let pinned = member.is_some_and(within)
+                    || ends.iter().any(|e| e.txs.is_some() && within(e.index));
+                if !pinned {
+                    in_run = true;
+                    continue;
+                }
+                if std::mem::take(&mut in_run) {
+                    openers.push(self.opener(alg, size, first, leaves).await?);
+                }
+            }
+            Ok((ends, openers))
+        })
+    }
+
+    /// The opener of the run of nulls before the mountain `first`, `leaves`
+    /// wide: the commit where `alg` next has a leaf.
+    async fn opener(
+        &self,
+        alg: HashAlg,
+        size: u64,
+        first: u64,
+        leaves: u64,
+    ) -> Result<OpenerW, ProofError> {
+        let x = self
+            .epochs_of(alg)
+            .into_iter()
+            .map(|(a, _)| a)
+            .filter(|&a| first <= a && a - first < leaves)
+            .min()
+            .ok_or_else(|| unprovable(format!("{alg} has no leaf in the mountain at {first}")))?;
+        let g = self
+            .yields(x)?
+            .into_iter()
+            .min()
+            .ok_or_else(|| unprovable(format!("commit {x} yields no family")))?;
+        let (bounds, openers) = self.bounds(g, x, None, None).await?;
+        Ok(OpenerW {
+            index: x,
+            leaf: self.path(alg, x, size).await?,
+            opening: self.opening_at(x)?,
+            bounds,
+            openers,
+        })
+    }
+
     async fn stitches(&self, hops: &[Hop]) -> Result<Vec<StitchW>, ProofError> {
         let mut out = Vec::with_capacity(hops.len());
         for hop in hops {
+            let (bounds, openers) = self.bounds(hop.family, hop.size, None, Some(hop.s)).await?;
             out.push(StitchW {
                 alg: hop.family,
                 leaf: self.path(hop.family, hop.s, hop.size).await?,
                 opening: self.opening_at(hop.s)?,
+                bounds,
+                openers,
             });
         }
         Ok(out)
@@ -282,11 +372,14 @@ impl<S: eml::Storage> Principal<S> {
         let (hops, family, cur) = self.plan(size, index, false)?;
         let stitches = self.stitches(&hops).await?;
         let terminal = Terminal::Path(self.path(family, index, cur).await?);
+        let (bounds, openers) = self.bounds(family, cur, Some(index), Some(index)).await?;
         checked(Cert {
             top,
             base: None,
             stitches,
             terminal,
+            bounds,
+            openers,
         })
     }
 
@@ -301,11 +394,14 @@ impl<S: eml::Storage> Principal<S> {
         let (hops, family, cur) = self.plan(to, from - 1, true)?;
         let stitches = self.stitches(&hops).await?;
         let terminal = Terminal::Consistency(self.consistency(family, from, cur).await?);
+        let (bounds, openers) = self.bounds(family, cur, None, None).await?;
         checked(Cert {
             top,
             base: Some(base),
             stitches,
             terminal,
+            bounds,
+            openers,
         })
     }
 
@@ -327,6 +423,20 @@ impl<S: eml::Storage> Principal<S> {
     ) -> Result<serde_json::Value, ProveError> {
         let p = self.path(alg, index, size).await?;
         Ok(super::wire::terminal_json(&Terminal::Path(p)).map_err(storage)?)
+    }
+
+    /// Test support: commit `index` opened as a stitch opens it, as the
+    /// wire's opening object.
+    ///
+    /// # Errors
+    ///
+    /// [`ProofError::Unprovable`] if the commit is not held or has no
+    /// arrow or state root to open.
+    #[cfg(feature = "test-utils")]
+    #[doc(hidden)]
+    pub fn log_opening(&self, index: u64) -> Result<serde_json::Value, ProveError> {
+        let o = self.opening_at(index)?;
+        Ok(super::wire::opening_json(&o).map_err(storage)?)
     }
 
     /// Test support: a consistency proof in family `alg`'s tree between two

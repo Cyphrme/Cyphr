@@ -5,7 +5,10 @@
 //! reached it binds: all of a pinned Principal Root's, at the ends; at a
 //! stitch, what the arrow's `pre` binds under the conversion rule.
 
-use super::wire::{Cert, Children, ConsW, OpeningW, PathW, StitchW, Terminal, width};
+use super::wire::{
+    Cert, Children, ConsW, EndW, MAX_OPENER_DEPTH, OpenerW, OpeningW, PathW, StitchW, Terminal,
+    width,
+};
 use super::{Anchor, Cause as ProofError, Certificate, Root};
 use crate::commit_root::{MaltHasher, hash_alg_to_u64};
 use crate::multihash::MultihashDigest;
@@ -141,6 +144,150 @@ fn reaches(alg: HashAlg, leaf: &[u8], p: &PathW, root: &[u8]) -> bool {
     )
 }
 
+/// Whether the log of `size` leaves under `root` in family `alg` is shown by
+/// `ends`: exactly the first and last leaf of each of its mountains (less
+/// `skip`, which the claim itself shows), each the commit its bundle is at
+/// its position, or a null where the family had no leaf. This is what binds
+/// the size: a digest that no bundle opens may be a leaf or a subtree as the
+/// size pleases, and these openings are the leaves that cannot be both.
+///
+/// A null boundary leaf does not fix its mountain's height: a step of a null
+/// beside a null yields a null (SPEC 3.7), so any number of them can be put
+/// under a null path. A mountain is *pinned* when one of its boundary
+/// leaves is a commit, or it holds `member`, the leaf the level's own path
+/// reaches (collapse refused); an unpinned mountain can be given another
+/// height, which moves everything after it. Each run of unpinned mountains
+/// is therefore pinned by an opener (see [`open_opener`]): the first commit
+/// of the mountain that follows it, whose `pre` binds another family's log
+/// and so fixes that commit's absolute index. A run at the end of the log
+/// cannot be, and is refused: a root belongs to a family its Principal Root
+/// holds, whose last leaf is a commit.
+#[allow(clippy::too_many_arguments)]
+fn open_bounds(
+    alg: HashAlg,
+    size: u64,
+    root: &[u8],
+    ends: &[EndW],
+    openers: &[OpenerW],
+    skip: Option<u64>,
+    member: Option<u64>,
+    depth: usize,
+) -> Result<(), ProofError> {
+    let expected: Vec<u64> = crate::commit_root::boundary_leaves(size)
+        .into_iter()
+        .filter(|&i| Some(i) != skip)
+        .collect();
+    if !ends.iter().map(|e| e.index).eq(expected.iter().copied()) {
+        return Err(mismatch(format!(
+            "the certificate does not open the boundary of a log of {size}"
+        )));
+    }
+    let hasher = MaltHasher::new(alg);
+    let w = width(alg);
+    if ends.iter().any(|e| {
+        e.steps
+            .iter()
+            .flat_map(|s| &s.siblings)
+            .any(|d| d.len() != w)
+    }) {
+        return Err(framing(format!("a boundary digest not {w} bytes")));
+    }
+    for e in ends {
+        let path = eml::InclusionProof {
+            path: e.steps.clone(),
+        };
+        let reached = match &e.txs {
+            None => crate::commit_root::verify_null_inclusion(&hasher, e.index, size, &path, root),
+            Some(txs) => {
+                let bundle = crate::replay::WireBundle {
+                    txs: txs.clone(),
+                    ..Default::default()
+                };
+                let tr = tr_of_bundle(&bundle, alg)?;
+                let leaf = tr.get(alg).ok_or(ProofError::Family)?;
+                crate::commit_root::verify_inclusion(&hasher, leaf, e.index, size, &path, root)
+            },
+        };
+        if !reached {
+            return Err(ProofError::Path);
+        }
+    }
+
+    // The mountains that follow a run of unpinned ones, in order.
+    let mut after_runs = Vec::new();
+    let mut in_run = false;
+    for (first, leaves) in crate::commit_root::mountains(size) {
+        let within = |i: u64| first <= i && i - first < leaves;
+        let pinned =
+            member.is_some_and(within) || ends.iter().any(|e| e.txs.is_some() && within(e.index));
+        if pinned {
+            if in_run {
+                after_runs.push((first, leaves));
+            }
+            in_run = false;
+        } else {
+            in_run = true;
+        }
+    }
+    if in_run {
+        return Err(mismatch(format!(
+            "a log of {size} that ends in a run of nulls"
+        )));
+    }
+    if openers.len() != after_runs.len() {
+        return Err(mismatch(format!(
+            "{} openers for {} runs of nulls in a log of {size}",
+            openers.len(),
+            after_runs.len()
+        )));
+    }
+    for (opener, mountain) in openers.iter().zip(after_runs) {
+        open_opener(alg, size, root, opener, mountain, depth)?;
+    }
+    Ok(())
+}
+
+/// The commit `o` opens, the first leaf of the mountain `(first, leaves)`
+/// after a run of nulls in `alg`'s log of `size` under `root`, as a stitch
+/// opens one. Its `pre` is the state before it, which has no `alg` (the
+/// leaf before it is null, and a family with a null leaf is not in the
+/// Principal Root), so it binds another family's log of exactly `o.index`
+/// leaves: that log is shown in turn, which fixes the index the leaf sits
+/// at, and the leaf's position in its mountain then fixes where the
+/// mountain, and so the run before it, ends.
+fn open_opener(
+    alg: HashAlg,
+    size: u64,
+    root: &[u8],
+    o: &OpenerW,
+    (first, leaves): (u64, u64),
+    depth: usize,
+) -> Result<(), ProofError> {
+    let at = o.leaf.index;
+    if depth >= MAX_OPENER_DEPTH
+        || o.index != at
+        || o.leaf.alg != alg
+        || o.leaf.size != size
+        || at < first
+        || at - first >= leaves
+    {
+        return Err(mismatch(format!(
+            "an opener at {} of {} for the mountain at {first} of a log of {size}",
+            o.index, o.leaf.size
+        )));
+    }
+    let roots = open_leaf(alg, root, &o.leaf, &o.opening)?;
+    if roots.iter().any(|(a, _)| *a == alg) {
+        return Err(mismatch(
+            "an opener whose state before it holds its own family",
+        ));
+    }
+    let Some((g, below)) = roots.iter().min_by_key(|(a, _)| *a) else {
+        return Err(ProofError::Family);
+    };
+    open_bounds(*g, at, below, &o.bounds, &o.openers, None, None, depth + 1)
+}
+
 /// What the arrow's `pre` binds, from the children of `PR_{s-1}`'s Principal Tree
 /// root the lists give, under Cyphr's component conversion rule: the arrow family's variant
 /// if the Principal Root has it (that family alone is bound), else the one
@@ -247,6 +394,21 @@ fn open_stitch(f: HashAlg, leaf: &[u8], o: &OpeningW) -> Result<(Roots, HashAlg)
     Ok((cr_roots(&o.cells, &yields)?, g))
 }
 
+/// Open the commit at `leaf` of `alg`'s tree under `root`: the leaf is the
+/// commit `opening` shows, and the families it yields at the state before it.
+fn open_leaf(alg: HashAlg, root: &[u8], leaf: &PathW, o: &OpeningW) -> Result<Roots, ProofError> {
+    let map: std::collections::BTreeMap<u64, Vec<u8>> =
+        serde_json::from_slice(&o.tr_map).map_err(|_| framing("a leaf that is no map"))?;
+    let digest = map
+        .get(&hash_alg_to_u64(alg))
+        .filter(|d| d.len() == width(alg))
+        .ok_or(ProofError::Path)?;
+    if !reaches(alg, digest, leaf, root) {
+        return Err(ProofError::Path);
+    }
+    Ok(open_stitch(alg, digest, o)?.0)
+}
+
 /// Cross every stitch from `roots` at `size`: the roots and size reached.
 fn walk(mut roots: Roots, mut size: u64, stitches: &[StitchW]) -> Result<(Roots, u64), ProofError> {
     for st in stitches {
@@ -258,16 +420,17 @@ fn walk(mut roots: Roots, mut size: u64, stitches: &[StitchW]) -> Result<(Roots,
                 leaf.index, leaf.size
             )));
         }
-        let map: std::collections::BTreeMap<u64, Vec<u8>> =
-            serde_json::from_slice(&o.tr_map).map_err(|_| framing("a leaf that is no map"))?;
-        let digest = map
-            .get(&hash_alg_to_u64(st.alg))
-            .filter(|d| d.len() == width(st.alg))
-            .ok_or(ProofError::Path)?;
-        if !reaches(st.alg, digest, leaf, root) {
-            return Err(ProofError::Path);
-        }
-        let (next, _) = open_stitch(st.alg, digest, o)?;
+        let next = open_leaf(st.alg, root, leaf, o)?;
+        open_bounds(
+            st.alg,
+            size,
+            root,
+            &st.bounds,
+            &st.openers,
+            None,
+            Some(leaf.index),
+            0,
+        )?;
         roots = next;
         size = leaf.index;
     }
@@ -339,7 +502,16 @@ pub(super) fn membership(
     if own.is_some_and(|own| own.get(path.alg) != tr.get(path.alg)) {
         return Err(mismatch("not the transaction root of that commit"));
     }
-    Ok(())
+    open_bounds(
+        path.alg,
+        cur,
+        root,
+        &cert.bounds,
+        &cert.openers,
+        Some(index),
+        Some(index),
+        0,
+    )
 }
 
 pub(super) fn extension(
@@ -375,9 +547,8 @@ pub(super) fn extension(
             new,
         ),
     };
-    if holds {
-        Ok(())
-    } else {
-        Err(ProofError::NotAnExtension)
+    if !holds {
+        return Err(ProofError::NotAnExtension);
     }
+    open_bounds(*alg, cur, new, &cert.bounds, &cert.openers, None, None, 0)
 }

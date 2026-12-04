@@ -1656,6 +1656,15 @@ async fn a_root_at_an_earlier_size_is_a_read_not_a_refold() {
 
 // Bound: the server's certificate for an old commit across the rotation
 // reads O(log n) commits, not every earlier one.
+//
+// Cost: the tip's tree of n leaves begins with a run of n - 4 nulls. At
+// n = 8 that run is half of the one mountain of 8, which ends in a commit,
+// so it is pinned and needs nothing. At n = 40 the run's 32 leaves are the
+// first mountain, null at both ends, so the certificate carries an opener,
+// the commit at 36 where the family begins: 2 reads to open it (it and the
+// one before it), 2 to read the family its arrow binds, and the boundary
+// of that family's tree of 36 leaves, `2 popcount(36)` = 4 more: 8 in all,
+// a cap of 28 at n = 40 against the 40 commits a scan of history reads.
 #[tokio::test]
 async fn a_stitch_opening_does_not_scan_history() {
     for n in [8usize, 40] {
@@ -1663,7 +1672,12 @@ async fn a_stitch_opening_does_not_scan_history() {
         let before = cyphr::probe::commits_read();
         p.prove(n as u64, &claim_m(&p, 0)).await.expect("prove");
         let read = cyphr::probe::commits_read() - before;
-        let cap = 2 * log2_ceil(n) + 8;
+        let opener = if n == 40 {
+            2 + 2 + 2 * 36u64.count_ones() as u64
+        } else {
+            0
+        };
+        let cap = 2 * log2_ceil(n) + 8 + opener;
         assert!(read <= cap, "n={n}: {read} commits read, cap {cap}");
     }
 }
@@ -1671,10 +1685,16 @@ async fn a_stitch_opening_does_not_scan_history() {
 // Bound: a fork search across the rotation, run as locate_fork runs it (a
 // bisection over the overlap, each probe the peer's certificate from there
 // and its verification against the record), costs hashes and commit
-// reads, client and server together, that grow as log^2 n. With the replace
-// last, every probe needs one stitch at every n, so 128 against 8 commits
-// is (7/3)^2 = 5.4x for log^2, capped at 11x. Linear per-probe work is
-// (128 x 7) / (8 x 3) = 37x and trips it.
+// reads, client and server together, that grow as log^3 n. With the replace
+// last, every probe needs one stitch at every n, and each of its two levels
+// (the stitch's tree of n leaves, the terminal's of n - 1) shows the first
+// and last leaf of each of its mountains, each by a path of the mountain's
+// height and the bag's steps: popcount(n - 1) = log2 n mountains, so a
+// level costs about log^2 n, a probe about log^2 n, and the log n probes
+// log^3 n: 128 against 8 commits is (7/3)^3 = 12.7x. Measured, 13.08x; the
+// cap is that exponent with 10% for the lower-order terms (7^3 * 11 /
+// (3^3 * 10) = 13.97). Linear per-probe work, (128 x 7) / (8 x 3) = 37x,
+// trips it.
 #[tokio::test]
 async fn a_fork_search_across_a_rotation_costs_polylog_work() {
     let mut work = Vec::new();
@@ -1704,7 +1724,7 @@ async fn a_fork_search_across_a_rotation_costs_polylog_work() {
         work.push(cyphr::probe::hashes() - before.0 + cyphr::probe::commits_read() - before.1);
     }
     assert!(
-        work[1] <= 11 * work[0],
+        27 * 10 * work[1] <= 343 * 11 * work[0],
         "work at n=8: {}, at n=128: {}",
         work[0],
         work[1]
@@ -1713,8 +1733,20 @@ async fn a_fork_search_across_a_rotation_costs_polylog_work() {
 
 // Bound: planning the walk to an old commit reads O(log n) commits, not
 // the whole epoch of the family the tip is in.
+//
+// Cost: a level of a certificate (each stitch, then the terminal) also shows
+// the first and last leaf of every mountain of the size it states, each a
+// commit read. A tree of `s` leaves has popcount(s) mountains, two ends each
+// but one leaf for a mountain of height 0 (the last one, when `s` is odd), so
+// `2 popcount(s) - (s odd)` leaves; the terminal level leaves out the
+// claimed commit's own leaf, which its path already shows. Here the walk to
+// commit 1 crosses the two replaces (at 4 and at 2): levels of size n, 4
+// and 2, so n=8 and n=128 read `2 + 2 + 1 = 5` more commits than the plan
+// itself, and the plan's cap `2 ceil(log2 n) + 8` is kept. Linear work (n
+// commits) is far past the cap at n=128.
 #[tokio::test]
 async fn planning_a_walk_does_not_scan_the_last_epoch() {
+    let ends = |s: u64| (2 * u64::from(s.count_ones()) - (s & 1)) as usize;
     for n in [8usize, 128] {
         let p = long_last_epoch(n).await;
         let before = cyphr::probe::commits_read();
@@ -1725,7 +1757,8 @@ async fn planning_a_walk_does_not_scan_the_last_epoch() {
             2,
             "n={n}: two epoch starts crossed"
         );
-        let cap = 2 * log2_ceil(n) + 8;
+        let boundary = ends(n as u64) + ends(4) + ends(2) - 1;
+        let cap = 2 * log2_ceil(n) + 8 + boundary as u64;
         assert!(read <= cap, "n={n}: {read} commits read, cap {cap}");
     }
 }

@@ -265,14 +265,51 @@ async fn epochs(n: usize, k: usize) -> Principal {
 
 /// What a certificate costs: the hashes it carries (path siblings,
 /// consistency peaks and boundary), its stitches, its bytes on the wire.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Cost {
     hashes: usize,
     stitches: usize,
     bytes: usize,
+    /// The size each level states: each stitch's tree, then the terminal's.
+    levels: Vec<u64>,
+    /// Boundary openings each level carries, in the same order.
+    ends: Vec<usize>,
+    /// The largest boundary opening, and the largest stitch without its
+    /// boundary, in bytes.
+    end_max: usize,
+    core_max: usize,
 }
 
-fn cost(cert: &Certificate) -> Cost {
+/// The leaves a tree of `s` leaves is shown by: the first and last of each
+/// of its popcount(s) mountains, one leaf for a mountain of height 0 (the
+/// last, when `s` is odd).
+fn ends_of(s: u64) -> usize {
+    2 * s.count_ones() as usize - (s & 1) as usize
+}
+
+/// The hashes of the paths that show those leaves: a leaf of mountain `i`
+/// (of `p`, heights descending) climbs the mountain's height and then the
+/// right-folded bag: one step from the first peak, `i + 1` from a middle
+/// one, `p - 1` from the last.
+fn end_hashes(s: u64) -> usize {
+    let p = s.count_ones() as usize;
+    let mut sum = 0;
+    for (i, height) in (0..64u32).rev().filter(|b| s >> b & 1 == 1).enumerate() {
+        let bag = if p == 1 {
+            0
+        } else if i + 1 < p {
+            i + 1
+        } else {
+            i
+        };
+        let leaves = if height == 0 { 1 } else { 2 };
+        sum += leaves * (height as usize + bag);
+    }
+    sum
+}
+
+/// `n` is the size of the log the certificate is for.
+fn cost(cert: &Certificate, n: u64) -> Cost {
     fn hashes(v: &serde_json::Value) -> usize {
         match v {
             serde_json::Value::Object(o) => o
@@ -291,10 +328,42 @@ fn cost(cert: &Certificate) -> Cost {
         }
     }
     let v = serde_json::to_value(cert).expect("serialize");
+    let len = |x: &serde_json::Value| serde_json::to_vec(x).expect("bytes").len();
+    let count = |x: &serde_json::Value| x.as_array().map_or(0, Vec::len);
+    let stitches = v["stitches"].as_array().cloned().unwrap_or_default();
+    let mut levels: Vec<u64> = stitches
+        .iter()
+        .map(|s| s["leaf"]["size"].as_u64().expect("a stitch size"))
+        .collect();
+    // A path states its size; a consistency proof ends at the last stitch's
+    // leaf, or at the head.
+    levels.push(v["terminal"]["size"].as_u64().unwrap_or_else(|| {
+        stitches
+            .last()
+            .map_or(n, |s| s["leaf"]["index"].as_u64().expect("a stitch index"))
+    }));
+    let mut ends: Vec<usize> = stitches.iter().map(|s| count(&s["bounds"])).collect();
+    ends.push(count(&v["bounds"]));
+    let all = stitches
+        .iter()
+        .flat_map(|s| s["bounds"].as_array().cloned().unwrap_or_default())
+        .chain(v["bounds"].as_array().cloned().unwrap_or_default());
     Cost {
         hashes: hashes(&v),
-        stitches: v["stitches"].as_array().map_or(0, Vec::len),
-        bytes: serde_json::to_vec(&v).expect("bytes").len(),
+        stitches: stitches.len(),
+        bytes: len(&v),
+        levels,
+        ends,
+        end_max: all.map(|e| len(&e)).max().unwrap_or(0),
+        core_max: stitches
+            .iter()
+            .map(|s| {
+                let mut core = s.clone();
+                core["bounds"] = json!([]);
+                len(&core)
+            })
+            .max()
+            .unwrap_or(0),
     }
 }
 
@@ -309,11 +378,11 @@ async fn oldest_costs(p: &Principal) -> (Cost, Cost) {
         index: 1,
         commit: bundle,
     };
-    let member = cost(&p.prove(n, &member).await.expect("prove member"));
+    let member = cost(&p.prove(n, &member).await.expect("prove member"), n);
     let head = p.root_at(n).expect("head").pr;
     let holder = p.fork().await.expect("fork");
     let extends = Claim::Extends { from: 2, head };
-    let extends = cost(&holder.prove(n, &extends).await.expect("prove extends"));
+    let extends = cost(&holder.prove(n, &extends).await.expect("prove extends"), n);
     (member, extends)
 }
 
@@ -325,12 +394,24 @@ fn log2_ceil(n: usize) -> usize {
 /// `k` algorithm changes carries O(log n) hashes per stitch and a size that
 /// grows with log n, at every n of `sizes`.
 ///
-/// Slope checked, at fixed k: hashes <= (stitches + 1) (2 ceil(log2 n) + 2),
-/// and bytes(n) <= 3 bytes(smallest n). Over a span of 16x (fast) or 128x
-/// (large) log n grows x2.3 or x2.75, so a certificate that grows with n
-/// (x16, x128) is red against the ratio at once; the fixed opening of each
-/// stitch keeps the real ratio near 1.5 and the factor of 3 leaves room for
-/// that and no room for n.
+/// Slope checked, at fixed k: hashes <= (stitches + 1) (2 ceil(log2 n) + 2)
+/// (the bound before boundaries, kept) + the hashes of each level's
+/// boundary. A level of `s` leaves shows the
+/// first and last leaf of each of its popcount(s) mountains (one leaf for a
+/// mountain of height 0), `ends_of(s)` leaves, each by a path of the
+/// mountain's height plus the bag's steps (`end_hashes(s)`, at most about
+/// log^2 s); the cap sums those over the levels the certificate states
+/// (its own leaf at the terminal is counted too, so the cap is not exact
+/// there). Linear growth is far past it: a level of n leaves adds at most
+/// `end_hashes(n)`, not n.
+///
+/// And bytes(n) <= bytes(smallest n) (ceil(log2 n) / ceil(log2 n0))^2: each
+/// level adds up to 2 log2 n boundary entries (two per mountain), each a
+/// bundle of fixed size and a path of up to log2 n steps, so the boundary
+/// is log^2 n bytes and the rest of the certificate no more. Over a span of
+/// 16x (fast) or 128x (large) that allows x5.4 or x7.6; measured about
+/// x2 and x3.6. A certificate that grows with n (x16, x128) is red against
+/// the ratio at once.
 async fn logarithmic_in_history(k: usize, sizes: &[usize]) {
     let mut first: Option<(Cost, Cost)> = None;
     for &n in sizes {
@@ -339,17 +420,21 @@ async fn logarithmic_in_history(k: usize, sizes: &[usize]) {
         // Past the third change the chain is back in a family it started
         // in, which never closed: index 1 needs no stitch there.
         assert!(member.stitches <= k && extends.stitches == k, "n={n} k={k}");
-        for (what, c) in [("member", member), ("extends", extends)] {
-            let cap = (c.stitches + 1) * (2 * log2_ceil(n) + 2);
+        for (what, c) in [("member", &member), ("extends", &extends)] {
+            let boundary: usize = c.levels.iter().map(|&s| end_hashes(s)).sum();
+            let cap = (c.stitches + 1) * (2 * log2_ceil(n) + 2) + boundary;
             assert!(
                 c.hashes <= cap,
                 "{what}, n={n} k={k}: {} hashes, cap {cap}",
                 c.hashes
             );
         }
-        let (m0, e0) = *first.get_or_insert((member, extends));
+        let (m0, e0) = first
+            .get_or_insert_with(|| (member.clone(), extends.clone()))
+            .clone();
         assert!(
-            member.bytes <= 3 * m0.bytes && extends.bytes <= 3 * e0.bytes,
+            member.bytes * (log2_ceil(sizes[0]).pow(2)) <= m0.bytes * (log2_ceil(n).pow(2))
+                && extends.bytes * (log2_ceil(sizes[0]).pow(2)) <= e0.bytes * (log2_ceil(n).pow(2)),
             "k={k}: member {} bytes at n={n}, {} at n={}; extends {} and {}",
             member.bytes,
             m0.bytes,
@@ -364,23 +449,38 @@ async fn logarithmic_in_history(k: usize, sizes: &[usize]) {
 /// number of algorithm changes: each stitch carries one opening of the
 /// same shape and one path, whatever the stitches before it.
 ///
-/// Slope checked: bytes(k) - bytes(0) <= 1.5 k (bytes(1) - bytes(0)) for
-/// k = 2 and 3. Growing like k(k + 1) / 2 (every stitch re-carrying those
-/// before it) would show 3x the one-stitch increase at k = 2 and 6x at
-/// k = 3 against allowed 3x and 4.5x, so k = 3 is red; k stops at 3, the
-/// changes `EPOCHS` can name, so the separation is that of one point.
+/// A stitch is no longer one shape: it carries the boundary of the tree it
+/// is taken in, `2 popcount(s) - (s odd)` entries for a tree of `s` leaves,
+/// which depends on that tree's size and on nothing before it. Slope
+/// checked: every level carries exactly that many entries (a stitch that
+/// re-carried those before it would carry more), and
+/// bytes(k) <= bytes(0) plus (entries(terminal k) - entries(terminal 0)) u,
+/// plus the sum over the k stitches of (core + entries(stitch) u), where `u` is
+/// the largest boundary entry and `core` the largest stitch without its
+/// boundary in the certificates of k = 0 and 1 (a commit's bundle and a
+/// path, and an opening, as the first change and the first certificate
+/// show them). That is linear in k, with the entries of each stitch
+/// fixed by its own size; k stops at 3, the changes `EPOCHS` can name.
 async fn linear_in_changes(n: usize) {
-    let mut bytes = Vec::new();
+    let mut by_k = Vec::new();
     for k in 0..=3 {
         let (_, extends) = oldest_costs(&epochs(n, k).await).await;
-        bytes.push(extends.bytes);
+        for (&s, &got) in extends.levels.iter().zip(&extends.ends) {
+            assert_eq!(got, ends_of(s), "n={n} k={k}: entries of a level of {s}");
+        }
+        by_k.push(extends);
     }
-    let step = (bytes[1] - bytes[0]) as f64;
+    let unit = by_k[..2].iter().map(|c| c.end_max).max().expect("costs");
+    let core = by_k[..2].iter().map(|c| c.core_max).max().expect("costs");
+    let terminal = |c: &Cost| *c.ends.last().expect("a terminal level");
     for k in 2..=3usize {
-        let extra = (bytes[k] - bytes[0]) as f64;
+        let c = &by_k[k];
+        let stitched: usize = c.ends[..c.stitches].iter().map(|e| core + e * unit).sum();
+        let cap = by_k[0].bytes + (terminal(c) - terminal(&by_k[0])) * unit + stitched;
         assert!(
-            extra <= 1.5 * k as f64 * step,
-            "n={n}: extension bytes by changes {bytes:?}"
+            c.bytes <= cap,
+            "n={n}: extension bytes by changes {:?}, cap {cap} at k={k}",
+            by_k.iter().map(|c| c.bytes).collect::<Vec<_>>()
         );
     }
 }
