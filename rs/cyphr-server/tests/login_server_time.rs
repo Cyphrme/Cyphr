@@ -18,11 +18,10 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use common::{envelope_payload, load_pool, post_json, push_body};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
-
-use common::{envelope_payload, load_pool, post_json, push_body};
 
 const AUDIENCE: &str = "cyphr.me";
 /// When `key_a` is self-revoked in-chain. It is created at 1_700_000_000.
@@ -128,11 +127,13 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
 
 /// A principal with active `golden` and `key_a`, then `key_a` self-revoked
 /// in-chain at `T_REV`, through the real push and commit paths.
-async fn principal_with_revoked_key(
-    state: &Arc<AppState>,
-    pool: &test_fixtures::Pool,
-) -> String {
-    let key = |name: &str| pool.get(name).expect("key in pool").key().expect("pool key");
+async fn principal_with_revoked_key(state: &Arc<AppState>, pool: &test_fixtures::Pool) -> String {
+    let key = |name: &str| {
+        pool.get(name)
+            .expect("key in pool")
+            .key()
+            .expect("pool key")
+    };
     let mut principal = cyphr::Principal::implicit(key("golden"))
         .await
         .expect("genesis");
@@ -145,12 +146,7 @@ async fn principal_with_revoked_key(
     .await
     .expect("genesis commit");
     let pg = test_fixtures::bundle::genesis_id(&blobs).expect("PG");
-    let (status, _) = post_json(
-        build_router(state.clone()),
-        "/push",
-        push_body(&pg, &blobs),
-    )
-    .await;
+    let (status, _) = post_json(build_router(state.clone()), "/push", push_body(&pg, &blobs)).await;
     assert_eq!(status, StatusCode::CREATED, "genesis push");
 
     let genesis = state

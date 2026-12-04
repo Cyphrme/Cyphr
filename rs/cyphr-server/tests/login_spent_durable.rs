@@ -12,11 +12,10 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use common::{envelope_payload, load_pool, post_json, push_body};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
-
-use common::{envelope_payload, load_pool, post_json, push_body};
 
 const AUDIENCE: &str = "cyphr.me";
 
@@ -74,7 +73,12 @@ async fn challenge(state: &Arc<AppState>) -> serde_json::Value {
 
 /// Push a principal holding `golden`, returning its id.
 async fn push_principal(state: &Arc<AppState>, pool: &test_fixtures::Pool) -> String {
-    let key = |name: &str| pool.get(name).expect("key in pool").key().expect("pool key");
+    let key = |name: &str| {
+        pool.get(name)
+            .expect("key in pool")
+            .key()
+            .expect("pool key")
+    };
     let mut principal = cyphr::Principal::implicit(key("golden"))
         .await
         .expect("genesis");
@@ -87,12 +91,7 @@ async fn push_principal(state: &Arc<AppState>, pool: &test_fixtures::Pool) -> St
     .await
     .expect("genesis commit");
     let pg = test_fixtures::bundle::genesis_id(&blobs).expect("PG");
-    let (status, _) = post_json(
-        build_router(state.clone()),
-        "/push",
-        push_body(&pg, &blobs),
-    )
-    .await;
+    let (status, _) = post_json(build_router(state.clone()), "/push", push_body(&pg, &blobs)).await;
     assert_eq!(status, StatusCode::CREATED, "genesis push");
     pg.to_string()
 }
@@ -116,7 +115,8 @@ fn config() -> (ServerConfig, tempfile::TempDir) {
 /// memory, so the restarted server forgets the nonce and answers 200 with a
 /// new token.
 #[tokio::test]
-#[ignore = "RED(spent-challenge-survives-restart): the spent-challenge set is process memory, a restart forgets it"]
+#[ignore = "RED(spent-challenge-survives-restart): the spent-challenge set is process memory, a \
+            restart forgets it"]
 async fn spent_challenge_stays_spent_after_restart() {
     let (config, _dir) = config();
     let pool = load_pool();
@@ -161,7 +161,11 @@ async fn fresh_challenge_logs_in_after_restart() {
     let second = open(&config);
     let body = login_body(&pool, &pg, &challenge(&second).await);
     let (status, json) = post_json(build_router(second), "/auth/login", body).await;
-    assert_eq!(status, StatusCode::OK, "a fresh challenge logs in: {json:?}");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a fresh challenge logs in: {json:?}"
+    );
 }
 
 /// Guards the in-process path while the store changes: replaying the same

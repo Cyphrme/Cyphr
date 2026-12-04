@@ -12,10 +12,9 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use common::{load_pool, post_json, push_body};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
-
-use common::{load_pool, post_json, push_body};
 
 const AUDIENCE: &str = "cyphr.me";
 
@@ -45,17 +44,11 @@ async fn server_with_principal() -> (Arc<AppState>, String) {
     let mut principal = cyphr::Principal::implicit(golden.key().expect("pool key"))
         .await
         .expect("genesis");
-    let blobs =
-        test_fixtures::bundle::genesis_bundle(&mut principal, golden, &[], 1_700_000_000)
-            .await
-            .expect("genesis commit");
+    let blobs = test_fixtures::bundle::genesis_bundle(&mut principal, golden, &[], 1_700_000_000)
+        .await
+        .expect("genesis commit");
     let pg = test_fixtures::bundle::genesis_id(&blobs).expect("PG");
-    let (status, _) = post_json(
-        build_router(state.clone()),
-        "/push",
-        push_body(&pg, &blobs),
-    )
-    .await;
+    let (status, _) = post_json(build_router(state.clone()), "/push", push_body(&pg, &blobs)).await;
     assert_eq!(status, StatusCode::CREATED, "genesis push");
     (state, pg.to_string())
 }
