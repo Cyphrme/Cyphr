@@ -443,9 +443,9 @@ checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
 name = "coz-rs"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73d0bf840c2156d8c2247ad3bbc750f3e69010b49912ead86d99a3d5f4b22d3b"
+checksum = "f99e2e193cd50a679c9a8a6d9534521e9b5a154a147f5eb1b11d58de10f808d9"
 dependencies = [
  "base64ct",
  "digest 0.10.7",
