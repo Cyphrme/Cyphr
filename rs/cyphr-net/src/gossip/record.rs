@@ -304,11 +304,19 @@ impl Record {
     /// own clock, never at a date the signer chose.
     #[must_use]
     pub fn authorizes(&self, tmb: &Thumbprint, now: i64) -> bool {
-        !self.stopped(tmb, Some(now))
-            && self
-                .held
-                .as_ref()
-                .is_some_and(|h| h.principal.authorize(tmb, now).is_ok())
+        self.authorized_key(tmb, now).is_some()
+    }
+
+    /// The key `tmb` signs with for the principal at `now`, if
+    /// [`authorizes`](Self::authorizes): the chain's own key, or the key of
+    /// an embedded principal the record followed (SPEC 10.3). How a relying
+    /// party reads the public half it verifies a login against.
+    #[must_use]
+    pub fn authorized_key(&self, tmb: &Thumbprint, now: i64) -> Option<&Key> {
+        if self.stopped(tmb, Some(now)) {
+            return None;
+        }
+        self.held.as_ref()?.principal.authorize(tmb, now).ok()
     }
 
     /// Whether a verified naked revoke of `tmb` stops a statement dated
@@ -503,18 +511,6 @@ impl Record {
             }
         }
         Ok(out)
-    }
-
-    /// The record's key `tmb` as the replayed chain holds it, active or
-    /// not, or as an embedded principal it followed held it: how a relying
-    /// party reads the public half it verifies against. Whether the key
-    /// authorizes anything is [`authorizes`](Self::authorizes).
-    #[must_use]
-    pub fn key(&self, tmb: &Thumbprint) -> Option<&Key> {
-        let principal = &self.held.as_ref()?.principal;
-        principal
-            .get_key(tmb)
-            .or_else(|| principal.embedded_key_ever_held(tmb))
     }
 
     /// Whether the replayed chain's lifecycle state is `Active` (not

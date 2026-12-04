@@ -607,7 +607,10 @@ impl RelyingParty {
         self.require_current(now)?;
         let tmb = parsed.tmb().clone();
         let trust = self.trust(&tmb, now)?;
-        let key = self.record.key(&tmb).ok_or(Refusal::InvalidSignature)?;
+        let key = self
+            .record
+            .authorized_key(&tmb, now)
+            .ok_or(Refusal::InvalidSignature)?;
         // The contract's one order: the signature first, then the spend, so
         // a junk signature cannot burn a live challenge.
         let verified = parsed.verify(key).map_err(|_| Refusal::InvalidSignature)?;
