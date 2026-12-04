@@ -28,13 +28,17 @@ pub struct PgQuery {
     pub pg: PrincipalGenesis,
 }
 
-/// Query parameters for `GET /tip`: exactly one of `pg` and `pr`.
+/// Query parameters for `GET /tip`: exactly one of `pg` and `pr`. They are
+/// selectors of a request, not claims a peer makes; the handler refuses a
+/// request that names neither or both.
 #[derive(Debug, Deserialize)]
 pub struct TipQuery {
-    /// Principal genesis identifier (tagged digest).
-    pub pg: Option<PrincipalGenesis>,
-    /// A principal root, tagged: the principal that held it (SPEC 13).
-    pub pr: Option<String>,
+    /// The principal by its genesis identifier (tagged digest), query
+    /// parameter `pg`.
+    #[serde(rename = "pg")]
+    genesis: Option<PrincipalGenesis>,
+    /// The principal that held a principal root, tagged (SPEC 13).
+    pr: Option<String>,
 }
 
 /// Query parameters for `GET /revoked`.
@@ -406,7 +410,7 @@ async fn tip_principal(
     state: &Arc<AppState>,
     query: TipQuery,
 ) -> Result<PrincipalGenesis, AppError> {
-    match (query.pg, query.pr) {
+    match (query.genesis, query.pr) {
         (Some(pg), None) => Ok(pg),
         (None, Some(pr)) => state
             .engine
