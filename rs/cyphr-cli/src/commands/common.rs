@@ -193,6 +193,21 @@ pub fn store_exists(cli: &crate::Cli) -> crate::Result<bool> {
     Ok(holds_store(store_path(cli)?))
 }
 
+/// Open the store for a command that creates it only when `upgrade` makes
+/// an identity's first commit there; otherwise a missing store is refused.
+/// Creating one is said on stderr, naming the path.
+pub fn parse_store_for_commit(cli: &crate::Cli, upgrade: bool) -> crate::Result<CliStorageEngine> {
+    if !upgrade {
+        return parse_store(cli);
+    }
+    let created = !store_exists(cli)?;
+    let store = parse_or_create_store(cli)?;
+    if created {
+        eprintln!("created a new store at {}", store_path(cli)?.display());
+    }
+    Ok(store)
+}
+
 /// Open the store the CLI options name, creating it if absent: for a
 /// command whose job is to start a store (`init`, `upgrade`, a `--upgrade`
 /// that makes an identity's first commit, `import`, `fetch`, `gossip
@@ -206,7 +221,7 @@ pub fn parse_or_create_store(cli: &crate::Cli) -> crate::Result<CliStorageEngine
 /// Refuse to open a store that is missing while a store swap left siblings
 /// behind: opening would silently create an empty store beside the real
 /// history. A store that was never created (no siblings) opens normally.
-fn refuse_interrupted_swap(path: &std::path::Path) -> crate::Result<()> {
+pub fn refuse_interrupted_swap(path: &std::path::Path) -> crate::Result<()> {
     if path.exists() {
         return Ok(());
     }
