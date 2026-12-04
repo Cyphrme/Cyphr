@@ -10,7 +10,6 @@
 //! `dead_key_arrival.rs` covers a revoked signer of a commit or action of a
 //! principal that held the key; no test there submits a genesis.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::EngineError;
@@ -48,20 +47,6 @@ async fn revoke_in_chain(p: &mut cyphr::Principal, k: &Kp, finalizer: &Kp, now: 
         .expect("finalizes");
 }
 
-fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
-    let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": k.alg, "now": rvk, "rvk": rvk, "tmb": k.tmb.to_b64(),
-        "typ": "cyphr.me/cyphr/key/revoke"
-    }))
-    .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &k.alg, &k.prv, &k.pubb).expect("sign");
-    serde_json::json!({
-        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay json"),
-        "sig": Base64UrlUnpadded::encode_string(&sig),
-        "keys": [{"alg": k.alg, "pub": Base64UrlUnpadded::encode_string(&k.pubb)}],
-    })
-}
-
 /// A new principal whose only genesis key is `k`: its id, its genesis and
 /// its genesis commit's bundle dated `now`.
 async fn new_principal_of(k: &Kp, now: i64) -> (cyphr::PrincipalGenesis, Genesis, WireBundle) {
@@ -91,8 +76,8 @@ async fn holds_principal(e: &Engine, id: &cyphr::PrincipalGenesis) -> bool {
 
 /// Claim: a genesis signed by a key this store holds a revoke of is refused
 /// as the engine refuses a revoked signer (`DeadKey`) and the store holds no
-/// new principal, whether the revoke was naked or made inside another
-/// principal's commit. Control: a genesis by a key another principal holds
+/// new principal, when the revoke was made inside another principal's
+/// commit (a naked revoke is `death_set.rs`'s). Control: a genesis by a key another principal holds
 /// and nobody revoked is admitted, so the refusals are the revoke's and not
 /// a refusal of every reused key.
 ///
@@ -102,22 +87,6 @@ async fn holds_principal(e: &Engine, id: &cyphr::PrincipalGenesis) -> bool {
 /// for in-chain revokes; this test must stay green through that change.
 #[tokio::test]
 async fn a_genesis_signed_by_a_revoked_key_is_refused_and_stores_nothing() {
-    // A key revoked naked, with the revoke received before the genesis.
-    let e = Rig::new(1).await.engine();
-    let x = fresh_kp();
-    e.record_revoke_json(&naked_revoke(&x, NOW + 500), NOW + 500)
-        .await
-        .expect("naked revoke recorded");
-    let (id, r) = offer(&e, &x, NOW + 1_000).await;
-    assert!(
-        matches!(r, Err(EngineError::DeadKey { .. })),
-        "a genesis by a naked-revoked key: {r:?}"
-    );
-    assert!(
-        !holds_principal(&e, &id).await,
-        "the refused genesis was stored"
-    );
-
     // A key revoked inside another principal's commit.
     let rig = Rig::new(2).await;
     let e = rig.fed(1).await;
