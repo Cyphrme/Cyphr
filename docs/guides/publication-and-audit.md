@@ -96,13 +96,11 @@ when the peer answered `423` because the principal is in Error there
 ```sh
 PR=$(cyphr --format json key generate --algo ES256 | jq -r .tmb)
 cyphr --format json key add --identity="$PR" --signer="$PR"
-cyphr export --identity="$PR" --output ./export.jsonl
+cyphr gossip export --identity="$PR" --file ./export.json
 ```
 
 ```
-Exported identity to ./export.jsonl
-  identity: N6LMjHcpGOkCPkDLksty9fs3_lfTgRzoQQA9HnMRXow
-  commits: 2
+Exported 1 chain(s) to ./export.json
 ```
 
 ## Publishing
@@ -114,14 +112,14 @@ history — adding a key, revoking one, creating or freezing the principal.
 Push one and the server validates every signature, re-derives the four
 roots, stores the blobs, and hands you a receipt.
 
-Turn each exported commit into a push body and send them in order (a new
+Turn each commit of the exported chain into a push body and send them in order (a new
 principal exports two: the genesis commit, then the key add, and the server
 refuses a first push that is not a genesis commit):
 
 ```sh
-jq -c --arg pid "$PR" '{principal_id: $pid, keys: .keys,
-  txs: [.txs[] | map(tojson | @base64 | gsub("\\+";"-") | gsub("/";"_") | gsub("=";""))]}' \
-  ./export.jsonl |
+jq -c --arg pid "$PR" '.chains[0].commits[] |
+  {principal_id: $pid, keys: .keys, txs: .txs}' \
+  ./export.json |
 while IFS= read -r body; do
   curl -s -X POST http://127.0.0.1:4100/push \
     -H 'content-type: application/json' -d "$body"
@@ -596,11 +594,11 @@ export; restore the snapshot, add a different key, export.
 ```sh
 cp -r cyphr-data snap && cp cyphr-keys.json snap-keys.json
 cyphr --format json key add --identity="$PR" --signer="$PR"
-cyphr export --identity="$PR" --output ./export-x.jsonl
+cyphr gossip export --identity="$PR" --file ./export-x.json
 
 rm -rf cyphr-data && cp -r snap cyphr-data && cp snap-keys.json cyphr-keys.json
 cyphr --format json key add --identity="$PR" --signer="$PR"
-cyphr export --identity="$PR" --output ./export-y.jsonl
+cyphr gossip export --identity="$PR" --file ./export-y.json
 ```
 
 Two commits with the same predecessor and different contents. Run each

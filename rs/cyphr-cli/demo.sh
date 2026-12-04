@@ -9,7 +9,7 @@ STORE="./demo-data"
 KEYSTORE="./demo-keys.json"
 
 # Cleanup from previous runs
-rm -rf "$STORE" "$KEYSTORE" ./demo-export.jsonl ./demo-import-data 2>/dev/null || true
+rm -rf "$STORE" "$KEYSTORE" ./demo-export.json ./demo-import-data 2>/dev/null || true
 
 echo "=== Cyphr CLI Demo ==="
 echo ""
@@ -49,12 +49,12 @@ echo ""
 
 # 7. Export
 echo "=== 7. export ==="
-$CLI --keystore "$KEYSTORE" --store "file:$STORE" export --identity="$GENESIS" --output=./demo-export.jsonl
+$CLI --keystore "$KEYSTORE" --store "file:$STORE" gossip export --identity="$GENESIS" --file=./demo-export.json
 echo ""
 
 # 8. Import (to new store)
 echo "=== 8. import ==="
-$CLI --keystore "$KEYSTORE" --store "file:./demo-import-data" import --input=./demo-export.jsonl
+$CLI --keystore "$KEYSTORE" --store "file:./demo-import-data" gossip import --identity="$GENESIS" --file=./demo-export.json
 echo ""
 
 # 9. Verify imported identity
@@ -75,6 +75,6 @@ echo ""
 
 # Cleanup
 echo "🧹 Cleaning up demo files..."
-rm -rf "$STORE" "$KEYSTORE" ./demo-export.jsonl ./demo-import-data 2>/dev/null || true
+rm -rf "$STORE" "$KEYSTORE" ./demo-export.json ./demo-import-data 2>/dev/null || true
 
 echo "✅ Demo complete!"

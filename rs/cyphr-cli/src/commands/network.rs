@@ -11,12 +11,11 @@ use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
 use cyphr::state::TaggedDigest;
 use cyphr_net::TipAnswer;
-use cyphr_storage::blob::Blake3Hash;
 use serde_json::{Value, json};
 
 use super::common::{
-    RawCommit, block_on, current_timestamp, load_principal_from_engine, local_genesis, open_store,
-    parse_or_create_store, parse_store, raw_chain, store_path, submit_history,
+    RawCommit, block_on, current_timestamp, load_principal_from_engine, local_genesis,
+    parse_or_create_store, parse_store, raw_chain, submit_history,
 };
 use super::verifier::CliStore;
 use crate::keystore::KeyBackend;
@@ -185,8 +184,8 @@ pub fn push(
                             peer: peer.url().to_owned(),
                             detail: format!(
                                 "{held} is not in the local history: {}; `fetch --trust-remote` \
-                                 discards the local commits after the parting point, `push \
-                                 --assert-local` sends them as a fork",
+                                 resolves toward the peer's line and keeps the local commits, \
+                                 `push --assert-local` sends them as a fork",
                                 divergence_report(&local, &theirs, parts)
                             ),
                         }
@@ -303,6 +302,50 @@ pub fn push(
     Ok(Exit::from_clean(!in_error))
 }
 
+/// Sign a resync proof of possession of `principal`'s tip (SPEC 15.8 item
+/// 2): with the key named by `signer`, or else the first keystore key that
+/// is active at that tip (a keystore may hold keys whose secret it does
+/// not). Returns the signing key's thumbprint, the proof and the tip's PR.
+fn sign_resync(
+    cli: &Cli,
+    keystore: &impl KeyBackend,
+    principal: &super::common::CliPrincipal,
+    signer: Option<&str>,
+) -> crate::Result<(String, super::data::Signed, String)> {
+    let candidates: Vec<String> = match signer {
+        Some(tmb) => vec![tmb.to_owned()],
+        None => keystore
+            .list()?
+            .into_iter()
+            .map(|k| k.tmb)
+            .filter(|t| {
+                Base64UrlUnpadded::decode_vec(t).is_ok_and(|b| {
+                    principal
+                        .authorize(&coz::Thumbprint::from_bytes(b), current_timestamp())
+                        .is_ok()
+                })
+            })
+            .collect(),
+    };
+    let tip = principal.pr_tagged()?;
+    let now = current_timestamp();
+    let typ = format!("{}/cyphr/resync/create", cli.authority);
+    let mut last_error = Error::Signing("no keystore key is active at the tip".into());
+    for tmb in candidates {
+        let attempt = keystore
+            .signer(&tmb)
+            .map_err(Error::from)
+            .and_then(|signer| {
+                super::data::sign(&signer, json!({"id": tip, "now": now, "typ": typ}))
+            });
+        match attempt {
+            Ok(proof) => return Ok((tmb, proof, tip)),
+            Err(e) => last_error = e,
+        }
+    }
+    Err(last_error)
+}
+
 /// `cyphr resync`: sign a proof of possession of the local tip and send it
 /// to the peer with the local commits the peer may lack (SPEC 15.8 item 2).
 ///
@@ -325,44 +368,7 @@ pub fn resync(
     // Loaded ahead of the async block: loading drives its own runtime.
     let principal = load_principal_from_engine(&store, &keystore, identity)?;
 
-    // The keys to try: the one named, or each keystore key active at the
-    // local tip (a keystore may hold keys whose secret it does not).
-    let candidates: Vec<String> = match signer {
-        Some(tmb) => vec![tmb.to_owned()],
-        None => keystore
-            .list()?
-            .into_iter()
-            .map(|k| k.tmb)
-            .filter(|t| {
-                Base64UrlUnpadded::decode_vec(t).is_ok_and(|b| {
-                    principal
-                        .authorize(&coz::Thumbprint::from_bytes(b), current_timestamp())
-                        .is_ok()
-                })
-            })
-            .collect(),
-    };
-    let tip = principal.pr_tagged()?;
-    let now = current_timestamp();
-    let typ = format!("{}/cyphr/resync/create", cli.authority);
-    let mut signed = None;
-    let mut last_error = Error::Signing("no keystore key is active at the local tip".into());
-    for tmb in candidates {
-        let attempt = keystore
-            .signer(&tmb)
-            .map_err(Error::from)
-            .and_then(|signer| {
-                super::data::sign(&signer, json!({"id": tip, "now": now, "typ": typ}))
-            });
-        match attempt {
-            Ok(proof) => {
-                signed = Some((tmb, proof));
-                break;
-            },
-            Err(e) => last_error = e,
-        }
-    }
-    let (tmb, proof) = signed.ok_or(last_error)?;
+    let (tmb, proof, tip) = sign_resync(cli, &keystore, &principal, signer)?;
 
     let (answer, sent) = block_on(async {
         let local = raw_chain(&store, principal_id).await?;
@@ -411,8 +417,9 @@ pub fn resync(
 ///
 /// Local commits that differ from the peer's at some position are a
 /// divergence, and which side to trust is the user's choice: without
-/// `trust_remote` it is refused and nothing changes; with it, only the local
-/// commits after the parting point are discarded.
+/// `trust_remote` it is refused and nothing changes; with it, the peer's
+/// line is ingested beside the local one and the principal resolves toward
+/// it as a resync does ([`trust_peer_line`]). Nothing stored is removed.
 pub fn fetch(
     cli: &Cli,
     identity: &PrincipalGenesis,
@@ -423,7 +430,6 @@ pub fn fetch(
     let verifier = CliStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
     let principal_id = identity;
-    let genesis = local_genesis(&keystore, identity)?;
     let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
 
     let (history, local, diverged) = block_on(async {
@@ -451,12 +457,17 @@ pub fn fetch(
             }
             .into());
         }
-        // The verifier shares the engine; the swap needs it to be the last
-        // holder when `adopt_remote` drops it.
-        drop(verifier);
-        return adopt_remote(cli, identity, peer_url, store, history, &local, height);
+        let fetched = trust_peer_line(cli, &store, &keystore, identity, history, height)?;
+        let retained = local.len() - height;
+        let out = json!({"identity": identity, "peer": peer_url, "fetched": fetched,
+            "retained": retained, "promoted": true});
+        return emit(cli, &out, || {
+            outln!("Fetched {fetched} commit(s) from {peer_url}");
+            outln!("Kept {retained} local commit(s) after the parting point as a retained branch");
+        });
     }
 
+    let genesis = local_genesis(&keystore, identity)?;
     let PeerHistory {
         commits: theirs,
         actions,
@@ -474,6 +485,82 @@ pub fn fetch(
     emit(cli, &out, || {
         outln!("Fetched {fetched} commit(s) from {peer_url}");
     })
+}
+
+/// Resolve a divergence toward the peer, on the user's explicit choice
+/// (`fetch --trust-remote`): sign a resync proof of possession of the peer's
+/// tip and give the engine that proof with the peer's line from the parting
+/// point `common` on. The engine keeps the line beside the local one, and
+/// makes it the chain where the fork rule over everything held is Active on
+/// it, as it does for a proof the peer receives; the displaced local commits
+/// stay held as a retained branch (I1), never removed.
+///
+/// The peer's data actions are recorded with the line. The proof is signed
+/// by a keystore key active at the peer's tip, so a device whose keys the
+/// peer's line removed cannot take this step. The command fails when the
+/// engine does not make the peer's line the chain (a rival proof already
+/// held, say), since the device would then still be in Error.
+fn trust_peer_line(
+    cli: &Cli,
+    store: &super::common::CliStorageEngine,
+    keystore: &impl KeyBackend,
+    identity: &PrincipalGenesis,
+    history: PeerHistory,
+    common: usize,
+) -> crate::Result<usize> {
+    let PeerHistory {
+        commits: theirs,
+        actions,
+    } = history;
+    // A multi-key principal's identity is its PG, not a keystore key, so
+    // its genesis comes from the stored history.
+    let genesis = match local_genesis(keystore, identity)? {
+        Some(g) => g,
+        None => block_on(store.resolve_genesis(identity, &[]))??,
+    };
+    let remote = block_on(replay_line(&genesis, &theirs))??;
+    let (_, proof, _) = sign_resync(cli, keystore, &remote, None)?;
+    let wire = proof.wire();
+    let parsed = cyphr::resync::parse_resync(&wire)
+        .map_err(|e| Error::Signing(format!("the resync proof just signed is unreadable: {e}")))?;
+    let envelope = serde_json::to_vec(&wire)?;
+    let fetched = theirs.len() - common;
+    let receipt = block_on(async {
+        let receipt = store
+            .submit_resync(identity, &parsed, &envelope, &theirs[common..])
+            .await?;
+        submit_history(store, identity, Some(genesis), &[], &actions, 0).await?;
+        Ok::<_, Error>(receipt)
+    })??;
+    if !receipt.promoted {
+        return Err(Error::InvalidArgument(format!(
+            "the peer's line was kept but did not become the chain of {identity} (stored: {}); \
+             the principal is still in Error",
+            receipt.stored
+        )));
+    }
+    Ok(fetched)
+}
+
+/// The principal `line` builds from `genesis`: the peer's chain replayed in
+/// memory, so its Principal Root is known before anything is stored.
+async fn replay_line(
+    genesis: &cyphr_storage::Genesis,
+    line: &[WireBundle],
+) -> crate::Result<super::common::CliPrincipal> {
+    let key = genesis
+        .key()
+        .ok_or(cyphr_storage::LoadError::NoGenesisKeys)?;
+    let mut principal = cyphr::Principal::implicit(key.clone()).await?;
+    for bundle in line {
+        let decoded = bundle
+            .decode()
+            .map_err(|e| Error::InvalidArgument(format!("the peer's line does not decode: {e}")))?;
+        cyphr::replay::replay_held(&mut principal, &decoded)
+            .await
+            .map_err(|e| e.source)?;
+    }
+    Ok(principal)
 }
 
 /// What a signature binds in one coz blob: its `pay` with members sorted at
@@ -521,294 +608,6 @@ fn first_divergence(a: &[RawCommit], b: &[WireBundle]) -> Option<usize> {
     a.iter()
         .zip(b)
         .position(|(x, y)| !same_commit(&x.bundle, y))
-}
-
-/// Suffix of the file that records a store swap in progress.
-pub const SWAP_MARKER: &str = ".adopt-swap";
-
-/// Suffix of the scratch store a swap builds beside the real one.
-pub const SCRATCH_SUFFIX: &str = ".adopt";
-
-/// Prefix, after the store name, of the backup a swap leaves of the old
-/// store.
-pub const BACKUP_PREFIX: &str = ".pre-adopt-";
-
-/// `path` with `suffix` appended to its final component.
-fn sibling(path: &std::path::Path, suffix: &str) -> std::path::PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(suffix);
-    std::path::PathBuf::from(s)
-}
-
-/// Make renames in `path`'s parent directory durable.
-fn sync_dir(path: &std::path::Path) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(std::path::Path::new("."));
-    std::fs::File::open(parent)?.sync_all()
-}
-
-/// Removes the scratch store on every exit path that has not handed it
-/// over, so a failed adoption never blocks the next one.
-struct Scratch(Option<std::path::PathBuf>);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if let Some(dir) = self.0.take() {
-            // Best effort: nothing useful can be done with a failure here,
-            // and the original error is the one worth reporting.
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-}
-
-/// The head of a commit or branch manifest: the part `copy_records` reads.
-#[derive(serde::Deserialize)]
-struct ManifestHead {
-    commit: CommitHead,
-}
-
-#[derive(serde::Deserialize)]
-struct CommitHead {
-    principal_id: PrincipalGenesis,
-    sequence: u64,
-    blob_hashes: Vec<Blake3Hash>,
-}
-
-/// The head of an action manifest.
-#[derive(serde::Deserialize)]
-struct ActionHead {
-    principal_id: PrincipalGenesis,
-    blob_hashes: Vec<Blake3Hash>,
-}
-
-/// Copy the blob store `old` into `new` unchanged, except what the adoption
-/// discards: `principal_id`'s commit manifests from position `common` on,
-/// and its action manifests (those are re-recorded, or dropped and named,
-/// by the caller). A coz blob goes with the manifest that alone referenced
-/// it. Everything else is record (I1) and crosses as it is, for every
-/// principal: the other principals' chains, retained rival branches, naked
-/// revoke records and resync records.
-async fn copy_records(
-    old: &super::common::CliStorageEngine,
-    new: &super::common::CliStorageEngine,
-    principal_id: &PrincipalGenesis,
-    common: usize,
-) -> crate::Result<()> {
-    use std::collections::HashSet;
-
-    use cyphr_storage::blob::BlobStore;
-    use cyphr_storage::engine::{
-        ACTION_MANIFEST_PREFIX, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX,
-    };
-
-    let mine = |id: &PrincipalGenesis| id == principal_id;
-    let mut gone: HashSet<Blake3Hash> = HashSet::new();
-    let mut released: HashSet<Blake3Hash> = HashSet::new();
-    let mut kept: HashSet<Blake3Hash> = HashSet::new();
-    for hash in old.blob_store().iter().await? {
-        let hash = hash?;
-        let Some(data) = old.blob_store().get(&hash).await? else {
-            return Err(Error::MissingBlob(hash));
-        };
-        if let Some(json) = data.strip_prefix(COMMIT_MANIFEST_PREFIX) {
-            let head: ManifestHead = serde_json::from_slice(json)?;
-            if mine(&head.commit.principal_id) && head.commit.sequence >= common as u64 {
-                gone.insert(hash);
-                released.extend(head.commit.blob_hashes);
-            } else {
-                kept.extend(head.commit.blob_hashes);
-            }
-        } else if let Some(json) = data.strip_prefix(BRANCH_MANIFEST_PREFIX) {
-            let head: ManifestHead = serde_json::from_slice(json)?;
-            kept.extend(head.commit.blob_hashes);
-        } else if let Some(json) = data.strip_prefix(ACTION_MANIFEST_PREFIX) {
-            let head: ActionHead = serde_json::from_slice(json)?;
-            if mine(&head.principal_id) {
-                gone.insert(hash);
-                released.extend(head.blob_hashes);
-            } else {
-                kept.extend(head.blob_hashes);
-            }
-        }
-    }
-    for hash in old.blob_store().iter().await? {
-        let hash = hash?;
-        if gone.contains(&hash) || (released.contains(&hash) && !kept.contains(&hash)) {
-            continue;
-        }
-        let Some(data) = old.blob_store().get(&hash).await? else {
-            return Err(Error::MissingBlob(hash));
-        };
-        if new.blob_store().put(&data).await? != hash {
-            return Err(Error::InvalidArgument(format!(
-                "blob {hash} changed its address while being copied"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Adopt the peer's history over local commits that diverge from it, on the
-/// user's explicit choice to trust the peer (`fetch --trust-remote`).
-///
-/// Only the local commits after the parting point go; the shared prefix is
-/// kept. The store is append-only (I1), so a diverged local commit cannot be
-/// removed in place, and leaving it beside the peer's commit at the same
-/// height would make the principal's chain unrecoverable on reindex. The
-/// adoption therefore builds a fresh store, copies every record the old one
-/// holds except the diverged commits into it unchanged, and swaps it in; the
-/// old store is kept as a backup.
-/// Data actions recorded locally and in no commit survive when the adopted
-/// history accepts them as signed; any other is dropped and named, never
-/// re-signed.
-fn adopt_remote(
-    cli: &Cli,
-    identity: &PrincipalGenesis,
-    peer_url: &str,
-    old: Arc<super::common::CliStorageEngine>,
-    history: PeerHistory,
-    local: &[RawCommit],
-    common: usize,
-) -> crate::Result<()> {
-    let keystore = super::common::open_backend(cli)?;
-    let principal_id = identity;
-    let path = store_path(cli)?.to_owned();
-    // A multi-key principal's identity is its PG, not a keystore key, so
-    // its genesis comes from the stored history.
-    let genesis = match local_genesis(&keystore, identity)? {
-        Some(g) => g,
-        None => block_on(old.resolve_genesis(principal_id, &[]))??,
-    };
-    let PeerHistory {
-        commits: theirs,
-        actions: their_actions,
-    } = history;
-    let discarded: Vec<String> = local[common..]
-        .iter()
-        .map(|c| c.commit_id.clone())
-        .collect();
-
-    // The data actions recorded locally, which a rebuild from the peer's
-    // history must not lose (I1: the blob store is the source of truth).
-    let local_actions: Vec<(cyphr::HashAlg, Vec<u8>, Vec<u8>)> =
-        load_principal_from_engine(&old, &keystore, identity)?
-            .actions()
-            .map(|a| {
-                Ok((
-                    a.hash_alg(),
-                    a.czd().as_bytes().to_vec(),
-                    serde_json::to_vec(a.raw())?,
-                ))
-            })
-            .collect::<crate::Result<_>>()?;
-
-    let mut tmp = path.clone().into_os_string();
-    tmp.push(SCRATCH_SUFFIX);
-    let tmp = std::path::PathBuf::from(tmp);
-    if tmp.exists() {
-        return Err(Error::SwapWorkspace(tmp));
-    }
-    // Declared before the engine below so the engine closes its files first.
-    let mut scratch = Scratch(Some(tmp.clone()));
-    let mut dropped: Vec<Value> = Vec::new();
-    {
-        let new = open_store(&tmp, false)?;
-        block_on(async {
-            copy_records(&old, &new, principal_id, common).await?;
-            // The shared prefix is already in `new`; the peer's commits and
-            // actions follow it.
-            submit_history(
-                &new,
-                principal_id,
-                Some(genesis.clone()),
-                &theirs,
-                &their_actions,
-                common,
-            )
-            .await?;
-            Ok::<_, Error>(())
-        })??;
-
-        let principal = load_principal_from_engine(&new, &keystore, identity)?;
-        // Re-record the local actions the peer's history lacks, as signed.
-        // One the adopted history does not accept as signed is dropped and
-        // named; re-signing it is the user's explicit act, never done here.
-        let held: std::collections::HashSet<Vec<u8>> = principal
-            .actions()
-            .map(|a| a.czd().as_bytes().to_vec())
-            .collect();
-        for (alg, czd, blob) in local_actions
-            .iter()
-            .filter(|(_, czd, _)| !held.contains(czd))
-        {
-            let one = WireBundle::actions(vec![blob.clone()]);
-            match block_on(new.submit_commit(principal_id, Some(genesis.clone()), &one))? {
-                Ok(_) => {},
-                Err(cyphr_storage::engine::EngineError::Protocol(e)) => {
-                    dropped.push(json!({
-                        "czd": cyphr::state::TaggedDigest::new(*alg, czd.clone())?.to_string(),
-                        "reason": e.to_string(),
-                    }));
-                },
-                Err(e) => return Err(e.into()),
-            }
-        }
-        new.blob_store()
-            .database()
-            .persist(fjall::PersistMode::SyncAll)?;
-    }
-    drop(old);
-
-    // Named by the second, so an adoption finishing in the same second as
-    // an earlier one must not take that one's backup: rename onto a
-    // non-empty directory fails.
-    let stamp = current_timestamp();
-    let backup = (0u32..)
-        .map(|n| match n {
-            0 => sibling(&path, &format!("{BACKUP_PREFIX}{stamp}")),
-            n => sibling(&path, &format!("{BACKUP_PREFIX}{stamp}-{n}")),
-        })
-        .find(|candidate| !candidate.exists())
-        .ok_or_else(|| Error::InvalidArgument("no free backup name".into()))?;
-    // The marker names the backup before anything moves, so a process that
-    // dies between the two renames leaves a trail `parse_store` refuses on.
-    let marker = sibling(&path, SWAP_MARKER);
-    std::fs::write(&marker, backup.display().to_string())?;
-    sync_dir(&path)?;
-    std::fs::rename(&path, &backup)?;
-    // From here the scratch store is the only complete copy: keep it.
-    scratch.0 = None;
-    sync_dir(&path)?;
-    std::fs::rename(&tmp, &path)?;
-    sync_dir(&path)?;
-    std::fs::remove_file(&marker)?;
-    sync_dir(&path)?;
-
-    let fetched = theirs.len() - common;
-    let out = json!({"identity": identity, "peer": peer_url, "fetched": fetched,
-        "discarded": discarded, "backup": backup.display().to_string(),
-        "dropped_actions": dropped});
-    emit(cli, &out, || {
-        outln!("Fetched {fetched} commit(s) from {peer_url}");
-        outln!(
-            "Discarded {} local commit(s) after the parting point (old store kept at {}):",
-            discarded.len(),
-            backup.display()
-        );
-        for id in &discarded {
-            outln!("  {id}");
-        }
-        if !dropped.is_empty() {
-            outln!(
-                "Dropped {} recorded action(s) the adopted history does not accept as signed \
-                 (sign them again explicitly if wanted): {}",
-                dropped.len(),
-                Value::Array(dropped.clone())
-            );
-        }
-    })
 }
 
 #[cfg(test)]

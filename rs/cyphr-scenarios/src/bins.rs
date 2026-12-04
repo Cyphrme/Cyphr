@@ -35,6 +35,15 @@ impl Bins {
         if let (Some(server), Some(cli)) = (over("CYPHR_SERVER_BIN"), over("CYPHR_CLI_BIN")) {
             return Ok(Bins { server, cli });
         }
+        // The binaries the running `cargo test` already built: a build of
+        // our own would unify features differently and rebuild everything.
+        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        if let (Some(server), Some(cli)) = (
+            test_fixtures::built::built("cyphr-server", &workspace),
+            test_fixtures::built::built("cyphr", &workspace),
+        ) {
+            return Ok(Bins { server, cli });
+        }
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let mut build = Command::new(cargo);
         build.current_dir(env!("CARGO_MANIFEST_DIR")).args([

@@ -5,7 +5,7 @@
 //! The chain, its forks and its naked revokes are the store's (the engine
 //! keeps them, and the verifier reads them back); this file holds only what
 //! the store has no place for. It
-//! sits beside the store directory, so a store swap leaves it be.
+//! sits beside the store directory.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

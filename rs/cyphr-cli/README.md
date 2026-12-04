@@ -99,12 +99,13 @@ challenge nonce.
 ### Export and import
 
 ```bash
-# Export a principal to JSONL
-cyphr export --identity KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc \
-            --output backup.jsonl
+# Export a principal's verified record to a bundle file
+cyphr gossip export --identity KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc \
+                    --file backup.json
 
-# Import a principal from JSONL
-cyphr import --input backup.jsonl
+# Import it, replaying every signature
+cyphr gossip import --identity KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc \
+                    --file backup.json
 ```
 
 For full documentation and all available commands, run:

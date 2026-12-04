@@ -345,14 +345,26 @@ pub type RawCoz = Box<serde_json::value::RawValue>;
 
 /// SPEC 4.6.1 prohibits the label `tx` ("Use `txs`"); a decoder that
 /// ignored it would read a bundle meant to carry a transaction as empty.
-fn prohibited_tx<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+///
+/// For `#[serde(deserialize_with = ...)]` on a field named `tx`, so every
+/// bundle decoder refuses the label by the one rule.
+///
+/// # Errors
+///
+/// Always: the label is present.
+pub fn prohibited_tx<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
     Err(serde::de::Error::custom(
         "`tx` is a prohibited label; use `txs`",
     ))
 }
 
-/// SPEC 4.6.1 prohibits the label `key` ("Use `keys`").
-fn prohibited_key<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+/// SPEC 4.6.1 prohibits the label `key` ("Use `keys`"). The `key` twin of
+/// [`prohibited_tx`].
+///
+/// # Errors
+///
+/// Always: the label is present.
+pub fn prohibited_key<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
     Err(serde::de::Error::custom(
         "`key` is a prohibited label; use `keys`",
     ))

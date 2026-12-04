@@ -71,10 +71,6 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
         Commands::Tx { command } => clean(commands::tx::run(&cli, command)),
         Commands::Data { command } => clean(commands::data::run(&cli, command)),
         Commands::Inspect { identity } => clean(commands::inspect::run(&cli, identity)),
-        Commands::Export { identity, output } => {
-            clean(commands::io::export(&cli, identity, output))
-        },
-        Commands::Import { input } => clean(commands::io::import(&cli, input)),
         Commands::Push {
             identity,
             peer,

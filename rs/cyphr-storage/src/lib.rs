@@ -124,6 +124,20 @@ struct Line {
     #[serde(deserialize_with = "required_nullable")]
     sr: Option<String>,
     pr: String,
+    #[expect(dead_code, reason = "present only so decoding refuses the label")]
+    #[serde(
+        default,
+        skip_serializing,
+        deserialize_with = "cyphr::replay::prohibited_tx"
+    )]
+    tx: (),
+    #[expect(dead_code, reason = "present only so decoding refuses the label")]
+    #[serde(
+        default,
+        skip_serializing,
+        deserialize_with = "cyphr::replay::prohibited_key"
+    )]
+    key: (),
 }
 
 /// Read a field that must be present but may be `null`.
@@ -146,6 +160,8 @@ impl serde::Serialize for CommitEntry {
             auth_root: self.auth_root.clone(),
             sr: self.sr.clone(),
             pr: self.pr.clone(),
+            tx: (),
+            key: (),
         }
         .serialize(serializer)
     }

@@ -4,7 +4,7 @@ use cyphr::{PrincipalGenesis, StateDigest};
 
 use super::common::{
     CliPrincipal, labelled_key, load_principal_from_engine, load_principal_from_keystore,
-    parse_store, refuse_interrupted_swap, store_exists, store_path,
+    parse_store, store_exists, store_path,
 };
 use crate::{Cli, OutputFormat};
 
@@ -12,13 +12,11 @@ use crate::{Cli, OutputFormat};
 pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
     // A read opens no store that is not there: an identity not yet
-    // committed is read from the keystore alone, after the interrupted-swap
-    // check that every absent store owes.
+    // committed is read from the keystore alone.
     let principal = if store_exists(cli)? {
         load_principal_from_engine(&parse_store(cli)?, &keystore, identity)?
     } else {
         let path = store_path(cli)?;
-        refuse_interrupted_swap(path)?;
         eprintln!(
             "no store at {}; showing the keystore's uncommitted view",
             path.display()

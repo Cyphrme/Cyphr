@@ -28,6 +28,12 @@ fn server_bin() -> &'static Path {
         if let Some(p) = std::env::var_os("CYPHR_SERVER_BIN") {
             return PathBuf::from(p);
         }
+        // The server the running `cargo test` already built: a build of
+        // our own would unify features differently and rebuild everything.
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        if let Some(built) = test_fixtures::built::built("cyphr-server", &workspace) {
+            return built;
+        }
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let out = Command::new(cargo)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -424,12 +430,6 @@ impl User {
     fn peer_cmd(&self, cmd: &str, id: &str, peer: &str) -> Ran {
         self.run(&[cmd, &format!("--identity={id}"), &format!("--peer={peer}")])
     }
-
-    fn commit_count(&self, id: &str) -> u64 {
-        self.setup(&["inspect", &format!("--identity={id}")])["commit_count"]
-            .as_u64()
-            .expect("commit_count")
-    }
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -443,14 +443,6 @@ fn copy_dir(from: &Path, to: &Path) {
             std::fs::copy(entry.path(), dest).expect("copy");
         }
     }
-}
-
-fn siblings(store: &Path, prefix: &str) -> Vec<String> {
-    std::fs::read_dir(store.parent().expect("parent"))
-        .expect("read parent")
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.starts_with(prefix))
-        .collect()
 }
 
 // ------------------------------------------------- 1. canonical identity
@@ -644,14 +636,15 @@ fn unsigned_additions_are_not_a_fork_in_fetch() {
     assert_eq!(r.json()["fetched"], 0);
 }
 
-// ------------------------------------------------- 2. failed adoption scratch
+// ------------------------------------------------- 2. damaged chain, trusted
 
-/// Claim: an adoption (`fetch --trust-remote`) that fails while building the
-/// new store leaves no scratch directory behind, so the next one is not
-/// refused for it, and the original store is intact. Turns red on a leftover
-/// `data.adopt`.
+/// Claim: `fetch --trust-remote` over a chain one of whose signatures is
+/// damaged fails, and the device's store is as it was: the same commits and
+/// nothing new beside the store directory. Turns red on a trust-remote that
+/// takes the peer's line without replaying its signatures, or that leaves
+/// debris when it fails.
 #[test]
-fn failed_adoption_cleans_up_its_scratch_store() {
+fn trusting_a_damaged_peer_chain_fails_and_changes_nothing() {
     let real = Server::start();
     let a = User::new();
     let id = a.new_identity();
@@ -675,63 +668,34 @@ fn failed_adoption_cleans_up_its_scratch_store() {
     let body = reserialized_patch(&chain);
     let peer = Hostile::start(move |_| Reply::Body(body.clone()));
 
-    let first = a.run(&[
+    let listing = |dir: &Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("read the user directory")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let commits =
+        |u: &User| u.setup(&["inspect", &format!("--identity={id}")])["commit_count"].clone();
+    let (before, listing_before) = (commits(&a), listing(a.dir.path()));
+
+    let r = a.run(&[
         "fetch",
         &format!("--identity={id}"),
         &format!("--peer={}", peer.url),
         "--trust-remote",
     ]);
-    assert!(!first.ok, "a damaged peer chain must fail the adoption");
-    assert!(
-        siblings(&a.store(), "data.").is_empty(),
-        "scratch left: {:?}",
-        siblings(&a.store(), "data.")
-    );
-    let second = a.run(&[
-        "fetch",
-        &format!("--identity={id}"),
-        &format!("--peer={}", peer.url),
-        "--trust-remote",
-    ]);
-    assert!(
-        !second.stderr.contains("swap workspace"),
-        "the retry must fail for the real cause, not the leftover: {}",
-        second.stderr
-    );
+    assert!(!r.ok, "a damaged peer chain must fail: {}", r.stdout);
+    assert_eq!(commits(&a), before, "the commits changed");
     assert_eq!(
-        a.commit_count(&id),
-        3,
-        "the original store is intact: genesis, setup add, our add"
+        listing(a.dir.path()),
+        listing_before,
+        "the failed command left debris"
     );
 }
 
-// ------------------------------------------------- 3. interrupted swap
-
-/// Claim: a store that has gone missing next to a swap backup (the
-/// process died between the two renames) is refused with an error naming
-/// the backup, never silently replaced by a new empty store. Turns red on
-/// a CLI that creates `data` afresh.
-#[test]
-fn interrupted_swap_is_refused_not_emptied() {
-    let a = User::new();
-    let id = a.new_identity();
-    let backup = a.dir.path().join("data.pre-adopt-1700000000");
-    std::fs::rename(a.store(), &backup).expect("simulate the first rename");
-
-    let r = a.run(&["inspect", &format!("--identity={id}")]);
-    assert!(!r.ok, "must refuse to open a store that is missing");
-    let msg = r.stderr.lines().last().unwrap_or("");
-    assert!(
-        msg.contains("data.pre-adopt-1700000000"),
-        "names the backup: {msg}"
-    );
-    assert!(
-        !a.store().exists(),
-        "no empty store may be created in its place"
-    );
-}
-
-// ------------------------------------------------- 4. bounded peer I/O
+// ------------------------------------------------- 3. bounded peer I/O
 
 /// Claim: a peer that accepts and never answers fails the command with the
 /// typed `unreachable` kind within the timeout, instead of hanging.
