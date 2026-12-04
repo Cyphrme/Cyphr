@@ -97,7 +97,10 @@ fn a_self_revoke_with_any_id_member_is_malformed() {
     let ok = parse(&pay(typ::KEY_REVOKE, json!({"rvk": 1_700_000_000})));
     assert!(ok.is_ok(), "control: {ok:?}");
     for id in [json!(5), Value::Null, json!("***"), json!(b64(&[0x11; 32]))] {
-        let got = parse(&pay(typ::KEY_REVOKE, json!({"rvk": 1_700_000_000, "id": id})));
+        let got = parse(&pay(
+            typ::KEY_REVOKE,
+            json!({"rvk": 1_700_000_000, "id": id}),
+        ));
         assert!(is_malformed(&got), "id {id}: {got:?}");
     }
 }
@@ -149,9 +152,9 @@ fn key_entry(kp: &coz::KeyPair) -> KeyEntry {
 #[test]
 fn a_non_canonical_base64url_alias_is_refused_at_every_site() {
     for (bytes, label, alg) in [
-    (&[0xA7; 32][..], "SHA-256", HashAlg::Sha256),
-    (&[0x5C; 64][..], "SHA-512", HashAlg::Sha512),
-] {
+        (&[0xA7; 32][..], "SHA-256", HashAlg::Sha256),
+        (&[0x5C; 64][..], "SHA-512", HashAlg::Sha512),
+    ] {
         let canon = b64(bytes);
         let alias = alias_of(&canon);
         assert_ne!(&alias, &canon);
@@ -169,23 +172,49 @@ fn a_non_canonical_base64url_alias_is_refused_at_every_site() {
         let kp = alg.generate_keypair();
         let ok = key_entry(&kp);
         assert!(ok.to_key().is_ok(), "control key entry");
-        let bad_pub = KeyEntry { pub_key: alias_of(&ok.pub_key), ..ok.clone() };
-        assert!(matches!(bad_pub.to_key(), Err(WireError::KeyFields)), "pub alias");
-        let bad_tmb = KeyEntry { tmb: alias_of(&ok.tmb), ..ok };
-        assert!(matches!(bad_tmb.to_key(), Err(WireError::KeyFields)), "tmb alias");
+        let bad_pub = KeyEntry {
+            pub_key: alias_of(&ok.pub_key),
+            ..ok.clone()
+        };
+        assert!(
+            matches!(bad_pub.to_key(), Err(WireError::KeyFields)),
+            "pub alias"
+        );
+        let bad_tmb = KeyEntry {
+            tmb: alias_of(&ok.tmb),
+            ..ok
+        };
+        assert!(
+            matches!(bad_tmb.to_key(), Err(WireError::KeyFields)),
+            "tmb alias"
+        );
     }
 
     // A coz: its `sig` (64 bytes) and its pay's `tmb` (32).
     let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb").to_b64();
-    let pay_text = |tmb: &str| format!(
-        r#"{{"alg":"Ed25519","now":1700000000,"tmb":"{tmb}","typ":"cyphr.me/comment/create"}}"#
-    );
-    let (sig, _) = coz::sign_json(pay_text(&tmb).as_bytes(), "Ed25519", &kp.prv_bytes, &kp.pub_bytes)
-        .expect("sign");
+    let tmb = kp
+        .alg
+        .compute_thumbprint(&kp.pub_bytes)
+        .expect("tmb")
+        .to_b64();
+    let pay_text = |tmb: &str| {
+        format!(
+            r#"{{"alg":"Ed25519","now":1700000000,"tmb":"{tmb}","typ":"cyphr.me/comment/create"}}"#
+        )
+    };
+    let (sig, _) = coz::sign_json(
+        pay_text(&tmb).as_bytes(),
+        "Ed25519",
+        &kp.prv_bytes,
+        &kp.pub_bytes,
+    )
+    .expect("sign");
     let wire = |pay: &str, sig: &str| format!(r#"{{"pay":{pay},"sig":"{sig}"}}"#).into_bytes();
     let sig_ok = b64(&sig);
-    assert!(StoredCoz::from_wire(&wire(&pay_text(&tmb), &sig_ok)).is_ok(), "control coz");
+    assert!(
+        StoredCoz::from_wire(&wire(&pay_text(&tmb), &sig_ok)).is_ok(),
+        "control coz"
+    );
     let bad_sig = StoredCoz::from_wire(&wire(&pay_text(&tmb), &alias_of(&sig_ok)));
     assert!(matches!(bad_sig, Err(WireError::BadSig)), "sig alias");
     assert!(
