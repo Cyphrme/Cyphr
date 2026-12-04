@@ -1267,7 +1267,7 @@ SPEC 17.2, line 3059. Disposition: `covered`.
 - tests:
   - `rs/cyphr-server/tests/login.rs::login_rejects_frozen_principal`
   - `rs/cyphr-server/tests/login.rs::login_rejects_deleted_principal`
-- fails when: a Frozen or Deleted principal gets a token. The Errored case has no test: `Principal::is_errored` is never set by any detector today, so no principal can be Errored (line 2814).
+- fails when: a Frozen or Deleted principal gets a token. The Errored case has no test: the core carries no Errored flag (fork findings live in the fork assessment), so no principal can be Errored there (line 2814).
 
 ```claim
 kind: requirement
@@ -1338,7 +1338,7 @@ SPEC 17.2, line 3083. Disposition: `covered`.
 - tests:
   - `rs/cyphr-server/tests/login.rs::login_rejects_frozen_principal`
   - `rs/cyphr-server/tests/login.rs::login_rejects_deleted_principal`
-- fails when: a Frozen or Deleted principal gets a token. The Errored case has no test: `Principal::is_errored` is never set by any detector today, so no principal can be Errored (line 2814).
+- fails when: a Frozen or Deleted principal gets a token. The Errored case has no test: the core carries no Errored flag (fork findings live in the fork assessment), so no principal can be Errored there (line 2814).
 
 ```claim
 kind: requirement
