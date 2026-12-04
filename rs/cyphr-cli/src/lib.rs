@@ -98,16 +98,6 @@ pub enum Error {
     #[error("commit logs: {0}")]
     Logs(#[from] cyphr_blob_fjall::EmlLogsError),
 
-    /// A bundle line could not be read.
-    #[error("bundle line {line}: {source}")]
-    Bundle {
-        /// 1-based line number in the bundle file.
-        line: usize,
-        /// Why the line was refused.
-        #[source]
-        source: cyphr_storage::BundleError,
-    },
-
     /// A stored blob is not UTF-8.
     #[error("stored blob is not UTF-8: {0}")]
     BlobEncoding(#[from] std::string::FromUtf8Error),
@@ -120,21 +110,9 @@ pub enum Error {
     #[error("no commits found for identity {0} (a genesis-only state has none)")]
     EmptyHistory(String),
 
-    /// An import file holds no commits.
-    #[error("no commits found in file")]
-    EmptyBundle,
-
-    /// Import refused to overwrite an identity the store already holds.
-    #[error("identity {0} already exists in storage")]
-    AlreadyExists(String),
-
     /// The genesis of an identity cannot be determined from what is held.
     #[error("cannot resolve genesis for identity {0}: no stored commits or keystore key")]
     UnresolvableGenesis(String),
-
-    /// An explicit genesis did not establish a Principal Genesis.
-    #[error("explicit genesis must establish a PG")]
-    ExplicitGenesisWithoutPg,
 
     /// The Principal Genesis computed from history differs from the identity.
     #[error("PG mismatch: computed {computed} != expected {expected}")]
@@ -223,25 +201,18 @@ impl Error {
     /// peer or of an input (local I/O, keystore, engine faults) are `other`.
     #[must_use]
     pub fn kind(&self) -> &'static str {
-        use cyphr_storage::BundleError;
         use cyphr_storage::index::IndexerError;
         match self {
             Self::Peer(e) => e.kind(),
             Self::Choices(e) => e.kind(),
             Self::BundleVersion { .. } => "unknownversion",
             Self::AnchorRule(_) => "malformed",
-            Self::Bundle {
-                source: BundleError::UnsupportedVersion { .. },
-                ..
-            }
-            | Self::Index(IndexerError::UnsupportedVersion { .. }) => "unknownversion",
-            Self::Bundle { .. }
-            | Self::Json(_)
+            Self::Index(IndexerError::UnsupportedVersion { .. }) => "unknownversion",
+            Self::Json(_)
             | Self::Base64(_)
             | Self::MissingField(_)
             | Self::InvalidArgument(_)
-            | Self::Load(_)
-            | Self::EmptyBundle => "malformed",
+            | Self::Load(_) => "malformed",
             _ => "other",
         }
     }
@@ -391,24 +362,6 @@ pub enum Commands {
         /// Principal Genesis, labelled (`ALG:digest`)
         #[arg(long, allow_hyphen_values = true)]
         identity: cyphr::PrincipalGenesis,
-    },
-
-    /// Export identity to JSONL file
-    Export {
-        /// Principal Genesis, labelled (`ALG:digest`)
-        #[arg(long, allow_hyphen_values = true)]
-        identity: cyphr::PrincipalGenesis,
-
-        /// Output file path
-        #[arg(long)]
-        output: PathBuf,
-    },
-
-    /// Import identity from JSONL file
-    Import {
-        /// Input file path
-        #[arg(long)]
-        input: PathBuf,
     },
 
     /// Send the commits a peer lacks; refuses a peer holding a newer tip

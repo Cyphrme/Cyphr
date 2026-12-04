@@ -709,27 +709,28 @@ impl Client<'_> {
             .ok_or_else(|| ActionError::Failed(format!("`{}` holds no key for {}", self.name, p.0)))
     }
 
-    /// Every commit this device holds for `p`, as `cyphr export` writes
-    /// them: one JSON bundle line per commit, in chain order (`txs`, `keys`,
-    /// `commit_id`, roots), action-only lines left out. A scenario that must
-    /// place a fork where the CLI's own push refuses to (it never sends a
-    /// commit over a tip the peer holds) posts these lines to a peer itself.
+    /// Every commit this device holds for `p` on its record's chain, as
+    /// `cyphr gossip export` writes them: one JSON bundle per commit, in
+    /// chain order (`txs`, `keys`). A scenario that must place a fork where
+    /// the CLI's own push refuses to (it never sends a commit over a tip the
+    /// peer holds) posts these bundles to a peer itself.
     pub async fn exported_commits(&self, p: &Principal) -> ActionResult<Vec<serde_json::Value>> {
-        let file = self.dev.scratch("commits.jsonl");
+        let file = self.dev.scratch("commits.json");
         let path = file.to_string_lossy();
-        self.cyphr(&["export", "--identity", &p.0, "--output", &path])
+        self.cyphr(&["gossip", "export", "--identity", &p.0, "--file", &path])
             .await?;
-        let text = std::fs::read_to_string(&file)
+        let bytes = std::fs::read(&file)
             .map_err(|e| ActionError::Failed(format!("reading {}: {e}", file.display())))?;
-        let mut lines = Vec::new();
-        for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            let v: serde_json::Value = serde_json::from_str(line)
-                .map_err(|e| ActionError::Failed(format!("export line: {e}")))?;
-            if v["txs"].as_array().is_some_and(|t| !t.is_empty()) {
-                lines.push(v);
-            }
-        }
-        Ok(lines)
+        let doc: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| ActionError::Failed(format!("exchange file: {e}")))?;
+        Ok(doc["chains"][0]["commits"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter(|c| c["txs"].as_array().is_some_and(|t| !t.is_empty()))
+            .cloned()
+            .collect())
     }
 
     fn know(&self, p: &Principal, peers: &[&str]) {
@@ -832,7 +833,8 @@ impl Client<'_> {
     /// (`cyphr key request`; its private half never leaves it), the request
     /// file crosses to this device as a pairing channel carries it, this
     /// device verifies it and commits the key (`cyphr key accept`), and
-    /// `other` takes the history (`cyphr export` here, `cyphr import` there).
+    /// `other` takes the history (`cyphr gossip export` here, `cyphr gossip
+    /// import` there).
     pub async fn pair_device(&self, p: &Principal, other: &Client<'_>) -> ActionResult<KeyRef> {
         let s = self.signer(p)?;
         let request = other.dev.scratch("pairing-request.json");
@@ -863,11 +865,13 @@ impl Client<'_> {
         .await?;
 
         self.h.give_genesis(&other.dev.keystore, p)?;
-        let bundle = self.dev.scratch("pairing.jsonl");
+        let bundle = self.dev.scratch("pairing.json");
         let bundle = bundle.to_string_lossy();
-        self.cyphr(&["export", "--identity", &p.0, "--output", &bundle])
+        self.cyphr(&["gossip", "export", "--identity", &p.0, "--file", &bundle])
             .await?;
-        other.cyphr(&["import", "--input", &bundle]).await?;
+        other
+            .cyphr(&["gossip", "import", "--identity", &p.0, "--file", &bundle])
+            .await?;
         other.state().signer.insert(p.0.clone(), tmb.clone());
         let peers = self.known(p);
         other.know(p, &peers.iter().map(String::as_str).collect::<Vec<_>>());

@@ -147,18 +147,19 @@ request and the signed response your app will meet.
 PR=$(cyphr --format json key generate --algo ES256 | jq -r .tmb)
 cyphr upgrade --identity="$PR"
 cyphr --format json key add --identity="$PR" --signer="$PR"
-cyphr export --identity="$PR" --output ./export.jsonl
+cyphr gossip export --identity="$PR" --file ./export.json
 ```
 
 That leaves keys in `./cyphr-keys.json`, a principal in `./cyphr-data`, and a
-JSONL file with one line per commit. A new principal exports two commits (the
-genesis commit, then the key add). Turn each line into a push body and send
+bundle file whose first chain lists the commits. A new principal exports two
+commits (the genesis commit, then the key add). Turn each commit into a push body and send
 them in order, because the server refuses a first push that is not a genesis
 commit:
 
 ```sh
-jq -c --arg pid "$PR" '{principal_id: $pid, keys: .keys, txs: .txs}' \
-  ./export.jsonl |
+jq -c --arg pid "$PR" '.chains[0].commits[] |
+  {principal_id: $pid, keys: .keys, txs: .txs}' \
+  ./export.json |
 while IFS= read -r body; do
   curl -s -X POST http://127.0.0.1:3999/push \
     -H 'content-type: application/json' -d "$body"
@@ -187,7 +188,7 @@ done
 }
 ```
 
-The exported line already holds the commit's `txs` (an array of
+The exported commit already holds the commit's `txs` (an array of
 transactions, each an array of coz objects, the commit transaction last) and
 the `keys` it introduces. The `jq` adds the principal id; each coz is already
 the `{pay, sig}` object `/push` wants. The loop sends every exported commit in order and
@@ -563,7 +564,7 @@ POST /auth/login   (signed by the new key, claiming the same pg)
 -> 401 {"error":"signing key is not an active key of the claimed principal"}
 ```
 
-The client pushes its new commit — the same `export`, `jq`, and `POST /push`
+The client pushes its new commit — the same `gossip export`, `jq`, and `POST /push`
 sequence used to enroll the principal in the first place — and the server
 answers `201`. The identical login then succeeds:
 

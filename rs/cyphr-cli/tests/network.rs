@@ -163,7 +163,7 @@ fn genesis_only_principal_is_published_with_one_key() {
 /// genesis commit is three transactions, key/create of the genesis key,
 /// principal/create, commit/create, and a second client fetching it sees
 /// all three in the genesis bundle with PG equal to the identity.
-/// End-to-end: yes (init, push to a real server, fetch and export by a
+/// End-to-end: yes (init, push to a real server, fetch and gossip export by a
 /// second client).
 /// Turns red on: a genesis bundle without the key/create (the key is only
 /// implicit in the principal), or a PG that is not the identity.
@@ -189,15 +189,16 @@ fn genesis_bundle_carries_key_create_principal_create_commit_create() {
         seen["pg"]
     );
 
-    let out = reader.dir.path().join("bundle.jsonl");
+    let out = reader.dir.path().join("bundle.json");
     reader.setup(&[
+        "gossip",
         "export",
         &format!("--identity={id}"),
-        &format!("--output={}", out.display()),
+        &format!("--file={}", out.display()),
     ]);
-    let first = std::fs::read_to_string(&out).expect("bundle");
-    let first: Value =
-        serde_json::from_str(first.lines().next().expect("genesis line")).expect("bundle JSON");
+    let doc: Value =
+        serde_json::from_slice(&std::fs::read(&out).expect("bundle")).expect("bundle JSON");
+    let first = doc["chains"][0]["commits"][0].clone();
     // `txs` is the bundle's ordered transaction list; a transaction may be
     // wrapped in a one-element array (SPEC 5.2 wire format).
     let typs: Vec<String> = first["txs"]
@@ -906,43 +907,38 @@ fn lib_cli(user_dir: &Path, extra: &[&str]) -> Cli {
     Cli::try_parse_from(argv).expect("cli parses")
 }
 
-/// Claim: importing a bundle whose line states an unknown version yields a
-/// typed CLI error, not a flattened message. The assertion is negative
-/// (`matches!` against the variants that flatten today) because the typed
-/// variant does not exist yet and naming it would not compile; the
-/// implementation brief should replace it with a positive `matches!` on the
-/// new variant. A unit-level test: the claim is about the library error type
-/// and no scenario reaches it cheaper.
-/// Turns red on: `import` mapping a bundle refusal into `Error::Storage`,
-/// `Error::Json` or `Error::Io` text.
+/// Claim: importing an exchange file that states an unknown version yields
+/// the typed `Error::BundleVersion` naming the stated version, not a
+/// flattened message. A unit-level test: the claim is about the library
+/// error type and no scenario reaches it cheaper.
+/// Turns red on: `gossip import` mapping the refusal into `Error::Json`,
+/// `Error::InvalidArgument` or `Error::Io` text.
 #[test]
 fn typed_error_import_unknown_bundle_version() {
     let a = User::new();
     let id = a.new_identity();
-    let bundle = a.dir.path().join("bundle.jsonl");
+    a.add_key(&id);
+    let bundle = a.dir.path().join("bundle.json");
     a.setup(&[
+        "gossip",
         "export",
         &format!("--identity={id}"),
-        &format!("--output={}", bundle.display()),
+        &format!("--file={}", bundle.display()),
     ]);
-    let text = std::fs::read_to_string(&bundle).expect("read bundle");
-    let mut line: Value = serde_json::from_str(text.lines().next().expect("a line")).unwrap();
-    line["v"] = 99.into();
-    std::fs::write(&bundle, format!("{line}\n")).expect("write bundle");
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&bundle).expect("read bundle"))
+        .expect("bundle is JSON");
+    doc["v"] = 99.into();
+    std::fs::write(&bundle, serde_json::to_vec(&doc).expect("ser")).expect("write bundle");
 
     let other = TempDir::new().unwrap();
     std::fs::copy(a.keystore(), other.path().join("keys.json")).unwrap();
-    let cli = lib_cli(other.path(), &["import", "--input", "x"]);
-    let err = commands::io::import(&cli, &bundle).expect_err("v=99 must be refused");
+    let cli = lib_cli(other.path(), &["key", "generate"]);
+    let identity: cyphr::PrincipalGenesis = id.parse().expect("identity");
+    let err = commands::verifier::import(&cli, &identity, &bundle, None)
+        .expect_err("v=99 must be refused");
     assert!(
-        matches!(
-            err,
-            Error::Bundle {
-                source: cyphr_storage::BundleError::UnsupportedVersion { found: 99, .. },
-                ..
-            }
-        ),
-        "unknown bundle version must be Error::Bundle(UnsupportedVersion): {err:?}"
+        matches!(err, Error::BundleVersion { found: 99, .. }),
+        "unknown bundle version must be Error::BundleVersion: {err:?}"
     );
 }
 
@@ -966,7 +962,7 @@ fn typed_error_store_unknown_index_version() {
     db.persist(fjall::PersistMode::SyncAll).unwrap();
     drop((meta, db));
 
-    let cli = lib_cli(dir.path(), &["import", "--input", "x"]);
+    let cli = lib_cli(dir.path(), &["key", "generate"]);
     let err = commands::common::parse_store(&cli)
         .err()
         .expect("v=99 refused");
@@ -987,8 +983,10 @@ fn typed_error_store_unknown_index_version() {
 fn typed_error_keystore_unknown_version_stays_typed() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("keys.json"), r#"{"v":99}"#).unwrap();
-    let cli = lib_cli(dir.path(), &["import", "--input", "x"]);
-    let err = commands::io::import(&cli, Path::new("absent.jsonl")).expect_err("refused");
+    let cli = lib_cli(dir.path(), &["key", "generate"]);
+    let err = commands::common::open_backend(&cli)
+        .err()
+        .expect("keystore v=99 refused");
     assert!(
         matches!(
             err,

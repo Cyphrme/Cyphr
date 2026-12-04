@@ -74,14 +74,14 @@ impl CliTest {
     }
 }
 
-/// Claim: a Level 2 (single key, no principal/create) Ed25519 identity survives export then
-/// import into a fresh store: its identity is the key's SHA-512 thumbprint, read under the key's
+/// Claim: a Level 2 (single key, no principal/create) Ed25519 identity survives an exchange
+/// file into a fresh store: its identity is the key's SHA-512 thumbprint, read under the key's
 /// own hash (SPEC 2.2.1), not SHA-256.
 /// End-to-end: yes (CLI processes, two stores).
 /// Turns red on: an import that builds the identity's PG as a SHA-256 digest ("digest length
 /// mismatch for SHA-256: expected 32 bytes, got 64").
 #[test]
-fn test_ed25519_level2_export_import_roundtrip() {
+fn test_ed25519_level2_exchange_roundtrip() {
     let cli = CliTest::new();
     let genesis = cli.run_json(&["key", "generate", "--algo", "Ed25519"]);
     let tmb = genesis["tmb"].as_str().unwrap();
@@ -90,23 +90,16 @@ fn test_ed25519_level2_export_import_roundtrip() {
     cli.run_ok(&["upgrade", &identity_arg]);
     let _ = cli.run_ok(&["key", "add", &identity_arg, &signer_arg]);
 
-    let export_path = cli.temp_dir.path().join("export.jsonl");
-    let output_path_arg = format!("--output={}", export_path.to_str().unwrap());
-    let _ = cli.run_ok(&["export", &identity_arg, &output_path_arg]);
+    let file = cli.temp_dir.path().join("bundle.json");
+    let file_arg = format!("--file={}", file.to_str().unwrap());
+    let _ = cli.run_ok(&["gossip", "export", &identity_arg, &file_arg]);
 
     let import_uri = format!("file:{}", cli.temp_dir.path().join("import-data").display());
     let out = Command::new(&cli.binary)
         .arg("--keystore")
         .arg(cli.keystore_path())
-        .args([
-            "--store",
-            &import_uri,
-            "--format",
-            "json",
-            "import",
-            "--input",
-        ])
-        .arg(&export_path)
+        .args(["--store", &import_uri, "--format", "json"])
+        .args(["gossip", "import", &identity_arg, &file_arg])
         .output()
         .expect("import failed to run");
     assert!(
@@ -119,69 +112,6 @@ fn test_ed25519_level2_export_import_roundtrip() {
         result["identity"], tmb,
         "imported identity is the key's thumbprint, labelled with the key's own hash"
     );
-}
-
-/// Backs: user-visible export then import into a fresh store preserves the identity.
-#[test]
-fn test_export_import_roundtrip() {
-    let cli = CliTest::new();
-
-    // 1. Generate key and create identity with coz
-    let genesis = cli.run_json(&["key", "generate", "--algo", "ES256"]);
-    let genesis_tmb = genesis["tmb"].as_str().unwrap();
-
-    // Use --arg=value format to handle thumbprints starting with -
-    let identity_arg = format!("--identity={genesis_tmb}");
-    let signer_arg = format!("--signer={genesis_tmb}");
-    cli.run_ok(&["upgrade", &identity_arg]);
-    let _ = cli.run_ok(&["key", "add", &identity_arg, &signer_arg]);
-
-    // 2. Export to file
-    let export_path = cli.temp_dir.path().join("export.jsonl");
-    let output_path_arg = format!("--output={}", export_path.to_str().unwrap());
-    let _ = cli.run_ok(&["export", &identity_arg, &output_path_arg]);
-
-    assert!(export_path.exists(), "export file should exist");
-
-    // 3. Create new storage location for import
-    let import_store = cli.temp_dir.path().join("import-data");
-    let import_uri = format!("file:{}", import_store.display());
-
-    // 4. Import to new storage
-    let mut cmd = Command::new(&cli.binary);
-    cmd.arg("--keystore")
-        .arg(cli.keystore_path())
-        .arg("--store")
-        .arg(&import_uri)
-        .arg("import")
-        .arg("--input")
-        .arg(&export_path);
-
-    let output = cmd.output().expect("import failed");
-    assert!(
-        output.status.success(),
-        "import should succeed, but got stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    // 5. List keys from imported store to verify (field is "active_keys")
-    let mut cmd = Command::new(&cli.binary);
-    cmd.arg("--keystore")
-        .arg(cli.keystore_path())
-        .arg("--store")
-        .arg(&import_uri)
-        .arg("--format")
-        .arg("json")
-        .arg("key")
-        .arg("list")
-        .arg(&identity_arg);
-
-    let output = cmd.output().expect("list failed");
-    assert!(output.status.success(), "list should succeed");
-
-    let list: serde_json::Value = serde_json::from_slice(&output.stdout).expect("invalid JSON");
-    let keys = list["active_keys"].as_array().unwrap();
-    assert_eq!(keys.len(), 2, "imported identity should have 2 keys");
 }
 
 /// Backs: `key list --identity=<tmb>` works for a thumbprint that begins with `-`, which a
@@ -224,43 +154,6 @@ fn test_cleartext_peer_refused_and_names_opt_in_flag() {
         .run(&["fetch", &identity_arg, "--peer=http://192.0.2.1:8080"])
         .expect_err("cleartext to a remote host must be refused");
     assert!(err.contains("--allow-cleartext"), "stderr: {err}");
-}
-
-/// Backs: an exported commit record carries its real auth root and state root (SPEC 4 commit
-/// fields), not placeholders.
-#[test]
-fn test_exported_commits_carry_real_auth_root_and_state_root() {
-    // Regression test: exported CommitEntry lines used to hardcode empty
-    // "ar" (auth_root) and "sr" (state root) placeholders even though the
-    // indexer already computes and stores real values for both -- the
-    // export just never wired them through. An exported JSONL file
-    // claiming a full commit record should not silently drop two of its
-    // core digest fields.
-    let cli = CliTest::new();
-
-    let genesis = cli.run_json(&["key", "generate", "--algo", "ES256"]);
-    let genesis_tmb = genesis["tmb"].as_str().unwrap();
-    let identity_arg = format!("--identity={genesis_tmb}");
-    let signer_arg = format!("--signer={genesis_tmb}");
-    cli.run_ok(&["upgrade", &identity_arg]);
-    cli.run_ok(&["key", "add", &identity_arg, &signer_arg]);
-
-    let export_path = cli.temp_dir.path().join("export.jsonl");
-    let output_path_arg = format!("--output={}", export_path.to_str().unwrap());
-    cli.run_ok(&["export", &identity_arg, &output_path_arg]);
-
-    let content = std::fs::read_to_string(&export_path).expect("read export file");
-    let line = content.lines().next().expect("at least one commit line");
-    let entry: serde_json::Value = serde_json::from_str(line).expect("valid JSON line");
-
-    assert!(
-        !entry["ar"].as_str().unwrap_or("").is_empty(),
-        "exported commit's auth_root (ar) must not be an empty placeholder"
-    );
-    assert!(
-        !entry["sr"].as_str().unwrap_or("").is_empty(),
-        "exported commit's state root (sr) must not be an empty placeholder"
-    );
 }
 
 /// Backs: inspect at genesis shows PG unset and PR/KR/AR equal to the sole key's labelled
@@ -451,7 +344,7 @@ fn test_unresolvable_identity_fails_loudly() {
     );
 }
 
-/// Backs: end-to-end CLI lifecycle - generate, list, tx list, inspect, add, export, revoke (SPEC
+/// Backs: end-to-end CLI lifecycle - generate, list, tx list, inspect, add, revoke (SPEC
 /// 4.2.4 self-revoke); subsumes the single-step key/list/tx-list checks.
 #[test]
 fn test_full_workflow() {
@@ -501,12 +394,6 @@ fn test_full_workflow() {
     let inspect = cli.run_json(&["inspect", &identity_arg]);
     assert_eq!(inspect["commit_count"], 2);
     assert_eq!(inspect["active_keys"].as_array().unwrap().len(), 2);
-
-    // 9. Export
-    let export_path = cli.temp_dir.path().join("export.jsonl");
-    let output_arg = format!("--output={}", export_path.display());
-    cli.run_ok(&["export", &identity_arg, &output_arg]);
-    assert!(export_path.exists());
 
     // 10. Revoke the second key (self-revoke: the key signs its own revocation)
     let second_key_signer = format!("--signer={second_key}");

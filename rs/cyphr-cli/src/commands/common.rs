@@ -208,7 +208,7 @@ pub fn parse_store_for_commit(cli: &crate::Cli, upgrade: bool) -> crate::Result<
 
 /// Open the store the CLI options name, creating it if absent: for a
 /// command whose job is to start a store (`init`, `upgrade`, a `--upgrade`
-/// that makes an identity's first commit, `import`, `fetch`, `gossip
+/// that makes an identity's first commit, `fetch`, `gossip
 /// import`, `pair accept`, the verifier's own store).
 pub fn parse_or_create_store(cli: &crate::Cli) -> crate::Result<CliStorageEngine> {
     let path = store_path(cli)?;

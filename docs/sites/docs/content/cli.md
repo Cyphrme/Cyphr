@@ -289,23 +289,6 @@ Verification: OK
   PR: SHA-256:ocjme6wOZieVX1gxQdhtrWmjXWmRbZAu2fQjK_VPVyE
 ```
 
-### `cyphr export`
-
-Export an identity to a JSONL (JSON Lines) file. Each line is one
-serialized commit.
-
-```bash
-cyphr export --identity <pg> --output principal.jsonl
-```
-
-### `cyphr import`
-
-Import an identity from a JSONL file.
-
-```bash
-cyphr import --input principal.jsonl
-```
-
 ### `cyphr push`
 
 Send the commits (and recorded data actions) a peer lacks. A peer holding a

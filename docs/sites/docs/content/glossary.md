@@ -159,7 +159,3 @@ directory, keyed by Principal Root.
 **Keystore** _(implementation)_
 : Local private key storage. The CLI uses `cyphr-keys.json` by default.
 Keys are stored with their algorithm, thumbprint, and optional tag.
-
-**JSONL Export** _(implementation)_
-: Portable identity format. One JSON object per line, one line per commit.
-Used by `cyphr export` and `cyphr import`.

@@ -8,8 +8,6 @@ pub mod data;
 pub mod init;
 /// Inspection command.
 pub mod inspect;
-/// Import/Export commands.
-pub mod io;
 /// Key management commands.
 pub mod key;
 /// Login: sign in to a service.
