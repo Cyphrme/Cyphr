@@ -42,8 +42,6 @@ fn genesis_json() -> Value {
 /// 4.6.2) and an action-only bundle decoding, so a decoder that refuses
 /// everything cannot pass.
 #[test]
-#[ignore = "RED(prohibited-singular-labels): WireBundle decode ignores an unknown top-level \
-            member, so tx and key decode as if absent"]
 fn the_singular_tx_and_key_labels_are_refused() {
     let base = genesis_json();
     let txs = base["txs"].clone();
