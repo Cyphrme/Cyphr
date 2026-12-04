@@ -378,3 +378,77 @@ async fn a_chain_that_never_held_the_pr_is_not_kept_as_the_member() {
         "a rival chain was kept as the member: {kept:?}"
     );
 }
+
+/// A key pair of `alg` with its thumbprint.
+fn kp_of(alg: coz::Alg) -> Kp {
+    let kp = alg.generate_keypair();
+    let tmb = kp
+        .alg
+        .compute_thumbprint(&kp.pub_bytes)
+        .expect("thumbprint");
+    Kp { kp, tmb }
+}
+
+/// Claim (SPEC 10.3, 10.7): a member that is a PG names no one chain, so
+/// it is never located and never followed, whichever of the PG's digest
+/// variants A spells it by. B's key set mixes algorithms, so its PG has
+/// two variants; A embeds the one that is not printed first, a peer
+/// locates it at the canonical PG, and another opener's chain over the
+/// same key set is served there. Nothing is authorized (the
+/// `carol`-signed commit is refused, `UnknownKey`) and no request names
+/// B's PG.
+///
+/// Turns red if: the PG-only test compares the printed (first-variant)
+/// spelling only, so the other variant is adopted as a located chain and
+/// the rival under the same PG passes.
+/// End-to-end scenario: yes.
+#[tokio::test]
+#[ignore = "RED(pg-member-any-variant): a PG spelled by a non-first variant is not recognised as a \
+            PG, so it is located and the rival chain is adopted"]
+async fn a_pg_member_in_another_variant_is_never_located() {
+    let (alice, dave) = (kp(), kp());
+    let bob = kp_of(coz::Alg::Ed25519);
+    let carol = kp_of(coz::Alg::ES256);
+    let b = b_of(&bob, &carol).await;
+    let (_, impostor, impostor_pg) = genesis_over(&carol, &[&bob]).await;
+    assert_eq!(impostor_pg, b.pg, "one key set, one PG");
+    assert_ne!(impostor.tip(), b.line.tip(), "but another opener's chain");
+
+    use cyphr::StateDigest;
+    let variants = b.pg.as_multihash().variants();
+    assert!(variants.len() >= 2, "a mixed key set has one PG per hash");
+    let (alg, digest) = variants.iter().nth(1).expect("a second variant");
+    let member = format!(
+        "{alg}:{}",
+        <coz::base64ct::Base64UrlUnpadded as coz::base64ct::Encoding>::encode_string(digest)
+    );
+    assert_ne!(member, b.pg.to_string(), "not the printed spelling");
+
+    let (mut a, mut a_line, a_pg) = a_embedding(&alice, &member).await;
+    a.reveal_embedded(&member, Tracking::Pin(Box::new(b.pin(T0 + 15))))
+        .expect("reveal B by that variant");
+    add_key(&mut a, &mut a_line, &carol, &dave, T0 + 20)
+        .await
+        .expect("carol signed for A");
+
+    let peers = [Peer::serving(&[(&a_pg, &a_line), (&b.pg, &impostor)]).locating(&member, &b.pg)];
+    let (record, report) = pull_a(&peers, &a_pg, &alice).await;
+
+    let failures = replay_failures(&report);
+    assert!(
+        matches!(failures.as_slice(), [(2, cyphr::Error::UnknownKey)]),
+        "a PG-only member authorizes nothing: {:?}",
+        report.peers[0].standing
+    );
+    assert!(
+        record
+            .tip()
+            .is_none_or(|t| t.commits < a_line.entries.len()),
+        "the refused commit is not held"
+    );
+    assert!(
+        !peers[0].was_asked_for(&b.pg),
+        "B's chain was requested for a PG-only member: {:?}",
+        peers[0].seen()
+    );
+}
