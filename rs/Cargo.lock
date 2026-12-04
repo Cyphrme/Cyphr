@@ -1017,6 +1017,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "coz-rs",
+ "serde",
  "serde_json",
  "test-fixtures",
  "tokio",
