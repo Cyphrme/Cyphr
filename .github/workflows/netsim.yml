@@ -2,9 +2,10 @@ name: NETSIM
 
 # The large randomized network scenario: 9 attestors and a witness, 60
 # principals, 600 seeded operations in 6 epochs, at the servers' default
-# limits. Too long for the pull-request gate, which runs the small size on one
-# pinned seed inside `cargo test --workspace`. Not gating: a red run is a
-# finding to read, and its seed is added to the gate or filed.
+# limits. Too long for the pull-request gate: the netsim tests are `large:`
+# ignored there and run only here (`--ignored`) and at MVP close. This lane
+# runs `netsim_network` and then the `netsim_findings` regressions. Not
+# gating: a red run is a finding to read, and its seed is added to the gate or filed.
 on:
   workflow_dispatch:
     inputs:
@@ -59,7 +60,13 @@ jobs:
           # kept state is checked against a cold replay, so a kept-state
           # divergence fails the run instead of passing silently.
           CYPHR_KEPT_SHADOW: "1"
-        run: cargo test -p cyphr-scenarios --test netsim netsim_network -- --nocapture
+        run: cargo test -p cyphr-scenarios --test netsim netsim_network -- --ignored --nocapture
+      - name: Run the netsim findings
+        env:
+          CYPHR_SERVER_BIN: ${{ github.workspace }}/rs/target/debug/cyphr-server
+          CYPHR_CLI_BIN: ${{ github.workspace }}/rs/target/debug/cyphr
+          CYPHR_KEPT_SHADOW: "1"
+        run: cargo test -p cyphr-scenarios --test netsim_findings -- --ignored --nocapture
       # The harness keeps the op log and every peer's log on a failure; the
       # op log replays the run with CYPHR_NETSIM_REPLAY.
       - name: Keep the op log and peer logs

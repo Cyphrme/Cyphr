@@ -307,9 +307,9 @@ mod tests {
     // Claim: the Transport probe observes a real principal-authenticated
     // handshake, not an announcement. Positive control: the shipped keyed
     // peer completes it (both statements verify, a request is served).
-    // Negative control: the same handshake aimed at the peer's HTTP port,
-    // which is not the transport, fails, so a probe that always says
-    // present cannot pass.
+    // Negative control: the same handshake aimed at a stub listener that
+    // answers HTTP and closes, with pin material from the peer's real HTTP
+    // face, fails, so a probe that always says present cannot pass.
     // Turns red if: the probe reads a banner, or the handshake helper
     // never verifies the peer.
     #[tokio::test(flavor = "multi_thread")]
@@ -323,8 +323,12 @@ mod tests {
             "a keyed peer must complete the handshake"
         );
         let p1 = h.peer("p1");
+        // A listener that is not the transport answers the opener with
+        // HTTP and closes; the pin material still comes from p1's real
+        // HTTP face.
+        let stub = serve_http_envelope_version(1).await.expect("bind stub");
         assert!(
-            handshake_at(p1.addr(), p1.addr(), &h.http).await.is_err(),
+            handshake_at(stub, p1.addr(), &h.http).await.is_err(),
             "a listener that is not the transport must not read as authenticated"
         );
     }
