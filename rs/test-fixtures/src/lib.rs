@@ -22,6 +22,7 @@
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
 
+pub mod built;
 pub mod bundle;
 pub mod error;
 pub mod golden;

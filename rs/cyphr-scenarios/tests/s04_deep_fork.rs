@@ -68,7 +68,15 @@ async fn deep_fork_converges_on_error() {
         CONVERGE,
         || async {
             let v = bob.verdict(&pr, &all).await?;
-            Ok(v.standing == Standing::Error
+            // A peer serves a fork only once gossip has given it both
+            // branches; the oracle checks the verdict against what the
+            // peers serve, so wait for both in one iteration.
+            let mut served = true;
+            for peer in all {
+                served &= h.peer_evidence_items(peer, &pr).await > 0;
+            }
+            Ok(served
+                && v.standing == Standing::Error
                 && v.evidence.contains(&Evidence::PrincipalFork(pr.clone())))
         },
     )
@@ -437,7 +445,7 @@ async fn a_thief_prefilling_the_shared_keys_quota_cannot_keep_a_server_active() 
 /// (the owner's `push`). The thief signs with the owner's laptop key (a
 /// copy of the device): it holds the tip, J_1, J_2, at p1, p2 and p3, and
 /// the key's full quota there, junk X and Y. Its commits are built with the
-/// CLI and posted straight to each server from `cyphr export`, because the
+/// CLI and posted straight to each server from `cyphr gossip export`, because the
 /// CLI never sends a commit over a tip the peer holds, so no client can
 /// place a rival beside a canonical line. The owner's A_1, A_2, signed by
 /// the same key over the base, must then land at every server.
@@ -473,8 +481,12 @@ async fn the_owner_answers_a_thiefs_tip_through_the_cli() {
     h.ok(ty.commit_data(&pr, "junk y").await);
 
     // The thief takes the tip and fills the key's quota at every server.
-    // An export line carries each coz as a JSON object, as the push body does.
-    let wire = |line: &serde_json::Value| serde_json::json!({"principal_id": pr.0, "txs": line["txs"], "keys": line["keys"]});
+    // An exported commit carries each coz as a JSON object, as the push body does.
+    let wire = |line: &serde_json::Value| {
+        let mut body = line.clone();
+        body["principal_id"] = pr.0.clone().into();
+        body
+    };
     let post = async |peer: &str, line: &serde_json::Value| {
         h.http
             .post(format!("http://{}/push", h.peer(peer).addr()))

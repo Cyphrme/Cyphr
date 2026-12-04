@@ -332,14 +332,12 @@ pub struct RpConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Backup(pub String);
 
-/// What trusting the remote left: the local tip, the local commits it
-/// discarded and the czds of recorded actions it dropped because the adopted
-/// history does not accept them as signed. It never re-signs.
+/// What trusting the remote left: the local tip, and how many local commits
+/// after the parting point stay held as a retained branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adopted {
     pub tip: Tip,
-    pub discarded: Vec<String>,
-    pub dropped: Vec<String>,
+    pub retained: usize,
 }
 
 /// How a token reaches a relying party.
@@ -711,27 +709,28 @@ impl Client<'_> {
             .ok_or_else(|| ActionError::Failed(format!("`{}` holds no key for {}", self.name, p.0)))
     }
 
-    /// Every commit this device holds for `p`, as `cyphr export` writes
-    /// them: one JSON bundle line per commit, in chain order (`txs`, `keys`,
-    /// `commit_id`, roots), action-only lines left out. A scenario that must
-    /// place a fork where the CLI's own push refuses to (it never sends a
-    /// commit over a tip the peer holds) posts these lines to a peer itself.
+    /// Every commit this device holds for `p` on its record's chain, as
+    /// `cyphr gossip export` writes them: one JSON bundle per commit, in
+    /// chain order (`txs`, `keys`). A scenario that must place a fork where
+    /// the CLI's own push refuses to (it never sends a commit over a tip the
+    /// peer holds) posts these bundles to a peer itself.
     pub async fn exported_commits(&self, p: &Principal) -> ActionResult<Vec<serde_json::Value>> {
-        let file = self.dev.scratch("commits.jsonl");
+        let file = self.dev.scratch("commits.json");
         let path = file.to_string_lossy();
-        self.cyphr(&["export", "--identity", &p.0, "--output", &path])
+        self.cyphr(&["gossip", "export", "--identity", &p.0, "--file", &path])
             .await?;
-        let text = std::fs::read_to_string(&file)
+        let bytes = std::fs::read(&file)
             .map_err(|e| ActionError::Failed(format!("reading {}: {e}", file.display())))?;
-        let mut lines = Vec::new();
-        for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            let v: serde_json::Value = serde_json::from_str(line)
-                .map_err(|e| ActionError::Failed(format!("export line: {e}")))?;
-            if v["txs"].as_array().is_some_and(|t| !t.is_empty()) {
-                lines.push(v);
-            }
-        }
-        Ok(lines)
+        let doc: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| ActionError::Failed(format!("exchange file: {e}")))?;
+        Ok(doc["chains"][0]["commits"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter(|c| c["txs"].as_array().is_some_and(|t| !t.is_empty()))
+            .cloned()
+            .collect())
     }
 
     fn know(&self, p: &Principal, peers: &[&str]) {
@@ -834,7 +833,8 @@ impl Client<'_> {
     /// (`cyphr key request`; its private half never leaves it), the request
     /// file crosses to this device as a pairing channel carries it, this
     /// device verifies it and commits the key (`cyphr key accept`), and
-    /// `other` takes the history (`cyphr export` here, `cyphr import` there).
+    /// `other` takes the history (`cyphr gossip export` here, `cyphr gossip
+    /// import` there).
     pub async fn pair_device(&self, p: &Principal, other: &Client<'_>) -> ActionResult<KeyRef> {
         let s = self.signer(p)?;
         let request = other.dev.scratch("pairing-request.json");
@@ -865,11 +865,13 @@ impl Client<'_> {
         .await?;
 
         self.h.give_genesis(&other.dev.keystore, p)?;
-        let bundle = self.dev.scratch("pairing.jsonl");
+        let bundle = self.dev.scratch("pairing.json");
         let bundle = bundle.to_string_lossy();
-        self.cyphr(&["export", "--identity", &p.0, "--output", &bundle])
+        self.cyphr(&["gossip", "export", "--identity", &p.0, "--file", &bundle])
             .await?;
-        other.cyphr(&["import", "--input", &bundle]).await?;
+        other
+            .cyphr(&["gossip", "import", "--identity", &p.0, "--file", &bundle])
+            .await?;
         other.state().signer.insert(p.0.clone(), tmb.clone());
         let peers = self.known(p);
         other.know(p, &peers.iter().map(String::as_str).collect::<Vec<_>>());
@@ -1123,9 +1125,10 @@ impl Client<'_> {
 
     /// Trust the peer over local commits that diverge from it, after a
     /// stale refusal (`cyphr fetch --trust-remote` from the first peer this
-    /// device knows for `p`): the local commits after the parting point are
-    /// discarded and recorded data actions survive. The caller redoes what
-    /// it meant to do on the adopted tip.
+    /// device knows for `p`): the device resolves toward the peer's line, the
+    /// local commits after the parting point stay held as a retained branch
+    /// and recorded data actions survive. The caller redoes what it meant to
+    /// do on the adopted tip.
     pub async fn trust_remote(&self, p: &Principal) -> ActionResult<Adopted> {
         let peer = self.known(p).into_iter().next().ok_or_else(|| {
             ActionError::Failed(format!("`{}` knows no peer for {}", self.name, p.0))
@@ -1141,24 +1144,14 @@ impl Client<'_> {
                 "--trust-remote",
             ])
             .await?;
-        let dropped = v["dropped_actions"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .map(|r| czd_field(r, "czd"))
-            .collect::<ActionResult<Vec<_>>>()?;
-        let discarded = v["discarded"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|d| d.as_str().map(str::to_owned))
-            .collect();
+        let retained = v["retained"].as_u64().ok_or_else(|| {
+            ActionError::Failed(format!(
+                "`fetch --trust-remote` reported no `retained`: {v}"
+            ))
+        })?;
         Ok(Adopted {
             tip: self.local_tip(p, &peer).await?,
-            discarded,
-            dropped,
+            retained: retained as usize,
         })
     }
 
