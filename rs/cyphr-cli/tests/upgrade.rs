@@ -26,6 +26,9 @@ fn commits(u: &User, id: &str) -> u64 {
 #[test]
 fn level_one_moves_up_only_when_the_user_says_so() {
     let u = User::new();
+    // A store exists (another identity made it), so the refusals below are
+    // the Level 1 ones, not a missing store's.
+    u.new_identity();
     let id = level_one(&u);
     let ident = format!("--identity={id}");
     let signer = format!("--signer={id}");

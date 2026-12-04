@@ -39,6 +39,7 @@ fn server_cmd(data_dir: &Path, sub: &str, key_path: &Path) -> Command {
         sub,
     ]);
     if sub == "serve" {
+        common::ops::ensure_server_init(data_dir, key_path);
         cmd.args(["--listen", "127.0.0.1:0"]);
     }
     cmd.args([
@@ -288,7 +289,7 @@ async fn crash_after_each_rotation_step_boots_with_the_chains_active_key() {
             })
             .expect("open the stopped server's store");
             let identity = state.identity().cloned().expect("keyed");
-            let principal = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
+            let principal = ServerPrincipal::load(&state.engine, &identity, &key_path)
                 .await
                 .expect("load the server principal");
             principal
@@ -348,8 +349,8 @@ fn rotation_leaves_the_key_file_owner_only() {
     assert_eq!(mode(&key_path), 0o600, "rotated key file mode");
 }
 
-/// Claim: `rotate-key` on a data directory that never had a keyed boot
-/// refuses with an error telling the operator to start the server once,
+/// Claim: `rotate-key` on a store that holds no server principal (`init`
+/// never ran) refuses with an error telling the operator to run `init`,
 /// and creates no chain (rotating there would mint a genesis as a side
 /// effect of an offline command).
 ///
@@ -362,13 +363,15 @@ async fn rotate_key_refuses_a_never_booted_data_dir() {
     let data_dir = dir.path().join("data");
     let key_path = write_signing_key(dir.path());
     let before = key_file_pub(&key_path);
+    // A store the server's principal was never created in (`init` never ran).
+    drop(common::keyed_appstate(&data_dir, &key_path));
 
     let out = server_cmd(&data_dir, "rotate-key", &key_path)
         .output()
         .expect("run rotate-key");
     assert!(!out.status.success(), "must refuse");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("start the server once"), "stderr: {stderr}");
+    assert!(stderr.contains("cyphr-server init"), "stderr: {stderr}");
     assert_eq!(key_file_pub(&key_path), before, "key file untouched");
     let state = common::app_state(ServerConfig {
         data_dir,

@@ -76,8 +76,17 @@ level if and where possible."
 ## Gates
 
 - `cargo test --workspace` — green; run once, at the merge gate. A worker
-  runs only the tests pertinent to its change (slowest: persistent-engine
-  proptest).
+  runs only the tests pertinent to its change. Measured 177 s of summed
+  test time (347 binaries, 1605 tests, quiet 14-core machine). Test
+  builds optimise dependencies, `cyphr` and `cyphr-storage`
+  (`[profile.dev.package]` in `Cargo.toml`), which cut test time about
+  4x and lengthens a cold build. Tests marked `#[ignore = "large: ..."]`
+  are skipped. The netsim network simulations run at MVP close with
+  `cargo test -p cyphr-scenarios --test netsim --test netsim_findings -- --ignored`;
+  never `--ignored` workspace-wide, which also runs the RED and
+  QUARANTINE tests and fails by construction. The other `large:` tests
+  (`stitch_bounds` in `cyphr`, `u3_bounds` in `cyphr-storage` and
+  `cyphr-server`) are run by naming their test target with `-- --ignored`.
 - `cargo clippy --workspace --all-targets -- -D warnings` — clean; CI
   runs it with `-D warnings`.
 - `cargo fmt --check` — green, on stable or nightly (forge #28, resolved by

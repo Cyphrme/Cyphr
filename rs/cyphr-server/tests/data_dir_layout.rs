@@ -78,7 +78,7 @@ async fn boot(config: ServerConfig, bootstrap_own_principal: bool) -> Arc<AppSta
             state.config.signing_key_path.clone(),
         )
     {
-        let sp = cyphr_server::auth::principal::ServerPrincipal::bootstrap(
+        let sp = cyphr_server::auth::principal::ServerPrincipal::create(
             &state.engine,
             identity,
             &key_path,

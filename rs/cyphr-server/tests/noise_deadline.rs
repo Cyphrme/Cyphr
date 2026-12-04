@@ -41,6 +41,8 @@ fn start() -> Server {
         ),
     )
     .expect("config");
+    let key = common::write_signing_key(dir.path());
+    common::ops::ensure_server_init(&dir.path().join("data"), &key);
     let mut child = Command::new(env!("CARGO_BIN_EXE_cyphr-server"))
         .arg("--config")
         .arg(&config)
@@ -54,7 +56,7 @@ fn start() -> Server {
         .arg("--data-dir")
         .arg(dir.path().join("data"))
         .arg("--signing-key-path")
-        .arg(common::write_signing_key(dir.path()))
+        .arg(&key)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn_tied()

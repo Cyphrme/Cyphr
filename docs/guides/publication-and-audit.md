@@ -46,9 +46,12 @@ Generate a key with the server itself:
 cyphr-server key generate --out ./signing-key.json
 ```
 
-Start two servers with that same key and two separate data directories:
+Create the server's principal in each of two separate data directories with
+that same key, then start both servers:
 
 ```sh
+cyphr-server init --data-dir ./data-a --signing-key-path ./signing-key.json
+cyphr-server init --data-dir ./data-b --signing-key-path ./signing-key.json
 cyphr-server serve --listen 127.0.0.1:4100 --data-dir ./data-a \
   --signing-key-path ./signing-key.json --audience localhost:4100 &
 cyphr-server serve --listen 127.0.0.1:4101 --data-dir ./data-b \

@@ -3,8 +3,8 @@
 use cyphr::{Principal, PrincipalGenesis};
 
 use super::common::{
-    block_on, current_timestamp, generate_key, labelled_key, load_key_from_keystore, parse_store,
-    save_principal_to_engine,
+    block_on, current_timestamp, generate_key, labelled_key, load_key_from_keystore,
+    parse_or_create_store, save_principal_to_engine,
 };
 use crate::keystore::KeyBackend;
 use crate::{Cli, Error, OutputFormat};
@@ -46,7 +46,7 @@ pub(crate) fn require_genesis_commit<S: cyphr::eml::Storage>(
 /// Run `cyphr upgrade`: the genesis commit of a Level 1 identity.
 pub fn upgrade(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
-    let store = parse_store(cli)?;
+    let store = parse_or_create_store(cli)?;
     let mut principal = super::common::load_principal_from_engine(&store, &keystore, identity)?;
     if principal.pg().is_some() {
         return Err(Error::AlreadyCommitted(identity.to_string()));
@@ -137,7 +137,7 @@ pub fn run(
     };
 
     // Store the identity
-    let store = parse_store(cli)?;
+    let store = parse_or_create_store(cli)?;
     save_principal_to_engine(&store, &keystore, &principal)?;
 
     // Output result

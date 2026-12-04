@@ -86,6 +86,20 @@ impl Server {
             .to_string(),
         )
         .expect("signing key");
+        let created = Command::new(server_bin())
+            .arg("--config")
+            .arg(&config)
+            .args(["init", "--data-dir"])
+            .arg(dir.path().join("data"))
+            .arg("--signing-key-path")
+            .arg(&key)
+            .output()
+            .expect("running cyphr-server init");
+        assert!(
+            created.status.success(),
+            "init: {}",
+            String::from_utf8_lossy(&created.stderr)
+        );
         let mut child = Command::new(server_bin())
             .arg("--config")
             .arg(&config)

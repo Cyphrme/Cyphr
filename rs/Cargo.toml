@@ -73,3 +73,16 @@ proptest = { version = "1.6.0", default-features = false, features = [
 # line, and nothing here is stepped through a debugger.
 [profile.dev]
 debug = "line-tables-only"
+
+# Dependencies (crypto above all) dominate test time when unoptimised.
+[profile.dev.package."*"]
+opt-level = 2
+
+# The protocol core and storage engine are the hot loops of the heaviest
+# tests (replay, fork rules, Merkle state); workspace members are not
+# covered by the "*" rule.
+[profile.dev.package.cyphr]
+opt-level = 2
+
+[profile.dev.package.cyphr-storage]
+opt-level = 2

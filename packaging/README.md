@@ -19,8 +19,8 @@ starts a second listener, the Noise transport, which authenticates both ends
 as principals and carries the same HTTP API inside Noise sessions. The
 server prints `transport listening on <addr>` beside `listening on <addr>`.
 
-The transport needs the server's own Cyphr identity, so set
-`signing_key_path` (and `audience`) with it. A keyless server refuses the
+The transport needs the server's own Cyphr identity, so create it once with
+`cyphr-server init` and set `signing_key_path` (and `audience`) with the key. A keyless server refuses the
 listener, logs why, and keeps serving HTTP only. The listener holds no key
 file of its own. Each source counts against a per-address session cap, with
 an IPv6 /64 counted as one address.

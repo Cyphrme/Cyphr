@@ -89,6 +89,7 @@ fn spawn_server(data_dir: &Path, key_path: &Path) -> Server {
         format!("[limits]\n{}\n", common::ROOMY_STORAGE),
     )
     .expect("empty config");
+    common::ops::ensure_server_init(data_dir, key_path);
     let mut child = Command::new(server_binary())
         .args([
             "--config",

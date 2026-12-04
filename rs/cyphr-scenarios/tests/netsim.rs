@@ -168,6 +168,7 @@ impl Drop for LogDir {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: network simulation, run at MVP close"]
 async fn netsim_network() {
     let (seed, size) = (seed(), Size::from_env());
     let ops = run::plan_from_env(seed, &size).unwrap_or_else(|e| panic!("op log: {e}"));

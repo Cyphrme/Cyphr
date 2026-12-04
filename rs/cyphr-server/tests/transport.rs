@@ -604,8 +604,9 @@ async fn serve_starts_the_transport_only_for_a_keyed_server() {
             .arg("--data-dir")
             .arg(dir.path().join("data"));
         if keyed {
-            cmd.arg("--signing-key-path")
-                .arg(common::write_signing_key(dir.path()));
+            let key = common::write_signing_key(dir.path());
+            common::ops::ensure_server_init(&dir.path().join("data"), &key);
+            cmd.arg("--signing-key-path").arg(key);
         }
         let mut child = cmd
             .stdin(Stdio::null())
@@ -1297,6 +1298,7 @@ async fn the_listener_survives_running_out_of_descriptors() {
     let key = common::write_signing_key(dir.path());
     let config = dir.path().join("server.toml");
     std::fs::write(&config, format!("[limits]\n{}\n", common::ROOMY_STORAGE)).expect("config");
+    common::ops::ensure_server_init(&dir.path().join("data"), &key);
     let mut child = Command::new("sh")
         .arg("-c")
         .arg("ulimit -n 96; exec \"$0\" \"$@\"")

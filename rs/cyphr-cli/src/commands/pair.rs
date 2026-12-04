@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use super::common::{
     current_timestamp, generate_key, labelled_key, labelled_tmb, load_principal_from_engine,
-    parse_store, save_principal_to_engine, sign_pay,
+    parse_or_create_store, save_principal_to_engine, sign_pay,
 };
 use super::key::apply_key_create;
 use crate::keystore::KeyBackend;
@@ -209,7 +209,7 @@ pub fn accept(
     )?;
 
     let keystore = super::common::open_backend(cli)?;
-    let store = parse_store(cli)?;
+    let store = parse_or_create_store(cli)?;
     let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
     let key = cyphr::Key::from_pub_key(v.alg, v.pub_key)?.with_first_seen(current_timestamp());
     apply_key_create(

@@ -248,7 +248,7 @@ async fn rebuild_replays_the_server_principal_and_the_server_signs_after() {
     };
     let state = common::app_state(config).unwrap();
     let identity = state.identity().cloned().unwrap();
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path)
+    let sp = ServerPrincipal::create(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
 

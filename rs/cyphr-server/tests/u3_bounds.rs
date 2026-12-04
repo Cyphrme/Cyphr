@@ -26,7 +26,6 @@ use std::sync::atomic::Ordering::Relaxed;
 use axum::http::StatusCode;
 use common::Chain;
 use cyphr_net::HttpConnector;
-use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::config::ServerConfig;
 use cyphr_server::gossip::{Gossip, Peer};
 
@@ -319,11 +318,8 @@ impl Rig {
         Arc::get_mut(&mut state.engine)
             .expect("no other handle on a fresh state's engine")
             .set_kept_shadow(false);
-        let identity = state.identity().cloned().expect("identity");
         let key = config.signing_key_path.as_ref().expect("key");
-        let sp = ServerPrincipal::bootstrap(&state.engine, identity, key)
-            .await
-            .expect("bootstrap");
+        let sp = server_common::find_or_create_server_principal(&state, key).await;
         state.establish(Arc::new(sp)).expect("keyed");
         let state = Arc::new(state);
         Self {
