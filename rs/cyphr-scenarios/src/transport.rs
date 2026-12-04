@@ -323,8 +323,16 @@ mod tests {
             "a keyed peer must complete the handshake"
         );
         let p1 = h.peer("p1");
+        // The HTTP listener waits out its own request-header timeout on a
+        // Noise opener, so a stall is the refusal here: only a completed
+        // handshake would read as authenticated.
+        let aimed_at_http = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handshake_at(p1.addr(), p1.addr(), &h.http),
+        )
+        .await;
         assert!(
-            handshake_at(p1.addr(), p1.addr(), &h.http).await.is_err(),
+            !matches!(aimed_at_http, Ok(Ok(()))),
             "a listener that is not the transport must not read as authenticated"
         );
     }
