@@ -161,7 +161,6 @@ proptest! {
     /// it were opaque data. Refused with `MalformedPayload` and no state
     /// change, on both entry points. End to end.
     #[test]
-    #[ignore = "RED(unlisted-protocol-typ-refused): verify_and_record_action and bundle replay record an action of any non-transaction typ, protocol namespace included"]
     fn an_unlisted_protocol_typ_is_not_a_data_action(typ in protocol_typs()) {
         let (a, a_moved) = run(by_action(&typ));
         prop_assert!(matches!(a, Err(Error::MalformedPayload)), "action {}: {:?}", typ, a);

@@ -48,7 +48,7 @@ async fn held_action_resubmitted_after_same_second_replace_is_ignored() {
     let (apay, asig, aczd) = sign(
         &g,
         json!({"alg": g.alg.name(), "now": T + 5, "tmb": b64(g_tmb.as_bytes()),
-               "typ": "cyphr.me/cyphr/data/x"}),
+               "typ": "cyphr.me/data/x"}),
     );
     p.verify_and_record_action(&apay, &asig, aczd.clone())
         .await
