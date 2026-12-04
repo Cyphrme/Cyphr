@@ -28,6 +28,12 @@ fn server_bin() -> &'static Path {
         if let Some(p) = std::env::var_os("CYPHR_SERVER_BIN") {
             return PathBuf::from(p);
         }
+        // The server the running `cargo test` already built: a build of
+        // our own would unify features differently and rebuild everything.
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        if let Some(built) = test_fixtures::built::built("cyphr-server", &workspace) {
+            return built;
+        }
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let out = Command::new(cargo)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
