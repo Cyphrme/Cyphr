@@ -348,8 +348,9 @@ impl<'a> Round<'a> {
         let mut tips = StoreTips {
             store: &self.store,
             identity: self.identity,
+            failed: None,
         };
-        Record::from_entries_with(
+        let replayed = Record::from_entries_with(
             self.identity,
             self.anchor.clone(),
             system_clock,
@@ -357,8 +358,13 @@ impl<'a> Round<'a> {
             &actions,
             &mut tips,
         )
-        .await
-        .map_err(|e| {
+        .await;
+        // A store that could not be read is the cause of a refusal it made
+        // the replay give, so it is the error, not the refusal.
+        if let Some(fault) = tips.failed {
+            return Err(fault.into());
+        }
+        replayed.map_err(|e| {
             Error::InvalidArgument(format!(
                 "the local history of {} does not replay from the anchor: {e}",
                 self.identity
@@ -637,20 +643,23 @@ struct Gathered {
 
 /// The tips of embedded principals the verifier's store holds, for the
 /// replay of the principal `identity` that embeds them (SPEC 10.7). A store
-/// that cannot be read gives no tip, which authorizes nothing: the replay
-/// then refuses the embedded principal's signer.
+/// that cannot be read gives no tip, which authorizes nothing, and the first
+/// such fault is kept in `failed` for the caller to return.
 struct StoreTips<'a> {
     store: &'a CliStorageEngine,
     identity: &'a PrincipalGenesis,
+    failed: Option<EngineError>,
 }
 
 impl TipSource for StoreTips<'_> {
     async fn tip(&mut self, member: &str) -> Option<Tip> {
-        self.store
-            .embedded_tip(member, self.identity)
-            .await
-            .ok()
-            .flatten()
+        match self.store.embedded_tip(member, self.identity).await {
+            Ok(tip) => tip,
+            Err(fault) => {
+                self.failed.get_or_insert(fault);
+                None
+            },
+        }
     }
 }
 
