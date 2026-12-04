@@ -80,7 +80,9 @@ fn compare_commits(exported: &[CommitEntry], expected: &[CommitEntry]) -> Result
         let (mut commits, mut actions) = (Vec::new(), Vec::new());
         for line in lines {
             if line.txs.is_empty() {
-                actions.extend(line.actions.iter().cloned());
+                for coz in &line.actions {
+                    actions.push(serde_json::from_str(coz.get()).map_err(|e| e.to_string())?);
+                }
             } else {
                 commits.push(serde_json::to_value(line).map_err(|e| e.to_string())?);
             }
@@ -153,6 +155,7 @@ async fn run_e2e_round_trip(pool: &Pool, test: &test_fixtures::intent::TestInten
     for (ci, commit) in commits.iter().enumerate() {
         let cozies = commit.actions.iter().chain(commit.txs.iter().flatten());
         for (ti, cz) in cozies.enumerate() {
+            let cz: serde_json::Value = serde_json::from_str(cz.get()).expect("coz json");
             if let Some(pre) = cz.get("pay").and_then(|pay| pay.get("pre")) {
                 eprintln!("  [{}:{}] pre: {}", ci, ti, pre);
             }

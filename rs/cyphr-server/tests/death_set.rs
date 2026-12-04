@@ -148,7 +148,7 @@ async fn intro_commit(
         .iter()
         .flatten()
         .map(|v| {
-            let mut coz = v.clone();
+            let mut coz: serde_json::Value = serde_json::from_str(v.get()).expect("coz json");
             if cyphr::parsed_coz::typ::is_key_introducing(coz["pay"]["typ"].as_str().unwrap_or(""))
             {
                 let k = keys.next().expect("a key per introducing coz");

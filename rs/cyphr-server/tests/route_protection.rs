@@ -69,10 +69,9 @@ fn make_genesis(genesis_keys: &[serde_json::Value]) -> cyphr_storage::Genesis {
 /// A golden fixture's commit line as the wire bundle a client would push
 /// (SPEC 4.6.2: `txs` by transaction, the keys they introduce in `keys`).
 fn build_bundle(commit: &serde_json::Value) -> cyphr::replay::WireBundle {
-    serde_json::from_value::<cyphr_storage::CommitEntry>(commit.clone())
+    cyphr_storage::CommitEntry::from_json(&commit.to_string())
         .expect("fixture commit line")
         .bundle()
-        .expect("fixture bundle")
 }
 
 /// Load the shared cryptographic key pool backing the golden fixtures.
@@ -160,7 +159,7 @@ async fn sign_key_create_commit<S: eml::Storage>(
         .iter()
         .flatten()
         .map(|v| {
-            let mut coz = v.clone();
+            let mut coz: serde_json::Value = serde_json::from_str(v.get()).expect("coz json");
             let typ = coz["pay"]["typ"].as_str().unwrap_or("");
             if cyphr::parsed_coz::typ::is_key_introducing(typ) && key_idx < new_commit.keys.len() {
                 let key = &new_commit.keys[key_idx];

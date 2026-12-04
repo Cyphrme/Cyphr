@@ -76,7 +76,7 @@ fn action_line(
     before: Option<&CommitEntry>,
 ) -> Result<CommitEntry, ExportError> {
     Ok(CommitEntry {
-        actions: vec![serde_json::to_value(action.raw())?],
+        actions: vec![serde_json::value::to_raw_value(action.raw())?],
         auth_root: before.and_then(|c| c.auth_root.clone()),
         sr: before.and_then(|c| c.sr.clone()),
         pr: before.map(|c| c.pr.clone()).unwrap_or_default(),
@@ -106,7 +106,7 @@ fn commit_line(commit: &cyphr::Commit) -> Result<CommitEntry, ExportError> {
         .transactions()
         .map(|tx| {
             tx.0.iter()
-                .map(|cz| serde_json::to_value(cz.raw()))
+                .map(|cz| serde_json::value::to_raw_value(cz.raw()))
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<Vec<_>, _>>()?;

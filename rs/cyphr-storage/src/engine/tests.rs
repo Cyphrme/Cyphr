@@ -260,10 +260,9 @@ async fn load_principal_unknown_returns_genesis() {
 
 /// A golden fixture's commit line as the wire bundle a client would push.
 fn build_bundle(commit: &serde_json::Value) -> WireBundle {
-    serde_json::from_value::<crate::CommitEntry>(commit.clone())
+    crate::CommitEntry::from_json(&commit.to_string())
         .expect("fixture commit line")
         .bundle()
-        .expect("fixture bundle")
 }
 
 /// Backs the write-path input boundary: a submission with no blobs is

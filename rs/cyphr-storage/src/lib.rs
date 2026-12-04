@@ -61,9 +61,9 @@ pub use index::PublicKeyInfo;
 #[derive(Debug, Clone, Default)]
 pub struct CommitEntry {
     /// Data actions recorded before the transactions.
-    pub actions: Vec<serde_json::Value>,
+    pub actions: Vec<RawCoz>,
     /// The commit's transactions, each its cozies in signed order.
-    pub txs: Vec<Vec<serde_json::Value>>,
+    pub txs: Vec<Vec<RawCoz>>,
     /// Key material introduced in this commit.
     pub keys: Vec<KeyEntry>,
     /// Commit ID: the commit's TR (empty on an action-only line).
@@ -79,6 +79,11 @@ pub struct CommitEntry {
     /// Principal Root after this commit.
     pub pr: String,
 }
+
+/// A coz held as the JSON text received. The signature covers the pay's
+/// bytes as written, so a line never parses a coz into a value and writes
+/// it back.
+pub type RawCoz = Box<serde_json::value::RawValue>;
 
 /// The one bundle-line format version this build reads and writes. Version
 /// 2 nests `txs` by transaction (SPEC 4.6.2) and carries data actions in
@@ -111,8 +116,8 @@ struct Line {
     #[serde(default, skip_deserializing)]
     v: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    actions: Vec<serde_json::Value>,
-    txs: Vec<Vec<serde_json::Value>>,
+    actions: Vec<RawCoz>,
+    txs: Vec<Vec<RawCoz>>,
     keys: Vec<KeyEntry>,
     commit_id: String,
     // No `default`: an absent root is `null`, and a missing field is a
@@ -151,8 +156,8 @@ impl serde::Serialize for CommitEntry {
 
 impl<'de> serde::Deserialize<'de> for CommitEntry {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let doc = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
-        Self::from_value(doc).map_err(serde::de::Error::custom)
+        let doc = <RawCoz as serde::Deserialize>::deserialize(deserializer)?;
+        Self::from_json(doc.get()).map_err(serde::de::Error::custom)
     }
 }
 
@@ -170,54 +175,13 @@ impl CommitEntry {
     /// other than the supported one, checked before the rest of the line is
     /// interpreted; [`BundleError::Malformed`] otherwise.
     pub fn from_json(json: &str) -> Result<Self, BundleError> {
-        Self::from_value(serde_json::from_str(json)?)
-    }
-
-    /// The line's bundle in the wire form a push carries.
-    ///
-    /// # Errors
-    ///
-    /// A coz value that does not serialize (never, for parsed JSON).
-    pub fn bundle(&self) -> Result<cyphr::replay::WireBundle, serde_json::Error> {
-        Ok(cyphr::replay::WireBundle {
-            actions: self
-                .actions
-                .iter()
-                .map(serde_json::to_vec)
-                .collect::<Result<_, _>>()?,
-            txs: self
-                .txs
-                .iter()
-                .map(|tx| tx.iter().map(serde_json::to_vec).collect())
-                .collect::<Result<_, _>>()?,
-            keys: self.keys.clone(),
-        })
-    }
-
-    /// The line of `bundle` (its roots left empty): each coz parsed as
-    /// JSON.
-    ///
-    /// # Errors
-    ///
-    /// A coz that is not JSON.
-    pub fn from_bundle(bundle: &cyphr::replay::WireBundle) -> Result<Self, serde_json::Error> {
-        let value = |blob: &Vec<u8>| serde_json::from_slice(blob);
-        Ok(Self {
-            actions: bundle.actions.iter().map(value).collect::<Result<_, _>>()?,
-            txs: bundle
-                .txs
-                .iter()
-                .map(|tx| tx.iter().map(value).collect())
-                .collect::<Result<_, _>>()?,
-            keys: bundle.keys.clone(),
-            ..Self::default()
-        })
-    }
-
-    fn from_value(doc: serde_json::Value) -> Result<Self, BundleError> {
         // Version first, so a line of another version reads as an
         // unsupported version, never as a malformed one.
-        let found = match doc.get("v") {
+        #[derive(serde::Deserialize)]
+        struct Version {
+            v: Option<serde_json::Value>,
+        }
+        let found = match serde_json::from_str::<Version>(json)?.v {
             None => 1,
             Some(v) => v.as_u64().ok_or_else(|| {
                 <serde_json::Error as serde::de::Error>::custom("`v` is not an unsigned integer")
@@ -229,7 +193,7 @@ impl CommitEntry {
                 supported: BUNDLE_VERSION,
             });
         }
-        let line: Line = serde_json::from_value(doc)?;
+        let line: Line = serde_json::from_str(json)?;
         Ok(Self {
             actions: line.actions,
             txs: line.txs,
@@ -238,6 +202,45 @@ impl CommitEntry {
             auth_root: line.auth_root,
             sr: line.sr,
             pr: line.pr,
+        })
+    }
+
+    /// The line's bundle in the wire form a push carries.
+    ///
+    #[must_use]
+    pub fn bundle(&self) -> cyphr::replay::WireBundle {
+        cyphr::replay::WireBundle {
+            actions: self
+                .actions
+                .iter()
+                .map(|c| c.get().as_bytes().to_vec())
+                .collect(),
+            txs: self
+                .txs
+                .iter()
+                .map(|tx| tx.iter().map(|c| c.get().as_bytes().to_vec()).collect())
+                .collect(),
+            keys: self.keys.clone(),
+        }
+    }
+
+    /// The line of `bundle` (its roots left empty): each coz kept as
+    /// the JSON text it is.
+    ///
+    /// # Errors
+    ///
+    /// A coz that is not JSON.
+    pub fn from_bundle(bundle: &cyphr::replay::WireBundle) -> Result<Self, serde_json::Error> {
+        let value = |blob: &Vec<u8>| serde_json::from_slice::<RawCoz>(blob);
+        Ok(Self {
+            actions: bundle.actions.iter().map(value).collect::<Result<_, _>>()?,
+            txs: bundle
+                .txs
+                .iter()
+                .map(|tx| tx.iter().map(value).collect())
+                .collect::<Result<_, _>>()?,
+            keys: bundle.keys.clone(),
+            ..Self::default()
         })
     }
 }

@@ -113,7 +113,7 @@ async fn pay_of_unsupported_alg_is_unknown_alg_on_push_import_and_replay() {
     )
     .expect("genesis key");
     let entry = CommitEntry {
-        txs: vec![vec![coz]],
+        txs: vec![vec![serde_json::value::to_raw_value(&coz).expect("coz")]],
         commit_id: "SHA-256:c".into(),
         pr: "SHA-256:p".into(),
         ..CommitEntry::default()

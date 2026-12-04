@@ -935,12 +935,22 @@ impl<'a> Generator<'a> {
     }
 
     /// A golden coz as its `{pay, sig}` wire value.
-    fn coz_value(coz: &GoldenCoz) -> Result<Value, Error> {
-        let pay: Value = serde_json::from_str(coz.pay.get()).map_err(|e| Error::Generation {
+    fn coz_value(coz: &GoldenCoz) -> Result<cyphr_storage::RawCoz, Error> {
+        // The pay text is carried as written: the signature covers its
+        // bytes, not a parse of them.
+        #[derive(serde::Serialize)]
+        struct Wire<'a> {
+            pay: &'a serde_json::value::RawValue,
+            sig: &'a str,
+        }
+        serde_json::value::to_raw_value(&Wire {
+            pay: &coz.pay,
+            sig: &coz.sig,
+        })
+        .map_err(|e| Error::Generation {
             name: String::new(),
-            reason: format!("failing coz pay is not JSON: {e}"),
-        })?;
-        Ok(serde_json::json!({ "pay": pay, "sig": coz.sig }))
+            reason: format!("failing coz is not JSON: {e}"),
+        })
     }
 
     /// Create a Principal from its genesis key, the first of `key_names`
@@ -1351,7 +1361,7 @@ impl<'a> Generator<'a> {
             name: test_name.to_string(),
             reason: "regroup: the commit has no transactions".to_string(),
         })?;
-        let group: Vec<Value> = entry.txs.drain(..).flatten().collect();
+        let group: Vec<cyphr_storage::RawCoz> = entry.txs.drain(..).flatten().collect();
         entry.txs = vec![group, closing];
         let czds = forked
             .commits()
@@ -2388,7 +2398,10 @@ level = 3
             vec![1, 1],
             "commit should have 2 one-coz transactions (mutation + commit)"
         );
-        let cz = &commit.txs[0][0];
+        let parsed = |c: &cyphr_storage::RawCoz| -> Value {
+            serde_json::from_str(c.get()).expect("coz json")
+        };
+        let cz = &parsed(&commit.txs[0][0]);
         let pay = cz.get("pay").expect("cz missing pay");
         assert_eq!(pay["alg"], "ES256");
         assert_eq!(pay["typ"], "cyphr.me/cyphr/key/create");
@@ -2398,7 +2411,7 @@ level = 3
             "mutation cozies must not carry a pre field — only commit/create's arrow does"
         );
 
-        let cz2 = &commit.txs[1][0];
+        let cz2 = &parsed(&commit.txs[1][0]);
         let pay2 = cz2.get("pay").expect("commit/create missing pay");
         assert_eq!(pay2["typ"], "cyphr.me/cyphr/commit/create");
         assert!(

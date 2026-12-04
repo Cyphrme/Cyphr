@@ -202,31 +202,29 @@ fn stored_bundle(
     use cyphr::replay::{Bundle, StoredCoz};
 
     let mut i = 0;
-    let mut coz = |value: &serde_json::Value| {
+    let mut coz = |blob: &crate::RawCoz| {
         let index = commit_idx * 1000 + i;
         let position = i;
         i += 1;
-        let pay = value
-            .get("pay")
-            .ok_or(LoadError::MissingTimestamp { index })?;
-        let sig_b64 = value
-            .get("sig")
-            .and_then(|s| s.as_str())
-            .ok_or(LoadError::MissingSig { index })?;
+        // The members are read in place: the pay's bytes stay as stored,
+        // which is what the signature covers.
+        #[derive(serde::Deserialize)]
+        struct Members<'a> {
+            #[serde(borrow)]
+            pay: Option<&'a serde_json::value::RawValue>,
+            sig: Option<&'a str>,
+        }
+        let members: Members<'_> = serde_json::from_str(blob.get())
+            .map_err(|_| LoadError::MissingTimestamp { index })?;
+        let pay = members.pay.ok_or(LoadError::MissingTimestamp { index })?;
+        let sig_b64 = members.sig.ok_or(LoadError::MissingSig { index })?;
         let sig =
             Base64UrlUnpadded::decode_vec(sig_b64).map_err(|_| LoadError::InvalidSignature {
                 index,
                 message: "invalid base64 signature".into(),
             })?;
-        // A parsed `Value` keeps member order, so this is the pay as stored.
-        let pay = serde_json::to_vec(pay).map_err(|_| {
-            wire_error(
-                cyphr::replay::WireError::Header(cyphr::Error::MalformedPayload),
-                commit_idx,
-                Some(position),
-            )
-        })?;
-        StoredCoz::new(&pay, sig).map_err(|e| wire_error(e, commit_idx, Some(position)))
+        StoredCoz::new(pay.get().as_bytes(), sig)
+            .map_err(|e| wire_error(e, commit_idx, Some(position)))
     };
     let actions = commit
         .actions

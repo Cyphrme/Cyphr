@@ -83,7 +83,7 @@ proptest! {
             );
 
             let line = CommitEntry {
-                actions: vec![coz],
+                actions: vec![serde_json::value::to_raw_value(&coz).expect("coz")],
                 ..CommitEntry::default()
             };
             let replayed = load_principal_from_commits(genesis, &[line]).await;

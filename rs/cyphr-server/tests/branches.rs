@@ -128,7 +128,7 @@ async fn genesis(keys: &[&Kp], now: i64) -> (cyphr::Principal, cyphr::PrincipalG
 /// genesis) reads from its record alone.
 fn wire(p: &cyphr::Principal, i: usize, id: &cyphr::PrincipalGenesis) -> String {
     let entries = cyphr_storage::export_commits(p).expect("export");
-    common::push_body(id, &entries[i].bundle().expect("bundle"))
+    common::push_body(id, &entries[i].bundle())
 }
 
 fn enc(id: &(impl ToString + ?Sized)) -> String {
@@ -1458,8 +1458,7 @@ async fn live_and_rebuild_disagree() {
     revoke_eve(&state, NOW + 5).await;
     for (p, at) in [(&r.b, r.n + 1), (&r.b2, r.n + 2)] {
         let bundle = cyphr_storage::export_commits(p).expect("export")[at]
-            .bundle()
-            .expect("bundle");
+            .bundle();
         let refused = state.engine.submit_commit(&r.id, None, &bundle).await;
         assert!(refused.is_err(), "a rival is refused as the tip");
     }
@@ -2743,8 +2742,7 @@ async fn witness_ahead_of_an_error_authority_reads_the_same_error() {
     );
     let hold = |p: &cyphr::Principal, i: usize| {
         let bundle = cyphr_storage::export_commits(p).expect("export")[i]
-            .bundle()
-            .expect("bundle");
+            .bundle();
         let (state, id) = (wstate.clone(), t.id.clone());
         async move { state.engine.submit_commit(&id, None, &bundle).await }
     };
@@ -2827,8 +2825,7 @@ async fn witness_accepts_a_head_its_depth_cap_refused() {
     );
     let hold = |p: &cyphr::Principal, i: usize| {
         let bundle = cyphr_storage::export_commits(p).expect("export")[i]
-            .bundle()
-            .expect("bundle");
+            .bundle();
         let (state, id) = (wstate.clone(), t.id.clone());
         async move { state.engine.submit_commit(&id, None, &bundle).await }
     };
@@ -3304,8 +3301,7 @@ async fn sync_over_cap(mode: Cap) -> Result<(), cyphr_server::gossip::FetchFault
         .chain([(&t.b, t.n), (&t.c, t.n + 1)])
     {
         let bundle = cyphr_storage::export_commits(p).expect("export")[i]
-            .bundle()
-            .expect("bundle");
+            .bundle();
         wstate
             .engine
             .submit_commit(&t.id, None, &bundle)

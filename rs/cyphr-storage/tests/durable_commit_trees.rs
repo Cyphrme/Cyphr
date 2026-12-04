@@ -315,10 +315,9 @@ fn principal_commit_tree_survives_disk_drop_and_reload() {
 /// A golden fixture's commit line as the wire bundle a client would push
 /// (SPEC 4.6.2: `txs` by transaction, the keys they introduce in `keys`).
 fn build_bundle(commit: &serde_json::Value) -> cyphr::replay::WireBundle {
-    serde_json::from_value::<cyphr_storage::CommitEntry>(commit.clone())
+    cyphr_storage::CommitEntry::from_json(&commit.to_string())
         .expect("fixture commit line")
         .bundle()
-        .expect("fixture bundle")
 }
 
 /// `StorageEngine::load_principal`'s NORMAL replay path (not

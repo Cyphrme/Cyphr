@@ -145,10 +145,9 @@ fn peer_chain(golden: &serde_json::Value) -> Chain {
 /// `key/create`s name its keys, so a rebuild reads the genesis from the
 /// stored record alone.
 fn wire_blobs(commit: &serde_json::Value) -> WireBundle {
-    serde_json::from_value::<cyphr_storage::CommitEntry>(commit.clone())
+    cyphr_storage::CommitEntry::from_json(&commit.to_string())
         .expect("golden line")
         .bundle()
-        .expect("bundle")
 }
 
 /// `bundle` decoded and replayed onto `p` through the core's entry point.
