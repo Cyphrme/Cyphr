@@ -111,12 +111,9 @@ fn config() -> (ServerConfig, tempfile::TempDir) {
 }
 
 /// A login redeemed before a restart cannot be redeemed after it: the body
-/// is refused as a replayed challenge. Red today: the spent set is process
-/// memory, so the restarted server forgets the nonce and answers 200 with a
-/// new token.
+/// is refused as a replayed challenge. The spent record is engine
+/// state, so a restarted server still refuses the nonce.
 #[tokio::test]
-#[ignore = "RED(spent-challenge-survives-restart): the spent-challenge set is process memory, a \
-            restart forgets it"]
 async fn spent_challenge_stays_spent_after_restart() {
     let (config, _dir) = config();
     let pool = load_pool();

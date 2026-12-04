@@ -516,12 +516,29 @@ pub fn redeem_challenge(
     spent: &mut SpentChallenges,
     now: i64,
 ) -> Result<(), VerifyError> {
+    let (nonce, expires) = challenge_to_spend(issuer, request, now)?;
+    spent.spend(&nonce, expires, now)
+}
+
+/// The nonce and expiry of the challenge `request` returns, once it is the
+/// issuer's own ([`verify_challenge`]) and carries the nonce the request
+/// signed: everything [`redeem_challenge`] checks short of the spend, for a
+/// party that keeps its spent set somewhere durable.
+///
+/// # Errors
+///
+/// [`VerifyError::ChallengeInvalid`] when either check fails.
+pub fn challenge_to_spend(
+    issuer: &dyn Issuer,
+    request: &VerifiedRequest,
+    now: i64,
+) -> Result<(String, i64), VerifyError> {
     let challenge = request.challenge().ok_or(VerifyError::ChallengeInvalid)?;
     let (nonce, expires) = verify_challenge(issuer, request.audience(), challenge, now)?;
     if request.nonce() != Some(nonce.as_str()) {
         return Err(VerifyError::ChallengeInvalid);
     }
-    spent.spend(&nonce, expires, now)
+    Ok((nonce, expires))
 }
 
 /// Nonces already redeemed, each kept until its challenge can no longer

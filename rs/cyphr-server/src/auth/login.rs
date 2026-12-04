@@ -29,12 +29,12 @@
 //! accepts, the principal's key and lifecycle checks, and the token it
 //! issues.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
 use cyphr::PrincipalGenesis;
-use cyphr_net::login::{self, LoginRequest, ParsedRequest, SpentChallenges, VerifiedRequest};
+use cyphr_net::login::{self, LoginRequest, ParsedRequest, VerifiedRequest};
 use cyphr_storage::engine::EngineError;
 use serde::Serialize;
 
@@ -185,42 +185,6 @@ pub fn authorize_login<S: eml::Storage>(
         .map_err(|_| LoginError::PrincipalNotActive)?;
 
     Ok(login)
-}
-
-/// In-memory store of redeemed challenges for the challenge-response flow.
-///
-/// A challenge is a Coz the server signed, so it needs no issuance record:
-/// only the nonces already redeemed are kept, each until its challenge
-/// could no longer verify. The store is per-process and disposable.
-#[derive(Debug, Default)]
-pub struct ChallengeStore {
-    spent: Mutex<SpentChallenges>,
-}
-
-impl ChallengeStore {
-    /// A fresh, empty store.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Redeem the challenge `request` returns: the server's own signed
-    /// challenge for this audience, unexpired, matching the request's
-    /// nonce, and not redeemed before.
-    pub fn redeem(
-        &self,
-        identity: &ServerIdentity,
-        request: &VerifiedRequest,
-        now: i64,
-    ) -> Result<(), LoginError> {
-        // The set holds only nonces and expiries, so a panic mid-mutation
-        // leaves nothing unsafe to read; a store that panics every request
-        // after one unrelated panic is worse than one that keeps working.
-        let mut spent = self
-            .spent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(login::redeem_challenge(identity, request, &mut spent, now)?)
-    }
 }
 
 // ========================================================================
@@ -424,7 +388,19 @@ pub async fn login(
 
     // Replay defense: the two flows diverge only here.
     if parsed.nonce().is_some() || parsed.challenge().is_some() {
-        state.challenges.redeem(identity, &parsed, now)?;
+        // Verified first, spent last: a login that fails any earlier gate
+        // never burns the challenge, and a spent one is durable before the
+        // token is issued.
+        let (nonce, _) =
+            login::challenge_to_spend(identity, &parsed, now).map_err(LoginError::from)?;
+        if !state
+            .engine
+            .spend_challenge(&nonce)
+            .await
+            .map_err(AppError::engine)?
+        {
+            return Err(LoginError::ChallengeInvalid.into());
+        }
     } else if !parsed.in_window(now) {
         return Err(LoginError::TimestampOutOfWindow.into());
     }
