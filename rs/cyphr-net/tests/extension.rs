@@ -133,10 +133,10 @@ async fn a_forked_pair_fails_exactly_past_the_shared_prefix() {
 /// Backs: the verifier takes the held log from the principal it holds and
 /// the head from the offer, never from the certificate. An offer that states
 /// another root than the log the certificate was made over is refused,
-/// though the certificate is untouched. A Commit Root does not commit to
-/// its size (a size with the same frontier shape, one more commit here,
-/// verifies), so the stated size is held to the replayed log by
-/// `confirm_extension` instead.
+/// though the certificate is untouched. The stated size is refused too,
+/// even with the same frontier shape (one more commit here), because the
+/// certificate opens the boundary of the log of exactly that size;
+/// `confirm_extension` holds it to the replayed log as well.
 #[tokio::test]
 async fn heads_come_from_outside_the_certificate() {
     let g = kp();
@@ -161,7 +161,13 @@ async fn heads_come_from_outside_the_certificate() {
         offer(&chain.principal, 4).await.certificate,
     );
     same_shape.head.size += 1;
-    assert_eq!(verify_extension(held, &same_shape), Ok(()));
+    assert!(
+        matches!(
+            verify_extension(held, &same_shape),
+            Err(ExtensionFailure::Refused(_))
+        ),
+        "a stated size of the same frontier shape is refused by the certificate"
+    );
     let replayed = &chain.principal;
     assert_eq!(confirm_extension(replayed, &ext), Ok(()));
     assert_eq!(
