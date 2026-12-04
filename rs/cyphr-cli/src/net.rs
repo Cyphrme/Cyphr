@@ -8,7 +8,7 @@ use cyphr::principal::system_clock;
 use cyphr::replay::WireBundle;
 use cyphr_net::{
     ConnectError, Connector, HttpConnector, HttpOptions, PatchFailure, PeerAddr, PeerFailure,
-    PinError, PinnedPeer, Request, TipAnswer, VerifierStore, peer_patch, pin,
+    PinError, PinnedPeer, Request, TipAnswer, VerifierStore, login, peer_patch, pin,
 };
 use serde_json::Value;
 
@@ -77,6 +77,16 @@ pub enum PeerError {
         /// What was wrong.
         reason: String,
     },
+    /// The peer served a login document its pinned principal did not sign,
+    /// or one that is not the login that was asked for.
+    #[error("peer {peer} served a login that is not believed: {source}")]
+    Unbelieved {
+        /// The peer's base URL.
+        peer: String,
+        /// Which check refused it.
+        #[source]
+        source: cyphr_net::login::PeerLoginError,
+    },
     /// The peer's envelope states a wire version this build does not read.
     #[error("peer {peer} speaks envelope version {found}, not the supported {supported}")]
     UnknownVersion {
@@ -115,6 +125,7 @@ impl PeerError {
             Self::Refused { .. } => "unauthorized",
             Self::Stale { .. } => "stale",
             Self::Malformed { .. } => "malformed",
+            Self::Unbelieved { .. } => "unauthorized",
             Self::TooLarge { .. } => "toolarge",
             Self::UnknownVersion { .. } => "unknownversion",
             Self::Diverged { .. } => "forked",
@@ -197,6 +208,31 @@ impl Peer {
         }
     }
 
+    /// Pin the peer in `pins`, trust on first use: the principal it answers
+    /// `/server` as, never its key. Anything the peer later says is
+    /// believed only as that principal signed it.
+    ///
+    /// # Errors
+    ///
+    /// A pin fault ([`PinError`]), or a [`PeerError`] when the peer cannot
+    /// be reached.
+    pub async fn pin(&self, pins: &impl VerifierStore) -> crate::Result<cyphr_net::gossip::Peer> {
+        match pin(
+            &PeerAddr(self.url.clone()),
+            &self.connector,
+            pins,
+            system_clock,
+        )
+        .await
+        {
+            Ok(pinned) => Ok(pinned),
+            Err(PinError::Unreachable { source, .. }) => {
+                Err(Self::carrier_error(&self.url, source).into())
+            },
+            Err(fault) => Err(fault.into()),
+        }
+    }
+
     /// The peer's whole history for `principal`: one blob list per commit,
     /// and the action-only bundles between them. Both are empty when the
     /// peer holds nothing for it. The peer is pinned in `pins` first, as the
@@ -212,20 +248,7 @@ impl Peer {
         principal: &PrincipalGenesis,
         pins: &impl VerifierStore,
     ) -> crate::Result<PeerHistory> {
-        let pinned = match pin(
-            &PeerAddr(self.url.clone()),
-            &self.connector,
-            pins,
-            system_clock,
-        )
-        .await
-        {
-            Ok(pinned) => pinned,
-            Err(PinError::Unreachable { source, .. }) => {
-                return Err(Self::carrier_error(&self.url, source).into());
-            },
-            Err(fault) => return Err(fault.into()),
-        };
+        let pinned = self.pin(pins).await?;
         let peer = PinnedPeer {
             peer: &pinned,
             connector: &self.connector,
@@ -348,41 +371,58 @@ impl Peer {
     }
 
     /// Ask the peer for a login challenge (`POST /auth/challenge`): the
-    /// service's signed challenge, to be answered once.
+    /// service's signed challenge, to be answered once. It is returned only
+    /// if `pinned`, the peer as [`pin`](Self::pin) returned it, signed it.
     ///
     /// # Errors
     ///
-    /// [`PeerError`] when the peer is unreachable, refuses, or answers
-    /// without a challenge.
-    pub async fn challenge(&self) -> Result<coz::CozJson, PeerError> {
+    /// [`PeerError`] when the peer is unreachable, refuses, answers without
+    /// a challenge, or answers one the pinned peer did not sign.
+    pub async fn challenge(
+        &self,
+        pinned: &cyphr_net::gossip::Peer,
+        pins: &impl VerifierStore,
+    ) -> Result<coz::CozJson, PeerError> {
         let answer = self
             .send(&Request::post("/auth/challenge", Vec::new()))
             .await?;
         let doc: Value =
             serde_json::from_slice(&answer).map_err(|e| self.malformed(e.to_string()))?;
-        serde_json::from_value(doc["payload"]["challenge"].clone())
-            .map_err(|e| self.malformed(format!("the answer carries no challenge: {e}")))
+        let challenge: coz::CozJson =
+            serde_json::from_value(doc["payload"]["challenge"].clone())
+                .map_err(|e| self.malformed(format!("the answer carries no challenge: {e}")))?;
+        login::verify_peer_challenge(pinned, pins, &challenge)
+            .await
+            .map_err(|source| self.unbelieved(source))?;
+        Ok(challenge)
     }
 
     /// Post a signed login (`POST /auth/login`) and return the bearer
-    /// token the peer issued.
+    /// token the peer issued, once `pinned` signed it and it is the login
+    /// `expected` describes.
     ///
     /// # Errors
     ///
-    /// [`PeerError`] when the peer is unreachable, refuses the login, or
-    /// answers without a token.
+    /// [`PeerError`] when the peer is unreachable, refuses the login,
+    /// answers without a token, or answers one it is not believed for.
     pub async fn login(
         &self,
-        request: &cyphr_net::login::LoginRequest,
+        request: &login::LoginRequest,
+        pinned: &cyphr_net::gossip::Peer,
+        pins: &impl VerifierStore,
+        expected: &login::ExpectedToken<'_>,
     ) -> Result<String, PeerError> {
         let bytes = serde_json::to_vec(request).map_err(|e| self.malformed(e.to_string()))?;
         let answer = self.send(&Request::post("/auth/login", bytes)).await?;
         let doc: Value =
             serde_json::from_slice(&answer).map_err(|e| self.malformed(e.to_string()))?;
-        doc["payload"]["token"]
+        let token = doc["payload"]["token"]
             .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| self.malformed("the answer carries no token".into()))
+            .ok_or_else(|| self.malformed("the answer carries no token".into()))?;
+        login::verify_peer_token(pinned, pins, token, expected)
+            .await
+            .map_err(|source| self.unbelieved(source))?;
+        Ok(token.to_owned())
     }
 
     /// Send a naked revoke envelope (`{pay, sig, keys}`, SPEC 6.4) to the peer.
@@ -393,6 +433,13 @@ impl Peer {
     pub async fn post_revoke(&self, envelope: &Value) -> Result<(), PeerError> {
         let bytes = serde_json::to_vec(envelope).map_err(|e| self.malformed(e.to_string()))?;
         self.send(&Request::post("/revoke", bytes)).await.map(drop)
+    }
+
+    fn unbelieved(&self, source: login::PeerLoginError) -> PeerError {
+        PeerError::Unbelieved {
+            peer: self.url.clone(),
+            source,
+        }
     }
 
     fn malformed(&self, reason: String) -> PeerError {

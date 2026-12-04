@@ -123,10 +123,8 @@ fn server_key(server: &Server) -> (String, Vec<u8>) {
 }
 
 /// A token signed by a key the command never pinned is refused, and the
-/// refusal names that signer. Red today: the token is printed unchecked.
+/// refusal names that signer.
 #[test]
-#[ignore = "RED(peer-token-signer-verified): a token signed by a foreign key is printed as the \
-            login"]
 fn a_token_signed_by_a_foreign_key_is_refused() {
     let (_server, proxy, a, id) = rig();
     let foreign = foreign_key();
@@ -150,10 +148,8 @@ fn a_token_signed_by_a_foreign_key_is_refused() {
 }
 
 /// A challenge signed by a foreign key is refused before the command signs
-/// anything: the peer never sees a login. Red today: the command answers it.
+/// anything: the peer never sees a login.
 #[test]
-#[ignore = "RED(peer-challenge-signer-verified): a challenge signed by a foreign key is signed and \
-            posted"]
 fn a_challenge_signed_by_a_foreign_key_is_not_answered() {
     let (_server, proxy, a, id) = rig();
     let foreign = foreign_key();
@@ -171,9 +167,8 @@ fn a_challenge_signed_by_a_foreign_key_is_not_answered() {
 }
 
 /// A genuine token edited after issue no longer verifies and is refused,
-/// whichever claim was edited. Red today: the edited token is printed.
+/// whichever claim was edited.
 #[test]
-#[ignore = "RED(peer-token-signature-verified): a token edited after issue is printed as the login"]
 fn a_token_edited_after_issue_is_refused() {
     for (claim, value) in [
         ("perms", json!(["admin"])),
@@ -217,9 +212,8 @@ fn an_untouched_login_prints_a_token_the_server_signed() {
 }
 
 /// Trust on first use: the command asks the peer who it is (`GET /server`)
-/// before it posts a login. Red today: login never asks `/server`.
+/// before it posts a login.
 #[test]
-#[ignore = "RED(peer-pinned-before-login): login posts to a peer it never asked for its identity"]
 fn the_peer_is_pinned_before_the_login_is_posted() {
     let (_server, proxy, a, id) = rig();
     accepted(&login(&a, &id, &proxy.url), "an honest login");
