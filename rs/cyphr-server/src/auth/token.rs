@@ -159,6 +159,8 @@ impl ServerIdentity {
     ///
     /// Returns `None` if coz rejects the payload or this identity's key
     /// (mirrors [`ServerIdentity::sign`]).
+    // As `issue`: one argument per signed claim.
+    #[allow(clippy::too_many_arguments)]
     pub fn issue_login_token(
         &self,
         pg: &PrincipalGenesis,
@@ -201,6 +203,8 @@ impl ServerIdentity {
         self.issue(pg, TEST_AUDIENCE, None, perms, now, ttl_secs, None)
     }
 
+    // Each argument is a distinct signed claim of the token; a parameter
+    // struct would only rename them.
     #[allow(clippy::too_many_arguments)]
     fn issue(
         &self,
