@@ -242,12 +242,7 @@ async fn history(ks: &[Kp], steps: &[Step]) -> (Principal, Vec<Bundle>) {
     let bundles = p
         .commits()
         .skip(1)
-        .map(|c| {
-            WireBundle::of_commit(c)
-                .expect("wire")
-                .decode()
-                .expect("decode")
-        })
+        .map(|c| WireBundle::of_commit(c).decode().expect("decode"))
         .collect();
     (p, bundles)
 }

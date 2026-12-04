@@ -586,7 +586,7 @@ pub async fn key_commit_by(
         .finalize_with_software(&s.software_signer().expect("signer"), now, "cyphr.me")
         .await
         .expect("finalizes");
-    WireBundle::of_commit(p.commits().last().expect("a commit")).expect("bundle")
+    WireBundle::of_commit(p.commits().last().expect("a commit"))
 }
 
 /// `eve`'s self-signed naked revoke (SPEC 6.4) as of `rvk`: `{pay, sig, keys}`.

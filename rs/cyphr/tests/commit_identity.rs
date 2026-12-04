@@ -129,7 +129,7 @@ async fn honest(base: &Principal, k: &Kp, ops: &[Option<usize>]) -> WireBundle {
         .finalize_with_software(&signer(k), T + 11, AUTHORITY)
         .await
         .expect("commit");
-    WireBundle::of_commit(p.commit_at(1).expect("commit")).expect("bundle")
+    WireBundle::of_commit(p.commit_at(1).expect("commit"))
 }
 
 /// What a holder reports for an admitted commit: its TR and PR.
@@ -417,7 +417,7 @@ async fn one_signed_genesis_admits_exactly_one_grouping() {
         p.commit_genesis(&signer(&k), &others, T, AUTHORITY)
             .await
             .expect("genesis");
-        let wire = WireBundle::of_commit(p.commit_at(0).expect("genesis commit")).expect("bundle");
+        let wire = WireBundle::of_commit(p.commit_at(0).expect("genesis commit"));
         let mut admitted = 0;
         for g in groupings(&wire) {
             let mut fresh = Principal::implicit(key_of(&k)).await.expect("open");

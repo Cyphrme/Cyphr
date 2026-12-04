@@ -1250,10 +1250,8 @@ mod tests {
         }
 
         let czd = Czd::from_bytes(vec![czd_byte; 32]);
-        let raw = coz::CozJson {
-            pay: serde_json::to_value(&pay).unwrap(),
-            sig: vec![0; 64],
-        };
+        let raw = crate::parsed_coz::SignedCoz::new(&serde_json::to_vec(&pay).unwrap(), &[0; 64])
+            .unwrap();
         let cz = ParsedCoz::from_pay(&pay, czd, HashAlg::Sha256, raw).unwrap();
         VerifiedCoz::from_transaction_unsafe(cz, None)
     }

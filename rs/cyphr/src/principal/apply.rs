@@ -88,7 +88,8 @@ impl<S: eml::Storage> Principal<S> {
         cozies.push(scope.create_principal(signer, now, authority).await?);
         let commit = scope.finalize_with_signer(signer, now, authority).await?;
         let closing = commit.commit_tx().0.first().ok_or(Error::MissingCommit)?;
-        let closing = serde_json::to_value(closing.raw()).map_err(|_| Error::MalformedPayload)?;
+        let closing = serde_json::from_str(closing.raw().wire().get())
+            .map_err(|_| Error::MalformedPayload)?;
         cozies.push(closing);
         Ok(cozies)
     }
@@ -135,10 +136,13 @@ impl<S: eml::Storage> Principal<S> {
             czd: coz::Czd::from_bytes(vec![byte; 32]),
             hash_alg: HashAlg::Sha256,
             arrow: None,
-            raw: coz::CozJson {
-                pay: serde_json::json!({ "typ": "cyphr.me/test", "alg": "ES256", "now": now }),
-                sig: vec![0; 64],
-            },
+            raw: crate::parsed_coz::SignedCoz::new(
+                serde_json::json!({ "typ": "cyphr.me/test", "alg": "ES256", "now": now })
+                    .to_string()
+                    .as_bytes(),
+                &[0; 64],
+            )
+            .expect("signed coz"),
         };
         let mut cozies = Vec::new();
         for (i, key) in std::iter::once(genesis).chain(others).enumerate() {

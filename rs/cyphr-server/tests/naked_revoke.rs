@@ -1309,8 +1309,7 @@ async fn poison_genesis_push_body(
         .await
         .expect("the honest genesis commits before the key entry is swapped");
     let mut bundle =
-        cyphr::replay::WireBundle::of_commit(principal.commits().last().expect("genesis"))
-            .expect("bundle");
+        cyphr::replay::WireBundle::of_commit(principal.commits().last().expect("genesis"));
 
     // The POISONED key entry: declared thumbprint = the victim's V, but the
     // public key is the attacker's own (whose private key signs the revoke).

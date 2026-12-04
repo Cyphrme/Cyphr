@@ -353,9 +353,9 @@ async fn forged_action_spliced_before_delete_commit_leaves_pr() {
     let mut scope = honest_replay.begin_commit();
     for vc in &cozies {
         let raw = vc.raw();
-        let bytes = serde_json::to_vec(&raw.pay).expect("serialize pay");
+        let bytes = raw.pay_json().to_vec();
         scope
-            .verify_and_apply(&bytes, &raw.sig, vc.czd().clone(), None)
+            .verify_and_apply(&bytes, raw.sig(), vc.czd().clone(), None)
             .expect("coz applies");
     }
     scope.finalize().await.expect("honest replay finalizes");
@@ -386,9 +386,9 @@ async fn forged_action_spliced_before_delete_commit_leaves_pr() {
     let mut scope = p.begin_commit();
     for vc in &cozies {
         let raw = vc.raw();
-        let bytes = serde_json::to_vec(&raw.pay).expect("serialize pay");
+        let bytes = raw.pay_json().to_vec();
         scope
-            .verify_and_apply(&bytes, &raw.sig, vc.czd().clone(), None)
+            .verify_and_apply(&bytes, raw.sig(), vc.czd().clone(), None)
             .expect("coz applies");
     }
     scope.finalize().await.expect("the replay finalizes");

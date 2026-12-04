@@ -469,10 +469,7 @@ impl PrincipalState {
         }
 
         // Construct CozJson for storage
-        let raw = coz::CozJson {
-            pay: pay_value,
-            sig: sig.to_vec(),
-        };
+        let raw = crate::parsed_coz::SignedCoz::new(pay_json, sig)?;
         Ok(Some(Action::new(
             typ,
             signer_tmb,

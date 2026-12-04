@@ -401,8 +401,7 @@ async fn data_commit(
         .finalize_with_software(&g.software_signer().expect("signer"), now + 1, "cyphr.me")
         .await
         .expect("commit finalizes");
-    let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("a commit"))
-        .expect("bundle");
+    let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("a commit"));
     (wire_action, bundle)
 }
 
@@ -1987,8 +1986,7 @@ async fn data_commit_by(
         .finalize_with_software(&signer_of(signer), now + 1, "cyphr.me")
         .await
         .expect("commit finalizes");
-    let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("a commit"))
-        .expect("bundle");
+    let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("a commit"));
     (wire_action, bundle)
 }
 
@@ -2040,8 +2038,7 @@ async fn owner_delete_promotes_over_thief_data_chain() {
         NOW + 12,
     )
     .await;
-    let del = cyphr::replay::WireBundle::of_commit(owner.commits().last().expect("a commit"))
-        .expect("bundle");
+    let del = cyphr::replay::WireBundle::of_commit(owner.commits().last().expect("a commit"));
     let (status, body) = post_json(app.clone(), "/push", common::push_body(&id, &del)).await;
     assert_eq!(status, StatusCode::CREATED, "the delete promotes: {body:?}");
     let (status, tip) = tokio::time::timeout(
@@ -2104,8 +2101,7 @@ async fn fresh_client_replays_after_thief_data_promotion() {
         NOW + 12,
     )
     .await;
-    let del = cyphr::replay::WireBundle::of_commit(owner.commits().last().expect("a commit"))
-        .expect("bundle");
+    let del = cyphr::replay::WireBundle::of_commit(owner.commits().last().expect("a commit"));
     let (status, body) = post_json(app.clone(), "/push", common::push_body(&id, &del)).await;
     assert_eq!(status, StatusCode::CREATED, "the delete promotes: {body:?}");
 

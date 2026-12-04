@@ -74,10 +74,8 @@ fn core_is_kind(typ: &str) -> bool {
 }
 
 fn parses(pay: &coz::Pay) -> bool {
-    let raw = coz::CozJson {
-        pay: serde_json::to_value(pay).expect("pay"),
-        sig: vec![0; 64],
-    };
+    let raw = cyphr::parsed_coz::SignedCoz::new(&serde_json::to_vec(pay).expect("pay"), &[0; 64])
+        .expect("signed coz");
     cyphr::parsed_coz::ParsedCoz::from_pay(
         pay,
         coz::Czd::from_bytes(vec![0; 32]),
@@ -384,7 +382,7 @@ fn signed(g: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
 /// The wire bundle of commit `i` of `p` (SPEC 4.6.2): a genesis commit's
 /// `key/create`s name the genesis in its `keys` (SPEC 5.1).
 fn wire_blobs(p: &cyphr::Principal, i: usize) -> WireBundle {
-    WireBundle::of_commit(p.commits().nth(i).expect("commit")).expect("bundle")
+    WireBundle::of_commit(p.commits().nth(i).expect("commit"))
 }
 
 /// The single-key principal on `g` after its genesis commit at `now` (SPEC

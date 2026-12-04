@@ -37,11 +37,7 @@ async fn chain() -> (MemoryStorage, MemoryStorage, Vec<Bundle>, Key) {
         .expect("open");
     let mut bundles = Vec::new();
     let stored = |vc: &cyphr::parsed_coz::VerifiedCoz| {
-        StoredCoz::new(
-            &serde_json::to_vec(&vc.raw().pay).expect("pay"),
-            vc.raw().sig.clone(),
-        )
-        .expect("stored coz")
+        StoredCoz::new(vc.raw().pay_json(), vc.raw().sig().to_vec()).expect("stored coz")
     };
     let bundle_of = |p: &Principal<MemoryStorage>, keys: Vec<Key>| {
         let commit = p.commits().last().expect("a commit");

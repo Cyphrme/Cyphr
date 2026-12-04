@@ -68,7 +68,7 @@ async fn principal_of_four() -> Principal {
 }
 
 fn bundle(p: &Principal, i: usize) -> WireBundle {
-    WireBundle::of_commit(p.commit_at(i).expect("commit")).expect("bundle")
+    WireBundle::of_commit(p.commit_at(i).expect("commit"))
 }
 
 fn tr(p: &Principal, i: usize) -> Vec<u8> {

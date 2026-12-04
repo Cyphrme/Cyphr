@@ -362,18 +362,18 @@ async fn opaque_signer_finalizes_commit_with_legacy_bytes() {
         let raw = coz.raw();
         // Independent verification: the commit coz verifies under the
         // signer's public key, and names the signer's thumbprint and alg.
-        let pay_vec = serde_json::to_vec(&raw.pay).expect("pay");
+        let pay_vec = raw.pay_json().to_vec();
         assert_eq!(
-            coz::verify_json(&pay_vec, &raw.sig, signer.alg(), signer.pub_key()),
+            coz::verify_json(&pay_vec, raw.sig(), signer.alg(), signer.pub_key()),
             Some(true),
             "{name}: commit coz must verify under the signer's key"
         );
-        assert_eq!(raw.pay["tmb"], signer.tmb().to_b64(), "{name}: tmb");
-        assert_eq!(raw.pay["alg"], signer.alg(), "{name}: alg");
+        assert_eq!(raw.pay()["tmb"], signer.tmb().to_b64(), "{name}: tmb");
+        assert_eq!(raw.pay()["alg"], signer.alg(), "{name}: alg");
         // Golden: byte-identical to the pre-seam path.
         assert_eq!(&coz.czd().to_b64(), want_czd, "{name}: commit czd drifted");
         assert_eq!(
-            &B64::encode_string(&raw.sig),
+            &B64::encode_string(raw.sig()),
             want_sig,
             "{name}: commit sig drifted"
         );
@@ -469,7 +469,7 @@ async fn not_send_suspending_signer_finalizes_exactly_once() {
     let commit = finalize(scope, &signer).expect("finalize through !Send signer");
 
     assert_eq!(calls.get(), 1, "one signature per commit");
-    let pay_vec = serde_json::to_vec(&commit.commit_tx().0[0].coz().raw().pay).expect("pay");
+    let pay_vec = commit.commit_tx().0[0].coz().raw().pay_json().to_vec();
     let want = coz::canonical_hash_for_alg(&pay_vec, "ES256", None).expect("cad");
     assert_eq!(
         seen_cad.borrow().as_deref(),

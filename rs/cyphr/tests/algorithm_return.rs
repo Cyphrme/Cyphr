@@ -149,10 +149,7 @@ async fn first_disagreement(with_data: bool, copy: Copy) -> Option<(usize, Strin
                 .await
                 .expect("the holder records the action");
         }
-        let bundle = WireBundle::of_commit(commit)
-            .expect("wire")
-            .decode()
-            .expect("decode");
+        let bundle = WireBundle::of_commit(commit).decode().expect("decode");
         let replayed = cyphr::replay::replay_bundle(&mut cold, &bundle).await;
         let want = format!("{:?}", commit.pr());
         match replayed {

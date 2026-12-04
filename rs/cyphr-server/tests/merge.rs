@@ -188,7 +188,7 @@ impl Peer {
             .commits()
             .last()
             .expect("a commit after finalize");
-        Ok(WireBundle::of_commit(commit).expect("bundle"))
+        Ok(WireBundle::of_commit(commit))
     }
 
     /// A copy that continues this peer's chain, for authoring a commit the

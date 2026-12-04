@@ -784,8 +784,8 @@ async fn add_key_commit(p: &mut Principal, signer: &Kp, new: &Kp, now: i64) -> V
         .map(|vc| {
             let raw = vc.raw();
             (
-                serde_json::to_vec(&raw.pay).expect("pay"),
-                raw.sig.clone(),
+                raw.pay_json().to_vec(),
+                raw.sig().to_vec(),
                 vc.czd().clone(),
             )
         })

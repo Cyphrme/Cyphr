@@ -80,10 +80,7 @@ pub struct CommitEntry {
     pub pr: String,
 }
 
-/// A coz held as the JSON text received. The signature covers the pay's
-/// bytes as written, so a line never parses a coz into a value and writes
-/// it back.
-pub type RawCoz = Box<serde_json::value::RawValue>;
+pub use cyphr::replay::RawCoz;
 
 /// The one bundle-line format version this build reads and writes. Version
 /// 2 nests `txs` by transaction (SPEC 4.6.2) and carries data actions in

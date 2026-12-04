@@ -39,15 +39,12 @@ fn make_test_key(id: u8) -> Key {
 /// Create a dummy CozJson for test cozies.
 /// The payload content doesn't need to match the ParsedCoz kind
 /// since tests bypass signature verification.
-fn dummy_coz_json() -> coz::CozJson {
-    coz::CozJson {
-        pay: serde_json::json!({
-            "typ": "cyphr.me/test",
-            "alg": "ES256",
-            "now": 1000
-        }),
-        sig: vec![0; 64],
-    }
+fn dummy_coz_json() -> crate::parsed_coz::SignedCoz {
+    crate::parsed_coz::SignedCoz::new(
+        br#"{"typ":"cyphr.me/test","alg":"ES256","now":1000}"#,
+        &[0; 64],
+    )
+    .expect("signed coz")
 }
 
 fn make_test_action(signer: &Thumbprint) -> Action {
@@ -61,10 +58,8 @@ fn make_test_action(signer: &Thumbprint) -> Action {
         .msg("Test action")
         .build();
 
-    let raw = coz::CozJson {
-        pay: serde_json::to_value(&pay).unwrap(),
-        sig: vec![0; 64],
-    };
+    let raw =
+        crate::parsed_coz::SignedCoz::new(&serde_json::to_vec(&pay).unwrap(), &[0; 64]).unwrap();
     let czd = Czd::from_bytes(vec![0xCC; 32]);
 
     Action::from_pay(&pay, czd, raw).unwrap()

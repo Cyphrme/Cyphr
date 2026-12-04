@@ -339,7 +339,9 @@ pub struct WireBundle {
     pub keys: Vec<KeyEntry>,
 }
 
-type RawCoz = Box<serde_json::value::RawValue>;
+/// A coz held as the JSON text received: the signature covers the pay's
+/// bytes as written, so a coz is never parsed into a value and written back.
+pub type RawCoz = Box<serde_json::value::RawValue>;
 
 /// The JSON shape of [`WireBundle`]. A coz is kept as the text received,
 /// so its pay's member order and spelling survive the decode.
@@ -450,23 +452,24 @@ impl WireBundle {
 
     /// The bundle of a finalized commit: its transactions as signed, the
     /// commit transaction last, and the keys they introduce.
-    ///
-    /// # Errors
-    ///
-    /// A coz that does not serialize (never, for a verified coz).
-    pub fn of_commit(commit: &crate::commit::Commit) -> Result<Self, serde_json::Error> {
-        Ok(Self {
+    #[must_use]
+    pub fn of_commit(commit: &crate::commit::Commit) -> Self {
+        Self {
             actions: Vec::new(),
             txs: commit
                 .transactions()
-                .map(|tx| tx.0.iter().map(|c| serde_json::to_vec(c.raw())).collect())
-                .collect::<Result<_, _>>()?,
+                .map(|tx| {
+                    tx.0.iter()
+                        .map(|c| c.raw().wire().get().as_bytes().to_vec())
+                        .collect()
+                })
+                .collect(),
             keys: commit
                 .iter_all_cozies()
                 .filter_map(|c| c.new_key())
                 .map(KeyEntry::of)
                 .collect(),
-        })
+        }
     }
 
     /// Whether the bundle carries no coz.
@@ -596,7 +599,7 @@ pub(crate) fn one_typ(tx: &[ShapeCoz<'_>]) -> Result<(), Error> {
 impl<'a> ShapeCoz<'a> {
     pub(crate) fn of_verified(vt: &'a crate::parsed_coz::VerifiedCoz) -> Self {
         Self {
-            typ: vt.raw().pay.get("typ").and_then(Value::as_str),
+            typ: vt.raw().pay().get("typ").and_then(Value::as_str),
             arrow: vt.arrow().is_some(),
         }
     }

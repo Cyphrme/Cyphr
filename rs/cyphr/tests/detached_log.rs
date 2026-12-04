@@ -71,11 +71,7 @@ async fn commit(
         .map(|tx| {
             tx.0.iter()
                 .map(|vc| {
-                    StoredCoz::new(
-                        &serde_json::to_vec(&vc.raw().pay).expect("pay"),
-                        vc.raw().sig.clone(),
-                    )
-                    .expect("coz")
+                    StoredCoz::new(vc.raw().pay_json(), vc.raw().sig().to_vec()).expect("coz")
                 })
                 .collect()
         })

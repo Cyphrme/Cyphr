@@ -24,6 +24,10 @@ struct Chain {
     g: WireBundle,
     /// One commit of two nonces whose pays do not survive a re-serialization.
     commit: WireBundle,
+    /// The same commit as the live principal exports it.
+    exported: WireBundle,
+    /// The pay texts that were signed.
+    pays: Vec<String>,
 }
 
 async fn chain() -> Chain {
@@ -73,32 +77,21 @@ async fn chain() -> Chain {
         id,
         genesis: Genesis::Disclosed(vec![golden.key().expect("golden"), key_a]),
         g,
-        commit: restore_pay_text(
-            test_fixtures::bundle::last_commit_bundle(&p).expect("bundle"),
-            &pays,
-        ),
+        commit: test_fixtures::bundle::last_commit_bundle(&p).expect("bundle"),
+        exported: cyphr_storage::export_commits(&p)
+            .expect("export")
+            .pop()
+            .expect("the commit line")
+            .bundle(),
+        pays,
     }
 }
 
-/// A bundle built from a principal holds each pay re-serialized from a
-/// parsed value; put back the text that was signed.
-fn restore_pay_text(bundle: WireBundle, pays: &[String]) -> WireBundle {
-    let mut bundle = bundle;
-    for tx in &mut bundle.txs {
-        for coz in tx.iter_mut() {
-            let mut text = String::from_utf8(coz.clone()).expect("utf8");
-            for pay in pays {
-                let value: serde_json::Value = serde_json::from_str(pay).expect("pay json");
-                text = text.replace(&value.to_string(), pay);
-            }
-            *coz = text.into_bytes();
-        }
-    }
-    bundle
-}
-
-/// Catches: replay that re-serializes a stored pay from a parsed value, so a
-/// pay admitted as received no longer verifies when the principal is
+/// Catches: any path that re-serializes a pay from a parsed value, so the
+/// bytes it emits are not the bytes that were signed. The live principal
+/// applied pays spelled `1e2` and `\u003c`; the commit it serves
+/// (`WireBundle::of_commit`) and exports must carry those texts, and a
+/// pay admitted as received must still verify when the principal is
 /// replayed from the blobs.
 #[tokio::test]
 async fn a_pay_that_does_not_round_trip_through_json_replays_from_the_blobs() {
@@ -112,6 +105,16 @@ async fn a_pay_that_does_not_round_trip_through_json_replays_from_the_blobs() {
         text.contains("1e2") && text.contains("\\u003c"),
         "premise: the commit holds pays that do not round-trip: {text}"
     );
+    for pay in &c.pays {
+        for (what, bundle) in [("served", &c.commit), ("exported", &c.exported)] {
+            assert!(
+                bundle
+                    .cozies()
+                    .any(|b| String::from_utf8_lossy(b).contains(pay.as_str())),
+                "the {what} commit lost the signed text of a pay: {pay}"
+            );
+        }
+    }
     let e = Engine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     for (what, bundle) in [("genesis", &c.g), ("commit", &c.commit)] {
         let pushed = e

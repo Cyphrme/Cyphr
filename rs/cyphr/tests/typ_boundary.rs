@@ -14,11 +14,8 @@ const TEST_ID: &str = "xrYMu87EXes58PnEACcDW1t0jF2ez4FCN-njTF0MHNo";
 
 /// A `CozJson` around `pay` with a placeholder signature; `from_pay` does not
 /// verify it.
-fn to_raw(pay: &Pay) -> coz::CozJson {
-    coz::CozJson {
-        pay: serde_json::to_value(pay).unwrap(),
-        sig: vec![0; 64],
-    }
+fn to_raw(pay: &Pay) -> cyphr::parsed_coz::SignedCoz {
+    cyphr::parsed_coz::SignedCoz::new(&serde_json::to_vec(pay).unwrap(), &[0; 64]).unwrap()
 }
 
 /// `CozHeader::parse` rejects a coz missing `typ`, `tmb` or `now`, and a

@@ -376,7 +376,7 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
         .expect("commit should finalize");
 
     let commit = principal.commits().last().expect("the new commit");
-    cyphr::replay::WireBundle::of_commit(commit).expect("the new commit's bundle")
+    cyphr::replay::WireBundle::of_commit(commit)
 }
 
 /// Bootstrap a principal with two active keys (`golden` + `revoked_key`)

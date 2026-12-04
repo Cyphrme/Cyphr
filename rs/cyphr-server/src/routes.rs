@@ -664,8 +664,7 @@ pub async fn proof(
     };
     let (claim, bundle) = match asked {
         ProofClaim::Member(index) => {
-            let bundle = cyphr::replay::WireBundle::of_commit(held(index)?)
-                .map_err(|e| AppError::internal(format!("commit {index} not encoded: {e}")))?;
+            let bundle = cyphr::replay::WireBundle::of_commit(held(index)?);
             (
                 cyphr::proof::Claim::Member {
                     index,

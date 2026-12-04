@@ -94,7 +94,7 @@ async fn tip_root_and_proof_answers_have_the_shapes_and_verify() {
         serde_json::from_value(body["payload"]["bundle"].clone()).expect("a bundle");
     assert_eq!(
         bundle,
-        WireBundle::of_commit(p.commit_at(1).expect("commit")).expect("bundle"),
+        WireBundle::of_commit(p.commit_at(1).expect("commit")),
         "the bundle served is the commit's own"
     );
     let claim = Claim::Member {

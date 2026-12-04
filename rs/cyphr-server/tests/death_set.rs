@@ -198,8 +198,7 @@ async fn genesis_push(
         p.commit_genesis(&signer_of(g), &[key_of(t)], *NOW, "cyphr.me")
             .await
             .expect("genesis commit");
-        let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("genesis"))
-            .expect("bundle");
+        let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("genesis"));
         let pid = test_fixtures::bundle::genesis_id(&bundle).expect("PG");
         return (common::push_body(&pid, &bundle), pid, p);
     }

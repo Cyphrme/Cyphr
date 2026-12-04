@@ -583,8 +583,7 @@ async fn create_key(p: &mut cyphr::Principal, by: &Signer, new: &Signer, now: i6
 fn push_body(p: &cyphr::Principal, i: usize, id: &str) -> serde_json::Value {
     let commit = p.commits().nth(i).expect("commit");
     let mut body =
-        serde_json::to_value(cyphr::replay::WireBundle::of_commit(commit).expect("bundle"))
-            .expect("bundle json");
+        serde_json::to_value(cyphr::replay::WireBundle::of_commit(commit)).expect("bundle json");
     body["principal_id"] = id.into();
     body
 }
@@ -809,7 +808,7 @@ async fn harness_oracle_refuses_an_error_verdict_that_is_not_the_forks() {
     let id = format!("SHA-512:{}", k.tmb.to_b64());
     let pr = Principal(id.clone());
     let bundle = |p: &cyphr::Principal| {
-        cyphr::replay::WireBundle::of_commit(p.commits().last().expect("commit")).expect("bundle")
+        cyphr::replay::WireBundle::of_commit(p.commits().last().expect("commit"))
     };
     let line = async |over: usize, n: i64, now: i64| {
         let mut p = states[over].fork().await.expect("fork");

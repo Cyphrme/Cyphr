@@ -125,7 +125,7 @@ async fn fresh_client_replays_a_chain_holding_a_ds_create() {
         .finalize_with_software(&g.software_signer().expect("signer"), T + 2, "cyphr.me")
         .await
         .expect("commit finalizes");
-    let bundle = WireBundle::of_commit(p.commits().last().expect("a commit")).expect("bundle");
+    let bundle = WireBundle::of_commit(p.commits().last().expect("a commit"));
     let (s, b) = post_json(app.clone(), "/push", common::push_body(&id, &bundle)).await;
     assert_eq!(s, StatusCode::CREATED, "ds/create push: {b:?}");
 
@@ -266,7 +266,7 @@ async fn action_only_push_of_recorded_actions_stores_nothing() {
         .finalize_with_software(&g.software_signer().expect("signer"), T + 2, "cyphr.me")
         .await
         .expect("commit finalizes");
-    let bundle = WireBundle::of_commit(p.commits().last().expect("a commit")).expect("bundle");
+    let bundle = WireBundle::of_commit(p.commits().last().expect("a commit"));
     let (s, b) = post_json(app.clone(), "/push", common::push_body(&id, &bundle)).await;
     assert_eq!(s, StatusCode::CREATED, "ds/create push: {b:?}");
 

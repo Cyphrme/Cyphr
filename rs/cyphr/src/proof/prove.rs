@@ -238,7 +238,7 @@ impl<S: eml::Storage> Principal<S> {
                         .collect()
                 })
                 .collect::<Result<_, _>>()?,
-            coz: serde_json::to_vec(closing.raw()).map_err(|e| unprovable(e.to_string()))?,
+            coz: closing.raw().wire().get().as_bytes().to_vec(),
             fwd,
             cells: self.cells_of(s - 1)?,
         })
@@ -264,8 +264,7 @@ impl<S: eml::Storage> Principal<S> {
                 }
                 let commit = self.held(index)?;
                 let txs = if commit.tr().0.get(alg).is_some() {
-                    let bundle = crate::replay::WireBundle::of_commit(commit)
-                        .map_err(|e| unprovable(e.to_string()))?;
+                    let bundle = crate::replay::WireBundle::of_commit(commit);
                     Some(bundle.txs)
                 } else {
                     None

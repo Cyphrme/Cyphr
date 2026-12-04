@@ -115,7 +115,7 @@ fn pay(typ: &str, signer: &Kp, id: Option<&Kp>, now: i64) -> serde_json::Value {
 }
 
 fn bundle_at(p: &cyphr::Principal, i: usize) -> WireBundle {
-    WireBundle::of_commit(p.commits().nth(i).expect("commit")).expect("bundle")
+    WireBundle::of_commit(p.commits().nth(i).expect("commit"))
 }
 
 /// `k`'s self-signed naked revoke (SPEC 6.4).

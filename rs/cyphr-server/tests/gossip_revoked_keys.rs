@@ -41,7 +41,7 @@ async fn key_delete_by(p: &mut cyphr::Principal, signer: &str, name: &str, now: 
         .finalize_with_software(&s.software_signer().expect("signer"), now, "cyphr.me")
         .await
         .expect("finalizes");
-    WireBundle::of_commit(p.commits().last().expect("a commit")).expect("bundle")
+    WireBundle::of_commit(p.commits().last().expect("a commit"))
 }
 
 /// `name`'s self-signed naked revoke as of `rvk`: `{pay, sig, keys}`.

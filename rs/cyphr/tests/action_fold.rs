@@ -132,7 +132,7 @@ async fn genesis(g: &K, a: &K) -> Principal {
 async fn rebuilt(g: &K, p: &Principal, held: &[&Act]) -> Principal {
     let mut r = Principal::implicit(key(g)).await.expect("implicit");
     for c in p.commits() {
-        let bundle = WireBundle::of_commit(c).expect("bundle");
+        let bundle = WireBundle::of_commit(c);
         replay_held(&mut r, &bundle.decode().expect("decode"))
             .await
             .expect("commit replays");
@@ -405,7 +405,7 @@ fn counts(applied: &[(usize, bool, i64)], i: usize, now: i64) -> bool {
 async fn replayed(keys: &[K], p: &Principal, n: usize, held: &[(usize, i64, Act)]) -> Principal {
     let mut r = Principal::implicit(key(&keys[0])).await.expect("implicit");
     for c in p.commits().take(n) {
-        let bundle = WireBundle::of_commit(c).expect("bundle");
+        let bundle = WireBundle::of_commit(c);
         replay_held(&mut r, &bundle.decode().expect("decode"))
             .await
             .expect("commit replays");
@@ -480,7 +480,7 @@ proptest! {
                     }
                     pending = waiting;
                     let Some(c) = commits.next() else { break };
-                    let bundle = WireBundle::of_commit(c).expect("bundle");
+                    let bundle = WireBundle::of_commit(c);
                     replay_held(&mut live, &bundle.decode().expect("decode"))
                         .await
                         .expect("commit replays");

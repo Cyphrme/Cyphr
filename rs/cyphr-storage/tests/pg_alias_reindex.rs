@@ -85,7 +85,7 @@ async fn commit_key_create(p: &mut cyphr::Principal, signer: &Kp, added: &Kp, no
 /// The wire bundle of commit `i` of `p` (SPEC 4.6.2): its keys travel in
 /// the bundle's `keys`.
 fn blobs(p: &cyphr::Principal, i: usize) -> cyphr::replay::WireBundle {
-    cyphr::replay::WireBundle::of_commit(p.commits().nth(i).expect("commit")).expect("bundle")
+    cyphr::replay::WireBundle::of_commit(p.commits().nth(i).expect("commit"))
 }
 
 /// A principal whose genesis commit (SPEC 5.1) creates `golden` and then
