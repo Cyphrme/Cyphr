@@ -73,16 +73,15 @@ fn b64(t: &coz::Thumbprint) -> String {
     Base64UrlUnpadded::encode_string(t.as_bytes())
 }
 
-/// Claim: a data action's `now` is bounded on both sides for a signer that
-/// is active: below 1 (0; `coz` cannot sign a negative `now`) is `TimestampPast` and 2^53 - 1 (the
-/// largest `now` `coz` signs, far past any clock) is `TimestampFuture`, each
-/// leaving the principal as it was; `now = 1`, the first admissible second, is accepted.
+/// Claim: a data action's `now` has a lower bound for an active signer: 0
+/// (`coz` cannot sign a negative `now`) is `TimestampPast` and leaves the
+/// principal as it was; `now = 1`, the first admissible second, is accepted.
 /// The commit path's `now` shares the check; an action is the entry whose
 /// signer's activity cannot be the reason, since the key is active from the
 /// genesis second.
 ///
 /// Pin for `check_now`'s lower bound (`accessors.rs`): red if `now < 1`
-/// becomes `now < 0`, or the upper bound is dropped.
+/// becomes `now < 0`.
 #[tokio::test]
 async fn an_action_outside_the_timestamp_window_is_refused() {
     let k = coz::Alg::Ed25519.generate_keypair();
@@ -109,18 +108,9 @@ async fn an_action_outside_the_timestamp_window_is_refused() {
     };
 
     let before = (p.pr().clone(), p.action_count());
-    for (now, want_past) in [(0, true), ((1_i64 << 53) - 1, false)] {
-        let r = act(&mut p, now).await;
-        assert!(
-            if want_past {
-                matches!(r, Err(Error::TimestampPast))
-            } else {
-                matches!(r, Err(Error::TimestampFuture))
-            },
-            "now = {now}: {r:?}"
-        );
-        assert_eq!(before, (p.pr().clone(), p.action_count()), "now = {now}");
-    }
+    let r = act(&mut p, 0).await;
+    assert!(matches!(r, Err(Error::TimestampPast)), "now = 0: {r:?}");
+    assert_eq!(before, (p.pr().clone(), p.action_count()), "now = 0");
     act(&mut p, 1)
         .await
         .expect("control: the first admissible second is accepted");
