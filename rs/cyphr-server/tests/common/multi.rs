@@ -67,7 +67,7 @@ impl Instance {
             state.identity().cloned(),
             state.config.signing_key_path.clone(),
         ) {
-            let sp = cyphr_server::auth::principal::ServerPrincipal::bootstrap(
+            let sp = cyphr_server::auth::principal::ServerPrincipal::create(
                 &state.engine,
                 id.clone(),
                 &key_path,

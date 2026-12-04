@@ -467,7 +467,8 @@ cyphr tx verify --identity "$PG"
 
 To publish it to a keyed server and have a second store verify it, start the
 server (`cyphr-server key generate --out ./signing-key.json`, then
-`cyphr-server serve --listen 127.0.0.1:8080 --data-dir ./srv --signing-key-path
+`cyphr-server init --data-dir ./srv --signing-key-path ./signing-key.json` to
+create its principal once, then `cyphr-server serve --listen 127.0.0.1:8080 --data-dir ./srv --signing-key-path
 ./signing-key.json --audience login.example.com`) and run, in an empty
 directory for the second store:
 

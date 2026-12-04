@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::common::{
     CliPrincipal, block_on, current_timestamp, generate_key, labelled_held, labelled_key,
     labelled_tmb, load_key_from_keystore, load_principal_from_engine, parse_store,
-    save_principal_to_engine,
+    parse_store_for_commit, save_principal_to_engine,
 };
 use crate::keystore::KeyBackend;
 use crate::net::Peer;
@@ -101,7 +101,8 @@ fn add(
     upgrade: bool,
 ) -> crate::Result<()> {
     let mut keystore = super::common::open_backend(cli)?;
-    let store = parse_store(cli)?;
+    // Only the first commit of an identity makes a store.
+    let store = parse_store_for_commit(cli, upgrade)?;
     let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
     // Refused before a key is generated or anything is signed.
     if principal.pg().is_none() && !upgrade {

@@ -126,8 +126,8 @@ async fn cli_walkthrough_runs_as_written() {
     assert_eq!(blocks.len(), 2, "the Walkthrough has two bash blocks");
     assert_eq!(
         servers.len(),
-        2,
-        "the Walkthrough names two server commands: {servers:?}"
+        3,
+        "the Walkthrough names three server commands: {servers:?}"
     );
 
     let root = tempfile::tempdir().expect("tempdir");
@@ -157,7 +157,8 @@ async fn cli_walkthrough_runs_as_written() {
     )
     .expect("server config");
     run(&work, &path, "server key generate", &servers[0]).await;
-    let mut serve = shell(&work, &path, &format!("exec {}", servers[1]));
+    run(&work, &path, "server init", &servers[1]).await;
+    let mut serve = shell(&work, &path, &format!("exec {}", servers[2]));
     test_fixtures::spawn::die_with_parent(serve.as_std_mut());
     let log = root.path().join("server.log");
     let _server = serve

@@ -44,8 +44,8 @@ use cyphr_storage::index::{Indexer, IndexerWrite};
 use serde_json::{Value, json};
 
 use super::common::{
-    CliStorageEngine, block_on, current_timestamp, labelled_held, labelled_key, parse_store,
-    raw_chain, store_path,
+    CliStorageEngine, block_on, current_timestamp, labelled_held, labelled_key,
+    parse_or_create_store, parse_store, raw_chain, store_path,
 };
 use crate::choices::Choices;
 use crate::keystore::KeyBackend;
@@ -1053,7 +1053,7 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
     warn_if_single_peer(&urls);
     let mut options = HttpOptions::new(Duration::from_secs(cli.peer_timeout_secs));
     options.allow_cleartext = cli.allow_cleartext;
-    let store = Arc::new(parse_store(cli)?);
+    let store = Arc::new(parse_or_create_store(cli)?);
     let verifier = CliStore::new(Arc::clone(&store));
     // Each URL is pinned first, as the principal it answers `/server` as:
     // a peer that cannot be pinned (keyless, unreachable, an identity that
@@ -1336,7 +1336,7 @@ pub fn import(
         BundleError::Malformed(why) => Error::InvalidArgument(format!("bundle file: {why}")),
     })?;
     let first = bundle.chains.first().and_then(|c| c.commits.first());
-    let store = Arc::new(parse_store(cli)?);
+    let store = Arc::new(parse_or_create_store(cli)?);
     let round = Round::open(cli, store, identity, anchor, DEFAULT_FRESHNESS_SECS, first)?;
     if bundle.principal_id != *round.identity {
         return Err(Error::InvalidArgument(format!(

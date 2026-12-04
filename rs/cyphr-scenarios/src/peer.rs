@@ -226,6 +226,27 @@ impl Peer {
             log: dir.path().join("server.log"),
             role,
         };
+        // The server's own principal is created once, explicitly; `serve`
+        // only finds it.
+        if matches!(role, Role::Attestor) {
+            let out = Command::new(&bins.server)
+                .arg("--config")
+                .arg(&launch.config)
+                .args(["init", "--data-dir"])
+                .arg(&data_dir)
+                .arg("--signing-key-path")
+                .arg(&launch.key)
+                .output()
+                .await
+                .map_err(io_err("running cyphr-server init"))?;
+            if !out.status.success() {
+                return Err(PeerError::Command {
+                    name: name.to_owned(),
+                    what: "init",
+                    reason: String::from_utf8_lossy(&out.stderr).into_owned(),
+                });
+            }
+        }
         let stdout = Arc::new(Mutex::new(Vec::new()));
         let (child, addr) = launch
             .spawn(bins, name, "127.0.0.1:0", &data_dir, &stdout)

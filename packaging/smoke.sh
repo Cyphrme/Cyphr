@@ -131,6 +131,10 @@ start_with_transport() {
   if [[ $1 == keyed ]]; then
     { printf 'signing_key_path = "%s"\naudience = "smoke.example"\n' "$tmp/signing-key.json"; cat "$tmp/t-$1.toml"; } >"$tmp/t-$1.new"
     mv "$tmp/t-$1.new" "$tmp/t-$1.toml"
+    # The server's own principal is created once, explicitly; `serve` only
+    # finds it.
+    "$bin" --config "$tmp/t-$1.toml" init >"$tmp/out-init-$1" 2>"$tmp/err-init-$1" \
+      || { echo "init failed:" >&2; cat "$tmp/err-init-$1" >&2; return 1; }
   fi
   "$bin" --config "$tmp/t-$1.toml" serve >"$tmp/out-t-$1" 2>"$tmp/err-t-$1" &
   pid=$!

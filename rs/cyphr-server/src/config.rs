@@ -81,9 +81,14 @@ pub enum Command {
         ops: OpsArgs,
     },
 
+    /// Create the server's own principal from its signing key, once
+    /// (offline: the server must be stopped). `serve` never creates it;
+    /// it refuses to start on a store where no principal holds the key.
+    Init(ServerKeyArgs),
+
     /// Rotate the server's signing key (offline: the server must be
     /// stopped).
-    RotateKey(RotateKeyArgs),
+    RotateKey(ServerKeyArgs),
 
     /// Manage invite tokens (admission policy `invite`).
     Invite {
@@ -137,17 +142,18 @@ pub struct OpsArgs {
     pub signing_key_path: Option<PathBuf>,
 }
 
-/// Arguments for the `rotate-key` subcommand.
+/// Arguments for the `init` and `rotate-key` subcommands.
 ///
 /// Overrides layer over the TOML file like [`ServeArgs`], so the command
 /// reads the same data directory and key file `serve` does.
 #[derive(Debug, clap::Args)]
-pub struct RotateKeyArgs {
+pub struct ServerKeyArgs {
     /// Data directory holding the server's chain.
     #[arg(long, env = "CYPHR_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
 
-    /// Path to the server's signing key file; replaced in place.
+    /// Path to the server's signing key file (`rotate-key` replaces it in
+    /// place).
     #[arg(long, env = "CYPHR_SIGNING_KEY_PATH")]
     pub signing_key_path: Option<PathBuf>,
 }
@@ -703,7 +709,7 @@ pub fn resolve_config(cli: &Cli) -> Result<ServerConfig, ConfigError> {
         .map_err(|e| ConfigError::Figment(Box::new(e)))?;
 
     // Layers 3-4: env → CLI (clap resolves CLI > env internally).
-    if let Command::RotateKey(ref args) = cli.command {
+    if let Command::RotateKey(ref args) | Command::Init(ref args) = cli.command {
         if let Some(ref data_dir) = args.data_dir {
             config.data_dir = data_dir.clone();
         }

@@ -537,16 +537,18 @@ pub async fn serve(config: config::ServerConfig) -> Result<(), Box<dyn std::erro
     // Heal any crash-window manifests the index missed before serving
     state.engine.rebuild_index_from_manifests().await?;
 
-    // On a keyed boot, establish (or load) the server's own principal so
-    // its genesis chain exists and is served like any other principal. The
-    // key path is retained so a later rotation can rewrite the key file;
-    // an identity is present exactly when a signing key path is configured.
+    // On a keyed boot, load the server's own principal (the one holding the
+    // key) so its chain is served like any other principal. It is created
+    // only by `cyphr-server init`; a store where no principal holds the key
+    // refuses to boot. The key path is retained so a later rotation can
+    // rewrite the key file; an identity is present exactly when a signing
+    // key path is configured.
     if let (Some(identity), Some(key_path)) = (
         state.identity().cloned(),
         state.config.signing_key_path.clone(),
     ) {
         let principal =
-            auth::principal::ServerPrincipal::bootstrap(&state.engine, identity, &key_path).await?;
+            auth::principal::ServerPrincipal::load(&state.engine, &identity, &key_path).await?;
         tracing::info!(pg = %principal.pg(), "server principal established");
         state.establish(Arc::new(principal))?;
     }
@@ -774,7 +776,7 @@ mod tests {
 
         // Attestor.
         let principal = Arc::new(
-            auth::principal::ServerPrincipal::bootstrap(&state.engine, identity.clone(), &key_path)
+            auth::principal::ServerPrincipal::create(&state.engine, identity.clone(), &key_path)
                 .await
                 .expect("bootstrap succeeds"),
         );

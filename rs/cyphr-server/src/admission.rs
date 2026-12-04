@@ -401,12 +401,21 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn hex_decode_32(s: &str) -> Option<[u8; 32]> {
-    if s.len() != 64 {
+    // Bytes, not `str` slices: a multi-byte character straddling a pair
+    // would panic a slice, and `from_str_radix` accepts a leading sign.
+    let bytes = s.as_bytes();
+    if bytes.len() != 64 {
         return None;
     }
+    let digit = |b: &u8| {
+        char::from(*b)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+    };
     let mut out = [0u8; 32];
-    for (i, slot) in out.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for (slot, [hi, lo]) in out.iter_mut().zip(pairs) {
+        *slot = (digit(hi)? << 4) | digit(lo)?;
     }
     Some(out)
 }
