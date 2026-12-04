@@ -343,4 +343,31 @@ mod tests {
             .is_err()
         );
     }
+
+    /// Backs: a server with no configured audience mints no token, so a
+    /// presented one is refused rather than checked against nothing.
+    /// Unit: the e2e suites always configure an audience.
+    #[tokio::test]
+    async fn check_push_admission_refuses_a_token_without_an_audience() {
+        let identity = test_identity();
+        let (state, _dir) = test_engine();
+        let token = identity
+            .issue_test_token(&pr(), vec![], 1_000, 300)
+            .expect("issue token");
+        let err = check_push_admission(
+            Some(&token),
+            Some(&identity),
+            None,
+            &state.engine,
+            &pr(),
+            1_100,
+            None,
+        )
+        .await
+        .expect_err("a token is refused when no audience is configured");
+        assert!(
+            err.to_string().contains("no configured audience"),
+            "the refusal names the missing audience: {err}"
+        );
+    }
 }
