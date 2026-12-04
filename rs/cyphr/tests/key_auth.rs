@@ -166,7 +166,7 @@ fn action(
     sign(
         signer,
         json!({"alg": alg_field, "now": now, "tmb": b64(claimed_tmb),
-               "typ": "cyphr.me/cyphr/data/x"}),
+               "typ": "cyphr.me/data/x"}),
     )
 }
 

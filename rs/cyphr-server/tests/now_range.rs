@@ -106,7 +106,7 @@ async fn now_outcomes(at: i64) -> (cyphr::error::Result<()>, cyphr::error::Resul
     let mut p = established(&g).await;
     let (pay, sig, czd) = sign(
         &g,
-        serde_json::json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/cyphr/data/x"}),
+        serde_json::json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/data/x"}),
     );
     let action = p
         .verify_and_record_action(&pay, &sig, czd)
@@ -173,7 +173,7 @@ async fn now_bound_range_ceiling_holds_for_a_runaway_clock() {
         p.set_clock(|| i64::MAX);
         let (pay, sig, czd) = sign(
             &g,
-            serde_json::json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/cyphr/data/x"}),
+            serde_json::json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/data/x"}),
         );
         p.verify_and_record_action(&pay, &sig, czd)
             .await

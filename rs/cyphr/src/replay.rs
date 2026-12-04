@@ -343,6 +343,21 @@ pub struct WireBundle {
 /// bytes as written, so a coz is never parsed into a value and written back.
 pub type RawCoz = Box<serde_json::value::RawValue>;
 
+/// SPEC 4.6.1 prohibits the label `tx` ("Use `txs`"); a decoder that
+/// ignored it would read a bundle meant to carry a transaction as empty.
+fn prohibited_tx<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "`tx` is a prohibited label; use `txs`",
+    ))
+}
+
+/// SPEC 4.6.1 prohibits the label `key` ("Use `keys`").
+fn prohibited_key<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "`key` is a prohibited label; use `keys`",
+    ))
+}
+
 /// The JSON shape of [`WireBundle`]. A coz is kept as the text received,
 /// so its pay's member order and spelling survive the decode.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -353,6 +368,12 @@ struct WireBundleJson {
     keys: Vec<KeyEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     actions: Vec<RawCoz>,
+    #[expect(dead_code, reason = "present only so decoding refuses the label")]
+    #[serde(default, skip_serializing, deserialize_with = "prohibited_tx")]
+    tx: (),
+    #[expect(dead_code, reason = "present only so decoding refuses the label")]
+    #[serde(default, skip_serializing, deserialize_with = "prohibited_key")]
+    key: (),
 }
 
 /// The wire form of a list of cozies held as bytes: each the SPEC 4.6.2
@@ -419,6 +440,8 @@ impl serde::Serialize for WireBundle {
                 .collect::<Result<_, _>>()?,
             keys: self.keys.clone(),
             actions: self.actions.iter().map(encode).collect::<Result<_, _>>()?,
+            tx: (),
+            key: (),
         }
         .serialize(serializer)
     }

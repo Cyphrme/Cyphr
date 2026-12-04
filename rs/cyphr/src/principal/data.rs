@@ -433,8 +433,9 @@ impl PrincipalState {
 
         // A transaction typ is applied through a commit. Recording it here
         // would put its czd in `included_czds`, and the real transaction
-        // would then be refused as COZ_REUSE.
-        if crate::parsed_coz::typ::is_transaction(&typ) {
+        // would then be refused as COZ_REUSE. An unlisted protocol-namespace
+        // typ is a protocol act this core does not implement, not opaque data.
+        if !crate::parsed_coz::typ::is_data_action(&typ) {
             return Err(Error::MalformedPayload);
         }
         self.check_now(now)?;

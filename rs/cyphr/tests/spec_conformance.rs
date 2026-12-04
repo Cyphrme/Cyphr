@@ -1628,7 +1628,7 @@ async fn s15_9_future_dated_message_is_rejected_by_default() {
         .await;
         let (pay, sig, czd) = sign(
             &g,
-            json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/cyphr/data/x"}),
+            json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/data/x"}),
         );
         let action = p
             .verify_and_record_action(&pay, &sig, czd)
@@ -1678,7 +1678,7 @@ async fn now_outcomes(at: i64) -> (cyphr::error::Result<()>, cyphr::error::Resul
     .await;
     let (pay, sig, czd) = sign(
         &g,
-        json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/cyphr/data/x"}),
+        json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/data/x"}),
     );
     let action = p
         .verify_and_record_action(&pay, &sig, czd)
@@ -1908,7 +1908,7 @@ async fn s11_2_dead_principal_accepts_no_transaction_or_action() {
     assert!(r.is_err(), "a dead principal took a key/create: {r:?}");
     let (pay, sig, czd) = sign(
         &g,
-        json!({"alg": g.alg, "now": T + 1, "tmb": b64(&g.tmb), "typ": "cyphr.me/cyphr/data/x"}),
+        json!({"alg": g.alg, "now": T + 1, "tmb": b64(&g.tmb), "typ": "cyphr.me/data/x"}),
     );
     let r = p.verify_and_record_action(&pay, &sig, czd).await;
     assert!(r.is_err(), "a dead principal took a data action: {r:?}");

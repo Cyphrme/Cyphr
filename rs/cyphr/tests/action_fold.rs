@@ -65,7 +65,7 @@ fn act(k: &K, now: i64) -> Act {
     let (pay, sig, czd) = sign(
         k,
         json!({"alg": k.kp.alg.name(), "now": now, "tmb": Base64UrlUnpadded::encode_string(k.tmb.as_bytes()),
-               "typ": "cyphr.me/cyphr/data/x"}),
+               "typ": "cyphr.me/data/x"}),
     );
     Act { pay, sig, czd }
 }
