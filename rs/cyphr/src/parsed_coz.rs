@@ -265,13 +265,13 @@ pub struct ParsedCoz {
     /// Per SPEC §4.4, the last coz in a commit contains `"arrow":<MR(pre, fwd, TMR)>`.
     pub(crate) arrow: Option<crate::multihash::MultihashDigest>,
     /// Raw Coz message for storage/export.
-    pub(crate) raw: coz::CozJson,
+    pub(crate) raw: SignedCoz,
 }
 
 impl ParsedCoz {
     /// Parse a coz from an already-verified Pay message.
     ///
-    /// The `pay` must already be parsed and verified. The `raw` CozJson
+    /// The `pay` must already be parsed and verified. The `raw` coz
     /// is stored for export/re-verification.
     ///
     /// Note: Prefer using `verify_coz` which ensures consistency.
@@ -283,7 +283,7 @@ impl ParsedCoz {
         pay: &Pay,
         czd: Czd,
         hash_alg: crate::state::HashAlg,
-        raw: coz::CozJson,
+        raw: SignedCoz,
     ) -> Result<Self> {
         let signer = pay.tmb.clone().ok_or(Error::MalformedPayload)?;
         let now = pay.now.ok_or(Error::MalformedPayload)?;
@@ -334,7 +334,7 @@ impl ParsedCoz {
     }
 
     /// Get the raw Coz message for storage/export.
-    pub fn raw(&self) -> &coz::CozJson {
+    pub fn raw(&self) -> &SignedCoz {
         &self.raw
     }
 
@@ -559,6 +559,80 @@ pub struct CozHeader {
     pub now: i64,
 }
 
+/// A coz as it was signed: the `pay` bytes exactly as received and the
+/// signature. Every emission of a coz (wire, proof, export, storage) writes
+/// these bytes, because the signature covers the pay as written; a parsed
+/// value of it, which loses number spelling and escapes, is only ever read.
+#[derive(Debug, Clone)]
+pub struct SignedCoz {
+    pay_json: Vec<u8>,
+    sig: Vec<u8>,
+    pay: serde_json::Value,
+    wire: Box<serde_json::value::RawValue>,
+}
+
+impl SignedCoz {
+    /// The coz of `pay_json`, kept as received, and `sig`.
+    ///
+    /// # Errors
+    ///
+    /// `MalformedPayload` when `pay_json` is not a JSON object.
+    pub fn new(pay_json: &[u8], sig: &[u8]) -> Result<Self> {
+        let pay: serde_json::Value =
+            serde_json::from_slice(pay_json).map_err(|_| Error::MalformedPayload)?;
+        if !pay.is_object() {
+            return Err(Error::MalformedPayload);
+        }
+        // Valid JSON is valid UTF-8, so the text below is the bytes given.
+        let text = std::str::from_utf8(pay_json).map_err(|_| Error::MalformedPayload)?;
+        let wire = serde_json::value::RawValue::from_string(format!(
+            r#"{{"pay":{text},"sig":"{}"}}"#,
+            Base64UrlUnpadded::encode_string(sig)
+        ))
+        .map_err(|_| Error::MalformedPayload)?;
+        Ok(Self {
+            pay_json: pay_json.to_vec(),
+            sig: sig.to_vec(),
+            pay,
+            wire,
+        })
+    }
+
+    /// The pay bytes as received, which the signature covers.
+    #[must_use]
+    pub fn pay_json(&self) -> &[u8] {
+        &self.pay_json
+    }
+
+    /// The signature bytes.
+    #[must_use]
+    pub fn sig(&self) -> &[u8] {
+        &self.sig
+    }
+
+    /// The pay parsed for reading its members; never a source of bytes.
+    #[must_use]
+    pub fn pay(&self) -> &serde_json::Value {
+        &self.pay
+    }
+
+    /// The coz in its wire form `{"pay": ..., "sig": "..."}`, the pay as
+    /// received.
+    #[must_use]
+    pub fn wire(&self) -> &serde_json::value::RawValue {
+        &self.wire
+    }
+}
+
+impl serde::Serialize for SignedCoz {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        self.wire.serialize(serializer)
+    }
+}
+
 /// Parse `pay_json` as JSON, refusing a repeated member name at any depth
 /// (the Coz README: "duplicate fields must result in an error"). A reader
 /// that keeps the last of two `typ` members would run a different coz than
@@ -566,83 +640,17 @@ pub struct CozHeader {
 ///
 /// # Errors
 ///
-/// - `MalformedPayload`: `pay_json` is not JSON
+/// - `MalformedPayload`: `pay_json` is not a JSON object
 /// - `DuplicatePayMember`: an object repeats a member name
 pub fn parse_pay(pay_json: &[u8]) -> Result<serde_json::Value> {
     let pay: serde_json::Value =
         serde_json::from_slice(pay_json).map_err(|_| Error::MalformedPayload)?;
-    // The text parsed as JSON, so the only way the scan can fail is a
-    // repeated member name.
-    serde_json::from_slice::<NoDuplicates>(pay_json).map_err(|_| Error::DuplicatePayMember)?;
-    Ok(pay)
-}
-
-/// A scan that fails on an object with a repeated member name and
-/// otherwise reads nothing.
-struct NoDuplicates;
-
-impl<'de> serde::Deserialize<'de> for NoDuplicates {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        deserializer.deserialize_any(NoDuplicatesVisitor)?;
-        Ok(Self)
-    }
-}
-
-struct NoDuplicatesVisitor;
-
-impl<'de> serde::de::Visitor<'de> for NoDuplicatesVisitor {
-    type Value = ();
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("JSON with no repeated member name")
-    }
-
-    fn visit_bool<E>(self, _: bool) -> std::result::Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_i64<E>(self, _: i64) -> std::result::Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_u64<E>(self, _: u64) -> std::result::Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_f64<E>(self, _: f64) -> std::result::Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_str<E>(self, _: &str) -> std::result::Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_unit<E>(self) -> std::result::Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(
-        self,
-        mut seq: A,
-    ) -> std::result::Result<(), A::Error> {
-        while seq.next_element::<NoDuplicates>()?.is_some() {}
-        Ok(())
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(
-        self,
-        mut map: A,
-    ) -> std::result::Result<(), A::Error> {
-        let mut seen = std::collections::HashSet::new();
-        while let Some(name) = map.next_key::<String>()? {
-            if !seen.insert(name) {
-                return Err(serde::de::Error::custom("duplicate member"));
-            }
-            map.next_value::<NoDuplicates>()?;
-        }
-        Ok(())
+    // The text parsed as JSON, so a failure of coz's scan is a repeated
+    // name, or an input that is no object (which no pay is).
+    match coz::check_unique_members(pay_json) {
+        Ok(()) => Ok(pay),
+        Err(coz::Error::DuplicateMember(_)) => Err(Error::DuplicatePayMember),
+        Err(_) => Err(Error::MalformedPayload),
     }
 }
 
@@ -818,13 +826,7 @@ pub fn verify_coz(
         return Err(Error::CzdMismatch);
     }
 
-    // Create the raw CozJson for storage
-    let pay_value: serde_json::Value =
-        serde_json::from_slice(pay_json).map_err(|_| Error::MalformedPayload)?;
-    let raw = coz::CozJson {
-        pay: pay_value,
-        sig: sig.to_vec(),
-    };
+    let raw = SignedCoz::new(pay_json, sig)?;
 
     // Derive hash algorithm from signing key's algorithm
     let hash_alg = key.hash_alg();

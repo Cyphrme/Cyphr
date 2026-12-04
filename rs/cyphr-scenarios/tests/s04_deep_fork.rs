@@ -317,7 +317,7 @@ async fn create(p: &mut cyphr::Principal, by: &K, new: &K, now: i64) -> cyphr::r
         .finalize_with_software(&signer_of(by), now, "cyphr.me")
         .await
         .expect("finalize");
-    cyphr::replay::WireBundle::of_commit(p.commits().last().expect("commit")).expect("bundle")
+    cyphr::replay::WireBundle::of_commit(p.commits().last().expect("commit"))
 }
 
 /// POST `bundle` to peer `name` directly (the proxy carries only gossip),
@@ -363,10 +363,9 @@ async fn a_thief_prefilling_the_shared_keys_quota_cannot_keep_a_server_active() 
         .await
         .expect("genesis commit");
     let mut chain = vec![cur.fork().await.expect("fork")];
-    let mut bundles = vec![
-        cyphr::replay::WireBundle::of_commit(cur.commits().last().expect("commit"))
-            .expect("bundle"),
-    ];
+    let mut bundles = vec![cyphr::replay::WireBundle::of_commit(
+        cur.commits().last().expect("commit"),
+    )];
     for i in 1..3 {
         bundles.push(create(&mut cur, &k, &fresh_k(), T + i).await);
         chain.push(cur.fork().await.expect("fork"));

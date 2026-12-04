@@ -1106,9 +1106,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let first = chain.entries.first().ok_or_else(|| {
             EngineError::NotFound(format!("embedded principal {member} has no commits"))
         })?;
-        let first = first
-            .bundle()
-            .map_err(|e| EngineError::MalformedBlob(e.to_string()))?;
+        let first = first.bundle();
         let genesis = Self::genesis_from_bundle(Some(&first))?;
         let principal =
             Self::principal_from_genesis(genesis, cyphr::eml::MemoryStorage::new()).await?;

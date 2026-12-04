@@ -71,10 +71,13 @@ fn b64(t: &coz::Thumbprint) -> String {
     Base64UrlUnpadded::encode_string(t.as_bytes())
 }
 
+/// Signed below `coz::sign_json`, which refuses an out-of-range `now`: the
+/// refusal under test is the verifier's, `coz::verify_json` applies the same
+/// range rule.
 fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, &k.prv, &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (v, sig, czd)
 }
@@ -196,7 +199,6 @@ fn retimed(pool: &test_fixtures::Pool, body: &str, now: i64) -> String {
     let golden = pool.get("golden").expect("golden in pool");
     let prv =
         Base64UrlUnpadded::decode_vec(golden.prv.as_ref().expect("golden prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&golden.pub_key).expect("pub b64");
 
     let mut json: serde_json::Value = serde_json::from_str(body).expect("push body is JSON");
     let cozies = json["txs"]
@@ -208,15 +210,21 @@ fn retimed(pool: &test_fixtures::Pool, body: &str, now: i64) -> String {
         coz["pay"]["now"] = serde_json::json!(now);
         coz["pay"].as_object_mut().expect("pay object").sort_keys();
         let pay = serde_json::to_vec(&coz["pay"]).expect("serialize pay");
-        let (sig, _cad) = coz::sign_json(&pay, &golden.alg, &prv, &pubb).expect("sign");
+        // Below `coz::sign_json`, which refuses the out-of-range `now`s this
+        // probes; the verifier's range rule is what refuses them here.
+        let (sig, _cad) = test_fixtures::sign_unchecked(&golden.alg, &prv, &pay).expect("sign");
         coz["sig"] = serde_json::json!(Base64UrlUnpadded::encode_string(&sig));
     }
     json.to_string()
 }
 
-/// Push `body` to a fresh keyless server and assert it is refused with a
-/// typed 4xx whose message names the timestamp, leaving no principal.
-async fn assert_refused_for_time(pool: &test_fixtures::Pool, body: String, label: &str) {
+/// Push `base` re-signed at `now` to a fresh keyless server and assert it is
+/// refused with a typed 4xx, leaving no principal. A `now` in `0..=2^53-1`
+/// is refused by the core's timestamp rule, and the message names it; one
+/// outside it never parses as a pay (coz's range rule), which the wire
+/// reports as a malformed blob.
+async fn assert_refused_for_time(pool: &test_fixtures::Pool, base: &str, now: i64, label: &str) {
+    let body = retimed(pool, base, now);
     let (state, _dir) = keyless_server();
     let app = build_router(state);
     let (status, resp) = post_json(app.clone(), "/push", body).await;
@@ -233,10 +241,17 @@ async fn assert_refused_for_time(pool: &test_fixtures::Pool, body: String, label
         ),
         "{label}: expected a 400/422 refusal, got {status}: {resp:?}"
     );
-    assert!(
-        words.contains(&"timestamp") || words.contains(&"now"),
-        "{label}: the refusal must name the timestamp, got: {resp:?}"
-    );
+    if (0..=MAX_SAFE).contains(&now) {
+        assert!(
+            words.contains(&"timestamp") || words.contains(&"now"),
+            "{label}: the refusal must name the timestamp, got: {resp:?}"
+        );
+    } else {
+        assert_eq!(
+            resp["payload"]["kind"], "malformed_blob",
+            "{label}: an out-of-range now is a pay that does not parse: {resp:?}"
+        );
+    }
     let (tip, _) = get_json(app, &format!("/tip?pg={}", golden_principal_id(pool).await)).await;
     assert_eq!(tip, StatusCode::NOT_FOUND, "{label}: nothing may land");
 }
@@ -244,10 +259,12 @@ async fn assert_refused_for_time(pool: &test_fixtures::Pool, body: String, label
 /// Backs: no message from the future is accepted. Scenario: a genesis bundle
 /// whose cozies are dated a day ahead, at 2^53 - 1 (in range, far future),
 /// and at `i64::MAX` is pushed to a fresh server; each is refused with a
-/// typed timestamp error and the principal does not exist afterwards. Turns
-/// red if a far-future `now` is accepted, or is refused only as a side effect
-/// of something else (the default config today: tolerance is disabled, so the
-/// coz is applied and the refusal, if any, names the arrow). End to end: yes
+/// typed error (a timestamp error in range, a malformed pay beyond 2^53 - 1,
+/// where coz's pay parse refuses it) and the principal does not exist afterwards. Turns
+/// red if a far-future `now` is accepted, if an in-range one is refused
+/// without a message naming the timestamp (for instance only as a side
+/// effect of the arrow, the default config disabling the tolerance), or if
+/// one beyond 2^53 - 1 is refused as anything but a malformed blob. End to end: yes
 /// (HTTP, engine, store).
 #[tokio::test]
 async fn push_refuses_a_now_above_clock_plus_drift() {
@@ -259,15 +276,17 @@ async fn push_refuses_a_now_above_clock_plus_drift() {
         ("2^53 - 1", MAX_SAFE),
         ("i64::MAX", i64::MAX),
     ] {
-        assert_refused_for_time(&pool, retimed(&pool, &base, now), label).await;
+        assert_refused_for_time(&pool, &base, now, label).await;
     }
 }
 
 /// Backs SPEC 6.4: `now` is a positive integer below 2^53. Scenario: the same
 /// genesis bundle with its cozies at 0, -1 and 2^53 is pushed; each is
-/// refused with a typed timestamp error and nothing lands. Turns red if an
-/// out-of-range `now` is accepted or is refused without naming the
-/// timestamp. 2^53 - 1 is not probed here: it is in range and is covered by
+/// refused with a typed error (0 as a timestamp error, -1 and 2^53 as a pay
+/// that does not parse, by coz's range rule) and nothing lands. Turns red if an
+/// out-of-range `now` is accepted, if 0 is refused without a message naming
+/// the timestamp, or if -1 or 2^53 is refused as anything but a malformed
+/// blob. 2^53 - 1 is not probed here: it is in range and is covered by
 /// the far-future case above. End to end: yes.
 #[tokio::test]
 async fn push_refuses_a_now_outside_the_safe_integer_range() {
@@ -275,7 +294,7 @@ async fn push_refuses_a_now_outside_the_safe_integer_range() {
     let id = golden_principal_id(&pool).await;
     let base = build_genesis_push_body(&pool, &id, OLD).await;
     for (label, now) in [("zero", 0_i64), ("negative", -1), ("2^53", MAX_SAFE + 1)] {
-        assert_refused_for_time(&pool, retimed(&pool, &base, now), label).await;
+        assert_refused_for_time(&pool, &base, now, label).await;
     }
 }
 

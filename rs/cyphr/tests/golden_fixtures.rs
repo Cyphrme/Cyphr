@@ -498,14 +498,12 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
             // vector's last line is the submission it pins, judged as
             // admission is.
             let submitted = expected_error.is_some() && ci + 1 == commits.len();
-            let replayed = match commit.bundle().map(|b| b.decode()) {
-                Ok(Ok(bundle)) if submitted => {
-                    cyphr::replay::replay_bundle(&mut principal, &bundle)
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| e.source)
-                },
-                Ok(Ok(bundle)) => {
+            let replayed = match commit.bundle().decode() {
+                Ok(bundle) if submitted => cyphr::replay::replay_bundle(&mut principal, &bundle)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.source),
+                Ok(bundle) => {
                     carried.extend(
                         bundle
                             .action_cozies()
@@ -517,13 +515,12 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
                         .map(|_| ())
                         .map_err(|e| e.source)
                 },
-                Ok(Err(e)) => Err(match e.error {
+                Err(e) => Err(match e.error {
                     cyphr::replay::WireError::Protocol(p)
                     | cyphr::replay::WireError::Header(p)
                     | cyphr::replay::WireError::Key(p) => p,
                     other => panic!("{}: line {} is malformed: {other}", fixture.name, ci + 1),
                 }),
-                Err(e) => panic!("{}: line {} does not serialize: {e}", fixture.name, ci + 1),
             };
             if let Err(e) = replayed {
                 match expected_error {
@@ -596,11 +593,7 @@ async fn replay_peer(pool: &Pool, peer: &GoldenPeer, name: &str) -> Principal {
         .await
         .expect("peer genesis");
     for (ci, commit) in peer.commits.iter().enumerate() {
-        let bundle = commit
-            .bundle()
-            .expect("peer line")
-            .decode()
-            .expect("peer bundle");
+        let bundle = commit.bundle().decode().expect("peer bundle");
         cyphr::replay::replay_bundle(&mut other, &bundle)
             .await
             .unwrap_or_else(|e| panic!("{name}: peer line {} failed: {e}", ci + 1));

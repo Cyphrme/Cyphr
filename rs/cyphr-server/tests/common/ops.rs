@@ -127,8 +127,7 @@ pub async fn import(
         for line in lines {
             let bundle = cyphr_storage::CommitEntry::from_json(line)
                 .map_err(|e| format!("parsing a bundle line: {e}"))?
-                .bundle()
-                .map_err(|e| format!("rebuilding a bundle: {e}"))?;
+                .bundle();
             state
                 .engine
                 .submit_commit(&id, None, &bundle)

@@ -81,7 +81,7 @@ async fn witness_refuses_an_hour_old_tip_report() {
     let now = unix_now();
     let id = common::genesis_push_id(&pool, "golden", "key_a").await;
     let mut p = common::genesis_pushed_principal(&pool, "golden", "key_a", now).await;
-    let genesis = WireBundle::of_commit(p.commits().next().expect("genesis")).expect("bundle");
+    let genesis = WireBundle::of_commit(p.commits().next().expect("genesis"));
     let first = common::key_commit_by(&mut p, "golden", "key_b", now + 1).await;
     for b in [&genesis, &first] {
         assert!(push(&app, &id, b).await.is_success(), "authority takes it");

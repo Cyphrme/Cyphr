@@ -30,7 +30,7 @@ pub struct Action {
     pub(crate) hash_alg: HashAlg,
     /// Raw Coz message: the signed payload (including application-specific
     /// fields) and signature, for storage/export.
-    pub(crate) raw: coz::CozJson,
+    pub(crate) raw: crate::parsed_coz::SignedCoz,
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -59,7 +59,7 @@ impl Action {
         now: i64,
         czd: Czd,
         hash_alg: HashAlg,
-        raw: coz::CozJson,
+        raw: crate::parsed_coz::SignedCoz,
     ) -> Self {
         Self {
             typ,
@@ -73,7 +73,11 @@ impl Action {
 
     /// Create an action from an already-verified Pay message (internal).
     #[cfg(test)]
-    pub(crate) fn from_pay(pay: &coz::Pay, czd: Czd, raw: coz::CozJson) -> Option<Self> {
+    pub(crate) fn from_pay(
+        pay: &coz::Pay,
+        czd: Czd,
+        raw: crate::parsed_coz::SignedCoz,
+    ) -> Option<Self> {
         let signer = pay.tmb.clone()?;
         let now = pay.now?;
         let typ = pay.typ.clone()?;
@@ -115,7 +119,7 @@ impl Action {
     }
 
     /// Get the raw Coz message for storage/export.
-    pub fn raw(&self) -> &coz::CozJson {
+    pub fn raw(&self) -> &crate::parsed_coz::SignedCoz {
         &self.raw
     }
 }

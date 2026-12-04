@@ -148,7 +148,7 @@ async fn intro_commit(
         .iter()
         .flatten()
         .map(|v| {
-            let mut coz = v.clone();
+            let mut coz: serde_json::Value = serde_json::from_str(v.get()).expect("coz json");
             if cyphr::parsed_coz::typ::is_key_introducing(coz["pay"]["typ"].as_str().unwrap_or(""))
             {
                 let k = keys.next().expect("a key per introducing coz");
@@ -198,8 +198,7 @@ async fn genesis_push(
         p.commit_genesis(&signer_of(g), &[key_of(t)], *NOW, "cyphr.me")
             .await
             .expect("genesis commit");
-        let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("genesis"))
-            .expect("bundle");
+        let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("genesis"));
         let pid = test_fixtures::bundle::genesis_id(&bundle).expect("PG");
         return (common::push_body(&pid, &bundle), pid, p);
     }
@@ -209,10 +208,13 @@ async fn genesis_push(
         .await
         .expect("genesis");
     let mut scope = p.begin_commit();
-    let mut cozies = scope
+    let mut cozies: Vec<serde_json::Value> = scope
         .create_genesis_keys(&signer_of(g), &[key_of(r)], *NOW, "cyphr.me")
         .await
-        .expect("genesis key/creates");
+        .expect("genesis key/creates")
+        .iter()
+        .map(|c| serde_json::from_str(c.get()).expect("coz json"))
+        .collect();
     // Each key/create carries the key it creates for `push_blobs` to move
     // into the bundle's `keys`.
     for (coz, key) in cozies.iter_mut().zip([key_of(g), key_of(r)]) {
@@ -238,10 +240,14 @@ async fn genesis_push(
     }));
     let pid = scope.genesis_id().await.expect("PG");
     cozies.push(
-        scope
-            .create_principal(&signer_of(g), *NOW, "cyphr.me")
-            .await
-            .expect("principal/create"),
+        serde_json::from_str(
+            scope
+                .create_principal(&signer_of(g), *NOW, "cyphr.me")
+                .await
+                .expect("principal/create")
+                .get(),
+        )
+        .expect("coz json"),
     );
     let commit = scope
         .finalize_with_software(&signer_of(g), *NOW, "cyphr.me")

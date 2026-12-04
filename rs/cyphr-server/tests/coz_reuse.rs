@@ -100,7 +100,7 @@ async fn commit_blobs(p: &mut Principal, pool: &test_fixtures::Pool, tx: &Tx) ->
         .iter()
         .flatten()
         .map(|v| {
-            let mut coz = v.clone();
+            let mut coz: serde_json::Value = serde_json::from_str(v.get()).expect("coz json");
             let typ = coz["pay"]["typ"].as_str().unwrap_or("");
             if cyphr::parsed_coz::typ::is_key_introducing(typ) && key_idx < last.keys.len() {
                 let k = &last.keys[key_idx];

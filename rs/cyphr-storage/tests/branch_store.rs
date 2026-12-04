@@ -122,7 +122,7 @@ fn signer_of(k: &Kp) -> cyphr::signer::SoftwareSigner {
 /// `keys`, so the principal's genesis is recoverable from its genesis
 /// commit's `key/create`s (SPEC 5.1).
 fn blobs(p: &cyphr::Principal, i: usize) -> WireBundle {
-    WireBundle::of_commit(p.commits().nth(i).expect("commit")).expect("bundle")
+    WireBundle::of_commit(p.commits().nth(i).expect("commit"))
 }
 
 /// The principal with genesis keys `keys` (the first signs), after its

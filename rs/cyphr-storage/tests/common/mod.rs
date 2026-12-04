@@ -128,7 +128,7 @@ pub async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i6
 }
 
 pub fn last(p: &cyphr::Principal) -> WireBundle {
-    WireBundle::of_commit(p.commits().last().expect("commit")).expect("bundle")
+    WireBundle::of_commit(p.commits().last().expect("commit"))
 }
 
 pub fn commit_id(p: &cyphr::Principal) -> String {

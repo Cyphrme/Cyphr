@@ -450,7 +450,7 @@ async fn one_commit() -> (Kp, cyphr::replay::WireBundle) {
     commit_key(&mut x, &a, "create", &b, at(1)).await;
     (
         a,
-        cyphr::replay::WireBundle::of_commit(x.commit_at(1).expect("commit")).expect("bundle"),
+        cyphr::replay::WireBundle::of_commit(x.commit_at(1).expect("commit")),
     )
 }
 
@@ -726,7 +726,6 @@ fn bundle_of(p: &Principal, i: u64) -> WireBundle {
         p.commit_at(usize::try_from(i).expect("index"))
             .expect("commit"),
     )
-    .expect("bundle")
 }
 
 fn member_with(
@@ -1090,7 +1089,6 @@ async fn a_spliced_opening_is_refused() {
 async fn an_opening_through_a_coz_other_than_the_closing_one_is_refused() {
     let (p, mut w) = genuine().await; // replace at 4
     let blobs: Vec<Vec<u8>> = cyphr::replay::WireBundle::of_commit(p.commit_at(4).expect("commit"))
-        .expect("bundle")
         .cozies()
         .map(<[u8]>::to_vec)
         .collect();
@@ -1545,8 +1543,8 @@ async fn first_and_last_of_the_commit_transaction_coincide_on_every_admitted_com
         .expect("genesis");
     let tx = &g.commit_at(0).expect("genesis commit").commit_tx().0;
     assert_eq!(
-        cozies.last().expect("closing"),
-        &serde_json::to_value(tx[0].raw()).expect("raw"),
+        cozies.last().expect("closing").get(),
+        tx[0].raw().wire().get(),
         "commit_genesis returns the commit transaction's first coz as the closing one"
     );
     let chains = [
@@ -2041,7 +2039,6 @@ async fn the_head_is_the_same_for_every_holder() {
     let mut y = genesis(&a).await;
     for i in 1..x.commit_count() {
         let bundle = WireBundle::of_commit(x.commit_at(i).expect("commit"))
-            .expect("bundle")
             .decode()
             .expect("decodes");
         replay_bundle(&mut y, &bundle).await.expect("replays");
@@ -2243,7 +2240,7 @@ async fn a_bundle_as_served_carries_what_the_transaction_root_needs() {
     for (c, p) in chains.iter().enumerate() {
         for i in 0..p.commit_count() {
             let commit = p.commit_at(i).expect("commit");
-            let wire = WireBundle::of_commit(commit).expect("bundle");
+            let wire = WireBundle::of_commit(commit);
             // As a client receives it: the JSON the server serves.
             let served: WireBundle =
                 serde_json::from_value(serde_json::to_value(&wire).expect("serializes"))

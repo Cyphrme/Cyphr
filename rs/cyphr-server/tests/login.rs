@@ -78,10 +78,9 @@ fn make_genesis(genesis_keys: &[serde_json::Value]) -> cyphr_storage::Genesis {
 /// A golden fixture's commit line as the wire bundle a client would push
 /// (SPEC 4.6.2: `txs` by transaction, the keys they introduce in `keys`).
 fn build_bundle(commit: &serde_json::Value) -> cyphr::replay::WireBundle {
-    serde_json::from_value::<cyphr_storage::CommitEntry>(commit.clone())
+    cyphr_storage::CommitEntry::from_json(&commit.to_string())
         .expect("fixture commit line")
         .bundle()
-        .expect("fixture bundle")
 }
 
 /// Load the shared cryptographic key pool backing the golden fixtures.
@@ -377,7 +376,7 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
         .expect("commit should finalize");
 
     let commit = principal.commits().last().expect("the new commit");
-    cyphr::replay::WireBundle::of_commit(commit).expect("the new commit's bundle")
+    cyphr::replay::WireBundle::of_commit(commit)
 }
 
 /// Bootstrap a principal with two active keys (`golden` + `revoked_key`)

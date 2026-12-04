@@ -129,7 +129,7 @@ async fn a_bundle_names_a_commit_in_each_algorithm_of_a_two_hash_principal() {
         )
         .await
         .expect("finalize");
-    bundles.push(WireBundle::of_commit(p.commits().last().expect("commit")).expect("bundle"));
+    bundles.push(WireBundle::of_commit(p.commits().last().expect("commit")));
 
     let mut named = 0;
     for (commit, bundle) in p.commits().zip(&bundles) {

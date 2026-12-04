@@ -41,7 +41,7 @@ pub async fn genesis_bundle(
 /// Why the principal has no commit, or it does not serialize.
 pub fn last_commit_bundle(principal: &cyphr::Principal) -> Result<WireBundle, String> {
     let commit = principal.commits().last().ok_or("no commit")?;
-    WireBundle::of_commit(commit).map_err(|e| format!("wire bundle: {e}"))
+    Ok(WireBundle::of_commit(commit))
 }
 
 /// The PG a genesis commit's bundle names: the `id` of its

@@ -120,7 +120,7 @@ async fn world(parents: &[usize], signers: &[usize]) -> World {
     }
     let bundle = |n: usize| {
         let p = &nodes[n];
-        WireBundle::of_commit(p.commits().last().expect("commit")).expect("bundle")
+        WireBundle::of_commit(p.commits().last().expect("commit"))
     };
     let first = bundle(0);
     let id = test_fixtures::bundle::genesis_id(&first).expect("genesis id");
@@ -148,7 +148,7 @@ async fn world(parents: &[usize], signers: &[usize]) -> World {
 
 impl World {
     fn bundle(&self, n: usize) -> WireBundle {
-        WireBundle::of_commit(self.nodes[n].commits().last().expect("commit")).expect("bundle")
+        WireBundle::of_commit(self.nodes[n].commits().last().expect("commit"))
     }
 
     async fn push(&self, e: &Engine, n: usize) -> Result<(), String> {
@@ -407,9 +407,7 @@ async fn two_genesis_commits_are_a_contest_like_any_other() {
     let mut b2 = b1.fork().await.expect("fork");
     create_key(&mut b2, &keys[0], &kp(CREATED[2]), NOW + 22).await;
 
-    let bundle = |p: &cyphr::Principal| {
-        WireBundle::of_commit(p.commits().last().expect("commit")).expect("bundle")
-    };
+    let bundle = |p: &cyphr::Principal| WireBundle::of_commit(p.commits().last().expect("commit"));
     let id = test_fixtures::bundle::genesis_id(&bundle(&a)).expect("genesis id");
     let genesis = Genesis::Disclosed(keys.iter().map(key_of).collect());
     let e = engine();

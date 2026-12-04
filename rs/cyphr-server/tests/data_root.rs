@@ -151,7 +151,7 @@ async fn bundle(
     let signer = g.software_signer().expect("signer");
     finalize(scope, &signer, now).await;
 
-    let commit = WireBundle::of_commit(p.commits().last().expect("a commit")).expect("bundle");
+    let commit = WireBundle::of_commit(p.commits().last().expect("a commit"));
     WireBundle {
         actions: actions.iter().map(Signed::wire).collect(),
         ..commit

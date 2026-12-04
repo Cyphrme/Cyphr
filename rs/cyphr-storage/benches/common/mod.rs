@@ -202,7 +202,7 @@ impl Chain {
 }
 
 fn bundle_at(p: &cyphr::Principal, i: usize) -> WireBundle {
-    WireBundle::of_commit(p.commits().nth(i).expect("commit")).expect("bundle")
+    WireBundle::of_commit(p.commits().nth(i).expect("commit"))
 }
 
 /// `bundle` with one signature byte flipped: well-formed, refused on the

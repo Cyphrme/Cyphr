@@ -65,7 +65,7 @@ async fn multi_alg_principal(
         .collect();
     let id = test_fixtures::bundle::genesis_id(&common::bundle_of(&blobs)).expect("PG");
     let entries = cyphr_storage::export_commits(&p).expect("export");
-    let body = common::push_body(&id, &entries[0].bundle().expect("bundle"));
+    let body = common::push_body(&id, &entries[0].bundle());
 
     let mut spellings = vec![id.clone()];
     let mh = p.pg().expect("PG established").as_multihash();

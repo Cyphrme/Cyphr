@@ -145,10 +145,9 @@ fn peer_chain(golden: &serde_json::Value) -> Chain {
 /// `key/create`s name its keys, so a rebuild reads the genesis from the
 /// stored record alone.
 fn wire_blobs(commit: &serde_json::Value) -> WireBundle {
-    serde_json::from_value::<cyphr_storage::CommitEntry>(commit.clone())
+    cyphr_storage::CommitEntry::from_json(&commit.to_string())
         .expect("golden line")
         .bundle()
-        .expect("bundle")
 }
 
 /// `bundle` decoded and replayed onto `p` through the core's entry point.
@@ -1067,7 +1066,7 @@ impl Signer {
             .finalize_with_software(&signer, now, "cyphr.me")
             .await
             .expect("finalizes");
-        WireBundle::of_commit(commit).expect("bundle")
+        WireBundle::of_commit(commit)
     }
 }
 
@@ -1274,7 +1273,7 @@ impl Signer {
             .finalize_with_software(&signer, now, "cyphr.me")
             .await
             .expect("finalizes");
-        WireBundle::of_commit(commit).expect("bundle")
+        WireBundle::of_commit(commit)
     }
 
     /// A data action's wire blob, not recorded anywhere.
@@ -1819,7 +1818,7 @@ async fn stored_actions_are_judged_at_their_own_now() {
             .finalize_with_software(&signer, 1_700_000_300, "cyphr.me")
             .await
             .expect("finalizes");
-        WireBundle::of_commit(commit).expect("bundle")
+        WireBundle::of_commit(commit)
     };
 
     let genesis = Genesis::Implicit(golden.key.clone());
@@ -1944,7 +1943,7 @@ async fn an_action_whose_signer_a_later_commit_removed_is_ignored() {
             .finalize_with_software(&signer, 1_700_000_300, "cyphr.me")
             .await
             .expect("finalizes");
-        WireBundle::of_commit(commit).expect("bundle")
+        WireBundle::of_commit(commit)
     };
 
     let genesis = Genesis::Implicit(golden.key.clone());

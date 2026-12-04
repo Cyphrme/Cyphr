@@ -74,10 +74,9 @@ fn golden(category: &str, name: &str) -> Chain {
         .expect("commits")
         .iter()
         .map(|c| {
-            serde_json::from_value::<CommitEntry>(c.clone())
+            CommitEntry::from_json(&c.to_string())
                 .expect("golden line")
                 .bundle()
-                .expect("bundle")
         })
         .collect();
     Chain { genesis, bundles }

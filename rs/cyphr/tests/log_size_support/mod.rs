@@ -74,7 +74,7 @@ pub async fn principal(n: usize, multi: bool) -> Principal {
 }
 
 pub fn bundle(p: &Principal, i: usize) -> WireBundle {
-    WireBundle::of_commit(p.commit_at(i).expect("commit")).expect("bundle")
+    WireBundle::of_commit(p.commit_at(i).expect("commit"))
 }
 
 /// The prover's honest certificate for commit `i` at the full size, as wire.

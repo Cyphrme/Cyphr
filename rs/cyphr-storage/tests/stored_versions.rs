@@ -93,10 +93,9 @@ fn genesis_of(fx: &serde_json::Value) -> Genesis {
 
 /// Wire blobs for a fixture commit: each key-introducing coz carries its key.
 fn wire_blobs(commit: &serde_json::Value) -> cyphr::replay::WireBundle {
-    serde_json::from_value::<CommitEntry>(commit.clone())
+    CommitEntry::from_json(&commit.to_string())
         .expect("fixture line")
         .bundle()
-        .expect("bundle")
 }
 
 /// An id no principal owns, whose row stands in for one an old build wrote.

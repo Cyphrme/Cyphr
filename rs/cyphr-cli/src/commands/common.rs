@@ -129,7 +129,6 @@ pub fn extract_genesis_from_commits(
     let named = |tmb: &str| first_commit.keys.iter().find(|k| k.tmb == tmb);
     let decoded = first_commit
         .bundle()
-        .map_err(|e| Error::InvalidArgument(format!("the first commit does not serialize: {e}")))?
         .decode()
         .map_err(|e| Error::InvalidArgument(format!("the first commit does not decode: {e}")))?;
 
@@ -441,7 +440,7 @@ pub fn save_principal_to_engine<S: cyphr::eml::Storage>(
             if !is_new {
                 continue;
             }
-            let bundle = commit.bundle().map_err(crate::Error::Json)?;
+            let bundle = commit.bundle();
 
             // Resolve the genesis from what this caller knows locally (its
             // genesis key); the engine reads a stored principal's genesis

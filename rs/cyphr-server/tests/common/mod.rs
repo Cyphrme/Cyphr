@@ -178,10 +178,9 @@ pub fn make_genesis(genesis_keys: &[serde_json::Value]) -> cyphr_storage::Genesi
 
 /// A golden fixture's commit line as the wire bundle a push carries.
 pub fn build_bundle(commit: &serde_json::Value) -> WireBundle {
-    serde_json::from_value::<cyphr_storage::CommitEntry>(commit.clone())
+    cyphr_storage::CommitEntry::from_json(&commit.to_string())
         .expect("fixture commit line")
         .bundle()
-        .expect("fixture bundle")
 }
 
 /// The wire bundle (SPEC 4.6.2) a client pushes for the cozies `blobs`,
@@ -587,7 +586,7 @@ pub async fn key_commit_by(
         .finalize_with_software(&s.software_signer().expect("signer"), now, "cyphr.me")
         .await
         .expect("finalizes");
-    WireBundle::of_commit(p.commits().last().expect("a commit")).expect("bundle")
+    WireBundle::of_commit(p.commits().last().expect("a commit"))
 }
 
 /// `eve`'s self-signed naked revoke (SPEC 6.4) as of `rvk`: `{pay, sig, keys}`.

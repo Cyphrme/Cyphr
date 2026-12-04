@@ -287,7 +287,7 @@ async fn run_engine_recovery_test<B, I>(
     async {
         // Ingest commits sequentially
         for commit in &merged_commits {
-            let bundle = commit.bundle().unwrap();
+            let bundle = commit.bundle();
             engine
                 .submit_commit(&principal_id, Some(genesis.clone()), &bundle)
                 .await
@@ -313,7 +313,7 @@ async fn run_engine_recovery_test<B, I>(
 
         // Re-submit the last commit to test idempotency
         let last_commit = merged_commits.last().unwrap();
-        let bundle = last_commit.bundle().unwrap();
+        let bundle = last_commit.bundle();
 
         let _ = engine
             .submit_commit(&principal_id, Some(genesis.clone()), &bundle)

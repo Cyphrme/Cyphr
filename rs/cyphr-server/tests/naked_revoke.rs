@@ -157,10 +157,11 @@ fn sign_pay(pool: &Pool, signer_name: &str, pay: &serde_json::Value) -> String {
     let signer = pool.get(signer_name).expect("signer in pool");
     let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
         .expect("signer prv b64");
-    let pub_key = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub b64");
     let pay_vec = serde_json::to_vec(pay).expect("serialize pay");
+    // Below `coz::sign_json`, which refuses an out-of-range `rvk`: tests
+    // here sign malformed pays so the verifier's refusal is what they pin.
     let (sig, _cad) =
-        coz::sign_json(&pay_vec, &signer.alg, &prv, &pub_key).expect("signing supported");
+        test_fixtures::sign_unchecked(&signer.alg, &prv, &pay_vec).expect("signing supported");
     Base64UrlUnpadded::encode_string(&sig)
 }
 
@@ -1308,8 +1309,7 @@ async fn poison_genesis_push_body(
         .await
         .expect("the honest genesis commits before the key entry is swapped");
     let mut bundle =
-        cyphr::replay::WireBundle::of_commit(principal.commits().last().expect("genesis"))
-            .expect("bundle");
+        cyphr::replay::WireBundle::of_commit(principal.commits().last().expect("genesis"));
 
     // The POISONED key entry: declared thumbprint = the victim's V, but the
     // public key is the attacker's own (whose private key signs the revoke).

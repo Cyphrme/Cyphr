@@ -505,7 +505,6 @@ async fn every_index_of_a_rotated_chain_has_an_inclusion_proof() {
         assert_eq!(
             bundle,
             cyphr::replay::WireBundle::of_commit(held.commit_at(index as usize).expect("commit"))
-                .expect("bundle")
         );
         let claim = Claim::Member {
             index,

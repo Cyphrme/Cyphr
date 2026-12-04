@@ -293,10 +293,7 @@ async fn signer_lookup_refuses_alike_at_every_site() {
             now,
             czd,
             crate::state::HashAlg::Sha256,
-            coz::CozJson {
-                pay: serde_json::json!({}),
-                sig: vec![],
-            },
+            crate::parsed_coz::SignedCoz::new(b"{}", &[]).expect("signed coz"),
         );
         sites.push((
             "record_action",
@@ -332,10 +329,7 @@ async fn signer_lookup_refuses_alike_at_every_site() {
             czd,
             hash_alg: crate::state::hash_alg_from_str(&probe.alg).expect("pool alg"),
             arrow: None,
-            raw: coz::CozJson {
-                pay: serde_json::json!({}),
-                sig: vec![],
-            },
+            raw: crate::parsed_coz::SignedCoz::new(b"{}", &[]).expect("signed coz"),
         };
         sites.push((
             "CommitScope::apply",

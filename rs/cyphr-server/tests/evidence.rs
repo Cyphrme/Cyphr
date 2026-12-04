@@ -120,7 +120,7 @@ async fn genesis_commit(keys: &[&Kp], now: i64) -> cyphr::Principal {
 /// genesis) reads from its record alone.
 fn wire(p: &cyphr::Principal, i: usize, id: &cyphr::PrincipalGenesis) -> String {
     let entries = cyphr_storage::export_commits(p).expect("export");
-    common::push_body(id, &entries[i].bundle().expect("bundle"))
+    common::push_body(id, &entries[i].bundle())
 }
 
 async fn push(app: &axum::Router, body: String) -> (StatusCode, serde_json::Value) {

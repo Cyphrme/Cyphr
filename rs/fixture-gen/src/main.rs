@@ -60,6 +60,13 @@ enum PoolCmd {
     },
 }
 
+/// `value` as indented JSON. A stored coz is carried as the text received,
+/// which an indenting writer copies verbatim, so the value is read back
+/// into a tree first and the corpus keeps one layout.
+fn pretty<T: serde::Serialize>(value: &T) -> serde_json::Result<String> {
+    serde_json::to_string_pretty(&serde_json::to_value(value)?)
+}
+
 // The generator drives the async core on one thread: nothing it does
 // runs concurrently.
 #[tokio::main(flavor = "current_thread")]
@@ -151,7 +158,7 @@ async fn generate_single(intent_path: &Path, output_path: &PathBuf, pool: &test_
         },
     };
 
-    let json = match serde_json::to_string_pretty(&goldens) {
+    let json = match pretty(&goldens) {
         Ok(j) => j,
         Err(e) => {
             eprintln!("✗ Failed to serialize output: {}", e);
@@ -267,7 +274,7 @@ async fn generate_recursive(input_dir: &PathBuf, output_dir: &Path, pool: &test_
         // Write each test as a separate JSON file
         for golden in &goldens {
             let test_file = subdir.join(format!("{}.json", golden.name));
-            let json = match serde_json::to_string_pretty(&golden) {
+            let json = match pretty(&golden) {
                 Ok(j) => j,
                 Err(e) => {
                     eprintln!("✗ Failed to serialize '{}': {}", golden.name, e);

@@ -336,8 +336,7 @@ pub async fn member_certificate(
 ) {
     let size = p.commit_count() as u64;
     let index = size - 1;
-    let commit = cyphr::replay::WireBundle::of_commit(p.commit_at(index as usize).expect("commit"))
-        .expect("bundle");
+    let commit = cyphr::replay::WireBundle::of_commit(p.commit_at(index as usize).expect("commit"));
     let claim = cyphr::proof::Claim::Member {
         index,
         commit: commit.clone(),

@@ -128,7 +128,7 @@ async fn commit(
         .await
         .map_err(|e| e.to_string())?;
     let last = p.commits().last().ok_or("no commit")?;
-    WireBundle::of_commit(last).map_err(|e| e.to_string())
+    Ok(WireBundle::of_commit(last))
 }
 
 fn signed_part(blob: &[u8]) -> Result<Value, String> {
@@ -158,8 +158,7 @@ pub async fn replay_on_fresh_peer(
     )
     .await
     .map_err(|e| e.to_string())?;
-    let genesis = WireBundle::of_commit(p.commits().last().ok_or("no genesis commit")?)
-        .map_err(|e| e.to_string())?;
+    let genesis = WireBundle::of_commit(p.commits().last().ok_or("no genesis commit")?);
     let c0 = commit(&mut p, &golden, "cyphr.me/cyphr/key/create", &key_a, true).await?;
     let c1 = commit(&mut p, &golden, "cyphr.me/cyphr/key/delete", &key_a, false).await?;
     let replay_blobs: Vec<Vec<u8>> = REPLAY_BLOBS

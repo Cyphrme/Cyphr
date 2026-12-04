@@ -89,7 +89,7 @@ async fn honest_bundles() -> Vec<WireBundle> {
         .await
         .expect("commit 2");
     (0..p.commit_count())
-        .map(|i| WireBundle::of_commit(p.commit_at(i).expect("commit")).expect("bundle"))
+        .map(|i| WireBundle::of_commit(p.commit_at(i).expect("commit")))
         .collect()
 }
 

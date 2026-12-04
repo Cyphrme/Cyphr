@@ -108,8 +108,8 @@ async fn delete_commit<S: eml::Storage>(
         .map(|vc| {
             let raw = vc.raw();
             (
-                serde_json::to_vec(&raw.pay).expect("serialize pay"),
-                raw.sig.clone(),
+                raw.pay_json().to_vec(),
+                raw.sig().to_vec(),
                 vc.czd().clone(),
             )
         })

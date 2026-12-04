@@ -45,8 +45,8 @@ pub enum Error {
     DuplicatePayMember,
 
     /// The public key bytes are not a key of the algorithm: coz refuses
-    /// them (wrong length, not on the curve, or a small-order or
-    /// non-canonical Ed25519 point).
+    /// them (wrong length, not on the curve, or an Ed25519 encoding that
+    /// ZIP-215 does not accept).
     #[error("public key is not a valid key of its algorithm")]
     InvalidPublicKey,
 

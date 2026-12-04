@@ -8,6 +8,7 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
+use cyphr::proof::{Anchor, Claim, verify};
 use cyphr::replay::WireBundle;
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
@@ -24,6 +25,14 @@ struct Chain {
     g: WireBundle,
     /// One commit of two nonces whose pays do not survive a re-serialization.
     commit: WireBundle,
+    /// The same commit as the live principal exports it.
+    exported: WireBundle,
+    /// The data action the live principal recorded, as it exports it.
+    action: WireBundle,
+    /// The pay texts that were signed, the data action's last.
+    pays: Vec<String>,
+    /// The live principal, which serves and proves the commit.
+    principal: cyphr::Principal,
 }
 
 async fn chain() -> Chain {
@@ -69,51 +78,100 @@ async fn chain() -> Chain {
         )
         .await
         .expect("commit");
+    let pay = format!(
+        r#"{{"typ":"cyphr.me/app/post/create","tmb":"{}","now":{},"alg":"{}","x":1e2,"msg":"a\u003cb"}}"#,
+        tmb.to_b64(),
+        NOW + 12,
+        golden.alg
+    );
+    let (sig, cad) = coz::sign_json(pay.as_bytes(), &golden.alg, &prv, &pubb).expect("sign");
+    let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
+    p.verify_and_record_action(pay.as_bytes(), &sig, czd)
+        .await
+        .expect("data action");
+    pays.push(pay);
+    let lines = cyphr_storage::export_commits(&p).expect("export");
+    let line_with = |has: fn(&cyphr_storage::CommitEntry) -> bool| {
+        lines
+            .iter()
+            .rev()
+            .find(|l| has(l))
+            .expect("an exported line")
+            .bundle()
+    };
     Chain {
         id,
         genesis: Genesis::Disclosed(vec![golden.key().expect("golden"), key_a]),
         g,
-        commit: restore_pay_text(
-            test_fixtures::bundle::last_commit_bundle(&p).expect("bundle"),
-            &pays,
-        ),
+        commit: test_fixtures::bundle::last_commit_bundle(&p).expect("bundle"),
+        exported: line_with(|l| !l.txs.is_empty()),
+        action: line_with(|l| !l.actions.is_empty()),
+        pays,
+        principal: p,
     }
 }
 
-/// A bundle built from a principal holds each pay re-serialized from a
-/// parsed value; put back the text that was signed.
-fn restore_pay_text(bundle: WireBundle, pays: &[String]) -> WireBundle {
-    let mut bundle = bundle;
-    for tx in &mut bundle.txs {
-        for coz in tx.iter_mut() {
-            let mut text = String::from_utf8(coz.clone()).expect("utf8");
-            for pay in pays {
-                let value: serde_json::Value = serde_json::from_str(pay).expect("pay json");
-                text = text.replace(&value.to_string(), pay);
-            }
-            *coz = text.into_bytes();
-        }
-    }
-    bundle
-}
-
-/// Catches: replay that re-serializes a stored pay from a parsed value, so a
-/// pay admitted as received no longer verifies when the principal is
-/// replayed from the blobs.
+/// Catches: any path that re-serializes a pay from a parsed value, so the
+/// bytes it emits are not the bytes that were signed. The live principal
+/// applied two nonces and a data action whose pays are spelled `1e2` and
+/// `\u003c`; the commit it serves (`WireBundle::of_commit`), the lines it
+/// exports, and the certificate that proves the commit must each carry
+/// those texts, the certificate must verify, and pays admitted as received
+/// must still verify when the principal is replayed from the blobs.
 #[tokio::test]
 async fn a_pay_that_does_not_round_trip_through_json_replays_from_the_blobs() {
     let c = chain().await;
-    let text: String = c
-        .commit
-        .cozies()
-        .map(|b| String::from_utf8_lossy(b).into_owned())
-        .collect();
+    let (nonces, action) = c.pays.split_at(2);
+    for pay in nonces {
+        for (what, bundle) in [("served", &c.commit), ("exported", &c.exported)] {
+            assert!(
+                bundle
+                    .cozies()
+                    .any(|b| String::from_utf8_lossy(b).contains(pay.as_str())),
+                "the {what} commit lost the signed text of a pay: {pay}"
+            );
+        }
+    }
     assert!(
-        text.contains("1e2") && text.contains("\\u003c"),
-        "premise: the commit holds pays that do not round-trip: {text}"
+        c.action
+            .cozies()
+            .any(|b| String::from_utf8_lossy(b).contains(action[0].as_str())),
+        "the exported action lost the signed text of its pay"
     );
+    // Proving the genesis commit shows its neighbour, the commit under
+    // test, as the coz bytes the prover read from the live principal.
+    let claim = Claim::Member {
+        index: 0,
+        commit: c.g.clone(),
+    };
+    let cert = c.principal.prove(2, &claim).await.expect("prove");
+    verify(&Anchor::of_chain(c.principal.state()), &cert, 2, &claim)
+        .expect("the certificate verifies");
+    let proof = serde_json::to_value(&cert).expect("a certificate serializes");
+    let shown: Vec<String> = proof["bounds"]
+        .as_array()
+        .expect("bounds")
+        .iter()
+        .flat_map(|end| end["txs"].as_array().into_iter().flatten())
+        .flat_map(|tx| tx.as_array().into_iter().flatten())
+        .map(|coz| {
+            let bytes =
+                Base64UrlUnpadded::decode_vec(coz.as_str().expect("coz text")).expect("coz bytes");
+            String::from_utf8(bytes).expect("utf8")
+        })
+        .collect();
+    for pay in nonces {
+        assert!(
+            shown.iter().any(|coz| coz.contains(pay.as_str())),
+            "the proof lost the signed text of a pay: {pay}"
+        );
+    }
     let e = Engine::new(MemoryBlobStore::new(), MemoryIndexer::new());
-    for (what, bundle) in [("genesis", &c.g), ("commit", &c.commit)] {
+    for (what, bundle) in [
+        ("genesis", &c.g),
+        ("commit", &c.commit),
+        ("action", &c.action),
+    ] {
         let pushed = e
             .submit_commit(&c.id, Some(c.genesis.clone()), bundle)
             .await;

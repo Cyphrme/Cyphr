@@ -89,7 +89,7 @@ async fn commit(
         .finalize_with_software(&g.software_signer().expect("signer"), now, "cyphr.me")
         .await
         .expect("finalizes");
-    WireBundle::of_commit(p.commits().last().expect("a commit")).expect("bundle")
+    WireBundle::of_commit(p.commits().last().expect("a commit"))
 }
 
 async fn key_commit(p: &mut cyphr::Principal, name: &str, now: i64) -> WireBundle {

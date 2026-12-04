@@ -128,7 +128,7 @@ async fn genesis(keys: &[&Kp], now: i64) -> (cyphr::Principal, cyphr::PrincipalG
 /// genesis) reads from its record alone.
 fn wire(p: &cyphr::Principal, i: usize, id: &cyphr::PrincipalGenesis) -> String {
     let entries = cyphr_storage::export_commits(p).expect("export");
-    common::push_body(id, &entries[i].bundle().expect("bundle"))
+    common::push_body(id, &entries[i].bundle())
 }
 
 fn enc(id: &(impl ToString + ?Sized)) -> String {
@@ -401,8 +401,7 @@ async fn data_commit(
         .finalize_with_software(&g.software_signer().expect("signer"), now + 1, "cyphr.me")
         .await
         .expect("commit finalizes");
-    let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("a commit"))
-        .expect("bundle");
+    let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("a commit"));
     (wire_action, bundle)
 }
 
@@ -1457,9 +1456,7 @@ async fn live_and_rebuild_disagree() {
     let (app, state, dir) = rewrite_server(&r).await;
     revoke_eve(&state, NOW + 5).await;
     for (p, at) in [(&r.b, r.n + 1), (&r.b2, r.n + 2)] {
-        let bundle = cyphr_storage::export_commits(p).expect("export")[at]
-            .bundle()
-            .expect("bundle");
+        let bundle = cyphr_storage::export_commits(p).expect("export")[at].bundle();
         let refused = state.engine.submit_commit(&r.id, None, &bundle).await;
         assert!(refused.is_err(), "a rival is refused as the tip");
     }
@@ -1989,8 +1986,7 @@ async fn data_commit_by(
         .finalize_with_software(&signer_of(signer), now + 1, "cyphr.me")
         .await
         .expect("commit finalizes");
-    let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("a commit"))
-        .expect("bundle");
+    let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("a commit"));
     (wire_action, bundle)
 }
 
@@ -2042,8 +2038,7 @@ async fn owner_delete_promotes_over_thief_data_chain() {
         NOW + 12,
     )
     .await;
-    let del = cyphr::replay::WireBundle::of_commit(owner.commits().last().expect("a commit"))
-        .expect("bundle");
+    let del = cyphr::replay::WireBundle::of_commit(owner.commits().last().expect("a commit"));
     let (status, body) = post_json(app.clone(), "/push", common::push_body(&id, &del)).await;
     assert_eq!(status, StatusCode::CREATED, "the delete promotes: {body:?}");
     let (status, tip) = tokio::time::timeout(
@@ -2106,8 +2101,7 @@ async fn fresh_client_replays_after_thief_data_promotion() {
         NOW + 12,
     )
     .await;
-    let del = cyphr::replay::WireBundle::of_commit(owner.commits().last().expect("a commit"))
-        .expect("bundle");
+    let del = cyphr::replay::WireBundle::of_commit(owner.commits().last().expect("a commit"));
     let (status, body) = post_json(app.clone(), "/push", common::push_body(&id, &del)).await;
     assert_eq!(status, StatusCode::CREATED, "the delete promotes: {body:?}");
 
@@ -2742,9 +2736,7 @@ async fn witness_ahead_of_an_error_authority_reads_the_same_error() {
         .expect("witness"),
     );
     let hold = |p: &cyphr::Principal, i: usize| {
-        let bundle = cyphr_storage::export_commits(p).expect("export")[i]
-            .bundle()
-            .expect("bundle");
+        let bundle = cyphr_storage::export_commits(p).expect("export")[i].bundle();
         let (state, id) = (wstate.clone(), t.id.clone());
         async move { state.engine.submit_commit(&id, None, &bundle).await }
     };
@@ -2826,9 +2818,7 @@ async fn witness_accepts_a_head_its_depth_cap_refused() {
         .expect("witness"),
     );
     let hold = |p: &cyphr::Principal, i: usize| {
-        let bundle = cyphr_storage::export_commits(p).expect("export")[i]
-            .bundle()
-            .expect("bundle");
+        let bundle = cyphr_storage::export_commits(p).expect("export")[i].bundle();
         let (state, id) = (wstate.clone(), t.id.clone());
         async move { state.engine.submit_commit(&id, None, &bundle).await }
     };
@@ -3303,9 +3293,7 @@ async fn sync_over_cap(mode: Cap) -> Result<(), cyphr_server::gossip::FetchFault
         .map(|i| (&t.shared, i))
         .chain([(&t.b, t.n), (&t.c, t.n + 1)])
     {
-        let bundle = cyphr_storage::export_commits(p).expect("export")[i]
-            .bundle()
-            .expect("bundle");
+        let bundle = cyphr_storage::export_commits(p).expect("export")[i].bundle();
         wstate
             .engine
             .submit_commit(&t.id, None, &bundle)

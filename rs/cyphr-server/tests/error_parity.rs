@@ -57,7 +57,7 @@ async fn refusals(
     )
     .expect("genesis key");
     let entry = CommitEntry {
-        txs: vec![vec![coz]],
+        txs: vec![vec![serde_json::value::to_raw_value(&coz).expect("coz")]],
         commit_id: "SHA-256:c".into(),
         pr: "SHA-256:p".into(),
         ..CommitEntry::default()

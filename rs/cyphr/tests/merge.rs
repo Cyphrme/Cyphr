@@ -187,7 +187,7 @@ impl Peer {
             .map(|c| {
                 c.all_cozies()
                     .iter()
-                    .filter_map(|vc| vc.raw().pay["typ"].as_str().map(str::to_owned))
+                    .filter_map(|vc| vc.raw().pay()["typ"].as_str().map(str::to_owned))
                     .collect()
             })
             .unwrap_or_default()
@@ -461,10 +461,8 @@ async fn merge_and_merge_ack_parse_to_distinct_kinds() {
             &pay,
             coz::Czd::from_bytes(vec![7; 32]),
             HashAlg::Sha256,
-            coz::CozJson {
-                pay: serde_json::to_value(&pay).expect("pay value"),
-                sig: vec![0; 64],
-            },
+            cyphr::parsed_coz::SignedCoz::new(&serde_json::to_vec(&pay).expect("pay"), &[0; 64])
+                .expect("signed coz"),
         )
     };
     let merge = parse(p.merge_pay(&from, &to, NOW));
