@@ -110,8 +110,7 @@ fn pg_of(p: &cyphr::Principal) -> String {
 /// genesis) reads from its record alone.
 fn wire(p: &cyphr::Principal, i: usize, id: &str) -> String {
     let entries = cyphr_storage::export_commits(p).expect("export");
-    let mut body =
-        serde_json::to_value(entries[i].bundle()).expect("bundle serializes");
+    let mut body = serde_json::to_value(entries[i].bundle()).expect("bundle serializes");
     body["principal_id"] = id.into();
     body.to_string()
 }

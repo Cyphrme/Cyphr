@@ -499,12 +499,10 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
             // admission is.
             let submitted = expected_error.is_some() && ci + 1 == commits.len();
             let replayed = match commit.bundle().decode() {
-                Ok(bundle) if submitted => {
-                    cyphr::replay::replay_bundle(&mut principal, &bundle)
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| e.source)
-                },
+                Ok(bundle) if submitted => cyphr::replay::replay_bundle(&mut principal, &bundle)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.source),
                 Ok(bundle) => {
                     carried.extend(
                         bundle
@@ -595,10 +593,7 @@ async fn replay_peer(pool: &Pool, peer: &GoldenPeer, name: &str) -> Principal {
         .await
         .expect("peer genesis");
     for (ci, commit) in peer.commits.iter().enumerate() {
-        let bundle = commit
-            .bundle()
-            .decode()
-            .expect("peer bundle");
+        let bundle = commit.bundle().decode().expect("peer bundle");
         cyphr::replay::replay_bundle(&mut other, &bundle)
             .await
             .unwrap_or_else(|e| panic!("{name}: peer line {} failed: {e}", ci + 1));

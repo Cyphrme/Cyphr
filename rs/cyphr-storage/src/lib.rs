@@ -206,7 +206,6 @@ impl CommitEntry {
     }
 
     /// The line's bundle in the wire form a push carries.
-    ///
     #[must_use]
     pub fn bundle(&self) -> cyphr::replay::WireBundle {
         cyphr::replay::WireBundle {

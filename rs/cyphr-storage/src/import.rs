@@ -214,8 +214,8 @@ fn stored_bundle(
             pay: Option<&'a serde_json::value::RawValue>,
             sig: Option<&'a str>,
         }
-        let members: Members<'_> = serde_json::from_str(blob.get())
-            .map_err(|_| LoadError::MissingTimestamp { index })?;
+        let members: Members<'_> =
+            serde_json::from_str(blob.get()).map_err(|_| LoadError::MissingTimestamp { index })?;
         let pay = members.pay.ok_or(LoadError::MissingTimestamp { index })?;
         let sig_b64 = members.sig.ok_or(LoadError::MissingSig { index })?;
         let sig =
