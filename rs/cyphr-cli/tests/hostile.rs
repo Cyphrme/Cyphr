@@ -636,7 +636,66 @@ fn unsigned_additions_are_not_a_fork_in_fetch() {
     assert_eq!(r.json()["fetched"], 0);
 }
 
-// ------------------------------------------------- 2. bounded peer I/O
+// ------------------------------------------------- 2. damaged chain, trusted
+
+/// Claim: `fetch --trust-remote` over a chain one of whose signatures is
+/// damaged fails, and the device's store is as it was: the same commits and
+/// nothing new beside the store directory. Turns red on a trust-remote that
+/// takes the peer's line without replaying its signatures, or that leaves
+/// debris when it fails.
+#[test]
+fn trusting_a_damaged_peer_chain_fails_and_changes_nothing() {
+    let real = Server::start();
+    let a = User::new();
+    let id = a.new_identity();
+    let b = a.clone_identity();
+    b.add_key(&id);
+    assert!(b.peer_cmd("push", &id, &real.url).ok, "B pushes");
+    a.add_key(&id);
+
+    // The peer serves B's chain with the last commit's signature damaged.
+    let mut chain = real.chain(&id);
+    let last = chain
+        .last_mut()
+        .and_then(|c| c.txs.last_mut())
+        .and_then(|tx| tx.last_mut())
+        .expect("a blob");
+    let mut v: Value = serde_json::from_slice(last).expect("json");
+    let sig = v["sig"].as_str().expect("sig").to_owned();
+    let flipped = if sig.starts_with('A') { 'B' } else { 'A' };
+    v["sig"] = format!("{flipped}{}", &sig[1..]).into();
+    *last = serde_json::to_vec(&v).expect("json");
+    let body = reserialized_patch(&chain);
+    let peer = Hostile::start(move |_| Reply::Body(body.clone()));
+
+    let listing = |dir: &Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("read the user directory")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let commits =
+        |u: &User| u.setup(&["inspect", &format!("--identity={id}")])["commit_count"].clone();
+    let (before, listing_before) = (commits(&a), listing(a.dir.path()));
+
+    let r = a.run(&[
+        "fetch",
+        &format!("--identity={id}"),
+        &format!("--peer={}", peer.url),
+        "--trust-remote",
+    ]);
+    assert!(!r.ok, "a damaged peer chain must fail: {}", r.stdout);
+    assert_eq!(commits(&a), before, "the commits changed");
+    assert_eq!(
+        listing(a.dir.path()),
+        listing_before,
+        "the failed command left debris"
+    );
+}
+
+// ------------------------------------------------- 3. bounded peer I/O
 
 /// Claim: a peer that accepts and never answers fails the command with the
 /// typed `unreachable` kind within the timeout, instead of hanging.
