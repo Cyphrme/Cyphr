@@ -198,6 +198,9 @@ pub async fn a_embedding(alice: &Kp, member: &str) -> (Principal, Line, Principa
 /// request it was sent.
 pub struct Peer {
     lines: BTreeMap<String, Line>,
+    /// What the peer answers for a principal root, whatever it holds: a
+    /// peer that lies about where a principal is.
+    lies: BTreeMap<String, String>,
     seen: Mutex<Vec<String>>,
 }
 
@@ -208,13 +211,48 @@ impl Peer {
                 .iter()
                 .map(|(pg, line)| (pg.to_string(), (*line).clone()))
                 .collect(),
+            lies: BTreeMap::new(),
             seen: Mutex::default(),
+        }
+    }
+
+    /// A peer that locates the principal root `pr` at `as_pg` instead of at
+    /// the chain that holds it.
+    #[must_use]
+    pub fn locating(mut self, pr: &str, as_pg: &PrincipalGenesis) -> Self {
+        self.lies.insert(pr.to_owned(), as_pg.to_string());
+        self
+    }
+
+    /// The principal `root` names here: a PG it holds, else the one chain
+    /// whose PRs include it, else what the peer lies it is.
+    fn locate(&self, root: &str) -> Option<String> {
+        if let Some(lie) = self.lies.get(root) {
+            return Some(lie.clone());
+        }
+        if self.lines.contains_key(root) {
+            return Some(root.to_owned());
+        }
+        let mut holders = self
+            .lines
+            .iter()
+            .filter(|(_, line)| line.prs.iter().any(|p| p == root));
+        match (holders.next(), holders.next()) {
+            (Some((pg, _)), None) => Some(pg.clone()),
+            _ => None,
         }
     }
 
     /// Every request target received, in order, with `%3A` read as `:`.
     pub fn seen(&self) -> Vec<String> {
         self.seen.lock().expect("seen").clone()
+    }
+
+    /// Whether any request asked where the principal root `pr` is
+    /// (`/tip?pr=`).
+    pub fn was_located(&self, pr: &str) -> bool {
+        let asked = format!("/tip?pr={pr}");
+        self.seen().iter().any(|t| t.starts_with(&asked))
     }
 
     /// Whether any request named the principal `pg`.
@@ -234,6 +272,26 @@ impl Connector for Peer {
         self.seen.lock().expect("seen").push(target.clone());
         let (path, q) = query_of(&target);
         let held = q.get("pg").and_then(|pg| self.lines.get(pg));
+        if path == "/tip" {
+            let pg = match (q.get("pr"), q.get("pg")) {
+                (Some(pr), _) => self.locate(pr),
+                (None, Some(pg)) => self.lines.contains_key(pg).then(|| pg.clone()),
+                (None, None) => None,
+            };
+            let line = pg.as_ref().and_then(|pg| self.lines.get(pg));
+            let (Some(pg), Some(line)) = (pg, line) else {
+                return Err(ConnectError::NonSuccess(404));
+            };
+            return Ok(serde_json::to_vec(&json!({
+                "v": 1,
+                "payload": {
+                    "principal_id": pg, "commit_id": line.tip(),
+                    "commit_count": line.entries.len(),
+                },
+                "statement": { "kind": "unsigned" },
+            }))
+            .expect("json"));
+        }
         let payload = match (path, held) {
             ("/revoked", _) => json!({ "revoked": [] }),
             ("/evidence", _) => json!({ "items": [] }),

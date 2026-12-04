@@ -323,7 +323,24 @@ impl<'a, F: Connector> Signed<'a, F> {
         tip_only: bool,
     ) -> Result<serde_json::Value, ConnectError> {
         let (_, q) = query_of(target);
-        let pg = q.get("pg").cloned().unwrap_or_default();
+        // A tip asked for by a principal root names its principal in the
+        // inner peer's answer: that is the principal the statement is about.
+        let pg = match (q.get("pg"), q.get("pr")) {
+            (Some(pg), _) => pg.clone(),
+            (None, Some(pr)) => {
+                let located = self
+                    .inner
+                    .exchange(&Request::get(format!("/tip?pr={pr}")))
+                    .await?;
+                let located: serde_json::Value =
+                    serde_json::from_slice(&located).expect("inner json");
+                located["payload"]["principal_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            },
+            (None, None) => String::new(),
+        };
         let body = self
             .inner
             .exchange(&Request::get(format!("/branches?pg={pg}")))

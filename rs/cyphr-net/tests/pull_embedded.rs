@@ -288,3 +288,57 @@ async fn an_own_key_commit_replays_whatever_the_embedded_principal_shows() {
         );
     }
 }
+
+/// Claim (SPEC 10.3, 10.7): the verifier locates an embedded principal by
+/// asking the peers where B's committed PR is, but a peer's answer only
+/// decides what to fetch: a peer that locates the PR at another chain (an
+/// opener's rival under B's PG, or A's own chain) authorizes nothing, so
+/// the `carol`-signed commit is refused (`UnknownKey`) and the locate was
+/// asked.
+///
+/// Turns red if: the verifier never asks where the PR is (no
+/// `/tip?pr=` request), or adopts the chain a peer points at without
+/// checking that it held the PR, and accepts the commit.
+/// End-to-end scenario: yes.
+#[tokio::test]
+#[ignore = "RED(locate-by-pr-is-checked): the pull step never locates an embedded PR, so no peer \
+            is asked where it is"]
+async fn a_peer_that_locates_the_pr_at_another_chain_authorizes_nothing() {
+    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let b = b_of(&bob, &carol).await;
+    let (_, impostor, impostor_pg) = genesis_over(&carol, &[&bob]).await;
+    assert_eq!(impostor_pg, b.pg, "one key set, one PG");
+    let member = b.genesis_pr();
+    let (mut a, mut a_line, a_pg) = a_embedding(&alice, &member).await;
+    a.reveal_embedded(&member, Tracking::Pin(Box::new(b.pin(T0 + 15))))
+        .expect("reveal B");
+    add_key(&mut a, &mut a_line, &carol, &dave, T0 + 20)
+        .await
+        .expect("carol signed for A");
+
+    // One peer points the PR at the rival under B's PG, one at A itself.
+    let at_rival = Peer::serving(&[(&a_pg, &a_line), (&impostor_pg, &impostor)])
+        .locating(&member, &impostor_pg);
+    let at_a = Peer::serving(&[(&a_pg, &a_line), (&b.pg, &b.line)]).locating(&member, &a_pg);
+    for (what, peer) in [("rival", at_rival), ("A itself", at_a)] {
+        let peers = [peer];
+        let (record, report) = pull_a(&peers, &a_pg, &alice).await;
+        assert!(
+            peers[0].was_located(&member),
+            "located at {what}: no peer was asked where the PR is: {:?}",
+            peers[0].seen()
+        );
+        let failures = replay_failures(&report);
+        assert!(
+            matches!(failures.as_slice(), [(2, cyphr::Error::UnknownKey)]),
+            "located at {what}: {:?}",
+            report.peers[0].standing
+        );
+        assert!(
+            record
+                .tip()
+                .is_none_or(|t| t.commits < a_line.entries.len()),
+            "located at {what}: the refused commit is not held"
+        );
+    }
+}
