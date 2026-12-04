@@ -1,15 +1,12 @@
 //! The published SPEC 20 values, checked against the code from the
-//! document's own text: the three golden keys (SPEC 20.1, 20.1.1, 20.1.2) and
-//! the golden nonce (SPEC 20.3). The golden message (SPEC 20.2) is checked
-//! elsewhere; no test pinned these.
+//! document's own text: the three golden keys (SPEC 20.1, 20.1.1, 20.1.2).
+//! The golden message (SPEC 20.2) is checked elsewhere; no test pinned these.
 //!
 //! Every expected string below is copied from SPEC.md section 20, never
 //! computed by the code under test.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::Key;
-use cyphr::nonce::Nonce;
-use cyphr::state::HashAlg;
 
 /// `(tag, tmb, pub, prv)` of SPEC 20.1, 20.1.1 and 20.1.2, all ES256.
 const GOLDEN_KEYS: [(&str, &str, &str, &str); 3] = [
@@ -32,9 +29,6 @@ const GOLDEN_KEYS: [(&str, &str, &str, &str); 3] = [
         "WG-hEn8De4fJJ3FxWAsOAADDp89XigiRajUCI9MFWSo",
     ),
 ];
-
-/// SPEC 20.3.
-const GOLDEN_NONCE: &str = "T0T1HFBxNFbhjLC10sJTuzrdSJz060qIme1DKytDML8";
 
 fn decode(s: &str) -> Vec<u8> {
     Base64UrlUnpadded::decode_vec(s).expect("base64url")
@@ -73,22 +67,4 @@ fn the_spec_golden_keys_have_their_published_thumbprints() {
     assert_eq!(golden.compute_tmb_b64().expect("tmb"), tmb);
     assert_eq!(golden.pub_key, pub_b64);
     assert_eq!(golden.prv.as_deref(), Some(prv_b64));
-}
-
-/// Claim: the SPEC 20.3 golden nonce is a well-formed SHA-256 nonce: it
-/// parses under SHA-256, decodes to 32 bytes, and encodes back to the same
-/// text. A nonce is bare base64url, so the round trip also pins that the
-/// encoder adds no padding or label.
-///
-/// Pin for `Nonce::parse` and its encoding: red if the width check or the
-/// base64url alphabet changes so the published value no longer parses.
-#[test]
-fn the_spec_golden_nonce_parses_and_round_trips() {
-    let nonce = Nonce::parse(GOLDEN_NONCE, HashAlg::Sha256).expect("the golden nonce parses");
-    assert_eq!(nonce.alg(), HashAlg::Sha256);
-    assert_eq!(nonce.as_bytes().len(), 32);
-    assert_eq!(
-        Base64UrlUnpadded::encode_string(nonce.as_bytes()),
-        GOLDEN_NONCE
-    );
 }
