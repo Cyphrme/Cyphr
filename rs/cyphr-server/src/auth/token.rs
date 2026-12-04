@@ -449,6 +449,22 @@ mod tests {
         );
     }
 
+    /// `token` with its pay edited by `edit` and signed again by `identity`:
+    /// what a message the server signed itself looks like.
+    fn resigned(
+        identity: &ServerIdentity,
+        token: &str,
+        edit: impl FnOnce(&mut serde_json::Map<String, Value>),
+    ) -> String {
+        let mut coz: coz::CozJson = serde_json::from_str(token).expect("token is a coz");
+        edit(coz.pay.as_object_mut().expect("pay is an object"));
+        let (sig, _cad) = identity
+            .sign(&serde_json::to_vec(&coz.pay).expect("pay serializes"))
+            .expect("server signs");
+        coz.sig = sig;
+        serde_json::to_string(&coz).expect("token serializes")
+    }
+
     /// Backs: a token names the app it was minted for; the typed refusals
     /// the e2e status code cannot tell apart. Unit: only the variant
     /// distinguishes another audience from none.
@@ -464,20 +480,40 @@ mod tests {
             Err(TokenError::AudienceMismatch)
         ));
 
-        let mut coz: coz::CozJson = serde_json::from_str(&token).expect("token is a coz");
-        coz.pay
-            .as_object_mut()
-            .expect("pay is an object")
-            .remove(AUDIENCE_FIELD);
-        let (sig, _cad) = identity
-            .sign(&serde_json::to_vec(&coz.pay).expect("pay serializes"))
-            .expect("server signs");
-        coz.sig = sig;
-        let unnamed = serde_json::to_string(&coz).expect("token serializes");
+        let unnamed = resigned(&identity, &token, |pay| {
+            pay.remove(AUDIENCE_FIELD);
+        });
         assert!(matches!(
             identity.verify_token(&unnamed, AUDIENCE, 1_100),
             Err(TokenError::MissingClaim(AUDIENCE_FIELD))
         ));
+    }
+
+    /// Regression pin for the `typ` check in `verify_token`: a complete
+    /// server-signed pay under the challenge `typ` is refused as a token,
+    /// while the same re-signing under the bearer `typ` verifies, so `typ`
+    /// alone is why the first is refused. Red if the check is removed.
+    #[test]
+    fn verify_refuses_a_server_signed_non_token() {
+        let (_dir, path) = write_random_key_file();
+        let identity = ServerIdentity::load_from_path(&path).expect("load signing key");
+        let token = identity
+            .issue_test_token(&pr(), vec![], 1_000, 300)
+            .expect("issue token");
+
+        let challenge_typ = format!("{AUDIENCE}{}", cyphr_net::login::CHALLENGE_TYP_SUFFIX);
+        let forged = resigned(&identity, &token, |pay| {
+            pay.insert("typ".into(), challenge_typ.into());
+        });
+        assert!(matches!(
+            identity.verify_token(&forged, AUDIENCE, 1_100),
+            Err(TokenError::TypMismatch)
+        ));
+
+        let control = resigned(&identity, &token, |_| {});
+        identity
+            .verify_token(&control, AUDIENCE, 1_100)
+            .expect("a re-signed token under the bearer typ verifies");
     }
 
     /// Backs: bearer tokens expire.
