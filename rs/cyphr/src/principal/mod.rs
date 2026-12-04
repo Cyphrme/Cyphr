@@ -84,6 +84,10 @@ pub struct AuthLedger {
     pub keys: IndexMap<String, Key>,
     /// Revoked keys for historical verification.
     pub revoked: IndexMap<String, Key>,
+    /// Every key this chain has revoked, kept after `key/delete` removes the
+    /// key from `revoked` (SPEC 6.4: never trusted again). Derived from the
+    /// revokes alone, so it is in no root.
+    pub(crate) ever_revoked: BTreeSet<String>,
     /// Finalized commits (atomic coz bundles).
     pub commits: Grown<Vec<Commit>>,
 }

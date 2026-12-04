@@ -382,6 +382,7 @@ impl<S: eml::Storage> Principal<S> {
             .shift_remove(&tmb_b64)
             .ok_or(Error::UnknownKey)?;
         key.set_revocation(Revocation { rvk, by: None });
+        core.auth.ever_revoked.insert(tmb_b64.clone());
         core.auth.revoked.insert(tmb_b64, key);
         core.key_timeline.revoke(tmb, rvk);
         Ok(())

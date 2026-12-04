@@ -220,13 +220,11 @@ fn histories<'a>(a: &'a Kp, b: &'a Kp) -> Vec<(&'static str, Vec<Commit<'a>>, Co
 /// `key/create` of it or a `key/replace` onto it is `KeyRevoked`, whether
 /// the delete came commits earlier, in the same commit, or the revoke,
 /// delete and re-add are all transactions of one commit; the refused commit
-/// leaves the principal as it was and `b` is not in the key set.
+/// leaves the principal as it was, `b`'s membership of the key set included.
 ///
-/// Red while the principal's record of a revoke is dropped when the key is
-/// deleted: the re-add commit is accepted and `b` is active again.
+/// Red if `key/delete` drops the principal's record of a revoke: the re-add
+/// commit is accepted and `b` is active again.
 #[tokio::test]
-#[ignore = "RED(revoked-key-not-launderable-by-delete): the revoke record is dropped by \
-            key/delete, so the re-add is accepted"]
 async fn a_revoked_key_stays_refused_after_it_is_deleted() {
     let (a, b) = (kp(), kp());
     let mut failures = Vec::new();
@@ -238,10 +236,11 @@ async fn a_revoked_key_stays_refused_after_it_is_deleted() {
                 .unwrap_or_else(|e| panic!("{what}: honest commit {i} refused: {e:?}"));
         }
         let before = snapshot(&p);
+        let b_active_before = p.is_key_active(&b.tmb);
         let r = try_commit(&mut p, &attempt, closer, T + 10_000).await;
         if !matches!(r, Err(Error::KeyRevoked)) {
             failures.push(format!("{what}: want KeyRevoked, got {r:?}"));
-        } else if before != snapshot(&p) || p.is_key_active(&b.tmb) {
+        } else if before != snapshot(&p) || p.is_key_active(&b.tmb) != b_active_before {
             failures.push(format!("{what}: a refused re-add changed state"));
         }
     }
@@ -319,11 +318,9 @@ async fn replayed(
 /// without revoking it replays, which also shows the hand-built arrow is
 /// right (a wrong one would refuse the revoked case for the wrong reason).
 ///
-/// Red while the revoke record is dropped by the delete: the re-add replays
-/// and `b` is active again.
+/// Red if the delete drops the revoke record: the re-add replays and `b` is
+/// active again.
 #[tokio::test]
-#[ignore = "RED(replay-refuses-revoked-re-add): the replayed re-add of a deleted, revoked key is \
-            accepted"]
 async fn a_replayed_re_add_of_a_deleted_revoked_key_is_refused() {
     let (a, b) = (kp(), kp());
 

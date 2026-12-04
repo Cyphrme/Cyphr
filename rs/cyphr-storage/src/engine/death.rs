@@ -68,10 +68,13 @@ impl Cutoffs {
 /// "A revoked stops the key at the time the revoke was received", "honor it
 /// from the witness's own receipt time"). A key revoked inside a commit has
 /// the same cutoff, the commit's receipt, on every branch
-/// ([`self_revoked_keys`]). Introducing a revoked key is not refused: the
+/// ([`self_revoked_keys`]). Introducing a key is not refused here: the
 /// introduction is the introducer's act, not the key's (SPEC 6.4 rejects
-/// "further use of the revoked key"), and a revoke is in no commit's causal
-/// past, so a rule that depends on it splits holders of the same messages.
+/// "further use of the revoked key"). A key a commit of the chain revoked
+/// is never re-introduced, which is the core's rule (it remembers every
+/// in-chain revoke, even after `key/delete`); a naked revoke is in no
+/// commit's causal past, so a rule that depends on it would split holders
+/// of the same messages and stays with this gate's cutoff.
 /// A coz the revoked key itself signs, dated within the window between two
 /// holders' receipt times of its revoke, is still admitted by one and
 /// refused by the other, and nothing re-joins them (no retrospection, SPEC
