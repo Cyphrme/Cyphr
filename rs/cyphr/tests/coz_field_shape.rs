@@ -93,6 +93,19 @@ fn every_id_bearing_typ_requires_its_id() {
     }
 }
 
+/// Catches: a self-revoke's "`id` MUST be absent" read as "no decodable
+/// `id`", so a present but non-string, null or undecodable `id` passes as
+/// absent. Any present `id` is `MalformedPayload`; none parses.
+#[test]
+fn a_self_revoke_with_any_id_member_is_malformed() {
+    let ok = parse(&pay(typ::KEY_REVOKE, json!({"rvk": 1_700_000_000})));
+    assert!(ok.is_ok(), "control: {ok:?}");
+    for id in [json!(5), Value::Null, json!("***"), json!(b64(&[0x11; 32]))] {
+        let got = parse(&pay(typ::KEY_REVOKE, json!({"rvk": 1_700_000_000, "id": id})));
+        assert!(is_malformed(&got), "id {id}: {got:?}");
+    }
+}
+
 /// Pin for `commit/create` reading its `arrow` as required: a pay with an
 /// `id` and no `arrow` is `MalformedPayload`; with a labelled `arrow` it
 /// parses. Red if the absent `arrow` is read as a default.

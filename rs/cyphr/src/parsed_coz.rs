@@ -401,7 +401,7 @@ impl ParsedCoz {
             if !coz::is_valid_rvk(rvk) {
                 return Err(Error::MalformedPayload);
             }
-            if Self::try_extract_id(pay).is_some() {
+            if pay.extra.contains_key("id") {
                 return Err(Error::MalformedPayload);
             }
             Ok(CozKind::SelfRevoke { rvk })
