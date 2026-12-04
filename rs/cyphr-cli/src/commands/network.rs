@@ -457,9 +457,14 @@ pub fn fetch(
             }
             .into());
         }
-        return trust_peer_line(
-            cli, &store, &keystore, identity, peer_url, history, &local, height,
-        );
+        let fetched = trust_peer_line(cli, &store, &keystore, identity, history, height)?;
+        let retained = local.len() - height;
+        let out = json!({"identity": identity, "peer": peer_url, "fetched": fetched,
+            "retained": retained, "promoted": true});
+        return emit(cli, &out, || {
+            outln!("Fetched {fetched} commit(s) from {peer_url}");
+            outln!("Kept {retained} local commit(s) after the parting point as a retained branch");
+        });
     }
 
     let genesis = local_genesis(&keystore, identity)?;
@@ -492,18 +497,17 @@ pub fn fetch(
 ///
 /// The peer's data actions are recorded with the line. The proof is signed
 /// by a keystore key active at the peer's tip, so a device whose keys the
-/// peer's line removed cannot take this step.
-#[allow(clippy::too_many_arguments)]
+/// peer's line removed cannot take this step. The command fails when the
+/// engine does not make the peer's line the chain (a rival proof already
+/// held, say), since the device would then still be in Error.
 fn trust_peer_line(
     cli: &Cli,
     store: &super::common::CliStorageEngine,
     keystore: &impl KeyBackend,
     identity: &PrincipalGenesis,
-    peer_url: &str,
     history: PeerHistory,
-    local: &[RawCommit],
     common: usize,
-) -> crate::Result<()> {
+) -> crate::Result<usize> {
     let PeerHistory {
         commits: theirs,
         actions,
@@ -521,20 +525,21 @@ fn trust_peer_line(
         .map_err(|e| Error::Signing(format!("the resync proof just signed is unreadable: {e}")))?;
     let envelope = serde_json::to_vec(&wire)?;
     let fetched = theirs.len() - common;
-    block_on(async {
-        store
+    let receipt = block_on(async {
+        let receipt = store
             .submit_resync(identity, &parsed, &envelope, &theirs[common..])
             .await?;
-        submit_history(store, identity, Some(genesis), &[], &actions, 0).await
+        submit_history(store, identity, Some(genesis), &[], &actions, 0).await?;
+        Ok::<_, Error>(receipt)
     })??;
-    let retained = local.len() - common;
-
-    let out = json!({"identity": identity, "peer": peer_url, "fetched": fetched,
-        "retained": retained});
-    emit(cli, &out, || {
-        outln!("Fetched {fetched} commit(s) from {peer_url}");
-        outln!("Kept {retained} local commit(s) after the parting point as a retained branch");
-    })
+    if !receipt.promoted {
+        return Err(Error::InvalidArgument(format!(
+            "the peer's line was kept but did not become the chain of {identity} (stored: {}); \
+             the principal is still in Error",
+            receipt.stored
+        )));
+    }
+    Ok(fetched)
 }
 
 /// The principal `line` builds from `genesis`: the peer's chain replayed in
