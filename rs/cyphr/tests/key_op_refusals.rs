@@ -58,10 +58,10 @@ fn sign(k: &Kp, mut pay: serde_json::Value) -> Signed {
 /// A principal over `keys[0]`'s genesis, which creates the rest.
 async fn principal_of(keys: &[&Kp]) -> Principal {
     let others: Vec<Key> = keys[1..].iter().map(|k| key_of(k)).collect();
-    let mut p = Principal::implicit(key_of(&keys[0]))
+    let mut p = Principal::implicit(key_of(keys[0]))
         .await
         .expect("implicit");
-    p.commit_genesis(&software(&keys[0]), &others, 1, "cyphr.me")
+    p.commit_genesis(&software(keys[0]), &others, 1, "cyphr.me")
         .await
         .expect("genesis commit");
     p
