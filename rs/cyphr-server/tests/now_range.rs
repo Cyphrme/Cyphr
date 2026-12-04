@@ -261,9 +261,10 @@ async fn assert_refused_for_time(pool: &test_fixtures::Pool, base: &str, now: i6
 /// and at `i64::MAX` is pushed to a fresh server; each is refused with a
 /// typed error (a timestamp error in range, a malformed pay beyond 2^53 - 1,
 /// where coz's pay parse refuses it) and the principal does not exist afterwards. Turns
-/// red if a far-future `now` is accepted, or is refused only as a side effect
-/// of something else (the default config today: tolerance is disabled, so the
-/// coz is applied and the refusal, if any, names the arrow). End to end: yes
+/// red if a far-future `now` is accepted, if an in-range one is refused
+/// without a message naming the timestamp (for instance only as a side
+/// effect of the arrow, the default config disabling the tolerance), or if
+/// one beyond 2^53 - 1 is refused as anything but a malformed blob. End to end: yes
 /// (HTTP, engine, store).
 #[tokio::test]
 async fn push_refuses_a_now_above_clock_plus_drift() {
@@ -283,8 +284,9 @@ async fn push_refuses_a_now_above_clock_plus_drift() {
 /// genesis bundle with its cozies at 0, -1 and 2^53 is pushed; each is
 /// refused with a typed error (0 as a timestamp error, -1 and 2^53 as a pay
 /// that does not parse, by coz's range rule) and nothing lands. Turns red if an
-/// out-of-range `now` is accepted or is refused without naming the
-/// timestamp. 2^53 - 1 is not probed here: it is in range and is covered by
+/// out-of-range `now` is accepted, if 0 is refused without a message naming
+/// the timestamp, or if -1 or 2^53 is refused as anything but a malformed
+/// blob. 2^53 - 1 is not probed here: it is in range and is covered by
 /// the far-future case above. End to end: yes.
 #[tokio::test]
 async fn push_refuses_a_now_outside_the_safe_integer_range() {
