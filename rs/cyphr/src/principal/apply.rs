@@ -977,7 +977,7 @@ impl PrincipalState {
     /// set but not from this memory, so a delete cannot launder a revoke,
     /// within one commit or across commits, live or replayed.
     fn refuse_revoked(&self, tmb: &Thumbprint) -> Result<()> {
-        if self.auth.ever_revoked.contains(&tmb.to_b64()) {
+        if self.ever_revoked(tmb) {
             return Err(Error::KeyRevoked);
         }
         Ok(())

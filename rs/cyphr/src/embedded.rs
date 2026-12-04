@@ -126,7 +126,7 @@ impl Tip {
     /// key B has ever revoked or holds.
     fn signer(&self, tmb: &Thumbprint) -> Option<Result<&Key>> {
         let b64 = tmb.to_b64();
-        if self.revoked.contains(&b64) || self.state.auth.revoked.contains_key(&b64) {
+        if self.revoked.contains(&b64) || self.state.ever_revoked(tmb) {
             return Some(Err(Error::KeyRevoked));
         }
         let key = self.state.auth.keys.get(&b64)?;

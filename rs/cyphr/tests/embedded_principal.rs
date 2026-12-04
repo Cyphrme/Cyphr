@@ -263,6 +263,55 @@ async fn a_removed_key_of_b_cannot_newly_authorize_and_old_verdicts_stand() {
     assert!(a.is_key_active(&key_a.tmb), "the earlier verdict stands");
 }
 
+/// Pin for the one "ever revoked" rule (SPEC 6.4): a key B revoked and then
+/// deleted is `KeyRevoked` at B's tip, not `UnknownKey`, as on B itself.
+/// Red if the embedded signer lookup forgets a revoke once the key is
+/// deleted.
+#[tokio::test]
+async fn a_revoked_then_deleted_key_of_b_is_refused_as_revoked() {
+    let World {
+        mut a,
+        mut b,
+        bob,
+        carol,
+        ..
+    } = world().await;
+    let revoke = revoke_by(&carol, T + 10);
+    let (pay, sig, czd) = revoke;
+    let mut scope = b.begin_commit();
+    scope
+        .verify_and_apply(&pay, &sig, czd, None)
+        .expect("carol revokes herself");
+    scope
+        .finalize_with_software(&software(&bob), T + 11, "cyphr.me")
+        .await
+        .expect("bob closes the revoke commit on B");
+    let delete = sign(&bob, "key/delete", &tmb_id(&carol), T + 20);
+    commit(&mut b, &bob, delete, None, T + 20)
+        .await
+        .expect("B deletes carol");
+    let mut src = Fake::default();
+    src.tips.push_back(Tip::new(&b, T + 30));
+    a.follow_embedded(&mut src).await;
+
+    assert!(matches!(
+        b_adds(&mut a, &carol, &pool_key("key_a"), T + 5).await,
+        Err(Error::KeyRevoked)
+    ));
+}
+
+/// A `key/revoke` of `k` by itself, dated `now`.
+fn revoke_by(k: &Kp, now: i64) -> Signed {
+    let mut pay = json!({"alg": k.alg, "now": now, "rvk": now,
+        "tmb": Base64UrlUnpadded::encode_string(k.tmb.as_bytes()),
+        "typ": "cyphr.me/cyphr/key/revoke"});
+    pay.as_object_mut().expect("object").sort_keys();
+    let v = serde_json::to_vec(&pay).expect("pay");
+    let (sig, cad) = coz::sign_json(&v, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
+    (v, sig, czd)
+}
+
 /// A data action `k` signs for A, dated `now`.
 fn action_by(k: &Kp, now: i64) -> Signed {
     let mut pay = json!({"alg": k.alg, "now": now, "msg": "for A",
