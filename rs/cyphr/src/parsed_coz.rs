@@ -106,6 +106,35 @@ pub mod typ {
             || nonce_path(typ).is_some()
     }
 
+    /// Data actions the protocol itself defines, in the protocol namespace
+    /// (SPEC 13.5.1): a witness registration. Any other typ there is
+    /// reserved for a protocol act this core does not implement.
+    const PROTOCOL_DATA_ACTIONS: [&str; 2] = [
+        "cyphr/witness/register/create",
+        "cyphr/witness/register/delete",
+    ];
+
+    /// Returns true if `typ` is in the protocol namespace: `cyphr/...`, or
+    /// one path unit then `cyphr/...`. An empty unit counts: `/cyphr/...`
+    /// is no valid typ (SPEC 7.3) and must not pass as opaque data.
+    pub fn is_protocol_namespace(typ: &str) -> bool {
+        typ.starts_with("cyphr/")
+            || typ
+                .split_once('/')
+                .is_some_and(|(_, rest)| rest.starts_with("cyphr/"))
+    }
+
+    /// Returns true if `typ` may be recorded as a data action: it is not a
+    /// transaction, and is either outside the protocol namespace or one of
+    /// the data actions the protocol defines.
+    pub fn is_data_action(typ: &str) -> bool {
+        !is_transaction(typ)
+            && (!is_protocol_namespace(typ)
+                || PROTOCOL_DATA_ACTIONS
+                    .iter()
+                    .any(|suffix| has_suffix(typ, suffix)))
+    }
+
     /// Returns true if `typ` introduces new key material into the Auth State
     /// (`key/create` or `key/replace`).
     ///
@@ -372,7 +401,7 @@ impl ParsedCoz {
             if !coz::is_valid_rvk(rvk) {
                 return Err(Error::MalformedPayload);
             }
-            if Self::try_extract_id(pay).is_some() {
+            if pay.extra.contains_key("id") {
                 return Err(Error::MalformedPayload);
             }
             Ok(CozKind::SelfRevoke { rvk })
@@ -417,9 +446,19 @@ impl ParsedCoz {
         }
     }
 
-    /// Extract `id` field (target key thumbprint) from pay.extra.
+    /// Extract `id` field (target key thumbprint) from pay.extra. A
+    /// thumbprint is a digest (SPEC 2.2.3), so a width no supported hash
+    /// outputs is malformed.
     fn extract_id(pay: &Pay) -> Result<Thumbprint> {
-        Self::try_extract_id(pay).ok_or(Error::MalformedPayload)
+        let id = Self::try_extract_id(pay).ok_or(Error::MalformedPayload)?;
+        if crate::state::HASH_ALGS
+            .iter()
+            .any(|alg| alg.digest_size() == id.as_bytes().len())
+        {
+            Ok(id)
+        } else {
+            Err(Error::MalformedPayload)
+        }
     }
 
     /// Try to extract `id` field, returning None if not present.
