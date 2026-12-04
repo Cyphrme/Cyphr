@@ -63,3 +63,20 @@ tx = [
 [test.expected]
 key_count = 2
 level     = 3
+
+# A non-genesis key (bob) deletes the genesis key (alice, the first listed):
+# deletion by a key that is not the first listed.
+[[test]]
+name      = "non_genesis_key_deletes_genesis_key"
+principal = ["alice", "bob", "carol"]
+
+[[test.commit]]
+tx = [
+  [
+    { now = 1700000000, signer = "bob", target = "alice", typ = "cyphr.me/cyphr/key/delete" },
+  ],
+]
+
+[test.expected]
+key_count = 2
+level     = 3

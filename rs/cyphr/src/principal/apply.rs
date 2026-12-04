@@ -88,9 +88,7 @@ impl<S: eml::Storage> Principal<S> {
         cozies.push(scope.create_principal(signer, now, authority).await?);
         let commit = scope.finalize_with_signer(signer, now, authority).await?;
         let closing = commit.commit_tx().0.first().ok_or(Error::MissingCommit)?;
-        let closing = serde_json::from_str(closing.raw().wire().get())
-            .map_err(|_| Error::MalformedPayload)?;
-        cozies.push(closing);
+        cozies.push(closing.raw().wire().to_owned());
         Ok(cozies)
     }
 
@@ -460,9 +458,7 @@ impl PrincipalState {
                 // The signed pay binds only `tmb`; the sidecar `pub` is unsigned.
                 // SPEC §6.4: a revoked key is never trusted again. Only a
                 // deleted key may be re-added (§6.2).
-                if self.auth.revoked.contains_key(&id.to_b64()) {
-                    return Err(Error::KeyRevoked);
-                }
+                self.refuse_revoked(id)?;
                 // A key already marked revoked would enter the key set
                 // without being in `auth.revoked`, leave `active_algs`, and
                 // diverge the roots from a replay that never sees the mark.
@@ -503,9 +499,7 @@ impl PrincipalState {
                 }
                 // The signed pay binds only `tmb`; the sidecar `pub` is unsigned.
                 // SPEC §6.4: a revoked key is never trusted again.
-                if self.auth.revoked.contains_key(&id.to_b64()) {
-                    return Err(Error::KeyRevoked);
-                }
+                self.refuse_revoked(id)?;
                 // SPEC 6.3: the swap "removes the signing key and adds a new
                 // key", and 7.6 makes a create of an existing key DUPLICATE.
                 // Naming the signer would add nothing and then remove it,
@@ -978,6 +972,17 @@ impl PrincipalState {
         Ok(())
     }
 
+    /// Refuse a key this chain has ever revoked (SPEC 6.4: "should never be
+    /// trusted again"). `key/delete` removes the revoked key from the key
+    /// set but not from this memory, so a delete cannot launder a revoke,
+    /// within one commit or across commits, live or replayed.
+    fn refuse_revoked(&self, tmb: &Thumbprint) -> Result<()> {
+        if self.ever_revoked(tmb) {
+            return Err(Error::KeyRevoked);
+        }
+        Ok(())
+    }
+
     /// Remove a key from the key tree (delete, not revoke): the only coz
     /// that removes a leaf (SPEC 6.2). A revoked key is removed the same
     /// way (SPEC 6.4: "a subsequent `key/delete` to remove the key").
@@ -1028,6 +1033,7 @@ impl PrincipalState {
         key.set_revocation(Revocation { rvk, by });
 
         // Move to revoked set for historical verification
+        core.auth.ever_revoked.insert(tmb_b64.clone());
         core.auth.revoked.insert(tmb_b64, key);
 
         Ok(())

@@ -253,7 +253,7 @@ impl PrincipalState {
         if let Some(verdict) = verdict {
             return verdict;
         }
-        if self.auth.revoked.contains_key(&tmb.to_b64()) {
+        if self.ever_revoked(tmb) {
             return Err(Error::KeyRevoked);
         }
         self.embedded_signer(tmb, now)

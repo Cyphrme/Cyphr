@@ -54,9 +54,9 @@ consistency, not implementation status. The following revisions apply after the 
 
 - principal/merge and principal/fork/create (no transactions, no tests)
 - Level 5+ weighted-key thresholds and CanMutateAR non-monotonicity
-- Errored detection inside `rs/cyphr`: `Principal::is_errored` reports the
-  flag, and the storage engine detects forks and holds the principal in
-  Error (`EngineError::Errored`), but the core does not set the flag itself
+- Errored detection inside `rs/cyphr`: the storage engine detects forks and
+  holds the principal in Error (`EngineError::Errored`); the core carries no
+  Errored flag, and fork findings live in its fork assessment
 
 **Partially implemented or with known limitations:**
 

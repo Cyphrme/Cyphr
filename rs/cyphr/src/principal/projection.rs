@@ -38,7 +38,7 @@ pub struct StateProjection<'a> {
     /// The czds of the actions DT shows.
     shown: Vec<&'a [u8]>,
     included: Vec<&'a [u8]>,
-    lifecycle: (bool, bool, bool),
+    lifecycle: (bool, bool),
     latest_timestamp: i64,
 }
 
@@ -76,7 +76,7 @@ impl PrincipalState {
                 .collect(),
             shown: self.actions().map(|a| a.czd().as_bytes()).collect(),
             included,
-            lifecycle: (self.deleted, self.frozen, self.errored),
+            lifecycle: (self.deleted, self.frozen),
             latest_timestamp: self.latest_timestamp,
         }
     }

@@ -84,6 +84,10 @@ pub struct AuthLedger {
     pub keys: IndexMap<String, Key>,
     /// Revoked keys for historical verification.
     pub revoked: IndexMap<String, Key>,
+    /// Every key this chain has revoked, kept after `key/delete` removes the
+    /// key from `revoked` (SPEC 6.4: never trusted again). Derived from the
+    /// revokes alone, so it is in no root.
+    pub(crate) ever_revoked: BTreeSet<String>,
     /// Finalized commits (atomic coz bundles).
     pub commits: Grown<Vec<Commit>>,
 }
@@ -246,10 +250,6 @@ pub struct PrincipalCore {
     /// (SPEC.md §11.1 `Frozen`). Set and cleared by the `freeze/create` and
     /// `freeze/delete` cozies, as `deleted` is by `principal/delete`.
     pub(crate) frozen: bool,
-    /// A fork or invalid chain has been detected (SPEC.md §11.1 `Errored`).
-    /// Orthogonal to the base lifecycle state. No detector sets this yet;
-    /// it is always `false`.
-    pub(crate) errored: bool,
     /// The KT digests the verifier revealed as embedded principals, with
     /// the tip each is judged against (SPEC §10.3). Verifier knowledge:
     /// never hashed into a root.
@@ -404,6 +404,13 @@ async fn open_commit_trees<S: eml::Storage>(
 }
 
 impl PrincipalCore {
+    /// Whether this chain ever revoked `tmb`, even if `key/delete` has since
+    /// removed it (SPEC 6.4: never trusted again). The one rule behind every
+    /// refusal of a revoked key.
+    pub(crate) fn ever_revoked(&self, tmb: &Thumbprint) -> bool {
+        self.auth.ever_revoked.contains(&tmb.to_b64())
+    }
+
     /// Assemble a principal's state from its genesis key and the root every
     /// component of a one-key principal is (SPEC 3.2: the thumbprint). The caller has refused a
     /// revoked key, so the active set never holds one. Every construction ends here, so a
@@ -440,7 +447,6 @@ impl PrincipalCore {
             deleted_pending: false,
             genesis_pending: false,
             frozen: false,
-            errored: false,
             embedded: crate::embedded::Members::default(),
         }
     }
@@ -462,7 +468,7 @@ impl PrincipalCore {
         if let Some(key) = self.auth.keys.get(&tmb_b64) {
             return Ok(key);
         }
-        if self.auth.revoked.contains_key(&tmb_b64) {
+        if self.ever_revoked(tmb) {
             return Err(Error::KeyRevoked);
         }
         self.embedded

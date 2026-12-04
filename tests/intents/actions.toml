@@ -32,14 +32,22 @@ level = 4
 name      = "multiple_actions_sorted"
 principal = ["golden"]
 
+# Signed out of `now` order, and two share a `now`, so DR pins both the
+# `now` key and the czd tiebreak of SPEC 3.7 in the regenerated DR.
 [[test.action]]
-msg    = "First action"
+msg    = "Second action"
+now    = 1700000002
+signer = "golden"
+typ    = "cyphr.me/action"
+
+[[test.action]]
+msg    = "Earliest action"
 now    = 1700000001
 signer = "golden"
 typ    = "cyphr.me/action"
 
 [[test.action]]
-msg    = "Second action"
+msg    = "Third action"
 now    = 1700000002
 signer = "golden"
 typ    = "cyphr.me/action"
