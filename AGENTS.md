@@ -59,7 +59,9 @@ of PR #23 is the candidate list for what comes after.
   `cd rs && cargo test --workspace` (about 3 minutes of test time on a
   quiet machine, plus a cold build), runs once, at the merge gate. The
   network simulations are `large:`-ignored and run at MVP close:
-  `cargo test --workspace -- --ignored`.
+  `cd rs && cargo test -p cyphr-scenarios --test netsim --test netsim_findings -- --ignored`.
+  Do not run `--ignored` workspace-wide: it also runs the RED and
+  QUARANTINE tests, which fail by construction.
 - **Formatting:** `treefmt` from the repo root (nix shell) — covers
   rs/go/toml/md/json/yaml/nix/sh. CI enforces
   `nix-shell --run "treefmt --fail-on-change"`. `treefmt` is authoritative
