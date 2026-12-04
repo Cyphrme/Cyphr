@@ -151,8 +151,6 @@ async fn a_pop_by_a_rival_only_key_cannot_reopen_a_resolved_fork() {
 /// T1, the shape where the rival is already retained and the PoP carries
 /// no line.
 #[tokio::test]
-#[ignore = "RED(rival-only-key-pop-refused-retained): the signer is held on a retained rival line, \
-            so submit_resync stores the PoP and promotes the rival"]
 async fn a_pop_by_a_rival_only_key_over_a_retained_rival_is_refused() {
     let s = Scene::new().await;
     let e = s.resolved().await;
@@ -272,10 +270,8 @@ async fn run_order(o: Order) {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
     /// T4. Whatever the order of the rival and the rival-only signer's PoP
-    /// after the honest extension, the honest tip stays the head. Red
-    /// today: the PoP promotes the rival whenever it is accepted.
+    /// after the honest extension, the honest tip stays the head.
     #[test]
-    #[ignore = "RED(honest-resolution-survives-rival-pop): a PoP by a rival-only key promotes the rival over the resolved honest line"]
     fn the_honest_head_survives_every_delivery_order(o in orders()) {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

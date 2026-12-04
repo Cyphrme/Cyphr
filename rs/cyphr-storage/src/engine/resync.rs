@@ -170,7 +170,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let (key, carried) = self.resync_signer(&call, &write).await?;
         cyphr::resync::verify_resync(&pop, &key)
             .map_err(|_| EngineError::Protocol(cyphr::Error::InvalidSignature))?;
-        let verdict = self.resync_verdict(principal_id, resync, &carried).await?;
+        let verdict = self
+            .resync_verdict(principal_id, resync, &carried, &write)
+            .await?;
 
         let built: Vec<IndexableCommit> = carried.iter().map(|(c, _)| c.clone()).collect();
         // I1 order: the carried commits, then the record, then the chain.
@@ -334,22 +336,43 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal_id: &PrincipalGenesis,
         resync: &Resync,
         carried: &Carried,
+        write: &WriteLock<'_>,
     ) -> Result<ResyncVerdict, EngineError> {
         let lowest = carried.iter().map(|(c, _)| c.sequence).min();
         let mut asserted = self.asserted(principal_id).await?;
         let held = self.held_with(principal_id, lowest).await?;
         let before = assessment(&held, &asserted);
+        let chain_tip = self
+            .indexer
+            .get_tip(principal_id)
+            .await?
+            .map(|t| t.commit_id);
+        // A fork already resolved keeps the chain; a PoP cannot reopen it
+        // with a key the kept line never held (SPEC 15.8: keys only added
+        // in the abandoned branch are not part of KR). An unresolved fork
+        // keeps its PoP exit.
+        if before.consensus == Consensus::Active
+            && before.heads.first().map(String::as_str) == chain_tip.as_deref()
+        {
+            let tip = self.indexer.get_tip(principal_id).await?.ok_or_else(|| {
+                EngineError::NotFound(format!("principal {principal_id} has no tip"))
+            })?;
+            let kept = self.verified(principal_id, None, &tip, write).await?;
+            let on_kept_line = kept
+                .principal
+                .state()
+                .ever_held_keys()
+                .contains(&resync.tmb);
+            if !on_kept_line {
+                return Err(EngineError::Protocol(cyphr::Error::UnknownKey));
+            }
+        }
         let mut with_line = held;
         for (commit, _) in carried {
             with_line.push(held_of(commit)?);
         }
         asserted.push(resync.id.clone());
         let after = assessment(&with_line, &asserted);
-        let chain_tip = self
-            .indexer
-            .get_tip(principal_id)
-            .await?
-            .map(|t| t.commit_id);
         let head = after.heads.first().cloned();
         let promote =
             after.consensus == Consensus::Active && head.as_deref() != chain_tip.as_deref();
