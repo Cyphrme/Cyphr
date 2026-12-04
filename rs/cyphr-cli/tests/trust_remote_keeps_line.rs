@@ -80,7 +80,8 @@ fn listing(dir: &Path) -> BTreeSet<String> {
 /// or marker entry next to the store. Closed nowhere else: the existing
 /// adoption test asserts the opposite (the diverged commit is discarded).
 #[test]
-#[ignore = "RED(trust-remote-keeps-own-commits): adoption swaps the store and the diverged commit is held only in a .pre-adopt backup"]
+#[ignore = "RED(trust-remote-keeps-own-commits): adoption swaps the store and the diverged commit \
+            is held only in a .pre-adopt backup"]
 fn trust_remote_keeps_every_commit_and_leaves_no_debris() {
     let server = Server::start_keyed("svc.example");
     let a = User::new();
@@ -134,7 +135,11 @@ fn trust_remote_keeps_every_commit_and_leaves_no_debris() {
 
     // P4: the same fetch again is idempotent and loses nothing.
     let again = a.run(&["fetch", &ident, &peer, "--trust-remote"]);
-    assert!(again.ok, "a repeated adoption must succeed: {}", again.stderr);
+    assert!(
+        again.ok,
+        "a repeated adoption must succeed: {}",
+        again.stderr
+    );
     let twice = held(&a, &id);
     for id in before.commits.union(&peer_chain) {
         assert!(twice.commits.contains(id), "{id} lost on the second fetch");
