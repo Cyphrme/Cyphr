@@ -408,6 +408,7 @@ async fn token_after_rotation_is_signed_by_the_new_key() {
         .expect("identity present after rotation")
         .issue_login_token(
             &PrincipalGenesis::from_digest(HashAlg::Sha256, vec![3; 32]).expect("id"),
+            "cyphr.me",
             &tmb_of(&new_kp),
             vec!["read".to_string()],
             now,
@@ -422,7 +423,7 @@ async fn token_after_rotation_is_signed_by_the_new_key() {
         .identity()
         .as_ref()
         .unwrap()
-        .verify_token(&token, now)
+        .verify_token(&token, "cyphr.me", now)
         .expect("the current identity verifies its own token");
     let new_tmb_b64 = Base64UrlUnpadded::encode_string(tmb_of(&new_kp).as_bytes());
     assert_eq!(

@@ -25,6 +25,7 @@ fn a_token_is_verified_over_the_received_member_order() {
         r#""perms":["read"]"#.to_string(),
         format!(r#""pg":"{pg}""#),
         r#""now":1700000000"#.to_string(),
+        r#""aud":"cyphr.me""#.to_string(),
         r#""exp":4102444800"#.to_string(),
         format!(r#""tmb":"{tmb}""#),
         r#""alg":"Ed25519""#.to_string(),
@@ -38,15 +39,16 @@ fn a_token_is_verified_over_the_received_member_order() {
         )
     };
     let claims = id
-        .verify_token(&token(&pay), 1_700_000_001)
+        .verify_token(&token(&pay), "cyphr.me", 1_700_000_001)
         .expect("a token signed in written order verifies");
     assert_eq!(claims.perms, vec!["read".to_string()]);
 
     let mut swapped = members.clone();
-    swapped.swap(0, 6);
+    swapped.swap(0, 7);
     let swapped = format!("{{{}}}", swapped.join(","));
     assert!(
-        id.verify_token(&token(&swapped), 1_700_000_001).is_err(),
+        id.verify_token(&token(&swapped), "cyphr.me", 1_700_000_001)
+            .is_err(),
         "a reordered token verified as the one that was signed"
     );
 }

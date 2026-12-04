@@ -246,6 +246,7 @@ fn state_with_identity() -> Arc<AppState> {
     let config = ServerConfig {
         data_dir: temp_dir.path().join("data"),
         signing_key_path: Some(key_path),
+        audience: Some(AUDIENCE.to_string()),
         ..Default::default()
     };
     std::mem::forget(temp_dir);
@@ -324,6 +325,7 @@ async fn push_with_mismatched_token_pr_rejected() {
         .issue_login_token(
             &cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![0x44; 32])
                 .expect("32-byte digest"),
+            AUDIENCE,
             &pool.get("golden").unwrap().compute_tmb().unwrap(),
             vec!["write".to_string()],
             real_now(),
@@ -358,6 +360,7 @@ async fn push_with_matching_token_pr_succeeds() {
         .issue_login_token(
             // A token's subject is the canonical labelled id.
             principal_id,
+            AUDIENCE,
             &pool.get("golden").unwrap().compute_tmb().unwrap(),
             vec!["read".to_string(), "write".to_string()],
             real_now(),
@@ -817,7 +820,7 @@ async fn token_key_absent_or_missing_is_refused_at_push() {
     let perms = || vec!["write".to_string()];
 
     let absent = identity
-        .issue_login_token(&pid, &stranger, perms(), real_now(), 300, None)
+        .issue_login_token(&pid, AUDIENCE, &stranger, perms(), real_now(), 300, None)
         .expect("issue token");
     // What no login mints: a genuine server-signed bearer token naming no
     // login key (built by hand; issuance has no such path).
@@ -829,6 +832,8 @@ async fn token_key_absent_or_missing_is_refused_at_push() {
         pay.typ = Some(cyphr_server::auth::token::BEARER_TOKEN_TYP.to_string());
         pay.extra
             .insert("pg".to_string(), serde_json::Value::String(pid.to_string()));
+        pay.extra
+            .insert("aud".to_string(), serde_json::Value::from(AUDIENCE));
         pay.extra
             .insert("exp".to_string(), serde_json::Value::from(real_now() + 300));
         pay.extra

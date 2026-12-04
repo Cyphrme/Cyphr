@@ -449,7 +449,7 @@ async fn login_timestamp_flow_issues_valid_token() {
         .identity()
         .as_ref()
         .unwrap()
-        .verify_token(token, now_secs())
+        .verify_token(token, AUDIENCE, now_secs())
         .expect("issued token must verify as a genuine bearer token");
     assert_eq!(
         claims.pg.to_string(),
@@ -1155,7 +1155,7 @@ async fn token_subject_is_one_whatever_flow_logged_in() {
             .identity()
             .as_ref()
             .unwrap()
-            .verify_token(token, now_secs())
+            .verify_token(token, AUDIENCE, now_secs())
             .expect("issued token verifies");
         subjects.push(claims.pg);
     }
@@ -1436,6 +1436,7 @@ async fn login_role_is_not_interchangeable_with_other_statements() {
         .unwrap()
         .issue_login_token(
             &pid.parse().expect("labelled PG"),
+            AUDIENCE,
             &pool.get("golden").unwrap().compute_tmb().unwrap(),
             vec!["read".into()],
             now_secs(),
@@ -1529,7 +1530,7 @@ async fn login_claims_the_labelled_id_and_the_subject_is_that_id() {
             .identity()
             .as_ref()
             .unwrap()
-            .verify_token(token, now_secs())
+            .verify_token(token, AUDIENCE, now_secs())
             .expect("issued token verifies");
         let subject = claims.pg.to_string();
         let parsed: cyphr::PrincipalGenesis = subject

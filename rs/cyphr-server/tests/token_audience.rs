@@ -130,10 +130,8 @@ async fn session(state: &Arc<AppState>, token: String) -> (StatusCode, serde_jso
     post_json(build_router(state.clone()), "/auth/session", token).await
 }
 
-/// A token a real login issued names the configured audience. Red today:
-/// the token carries no `aud`.
+/// A token a real login issued names the configured audience.
 #[tokio::test]
-#[ignore = "RED(token-names-audience): an issued token carries no `aud` claim"]
 async fn issued_token_names_the_audience() {
     let (state, pg) = server_with_principal().await;
     let token = real_login_token(&state, &pg).await;
@@ -156,10 +154,8 @@ async fn token_of_the_configured_audience_opens_a_session() {
     assert_eq!(status, StatusCode::OK, "right audience: {json:?}");
 }
 
-/// A token otherwise valid but naming another service is refused. Red
-/// today: the audience is checked at login only, never on a token.
+/// A token otherwise valid but naming another service is refused.
 #[tokio::test]
-#[ignore = "RED(token-audience-checked): a token naming another audience opens a session"]
 async fn token_of_another_audience_is_refused() {
     let (state, pg) = server_with_principal().await;
     let (status, json) = session(&state, server_signed(&state, &pg, Some("other.example"))).await;
@@ -170,9 +166,8 @@ async fn token_of_another_audience_is_refused() {
     );
 }
 
-/// A token naming no audience is refused. Red today: 200.
+/// A token naming no audience is refused.
 #[tokio::test]
-#[ignore = "RED(token-audience-checked): a token naming no audience opens a session"]
 async fn token_without_an_audience_is_refused() {
     let (state, pg) = server_with_principal().await;
     let (status, json) = session(&state, server_signed(&state, &pg, None)).await;

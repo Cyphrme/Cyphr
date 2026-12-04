@@ -414,6 +414,7 @@ pub async fn login(
     let token = identity
         .issue_login_token(
             &subject,
+            parsed.audience(),
             parsed.tmb(),
             perms,
             now,
