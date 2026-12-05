@@ -752,7 +752,7 @@ impl IndexerWrite for MemoryIndexer {
             .write()
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
         let rows = state.resyncs.entry(principal_id.clone()).or_default();
-        rows.retain(|r| r.pr != row.pr);
+        rows.retain(|r| r.pr != row.pr || r.signer != row.signer);
         rows.push(row.clone());
         Ok(())
     }
