@@ -192,6 +192,17 @@ pub fn parent_of<'a>(held: &'a [Held], child: &Held) -> Option<&'a Held> {
         .min_by(|a, b| a.id.cmp(&b.id))
 }
 
+/// Whether `tmb` was a key of the principal in the state a commit at
+/// `sequence` was judged against: active after the commit below it, read
+/// from `state`'s key history. `false` at position 0, which has no state
+/// below it. `state` must hold the line the commit sits on up to there.
+#[must_use]
+pub fn key_before(state: &crate::PrincipalState, sequence: u64, tmb: &coz::Thumbprint) -> bool {
+    sequence
+        .checked_sub(1)
+        .is_some_and(|below| state.key_active_at_position(tmb, below))
+}
+
 /// The smallest index below both lengths at which two chains of commit
 /// ids (from `Bundle::commit_id`, under one algorithm) differ. `None`
 /// when one is a prefix of the other, equal chains included.

@@ -59,3 +59,50 @@ async fn an_embedded_signed_commit_does_not_extend_at_a_fork() {
     assert_eq!(verdict_with(true).await, (true, Consensus::Error));
     assert_eq!(verdict_with(false).await, (false, Consensus::Active));
 }
+
+/// The mark is read against the state a commit was judged against, not the
+/// chain's tip: `carol` signs the third commit through B, and A adds her as
+/// a direct key only afterwards. The engine judged that commit against a
+/// state where she was no direct key, so it never extends; a relying party
+/// reading `carol` at the tip would take her for A's own and let it extend.
+async fn late_direct_verdict() -> (bool, Consensus) {
+    let (alice, bob, carol, dave, frank) = (kp(), kp(), kp(), kp(), kp());
+    let b = b_of(&bob, &carol).await;
+    let member = b.genesis_pr();
+    let (mut a, mut line, a_pg) = a_embedding(&alice, &member).await;
+    a.reveal_embedded(&member, Tracking::Pin(Box::new(b.pin(T0 + 15))))
+        .expect("reveal B");
+    add_key(&mut a, &mut line, &alice, &frank, T0 + 10)
+        .await
+        .expect("A's own commit");
+    add_key(&mut a, &mut line, &carol, &dave, T0 + 20)
+        .await
+        .expect("carol signs through B");
+    add_key(&mut a, &mut line, &alice, &carol, T0 + 30)
+        .await
+        .expect("A adds carol directly, afterwards");
+
+    let peers = [Peer::serving(&[(&a_pg, &line), (&b.pg, &b.line)])];
+    let (record, ..) = pull_a_located(&peers, &a_pg, &alice).await;
+    let mut held = record.commits_from(0);
+    assert_eq!(held.len(), 5, "genesis, embedding, three commits");
+    let via = held[3].via_embedded;
+    let rival = Held {
+        sequence: 2,
+        id: "rival".to_owned(),
+        pre: held[2].pre.clone(),
+        pr: "rival-pr".to_owned(),
+        signed: vec![alice.tmb.to_b64()],
+        introduced: Vec::new(),
+        via_embedded: false,
+    };
+    held.push(rival);
+    (via, assessment(&held, &[]).consensus)
+}
+
+/// Turns red if the mark is read against the chain's tip state: `carol` is
+/// then a direct key, the commit extends, and the contest is Active.
+#[tokio::test]
+async fn the_mark_is_read_against_the_commits_own_state() {
+    assert_eq!(late_direct_verdict().await, (true, Consensus::Error));
+}

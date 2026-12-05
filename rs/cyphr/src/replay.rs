@@ -939,17 +939,26 @@ pub fn bundle_signers(
 }
 
 /// Whether a signer of `bundle`'s cozies was authorized through an
-/// embedded principal rather than by one of `state`'s own keys: some coz's
-/// `tmb` is no active key of `state` and is introduced by no coz of the
-/// bundle, yet an embedded principal `state` follows has held it
-/// ([`PrincipalState::embedded_key_ever_held`]). The one test every
-/// holder applies, so the fork rule reads such a commit alike
-/// everywhere; which member signed is not read.
+/// embedded principal rather than by one of the principal's own keys: some
+/// coz's `tmb` is no direct key (`is_direct`), is introduced by no coz of
+/// the bundle, yet an embedded principal `state` follows has held it
+/// ([`PrincipalState::embedded_key_ever_held`]).
+///
+/// `is_direct` answers for the state the commit was judged against, its
+/// pre-state: a key the principal adds directly in a later commit, or on
+/// another branch, is no direct key there. Every holder asks through this
+/// one function, each supplying the pre-state's keys from what it has, so
+/// the fork rule reads such a commit alike everywhere; which member signed
+/// is not read.
 #[must_use]
-pub fn via_embedded(state: &PrincipalState, bundle: &Bundle) -> bool {
+pub fn via_embedded(
+    state: &PrincipalState,
+    bundle: &Bundle,
+    is_direct: impl Fn(&coz::Thumbprint) -> bool,
+) -> bool {
     bundle.cozies().any(|c| {
         let tmb = &c.header.tmb;
-        state.get_key(tmb).is_none()
+        !is_direct(tmb)
             && !bundle.introduced_keys().any(|k| k.tmb() == tmb)
             && state.embedded_key_ever_held(tmb).is_some()
     })

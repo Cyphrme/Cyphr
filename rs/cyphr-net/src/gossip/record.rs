@@ -713,9 +713,12 @@ impl Held {
                     .and_then(|e| e.bundle.as_ref().ok());
                 let signed = bundle.map_or_else(Vec::new, signers);
                 let introduced = bundle.map_or_else(Vec::new, introduced);
-                let via_embedded = bundle
-                    .and_then(|b| b.decode().ok())
-                    .is_some_and(|b| cyphr::replay::via_embedded(self.principal.state(), &b));
+                let via_embedded = bundle.and_then(|b| b.decode().ok()).is_some_and(|b| {
+                    let state = self.principal.state();
+                    let direct =
+                        |tmb: &coz::Thumbprint| cyphr::fork::key_before(state, index as u64, tmb);
+                    cyphr::replay::via_embedded(state, &b, direct)
+                });
                 out.push(HeldCommit {
                     sequence: index as u64,
                     id,
