@@ -304,9 +304,7 @@ below reports in full, so the numbers here and there match on purpose:
 {
   "v": 1,
   "payload": {
-    "blob_hashes": [
-      "BLAKE3:ocyUHYhEcFnI23qZ8sUrU_VQ7H_n-bM8aRyXfJwb6Eo"
-    ],
+    "blob_hashes": ["BLAKE3:ocyUHYhEcFnI23qZ8sUrU_VQ7H_n-bM8aRyXfJwb6Eo"],
     "commit_id": "SHA-256:apy0Xxianj4kXkcshKoMRH2Ll5oHIErnEUnh2St1ZzY",
     "sequence": 2,
     "roots": {
