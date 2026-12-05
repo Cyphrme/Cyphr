@@ -142,7 +142,8 @@ async fn control_a_genuine_proof_alone_outlives_a_restart() {
 /// its line is at hand) is all the store holds, so the fork stands as
 /// `Forked`.
 #[tokio::test]
-#[ignore = "RED(forged-proof-holds-slot): the stored forged proof's pair is read as kept, so the judged genuine proof is not written"]
+#[ignore = "RED(forged-proof-holds-slot): the stored forged proof's pair is read as kept, so the \
+            judged genuine proof is not written"]
 async fn an_unplaced_forged_proof_does_not_hold_the_slot_of_the_genuine_one() {
     let w = world().await;
     let store = MemPins::default();
@@ -150,13 +151,15 @@ async fn an_unplaced_forged_proof_does_not_hold_the_slot_of_the_genuine_one() {
 
     let after_judging = store.restarted();
     assert_eq!(
-        w.restarted_verdict(&after_judging, "p3", vec![w.genuine()]).await,
+        w.restarted_verdict(&after_judging, "p3", vec![w.genuine()])
+            .await,
         Some(Refusal::LostBranch),
         "control: judged in memory, the genuine proof decides"
     );
 
     assert_eq!(
-        w.restarted_verdict(&after_judging.restarted(), "p4", vec![]).await,
+        w.restarted_verdict(&after_judging.restarted(), "p4", vec![])
+            .await,
         Some(Refusal::LostBranch),
         "the genuine proof was kept, not the forgery's slot"
     );
