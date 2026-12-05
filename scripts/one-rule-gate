@@ -67,6 +67,9 @@ PLANTS=(
   'dead_names|rs/cyphr-index-fjall/src/p.rs|fn get_key() {}'
   'dead_names|rs/cyphr-storage/src/index/mod.rs|NotFound(String),'
   'dead_names|rs/cyphr/src/p.rs|max_clock_skew'
+  'proof_identity|rs/cyphr-storage/src/p.rs|if held.contains(&resync.id) {}'
+  'proof_identity|rs/cyphr-net/src/q.rs|if self.is_asserted(pg, &resync.id).await? {}'
+  'proof_identity|rs/cyphr-storage/src/index/r.rs|rows.retain(|r| r.pr != row.pr);'
   'campaign_labels|rs/cyphr-net/tests/p.rs|//! Node K3, the import.'
   'campaign_labels|rs/cyphr-storage/tests/p.rs|//! Red at 34c5bb67: does not compile.'
   'campaign_labels|rs/cyphr-storage/tests/q.rs|fn archrev_a3_rebuild() {}'
@@ -260,12 +263,24 @@ rule_campaign_labels() {
     -- rs docs tests/intents AGENTS.md ':(exclude)docs/proposals' ':(exclude)docs/sites/blog' ':(exclude)rs/Cargo.lock'
 }
 
+# A resync proof is identified by `(root, signer)` (`cyphr::fork::Asserted`),
+# never by its root alone: whether it speaks depends on its signer, so a
+# root-only dedup drops the deciding proof when a silent one came first.
+# `judge_pop` is the one judgement and its callers key by the pair; these
+# are the root-only shapes the deleted dedups took: a membership test of the
+# proof's `id`, `is_asserted` called with a root and no signer, and an index
+# row replaced by root.
+rule_proof_identity() {
+  git grep -nE 'contains\(&resync\.id\)|is_asserted\([^,()]*, *[^,()]*\)|retain\(\|r\| r\.pr != row\.pr\)' \
+    -- "$SRC" ':(exclude,glob)rs/cyphr/src/**' "${TESTS[@]}"
+}
+
 RULES=(signature key_authority revoke_cutoff lifecycle parent_walk
   wire_decoding czd error_names wall_clock id_spelling unsigned_claims
   crate_name principal_id_type pg_private in_memory_state labelled_digests core_cuts
   commit_shape no_panic_sites paged_principals netsim_text_digests orphan_spawns cli_stdout
   indexer_defaults engine_first_default deleted_copies dead_names state_trees
-  campaign_labels)
+  campaign_labels proof_identity)
 
 crate=''; list=0; sel=()
 while [ $# -gt 0 ]; do
