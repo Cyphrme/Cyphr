@@ -553,7 +553,8 @@ pub trait IndexerWrite: Send + Sync {
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 
     /// Hold `row` as a resync proof of `principal_id`. Idempotent by
-    /// asserted root.
+    /// asserted root and signer: another signer's proof on the same root is
+    /// another row.
     fn keep_resync(
         &self,
         principal_id: &PrincipalGenesis,

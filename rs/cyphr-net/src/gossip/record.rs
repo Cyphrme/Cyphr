@@ -1,7 +1,7 @@
 //! The verifier's own record of one principal: the chain it has replayed, the keys it has seen
 //! revoked, and the anchor everything replays from.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use coz::Thumbprint;
 use cyphr::eml::MemoryStorage;
-use cyphr::fork::Held as HeldCommit;
+use cyphr::fork::{Held as HeldCommit, Judged, SignerAt};
 use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{WireBundle, replay_held};
 use cyphr::revoke::Cutoff;
@@ -32,11 +32,6 @@ use crate::peer::{EntryRefusal, PeerFailure, decode_entry};
 /// Most patch entries one pull replays from one peer; the same bound
 /// [`PeerLimits`](crate::PeerLimits) defaults to.
 pub const DEFAULT_PATCH_CAP: usize = 10_000;
-
-/// Most resync proofs read from one peer's answer. A peer holds at most
-/// one per commit it holds; the rest of a longer answer is not read, so a
-/// peer cannot make a holder verify without bound.
-pub const MAX_RESYNCS: usize = 256;
 
 /// What the verifier holds out of band: the root a record replays from.
 #[derive(Debug, Clone)]
@@ -386,24 +381,21 @@ impl Record {
         Ok(())
     }
 
-    /// The Principal Roots that the resync proofs in `pops` assert (SPEC
-    /// 15.8 item 2), for [`cyphr::fork::assessment`], and the ones it
-    /// cannot check.
+    /// Judge the resync proofs in `pops` (SPEC 15.8 item 2) against the
+    /// record's chain and the commits `known`: the chain's window and the
+    /// kept branches, as [`cyphr::fork::assessment`] reads them.
     ///
-    /// A proof is *verified* when its `id` is the PR of a commit of the
-    /// record's chain, or of a commit on one of `lines` (a rival branch
-    /// and its extensions, each verified on the chain below `height`),
-    /// its signer is a key active in the state at that commit (read off
-    /// the key history for the chain's own commits, replayed for a line) and
-    /// not dead at the proof's `now`, and its signature verifies.
-    ///
-    /// A proof whose `id` is in `branch_prs`, the PRs of branch commits
-    /// the holder keeps, and that is not verified is *unverified*: it
-    /// names a commit this holder has but cannot check the signer of (its
-    /// line is not at hand, or its key is not the principal's), so a
-    /// holder that reads Active over it may read what the servers do not.
-    /// The caller fails closed on it. A record resumed from verified
-    /// state holds no entries to replay and verifies nothing.
+    /// Each proof is judged once by [`cyphr::fork::judge_pop`], and the
+    /// record supplies only the key its signer held at the root: read off
+    /// the chain's key history, or replayed on one of `lines` (a rival
+    /// branch and its extensions, each verified on the chain below
+    /// `height`). A proof that speaks is returned by `(root, signer)`; one
+    /// that cannot speak, or is refuted, or names nothing held, is dropped.
+    /// A proof naming a commit of `known` this record cannot read keys
+    /// from (its line is not at hand) is *unplaced*: it may be the proof
+    /// that makes the fork Error for good, which the servers read, so the
+    /// caller fails closed on it. A record resumed from verified state
+    /// holds no entries to replay and judges nothing.
     ///
     /// A proof first received after a revoke of its signer is noted (in the
     /// record, or in `store`) is refused whatever its date; one accepted
@@ -417,7 +409,7 @@ impl Record {
         &self,
         pops: &[Value],
         lines: &[BranchLine],
-        branch_prs: &[String],
+        known: &[HeldCommit],
         store: &impl VerifierStore,
     ) -> Result<Asserted, PinError> {
         let mut out = Asserted::default();
@@ -433,8 +425,14 @@ impl Record {
                 .and_then(|c| c.pr().as_multihash().tagged_first().ok())
                 .map(|d| d.to_string())
         };
-        // Each line replayed once, over the chain below its fork.
-        let mut replayed: Vec<(usize, Vec<PatchEntry>, Held)> = Vec::new();
+        // Where each root sits: on the chain, or on a replayed line (each
+        // replayed once, over the chain below its fork), so a proof is
+        // placed by lookup and a flood of them costs a lookup each.
+        let on_chain: HashMap<String, usize> = (0..held.principal.commit_count())
+            .filter_map(|i| Some((pr_at(&held.principal, i)?, i)))
+            .collect();
+        let mut replayed: Vec<Vec<PatchEntry>> = Vec::new();
+        let mut on_line: HashMap<String, (usize, usize)> = HashMap::new();
         for line in lines {
             let Some(below) = held.entries.get(..line.height) else {
                 continue;
@@ -445,73 +443,90 @@ impl Record {
                 bundle: Ok(b.clone()),
             }));
             if let Ok(h) = self.replay_full(&entries, &[], &mut NoTips).await {
-                replayed.push((line.height, entries, h));
+                for at in line.height..h.principal.commit_count() {
+                    if let Some(pr) = pr_at(&h.principal, at) {
+                        on_line.entry(pr).or_insert((replayed.len(), at));
+                    }
+                }
+                replayed.push(entries);
             }
         }
-        for pop in pops.iter().take(MAX_RESYNCS) {
+        // The state a line root is read in: the entries up to it, replayed.
+        let mut states: HashMap<String, Option<Held>> = HashMap::new();
+        // Pairs already judged to speak or to be silent in this call: both
+        // follow from the pair alone, so a repeat is not judged again.
+        let mut settled: std::collections::HashSet<cyphr::fork::Asserted> = Default::default();
+        for pop in pops {
             let Ok(resync) = cyphr::resync::parse_resync(pop) else {
                 continue;
             };
+            let pair = (resync.id.clone(), resync.tmb.to_b64());
+            if settled.contains(&pair) {
+                continue;
+            }
             // A proof confirms current possession (SPEC 13) and is not
             // authentication after the fact: one first received after this
             // record noted a revoke of its signer is refused whatever date
             // the signer wrote on it, and one accepted earlier stands.
             let before = accepted.contains(&resync);
             if !before
-                && (self.dead.contains_key(&resync.tmb.to_b64())
-                    || store.cutoff(&resync.tmb).await?.is_some())
+                && (self.dead.contains_key(&pair.1) || store.cutoff(&resync.tmb).await?.is_some())
             {
                 continue;
             }
-            // On the record's own chain the signer is read off its key
-            // history, in the state the proof names: no replay to the commit,
-            // and never by the proof's own date, which its signer controls
-            // (SPEC 15.9).
-            let on_chain = (0..held.principal.commit_count())
-                .find(|&i| pr_at(&held.principal, i).as_ref() == Some(&resync.id));
-            // The key the proof's signature verifies under, read where the
-            // proof names it: kept with the proof, so a store re-verifies.
-            let signer: Option<Key> = if before {
-                None
-            } else if let Some(at) = on_chain {
+            // The key the signer held in the state the proof names, never
+            // read by the proof's own date, which its signer controls (SPEC
+            // 15.9).
+            let at = if let Some(&at) = on_chain.get(&resync.id) {
                 held.principal
                     .key_at_position(&resync.tmb, at as u64)
-                    .filter(|key| cyphr::resync::verify_resync(pop, key).is_ok())
-                    .cloned()
+                    .map_or(SignerAt::NotAKey, |key| SignerAt::Key(key.clone()))
+            } else if let Some(&(line, at)) = on_line.get(&resync.id) {
+                if !states.contains_key(&resync.id) {
+                    let prefix = replayed
+                        .get(line)
+                        .and_then(|entries| entries.get(..=at))
+                        .unwrap_or(&[]);
+                    let state = self.replay_full(prefix, &[], &mut NoTips).await.ok();
+                    states.insert(resync.id.clone(), state);
+                }
+                match states.get(&resync.id).and_then(Option::as_ref) {
+                    Some(state) => state
+                        .principal
+                        .key_at_position(&resync.tmb, at as u64)
+                        .map_or(SignerAt::NotAKey, |key| SignerAt::Key(key.clone())),
+                    None => SignerAt::Unplaced,
+                }
+            } else if known.iter().any(|h| h.pr == resync.id) {
+                SignerAt::Unplaced
             } else {
-                // A commit on a rival line: the entries up to it, replayed.
-                let prefix = replayed.iter().find_map(|(height, entries, h)| {
-                    let at = (*height..h.principal.commit_count())
-                        .find(|&i| pr_at(&h.principal, i).as_ref() == Some(&resync.id))?;
-                    entries.get(..=at).map(<[PatchEntry]>::to_vec)
-                });
-                match prefix {
-                    Some(entries) => match self.replay_full(&entries, &[], &mut NoTips).await {
-                        Ok(state) => state
-                            .principal
-                            .key_at_position(&resync.tmb, (entries.len() as u64).saturating_sub(1))
-                            .filter(|key| cyphr::resync::verify_resync(pop, key).is_ok())
-                            .cloned(),
-                        Err(_) => None,
-                    },
-                    None => None,
-                }
+                SignerAt::NotHeld
             };
-            let verified = before || signer.is_some();
-            if verified {
-                if let Some(key) = &signer {
-                    let envelope = serde_json::to_vec(pop).map_err(|e| {
-                        PinError::Store(format!("the proof is not serializable: {e}"))
-                    })?;
-                    store.accept(&self.id, &resync, &envelope, key).await?;
-                    accepted.push(resync.clone());
-                }
-                if !out.verified.contains(&resync.id) {
-                    out.verified.push(resync.id.clone());
-                    out.proofs.push((resync.id, resync.tmb.to_b64()));
-                }
-            } else if branch_prs.contains(&resync.id) && !out.unverified.contains(&resync.id) {
-                out.unverified.push(resync.id);
+            let key = match &at {
+                SignerAt::Key(key) => Some(key.clone()),
+                _ => None,
+            };
+            match cyphr::fork::judge_pop(pop, known, |_, _| at) {
+                Judged::Speaks(proof) => {
+                    if let (false, Some(key)) = (before, &key) {
+                        let envelope = serde_json::to_vec(pop).map_err(|e| {
+                            PinError::Store(format!("the proof is not serializable: {e}"))
+                        })?;
+                        store.accept(&self.id, &resync, &envelope, key).await?;
+                        accepted.push(resync);
+                    }
+                    settled.insert(proof.clone());
+                    out.proofs.push((proof, pop.clone()));
+                },
+                Judged::Silent => {
+                    settled.insert(pair);
+                },
+                Judged::Unplaced => {
+                    if !out.unplaced.contains(pop) {
+                        out.unplaced.push(pop.clone());
+                    }
+                },
+                Judged::Refuted => {},
             }
         }
         Ok(out)

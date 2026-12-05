@@ -45,7 +45,7 @@
 //!   [`BranchRow`]: the rival commits held beside a principal's chain (range scan by principal)
 //! - `index_deaths` — thumbprint (base64url) → the key's earliest cutoff and the record that proves
 //!   it (point lookup; key death is global by thumbprint)
-//! - `index_resyncs` — principal prefix + asserted Principal Root → [`ResyncRow`]
+//! - `index_resyncs` — principal prefix + asserted Principal Root + signer → [`ResyncRow`]
 //! - `index_actions` — principal prefix + action manifest hash → empty (range scan by principal)
 //! - `index_forks` — principal prefix + fork record hash → empty (range scan by principal)
 //! - `index_pins` — a verifier's URL → [`PinRow`] (point lookup)
@@ -99,8 +99,10 @@ use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 /// `BranchRow.introduced`, `BranchRow.via_embedded` and `ResyncRow.signer`,
 /// which the fork rule reads, so an older index is rebuilt. Version 17 adds
 /// the `index_forks` table of a verifier's kept fork evidence, rebuilt from
-/// its records.
-const SCHEMA_VERSION: u32 = 17;
+/// its records. Version 18 keys `index_resyncs` by principal, root and
+/// signer where it was keyed by principal and root, so an older index is
+/// rebuilt from the resync records.
+const SCHEMA_VERSION: u32 = 18;
 
 /// Fixed key under which the `meta` partition stores its single tracking
 /// record.
@@ -215,10 +217,19 @@ fn branch_key(principal_id: &PrincipalGenesis, sequence: u64, id: &TaggedDigest)
     key
 }
 
-/// The `index_resyncs` key of a proof: its principal and asserted root.
-fn resync_key(principal_id: &PrincipalGenesis, pr: &TaggedDigest) -> Vec<u8> {
+/// The `index_resyncs` key of a proof: its principal, asserted root and
+/// signer. A root's rows are told apart by signer because whether a proof
+/// speaks depends on who signed it.
+fn resync_key(
+    principal_id: &PrincipalGenesis,
+    pr: &TaggedDigest,
+    signer: &coz::Thumbprint,
+) -> Vec<u8> {
     let mut key = principal_prefix(principal_id);
-    key.extend_from_slice(pr.to_string().as_bytes());
+    let pr = pr.to_string();
+    key.extend_from_slice(&(pr.len() as u32).to_be_bytes());
+    key.extend_from_slice(pr.as_bytes());
+    key.extend_from_slice(signer.to_b64().as_bytes());
     key
 }
 
@@ -1134,7 +1145,7 @@ impl IndexerWrite for FjallIndexer {
         row: &ResyncRow,
         _token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
-        let key = resync_key(principal_id, &row.pr);
+        let key = resync_key(principal_id, &row.pr, &row.signer);
         let value = ser(row);
         let resyncs = self.resyncs.clone();
         async move {

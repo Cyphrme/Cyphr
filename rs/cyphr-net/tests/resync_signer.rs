@@ -14,6 +14,15 @@ use serde_json::json;
 
 const T0: i64 = 1_700_000_000;
 
+/// The roots the proofs judged to speak assert.
+fn roots(judged: &cyphr_net::Asserted) -> Vec<String> {
+    judged
+        .proofs
+        .iter()
+        .map(|((pr, _), _)| pr.clone())
+        .collect()
+}
+
 fn clock() -> i64 {
     T0 + 1_000_000
 }
@@ -67,8 +76,8 @@ async fn a_removed_key_cannot_backdate_a_proof_of_a_later_state() {
         .await
         .expect("a healthy store judges");
     assert_eq!(
-        control.verified.as_slice(),
-        std::slice::from_ref(&pr_with_key),
+        roots(&control),
+        vec![pr_with_key.clone()],
         "active in that state"
     );
 
@@ -77,7 +86,7 @@ async fn a_removed_key_cannot_backdate_a_proof_of_a_later_state() {
         .await
         .expect("a healthy store judges");
     assert!(
-        backdated.verified.is_empty(),
+        backdated.proofs.is_empty(),
         "a key removed at the named state signs nothing for it: {backdated:?}"
     );
 }

@@ -1316,6 +1316,28 @@ pub async fn resyncs_are_kept_per_principal_and_asserted_root<I: Indexer + Index
     assert!(fresh.resyncs(&alice).await.expect("rows").is_empty());
 }
 
+/// A resync root can hold proofs by different signers: whether a proof
+/// speaks depends on its signer, so a row is identified by the pair, and a
+/// signer's proof on a root never replaces another's. The same pair again
+/// is one row.
+pub async fn resyncs_of_one_root_are_kept_per_signer<I: Indexer + IndexerWrite>(fresh: &I) {
+    let token = DeriveToken::for_conformance_tests();
+    let alice = pid("alice");
+    let pr: TaggedDigest = tagged_digest("pr-a").parse().expect("a tagged digest");
+    let row = |signer: u8, record: i64| ResyncRow {
+        pr: pr.clone(),
+        signer: death_tmb(signer),
+        record: death_record(record),
+    };
+    let (by_one, by_two) = (row(1, 1), row(2, 2));
+    for r in [&by_one, &by_two, &by_one] {
+        fresh.keep_resync(&alice, r, &token).await.expect("keep");
+    }
+    let mut held = fresh.resyncs(&alice).await.expect("rows");
+    held.sort_by_key(|r| r.signer.to_b64());
+    assert_eq!(held, vec![by_one, by_two], "each signer's proof once");
+}
+
 /// Action manifests are kept per principal, once each, and `clear` empties
 /// them.
 pub async fn actions_are_kept_per_principal_once_each<I: Indexer + IndexerWrite>(fresh: &I) {
@@ -1486,6 +1508,7 @@ pub async fn run_all<I: Indexer + IndexerWrite, G>(fresh: impl Fn() -> (I, G)) {
     paging_is_independent_of_the_page_size(&fresh().0, 7, 3).await;
     branches_are_kept_per_principal_and_dropped_by_id(&fresh().0).await;
     resyncs_are_kept_per_principal_and_asserted_root(&fresh().0).await;
+    resyncs_of_one_root_are_kept_per_signer(&fresh().0).await;
     actions_are_kept_per_principal_once_each(&fresh().0).await;
     fork_records_are_kept_per_principal_once_each(&fresh().0).await;
     pins_and_positions_are_held_as_last_written(&fresh().0).await;

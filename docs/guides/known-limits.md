@@ -148,6 +148,15 @@ clocks correct.
   leaves the principal in Error for good. Recovery, including social
   means, is the answer; the protocol does not try to make fork
   resolution foolproof at this layer.
+- **A key the principal has lost can still refuse a relying party for
+  good.** A relying party keeps each proof that speaks by its root and
+  signer, within a fixed budget, and refuses sign-in when a proof that
+  bears on a fork does not fit. A proof signed by a key active at the
+  fork point speaks even when the principal has since removed that key
+  (forge #203, "Which state's key set a proof signer must be active in").
+  A holder of such keys can sign enough proofs on different roots to fill
+  the budget, and the refusal stands. Junk, and proofs that cannot speak,
+  never count toward it.
 - **A proof's revoke check uses the signer's own `now`.** Like a commit
   (see the backdating limit above), a proof signed by a revoked key is
   refused only if its `now` is at or after the receipt time of the

@@ -114,6 +114,76 @@ pub fn pop_speaks(held: &[Held], asserted_pr: &str, signer: &str) -> bool {
     })
 }
 
+/// What a holder finds of a proof's signer at the root the proof names, as
+/// [`judge_pop`] asks for it.
+#[derive(Debug, Clone)]
+pub enum SignerAt {
+    /// The root names no commit this holder keeps.
+    NotHeld,
+    /// The signer's key, active in the state at that root.
+    Key(crate::Key),
+    /// The root's line is at hand and the signer is no key active there.
+    NotAKey,
+    /// The root names a commit this holder keeps but whose line it cannot
+    /// read keys from.
+    Unplaced,
+}
+
+/// A resync proof of possession, judged once when it arrives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Judged {
+    /// Verified, and it can select a branch ([`pop_speaks`]): keep it,
+    /// identified by its `(root, signer)`.
+    Speaks(Asserted),
+    /// Verified, or naming nothing held, and it can select nothing. It
+    /// never speaks later, since more held commits only add contests: drop
+    /// it.
+    Silent,
+    /// Malformed, or its signer is no key at its root, or its signature
+    /// fails: fixed bytes against a fixed key can never verify. Drop it.
+    Refuted,
+    /// It names a held commit whose line the holder cannot read keys from:
+    /// the holder cannot tell it from a proof that decides, so it fails
+    /// closed until the line is at hand.
+    Unplaced,
+}
+
+/// The one judgement of a proof of possession (SPEC 15.8 item 2) every
+/// holder applies, over the commits it `held`. `key_at` reads the key of the
+/// signer `tmb` active in the state at the root the proof names, from
+/// whatever the holder keeps; nothing else of the signer is the holder's
+/// to check. `held` is what [`pop_speaks`] reads, and may start above a
+/// root the holder keeps on an uncontested chain below it.
+///
+/// A proof is identified by what it can decide, `(root, signer)`: the
+/// outcome depends on those and the held commits, never on the proof's
+/// `now`, on other proofs, or on when it arrived.
+pub fn judge_pop(
+    pop: &serde_json::Value,
+    held: &[Held],
+    key_at: impl FnOnce(&str, &coz::Thumbprint) -> SignerAt,
+) -> Judged {
+    let Ok(resync) = crate::resync::parse_resync(pop) else {
+        return Judged::Refuted;
+    };
+    let key = match key_at(&resync.id, &resync.tmb) {
+        // A proof naming nothing held selects nothing, as the walk reads it.
+        SignerAt::NotHeld => return Judged::Silent,
+        SignerAt::Key(key) => key,
+        SignerAt::NotAKey => return Judged::Refuted,
+        SignerAt::Unplaced => return Judged::Unplaced,
+    };
+    if crate::resync::verify_resync(pop, &key).is_err() {
+        return Judged::Refuted;
+    }
+    let signer = resync.tmb.to_b64();
+    if pop_speaks(held, &resync.id, &signer) {
+        Judged::Speaks((resync.id, signer))
+    } else {
+        Judged::Silent
+    }
+}
+
 /// A commit a holder keeps, canonical or retained, as [`assessment`] reads
 /// it: the protocol data the fork rule needs and nothing of how it is
 /// stored.

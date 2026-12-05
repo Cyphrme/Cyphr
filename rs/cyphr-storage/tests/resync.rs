@@ -409,11 +409,12 @@ async fn a_tip_past_retained_depth_is_promoted_with_its_line() {
     }
 }
 
-/// R8. Many PoPs for one tip, by different keys at different `now`, store
-/// one record: the blobs held after the first equal those after the rest.
-/// Catches a store that grows with every re-sent PoP.
+/// R8. A proof is identified by `(tip, signer)`: PoPs for one tip by
+/// different keys each store one record, and a PoP re-sent by a signer
+/// whose proof is held, at any `now`, stores nothing. Catches a store that
+/// grows with every re-sent PoP, and one that drops a second signer's.
 #[tokio::test]
-async fn many_pops_for_one_tip_store_one_record() {
+async fn one_record_is_stored_per_tip_and_signer() {
     let rig = Rig::new(4).await;
     let l = rig.line(2, 2, NOW + 100).await;
     let r = rig.line(2, 2, NOW + 200).await;
@@ -430,10 +431,21 @@ async fn many_pops_for_one_tip_store_one_record() {
             .await;
         let _ = rig.submit_resync(&e, &first, &[]).await;
     }
+    let held = rig.blobs(&e).await;
+    assert!(
+        one < held && held <= one + 2,
+        "one record per further signer: {one} -> {held}"
+    );
+    for k in 0..6i64 {
+        let signer = &rig.keys[(k % 3) as usize];
+        let _ = rig
+            .submit_resync(&e, &pop(signer, &l[1], NOW + 950 + k), &[])
+            .await;
+    }
     assert_eq!(
         rig.blobs(&e).await,
-        one,
-        "later PoPs for the tip store nothing"
+        held,
+        "later PoPs by a signer already held store nothing"
     );
 }
 

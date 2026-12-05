@@ -265,6 +265,51 @@ async fn a_gossiping_peer_in_error_reaches_active_on_the_asserted_tip() {
     );
 }
 
+/// `name`'s PoP asserting the tip `tip`, as `/resync` takes it.
+fn pop_by(name: &str, tip: &cyphr::Principal, now: i64) -> serde_json::Value {
+    let pool = load_pool();
+    let k = pool.get(name).expect("pool key");
+    let pay = serde_json::to_vec(&serde_json::json!({
+        "alg": k.alg, "id": tip.pr_tagged().expect("pr"), "now": now,
+        "tmb": k.compute_tmb_b64().expect("tmb"), "typ": "cyphr.me/cyphr/resync/create",
+    }))
+    .expect("pay");
+    let prv = Base64UrlUnpadded::decode_vec(k.prv.as_ref().expect("prv")).expect("prv b64");
+    let pubb = Base64UrlUnpadded::decode_vec(&k.pub_key).expect("pub b64");
+    let (sig, _) = coz::sign_json(&pay, &k.alg, &prv, &pubb).expect("sign");
+    serde_json::json!({
+        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
+        "sig": Base64UrlUnpadded::encode_string(&sig),
+    })
+}
+
+/// A proof is identified by `(root, signer)`: a peer in Error that already
+/// holds one signer's proof on the asserted tip takes in a second signer's
+/// proof on the same tip when it gossips.
+///
+/// Turns red if the anti-entropy offer skips a proof whose root is held:
+/// the peer never receives the second proof.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_takes_in_a_second_signers_proof_on_a_held_root() {
+    let f = fork().await;
+    let (a, a_app, _ad) = f.error_server().await;
+    let (b, b_app, _bd) = f.error_server().await;
+    let tip = &f.l_states[1];
+    let first = pop_by("key_a", tip, T + 900);
+    let second = pop_by("golden", tip, T + 901);
+    for (app, coz) in [(&a_app, &first), (&a_app, &second), (&b_app, &first)] {
+        let (status, body) = post_json(app.clone(), "/resync", resync_body(&f.id, coz, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+    }
+    let url = serve(&a).await;
+    let peer = HttpConnector::with_client(b.http_client.clone(), &url, true).expect("connector");
+    cyphr_server::gossip::Gossip::default()
+        .round(&b, &[cyphr_server::gossip::Peer::new(url, peer)])
+        .await;
+    let held = b.engine.resyncs(&f.id).await.expect("resyncs");
+    assert_eq!(held.len(), 2, "both signers' proofs are held: {held:?}");
+}
+
 /// Catches a witness that stays in Error behind an authority that resolved:
 /// it syncs the Error, the authority takes the PoP, and the next sync
 /// leaves the witness Active on the authority's tip.
