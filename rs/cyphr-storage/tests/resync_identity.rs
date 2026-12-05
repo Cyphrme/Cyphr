@@ -34,7 +34,6 @@ fn pop_over(signer: &Kp, id: &str, now: i64) -> serde_json::Value {
 /// Turns red if the engine drops a proof for a root it already holds a
 /// proof for: the receipt says `stored: false` and the fork stays Error.
 #[tokio::test]
-#[ignore = "RED(proof-retain)"]
 async fn a_second_signers_proof_on_a_held_root_is_stored_and_selects_it() {
     let rig = Rig::new(4).await;
     let tip = &rig.states[3];
