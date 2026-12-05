@@ -1,5 +1,5 @@
 //! The invite tokens file is parsed without panicking: a line that is not
-//! exactly 64 hex digits is a startup error naming its line
+//! `SHA-256:<b64ut>` of 32 bytes is a startup error naming its line
 //! ([`AdmissionError::TokensParse`]), however many bytes it has and
 //! whatever characters it holds. The reader once measured 64 bytes and then
 //! sliced two bytes at a time, which panics inside a multi-byte character.
@@ -11,6 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 
+use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::admission::{self, AdmissionError, InviteLedger, LedgerError, ResidentProbe};
 use cyphr_server::config::AdmissionConfig;
 use futures::future::BoxFuture;
@@ -47,8 +48,17 @@ fn load_text(text: &str) -> Result<Result<(), AdmissionError>, ()> {
     catch_unwind(AssertUnwindSafe(|| load(&path))).map_err(|_| ())
 }
 
+fn labelled(bytes: &[u8]) -> String {
+    format!("SHA-256:{}", Base64UrlUnpadded::encode_string(bytes))
+}
+
 fn is_hash(line: &str) -> bool {
-    line.len() == 64 && line.bytes().all(|b| b.is_ascii_hexdigit())
+    line.strip_prefix("SHA-256:").is_some_and(|tail| {
+        matches!(
+            Base64UrlUnpadded::decode_vec(tail),
+            Ok(bytes) if bytes.len() == 32 && Base64UrlUnpadded::encode_string(&bytes) == tail
+        )
+    })
 }
 
 /// Lines of every shape the parser meets: valid hashes, short and long
@@ -57,7 +67,7 @@ fn is_hash(line: &str) -> bool {
 fn line() -> impl Strategy<Value = String> {
     let alphabet = prop::sample::select(vec!['0', '9', 'a', 'f', 'F', 'g', 'é', '€', '😀', '-']);
     prop_oneof![
-        "[0-9a-fA-F]{64}",
+        any::<[u8; 32]>().prop_map(|b| labelled(&b)),
         prop::collection::vec(alphabet, 0..90).prop_map(|c| c.into_iter().collect::<String>()),
         (0usize..=21).prop_map(|n| format!("{}{}", "a".repeat(64 - 3 * n), "€".repeat(n))),
         (0usize..=21).prop_map(|n| format!("{}{}", "€".repeat(n), "a".repeat(64 - 3 * n))),
@@ -77,7 +87,7 @@ proptest! {
 
     /// Claim: for any file of lines drawn from a unicode alphabet, loading
     /// never panics, and answers `Ok` exactly when every non-blank line is a
-    /// 64-hex-digit hash, else `TokensParse` naming the first bad line.
+    /// labelled 32-byte hash, else `TokensParse` naming the first bad line.
     /// Red when: a line of 64 bytes that splits a character panics the load.
     #[test]
     fn a_tokens_file_is_loaded_or_refused_by_line_and_never_panics(
@@ -108,23 +118,11 @@ fn the_euro_line_is_refused_on_its_line() {
     }
 }
 
-/// Claim: a 64-byte line of sign-prefixed pairs (`+f`, which the radix
-/// parser reads as a digit) is not a hash and is refused on its line.
-/// Red when: the line is accepted as the hash `0f 0f ...`.
-#[test]
-fn plus_sign_pairs_are_not_hex_digits() {
-    let text = format!("{}\n", "+f".repeat(32));
-    match load_text(&text) {
-        Ok(Err(AdmissionError::TokensParse { line, .. })) => assert_eq!(line, 1),
-        other => panic!("assertion failed: expected TokensParse on line 1, got {other:?}"),
-    }
-}
-
 /// Claim (control): a file of valid hashes with blank lines loads, and a bad
 /// line after them is named by its own number. Regression pin: green today.
 #[test]
 fn valid_hashes_load_and_a_later_bad_line_is_numbered() {
-    let hash = "ab".repeat(32);
+    let hash = labelled(&[0xab; 32]);
     assert!(matches!(
         load_text(&format!("{hash}\n\n{hash}\n")),
         Ok(Ok(()))

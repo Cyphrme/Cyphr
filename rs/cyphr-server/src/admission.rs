@@ -29,6 +29,7 @@ use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use cyphr::PrincipalGenesis;
+use cyphr::state::{HashAlg, TaggedDigest};
 use futures::future::BoxFuture;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -82,9 +83,17 @@ pub enum AdmissionError {
         source: std::io::Error,
     },
 
-    /// A line in the tokens file is not a 64-hex-char sha256 hash.
-    #[error("invite tokens file {path} line {line}: expected 64 hex chars (a sha256 token hash)")]
+    /// A line in the tokens file is not a labelled sha256 hash.
+    #[error(
+        "invite tokens file {path} line {line}: expected `SHA-256:<b64ut>` (a labelled sha256 \
+         token hash)"
+    )]
     TokensParse { path: PathBuf, line: usize },
+
+    /// A token hash could not be labelled; the hash is always 32 bytes, so
+    /// this is a core invariant failing, not a deployment error.
+    #[error("labelling an invite token hash: {0}")]
+    Label(#[from] cyphr::Error),
 }
 
 /// Build the admission layer for `config`, or `Ok(None)` for `Open` (the
@@ -134,7 +143,7 @@ pub fn issue_tokens(tokens_path: &Path, count: usize) -> Result<Vec<String>, Adm
         rng.fill_bytes(&mut raw);
         let token = hex_encode(&raw);
         let hash = sha256(token.as_bytes());
-        writeln!(lines, "{}", hex_encode(&hash)).expect("writing to a String cannot fail");
+        writeln!(lines, "{}", labelled_sha256(hash)?).expect("writing to a String cannot fail");
         plaintexts.push(token);
     }
 
@@ -392,6 +401,21 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// A token hash as the core's labelled digest, whose text is the invite
+/// file's line `SHA-256:<b64ut>`.
+fn labelled_sha256(hash: [u8; 32]) -> Result<TaggedDigest, cyphr::Error> {
+    TaggedDigest::new(HashAlg::Sha256, hash.to_vec())
+}
+
+/// Read an invite file line: only `SHA-256:<b64ut>` of 32 bytes.
+fn parse_labelled_sha256(line: &str) -> Option<[u8; 32]> {
+    let digest = line.parse::<TaggedDigest>().ok()?;
+    if digest.alg() != HashAlg::Sha256 {
+        return None;
+    }
+    digest.as_bytes().try_into().ok()
+}
+
 fn hex_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -400,27 +424,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn hex_decode_32(s: &str) -> Option<[u8; 32]> {
-    // Bytes, not `str` slices: a multi-byte character straddling a pair
-    // would panic a slice, and `from_str_radix` accepts a leading sign.
-    let bytes = s.as_bytes();
-    if bytes.len() != 64 {
-        return None;
-    }
-    let digit = |b: &u8| {
-        char::from(*b)
-            .to_digit(16)
-            .and_then(|d| u8::try_from(d).ok())
-    };
-    let mut out = [0u8; 32];
-    let (pairs, _) = bytes.as_chunks::<2>();
-    for (slot, [hi, lo]) in out.iter_mut().zip(pairs) {
-        *slot = (digit(hi)? << 4) | digit(lo)?;
-    }
-    Some(out)
-}
-
-/// Parse a deployment tokens file: one `sha256(token)` hex hash per non-blank
+/// Parse a deployment tokens file: one `SHA-256:<b64ut>` hash of a token per non-blank
 /// line. A malformed line is a startup error (a broken tokens file must fail
 /// loudly, never silently admit or deny).
 fn load_token_hashes(path: &Path) -> Result<Vec<[u8; 32]>, AdmissionError> {
@@ -434,7 +438,7 @@ fn load_token_hashes(path: &Path) -> Result<Vec<[u8; 32]>, AdmissionError> {
         if line.is_empty() {
             continue;
         }
-        let hash = hex_decode_32(line).ok_or(AdmissionError::TokensParse {
+        let hash = parse_labelled_sha256(line).ok_or(AdmissionError::TokensParse {
             path: path.to_path_buf(),
             line: index + 1,
         })?;

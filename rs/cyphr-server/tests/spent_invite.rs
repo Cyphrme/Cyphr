@@ -12,7 +12,7 @@ use test_fixtures::spawn::SpawnTied;
 mod common;
 
 const TOKEN: &str = "valid-invite-token-aaaaaaaaaaaaaaaaaaaa";
-const TOKEN_SHA256: &str = "1d3ff7848551415ad2947246fb017ed8d4a3a2fee20bad4cc4e4affcad861705";
+const TOKEN_SHA256: &str = "SHA-256:HT_3hIVRQVrSlHJG-wF-2NSjov7iC61MxOSv_K2GFwU";
 const NOW: i64 = 1_700_000_000;
 
 struct Server {

@@ -33,7 +33,7 @@ use tempfile::TempDir;
 // ========================================================================
 
 const VALID_TOKEN: &str = "valid-invite-token-aaaaaaaaaaaaaaaaaaaa";
-const VALID_TOKEN_SHA256: &str = "1d3ff7848551415ad2947246fb017ed8d4a3a2fee20bad4cc4e4affcad861705";
+const VALID_TOKEN_SHA256: &str = "SHA-256:HT_3hIVRQVrSlHJG-wF-2NSjov7iC61MxOSv_K2GFwU";
 const WRONG_TOKEN_SAME_LEN: &str = "wrong-invite-token-bbbbbbbbbbbbbbbbbbbb";
 const WRONG_TOKEN_DIFF_LEN: &str = "short-wrong";
 

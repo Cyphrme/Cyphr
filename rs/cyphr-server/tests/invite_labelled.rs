@@ -86,7 +86,6 @@ fn parse_line(r: Result<Result<(), AdmissionError>, ()>, what: &str) -> usize {
 /// Catches: `issue_tokens` writing bare hex. Each line is the label and the
 /// b64ut of `sha256(token)`, recomputed here from the returned plaintext.
 #[test]
-#[ignore = "RED(labelled-invite-hash): issue_tokens writes bare hex lines"]
 fn issued_token_lines_are_labelled_sha256() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("tokens.txt");
@@ -165,7 +164,6 @@ async fn an_issued_token_admits_once_over_the_written_file() {
 /// non-labelled form). The labelled control loads; every other shape is a
 /// `TokensParse` naming its line, and its text shows the labelled form.
 #[test]
-#[ignore = "RED(labelled-invite-hash): the loader reads only bare hex and refuses the labelled line"]
 fn a_bare_or_malformed_token_line_is_refused() {
     let digest = sha256(b"token");
     let good = labelled(LABEL, &digest);
@@ -236,7 +234,6 @@ proptest! {
     /// is the label and the canonical b64ut of 32 bytes; otherwise it answers
     /// `TokensParse` for line 1.
     #[test]
-    #[ignore = "RED(labelled-invite-hash): the loader refuses every labelled line, including the unmutated one"]
     fn a_mutated_labelled_line_loads_only_when_canonical(
         bytes in any::<[u8; 32]>(),
         op in any::<u8>(),
