@@ -571,7 +571,6 @@ struct Forked {
     a: Line,
     rival: WireBundle,
     resolving: WireBundle,
-    resolved: Principal,
 }
 
 async fn forked() -> Forked {
@@ -619,7 +618,6 @@ async fn forked() -> Forked {
         a,
         rival,
         resolving,
-        resolved: other,
     }
 }
 
