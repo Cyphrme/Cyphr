@@ -428,7 +428,7 @@ pub enum Commands {
         #[arg(long, conflicts_with = "challenge")]
         timestamp: bool,
 
-        /// Handshake hash (base64url) of the authenticated channel the
+        /// Handshake hash (`BLAKE2s:<b64ut>`) of the authenticated channel the
         /// login will be sent over, signed into the login
         #[arg(long, allow_hyphen_values = true)]
         channel_hash: Option<String>,

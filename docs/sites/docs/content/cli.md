@@ -422,7 +422,7 @@ until the service's window (60 seconds on a Cyphr server) closes.
 `--peer` posts the login to a Cyphr server's `/auth/login` and prints the
 bearer token it issues. `--sign-only` prints the signed login instead, for any
 other service to take. `--channel-hash` signs the handshake hash of an
-authenticated channel into the login. To sign out, delete the token.
+authenticated channel, written `BLAKE2s:<b64ut>`, into the login. To sign out, delete the token.
 
 The principal's PG and the key's thumbprint are the same at every service, so
 two services can correlate one person's accounts.

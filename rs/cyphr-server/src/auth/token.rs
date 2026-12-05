@@ -48,8 +48,8 @@
 //! name it; an app reading a token checks the same claim against its own
 //! name.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
+use cyphr::state::TaggedDigest;
 use serde_json::Value;
 
 use super::ServerIdentity;
@@ -70,9 +70,9 @@ pub(crate) const TEST_AUDIENCE: &str = "cyphr.me";
 /// the signature, not merely assumed by the reader.
 pub const BEARER_TOKEN_TYP: &str = cyphr_net::login::BEARER_TYP;
 
-/// The signed claim naming the thumbprint (b64ut) of the principal key
-/// that logged in. The server signs it, so a holder cannot rebind a
-/// session to a different key; route protection re-checks that key
+/// The signed claim naming the thumbprint (`<ALG>:<b64ut>`, in the key's
+/// own hash family) of the principal key that logged in. The server signs it, so a holder cannot
+/// rebind a session to a different key; route protection re-checks that key
 /// against the principal chain on every request (#162). Absent on a
 /// token not minted by a login, which route protection refuses.
 pub const LOGIN_KEY_FIELD: &str = "ltmb";
@@ -82,7 +82,7 @@ pub const LOGIN_KEY_FIELD: &str = "ltmb";
 /// signing it here, and refuses a token that names another or none.
 pub const AUDIENCE_FIELD: &str = "aud";
 
-/// The signed claim holding the handshake hash (b64ut) of the Noise
+/// The signed claim holding the handshake hash (`BLAKE2s:<b64ut>`) of the Noise
 /// session that issued the token. Present only on a token minted over the
 /// transport; route protection refuses such a token on any other channel.
 pub const CHANNEL_FIELD: &str = "cb";
@@ -100,9 +100,9 @@ pub struct Claims {
     pub exp: i64,
     /// The issuing key's thumbprint (b64ut), SPEC.md 17.4 / ruling R8.
     pub tmb: String,
-    /// The thumbprint (b64ut) of the principal key that logged in
+    /// The thumbprint of the principal key that logged in
     /// ([`LOGIN_KEY_FIELD`]); `None` for a token not minted by a login.
-    pub login_tmb: Option<String>,
+    pub login_tmb: Option<TaggedDigest>,
     /// The handshake hash of the Noise session that issued the token
     /// ([`CHANNEL_FIELD`]); `None` for a key-bound (browser edge) token.
     pub channel: Option<Vec<u8>>,
@@ -165,7 +165,7 @@ impl ServerIdentity {
         &self,
         pg: &PrincipalGenesis,
         audience: &str,
-        login_tmb: &coz::Thumbprint,
+        login_tmb: &TaggedDigest,
         perms: Vec<String>,
         now: i64,
         ttl_secs: i64,
@@ -187,6 +187,7 @@ impl ServerIdentity {
         // A login key must be a valid key: one derived from a fixed seed.
         let login_pub = coz::Alg::Ed25519.derive_public_key(&[7u8; 32])?;
         let tmb = coz::Alg::Ed25519.compute_thumbprint(&login_pub)?;
+        let tmb = TaggedDigest::new(cyphr::state::HashAlg::Sha512, tmb.as_bytes().to_vec()).ok()?;
         self.issue_login_token(pg, TEST_AUDIENCE, &tmb, perms, now, ttl_secs, None)
     }
 
@@ -210,7 +211,7 @@ impl ServerIdentity {
         &self,
         pg: &PrincipalGenesis,
         audience: &str,
-        login_tmb: Option<&coz::Thumbprint>,
+        login_tmb: Option<&TaggedDigest>,
         perms: Vec<String>,
         now: i64,
         ttl_secs: i64,
@@ -235,14 +236,14 @@ impl ServerIdentity {
         if let Some(login_tmb) = login_tmb {
             pay.extra.insert(
                 LOGIN_KEY_FIELD.to_string(),
-                Value::String(login_tmb.to_b64()),
+                Value::String(login_tmb.to_string()),
             );
         }
 
         if let Some(channel) = channel {
             pay.extra.insert(
                 CHANNEL_FIELD.to_string(),
-                Value::String(Base64UrlUnpadded::encode_string(channel)),
+                Value::String(cyphr_net::login::label_handshake_hash(channel)),
             );
         }
 
@@ -346,7 +347,7 @@ fn claims_from_pay(pay: &coz::Pay) -> Result<Claims, TokenError> {
         .get(LOGIN_KEY_FIELD)
         .map(|v| {
             v.as_str()
-                .map(str::to_string)
+                .and_then(|s| s.parse::<TaggedDigest>().ok())
                 .ok_or(TokenError::MissingClaim(LOGIN_KEY_FIELD))
         })
         .transpose()?;
@@ -356,7 +357,7 @@ fn claims_from_pay(pay: &coz::Pay) -> Result<Claims, TokenError> {
         .get(CHANNEL_FIELD)
         .map(|v| {
             v.as_str()
-                .and_then(|s| Base64UrlUnpadded::decode_vec(s).ok())
+                .and_then(cyphr_net::login::parse_handshake_hash)
                 .ok_or(TokenError::MissingClaim(CHANNEL_FIELD))
         })
         .transpose()?;
@@ -375,6 +376,7 @@ fn claims_from_pay(pay: &coz::Pay) -> Result<Claims, TokenError> {
 #[cfg(test)]
 mod tests {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    use cyphr::state::HashAlg;
 
     use super::*;
 
@@ -571,8 +573,8 @@ mod tests {
             r#""tmb":"aaMiqIXTeW8wfSkKY_ME3BDBAfz5t-qPLabapQ1TQfNzUFPOEp4_4KTGYRUHVbe18MOVsXusLb0qAWmmoV3Yvw","#,
             r#""typ":"cyphr.me/user/login/bearer/create","pg":"SHA-256:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA","#,
             r#""aud":"cyphr.me","exp":1700000900,"perms":["read","write"],"#,
-            r#""ltmb":"YY6vjQa71uTnqFCv-Lq0woxc5jcZjt9Fz8bqd8mm4RCbe3Cx-ouNB5kX5fxHBB8xpFZAUwWD7LIik5mfPCZP1A"},"#,
-            r#""sig":"0KtsooHPT06IvgrG2M3gBrdu6-BkX96J7RwueQJAbc3zS837phljyxiXBLEDeO1OccZjMnq5Ib6j9Epl5CBMCQ"}"#,
+            r#""ltmb":"SHA-512:YY6vjQa71uTnqFCv-Lq0woxc5jcZjt9Fz8bqd8mm4RCbe3Cx-ouNB5kX5fxHBB8xpFZAUwWD7LIik5mfPCZP1A"},"#,
+            r#""sig":"rAd6VmsfAJuuuquih4u4TnA-2GSnsrbHwMC8ZqJH8-vag0ORW_pp4Z1GdEHAT4tdaAcR6o45sHDGZyLzNqQoDQ"}"#,
         );
 
         assert_eq!(token, GOLDEN);
@@ -595,6 +597,8 @@ mod tests {
         let login_tmb = coz::Alg::Ed25519
             .compute_thumbprint(&coz::Alg::Ed25519.generate_keypair().pub_bytes)
             .expect("thumbprint");
+        let login_tmb = TaggedDigest::new(HashAlg::Sha512, login_tmb.as_bytes().to_vec())
+            .expect("a SHA-512 thumbprint");
 
         let token = identity
             .issue_login_token(
@@ -610,7 +614,7 @@ mod tests {
         let claims = identity
             .verify_token(&token, AUDIENCE, 1_100)
             .expect("verifies");
-        assert_eq!(claims.login_tmb, Some(login_tmb.to_b64()));
+        assert_eq!(claims.login_tmb, Some(login_tmb.clone()));
 
         let plain = identity
             .issue_unbound_token(&pr(), vec!["read".to_string()], 1_000, 300)
@@ -623,7 +627,10 @@ mod tests {
             None
         );
 
-        let rebound = token.replace(&login_tmb.to_b64(), &"A".repeat(login_tmb.to_b64().len()));
+        let rebound = token.replace(
+            &login_tmb.to_string(),
+            &"A".repeat(login_tmb.to_string().len()),
+        );
         assert!(matches!(
             identity.verify_token(&rebound, AUDIENCE, 1_100),
             Err(TokenError::InvalidSignature)

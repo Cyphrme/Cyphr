@@ -295,7 +295,7 @@ impl PatchActionsResponse {
 /// Response for `POST /push`.
 #[derive(Debug, Serialize)]
 pub struct PushResponse {
-    /// BLAKE3 hashes of stored blobs (hex-encoded).
+    /// BLAKE3 addresses of stored blobs, each `BLAKE3:<b64ut>`.
     pub blob_hashes: Vec<String>,
     /// The accepted commit's id -- a push client previously had no way to
     /// learn this without a follow-up `/tip` read.

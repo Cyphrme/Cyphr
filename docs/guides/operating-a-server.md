@@ -557,11 +557,13 @@ cyphr-server --config ./cyphr-server.toml invite new --count 2
 ```
 
 Those are the tokens to distribute. What lands in the file is their hashes,
-one per line — the server never stores a token it could leak:
+one per line, each labelled with its algorithm (`SHA-256:` and the base64url
+digest) — the server never stores a token it could leak. A line that is not
+in that form, a bare hex digest included, stops the server at startup:
 
 ```
-e06a65d68436b2d63ca8f66c3adc6c1e1a0ca560cf0438e0d35a113756bab7e5
-893f2d40e90e55960053022ff9cc4b3d838a497313071c3ecd1c879fd44301d0
+SHA-256:4Gpl1oQ2stY8qPZsOtxsHhoMpWDPBDjg01oRN1a6t-U
+SHA-256:iT8tQOkOVZYAUwIv-cxLPYOKSXMTBxw-zRyHn9RDAdA
 ```
 
 Start the server before the file exists and it exits:

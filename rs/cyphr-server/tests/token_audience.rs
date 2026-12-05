@@ -101,7 +101,9 @@ fn server_signed(state: &AppState, pg: &str, aud: Option<&str>) -> String {
     let golden = load_pool()
         .get("golden")
         .expect("golden in pool")
-        .compute_tmb()
+        .key()
+        .expect("pool key")
+        .tmb_tagged()
         .expect("golden tmb");
 
     let mut pay = coz::Pay::new();
@@ -112,7 +114,7 @@ fn server_signed(state: &AppState, pg: &str, aud: Option<&str>) -> String {
     pay.extra.insert("pg".into(), pg.into());
     pay.extra.insert("exp".into(), (wall_clock() + 300).into());
     pay.extra.insert("perms".into(), serde_json::json!([]));
-    pay.extra.insert("ltmb".into(), golden.to_b64().into());
+    pay.extra.insert("ltmb".into(), golden.to_string().into());
     if let Some(aud) = aud {
         pay.extra.insert("aud".into(), aud.into());
     }

@@ -326,7 +326,13 @@ async fn push_with_mismatched_token_pr_rejected() {
             &cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![0x44; 32])
                 .expect("32-byte digest"),
             AUDIENCE,
-            &pool.get("golden").unwrap().compute_tmb().unwrap(),
+            &pool
+                .get("golden")
+                .unwrap()
+                .key()
+                .unwrap()
+                .tmb_tagged()
+                .unwrap(),
             vec!["write".to_string()],
             real_now(),
             300,
@@ -361,7 +367,13 @@ async fn push_with_matching_token_pr_succeeds() {
             // A token's subject is the canonical labelled id.
             principal_id,
             AUDIENCE,
-            &pool.get("golden").unwrap().compute_tmb().unwrap(),
+            &pool
+                .get("golden")
+                .unwrap()
+                .key()
+                .unwrap()
+                .tmb_tagged()
+                .unwrap(),
             vec!["read".to_string(), "write".to_string()],
             real_now(),
             300,
@@ -817,6 +829,9 @@ async fn token_key_absent_or_missing_is_refused_at_push() {
     let stranger = coz::Alg::Ed25519
         .compute_thumbprint(&coz::Alg::Ed25519.generate_keypair().pub_bytes)
         .expect("thumbprint");
+    let stranger =
+        cyphr::state::TaggedDigest::new(cyphr::HashAlg::Sha512, stranger.as_bytes().to_vec())
+            .expect("a SHA-512 thumbprint");
     let perms = || vec!["write".to_string()];
 
     let absent = identity

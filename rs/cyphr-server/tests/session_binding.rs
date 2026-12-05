@@ -209,7 +209,7 @@ fn login_body_with(
     if let Some(h) = h {
         pay.extra.insert(
             "h".to_string(),
-            serde_json::Value::String(Base64UrlUnpadded::encode_string(h)),
+            serde_json::Value::String(cyphr_net::login::label_handshake_hash(h)),
         );
     }
     for (name, value) in extra {
@@ -315,7 +315,7 @@ async fn browser_session_is_bound_to_its_key() {
     assert_eq!(answer["payload"]["binding"], "key");
     assert_eq!(
         answer["payload"]["tmb"],
-        golden_signer().tmb().to_b64(),
+        format!("SHA-256:{}", golden_signer().tmb().to_b64()),
         "the key the session is bound to"
     );
     assert!(

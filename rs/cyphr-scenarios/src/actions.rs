@@ -1548,7 +1548,7 @@ impl Client<'_> {
                 "--challenge",
                 &file.to_string_lossy(),
                 "--channel-hash",
-                &<coz::base64ct::Base64UrlUnpadded as coz::base64ct::Encoding>::encode_string(&h),
+                &cyphr_net::login::label_handshake_hash(&h),
             ])
             .await?;
         let login: cyphr_net::login::LoginRequest = serde_json::from_value(signed["login"].clone())

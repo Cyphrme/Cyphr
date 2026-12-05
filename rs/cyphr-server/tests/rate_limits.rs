@@ -615,12 +615,12 @@ async fn per_principal_count_quota_refuses_over_cap() {
 async fn both_fences_compose_in_serve() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let tokens = tmp.path().join("invite-tokens.txt");
-    // A real sha256(token) hex so the invite policy loads and arms cleanly (the
+    // A real labelled sha256(token) so the invite policy loads and arms cleanly (the
     // token itself is never presented -- the push below is denied for lacking
     // one). Value copied from tests/admission.rs's VALID_TOKEN_SHA256.
     std::fs::write(
         &tokens,
-        "1d3ff7848551415ad2947246fb017ed8d4a3a2fee20bad4cc4e4affcad861705\n",
+        "SHA-256:HT_3hIVRQVrSlHJG-wF-2NSjov7iC61MxOSv_K2GFwU\n",
     )
     .expect("write tokens");
     let mut limits = Limits::generous();
