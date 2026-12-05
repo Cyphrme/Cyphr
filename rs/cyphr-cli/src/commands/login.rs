@@ -5,11 +5,15 @@
 //! the audience it signed for and the peer it sent to, because a verifier's
 //! verdict names its choice and a signer should see theirs.
 
+use std::sync::Arc;
+
 use cyphr::PrincipalGenesis;
+use cyphr::signer::Signer;
 use cyphr_net::login::{self, LoginRequest};
 use serde_json::json;
 
-use super::common::{block_on, current_timestamp, labelled_tmb};
+use super::common::{block_on, current_timestamp, labelled_tmb, parse_or_create_store};
+use super::verifier::CliStore;
 use crate::keystore::KeyBackend;
 use crate::net::Peer;
 use crate::{Cli, Error, OutputFormat};
@@ -39,10 +43,17 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
     let signer = keystore.signer(req.signer)?;
 
     // A login answers a challenge unless asked for the clock's time: the
-    // peer's own, or a file when the login is only signed here.
+    // peer's own, or a file when the login is only signed here. A peer is
+    // pinned before anything is taken from it (trust on first use), and
+    // believed only as the principal it pinned as.
     let peer = req
         .peer
-        .map(|url| Peer::new(url, cli.peer_timeout_secs, cli.allow_cleartext))
+        .map(|url| -> crate::Result<_> {
+            let peer = Peer::new(url, cli.peer_timeout_secs, cli.allow_cleartext)?;
+            let pins = CliStore::new(Arc::new(parse_or_create_store(cli)?));
+            let pinned = block_on(peer.pin(&pins))??;
+            Ok((peer, pins, pinned))
+        })
         .transpose()?;
     let challenge: Option<coz::CozJson> = match (req.challenge, &peer, req.timestamp) {
         (Some(path), ..) => {
@@ -56,7 +67,7 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
             Some(serde_json::from_value(coz.clone())?)
         },
         (None, _, true) => None,
-        (None, Some(peer), false) => Some(block_on(peer.challenge())??),
+        (None, Some((peer, pins, pinned)), false) => Some(block_on(peer.challenge(pinned, pins))??),
         (None, None, false) => {
             return Err(Error::InvalidArgument(
                 "--sign-only needs a challenge to sign: --challenge FILE, or --timestamp".into(),
@@ -82,8 +93,14 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
     .map_err(|e| Error::Signing(e.to_string()))?;
 
     let out = match (&peer, req.peer) {
-        (Some(peer), Some(peer_url)) => {
-            let token = block_on(peer.login(&request))??;
+        (Some((peer, pins, pinned)), Some(peer_url)) => {
+            let expected = login::ExpectedToken {
+                principal: req.identity,
+                login_key: signer.tmb(),
+                audience: req.audience,
+                now: current_timestamp(),
+            };
+            let token = block_on(peer.login(&request, pinned, pins, &expected))??;
             json!({"identity": req.identity, "tmb": labelled_tmb(&keystore, req.signer)?, "audience": req.audience,
                 "peer": peer_url, "token": token})
         },

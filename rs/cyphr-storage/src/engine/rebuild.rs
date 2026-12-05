@@ -463,6 +463,17 @@ impl Scan {
                     )),
                 );
             }
+        } else if let Some(nonce) = data.strip_prefix(SPENT_CHALLENGE_PREFIX) {
+            // As a spent invite: read by its address, nothing to index.
+            if nonce.is_empty() || std::str::from_utf8(nonce).is_err() {
+                self.verdict.quarantine(
+                    hash,
+                    None,
+                    QuarantineReason::Malformed(
+                        "a spent-challenge record names no UTF-8 nonce".into(),
+                    ),
+                );
+            }
         } else if data.starts_with(ENGINE_BLOB_NAMESPACE) {
             // The engine's own keyspace under a version this build does not
             // know: skipping it would report a clean store with whatever it

@@ -516,12 +516,29 @@ pub fn redeem_challenge(
     spent: &mut SpentChallenges,
     now: i64,
 ) -> Result<(), VerifyError> {
+    let (nonce, expires) = challenge_to_spend(issuer, request, now)?;
+    spent.spend(&nonce, expires, now)
+}
+
+/// The nonce and expiry of the challenge `request` returns, once it is the
+/// issuer's own ([`verify_challenge`]) and carries the nonce the request
+/// signed: everything [`redeem_challenge`] checks short of the spend, for a
+/// party that keeps its spent set somewhere durable.
+///
+/// # Errors
+///
+/// [`VerifyError::ChallengeInvalid`] when either check fails.
+pub fn challenge_to_spend(
+    issuer: &dyn Issuer,
+    request: &VerifiedRequest,
+    now: i64,
+) -> Result<(String, i64), VerifyError> {
     let challenge = request.challenge().ok_or(VerifyError::ChallengeInvalid)?;
     let (nonce, expires) = verify_challenge(issuer, request.audience(), challenge, now)?;
     if request.nonce() != Some(nonce.as_str()) {
         return Err(VerifyError::ChallengeInvalid);
     }
-    spent.spend(&nonce, expires, now)
+    Ok((nonce, expires))
 }
 
 /// Nonces already redeemed, each kept until its challenge can no longer
@@ -552,6 +569,149 @@ impl SpentChallenges {
         self.until.insert(nonce.to_owned(), expires);
         Ok(())
     }
+}
+
+/// Why a document a pinned peer served as part of a login was not believed.
+#[derive(Debug, thiserror::Error)]
+pub enum PeerLoginError {
+    /// The document is not signed by a key the pinned principal's chain lets
+    /// sign, its signature does not verify, or the peer's pin cannot be held
+    /// to. The cause names the signer the document claims.
+    #[error("not signed by the pinned peer: {0}")]
+    NotSignedByPeer(#[from] crate::PeerFailure),
+    /// The token is not a Coz, or a claim of it is absent or ill-typed.
+    #[error("not a bearer token: {0}")]
+    MalformedToken(String),
+    /// The token's `typ` is not [`BEARER_TYP`]: some other message the peer
+    /// signed, presented as a login.
+    #[error("not a bearer token: `typ` is {found:?}, not {BEARER_TYP:?}")]
+    WrongTyp {
+        /// The `typ` the token states.
+        found: Option<String>,
+    },
+    /// The token's `exp` is not after the verifier's clock.
+    #[error("the bearer token expired at {exp}, before {now}")]
+    Expired {
+        /// The token's `exp`.
+        exp: i64,
+        /// The verifier's clock.
+        now: i64,
+    },
+    /// The token is for another principal.
+    #[error("the bearer token is for {found}, not {expected}")]
+    WrongPrincipal {
+        /// The `pg` the token states.
+        found: String,
+        /// The principal that logged in.
+        expected: String,
+    },
+    /// The token names another key as the one that logged in.
+    #[error("the bearer token names login key {found:?}, not {expected}")]
+    WrongLoginKey {
+        /// The `ltmb` the token states.
+        found: Option<String>,
+        /// The key that signed the login.
+        expected: String,
+    },
+    /// The token was minted for another audience.
+    #[error("the bearer token is for audience {found:?}, not {expected}")]
+    WrongAudience {
+        /// The `aud` the token states.
+        found: Option<String>,
+        /// The audience the login signed.
+        expected: String,
+    },
+}
+
+/// What a login must come back as: the principal, key and audience it
+/// signed, and the verifier's clock.
+#[derive(Debug, Clone, Copy)]
+pub struct ExpectedToken<'a> {
+    /// The principal that logged in.
+    pub principal: &'a PrincipalGenesis,
+    /// The key that signed the login.
+    pub login_key: &'a Thumbprint,
+    /// The audience the login signed.
+    pub audience: &'a str,
+    /// The verifier's clock, in Unix seconds.
+    pub now: i64,
+}
+
+/// Believe a challenge only if `peer` signed it: a key its pinned
+/// principal's chain lets sign, under the core's one signature rule. A
+/// device calls this before it signs a login that carries the challenge.
+///
+/// # Errors
+///
+/// [`PeerLoginError::NotSignedByPeer`] when it is not, or the peer's pin
+/// cannot be held to, naming the signer it claims.
+pub async fn verify_peer_challenge(
+    peer: &crate::gossip::Peer,
+    pins: &impl crate::gossip::VerifierStore,
+    challenge: &CozJson,
+) -> Result<(), PeerLoginError> {
+    let (chain, _) = peer.authority(pins).await?;
+    chain.verify_statement(challenge).map(drop)?;
+    Ok(())
+}
+
+/// Believe a bearer token only if `peer` signed it and it is the login that
+/// was asked for: signed by a key its pinned principal's chain lets sign,
+/// of [`BEARER_TYP`], unexpired at `expected.now`, for the principal, login
+/// key and audience in `expected`.
+///
+/// # Errors
+///
+/// A [`PeerLoginError`] naming the first check that failed.
+pub async fn verify_peer_token(
+    peer: &crate::gossip::Peer,
+    pins: &impl crate::gossip::VerifierStore,
+    token: &str,
+    expected: &ExpectedToken<'_>,
+) -> Result<(), PeerLoginError> {
+    let coz: CozJson =
+        serde_json::from_str(token).map_err(|e| PeerLoginError::MalformedToken(e.to_string()))?;
+    let (chain, _) = peer.authority(pins).await?;
+    chain.verify_statement(&coz).map(drop)?;
+
+    let claim = |name: &str| coz.pay.get(name);
+    let text = |name: &str| claim(name).and_then(Value::as_str).map(str::to_owned);
+    let found = text("typ");
+    if found.as_deref() != Some(BEARER_TYP) {
+        return Err(PeerLoginError::WrongTyp { found });
+    }
+    let exp = claim("exp")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| PeerLoginError::MalformedToken("`exp` is absent".into()))?;
+    if exp <= expected.now {
+        return Err(PeerLoginError::Expired {
+            exp,
+            now: expected.now,
+        });
+    }
+    let pg =
+        text(field::PG).ok_or_else(|| PeerLoginError::MalformedToken("`pg` is absent".into()))?;
+    if pg.parse::<PrincipalGenesis>().ok().as_ref() != Some(expected.principal) {
+        return Err(PeerLoginError::WrongPrincipal {
+            found: pg,
+            expected: expected.principal.to_string(),
+        });
+    }
+    let found = text("ltmb");
+    if found.as_deref() != Some(expected.login_key.to_b64().as_str()) {
+        return Err(PeerLoginError::WrongLoginKey {
+            found,
+            expected: expected.login_key.to_b64(),
+        });
+    }
+    let found = text("aud");
+    if found.as_deref() != Some(expected.audience) {
+        return Err(PeerLoginError::WrongAudience {
+            found,
+            expected: expected.audience.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

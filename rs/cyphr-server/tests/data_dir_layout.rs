@@ -355,7 +355,7 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
         .cloned()
         .expect("keyed server has identity");
     let claims_before = identity_before
-        .verify_token(&token_before, now_secs())
+        .verify_token(&token_before, AUDIENCE, now_secs())
         .expect("token issued before deletion must verify");
     // The token's subject is the principal's labelled canonical id.
     assert_eq!(claims_before.pg, principal_id);
@@ -426,7 +426,7 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
         .cloned()
         .expect("keyed server has identity");
     let claims_after = identity_after
-        .verify_token(&token_after, now_secs())
+        .verify_token(&token_after, AUDIENCE, now_secs())
         .expect("token issued after the index rebuild must verify");
     assert_eq!(
         claims_after.pg, claims_before.pg,

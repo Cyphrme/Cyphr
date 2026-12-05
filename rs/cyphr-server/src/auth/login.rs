@@ -29,12 +29,12 @@
 //! accepts, the principal's key and lifecycle checks, and the token it
 //! issues.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
 use cyphr::PrincipalGenesis;
-use cyphr_net::login::{self, LoginRequest, ParsedRequest, SpentChallenges, VerifiedRequest};
+use cyphr_net::login::{self, LoginRequest, ParsedRequest, VerifiedRequest};
 use cyphr_storage::engine::EngineError;
 use serde::Serialize;
 
@@ -155,9 +155,13 @@ pub fn parse_login(
 /// `principal` is the one named by `login.pg`, already loaded by the
 /// caller. The key is looked up in *this* principal only -- never a
 /// global `tmb` index -- which is what closes the key-sharing ambiguity.
+///
+/// Key state is judged at `now`, the server's own clock: a login's `now` is
+/// the client's claim and never decides whether a key may sign.
 pub fn authorize_login<S: eml::Storage>(
     login: ParsedRequest,
     principal: &cyphr::Principal<S>,
+    now: i64,
 ) -> Result<VerifiedRequest, LoginError> {
     // The key must be one this claimed principal knows. `get_key` returns
     // active or revoked keys; an unknown key (active only in some *other*
@@ -170,9 +174,9 @@ pub fn authorize_login<S: eml::Storage>(
     let login = login.verify(key)?;
 
     // A present-but-revoked key proves possession but is no longer active:
-    // the core's one rule for whether a key may sign at the login's `now`.
+    // the core's one rule for whether a key may sign at the server's `now`.
     principal
-        .authorize(login.tmb(), login.now())
+        .authorize(login.tmb(), now)
         .map_err(|_| LoginError::KeyNotActive)?;
 
     // Only an Active principal may log in (reject Frozen/Deleted/Dead/...).
@@ -181,42 +185,6 @@ pub fn authorize_login<S: eml::Storage>(
         .map_err(|_| LoginError::PrincipalNotActive)?;
 
     Ok(login)
-}
-
-/// In-memory store of redeemed challenges for the challenge-response flow.
-///
-/// A challenge is a Coz the server signed, so it needs no issuance record:
-/// only the nonces already redeemed are kept, each until its challenge
-/// could no longer verify. The store is per-process and disposable.
-#[derive(Debug, Default)]
-pub struct ChallengeStore {
-    spent: Mutex<SpentChallenges>,
-}
-
-impl ChallengeStore {
-    /// A fresh, empty store.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Redeem the challenge `request` returns: the server's own signed
-    /// challenge for this audience, unexpired, matching the request's
-    /// nonce, and not redeemed before.
-    pub fn redeem(
-        &self,
-        identity: &ServerIdentity,
-        request: &VerifiedRequest,
-        now: i64,
-    ) -> Result<(), LoginError> {
-        // The set holds only nonces and expiries, so a panic mid-mutation
-        // leaves nothing unsafe to read; a store that panics every request
-        // after one unrelated panic is worse than one that keeps working.
-        let mut spent = self
-            .spent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(login::redeem_challenge(identity, request, &mut spent, now)?)
-    }
 }
 
 // ========================================================================
@@ -338,6 +306,9 @@ pub async fn login(
     body: String,
 ) -> Result<Json<Envelope<LoginResponse>>, AppError> {
     let (identity, audience) = login_capability(&state)?;
+    // One reading of the server's clock judges the whole login: key state,
+    // the window, the redeem and the token's issue date.
+    let now = server_now();
 
     let request: LoginRequest = serde_json::from_str(&body).map_err(|e| {
         AppError::bad_request(format!(
@@ -358,7 +329,7 @@ pub async fn login(
         .await
         .map_err(map_load_error)?
         .ok_or_else(|| AppError::unauthorized("login: unknown principal"))?;
-    let parsed = authorize_login(parsed, &principal)?;
+    let parsed = authorize_login(parsed, &principal, now)?;
     // A fork leaves the lifecycle base state Active (SPEC 11.1: Errored is
     // orthogonal), so `authorize_login` cannot see it; the engine's verdict
     // can (SPEC 17.2: reject Errored).
@@ -416,9 +387,20 @@ pub async fn login(
     }
 
     // Replay defense: the two flows diverge only here.
-    let now = server_now();
     if parsed.nonce().is_some() || parsed.challenge().is_some() {
-        state.challenges.redeem(identity, &parsed, now)?;
+        // Verified first, spent last: a login that fails any earlier gate
+        // never burns the challenge, and a spent one is durable before the
+        // token is issued.
+        let (nonce, _) =
+            login::challenge_to_spend(identity, &parsed, now).map_err(LoginError::from)?;
+        if !state
+            .engine
+            .spend_challenge(&nonce)
+            .await
+            .map_err(AppError::engine)?
+        {
+            return Err(LoginError::ChallengeInvalid.into());
+        }
     } else if !parsed.in_window(now) {
         return Err(LoginError::TimestampOutOfWindow.into());
     }
@@ -432,6 +414,7 @@ pub async fn login(
     let token = identity
         .issue_login_token(
             &subject,
+            parsed.audience(),
             parsed.tmb(),
             perms,
             now,

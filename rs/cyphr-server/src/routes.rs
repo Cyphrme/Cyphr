@@ -1228,6 +1228,7 @@ pub async fn push(
         // headers).
         crate::auth::middleware::bearer_token(&headers).or(request.token.as_deref()),
         state.identity().map(|i| &**i),
+        state.config.audience.as_deref(),
         &state.engine,
         &request.principal_id,
         crate::auth::server_now(),

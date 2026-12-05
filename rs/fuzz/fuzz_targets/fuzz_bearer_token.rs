@@ -49,7 +49,7 @@ fuzz_target!(|data: &[u8]| {
         // Arbitrary bytes presented as a bearer token string (the wire form
         // `verify_token` takes from an `Authorization` header).
         if let Ok(token) = std::str::from_utf8(rest) {
-            let _ = id.verify_token(token, 0);
+            let _ = id.verify_token(token, "fuzz.example", 0);
         }
     } else if let Ok(pay) = serde_json::from_slice::<serde_json::Value>(rest)
         && let Ok(pay_json) = serde_json::to_vec(&pay)
@@ -58,6 +58,6 @@ fuzz_target!(|data: &[u8]| {
     {
         // Genuine signature over a fuzzer-chosen payload: exercises the
         // post-signature path (`typ` binding, claim extraction, expiry).
-        let _ = id.verify_token(&token, 0);
+        let _ = id.verify_token(&token, "fuzz.example", 0);
     }
 });
