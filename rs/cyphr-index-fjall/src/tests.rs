@@ -22,6 +22,18 @@ async fn fjall_indexer_passes_the_shared_conformance_suite() {
     conformance::run_all(|| FjallIndexer::temp().expect("open temp indexer")).await;
 }
 
+/// Backs R-P1 (a proof is identified by root and signer) at the `Indexer`
+/// seam: two signers' proofs on one root are both kept. Turns red if a row
+/// is keyed by the root alone, so the second replaces the first. Unit: the
+/// seam is internal. The implementer lists the function in `run_all` and
+/// drops this wrapper.
+#[tokio::test]
+#[ignore = "RED(proof-retain)"]
+async fn fjall_indexer_keeps_each_signers_proof_on_a_root() {
+    let (indexer, _dir) = FjallIndexer::temp().expect("open temp indexer");
+    conformance::resyncs_of_one_root_are_kept_per_signer(&indexer).await;
+}
+
 /// Backs R3 (AGENTS.md): the alias table is ONE KV table registered in the
 /// index meta-table, not a side channel. After a PG-establishing commit is
 /// indexed the registry lists every other partition plus exactly one
