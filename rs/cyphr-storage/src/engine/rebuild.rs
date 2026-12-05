@@ -372,25 +372,21 @@ impl Scan {
 
     /// A fork record is the verifier's own keeping of what its peers served;
     /// the verifier checks it again whenever it reads it, so a rebuild only
-    /// names it again. One that does not decode costs only itself.
+    /// names it again. One that does not decode fails the rebuild: it names
+    /// no principal, so no row could make a read of that principal fault, and
+    /// quarantining it would let a fork or an overflow fact vanish unseen.
     async fn fork<X: Indexer + IndexerWrite>(
         &mut self,
         index: &X,
         hash: Blake3Hash,
         data: &[u8],
     ) -> Result<(), EngineError> {
-        match decode_as::<ForkRecord>(RecordKind::Fork, data) {
-            Ok(record) => {
-                index
-                    .keep_fork_record(&record.pg, &hash, &DeriveToken::new())
-                    .await?;
-            },
-            Err(e) => self.verdict.quarantine(
-                hash,
-                None,
-                QuarantineReason::Malformed(format!("fork record: {e}")),
-            ),
-        }
+        let record = decode_as::<ForkRecord>(RecordKind::Fork, data).map_err(|e| {
+            EngineError::MalformedBlob(format!("fork record {hash} cannot be read: {e}"))
+        })?;
+        index
+            .keep_fork_record(&record.pg, &hash, &DeriveToken::new())
+            .await?;
         Ok(())
     }
 

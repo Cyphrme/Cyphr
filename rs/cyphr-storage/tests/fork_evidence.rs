@@ -6,7 +6,8 @@
 
 mod common;
 use common::*;
-use cyphr_storage::engine::EngineError;
+use cyphr_storage::blob::BlobStore;
+use cyphr_storage::engine::{EngineError, RecordKind};
 use cyphr_storage::index::{Indexer, IndexerWrite};
 
 /// Claim: items are kept per principal, byte for byte, once each, in byte
@@ -92,4 +93,22 @@ async fn a_row_without_its_record_is_a_fault_not_absence() {
         Err(EngineError::MalformedBlob(_))
     ));
     assert!(e.fork_overflowed(&rig.id).await.is_err());
+}
+
+/// Claim: a fork record that cannot be read fails the rebuild, so the
+/// evidence or overflow fact it held cannot vanish unseen.
+///
+/// Turns red if a rebuild quarantines the record and carries on.
+#[tokio::test]
+async fn a_rebuild_does_not_drop_a_corrupt_fork_record() {
+    let rig = Rig::new(1).await;
+    let e = rig.engine();
+    e.note_fork_item(&rig.id, b"one").await.expect("notes");
+    let corrupt = [RecordKind::Fork.prefix(), b"{not a record"].concat();
+    e.blob_store().put(&corrupt).await.expect("puts");
+
+    assert!(matches!(
+        e.rebuild_index_from_manifests().await,
+        Err(EngineError::MalformedBlob(_))
+    ));
 }
