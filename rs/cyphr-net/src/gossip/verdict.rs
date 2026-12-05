@@ -120,6 +120,9 @@ pub struct BranchLine {
 pub struct Asserted {
     /// The PRs of commits that verified proofs assert.
     pub verified: Vec<String>,
+    /// The same proofs as the fork rule reads them: each asserted PR with
+    /// the thumbprint that signed the proof.
+    pub proofs: Vec<cyphr::fork::Asserted>,
     /// The PRs of kept branch commits that proofs name and this holder
     /// could not check.
     pub unverified: Vec<String>,

@@ -905,6 +905,7 @@ mod fork_state_from_the_fork_down {
             sequence,
             pr: format!("pr-{id}"),
             id,
+            introduced: Vec::new(),
             pre,
             signed: vec!["signer".to_owned()],
         }

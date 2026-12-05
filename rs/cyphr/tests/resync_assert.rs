@@ -13,7 +13,12 @@ use proptest::prelude::*;
 /// `assessment(held, asserted)` over the PRs of held commits that carry a
 /// valid held PoP.
 fn assess(held: &[Held], asserted: &[String]) -> Assessment {
-    assessment(held, asserted)
+    // Nothing here introduces a key, so every signer speaks.
+    let proofs: Vec<(String, String)> = asserted
+        .iter()
+        .map(|pr| (pr.clone(), "owner".to_owned()))
+        .collect();
+    assessment(held, &proofs)
 }
 
 fn held_of(i: usize, sequence: u64, parent: Option<usize>) -> Held {
@@ -23,6 +28,7 @@ fn held_of(i: usize, sequence: u64, parent: Option<usize>) -> Held {
         pre: parent.map(|p| format!("p{p}")),
         pr: format!("p{i}"),
         signed: vec![format!("k{i}")],
+        introduced: vec![],
     }
 }
 

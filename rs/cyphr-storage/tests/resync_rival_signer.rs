@@ -285,11 +285,8 @@ proptest! {
 /// branch. The two-step bypass: after the owner resolves the fork by
 /// extension, `eve` (added only on the rival) extends the rival and signs
 /// a PoP for its new tip. Neither act selects or contests a branch, so the
-/// principal stays Active on the honest tip. Red today: ingest reads the
-/// rival's extension as a reopening and the PoP then promotes the rival.
+/// principal stays Active on the honest tip.
 #[tokio::test]
-#[ignore = "RED(post-fork-key-selects-nothing): a rival-only key's extension reopens the resolved \
-            fork and its PoP promotes the rival"]
 async fn a_rival_only_key_extending_and_signing_a_pop_selects_nothing() {
     let s = Scene::new().await;
     let e = s.resolved().await;
@@ -310,10 +307,8 @@ async fn a_rival_only_key_extending_and_signing_a_pop_selects_nothing() {
 
 /// A key added after the fork on the owner's own branch cannot settle an
 /// unresolved fork by PoP: it is that branch's state, part of the key set
-/// only once the branch is selected. Red today: the PoP selects the branch.
+/// only once the branch is selected.
 #[tokio::test]
-#[ignore = "RED(post-fork-key-pop-cannot-settle): a key added after the fork on the asserted \
-            branch settles the unresolved fork by PoP"]
 async fn a_key_added_after_the_fork_cannot_settle_it_by_pop() {
     let rig = Rig::new(3).await;
     let late = fresh_kp();

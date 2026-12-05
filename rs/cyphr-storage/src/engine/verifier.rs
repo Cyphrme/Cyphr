@@ -416,7 +416,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let pg = self.canonical_principal_id(pg).await?;
         let lock = self.named_lock(LockKey::Resync(pg.to_string(), resync.id.to_string()));
         let _one_record = lock.lock().await;
-        if self.asserted(&pg).await?.contains(&resync.id) {
+        if self.is_asserted(&pg, &resync.id).await? {
             return Ok(());
         }
         let bytes = encode_as(
@@ -436,6 +436,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 &pg,
                 &ResyncRow {
                     pr: asserted_pr,
+                    signer: resync.tmb.clone(),
                     record,
                 },
                 &DeriveToken::new(),

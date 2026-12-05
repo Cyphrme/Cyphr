@@ -71,6 +71,17 @@ pub struct Contest {
     pub abandoned: std::collections::BTreeMap<String, Vec<String>>,
 }
 
+/// The keys `commit` adds to the key set of the fork point beneath it.
+/// A genesis commit has no such point: the keys it introduces are the
+/// principal's own, so two genesis commits contest as any others do.
+fn added_after_fork(commit: &Held) -> &[String] {
+    if commit.sequence == 0 {
+        &[]
+    } else {
+        &commit.introduced
+    }
+}
+
 /// A commit a holder keeps, canonical or retained, as [`assessment`] reads
 /// it: the protocol data the fork rule needs and nothing of how it is
 /// stored.
@@ -88,7 +99,15 @@ pub struct Held {
     /// The thumbprints that signed the commit's cozies, in coz order: who
     /// settled a fork ([`Contest::by`]).
     pub signed: Vec<String>,
+    /// The thumbprints of the keys the commit's own transactions
+    /// introduce, in the same base64url form: what [`assessment`] reads to
+    /// tell a key active at a fork point from one added after it (Rule F).
+    pub introduced: Vec<String>,
 }
+
+/// A held `resync/create` proof of possession as [`assessment`] reads it:
+/// the Principal Root it names and the thumbprint that signed it.
+pub type Asserted = (String, String);
 
 impl Held {
     /// The `(position, pre)` slot this commit occupies: commits sharing
@@ -163,8 +182,19 @@ pub fn first_divergence(ours: &[TaggedDigest], theirs: &[TaggedDigest]) -> Optio
 /// are the leaves at or above the children of the contest the walk cannot
 /// pass, sorted: each is a tip the principal can assert to resolve.
 ///
-/// `asserted` is the Principal Roots of held commits that carry a valid
-/// held `resync/create` proof of possession (SPEC 15.8 item 2). At a
+/// Only a key in the key set at a contest's fork point speaks for the
+/// principal there (Rule F; SPEC 15.8: "Keys that were only added in the
+/// abandoned branch are not part of KR"). An extending commit counts as
+/// the extension of a child only when none of its signers is a key the
+/// child commit introduces; a proof of possession selects a child only
+/// when its signer is introduced by no commit on the line from that child
+/// up to and including the asserted one. Such an act contests and selects
+/// nothing, and the commit stays held. A key a branch deletes and adds
+/// back does not speak there, which fails closed.
+///
+/// `asserted` is the held `resync/create` proofs of possession, each the
+/// Principal Root of the held commit it names and its signer (SPEC 15.8
+/// item 2). At a
 /// contest, the children whose subtree holds an asserted commit decide
 /// it: one is followed whatever is extended elsewhere, so a later
 /// extension of the abandoned branch does not re-open the fork; more
@@ -189,7 +219,7 @@ pub fn first_divergence(ours: &[TaggedDigest], theirs: &[TaggedDigest]) -> Optio
 /// and a verifier holding the same commits reaches the same verdict,
 /// heads and selections as a peer. Held order and duplicates change
 /// nothing.
-pub fn assessment(held: &[Held], asserted: &[String]) -> Assessment {
+pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
     use std::collections::BTreeMap;
 
     // The distinct held commits over each (position, pre).
@@ -207,21 +237,33 @@ pub fn assessment(held: &[Held], asserted: &[String]) -> Assessment {
             .unwrap_or_default()
     };
     let children_of = |c: &Held| children_in(c.child_slot());
-    let extended = |c: &Held| c.child_slot().is_some_and(|slot| over.contains_key(&slot));
+    // Rule F: a child is extended by a commit none of whose signers the
+    // child itself introduced.
+    let extended = |c: &Held| {
+        children_of(c)
+            .iter()
+            .any(|d| d.signed.iter().all(|k| !added_after_fork(c).contains(k)))
+    };
 
-    // The held commits whose subtree holds an asserted commit (the
-    // commit itself included): each asserted commit and its held
-    // ancestors. Asserted PRs naming nothing held select nothing.
+    // The held commits whose subtree holds a proof of possession that
+    // speaks there: each asserted commit and its held ancestors, up to
+    // the one whose line from there to the asserted commit introduces
+    // the signer (it was not a key of the fork point). Asserted PRs
+    // naming nothing held select nothing.
     let by_pr: HashMap<(u64, &str), &Held> = held.iter().map(|h| (h.pr_slot(), h)).collect();
-    let asserted: HashSet<&str> = asserted.iter().map(String::as_str).collect();
     let mut asserts: HashSet<&str> = HashSet::new();
-    for h in held.iter().filter(|h| asserted.contains(h.pr.as_str())) {
-        let mut cur = Some(h);
-        while let Some(c) = cur {
-            if !asserts.insert(c.id.as_str()) {
-                break;
+    for h in held {
+        for (_, signer) in asserted.iter().filter(|(pr, _)| *pr == h.pr) {
+            let mut line: HashSet<&str> = HashSet::new();
+            let mut cur = Some(h);
+            while let Some(c) = cur {
+                line.extend(added_after_fork(c).iter().map(String::as_str));
+                if line.contains(signer.as_str()) {
+                    break;
+                }
+                asserts.insert(c.id.as_str());
+                cur = c.parent_slot().and_then(|slot| by_pr.get(&slot).copied());
             }
-            cur = c.parent_slot().and_then(|slot| by_pr.get(&slot).copied());
         }
     }
 

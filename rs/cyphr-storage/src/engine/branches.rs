@@ -138,6 +138,7 @@ impl Retained {
             pre: self.tip.pre.clone(),
             pr: self.pr.clone(),
             signed: self.signed.clone(),
+            introduced: self.keys.iter().map(|k| k.tmb.clone()).collect(),
         }
     }
 }
@@ -150,6 +151,7 @@ pub(super) fn held_of_row(row: &BranchRow) -> Held {
         pre: row.pre.as_ref().map(ToString::to_string),
         pr: row.pr.to_string(),
         signed: row.signed.iter().map(coz::Thumbprint::to_b64).collect(),
+        introduced: row.introduced.iter().map(coz::Thumbprint::to_b64).collect(),
     }
 }
 
@@ -196,6 +198,7 @@ pub(super) fn row_of(
             .transpose()?,
         pr: primary.pr.clone(),
         signed: signed_thumbprints(&signed_of(commit))?,
+        introduced: signed_thumbprints(&introduced_of(commit))?,
         signer: commit_signer(commit)?,
         seen,
         blobs: commit.blob_hashes.clone(),
@@ -475,11 +478,17 @@ pub(super) fn held_of(commit: &IndexableCommit) -> Result<Held, EngineError> {
         pre: commit.pre.clone(),
         pr: primary.pr.to_string(),
         signed: signed_of(commit),
+        introduced: introduced_of(commit),
     })
 }
 
+/// The thumbprints of the keys a commit's transactions introduce.
+pub(super) fn introduced_of(commit: &IndexableCommit) -> Vec<String> {
+    commit.keys.iter().map(|k| k.thumbprint.clone()).collect()
+}
+
 /// Whether a principal is in Error: [`assessment`]'s consensus.
-pub(super) fn in_error(held: &[Held], asserted: &[String]) -> bool {
+pub(super) fn in_error(held: &[Held], asserted: &[cyphr::fork::Asserted]) -> bool {
     assessment(held, asserted).consensus == Consensus::Error
 }
 
@@ -488,7 +497,7 @@ pub(super) fn in_error(held: &[Held], asserted: &[String]) -> bool {
 /// the fork rule over the held commits plus it is Active ([`assessment`]).
 pub(super) fn stays_errored(
     held: &[Held],
-    asserted: &[String],
+    asserted: &[cyphr::fork::Asserted],
     candidate: &IndexableCommit,
 ) -> Result<bool, EngineError> {
     let mut after = held.to_vec();
@@ -2253,6 +2262,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 pre: c.pre,
                 pr: c.pr,
                 signed: frame.signed,
+                introduced: frame.keys.iter().map(|k| k.tmb.clone()).collect(),
             });
         }
         Ok(held)

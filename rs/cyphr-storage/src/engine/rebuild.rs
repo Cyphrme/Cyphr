@@ -318,12 +318,17 @@ impl Scan {
             .and_then(|r| r.check().map(|()| r).map_err(|e| e.to_string()));
         let malformed = |why: String| QuarantineReason::Malformed(format!("resync record: {why}"));
         match checked {
-            Ok(r) => match r.tip.parse::<TaggedDigest>() {
-                Ok(pr) => {
+            Ok(r) => match (r.tip.parse::<TaggedDigest>(), r.key.to_key()) {
+                (Ok(pr), Ok(key)) => {
+                    let signer = key.tmb().clone();
                     index
                         .keep_resync(
                             &r.principal_id,
-                            &ResyncRow { pr, record: hash },
+                            &ResyncRow {
+                                pr,
+                                signer: signer.clone(),
+                                record: hash,
+                            },
                             &DeriveToken::new(),
                         )
                         .await?;
@@ -331,12 +336,17 @@ impl Scan {
                         .asserted
                         .entry(r.principal_id)
                         .or_default()
-                        .push(r.tip);
+                        .push((r.tip, signer.to_b64()));
                 },
-                Err(e) => self.verdict.quarantine(
+                (Err(e), _) => self.verdict.quarantine(
                     hash,
                     None,
                     malformed(format!("its tip is not a labelled root: {e}")),
+                ),
+                (_, Err(e)) => self.verdict.quarantine(
+                    hash,
+                    None,
+                    malformed(format!("its signer's key is unreadable: {e}")),
                 ),
             },
             Err(why) => self.verdict.quarantine(hash, None, malformed(why)),

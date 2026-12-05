@@ -267,7 +267,7 @@ pub struct RelyingParty {
     /// The PRs of chain commits that verified resync proofs assert (SPEC
     /// 15.8 item 2), kept across pulls like the branches they decide
     /// between: a proof checked against the chain is not asked again.
-    asserted: std::collections::BTreeSet<String>,
+    asserted: std::collections::BTreeSet<cyphr::fork::Asserted>,
     /// The resync proofs peers served, kept so a proof that names a branch
     /// can be checked once that branch's line is at hand.
     pops: Vec<serde_json::Value>,
@@ -415,11 +415,11 @@ impl RelyingParty {
             }
             self.last_pull = Some(pulled_at);
             self.answered = answered_urls(&report);
-            self.asserted.extend(found.verified);
+            self.asserted.extend(found.proofs);
             self.unverified = found
                 .unverified
                 .into_iter()
-                .filter(|id| !self.asserted.contains(id))
+                .filter(|id| !self.asserted.iter().any(|(pr, _)| pr == id))
                 .collect();
         }
         report
@@ -494,7 +494,7 @@ impl RelyingParty {
     ) -> std::collections::BTreeSet<String> {
         let mut all: Vec<cyphr::fork::Held> = chain.to_vec();
         all.extend(self.branches.values().chain(extra).cloned());
-        let asserted: Vec<String> = self.asserted.iter().cloned().collect();
+        let asserted: Vec<cyphr::fork::Asserted> = self.asserted.iter().cloned().collect();
         let assessed = cyphr::fork::assessment(&all, &asserted);
         let abandoned: std::collections::BTreeSet<&str> = assessed
             .forks
@@ -745,7 +745,7 @@ impl RelyingParty {
         }
         let mut held = chain.clone();
         held.extend(self.branches.values().cloned());
-        let asserted: Vec<String> = self.asserted.iter().cloned().collect();
+        let asserted: Vec<cyphr::fork::Asserted> = self.asserted.iter().cloned().collect();
         let assessed = cyphr::fork::assessment(&held, &asserted);
         if assessed.consensus == cyphr::fork::Consensus::Error {
             return Some(Refusal::Forked);
@@ -843,6 +843,7 @@ mod tests {
             pre: Some("pre".to_owned()),
             pr: format!("pr-{n}"),
             signed: vec![signer.to_owned()],
+            introduced: vec![],
         }
     }
 
@@ -900,6 +901,7 @@ mod tests {
             pre: i.checked_sub(1).map(|j| format!("p{j}")),
             pr: format!("p{i}"),
             signed: vec!["owner".to_owned()],
+            introduced: vec![],
         };
         let chain: Vec<_> = (0..=top).map(at).collect();
         let old_rival = |i: u64| cyphr::fork::Held {
@@ -908,6 +910,7 @@ mod tests {
             pre: i.checked_sub(1).map(|j| format!("p{j}")),
             pr: format!("q{i}"),
             signed: vec![format!("thief-{i}")],
+            introduced: vec![],
         };
         let mut rp = relying_party();
         let old: Vec<_> = (1..=BRANCH_COMMIT_LIMIT as u64).map(old_rival).collect();
@@ -921,6 +924,7 @@ mod tests {
                 pre: Some(format!("p{}", top - 1)),
                 pr: "qb".to_owned(),
                 signed: vec!["second".to_owned()],
+                introduced: vec![],
             }],
             &chain,
         );

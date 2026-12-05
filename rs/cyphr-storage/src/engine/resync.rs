@@ -15,7 +15,7 @@ use super::*;
 /// The Principal Roots each principal's held resync proofs assert, as a
 /// rebuild's scan gathers them for the walk of the chains
 /// ([`walk_chains`]): scan-local, the table is where they are held.
-pub(super) type Asserted = HashMap<PrincipalGenesis, Vec<String>>;
+pub(super) type Asserted = HashMap<PrincipalGenesis, Vec<cyphr::fork::Asserted>>;
 
 /// A resync proof the engine holds for a tip, as it was received.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,7 +139,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // principal's write lock is taken, so a refusal costs what the
         // sender's PoP costs and not what its line does.
         self.refuse_resync_early(principal_id, resync, &pop).await?;
-        if self.asserted(principal_id).await?.contains(&resync.id) {
+        if self.is_asserted(principal_id, &resync.id).await? {
             return Ok(receipt(false, false));
         }
 
@@ -148,7 +148,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let write = Self::lock_writes(&lock, principal_id).await;
         // Held across the line work below: a PoP for this tip that landed
         // while this one waited for the lock leaves nothing to do.
-        if self.asserted(principal_id).await?.contains(&resync.id) {
+        if self.is_asserted(principal_id, &resync.id).await? {
             return Ok(receipt(false, false));
         }
         let line = line
@@ -188,8 +188,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // I1 order: the carried commits, then the record, then the chain.
         self.keep_carried(principal_id, carried, &line, verdict.force)
             .await?;
-        self.keep_resync_record(principal_id, resync, &pop, KeyEntry::of(&key), &asserted_pr)
-            .await?;
+        self.keep_resync_record(
+            principal_id,
+            resync,
+            &pop,
+            KeyEntry::of(&key),
+            &resync.tmb,
+            &asserted_pr,
+        )
+        .await?;
         if !verdict.promote {
             // The chain is unchanged: its state stands for the next use.
             self.keep(
@@ -364,7 +371,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         for (commit, _) in carried {
             with_line.push(held_of(commit)?);
         }
-        asserted.push(resync.id.clone());
+        asserted.push((resync.id.clone(), resync.tmb.to_b64()));
         let after = assessment(&with_line, &asserted);
         let head = after.heads.first().cloned();
         let promote = after.consensus == Consensus::Active && head.as_deref() != chain_tip;
@@ -405,6 +412,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         resync: &Resync,
         pop: &serde_json::Value,
         key: KeyEntry,
+        signer: &coz::Thumbprint,
         asserted_pr: &TaggedDigest,
     ) -> Result<(), EngineError> {
         let bytes = encode_as(
@@ -424,6 +432,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 principal_id,
                 &ResyncRow {
                     pr: asserted_pr.clone(),
+                    signer: signer.clone(),
                     record,
                 },
                 &DeriveToken::new(),
@@ -485,19 +494,32 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(())
     }
 
-    /// The Principal Roots the resync proofs held for `principal_id`
-    /// assert, sorted.
+    /// The resync proofs held for `principal_id`: each asserted Principal
+    /// Root and the thumbprint that signed it.
     pub(super) async fn asserted(
         &self,
         principal_id: &PrincipalGenesis,
-    ) -> Result<Vec<String>, EngineError> {
+    ) -> Result<Vec<cyphr::fork::Asserted>, EngineError> {
         Ok(self
             .indexer
             .resyncs(principal_id)
             .await?
             .into_iter()
-            .map(|row| row.pr.to_string())
+            .map(|row| (row.pr.to_string(), row.signer.to_b64()))
             .collect())
+    }
+
+    /// Whether a proof asserting the Principal Root `pr` is held.
+    pub(super) async fn is_asserted(
+        &self,
+        principal_id: &PrincipalGenesis,
+        pr: &str,
+    ) -> Result<bool, EngineError> {
+        Ok(self
+            .asserted(principal_id)
+            .await?
+            .iter()
+            .any(|(held, _)| held == pr))
     }
 
     /// The resync PoPs held for `principal_id`, one per asserted tip, as

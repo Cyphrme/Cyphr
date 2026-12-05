@@ -176,6 +176,7 @@ pub(super) fn held_commit(
         pre,
         pr,
         signed: signers(bundle),
+        introduced: introduced(bundle),
     }
 }
 

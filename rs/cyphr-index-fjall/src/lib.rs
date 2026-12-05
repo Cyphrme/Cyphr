@@ -93,7 +93,9 @@ use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 /// the key's material was never read back, so an older index is rebuilt
 /// without it. Version 14 records an absent commit root as `null` where
 /// older rows held an empty string, so an older index is rebuilt.
-const SCHEMA_VERSION: u32 = 14;
+/// Version 15 adds the keys a rival commit introduces to a branch row and
+/// the signer to a resync row, so an older index is rebuilt.
+const SCHEMA_VERSION: u32 = 15;
 
 /// Fixed key under which the `meta` partition stores its single tracking
 /// record.
