@@ -46,7 +46,10 @@ async fn a_second_signers_proof_on_a_held_root_is_stored_and_selects_it() {
         .submit_resync_json(&rig.id, &pop_over(a, &x, NOW + 900), &[])
         .await
         .expect("premise: a speaking proof is accepted");
-    assert!(first.stored, "premise: the first proof is stored: {first:?}");
+    assert!(
+        first.stored,
+        "premise: the first proof is stored: {first:?}"
+    );
 
     let rival = rig.line(1, 2, NOW + 200).await;
     for p in &rival {
