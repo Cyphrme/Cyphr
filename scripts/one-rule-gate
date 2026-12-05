@@ -69,6 +69,7 @@ PLANTS=(
   'dead_names|rs/cyphr/src/p.rs|max_clock_skew'
   'proof_identity|rs/cyphr-storage/src/p.rs|if held.contains(&resync.id) {}'
   'proof_identity|rs/cyphr-net/src/q.rs|if self.is_asserted(pg, &resync.id).await? {}'
+  'proof_identity|rs/cyphr-server/src/s.rs|if !held.contains(&proof.id) {}'
   'proof_identity|rs/cyphr-storage/src/index/r.rs|rows.retain(|r| r.pr != row.pr);'
   'campaign_labels|rs/cyphr-net/tests/p.rs|//! Node K3, the import.'
   'campaign_labels|rs/cyphr-storage/tests/p.rs|//! Red at 34c5bb67: does not compile.'
@@ -271,7 +272,7 @@ rule_campaign_labels() {
 # proof's `id`, `is_asserted` called with a root and no signer, and an index
 # row replaced by root.
 rule_proof_identity() {
-  git grep -nE 'contains\(&resync\.id\)|is_asserted\([^,()]*, *[^,()]*\)|retain\(\|r\| r\.pr != row\.pr\)' \
+  git grep -nE 'contains\(&(resync|proof)\.id\)|is_asserted\([^,()]*, *[^,()]*\)|retain\(\|r\| r\.pr != row\.pr\)' \
     -- "$SRC" ':(exclude,glob)rs/cyphr/src/**' "${TESTS[@]}"
 }
 
