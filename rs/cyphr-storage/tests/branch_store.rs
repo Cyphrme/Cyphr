@@ -157,11 +157,20 @@ struct Fork {
 
 impl Fork {
     async fn new(rivals: usize) -> Self {
+        Self::over(rivals, &[]).await
+    }
+
+    /// [`Self::new`] with the pool keys `extra` in the genesis too: more
+    /// keys of the fork point, each of which speaks at the fork.
+    async fn over(rivals: usize, extra: &[&str]) -> Self {
         let pool = load_pool();
         let golden = kp(&pool, "golden");
         let key_a = kp(&pool, "key_a");
-        let genesis = Genesis::Disclosed(vec![key_of(&golden), key_of(&key_a)]);
-        let base = genesis_of(&[&golden, &key_a], NOW).await;
+        let mut keys = vec![&golden, &key_a];
+        let extra: Vec<Kp> = extra.iter().map(|name| kp(&pool, name)).collect();
+        keys.extend(&extra);
+        let genesis = Genesis::Disclosed(keys.iter().map(|k| key_of(k)).collect());
+        let base = genesis_of(&keys, NOW).await;
         let pre = base.pr_tagged().expect("pr after commit 0");
         let first = blobs(&base, 0);
         let id = test_fixtures::bundle::genesis_id(&first).expect("genesis id");
@@ -1016,25 +1025,29 @@ mod retained {
 
     /// Backs the depth cap: a third commit on a retained line, signed by a
     /// key of its own, is not retained, and in Error the answer is `Errored` (the refusal is true
-    /// whether or not the commit is kept), never `BranchLimit`. Turns red
+    /// whether or not the commit is kept), never `BranchLimit`. Every
+    /// commit of the line is signed by a distinct key of the fork point, so
+    /// each extends (a key added after the fork point would select nothing)
+    /// and the line's depth is the only refusal. Turns red
     /// if the line grows past the depth or the refusal is a 409 quota
     /// error. End to end at the engine seam: yes.
     #[tokio::test]
     async fn a_line_past_the_depth_cap_is_refused_as_errored() {
-        let f = Fork::new(0).await;
+        let f = Fork::over(0, &["carol"]).await;
+        let pool = load_pool();
+        let (key_a, carol) = (kp(&pool, "key_a"), kp(&pool, "carol"));
         let (e, _) = f.engine_with(&[]).await;
         extended_canonical(&f, &e).await;
         // Each commit of the line has its own signer, so no per-signer
         // quota explains a refusal: only the line's depth can.
         let mut p = f.base.fork().await.expect("fork");
-        let (k1, k2, k3) = (fresh_kp(), fresh_kp(), fresh_kp());
-        create_key(&mut p, &f.golden, &k1, NOW + 10).await;
+        create_key(&mut p, &f.golden, &fresh_kp(), NOW + 10).await;
         let _ = f.submit(&e, &blobs(&p, 1)).await;
-        create_key(&mut p, &k1, &k2, NOW + 700).await;
+        create_key(&mut p, &key_a, &fresh_kp(), NOW + 700).await;
         let _ = f.submit(&e, &blobs(&p, 2)).await;
         assert!(e.is_errored(&f.id).await.expect("assess"));
         let before = branches(&e, &f.id).await;
-        create_key(&mut p, &k2, &k3, NOW + 701).await;
+        create_key(&mut p, &carol, &fresh_kp(), NOW + 701).await;
         match f.submit(&e, &blobs(&p, 3)).await {
             Err(EngineError::Errored { .. }) => {},
             other => panic!("expected Errored past the depth, got {other:?}"),
@@ -1786,16 +1799,18 @@ async fn a_revoke_does_not_change_the_answer_to_a_repeat_of_a_held_commit() {
     assert_eq!(answers(&e, &f).await, before, "and changes nothing");
 }
 
-/// Backs the theft-recovery shape (SPEC 15.8): a peer holds the thief's
-/// line as canonical, [G, C1], and the owner's rival R1 at position 1,
-/// `key/replace` of `key_a` by `alice` signed by `key_a`, is retained. R2
-/// extends R1, signed by `alice`, a key only the rival branch introduced.
-/// R2 is admitted: it extends R1, the only extended branch, so the
-/// principal is Active on R2. Turns red if the signers
-/// of a resolution are read only from the canonical state, so a key the
-/// retained branch introduced is refused `UnknownKey`.
+/// Backs the theft-recovery shape under Rule F (SPEC 15.8): a peer holds
+/// the thief's line as canonical, [G, C1], and the owner's rival R1 at
+/// position 1, `key/replace` of `key_a` by `alice` signed by `key_a`, is
+/// retained. R2 extends R1, signed by `alice`, a key only the rival branch
+/// introduced. A key added after the fork point is no key of the principal
+/// there, so R2 selects nothing: it is refused as `Errored`, kept as
+/// evidence, and the fork stands. This is the accepted liveness cost: an
+/// owner who rotated to a post-fork key cannot settle the fork with it; a
+/// fork-point key must settle instead. Turns red if a key the retained
+/// branch introduced settles the fork.
 #[tokio::test]
-async fn a_resolution_signed_by_a_key_the_rival_introduced_is_admitted() {
+async fn a_resolution_signed_by_a_key_the_rival_introduced_selects_nothing() {
     let f = Fork::new(0).await;
     let pool = load_pool();
     let (key_a, alice, carol) = (kp(&pool, "key_a"), kp(&pool, "alice"), kp(&pool, "carol"));
@@ -1824,13 +1839,17 @@ async fn a_resolution_signed_by_a_key_the_rival_introduced_is_admitted() {
     pushed_tip(&e, &f, &blobs(&r, 1))
         .await
         .expect_err("R1 is a rival");
+    let before = e.get_tip(&f.id).await.expect("tip").expect("held");
 
     create_key(&mut r, &alice, &carol, NOW + 21).await;
     let r2 = pushed_tip(&e, &f, &blobs(&r, 2)).await;
-    let r2 = r2.expect("R2, signed by the key R1 introduced, is admitted");
+    assert!(
+        r2.as_ref().is_err_and(|why| why.contains("Errored")),
+        "R2, signed by the key R1 introduced, selects nothing: {r2:?}"
+    );
     let tip = e.get_tip(&f.id).await.expect("tip").expect("held");
-    assert_eq!(tip.commit_id, r2, "R2 is served");
-    assert!(!e.is_errored(&f.id).await.expect("verdict"), "Active");
+    assert_eq!(tip.commit_id, before.commit_id, "the chain is unchanged");
+    assert!(e.is_errored(&f.id).await.expect("verdict"), "still Error");
 }
 
 /// Backs SPEC 14.12 for a retained rival: `golden`'s rival R at position 1
