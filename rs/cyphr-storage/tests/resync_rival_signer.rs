@@ -280,3 +280,63 @@ proptest! {
             .block_on(run_order(o));
     }
 }
+
+/// At a fork only a key in the key set at the shared `pre` selects a
+/// branch. The two-step bypass: after the owner resolves the fork by
+/// extension, `eve` (added only on the rival) extends the rival and signs
+/// a PoP for its new tip. Neither act selects or contests a branch, so the
+/// principal stays Active on the honest tip. Red today: ingest reads the
+/// rival's extension as a reopening and the PoP then promotes the rival.
+#[tokio::test]
+#[ignore = "RED(post-fork-key-selects-nothing): a rival-only key's extension reopens the resolved \
+            fork and its PoP promotes the rival"]
+async fn a_rival_only_key_extending_and_signing_a_pop_selects_nothing() {
+    let s = Scene::new().await;
+    let e = s.resolved().await;
+    let mut r = s.rival.fork().await.expect("fork");
+    create_key(&mut r, &s.eve, &fresh_kp(), NOW + 300).await;
+    let _ = s.rig.submit(&e, &last(&s.rival)).await;
+    let _ = s.rig.submit(&e, &last(&r)).await;
+    let p = pop(&s.eve, &r, NOW + 900);
+    let _ = e.submit_resync_json(&s.rig.id, &p, &[]).await;
+
+    let a = e.assess(&s.rig.id).await.expect("assess");
+    assert_eq!(
+        (a.consensus, a.heads),
+        (Consensus::Active, vec![s.honest_tip()]),
+        "eve's extension and PoP select nothing"
+    );
+}
+
+/// A key added after the fork on the owner's own branch cannot settle an
+/// unresolved fork by PoP: it is that branch's state, part of the key set
+/// only once the branch is selected. Red today: the PoP selects the branch.
+#[tokio::test]
+#[ignore = "RED(post-fork-key-pop-cannot-settle): a key added after the fork on the asserted \
+            branch settles the unresolved fork by PoP"]
+async fn a_key_added_after_the_fork_cannot_settle_it_by_pop() {
+    let rig = Rig::new(3).await;
+    let late = fresh_kp();
+    let mut cur = rig.states[2].fork().await.expect("fork");
+    create_key(&mut cur, &rig.golden, &late, NOW + 100).await;
+    let l1 = cur.fork().await.expect("fork");
+    create_key(&mut cur, &rig.golden, &fresh_kp(), NOW + 101).await;
+    let l2 = cur.fork().await.expect("fork");
+    let r = rig.line(2, 2, NOW + 200).await;
+    let e = rig.fed(2).await;
+    for p in [&l1, &l2] {
+        rig.submit(&e, &last(p)).await.expect("first line extends");
+    }
+    for p in &r {
+        let _ = rig.submit(&e, &last(p)).await;
+    }
+    assert!(rig.verdict(&e).await.0, "premise: both extended is Error");
+
+    let _ = e
+        .submit_resync_json(&rig.id, &pop(&late, &l2, NOW + 900), &[])
+        .await;
+    assert!(
+        rig.verdict(&e).await.0,
+        "a post-fork key's PoP must leave the fork unresolved"
+    );
+}
