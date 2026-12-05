@@ -125,9 +125,11 @@ proptest! {
         let held = held(&parents, &introduces, &signers);
 
         let verdict = |sequence: &[Offer]| {
+            let at = key_at(&held, &signers);
+            let judge = |o: Offer| judge_pop(&offered(o, &signers), &held, &at);
             let kept: Vec<_> = sequence
                 .iter()
-                .filter_map(|&o| match judge_pop(&offered(o, &signers), &held, key_at(&held, &signers)) {
+                .filter_map(|&o| match judge(o) {
                     Judged::Speaks(asserted) => Some(asserted),
                     _ => None,
                 })
