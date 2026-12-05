@@ -303,6 +303,23 @@ async fn a_rival_only_key_extending_and_signing_a_pop_selects_nothing() {
         (Consensus::Active, vec![s.honest_tip()]),
         "eve's extension and PoP select nothing"
     );
+
+    // The fork state is rebuilt from the blobs alone: the introduced keys
+    // and the PoP's signer are read back, and the verdict is the same.
+    let restarted = Engine::new(
+        e.blob_store().clone(),
+        cyphr_storage::index::MemoryIndexer::new(),
+    );
+    restarted
+        .rebuild_index_from_scratch()
+        .await
+        .expect("rebuild from blobs");
+    let b = restarted.assess(&s.rig.id).await.expect("assess");
+    assert_eq!(
+        (b.consensus, b.heads),
+        (Consensus::Active, vec![s.honest_tip()]),
+        "a rebuild reads what the live engine read"
+    );
 }
 
 /// A key added after the fork on the owner's own branch cannot settle an
