@@ -33,12 +33,12 @@ async fn fork(g: &Kp, device: &Kp, k2: &Kp, k3: &Kp, k4: &Kp) -> Fork {
 }
 
 async fn sign_in_result(
-    rp: &mut cyphr_net::RelyingParty,
+    rp: &mut cyphr_net::RelyingParty<MemPins>,
     device: &Kp,
     pg: &cyphr::PrincipalGenesis,
 ) -> Result<coz::Thumbprint, Refusal> {
     let c = rp.challenge().expect("challenge");
-    rp.sign_in(&login(device, pg, &c)).map(|s| s.key)
+    rp.sign_in(&login(device, pg, &c)).await.map(|s| s.key)
 }
 
 /// Claim (Rule F): a proof by a key that only the rival branch introduces,
@@ -62,18 +62,18 @@ async fn a_rival_only_signers_proof_does_not_pick_the_fork() {
     let mut by_shared = forked_peer(&pg, &f.standing, &f.abandoned, 2);
     by_shared.resyncs = vec![resync_by(&g, &f.standing.prs[2], T0 + 90)];
 
-    let mut rp = new_party(&pg, &g);
+    let mut rp = new_party(&pg, &g, MemPins::default());
     let rig = peer("p1", &hostile, restart_clock).await;
-    rp.refresh(&[rig.as_peer()], &MemPins::default()).await;
+    rp.refresh(&[rig.as_peer()]).await;
     assert_eq!(
         sign_in_result(&mut rp, &device, &pg).await.err(),
         Some(Refusal::Forked),
         "a rival-only signer's proof must not settle the fork"
     );
 
-    let mut control = new_party(&pg, &g);
+    let mut control = new_party(&pg, &g, MemPins::default());
     let rig = peer("p2", &by_shared, restart_clock).await;
-    control.refresh(&[rig.as_peer()], &MemPins::default()).await;
+    control.refresh(&[rig.as_peer()]).await;
     assert!(
         sign_in_result(&mut control, &device, &pg).await.is_ok(),
         "control: a proof by a key in the shared key set settles the fork"
@@ -102,11 +102,11 @@ async fn a_rival_only_signers_proof_does_not_undo_a_resolved_fork() {
     settled.resyncs = vec![proof];
 
     let store = MemPins::default();
-    let mut rp = new_party(&pg, &g);
+    let mut rp = new_party(&pg, &g, store.clone());
     let first = peer("p1", &tied, restart_clock).await;
-    rp.refresh(&[first.as_peer()], &store).await;
+    rp.refresh(&[first.as_peer()]).await;
     let second = peer("p2", &settled, restart_clock).await;
-    rp.refresh(&[second.as_peer()], &store).await;
+    rp.refresh(&[second.as_peer()]).await;
     assert!(
         sign_in_result(&mut rp, &device, &pg).await.is_ok(),
         "the resolved line stands against a rival-only signer's proof"

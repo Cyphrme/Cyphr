@@ -14,7 +14,7 @@ use cyphr_net::{Anchor, ChannelBinding, ConnectError, Connector, RelyingParty, R
 use serde_json::{Value, json};
 
 use crate::common::*;
-use crate::gossip::Rig;
+use crate::gossip::{MemPins, Rig};
 
 pub const T0: i64 = 1_700_000_000;
 pub const AUDIENCE: &str = "rp.example";
@@ -205,17 +205,27 @@ pub fn set_clock(at: i64) {
 }
 
 /// A relying party for `genesis`'s principal under `config`.
-pub fn party_with(pg: &cyphr::PrincipalGenesis, genesis: &Kp, config: RpConfig) -> RelyingParty {
+pub fn party_with(
+    pg: &cyphr::PrincipalGenesis,
+    genesis: &Kp,
+    config: RpConfig,
+    store: MemPins,
+) -> RelyingParty<MemPins> {
     RelyingParty::new(
         pg,
         Anchor::GenesisKey(genesis.domain_key(T0)),
         config,
         restart_clock,
+        store,
     )
 }
 
-pub fn new_party(pg: &cyphr::PrincipalGenesis, genesis: &Kp) -> RelyingParty {
-    party_with(pg, genesis, config())
+pub fn new_party(
+    pg: &cyphr::PrincipalGenesis,
+    genesis: &Kp,
+    store: MemPins,
+) -> RelyingParty<MemPins> {
+    party_with(pg, genesis, config(), store)
 }
 
 /// A login signed by `by` answering `challenge`, dated at the clock.

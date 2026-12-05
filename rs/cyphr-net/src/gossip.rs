@@ -61,6 +61,7 @@ mod verdict;
 
 pub use bundle::{BUNDLE_PEER, import_bundle};
 pub use fork::branch_bundles;
+pub(crate) use fork::{fork_items, reload};
 pub(crate) use heads::peer_locates;
 pub use heads::{PeerHeads, peer_heads, peer_patch};
 pub use pin::{Peer, PeerAddr, PinError, Pinned, PinnedPeer, VerifierStore, pin};

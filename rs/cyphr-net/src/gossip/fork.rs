@@ -464,3 +464,159 @@ pub(super) async fn evidence<C: Connector>(
     }
     outcome.rejected_evidence.extend(set.rejected);
 }
+
+/// The evidence items a pull proved, each for the kept commit (its id) it is evidence of.
+/// A fork is the `principal-fork` item {kind, pg, height, pre, a: record commit, b: rival};
+/// a commit extending a rival is the same item with that commit as both `a` and `b`.
+pub(crate) fn fork_items(
+    record: &Record,
+    report: &PullReport,
+    later: &[WireBundle],
+) -> Vec<(String, Vec<u8>)> {
+    let id_of = |bundle: &WireBundle, like: &str| -> Option<String> {
+        let alg = like.parse::<cyphr::state::TaggedDigest>().ok()?.alg();
+        Some(bundle.decode().ok()?.commit_id(alg)?.to_string())
+    };
+    let held_of = |bundle: &WireBundle| -> Option<&HeldCommit> {
+        report
+            .branches
+            .iter()
+            .find(|h| id_of(bundle, &h.id).as_deref() == Some(h.id.as_str()))
+    };
+    let item = |height: usize, pre: &Option<String>, a: &WireBundle, b: &WireBundle| {
+        serde_json::to_vec(&serde_json::json!({
+            "kind": "principal-fork", "pg": record.id, "height": height, "pre": pre, "a": a, "b": b,
+        }))
+        .ok()
+    };
+    let mut items = Vec::new();
+    for fork in &report.forks {
+        let ours = record
+            .entries()
+            .iter()
+            .find(|e| e.sequence == fork.height as u64)
+            .and_then(|e| e.bundle.as_ref().ok());
+        let (Some(ours), Some(held)) = (ours, held_of(&fork.rival)) else {
+            continue;
+        };
+        if let Some(bytes) = item(fork.height, &fork.pre, ours, &fork.rival) {
+            items.push((held.id.clone(), bytes));
+        }
+    }
+    // `later` is the commits a forked peer's chain holds past its rival
+    // ([`branch_bundles`]): the pull kept their place in a branch but not
+    // their bytes.
+    for bundle in report.extensions.iter().chain(later) {
+        let Some(held) = held_of(bundle) else {
+            continue;
+        };
+        if items.iter().any(|(id, _)| *id == held.id) {
+            continue;
+        }
+        let height = usize::try_from(held.sequence).unwrap_or(usize::MAX);
+        if let Some(bytes) = item(height, &held.pre, bundle, bundle) {
+            items.push((held.id.clone(), bytes));
+        }
+    }
+    items
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Kept {
+    pub(crate) branches: Vec<HeldCommit>,
+    pub(crate) lines: Vec<BranchLine>,
+    /// Items that did not verify against the chain: fail closed on any.
+    pub(crate) refused: usize,
+}
+
+/// Re-verify `stored` items against `record`'s chain exactly as `evidence()` verifies served
+/// items (fork_context + verify_fork_items + rival_commit); extensions attach to the line whose
+/// last commit is their `parent` (a second extension of one commit starts its own line).
+pub(crate) async fn reload(record: &Record, stored: &[Vec<u8>]) -> Kept {
+    let mut kept = Kept::default();
+    let mut items: Vec<Value> = Vec::new();
+    for bytes in stored {
+        match serde_json::from_slice(bytes) {
+            Ok(i) => items.push(i),
+            Err(_) => kept.refused += 1,
+        }
+    }
+    if items.is_empty() {
+        return kept;
+    }
+    let Some(held) = &record.held else {
+        kept.refused += items.len();
+        return kept;
+    };
+    let needed = items
+        .iter()
+        .filter_map(|i| i.get("height").and_then(Value::as_u64))
+        .max()
+        .map_or(0, |h| {
+            usize::try_from(h).map_or(usize::MAX, |h| h.saturating_add(1))
+        });
+    let Ok((base, prefix)) = fork_context(record, needed).await else {
+        kept.refused += items.len();
+        return kept;
+    };
+    let chain_ids: Vec<Option<String>> = held.principal.commits().map(commit_id_of).collect();
+    let refs: Vec<&Value> = items.iter().collect();
+    let set = verify_fork_items(&refs, &record.id, &base, &prefix, &chain_ids).await;
+    kept.refused += set.rejected.len();
+    let mut ids: Vec<Vec<String>> = Vec::new();
+    for (proof, rival) in set.forks {
+        let height = usize::try_from(proof.height).unwrap_or(usize::MAX);
+        let Some((id, pr)) = proof.rival(&chain_ids) else {
+            kept.refused += 1;
+            continue;
+        };
+        let commit = rival_commit(
+            height,
+            id.clone(),
+            proof.pre.clone(),
+            pr,
+            &rival,
+            held.principal.state(),
+            &kept.branches,
+        );
+        kept.branches.push(commit);
+        kept.lines.push(BranchLine {
+            height,
+            bundles: vec![rival],
+        });
+        ids.push(vec![id]);
+    }
+    for e in set.extensions {
+        let height = usize::try_from(e.height).unwrap_or(usize::MAX);
+        let commit = rival_commit(
+            height,
+            e.id.clone(),
+            Some(e.pre.clone()),
+            e.pr,
+            &e.bundle,
+            held.principal.state(),
+            &kept.branches,
+        );
+        kept.branches.push(commit);
+        let Some(at) = ids.iter().position(|l| l.contains(&e.parent)) else {
+            kept.refused += 1;
+            continue;
+        };
+        let Some(upto) = ids[at].iter().position(|id| *id == e.parent) else {
+            continue;
+        };
+        if upto + 1 == ids[at].len() {
+            ids[at].push(e.id);
+            kept.lines[at].bundles.push(e.bundle);
+        } else {
+            let mut line = kept.lines[at].clone();
+            line.bundles.truncate(upto + 1);
+            line.bundles.push(e.bundle);
+            let mut next = ids[at][..=upto].to_vec();
+            next.push(e.id);
+            kept.lines.push(line);
+            ids.push(next);
+        }
+    }
+    kept
+}

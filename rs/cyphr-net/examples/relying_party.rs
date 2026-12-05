@@ -232,18 +232,25 @@ async fn run(server: &str, audience: &str) -> Result<(), String> {
         refresh_interval: Duration::from_secs(10),
         session_ttl: Duration::from_secs(cyphr_net::login::DEFAULT_SESSION_TTL_SECS.unsigned_abs()),
     };
-    let mut rp = RelyingParty::new(&pg, Anchor::GenesisKey(genesis), config, system_clock);
-    let pins = DemoStore::default();
-    let peer = pin(&PeerAddr(server.to_owned()), &http, &pins, system_clock)
-        .await
-        .map_err(|e| format!("pin: {e}"))?;
-    rp.refresh(
-        &[PinnedPeer {
-            peer: &peer,
-            connector: &http,
-        }],
-        &pins,
+    let mut rp = RelyingParty::new(
+        &pg,
+        Anchor::GenesisKey(genesis),
+        config,
+        system_clock,
+        DemoStore::default(),
+    );
+    let peer = pin(
+        &PeerAddr(server.to_owned()),
+        &http,
+        rp.store(),
+        system_clock,
     )
+    .await
+    .map_err(|e| format!("pin: {e}"))?;
+    rp.refresh(&[PinnedPeer {
+        peer: &peer,
+        connector: &http,
+    }])
     .await;
 
     let challenge = rp.challenge().map_err(|e| e.to_string())?;
@@ -251,7 +258,7 @@ async fn run(server: &str, audience: &str) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
 
-    let session = rp.sign_in(&login).map_err(|r| r.to_string())?;
+    let session = rp.sign_in(&login).await.map_err(|r| r.to_string())?;
     let trust = rp
         .check_session(&session.token)
         .map_err(|r| r.to_string())?;

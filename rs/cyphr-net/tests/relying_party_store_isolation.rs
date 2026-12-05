@@ -33,8 +33,8 @@ async fn a_fork_of_one_principal_does_not_refuse_another() {
         peer("honest-1", &honest1, restart_clock).await,
         peer("rival-1", &rival1, restart_clock).await,
     );
-    let mut first = new_party(&pg1, &g1);
-    let report = first.refresh(&[h1.as_peer(), r1.as_peer()], &store).await;
+    let mut first = new_party(&pg1, &g1, store.clone());
+    let report = first.refresh(&[h1.as_peer(), r1.as_peer()]).await;
     assert!(
         !report.forks.is_empty(),
         "the first principal's fork is proved"
@@ -45,11 +45,11 @@ async fn a_fork_of_one_principal_does_not_refuse_another() {
         ("same process", store.clone()),
         ("after restart", store.restarted()),
     ] {
-        let mut second = new_party(&pg2, &g2);
-        second.refresh(&[h2.as_peer()], &store).await;
+        let mut second = new_party(&pg2, &g2, store.clone());
+        second.refresh(&[h2.as_peer()]).await;
         let c = second.challenge().expect("challenge");
         assert!(
-            second.sign_in(&login(&device2, &pg2, &c)).is_ok(),
+            second.sign_in(&login(&device2, &pg2, &c)).await.is_ok(),
             "{round}: the clean principal signs in beside a forked one"
         );
     }

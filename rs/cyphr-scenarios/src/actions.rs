@@ -368,10 +368,10 @@ pub struct RelyingParty<'h> {
 }
 
 struct Enrolled {
-    party: cyphr_net::RelyingParty,
+    /// Over the store that holds what it has pinned and verified, kept
+    /// across pulls.
+    party: cyphr_net::RelyingParty<ScenarioStore>,
     peers: Vec<String>,
-    /// What the relying party has pinned and verified, kept across pulls.
-    store: ScenarioStore,
 }
 
 /// A relying party's verifier state for a scenario: in memory, since a
@@ -1557,9 +1557,9 @@ impl Client<'_> {
                     cyphr_net::Anchor::GenesisKey(genesis),
                     rp.config.clone(),
                     cyphr::principal::system_clock,
+                    ScenarioStore::default(),
                 ),
                 peers: self.known(&p),
-                store: ScenarioStore::default(),
             });
         }
         let enrolled = guard.as_mut().expect("enrolled above");
@@ -1603,9 +1603,8 @@ impl Client<'_> {
             .await?;
         let login: cyphr_net::login::LoginRequest = serde_json::from_value(signed["login"].clone())
             .map_err(|e| ActionError::Failed(format!("login answer: {e}: {signed}")))?;
-        let session = enrolled
-            .party
-            .sign_in_on(&login, &conn)
+        let session = Box::pin(enrolled.party.sign_in_on(&login, &conn))
+            .await
             .map_err(|r| ActionError::Refused(refusal_of(&r)))?;
         *rp.original.lock().expect("original channel") = Some(conn);
         Ok(Session {
@@ -1770,7 +1769,7 @@ impl RelyingParty<'_> {
             match cyphr_net::pin(
                 &cyphr_net::PeerAddr(name.clone()),
                 connector,
-                &enrolled.store,
+                enrolled.party.store(),
                 cyphr::principal::system_clock,
             )
             .await
@@ -1786,7 +1785,7 @@ impl RelyingParty<'_> {
                 connector: *connector,
             })
             .collect();
-        enrolled.party.refresh(&peers, &enrolled.store).await;
+        Box::pin(enrolled.party.refresh(&peers)).await;
         Ok(())
     }
 
@@ -1806,8 +1805,8 @@ impl RelyingParty<'_> {
     async fn on_channel<T>(
         &self,
         on: Channel,
-        f: impl FnOnce(&mut cyphr_net::RelyingParty, &NoiseConnector) -> T,
-        f_http: impl FnOnce(&mut cyphr_net::RelyingParty) -> T,
+        f: impl FnOnce(&mut cyphr_net::RelyingParty<ScenarioStore>, &NoiseConnector) -> T,
+        f_http: impl FnOnce(&mut cyphr_net::RelyingParty<ScenarioStore>) -> T,
     ) -> ActionResult<T> {
         let mut guard = self.enrolled.lock().await;
         let enrolled = guard
@@ -1868,12 +1867,30 @@ impl RelyingParty<'_> {
             Ok(_) => Presented::Accepted,
             Err(r) => Presented::Refused(refusal_of(&r)),
         };
-        self.on_channel(
-            on,
-            |rp, conn| verdict(rp.sign_in_on(&s.login, conn)),
-            |rp| verdict(rp.sign_in(&s.login)),
-        )
-        .await
+        let mut guard = self.enrolled.lock().await;
+        let enrolled = guard
+            .as_mut()
+            .ok_or_else(|| ActionError::Failed("no principal is signed in".into()))?;
+        let answer = match on {
+            Channel::Http => Box::pin(enrolled.party.sign_in(&s.login)).await,
+            Channel::Other => {
+                let conn = self.open_channel(enrolled).await?;
+                Box::pin(enrolled.party.sign_in_on(&s.login, &conn)).await
+            },
+            Channel::Original => {
+                // Taken out for the await, and put back.
+                let conn = self
+                    .original
+                    .lock()
+                    .expect("original channel")
+                    .take()
+                    .ok_or_else(|| ActionError::Failed("no sign-in opened a channel yet".into()))?;
+                let answer = Box::pin(enrolled.party.sign_in_on(&s.login, &conn)).await;
+                *self.original.lock().expect("original channel") = Some(conn);
+                answer
+            },
+        };
+        Ok(verdict(answer))
     }
 
     /// The anchor the relying party reports it was enrolled with: the

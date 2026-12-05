@@ -249,16 +249,14 @@ async fn pin_decides_which_chain_the_relying_party_trusts() {
         Anchor::GenesisCommit(pg.to_string()),
         config(),
         pin_clock,
+        MemPins::default(),
     );
     pg_only
-        .refresh(
-            &[peer("pinned", &pinned, pin_clock).await.as_peer()],
-            &MemPins::default(),
-        )
+        .refresh(&[peer("pinned", &pinned, pin_clock).await.as_peer()])
         .await;
     let c = pg_only.challenge().expect("challenge");
     assert_eq!(
-        pg_only.sign_in(&login(&a, &pg, AUDIENCE, &c)),
+        pg_only.sign_in(&login(&a, &pg, AUDIENCE, &c)).await,
         Err(Refusal::Stale(UnmetCurrency::NoPull)),
         "a PG-only pin must not give a view"
     );
@@ -268,36 +266,32 @@ async fn pin_decides_which_chain_the_relying_party_trusts() {
         Anchor::GenesisKey(a.domain_key(T0)),
         config(),
         pin_clock,
+        MemPins::default(),
     );
-    rp.refresh(
-        &[peer("impostor", &impostor, pin_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("impostor", &impostor, pin_clock).await.as_peer()])
+        .await;
     let c = rp.challenge().expect("challenge");
     assert_eq!(
-        rp.sign_in(&login(&a, &pg, AUDIENCE, &c)),
+        rp.sign_in(&login(&a, &pg, AUDIENCE, &c)).await,
         Err(Refusal::Stale(UnmetCurrency::NoPull)),
         "the other opener's chain must give no view"
     );
 
-    rp.refresh(
-        &[
-            peer("impostor", &impostor, pin_clock).await.as_peer(),
-            peer("pinned", &pinned, pin_clock).await.as_peer(),
-        ],
-        &MemPins::default(),
-    )
+    rp.refresh(&[
+        peer("impostor", &impostor, pin_clock).await.as_peer(),
+        peer("pinned", &pinned, pin_clock).await.as_peer(),
+    ])
     .await;
     let c = rp.challenge().expect("challenge");
     let session = rp
         .sign_in(&login(&a, &pg, AUDIENCE, &c))
+        .await
         .expect("signed in");
     assert_eq!(session.principal, pg);
     assert_eq!(session.key, a.tmb);
     assert_eq!(session.trust.tip.commits, 1);
     assert_eq!(
-        rp.sign_in(&login(&a, &pg, AUDIENCE, &c)),
+        rp.sign_in(&login(&a, &pg, AUDIENCE, &c)).await,
         Err(Refusal::ChallengeInvalid),
         "a redeemed challenge signs one login"
     );
@@ -308,18 +302,19 @@ async fn pin_decides_which_chain_the_relying_party_trusts() {
     let foreign =
         login::issue_challenge(other.issuer.as_ref(), AUDIENCE, pin_clock()).expect("issues");
     assert_eq!(
-        rp.sign_in(&login(&a, &pg, AUDIENCE, &foreign)),
+        rp.sign_in(&login(&a, &pg, AUDIENCE, &foreign)).await,
         Err(Refusal::ChallengeInvalid)
     );
 
     // A login for another service, and a replay of a spent challenge.
     let c = rp.challenge().expect("challenge");
     assert_eq!(
-        rp.sign_in(&login(&a, &pg, "other.example", &c)),
+        rp.sign_in(&login(&a, &pg, "other.example", &c)).await,
         Err(Refusal::AudienceMismatch)
     );
     assert_eq!(
-        rp.sign_in(&login(&a, &pg, AUDIENCE, &session_challenge_spent(&c))),
+        rp.sign_in(&login(&a, &pg, AUDIENCE, &session_challenge_spent(&c)))
+            .await,
         Err(Refusal::ChallengeInvalid)
     );
 }
@@ -363,15 +358,14 @@ async fn session_ends_on_stale_view_and_on_replayed_removal() {
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         life_clock,
+        MemPins::default(),
     );
-    rp.refresh(
-        &[peer("p1", &mirror, life_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("p1", &mirror, life_clock).await.as_peer()])
+        .await;
     let c = rp.challenge().expect("challenge");
     let session = rp
         .sign_in(&login(&device, &pg, AUDIENCE, &c))
+        .await
         .expect("signed in");
     let trust = rp.check_session(&session.token).expect("live");
     assert_eq!(trust.pull_age, Duration::ZERO);
@@ -389,7 +383,7 @@ async fn session_ends_on_stale_view_and_on_replayed_removal() {
     });
     let c = rp.challenge().expect("challenge");
     assert_eq!(
-        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)),
+        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)).await,
         Err(stale.clone())
     );
     assert_eq!(rp.check_session(&session.token), Err(stale));
@@ -398,11 +392,8 @@ async fn session_ends_on_stale_view_and_on_replayed_removal() {
     let blobs = chain.revoke(&device, T0 + 120).await;
     line.push(&chain, blobs);
     mirror.line = line;
-    rp.refresh(
-        &[peer("p1", &mirror, life_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("p2", &mirror, life_clock).await.as_peer()])
+        .await;
     assert_eq!(
         rp.check_session(&session.token),
         Err(Refusal::NoSession),
@@ -410,7 +401,7 @@ async fn session_ends_on_stale_view_and_on_replayed_removal() {
     );
     let c = rp.challenge().expect("challenge");
     assert_eq!(
-        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)),
+        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)).await,
         Err(Refusal::KeyNotActive)
     );
 }
@@ -443,34 +434,27 @@ async fn a_session_ends_at_its_lifetime_with_a_current_view() {
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         ttl_clock,
+        MemPins::default(),
     );
-    rp.refresh(
-        &[peer("p1", &mirror, ttl_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("p1", &mirror, ttl_clock).await.as_peer()])
+        .await;
     let c = rp.challenge().expect("challenge");
     let session = rp
         .sign_in(&login(&device, &pg, AUDIENCE, &c))
+        .await
         .expect("signed in");
     let ttl = i64::try_from(SESSION_TTL.as_secs()).expect("fits");
     assert_eq!(session.expires_at, T0 + 100 + ttl);
 
     TTL_CLOCK.store(T0 + 100 + ttl - 1, Ordering::SeqCst);
-    rp.refresh(
-        &[peer("p1", &mirror, ttl_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("p2", &mirror, ttl_clock).await.as_peer()])
+        .await;
     rp.check_session(&session.token)
         .expect("live a second before its lifetime");
 
     TTL_CLOCK.store(T0 + 100 + ttl, Ordering::SeqCst);
-    rp.refresh(
-        &[peer("p1", &mirror, ttl_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("p3", &mirror, ttl_clock).await.as_peer()])
+        .await;
     assert_eq!(rp.check_session(&session.token), Err(Refusal::Expired));
     assert_eq!(
         rp.check_session(&session.token),
@@ -479,6 +463,7 @@ async fn a_session_ends_at_its_lifetime_with_a_current_view() {
     );
     let c = rp.challenge().expect("challenge");
     rp.sign_in(&login(&device, &pg, AUDIENCE, &c))
+        .await
         .expect("signing in again opens a fresh session");
 }
 
@@ -508,26 +493,23 @@ async fn an_expired_session_is_swept_at_the_next_sign_in() {
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         sweep_clock,
+        MemPins::default(),
     );
-    rp.refresh(
-        &[peer("p1", &mirror, sweep_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("p1", &mirror, sweep_clock).await.as_peer()])
+        .await;
     let c = rp.challenge().expect("challenge");
     let first = rp
         .sign_in(&login(&device, &pg, AUDIENCE, &c))
+        .await
         .expect("signed in");
 
     let ttl = i64::try_from(SESSION_TTL.as_secs()).expect("fits");
     SWEEP_CLOCK.store(T0 + 100 + ttl, Ordering::SeqCst);
-    rp.refresh(
-        &[peer("p1", &mirror, sweep_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("p2", &mirror, sweep_clock).await.as_peer()])
+        .await;
     let c = rp.challenge().expect("challenge");
     rp.sign_in(&login(&device, &pg, AUDIENCE, &c))
+        .await
         .expect("signed in again");
     assert_eq!(rp.check_session(&first.token), Err(Refusal::NoSession));
 }
@@ -569,19 +551,18 @@ async fn anchor_is_reported_and_subject_is_the_replayed_pg() {
         Anchor::GenesisKey(a.domain_key(T0)),
         config(),
         anchor_clock,
+        MemPins::default(),
     );
     match rp.anchor() {
         Anchor::GenesisKey(key) => assert_eq!(key.tmb(), &a.tmb, "the enrolled genesis key"),
         other => panic!("enrolled at the genesis key, reports {other:?}"),
     }
-    rp.refresh(
-        &[peer("p1", &mirror, anchor_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("p1", &mirror, anchor_clock).await.as_peer()])
+        .await;
     let c = rp.challenge().expect("challenge");
     let session = rp
         .sign_in(&login(&b, &pg, AUDIENCE, &c))
+        .await
         .expect("signed in");
     assert_eq!(session.principal, pg, "the subject is the replayed PG");
     assert_ne!(
@@ -645,12 +626,10 @@ async fn login_commits_to_its_channel_and_the_token_stays_on_it() {
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         bind_clock,
+        MemPins::default(),
     );
-    rp.refresh(
-        &[peer("p1", &mirror, bind_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("p1", &mirror, bind_clock).await.as_peer()])
+        .await;
 
     let (here, elsewhere) = (noise_binding(1), noise_binding(2));
     let (on_here, on_elsewhere) = (OnChannel(here.clone()), OnChannel(elsewhere.clone()));
@@ -659,21 +638,25 @@ async fn login_commits_to_its_channel_and_the_token_stays_on_it() {
     // carrier channel.
     let c = rp.challenge().expect("challenge");
     assert_eq!(
-        rp.sign_in_on(&login_committing(&g, &pg, &c, Some(&elsewhere)), &on_here),
+        rp.sign_in_on(&login_committing(&g, &pg, &c, Some(&elsewhere)), &on_here)
+            .await,
         Err(Refusal::ChannelMismatch)
     );
     assert_eq!(
-        rp.sign_in_on(&login_committing(&g, &pg, &c, None), &on_here),
+        rp.sign_in_on(&login_committing(&g, &pg, &c, None), &on_here)
+            .await,
         Err(Refusal::ChannelMismatch)
     );
     assert_eq!(
-        rp.sign_in(&login_committing(&g, &pg, &c, Some(&here))),
+        rp.sign_in(&login_committing(&g, &pg, &c, Some(&here)))
+            .await,
         Err(Refusal::ChannelMismatch)
     );
 
     // Accepted on the channel it signed (the refusals above spent nothing).
     let native = rp
         .sign_in_on(&login_committing(&g, &pg, &c, Some(&here)), &on_here)
+        .await
         .expect("native sign-in");
     assert_eq!(native.binding, SessionBinding::Channel(here.clone()));
     assert!(rp.check_session_on(&native.token, Some(&here)).is_ok());
@@ -692,13 +675,14 @@ async fn login_commits_to_its_channel_and_the_token_stays_on_it() {
     let c = rp.challenge().expect("challenge");
     let reposted = login_committing(&g, &pg, &c, Some(&here));
     assert_eq!(
-        rp.sign_in_on(&reposted, &on_elsewhere),
+        rp.sign_in_on(&reposted, &on_elsewhere).await,
         Err(Refusal::ChannelMismatch)
     );
 
     let c = rp.challenge().expect("challenge");
     let browser = rp
         .sign_in(&login_committing(&g, &pg, &c, None))
+        .await
         .expect("edge");
     assert_eq!(browser.binding, SessionBinding::Key);
     assert!(rp.check_session(&browser.token).is_ok());
@@ -745,34 +729,29 @@ async fn proved_fork_survives_a_pull_the_rival_peer_misses() {
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         fork_clock,
+        MemPins::default(),
     );
     let report = rp
-        .refresh(
-            &[
-                peer("honest", &honest_peer, fork_clock).await.as_peer(),
-                peer("rival", &rival_peer, fork_clock).await.as_peer(),
-            ],
-            &MemPins::default(),
-        )
+        .refresh(&[
+            peer("honest", &honest_peer, fork_clock).await.as_peer(),
+            peer("rival", &rival_peer, fork_clock).await.as_peer(),
+        ])
         .await;
     assert!(!report.forks.is_empty(), "the rival peer shows a fork");
     let c = rp.challenge().expect("challenge");
     assert_eq!(
-        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)),
+        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)).await,
         Err(Refusal::Forked)
     );
 
     // The rival peer no longer shows it; only the honest peer answers.
     let report = rp
-        .refresh(
-            &[peer("honest", &honest_peer, fork_clock).await.as_peer()],
-            &MemPins::default(),
-        )
+        .refresh(&[peer("honest", &honest_peer, fork_clock).await.as_peer()])
         .await;
     assert!(report.forks.is_empty(), "this pull shows no fork");
     let c = rp.challenge().expect("challenge");
     assert_eq!(
-        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)),
+        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)).await,
         Err(Refusal::Forked),
         "a proved fork stays recorded until a verified resolution"
     );
@@ -842,31 +821,26 @@ async fn a_relying_party_signs_in_after_the_fork_it_proved_is_resolved() {
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         resolved_clock,
+        MemPins::default(),
     );
     let tied = forked_peer(&pg, &standing, &abandoned, 2);
     let report = rp
-        .refresh(
-            &[peer("p1", &tied, resolved_clock).await.as_peer()],
-            &MemPins::default(),
-        )
+        .refresh(&[peer("p1", &tied, resolved_clock).await.as_peer()])
         .await;
     assert_eq!(report.forks.len(), 1, "the fork is proved");
     let c = rp.challenge().expect("challenge");
     assert_eq!(
-        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)),
+        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)).await,
         Err(Refusal::Forked),
         "two tied branches are an unresolved fork"
     );
 
     let settled = forked_peer(&pg, &resolved, &abandoned, 2);
-    rp.refresh(
-        &[peer("p1", &settled, resolved_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("p2", &settled, resolved_clock).await.as_peer()])
+        .await;
     let c = rp.challenge().expect("challenge");
     assert!(
-        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)).is_ok(),
+        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)).await.is_ok(),
         "only one branch is extended: the principal is Active"
     );
 }
@@ -899,25 +873,20 @@ async fn a_relying_party_on_the_lost_branch_refuses_its_own_branchs_keys() {
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         lost_clock,
+        MemPins::default(),
     );
     let first = Mirror::of(abandoned);
-    rp.refresh(
-        &[peer("first", &first, lost_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("first", &first, lost_clock).await.as_peer()])
+        .await;
     let second = Mirror::of(kept);
     let report = rp
-        .refresh(
-            &[peer("second", &second, lost_clock).await.as_peer()],
-            &MemPins::default(),
-        )
+        .refresh(&[peer("second", &second, lost_clock).await.as_peer()])
         .await;
     assert_eq!(report.forks.len(), 1, "the extended chain shows the fork");
 
     let c = rp.challenge().expect("challenge");
     assert_eq!(
-        rp.sign_in(&login(&thief, &pg, AUDIENCE, &c)),
+        rp.sign_in(&login(&thief, &pg, AUDIENCE, &c)).await,
         Err(Refusal::LostBranch),
         "a key only the abandoned branch added"
     );
@@ -1047,25 +1016,22 @@ async fn a_lost_branch_is_refused_when_the_fork_is_located_by_proofs() {
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         located_clock,
+        MemPins::default(),
     );
-    rp.refresh(
-        &[peer("first", &first, located_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("first", &first, located_clock).await.as_peer()])
+        .await;
     let report = rp
-        .refresh(
-            &[peer("second", &second, located_clock).await.as_peer()],
-            &MemPins::default(),
-        )
+        .refresh(&[peer("second", &second, located_clock).await.as_peer()])
         .await;
     assert_eq!(report.forks.len(), 1, "the fork is found");
 
-    let asked = second.asked.lock().expect("asked");
-    assert!(
-        asked.iter().any(|p| p == "/proof"),
-        "/proof not asked: {asked:?}"
-    );
+    {
+        let asked = second.asked.lock().expect("asked");
+        assert!(
+            asked.iter().any(|p| p == "/proof"),
+            "/proof not asked: {asked:?}"
+        );
+    }
     // The locate path proves the one rival commit at the fork and fetches
     // nothing past it, so a tie at the fork's height reads as `Forked`:
     // still a refusal, as the record's key set is an abandoned branch's,
@@ -1074,7 +1040,7 @@ async fn a_lost_branch_is_refused_when_the_fork_is_located_by_proofs() {
     // the kept line's extension (the whole-chain path, which does, gives
     // `LostBranch`: see the test above).
     let c = rp.challenge().expect("challenge");
-    let got = rp.sign_in(&login(&thief, &pg, AUDIENCE, &c));
+    let got = rp.sign_in(&login(&thief, &pg, AUDIENCE, &c)).await;
     assert!(
         matches!(got, Err(Refusal::Forked | Refusal::LostBranch)),
         "a key only the abandoned branch added: {got:?}"
@@ -1179,17 +1145,12 @@ async fn a_fork_across_a_rotation_is_located_on_the_proof_path() {
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         located_clock,
+        MemPins::default(),
     );
-    rp.refresh(
-        &[peer("first", &first, located_clock).await.as_peer()],
-        &MemPins::default(),
-    )
-    .await;
+    rp.refresh(&[peer("first", &first, located_clock).await.as_peer()])
+        .await;
     let report = rp
-        .refresh(
-            &[peer("second", &second, located_clock).await.as_peer()],
-            &MemPins::default(),
-        )
+        .refresh(&[peer("second", &second, located_clock).await.as_peer()])
         .await;
     assert_eq!(report.forks.len(), 1, "the fork is found");
     assert_eq!(

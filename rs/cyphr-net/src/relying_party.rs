@@ -34,7 +34,7 @@ use crate::connector::{ChannelBinding, Connector};
 use crate::gossip::{
     Anchor, PeerStanding, PinnedPeer, PullReport, Record, RecordTip, VerifierStore, pull,
 };
-use crate::login::{self, Issuer, LoginRequest, SignError, SpentChallenges, VerifyError};
+use crate::login::{self, Issuer, LoginRequest, SignError, VerifyError};
 
 /// How many commits off the record's chain a relying party keeps (rivals
 /// and the commits past them). This is the relying party's own bound, in
@@ -59,6 +59,12 @@ pub const BRANCH_COMMIT_LIMIT: usize = 16;
 /// kept, and here it fails closed ([`Refusal::Forked`]). The engine's
 /// `BRANCH_PER_KEY` counts lines a signer opens, not commits.
 pub const BRANCH_COMMITS_PER_KEY: usize = 2;
+
+/// How many items of one principal's evidence a relying party reads back:
+/// its kept commits' fork evidence and the proofs it holds. More than this
+/// is read as an overflow, so the store cannot make a refresh cost more
+/// than the budget does.
+const STORED_EVIDENCE_LIMIT: usize = 4 * BRANCH_COMMIT_LIMIT + crate::MAX_RESYNCS;
 
 /// A relying party's own settings.
 #[derive(Debug, Clone)]
@@ -141,9 +147,10 @@ pub enum Refusal {
     /// this relying party's clock (SPEC 17.2 Option B).
     #[error("login is dated outside the window around this service's clock")]
     OutsideWindow,
-    /// The same signed login was presented before, inside its window.
-    #[error("login was already presented")]
-    Replayed,
+    /// The store could not be read or written: nothing is judged on a view
+    /// the relying party could not keep.
+    #[error("the relying party's store failed")]
+    StoreFault,
     /// The login's signature does not verify under the key set the
     /// relying party replayed (or names a key it does not hold).
     #[error("login signature does not verify under the replayed key set")]
@@ -249,8 +256,11 @@ struct Held {
     expires_at: i64,
 }
 
-/// A relying party for one principal.
-pub struct RelyingParty {
+/// A relying party for one principal, over the store that keeps what must
+/// outlive its process: the fork evidence it proved, and the login
+/// challenges it spent.
+pub struct RelyingParty<S: VerifierStore> {
+    pins: S,
     record: Record,
     config: RpConfig,
     clock: Clock,
@@ -280,34 +290,37 @@ pub struct RelyingParty {
     unverified: std::collections::BTreeSet<String>,
     /// A verified commit could not be kept ([`BRANCH_COMMIT_LIMIT`]): a
     /// fork may stand that the relying party cannot see, so it refuses
-    /// sign-in. Never cleared: only a rebuilt relying party starts clean.
+    /// sign-in. The fact is kept in the store, read back at every refresh
+    /// and never cleared, so a restart does not forget it; it is also
+    /// re-derived on reload, when the kept evidence fills the budget and a
+    /// verified commit still has no place.
     ///
-    /// Operator action: every sign-in is refused as `Forked` until the
-    /// process that holds this relying party is restarted (or the relying
-    /// party rebuilt), which re-reads the principal's current rivals. The
-    /// bound is a budget against a peer flooding branches, so recurring
-    /// overflow means the principal is under attack or the limits are too
-    /// low for its legitimate forks.
+    /// Operator action: none clears it. Recurring overflow means the
+    /// principal is under attack or the limits are too low for its
+    /// legitimate forks; the principal's fork records are the store's, and
+    /// only the store's owner can discard them.
     overflowed: bool,
-    /// Challenges already redeemed, so each signs one login.
-    spent: SpentChallenges,
-    /// Challenge-free logins already presented, each remembered until its
-    /// date leaves the window, so each signs one login.
-    spent_logins: SpentChallenges,
+    /// Evidence the store holds that did not verify against the replayed
+    /// chain. Whoever can write the store must not be able to erase a fork
+    /// by corrupting its record, so any such evidence refuses sign-in.
+    unproved: bool,
     sessions: BTreeMap<String, Held>,
 }
 
-impl RelyingParty {
+impl<S: VerifierStore> RelyingParty<S> {
     /// A relying party for the principal `principal_id` (its PG) pinned at
-    /// `anchor`. It holds no view until [`refresh`](Self::refresh) succeeds.
+    /// `anchor`, keeping its state in `pins`. It holds no view until
+    /// [`refresh`](Self::refresh) succeeds.
     #[must_use]
     pub fn new(
         principal_id: &PrincipalGenesis,
         anchor: Anchor,
         config: RpConfig,
         clock: Clock,
+        pins: S,
     ) -> Self {
         Self {
+            pins,
             record: Record::new(principal_id, anchor).with_clock(clock),
             config,
             clock,
@@ -319,10 +332,16 @@ impl RelyingParty {
             lines: Vec::new(),
             unverified: std::collections::BTreeSet::new(),
             overflowed: false,
-            spent: SpentChallenges::new(),
-            spent_logins: SpentChallenges::new(),
+            unproved: false,
             sessions: BTreeMap::new(),
         }
+    }
+
+    /// The store the relying party keeps its state in, for a host that pins
+    /// its peers through the same one ([`pin`](crate::gossip::pin)).
+    #[must_use]
+    pub fn store(&self) -> &S {
+        &self.pins
     }
 
     /// The relying party's settings, for a host or a scenario that reads
@@ -349,12 +368,14 @@ impl RelyingParty {
     /// age restarts only when some peer answered with a chain that replayed
     /// from the pin: peers that all fail (offline, or serving another
     /// opener's chain) leave the view as old as it was.
-    pub async fn refresh<C: Connector, S: VerifierStore>(
-        &mut self,
-        peers: &[PinnedPeer<'_, C>],
-        pins: &S,
-    ) -> PullReport {
-        let report = pull(&mut self.record, peers, pins).await;
+    ///
+    /// What a pull proved of a fork is kept in the store before the pull is
+    /// reported, and what the store holds is read, and checked against the
+    /// chain just replayed, before any login is judged: the relying party's
+    /// own fields are a cache of it. A store that cannot be read or written
+    /// leaves the view as old as it was.
+    pub async fn refresh<C: Connector>(&mut self, peers: &[PinnedPeer<'_, C>]) -> PullReport {
+        let report = pull(&mut self.record, peers, &self.pins).await;
         let answered = report
             .peers
             .iter()
@@ -362,11 +383,12 @@ impl RelyingParty {
         if answered && self.record.tip().is_some() {
             let pulled_at = (self.clock)();
             // A proved fork is the witness's proof of error (SPEC 15.7.1)
-            // and stays recorded: a pull the rival peer misses must not
-            // clear it. Only a commit that extends one branch and not the
-            // other resolves it (SPEC 15.8), which `fork_refusal` reads from what is kept.
-            // The proofs the peers hold, checked against the chain just
-            // pulled: a peer that serves none or a bad one changes nothing.
+            // and stays kept: a pull the rival peer misses must not clear
+            // it. Only a commit that extends one branch and not the other
+            // resolves it (SPEC 15.8), which `fork_refusal` reads from what
+            // is kept. The proofs the peers hold, checked against the chain
+            // just pulled: a peer that serves none or a bad one changes
+            // nothing.
             let mut pops = Vec::new();
             for peer in peers {
                 match crate::fetch_resyncs(peer.connector, self.record.principal_id()).await {
@@ -375,11 +397,24 @@ impl RelyingParty {
                 }
             }
             for pop in pops {
-                if self.pops.len() < crate::MAX_RESYNCS && !self.pops.contains(&pop) {
-                    self.pops.push(pop);
-                }
+                self.keep_pop(pop);
             }
-            for line in crate::branch_lines(&report) {
+            let pg = self.record.principal_id().clone();
+            let Ok(stored) = self.pins.forks(&pg).await else {
+                return report;
+            };
+            let Ok(marked) = self.pins.fork_overflowed(&pg).await else {
+                return report;
+            };
+            let (evidence, proofs, malformed) = split_stored(&stored);
+            for pop in proofs {
+                self.keep_pop(pop);
+            }
+            self.overflowed = marked || stored.len() > STORED_EVIDENCE_LIMIT;
+            let kept = crate::gossip::reload(&self.record, &evidence).await;
+            self.unproved = kept.refused > 0 || malformed > 0;
+            self.lines.clear();
+            for line in kept.lines.into_iter().chain(crate::branch_lines(&report)) {
                 let known = self
                     .lines
                     .iter()
@@ -395,22 +430,50 @@ impl RelyingParty {
                     self.overflowed = true;
                 }
             }
-            let chain = self.chain_window(&report.branches);
-            self.keep_branches(&report.branches, &chain);
+            let reloaded: std::collections::BTreeSet<String> =
+                kept.branches.iter().map(|h| h.id.clone()).collect();
+            let found: Vec<cyphr::fork::Held> = kept
+                .branches
+                .into_iter()
+                .chain(report.branches.iter().cloned())
+                .collect();
+            self.branches.clear();
+            let chain = self.chain_window(&found);
+            self.keep_branches(&found, &chain);
+            // The commits a forked peer's chain holds past its rival carry
+            // no bytes in the report; only when the pull showed some are
+            // they fetched again to be kept.
+            let mut items = crate::gossip::fork_items(&self.record, &report, &[]);
+            if report
+                .branches
+                .iter()
+                .any(|h| !items.iter().any(|(id, _)| *id == h.id))
+            {
+                let later =
+                    crate::gossip::branch_bundles(&self.record, &report, peers, &self.pins).await;
+                items = crate::gossip::fork_items(&self.record, &report, &later);
+            }
+            if self
+                .keep_in_store(&pg, &items, &reloaded, marked)
+                .await
+                .is_err()
+            {
+                return report;
+            }
             let branch_prs: Vec<String> = self.branches.values().map(|h| h.pr.clone()).collect();
             // A store that cannot be read or written leaves the proofs
             // unjudged, so the view is not made current: sign-in is refused
             // as stale until a refresh succeeds.
             let Ok(found) = self
                 .record
-                .asserted(&self.pops, &self.lines, &branch_prs, pins)
+                .asserted(&self.pops, &self.lines, &branch_prs, &self.pins)
                 .await
             else {
                 return report;
             };
             // Every revoke the node has noted, from any process, is loaded
             // into the record's read cache before a login is judged by it.
-            if self.record.load_cutoffs(pins).await.is_err() {
+            if self.record.load_cutoffs(&self.pins).await.is_err() {
                 return report;
             }
             self.last_pull = Some(pulled_at);
@@ -423,6 +486,45 @@ impl RelyingParty {
                 .collect();
         }
         report
+    }
+
+    /// Keep a served proof in the cache, within [`MAX_RESYNCS`](crate::MAX_RESYNCS).
+    fn keep_pop(&mut self, pop: serde_json::Value) {
+        if self.pops.len() < crate::MAX_RESYNCS && !self.pops.contains(&pop) {
+            self.pops.push(pop);
+        }
+    }
+
+    /// Write to the store what the cache holds and the store does not: the
+    /// evidence for each kept commit the store did not give back, the
+    /// proofs, and the overflow fact. A kept commit with no evidence to
+    /// write is a fork the store would forget, so it sets
+    /// [`overflowed`](Self::overflowed), which is written too.
+    async fn keep_in_store(
+        &mut self,
+        pg: &PrincipalGenesis,
+        items: &[(String, Vec<u8>)],
+        reloaded: &std::collections::BTreeSet<String>,
+        marked: bool,
+    ) -> Result<(), crate::gossip::PinError> {
+        for id in self.branches.keys() {
+            if reloaded.contains(id) {
+                continue;
+            }
+            match items.iter().find(|(held, _)| held == id) {
+                Some((_, bytes)) => self.pins.note_fork(pg, bytes).await?,
+                None => self.overflowed = true,
+            }
+        }
+        for pop in &self.pops {
+            if let Ok(bytes) = serde_json::to_vec(pop) {
+                self.pins.note_fork(pg, &bytes).await?;
+            }
+        }
+        if self.overflowed && !marked {
+            self.pins.note_fork_overflow(pg).await?;
+        }
+        Ok(())
     }
 
     /// The record's commits from one position below the lowest rival, kept
@@ -536,10 +638,10 @@ impl RelyingParty {
     ///
     /// The [`Refusal`] naming the first condition not met. A challenge is
     /// spent last, by a login whose signature already verified
-    /// ([`login::redeem_challenge`]): a misdirected or forged login burns
+    /// ([`login::challenge_to_spend`]): a misdirected or forged login burns
     /// nothing.
-    pub fn sign_in(&mut self, login: &LoginRequest) -> Result<Session, Refusal> {
-        self.sign_in_bound(login, SessionBinding::Key)
+    pub async fn sign_in(&mut self, login: &LoginRequest) -> Result<Session, Refusal> {
+        self.sign_in_bound(login, SessionBinding::Key).await
     }
 
     /// [`sign_in`](Self::sign_in) for a native client on `carrier`, binding
@@ -553,16 +655,17 @@ impl RelyingParty {
     /// [`Refusal::ChannelMismatch`] when the carrier has no channel binding
     /// or the login's `h` is absent or names another channel; otherwise as
     /// [`sign_in`](Self::sign_in).
-    pub fn sign_in_on<C: Connector>(
+    pub async fn sign_in_on<C: Connector>(
         &mut self,
         login: &LoginRequest,
         carrier: &C,
     ) -> Result<Session, Refusal> {
         let channel = carrier.channel_binding().ok_or(Refusal::ChannelMismatch)?;
         self.sign_in_bound(login, SessionBinding::Channel(channel.clone()))
+            .await
     }
 
-    fn sign_in_bound(
+    async fn sign_in_bound(
         &mut self,
         login: &LoginRequest,
         binding: SessionBinding,
@@ -614,23 +717,20 @@ impl RelyingParty {
         // The contract's one order: the signature first, then the spend, so
         // a junk signature cannot burn a live challenge.
         let verified = parsed.verify(key).map_err(|_| Refusal::InvalidSignature)?;
+        // A login that names no challenge is protected by its window alone
+        // (SPEC 17.3): neither this relying party nor a server keeps a
+        // record of it.
         if challenged {
-            login::redeem_challenge(self.config.issuer.as_ref(), &verified, &mut self.spent, now)
-                .map_err(|_| Refusal::ChallengeInvalid)?;
-        } else {
-            // Remembered until the date leaves the window, after which the
-            // window itself refuses it.
-            let until = verified
-                .now()
-                .saturating_add(login::TIMESTAMP_WINDOW_SECS)
-                .saturating_add(1);
-            self.spent_logins
-                .spend(
-                    &Base64UrlUnpadded::encode_string(verified.sig()),
-                    until,
-                    now,
-                )
-                .map_err(|_| Refusal::Replayed)?;
+            let (nonce, expires) =
+                login::challenge_to_spend(self.config.issuer.as_ref(), &verified, now)
+                    .map_err(|_| Refusal::ChallengeInvalid)?;
+            // The spend is durable before the session exists, and a store
+            // that cannot say refuses the login.
+            match self.pins.spend_challenge(&nonce, expires).await {
+                Ok(true) => {},
+                Ok(false) => return Err(Refusal::ChallengeInvalid),
+                Err(_) => return Err(Refusal::StoreFault),
+            }
         }
 
         let mut raw = [0u8; login::CHALLENGE_BYTES];
@@ -729,7 +829,7 @@ impl RelyingParty {
     /// same fork state as the whole chain.
     fn fork_refusal(&self) -> Option<Refusal> {
         let Some(lowest) = self.branches.values().map(|h| h.sequence).min() else {
-            return self.overflowed.then_some(Refusal::Forked);
+            return (self.overflowed || self.unproved).then_some(Refusal::Forked);
         };
         let last = (self.record.tip()?.commits as u64).saturating_sub(1);
         let from =
@@ -740,7 +840,7 @@ impl RelyingParty {
     /// [`fork_refusal`](Self::fork_refusal) over `chain`, the record's
     /// commits from the window's start.
     fn refusal_over(&self, chain: Vec<cyphr::fork::Held>) -> Option<Refusal> {
-        if self.overflowed || !self.unverified.is_empty() {
+        if self.overflowed || self.unproved || !self.unverified.is_empty() {
             return Some(Refusal::Forked);
         }
         let mut held = chain.clone();
@@ -797,6 +897,23 @@ impl RelyingParty {
     }
 }
 
+/// What the store gave back, split into fork evidence (items that name a
+/// `kind`) and resync proofs, and how many items are not JSON at all, which
+/// the caller counts as unproved.
+fn split_stored(stored: &[Vec<u8>]) -> (Vec<Vec<u8>>, Vec<serde_json::Value>, usize) {
+    let mut evidence = Vec::new();
+    let mut proofs = Vec::new();
+    let mut malformed = 0;
+    for bytes in stored {
+        match serde_json::from_slice::<serde_json::Value>(bytes) {
+            Ok(item) if item.get("kind").is_some() => evidence.push(bytes.clone()),
+            Ok(item) => proofs.push(item),
+            Err(_) => malformed += 1,
+        }
+    }
+    (evidence, proofs, malformed)
+}
+
 /// The URLs of the peers that did not fail, each once, spelt as pinned.
 fn answered_urls(report: &PullReport) -> Vec<String> {
     let mut urls: Vec<String> = Vec::new();
@@ -814,8 +931,94 @@ fn answered_urls(report: &PullReport) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gossip::PinError;
 
-    fn relying_party() -> RelyingParty {
+    /// A store for the tests of the budget, which never reach it: every call
+    /// is a fault.
+    struct NoStore;
+
+    fn no_store<T>() -> Result<T, PinError> {
+        Err(PinError::Store("these tests keep nothing".to_owned()))
+    }
+
+    impl VerifierStore for NoStore {
+        async fn pinned(&self, _: &str) -> Result<Option<crate::gossip::Pinned>, PinError> {
+            no_store()
+        }
+
+        async fn position(
+            &self,
+            _: &PrincipalGenesis,
+        ) -> Result<Option<crate::gossip::Pinned>, PinError> {
+            no_store()
+        }
+
+        async fn advance(
+            &self,
+            _: &str,
+            _: Option<&crate::gossip::Pinned>,
+            _: &crate::gossip::Pinned,
+            _: &[u8],
+        ) -> Result<(), PinError> {
+            no_store()
+        }
+
+        async fn forget(&self, _: &str) -> Result<(), PinError> {
+            no_store()
+        }
+
+        async fn cutoff(&self, _: &Thumbprint) -> Result<Option<cyphr::revoke::Cutoff>, PinError> {
+            no_store()
+        }
+
+        async fn note_death(
+            &self,
+            _: &Thumbprint,
+            _: cyphr::revoke::Cutoff,
+            _: &[u8],
+        ) -> Result<(), PinError> {
+            no_store()
+        }
+
+        async fn accepted(
+            &self,
+            _: &PrincipalGenesis,
+        ) -> Result<Vec<cyphr::resync::Resync>, PinError> {
+            no_store()
+        }
+
+        async fn accept(
+            &self,
+            _: &PrincipalGenesis,
+            _: &cyphr::resync::Resync,
+            _: &[u8],
+            _: &cyphr::Key,
+        ) -> Result<(), PinError> {
+            no_store()
+        }
+
+        async fn forks(&self, _: &PrincipalGenesis) -> Result<Vec<Vec<u8>>, PinError> {
+            no_store()
+        }
+
+        async fn note_fork(&self, _: &PrincipalGenesis, _: &[u8]) -> Result<(), PinError> {
+            no_store()
+        }
+
+        async fn fork_overflowed(&self, _: &PrincipalGenesis) -> Result<bool, PinError> {
+            no_store()
+        }
+
+        async fn note_fork_overflow(&self, _: &PrincipalGenesis) -> Result<(), PinError> {
+            no_store()
+        }
+
+        async fn spend_challenge(&self, _: &str, _: i64) -> Result<bool, PinError> {
+            no_store()
+        }
+    }
+
+    fn relying_party() -> RelyingParty<NoStore> {
         RelyingParty::new(
             &"SHA-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
                 .parse()
@@ -833,6 +1036,7 @@ mod tests {
                 session_ttl: Duration::from_secs(900),
             },
             || 0,
+            NoStore,
         )
     }
 
