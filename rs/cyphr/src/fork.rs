@@ -82,6 +82,38 @@ fn added_after_fork(commit: &Held) -> &[String] {
     }
 }
 
+/// Whether a proof of possession by `signer` for the commit with Principal
+/// Root `asserted_pr` can select a branch at any contest it passes: no held
+/// commit on the asserted line, from the lowest contest's child up to the
+/// asserted commit, introduces `signer` (Rule F). A line that passes no
+/// contest, or names no held commit, has nothing to select, and speaks.
+///
+/// The one test [`assessment`] applies to a proof and a holder applies to
+/// a proof offered to it, so a proof that cannot speak now is refused
+/// before it is kept: further held commits only add contests, so it never
+/// speaks later.
+#[must_use]
+pub fn pop_speaks(held: &[Held], asserted_pr: &str, signer: &str) -> bool {
+    let mut count: HashMap<(u64, Option<&str>), HashSet<&str>> = HashMap::new();
+    for h in held {
+        count.entry(h.slot()).or_default().insert(h.id.as_str());
+    }
+    let by_pr: HashMap<(u64, &str), &Held> = held.iter().map(|h| (h.pr_slot(), h)).collect();
+    held.iter().filter(|h| h.pr == asserted_pr).all(|asserted| {
+        let mut line: HashSet<&str> = HashSet::new();
+        let mut at_lowest_contest = true;
+        let mut cur = Some(asserted);
+        while let Some(c) = cur {
+            line.extend(added_after_fork(c).iter().map(String::as_str));
+            if count.get(&c.slot()).is_some_and(|ids| ids.len() > 1) {
+                at_lowest_contest = !line.contains(signer);
+            }
+            cur = c.parent_slot().and_then(|slot| by_pr.get(&slot).copied());
+        }
+        at_lowest_contest
+    })
+}
+
 /// A commit a holder keeps, canonical or retained, as [`assessment`] reads
 /// it: the protocol data the fork rule needs and nothing of how it is
 /// stored.
@@ -187,8 +219,7 @@ pub fn first_divergence(ours: &[TaggedDigest], theirs: &[TaggedDigest]) -> Optio
 /// abandoned branch are not part of KR"). An extending commit counts as
 /// the extension of a child only when none of its signers is a key the
 /// child commit introduces; a proof of possession selects a child only
-/// when its signer is introduced by no commit on the line from that child
-/// up to and including the asserted one. Such an act contests and selects
+/// when it speaks ([`pop_speaks`]). Such an act contests and selects
 /// nothing, and the commit stays held. A key a branch deletes and adds
 /// back does not speak there, which fails closed.
 ///
@@ -246,24 +277,23 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
     };
 
     // The held commits whose subtree holds a proof of possession that
-    // speaks there: each asserted commit and its held ancestors, up to
-    // the one whose line from there to the asserted commit introduces
-    // the signer (it was not a key of the fork point). Asserted PRs
-    // naming nothing held select nothing.
+    // speaks ([`pop_speaks`]): each asserted commit and its held
+    // ancestors. Asserted PRs naming nothing held select nothing.
     let by_pr: HashMap<(u64, &str), &Held> = held.iter().map(|h| (h.pr_slot(), h)).collect();
     let mut asserts: HashSet<&str> = HashSet::new();
     for h in held {
-        for (_, signer) in asserted.iter().filter(|(pr, _)| *pr == h.pr) {
-            let mut line: HashSet<&str> = HashSet::new();
-            let mut cur = Some(h);
-            while let Some(c) = cur {
-                line.extend(added_after_fork(c).iter().map(String::as_str));
-                if line.contains(signer.as_str()) {
-                    break;
-                }
-                asserts.insert(c.id.as_str());
-                cur = c.parent_slot().and_then(|slot| by_pr.get(&slot).copied());
+        let speaks = asserted
+            .iter()
+            .any(|(pr, signer)| *pr == h.pr && pop_speaks(held, pr, signer));
+        if !speaks {
+            continue;
+        }
+        let mut cur = Some(h);
+        while let Some(c) = cur {
+            if !asserts.insert(c.id.as_str()) {
+                break;
             }
+            cur = c.parent_slot().and_then(|slot| by_pr.get(&slot).copied());
         }
     }
 

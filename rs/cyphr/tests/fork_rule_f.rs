@@ -6,7 +6,7 @@
 //! The scene: `p0` -> contest between `h` (signed `k`) and `r` (signed `k`,
 //! introduces `eve`); each is extended by one more commit.
 
-use cyphr::fork::{Assessment, Consensus, Held, assessment};
+use cyphr::fork::{Assessment, Consensus, Held, assessment, pop_speaks};
 use proptest::prelude::*;
 
 fn held(id: &str, sequence: u64, pre: &str, signer: &str, introduced: &[&str]) -> Held {
@@ -124,4 +124,17 @@ fn a_genesis_key_extends_a_genesis_contest() {
     let held = vec![genesis("a"), genesis("b"), held("a1", 1, "a", "k", &[])];
     let a = assessment(&held, &[]);
     assert_eq!(verdict(&a), (Consensus::Active, vec!["c-a1".to_owned()]));
+}
+
+/// A proof speaks only when its signer is no key added after the fork
+/// point on the asserted line; a line with no contest has none to add
+/// after, and a proof naming nothing held selects nothing.
+#[test]
+fn a_proof_speaks_unless_its_signer_was_added_after_the_fork() {
+    let held = scene("k", "eve");
+    assert!(!pop_speaks(&held, "r2", "eve"), "eve was added on r");
+    assert!(pop_speaks(&held, "r2", "k"), "k is a fork-point key");
+    assert!(pop_speaks(&held, "h2", "k"));
+    assert!(pop_speaks(&held, "nothing-held", "eve"));
+    assert!(pop_speaks(&[base()], "p0", "eve"), "no contest on the line");
 }

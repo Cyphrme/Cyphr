@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use cyphr::fork::pop_speaks;
 use cyphr::resync::Resync;
 
 use super::branches::{Retained, retained_line};
@@ -181,7 +182,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         cyphr::resync::verify_resync(&pop, &key)
             .map_err(|_| EngineError::Protocol(cyphr::Error::InvalidSignature))?;
         let verdict = self
-            .resync_verdict(principal_id, resync, &carried, &tip, state)
+            .resync_verdict(principal_id, resync, &carried, &tip)
             .await?;
 
         let built: Vec<IndexableCommit> = carried.iter().map(|(c, _)| c.clone()).collect();
@@ -348,30 +349,24 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         resync: &Resync,
         carried: &Carried,
         tip: &TipState,
-        chain: &cyphr::PrincipalState,
     ) -> Result<ResyncVerdict, EngineError> {
         let lowest = carried.iter().map(|(c, _)| c.sequence).min();
         let mut asserted = self.asserted(principal_id).await?;
         let held = self.held_with(principal_id, lowest).await?;
         let before = assessment(&held, &asserted);
         let chain_tip = Some(tip.commit_id.as_str());
-        // A fork already resolved keeps the chain; a PoP cannot reopen it
-        // with a key the kept line never held (SPEC 15.8: keys only added
-        // in the abandoned branch are not part of KR). An unresolved fork
-        // keeps its PoP exit.
-        if before.consensus == Consensus::Active
-            && before.heads.first().map(String::as_str) == chain_tip
-        {
-            let on_kept_line = chain.ever_held_keys().contains(&resync.tmb);
-            if !on_kept_line {
-                return Err(EngineError::Protocol(cyphr::Error::UnknownKey));
-            }
-        }
         let mut with_line = held;
         for (commit, _) in carried {
             with_line.push(held_of(commit)?);
         }
-        asserted.push((resync.id.clone(), resync.tmb.to_b64()));
+        // A key added after the fork point is no key of the principal at
+        // the contest the proof would decide (SPEC 15.8, 13): refused
+        // before anything is kept.
+        let signer = resync.tmb.to_b64();
+        if !pop_speaks(&with_line, &resync.id, &signer) {
+            return Err(EngineError::Protocol(cyphr::Error::UnknownKey));
+        }
+        asserted.push((resync.id.clone(), signer));
         let after = assessment(&with_line, &asserted);
         let head = after.heads.first().cloned();
         let promote = after.consensus == Consensus::Active && head.as_deref() != chain_tip;
