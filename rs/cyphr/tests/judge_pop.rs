@@ -78,10 +78,18 @@ fn commit(i: usize, sequence: u64, parent: Option<usize>, bits: u8, signers: &[K
     }
 }
 
-fn key_at<'a>(signers: &'a [Kp]) -> impl Fn(&str, &coz::Thumbprint) -> SignerAt + 'a {
-    move |_, tmb| match signers.iter().position(|k| k.key.tmb() == tmb) {
-        Some(OUTSIDER) | None => SignerAt::NotAKey,
-        Some(s) => SignerAt::Key(signers[s].key.clone()),
+fn key_at<'a>(
+    held: &'a [Held],
+    signers: &'a [Kp],
+) -> impl Fn(&str, &coz::Thumbprint) -> SignerAt + 'a {
+    move |root, tmb| {
+        if !held.iter().any(|h| h.pr == root) {
+            return SignerAt::NotHeld;
+        }
+        match signers.iter().position(|k| k.key.tmb() == tmb) {
+            Some(OUTSIDER) | None => SignerAt::NotAKey,
+            Some(s) => SignerAt::Key(signers[s].key.clone()),
+        }
     }
 }
 
@@ -119,7 +127,7 @@ proptest! {
         let verdict = |sequence: &[Offer]| {
             let kept: Vec<_> = sequence
                 .iter()
-                .filter_map(|&o| match judge_pop(&offered(o, &signers), &held, key_at(&signers)) {
+                .filter_map(|&o| match judge_pop(&offered(o, &signers), &held, key_at(&held, &signers)) {
                     Judged::Speaks(asserted) => Some(asserted),
                     _ => None,
                 })

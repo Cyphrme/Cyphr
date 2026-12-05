@@ -118,6 +118,8 @@ pub fn pop_speaks(held: &[Held], asserted_pr: &str, signer: &str) -> bool {
 /// [`judge_pop`] asks for it.
 #[derive(Debug, Clone)]
 pub enum SignerAt {
+    /// The root names no commit this holder keeps.
+    NotHeld,
     /// The signer's key, active in the state at that root.
     Key(crate::Key),
     /// The root's line is at hand and the signer is no key active there.
@@ -150,7 +152,8 @@ pub enum Judged {
 /// holder applies, over the commits it `held`. `key_at` reads the key of the
 /// signer `tmb` active in the state at the root the proof names, from
 /// whatever the holder keeps; nothing else of the signer is the holder's
-/// to check.
+/// to check. `held` is what [`pop_speaks`] reads, and may start above a
+/// root the holder keeps on an uncontested chain below it.
 ///
 /// A proof is identified by what it can decide, `(root, signer)`: the
 /// outcome depends on those and the held commits, never on the proof's
@@ -163,11 +166,9 @@ pub fn judge_pop(
     let Ok(resync) = crate::resync::parse_resync(pop) else {
         return Judged::Refuted;
     };
-    // A proof naming nothing held selects nothing, as the walk reads it.
-    if !held.iter().any(|h| h.pr == resync.id) {
-        return Judged::Silent;
-    }
     let key = match key_at(&resync.id, &resync.tmb) {
+        // A proof naming nothing held selects nothing, as the walk reads it.
+        SignerAt::NotHeld => return Judged::Silent,
         SignerAt::Key(key) => key,
         SignerAt::NotAKey => return Judged::Refuted,
         SignerAt::Unplaced => return Judged::Unplaced,
