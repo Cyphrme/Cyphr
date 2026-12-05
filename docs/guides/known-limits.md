@@ -71,6 +71,11 @@ A revoke stops a key from now on. It does not reach back.
   closes. A login that answers a challenge is single-use and is the
   default: the challenge is spent in the verifier's store, so the spend
   survives a restart. Prefer challenge-response wherever replay matters.
+- **A party that rewrites its own store can forget a fork.** A fork is
+  evident only when there is data from both sides. A relying party keeps
+  the evidence it saw in its store so an honest restart does not lose it;
+  whoever can rewrite that store can erase it, and the fork is seen again
+  only when a peer serves both sides.
 - **Data actions are judged at their own `now`.** An action counts if its
   signer was authorized at the action's `now` in the key history (SPEC
   6.2, 6.5). A key that can remove another key K2 dates the removal, so
