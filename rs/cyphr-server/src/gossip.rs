@@ -541,7 +541,7 @@ async fn round_principal(
 }
 
 /// The resync proofs `connector`'s peer holds for `principal_id` that this
-/// server does not, each as the `{pay, sig}` coz it was served in.
+/// server does not (by root and signer), each as the `{pay, sig}` coz it was served in.
 pub(crate) async fn fresh_resyncs<C: Connector>(
     state: &AppState,
     peer: &str,
@@ -555,17 +555,22 @@ pub(crate) async fn fresh_resyncs<C: Connector>(
             return Vec::new();
         },
     };
-    let held: BTreeSet<String> = state
+    // A proof is identified by its root and signer: another signer's proof
+    // on a held root is a new proof.
+    let held: BTreeSet<(String, String)> = state
         .engine
         .resyncs(principal_id)
         .await
         .unwrap_or_default()
         .iter()
-        .map(|held| held.resync.id.clone())
+        .map(|held| (held.resync.id.clone(), held.resync.tmb.to_b64()))
         .collect();
     served
         .into_iter()
-        .filter(|coz| cyphr::resync::parse_resync(coz).is_ok_and(|proof| !held.contains(&proof.id)))
+        .filter(|coz| {
+            cyphr::resync::parse_resync(coz)
+                .is_ok_and(|proof| !held.contains(&(proof.id, proof.tmb.to_b64())))
+        })
         .collect()
 }
 
