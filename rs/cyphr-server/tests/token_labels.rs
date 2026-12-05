@@ -175,7 +175,6 @@ async fn http_session(state: &Arc<AppState>, token: String) -> (StatusCode, serd
 /// family (SHA-256 and SHA-512), and `/auth/session` reports `tmb` in the
 /// same form. Red while both are the bare b64ut.
 #[tokio::test]
-#[ignore = "RED(labelled-login-key): ltmb and the session tmb are bare b64ut"]
 async fn the_login_key_claim_is_labelled_in_the_keys_hash_family() {
     let rig = rig(&[ES256_KEY, ED25519_KEY]).await;
     for (name, label, width) in [(ES256_KEY, "SHA-256", 32), (ED25519_KEY, "SHA-512", 64)] {
@@ -202,7 +201,6 @@ async fn the_login_key_claim_is_labelled_in_the_keys_hash_family() {
 /// labelled one is 200 (control: the label alone is the difference). Red
 /// while a bare `ltmb` opens a session.
 #[tokio::test]
-#[ignore = "RED(labelled-login-key): a bare ltmb is accepted and the labelled form is refused"]
 async fn a_bare_or_misdirected_login_key_claim_is_refused() {
     let rig = rig(&[ES256_KEY]).await;
     let token = http_token(&rig, ES256_KEY).await;
@@ -315,7 +313,6 @@ async fn over_noise(conn: &NoiseConnector, request: Request) -> (u16, serde_json
 /// another algorithm's label, or names a different digest. Red
 /// while `cb` is the bare b64ut and a bare one is accepted.
 #[tokio::test]
-#[ignore = "RED(labelled-channel-hash): cb is bare b64ut and a bare cb is accepted"]
 async fn the_channel_claim_is_labelled_and_a_bare_one_is_refused() {
     let rig = rig(&[ES256_KEY]).await;
     let conn = noise_session(&rig, ES256_KEY).await;

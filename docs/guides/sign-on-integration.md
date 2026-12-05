@@ -377,7 +377,7 @@ curl -s -X POST http://127.0.0.1:3999/auth/login \
 {
   "v": 1,
   "payload": {
-    "token": "{\"pay\":{\"alg\":\"Ed25519\",\"now\":1795557793,\"tmb\":\"_2aqSvjoCfZPVzhUUrTlVi3vg2PQVVCrSlC6ypYyppmPzhaZsEqfXl_kMCOWRBiv1v-T6nhzihGO1Sbh7y9JSw\",\"typ\":\"cyphr.me/user/login/bearer/create\",\"pg\":\"VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY\",\"exp\":1795558693,\"perms\":[],\"ltmb\":\"VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY\"},\"sig\":\"F_nDBRg7HIbFcyAv8kh4VHGaS6sHQje5D_lkbHayrp6MUy5CEX0jCRmI_G-IGpFN_dEBrQ7D6TLHVhv-6WqDBg\"}"
+    "token": "{\"pay\":{\"alg\":\"Ed25519\",\"now\":1795557793,\"tmb\":\"_2aqSvjoCfZPVzhUUrTlVi3vg2PQVVCrSlC6ypYyppmPzhaZsEqfXl_kMCOWRBiv1v-T6nhzihGO1Sbh7y9JSw\",\"typ\":\"cyphr.me/user/login/bearer/create\",\"pg\":\"VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY\",\"exp\":1795558693,\"perms\":[],\"ltmb\":\"SHA-256:VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY\"},\"sig\":\"F_nDBRg7HIbFcyAv8kh4VHGaS6sHQje5D_lkbHayrp6MUy5CEX0jCRmI_G-IGpFN_dEBrQ7D6TLHVhv-6WqDBg\"}"
   },
   "statement": {
     "kind": "unsigned"
@@ -389,8 +389,10 @@ curl -s -X POST http://127.0.0.1:3999/auth/login \
 It lives 15 minutes. `perms` is whatever the service's login policy granted;
 a Cyphr server with no policy grants none, as here. Your own authorization
 stays yours. `aud` is the audience the login signed, which is the app the token
-was minted for. `ltmb` is the thumbprint of the key that opened the session;
-the server's own routes use it, as the next section says.
+was minted for. `ltmb` is the thumbprint of the key that opened the session,
+labelled with that key's hash algorithm (`SHA-256:` for ES256, `SHA-512:` for
+Ed25519); a bare thumbprint is refused. The server's own routes use it, as the
+next section says.
 
 ### 4. Verify the token
 

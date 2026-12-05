@@ -14,7 +14,6 @@
 //! a session lives only while the key that opened it is active.
 
 use axum::http::HeaderMap;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr_storage::engine::EngineError;
 
@@ -45,10 +44,6 @@ pub enum SessionError {
     /// by a login, so no key vouches for it. Fails closed.
     #[error("bearer token names no login key")]
     NoLoginKey,
-
-    /// The token's login key is not a well-formed thumbprint.
-    #[error("bearer token's login key is malformed")]
-    MalformedLoginKey,
 
     /// The login key is not in the principal's chain (never was, or was
     /// deleted from it).
@@ -120,11 +115,9 @@ pub async fn check_session_key(engine: &Engine, claims: &Claims) -> Result<(), S
 
     let login_tmb = claims
         .login_tmb
-        .as_deref()
+        .as_ref()
+        .map(|d| coz::Thumbprint::from_bytes(d.as_bytes().to_vec()))
         .ok_or(SessionError::NoLoginKey)?;
-    let login_tmb = Base64UrlUnpadded::decode_vec(login_tmb)
-        .map(coz::Thumbprint::from_bytes)
-        .map_err(|_| SessionError::MalformedLoginKey)?;
 
     if principal.get_key(&login_tmb).is_none() {
         return Err(SessionError::KeyNotActive);

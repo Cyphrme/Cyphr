@@ -409,7 +409,8 @@ async fn token_after_rotation_is_signed_by_the_new_key() {
         .issue_login_token(
             &PrincipalGenesis::from_digest(HashAlg::Sha256, vec![3; 32]).expect("id"),
             "cyphr.me",
-            &tmb_of(&new_kp),
+            &cyphr::state::TaggedDigest::new(HashAlg::Sha512, tmb_of(&new_kp).as_bytes().to_vec())
+                .expect("a SHA-512 thumbprint"),
             vec!["read".to_string()],
             now,
             900,

@@ -315,7 +315,7 @@ async fn browser_session_is_bound_to_its_key() {
     assert_eq!(answer["payload"]["binding"], "key");
     assert_eq!(
         answer["payload"]["tmb"],
-        golden_signer().tmb().to_b64(),
+        format!("SHA-256:{}", golden_signer().tmb().to_b64()),
         "the key the session is bound to"
     );
     assert!(

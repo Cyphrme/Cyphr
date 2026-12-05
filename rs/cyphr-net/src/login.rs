@@ -719,8 +719,14 @@ pub async fn verify_peer_token(
             expected: expected.principal.to_string(),
         });
     }
+    // `ltmb` is a labelled digest in the login key's own hash family; a bare
+    // one does not parse and so is not the key that logged in.
     let found = text("ltmb");
-    if found.as_deref() != Some(expected.login_key.to_b64().as_str()) {
+    let names_login_key = found
+        .as_deref()
+        .and_then(|s| s.parse::<cyphr::state::TaggedDigest>().ok())
+        .is_some_and(|d| d.as_bytes() == expected.login_key.as_bytes());
+    if !names_login_key {
         return Err(PeerLoginError::WrongLoginKey {
             found,
             expected: expected.login_key.to_b64(),

@@ -330,6 +330,12 @@ pub async fn login(
         .map_err(map_load_error)?
         .ok_or_else(|| AppError::unauthorized("login: unknown principal"))?;
     let parsed = authorize_login(parsed, &principal, now)?;
+    // `authorize_login` found the key, so this is its labelled thumbprint.
+    let login_tmb = principal
+        .get_key(parsed.tmb())
+        .ok_or(LoginError::KeyNotActive)?
+        .tmb_tagged()
+        .map_err(|e| AppError::internal(e.to_string()))?;
     // A fork leaves the lifecycle base state Active (SPEC 11.1: Errored is
     // orthogonal), so `authorize_login` cannot see it; the engine's verdict
     // can (SPEC 17.2: reject Errored).
@@ -415,7 +421,7 @@ pub async fn login(
         .issue_login_token(
             &subject,
             parsed.audience(),
-            parsed.tmb(),
+            &login_tmb,
             perms,
             now,
             state.config.session_ttl_secs,
@@ -434,7 +440,8 @@ pub async fn login(
 pub struct SessionResponse {
     /// The session's principal.
     pub pg: PrincipalGenesis,
-    /// The key that opened the session, which it stands or falls with.
+    /// The key that opened the session, which it stands or falls with,
+    /// labelled `<ALG>:<b64ut>`.
     pub tmb: String,
     /// `noise-handshake-hash` for a session bound to the Noise channel that
     /// issued it, `key` for a browser edge session bound to its key alone.
@@ -466,7 +473,8 @@ pub async fn session(
     .await?;
     let tmb = claims
         .login_tmb
-        .clone()
+        .as_ref()
+        .map(ToString::to_string)
         .ok_or_else(|| AppError::unauthorized("bearer token names no login key"))?;
     let binding = if claims.channel.is_some() {
         "noise-handshake-hash"

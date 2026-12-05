@@ -1437,7 +1437,13 @@ async fn login_role_is_not_interchangeable_with_other_statements() {
         .issue_login_token(
             &pid.parse().expect("labelled PG"),
             AUDIENCE,
-            &pool.get("golden").unwrap().compute_tmb().unwrap(),
+            &pool
+                .get("golden")
+                .unwrap()
+                .key()
+                .unwrap()
+                .tmb_tagged()
+                .unwrap(),
             vec!["read".into()],
             now_secs(),
             300,
