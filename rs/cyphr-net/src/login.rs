@@ -651,8 +651,8 @@ pub enum PeerLoginError {
 pub struct ExpectedToken<'a> {
     /// The principal that logged in.
     pub principal: &'a PrincipalGenesis,
-    /// The key that signed the login.
-    pub login_key: &'a Thumbprint,
+    /// The key that signed the login, labelled with its hash family.
+    pub login_key: &'a cyphr::state::TaggedDigest,
     /// The audience the login signed.
     pub audience: &'a str,
     /// The verifier's clock, in Unix seconds.
@@ -725,11 +725,11 @@ pub async fn verify_peer_token(
     let names_login_key = found
         .as_deref()
         .and_then(|s| s.parse::<cyphr::state::TaggedDigest>().ok())
-        .is_some_and(|d| d.as_bytes() == expected.login_key.as_bytes());
+        .is_some_and(|d| d == *expected.login_key);
     if !names_login_key {
         return Err(PeerLoginError::WrongLoginKey {
             found,
-            expected: expected.login_key.to_b64(),
+            expected: expected.login_key.to_string(),
         });
     }
     let found = text("aud");

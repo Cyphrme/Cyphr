@@ -8,7 +8,6 @@
 use std::sync::Arc;
 
 use cyphr::PrincipalGenesis;
-use cyphr::signer::Signer;
 use cyphr_net::login::{self, LoginRequest};
 use serde_json::json;
 
@@ -77,8 +76,9 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
     let channel = req
         .channel_hash
         .map(|h| {
-            <base64ct::Base64UrlUnpadded as base64ct::Encoding>::decode_vec(h)
-                .map_err(|_| Error::InvalidArgument("--channel-hash is not base64url".into()))
+            login::parse_handshake_hash(h).ok_or_else(|| {
+                Error::InvalidArgument("--channel-hash is not `BLAKE2s:<b64ut>`".into())
+            })
         })
         .transpose()?;
 
@@ -94,9 +94,12 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
 
     let out = match (&peer, req.peer) {
         (Some((peer, pins, pinned)), Some(peer_url)) => {
+            let login_key: cyphr::state::TaggedDigest = labelled_tmb(&keystore, req.signer)?
+                .parse()
+                .map_err(|e: cyphr::Error| Error::Signing(e.to_string()))?;
             let expected = login::ExpectedToken {
                 principal: req.identity,
-                login_key: signer.tmb(),
+                login_key: &login_key,
                 audience: req.audience,
                 now: current_timestamp(),
             };
