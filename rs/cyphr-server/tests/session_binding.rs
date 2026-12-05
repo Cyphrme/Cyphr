@@ -209,7 +209,7 @@ fn login_body_with(
     if let Some(h) = h {
         pay.extra.insert(
             "h".to_string(),
-            serde_json::Value::String(Base64UrlUnpadded::encode_string(h)),
+            serde_json::Value::String(cyphr_net::login::label_handshake_hash(h)),
         );
     }
     for (name, value) in extra {

@@ -70,7 +70,6 @@ fn with_h(request: &LoginRequest, h: &str) -> LoginRequest {
 /// digest mismatch is the server's channel check, not the parser's. Red
 /// while the request is signed bare and a bare `h` parses.
 #[tokio::test]
-#[ignore = "RED(labelled-channel-hash): sign_request writes a bare h and parse_request accepts it"]
 async fn a_login_channel_claim_is_labelled_and_a_bare_one_is_malformed() {
     let request = signed_login().await;
     for (what, h) in refused_forms() {
@@ -133,7 +132,6 @@ fn statement_with_h(h: Option<&str>) -> Vec<u8> {
 /// is `BadBinding` at `parse`. Red while `statement_pay` writes a bare `h`
 /// and `parse` accepts one.
 #[test]
-#[ignore = "RED(labelled-channel-hash): statement_pay writes a bare h and parse accepts it"]
 fn a_bind_statement_channel_claim_is_labelled_and_a_bare_one_is_refused() {
     for (what, h) in refused_forms() {
         if what == "other digest is still well formed" {

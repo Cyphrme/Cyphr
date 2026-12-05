@@ -191,7 +191,7 @@ fn login_signed(
         "challenge": challenge.pay["nonce"],
     });
     if let Some(h) = h {
-        pay["h"] = Base64UrlUnpadded::encode_string(h.as_bytes()).into();
+        pay["h"] = login::label_handshake_hash(h.as_bytes()).into();
     }
     LoginRequest {
         coz: serde_json::from_value(sign_as(by, pay)).expect("coz json"),

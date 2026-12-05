@@ -71,9 +71,34 @@ pub mod field {
     pub const CHALLENGE: &str = "challenge";
     /// The nonce, in a challenge.
     pub const NONCE: &str = "nonce";
-    /// The Noise handshake hash (b64ut) of the channel a login is sent
+    /// The Noise handshake hash (`BLAKE2s:<b64ut>`) of the channel a login is sent
     /// over, signed so the login names its channel.
     pub const CHANNEL: &str = "h";
+}
+
+/// The label of the Noise suite's hash (`Noise_NN_25519_ChaChaPoly_BLAKE2s`),
+/// the one spelling of a handshake hash carried as text.
+const HANDSHAKE_HASH_LABEL: &str = "BLAKE2s";
+
+/// The text form of a handshake hash, `BLAKE2s:<b64ut>`; the one place it
+/// is built.
+#[must_use]
+pub fn label_handshake_hash(hash: &[u8]) -> String {
+    format!(
+        "{HANDSHAKE_HASH_LABEL}:{}",
+        Base64UrlUnpadded::encode_string(hash)
+    )
+}
+
+/// Read a handshake hash from its `BLAKE2s:<b64ut>` text; `None` for a bare
+/// digest, another label, a non-canonical tail or a length other than 32.
+/// The one place it is parsed.
+#[must_use]
+pub fn parse_handshake_hash(text: &str) -> Option<Vec<u8>> {
+    let tail = text.strip_prefix(HANDSHAKE_HASH_LABEL)?.strip_prefix(':')?;
+    let mut buf = [0u8; 32];
+    let decoded = Base64UrlUnpadded::decode(tail, &mut buf).ok()?;
+    (decoded.len() == 32).then(|| decoded.to_vec())
 }
 
 /// Why a login or challenge was refused when checked.
@@ -91,8 +116,8 @@ pub enum VerifyError {
     /// The `pg` claim is not a labelled principal id.
     #[error("login claim `pg` is not a principal id: {0}")]
     PgMalformed(String),
-    /// The channel claim is not base64url.
-    #[error("login claim `h` is not base64url")]
+    /// The channel claim is not a labelled handshake hash.
+    #[error("login claim `h` is not `BLAKE2s:<b64ut>`")]
     ChannelMalformed,
     /// The challenge is absent where one is needed, is not this issuer's,
     /// is for another audience, is expired, does not match the request's
@@ -286,7 +311,7 @@ pub fn parse_request(request: &LoginRequest) -> Result<ParsedRequest, VerifyErro
         .get(field::CHANNEL)
         .map(|v| {
             v.as_str()
-                .and_then(|s| Base64UrlUnpadded::decode_vec(s).ok())
+                .and_then(parse_handshake_hash)
                 .ok_or(VerifyError::ChannelMalformed)
         })
         .transpose()?;
@@ -340,10 +365,7 @@ pub async fn sign_request<S: Signer>(
         pay.insert(field::CHALLENGE.into(), nonce.into());
     }
     if let Some(h) = channel {
-        pay.insert(
-            field::CHANNEL.into(),
-            Base64UrlUnpadded::encode_string(h).into(),
-        );
+        pay.insert(field::CHANNEL.into(), label_handshake_hash(h).into());
     }
     let mut pay = Value::Object(pay);
     let pay_bytes = cyphr::replay::canonical_pay(&mut pay)
