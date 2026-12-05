@@ -602,6 +602,10 @@ pub(crate) async fn reload(record: &Record, stored: &[Vec<u8>]) -> Kept {
             kept.refused += 1;
             continue;
         };
+        // `ids` and `kept.lines` get one entry together wherever either is
+        // pushed, so `at`, a position in `ids`, indexes both; `upto` is a
+        // position in `ids[at]`, which mirrors `kept.lines[at].bundles` one for
+        // one, so the indexing and the truncation below stay in range.
         let Some(upto) = ids[at].iter().position(|id| *id == e.parent) else {
             continue;
         };

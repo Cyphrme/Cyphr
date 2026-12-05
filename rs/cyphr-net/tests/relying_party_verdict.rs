@@ -322,6 +322,48 @@ async fn a_proved_fork_survives_a_restart() {
     );
 }
 
+/// Claim: a fork the relying party saw but could not write to the store is
+/// not forgotten when the next pull no longer serves it: the write is tried
+/// again, and until the store has it sign-in stays refused.
+///
+/// Turns red if a failed write lets the next refresh start from what the
+/// store holds, so the principal signs in on a view that lost the fork.
+#[tokio::test]
+async fn a_failed_fork_write_does_not_forget_the_fork() {
+    let (g, device, rival_key) = (kp(), kp(), kp());
+    let pg = g.pg();
+    let honest_peer = Mirror::of(one_commit(&g, &device, T0 + 50).await);
+    let rival_peer = Mirror::of(one_commit(&g, &rival_key, T0 + 60).await);
+    RESTART_CLOCK.store(T0 + 100, Ordering::SeqCst);
+
+    let store = MemPins::default();
+    let honest = peer("honest", &honest_peer, restart_clock).await;
+    let rival = peer("rival", &rival_peer, restart_clock).await;
+    let mut rp = new_party(&pg, &g, store.clone());
+    store.fail_fork_writes(true);
+    let report = rp.refresh(&[honest.as_peer(), rival.as_peer()]).await;
+    assert!(!report.forks.is_empty(), "the rival peer shows a fork");
+
+    store.fail_fork_writes(false);
+    rp.refresh(&[honest.as_peer()]).await;
+    let c = rp.challenge().expect("challenge");
+    assert_eq!(
+        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)).await,
+        Err(Refusal::Forked),
+        "the fork the store never got is still refused"
+    );
+    drop(rp);
+
+    let mut restarted = new_party(&pg, &g, store.restarted());
+    restarted.refresh(&[honest.as_peer()]).await;
+    let c = restarted.challenge().expect("challenge");
+    assert_eq!(
+        restarted.sign_in(&login(&device, &pg, AUDIENCE, &c)).await,
+        Err(Refusal::Forked),
+        "and the retried write reached the store"
+    );
+}
+
 /// Claim (SPEC 15.8): a fork resolved by a commit that extends one branch
 /// is not re-raised by a restart: the restarted relying party, over the
 /// store that held the fork, signs in once the pull shows the resolved line.

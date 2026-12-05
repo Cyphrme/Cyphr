@@ -40,6 +40,7 @@ pub struct MemPins {
     log: Arc<Mutex<Vec<(u64, i64)>>>,
     fail_record: Arc<AtomicBool>,
     fail_read: Arc<AtomicBool>,
+    fail_fork: Arc<AtomicBool>,
 }
 
 impl MemPins {
@@ -65,6 +66,12 @@ impl MemPins {
         self.fail_record.store(fail, Ordering::SeqCst);
     }
 
+    /// Make every write of fork evidence and of the overflow fact fail (or
+    /// work again), and nothing else.
+    pub fn fail_fork_writes(&self, fail: bool) {
+        self.fail_fork.store(fail, Ordering::SeqCst);
+    }
+
     /// Make every read fail (or work again).
     pub fn fail_read(&self, fail: bool) {
         self.fail_read.store(fail, Ordering::SeqCst);
@@ -86,12 +93,20 @@ impl MemPins {
             log: self.log.clone(),
             fail_record: self.fail_record.clone(),
             fail_read: self.fail_read.clone(),
+            fail_fork: self.fail_fork.clone(),
         }
     }
 
     fn readable(&self) -> Result<(), PinError> {
         if self.fail_read.load(Ordering::SeqCst) {
             return Err(PinError::Store("disk gone".to_owned()));
+        }
+        Ok(())
+    }
+
+    fn fork_writable(&self) -> Result<(), PinError> {
+        if self.fail_fork.load(Ordering::SeqCst) {
+            return Err(PinError::Store("fork evidence disk gone".to_owned()));
         }
         Ok(())
     }
@@ -215,6 +230,7 @@ impl VerifierStore for MemPins {
 
     async fn note_fork(&self, pg: &cyphr::PrincipalGenesis, item: &[u8]) -> Result<(), PinError> {
         self.writable()?;
+        self.fork_writable()?;
         self.forks
             .lock()
             .expect("forks")
@@ -231,6 +247,7 @@ impl VerifierStore for MemPins {
 
     async fn note_fork_overflow(&self, pg: &cyphr::PrincipalGenesis) -> Result<(), PinError> {
         self.writable()?;
+        self.fork_writable()?;
         self.overflows.lock().expect("overflows").insert(pg.clone());
         Ok(())
     }

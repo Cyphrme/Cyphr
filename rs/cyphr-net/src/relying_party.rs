@@ -60,12 +60,6 @@ pub const BRANCH_COMMIT_LIMIT: usize = 16;
 /// `BRANCH_PER_KEY` counts lines a signer opens, not commits.
 pub const BRANCH_COMMITS_PER_KEY: usize = 2;
 
-/// How many items of one principal's evidence a relying party reads back:
-/// its kept commits' fork evidence and the proofs it holds. More than this
-/// is read as an overflow, so the store cannot make a refresh cost more
-/// than the budget does.
-const STORED_EVIDENCE_LIMIT: usize = 4 * BRANCH_COMMIT_LIMIT + crate::MAX_RESYNCS;
-
 /// A relying party's own settings.
 #[derive(Debug, Clone)]
 pub struct RpConfig {
@@ -304,6 +298,9 @@ pub struct RelyingParty<S: VerifierStore> {
     /// chain. Whoever can write the store must not be able to erase a fork
     /// by corrupting its record, so any such evidence refuses sign-in.
     unproved: bool,
+    /// The evidence of kept commits the store has not yet been given, by
+    /// commit id: a write that failed is tried again, never dropped.
+    pending: BTreeMap<String, Vec<u8>>,
     sessions: BTreeMap<String, Held>,
 }
 
@@ -333,6 +330,7 @@ impl<S: VerifierStore> RelyingParty<S> {
             unverified: std::collections::BTreeSet::new(),
             overflowed: false,
             unproved: false,
+            pending: BTreeMap::new(),
             sessions: BTreeMap::new(),
         }
     }
@@ -406,14 +404,12 @@ impl<S: VerifierStore> RelyingParty<S> {
             let Ok(marked) = self.pins.fork_overflowed(&pg).await else {
                 return report;
             };
-            let (evidence, proofs, malformed) = split_stored(&stored);
-            for pop in proofs {
-                self.keep_pop(pop);
-            }
-            self.overflowed = marked || stored.len() > STORED_EVIDENCE_LIMIT;
-            let kept = crate::gossip::reload(&self.record, &evidence).await;
-            self.unproved = kept.refused > 0 || malformed > 0;
-            self.lines.clear();
+            // The cache only grows until the store has what it holds: a
+            // write that failed must not lose a fork the next pull no longer
+            // serves.
+            self.overflowed |= marked;
+            let kept = crate::gossip::reload(&self.record, &stored).await;
+            self.unproved = kept.refused > 0;
             for line in kept.lines.into_iter().chain(crate::branch_lines(&report)) {
                 let known = self
                     .lines
@@ -437,7 +433,6 @@ impl<S: VerifierStore> RelyingParty<S> {
                 .into_iter()
                 .chain(report.branches.iter().cloned())
                 .collect();
-            self.branches.clear();
             let chain = self.chain_window(&found);
             self.keep_branches(&found, &chain);
             // The commits a forked peer's chain holds past its rival carry
@@ -453,11 +448,12 @@ impl<S: VerifierStore> RelyingParty<S> {
                     crate::gossip::branch_bundles(&self.record, &report, peers, &self.pins).await;
                 items = crate::gossip::fork_items(&self.record, &report, &later);
             }
-            if self
-                .keep_in_store(&pg, &items, &reloaded, marked)
-                .await
-                .is_err()
-            {
+            for (id, bytes) in items {
+                if self.branches.contains_key(&id) {
+                    self.pending.insert(id, bytes);
+                }
+            }
+            if self.keep_in_store(&pg, &reloaded, marked).await.is_err() {
                 return report;
             }
             let branch_prs: Vec<String> = self.branches.values().map(|h| h.pr.clone()).collect();
@@ -496,29 +492,28 @@ impl<S: VerifierStore> RelyingParty<S> {
     }
 
     /// Write to the store what the cache holds and the store does not: the
-    /// evidence for each kept commit the store did not give back, the
-    /// proofs, and the overflow fact. A kept commit with no evidence to
-    /// write is a fork the store would forget, so it sets
-    /// [`overflowed`](Self::overflowed), which is written too.
+    /// evidence for each kept commit the store did not give back, and the
+    /// overflow fact. A kept commit with no evidence to write is a fork the
+    /// store would forget, so it sets [`overflowed`](Self::overflowed),
+    /// which is written too. Evidence stays in [`pending`](Self::pending)
+    /// until the store has it.
     async fn keep_in_store(
         &mut self,
         pg: &PrincipalGenesis,
-        items: &[(String, Vec<u8>)],
         reloaded: &std::collections::BTreeSet<String>,
         marked: bool,
     ) -> Result<(), crate::gossip::PinError> {
-        for id in self.branches.keys() {
-            if reloaded.contains(id) {
+        let ids: Vec<String> = self.branches.keys().cloned().collect();
+        for id in ids {
+            if reloaded.contains(&id) {
                 continue;
             }
-            match items.iter().find(|(held, _)| held == id) {
-                Some((_, bytes)) => self.pins.note_fork(pg, bytes).await?,
+            match self.pending.get(&id) {
+                Some(bytes) => {
+                    self.pins.note_fork(pg, bytes).await?;
+                    self.pending.remove(&id);
+                },
                 None => self.overflowed = true,
-            }
-        }
-        for pop in &self.pops {
-            if let Ok(bytes) = serde_json::to_vec(pop) {
-                self.pins.note_fork(pg, &bytes).await?;
             }
         }
         if self.overflowed && !marked {
@@ -895,23 +890,6 @@ impl<S: VerifierStore> RelyingParty<S> {
             anchor,
         })
     }
-}
-
-/// What the store gave back, split into fork evidence (items that name a
-/// `kind`) and resync proofs, and how many items are not JSON at all, which
-/// the caller counts as unproved.
-fn split_stored(stored: &[Vec<u8>]) -> (Vec<Vec<u8>>, Vec<serde_json::Value>, usize) {
-    let mut evidence = Vec::new();
-    let mut proofs = Vec::new();
-    let mut malformed = 0;
-    for bytes in stored {
-        match serde_json::from_slice::<serde_json::Value>(bytes) {
-            Ok(item) if item.get("kind").is_some() => evidence.push(bytes.clone()),
-            Ok(item) => proofs.push(item),
-            Err(_) => malformed += 1,
-        }
-    }
-    (evidence, proofs, malformed)
 }
 
 /// The URLs of the peers that did not fail, each once, spelt as pinned.

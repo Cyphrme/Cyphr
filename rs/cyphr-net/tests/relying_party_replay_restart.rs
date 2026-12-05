@@ -46,3 +46,35 @@ async fn a_redeemed_challenge_is_refused_after_a_restart() {
         "a challenge redeemed before the restart redeems again"
     );
 }
+
+/// Claim: resync proofs a peer serves that nothing verified are not kept in
+/// the store, so a peer that serves a fresh set of junk proofs at every
+/// restart cannot grow what the relying party reads back until it refuses
+/// the principal for good.
+///
+/// Turns red if unverified proofs are kept: after enough restarts the store
+/// holds more than the relying party reads back and sign-in is `Forked`.
+#[tokio::test]
+async fn junk_proofs_across_restarts_do_not_refuse_sign_in() {
+    let (g, device, junker) = (kp(), kp(), kp());
+    let pg = g.pg();
+    set_clock(T0 + 100);
+
+    let mut store = MemPins::default();
+    for round in 0..3_i64 {
+        let mut peer_state = Mirror::of(grown(&g, &[(&device, T0 + 50)]).await);
+        peer_state.resyncs = (0..256)
+            .map(|n| resync_by(&junker, "SHA-256:junk", T0 + 1_000 * (round + 1) + n))
+            .collect();
+        let rig = peer(&format!("junk-{round}"), &peer_state, restart_clock).await;
+        let mut rp = new_party(&pg, &g, store.clone());
+        rp.refresh(&[rig.as_peer()]).await;
+        let c = rp.challenge().expect("challenge");
+        assert!(
+            rp.sign_in(&login(&device, &pg, &c)).await.is_ok(),
+            "round {round}: junk proofs name no kept commit"
+        );
+        drop(rp);
+        store = store.restarted();
+    }
+}
