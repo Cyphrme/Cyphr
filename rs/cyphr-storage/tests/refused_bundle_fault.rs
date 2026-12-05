@@ -146,6 +146,15 @@ impl Indexer for BranchesFaultOnce {
         self.inner.actions(id)
     }
 
+    fn fork_records(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<cyphr_storage::blob::Blake3Hash>, cyphr_storage::index::IndexerError>,
+    > + Send {
+        self.inner.fork_records(id)
+    }
+
     fn pin_of(
         &self,
         url: &str,
@@ -258,6 +267,16 @@ impl IndexerWrite for BranchesFaultOnce {
     ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
     {
         self.inner.keep_action(id, manifest, token)
+    }
+
+    fn keep_fork_record(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        record: &cyphr_storage::blob::Blake3Hash,
+        token: &cyphr_storage::index::DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
+    {
+        self.inner.keep_fork_record(id, record, token)
     }
 
     fn keep_pin(
