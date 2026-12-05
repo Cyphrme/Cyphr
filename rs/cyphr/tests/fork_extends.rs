@@ -21,6 +21,8 @@ fn held(i: usize, sequence: u64, parent: Option<usize>) -> Held {
         pre: parent.map(|p| format!("p{p}")),
         pr: format!("p{i}"),
         signed: vec![format!("k{i}")],
+        introduced: vec![],
+        via_embedded: false,
     }
 }
 

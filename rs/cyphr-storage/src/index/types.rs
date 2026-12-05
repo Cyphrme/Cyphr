@@ -274,6 +274,13 @@ pub struct BranchRow {
     pub pr: TaggedDigest,
     /// The thumbprints that signed the commit's cozies, in coz order.
     pub signed: Vec<coz::Thumbprint>,
+    /// The thumbprints of the keys the commit's own transactions
+    /// introduce: what the fork rule reads to tell a key of a fork point
+    /// from one added after it.
+    pub introduced: Vec<coz::Thumbprint>,
+    /// Whether a signer of the commit was authorized through an embedded
+    /// principal (the commit's manifest holds pins).
+    pub via_embedded: bool,
     /// The key that signed the closing `commit/create`: what a per-key
     /// retention quota counts.
     pub signer: coz::Thumbprint,
@@ -293,6 +300,8 @@ pub struct BranchRow {
 pub struct ResyncRow {
     /// The asserted tip's Principal Root.
     pub pr: TaggedDigest,
+    /// The thumbprint that signed the proof.
+    pub signer: coz::Thumbprint,
     /// The resync record blob.
     pub record: Blake3Hash,
 }

@@ -19,6 +19,8 @@ fn held(id: &str, sequence: u64, pre: Option<&str>, pr: &str) -> Held {
         pre: pre.map(str::to_string),
         pr: pr.to_string(),
         signed: vec![],
+        introduced: vec![],
+        via_embedded: false,
     }
 }
 

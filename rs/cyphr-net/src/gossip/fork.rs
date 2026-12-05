@@ -162,7 +162,9 @@ pub(super) fn rivals_with_their_extensions(report: &PullReport) -> Vec<Vec<WireB
 }
 
 /// A verified commit as the protocol's fork rule reads it. The signers are
-/// those of the bundle's cozies, in bundle order.
+/// those of the bundle's cozies, in bundle order. `via_embedded` is left
+/// unset: it is read against the state the commit was judged against, which
+/// the caller knows ([`rival_commit`], `Record::commits_from`).
 pub(super) fn held_commit(
     sequence: usize,
     id: String,
@@ -176,7 +178,39 @@ pub(super) fn held_commit(
         pre,
         pr,
         signed: signers(bundle),
+        introduced: introduced(bundle),
+        via_embedded: false,
     }
+}
+
+/// [`held_commit`] for a commit of a rival line: its pre-state holds the
+/// chain's keys up to the fork, and the keys the line's earlier commits in
+/// `line` introduced.
+pub(super) fn rival_commit(
+    sequence: usize,
+    id: String,
+    pre: Option<String>,
+    pr: String,
+    bundle: &WireBundle,
+    state: &cyphr::PrincipalState,
+    line: &[HeldCommit],
+) -> HeldCommit {
+    let mut held = held_commit(sequence, id, pre, pr, bundle);
+    let mut below: Vec<&HeldCommit> = Vec::new();
+    let mut at = &held;
+    while let Some(parent) = cyphr::fork::parent_of(line, at) {
+        below.push(parent);
+        at = parent;
+    }
+    let fork = below.last().map_or(held.sequence, |b| b.sequence);
+    let direct = |tmb: &coz::Thumbprint| {
+        cyphr::fork::key_before(state, fork, tmb)
+            || below.iter().any(|b| b.introduced.contains(&tmb.to_b64()))
+    };
+    held.via_embedded = bundle
+        .decode()
+        .is_ok_and(|b| cyphr::replay::via_embedded(state, &b, direct));
+    held
 }
 
 /// Where the peer's log leaves the record's, by extension proofs, and the
@@ -306,7 +340,16 @@ pub(super) async fn locate_fork<C: Connector>(
     // The item named the record's commit `a` and the peer's `b`.
     let [_, id] = proof.0.commits.clone();
     let [_, pr] = proof.0.prs.clone();
-    branches.push(held_commit(height, id, proof.0.pre.clone(), pr, &proof.1));
+    let rival = rival_commit(
+        height,
+        id,
+        proof.0.pre.clone(),
+        pr,
+        &proof.1,
+        record.principal()?.state(),
+        branches,
+    );
+    branches.push(rival);
     Some(ForkFinding {
         height,
         pre: proof.0.pre,
@@ -384,8 +427,16 @@ pub(super) async fn evidence<C: Connector>(
     for (proof, rival) in set.forks {
         let height = usize::try_from(proof.height).unwrap_or(usize::MAX);
         if let Some((id, pr)) = proof.rival(&chain_ids) {
-            sink.branches
-                .push(held_commit(height, id, proof.pre.clone(), pr, &rival));
+            let commit = rival_commit(
+                height,
+                id,
+                proof.pre.clone(),
+                pr,
+                &rival,
+                held.principal.state(),
+                sink.branches,
+            );
+            sink.branches.push(commit);
         }
         forks.push(ForkFinding {
             height,
@@ -394,10 +445,21 @@ pub(super) async fn evidence<C: Connector>(
             rival,
         });
     }
-    for e in set.extensions {
+    // Lowest first, so each extension finds the line below it.
+    let mut extensions = set.extensions;
+    extensions.sort_by_key(|e| e.height);
+    for e in extensions {
         let height = usize::try_from(e.height).unwrap_or(usize::MAX);
-        sink.branches
-            .push(held_commit(height, e.id, Some(e.pre), e.pr, &e.bundle));
+        let commit = rival_commit(
+            height,
+            e.id,
+            Some(e.pre),
+            e.pr,
+            &e.bundle,
+            held.principal.state(),
+            sink.branches,
+        );
+        sink.branches.push(commit);
         sink.extensions.push(e.bundle);
     }
     outcome.rejected_evidence.extend(set.rejected);

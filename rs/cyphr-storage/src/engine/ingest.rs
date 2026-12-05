@@ -1253,7 +1253,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let mut build = match built {
             Ok(Built::Commit(build))
                 if match errored {
-                    Some(e) => stays_errored(e, &asserted, &build.commit)?,
+                    Some(e) => stays_errored(e, &asserted, &build.commit, &embedded)?,
                     None => false,
                 } =>
             {

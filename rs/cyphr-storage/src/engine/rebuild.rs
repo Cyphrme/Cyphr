@@ -167,7 +167,7 @@ pub(super) fn walk_chains(
                 let held: Vec<Held> = positions
                     .values()
                     .flatten()
-                    .map(|(_, _, m)| held_of(&m.commit))
+                    .map(|(_, _, m)| held_of(&m.commit, &m.embedded))
                     .collect::<Result<_, _>>()?;
                 let a = assessment(&held, prs);
                 match (a.consensus, a.heads.as_slice()) {
@@ -318,12 +318,17 @@ impl Scan {
             .and_then(|r| r.check().map(|()| r).map_err(|e| e.to_string()));
         let malformed = |why: String| QuarantineReason::Malformed(format!("resync record: {why}"));
         match checked {
-            Ok(r) => match r.tip.parse::<TaggedDigest>() {
-                Ok(pr) => {
+            Ok(r) => match (r.tip.parse::<TaggedDigest>(), r.key.to_key()) {
+                (Ok(pr), Ok(key)) => {
+                    let signer = key.tmb().clone();
                     index
                         .keep_resync(
                             &r.principal_id,
-                            &ResyncRow { pr, record: hash },
+                            &ResyncRow {
+                                pr,
+                                signer: signer.clone(),
+                                record: hash,
+                            },
                             &DeriveToken::new(),
                         )
                         .await?;
@@ -331,12 +336,17 @@ impl Scan {
                         .asserted
                         .entry(r.principal_id)
                         .or_default()
-                        .push(r.tip);
+                        .push((r.tip, signer.to_b64()));
                 },
-                Err(e) => self.verdict.quarantine(
+                (Err(e), _) => self.verdict.quarantine(
                     hash,
                     None,
                     malformed(format!("its tip is not a labelled root: {e}")),
+                ),
+                (_, Err(e)) => self.verdict.quarantine(
+                    hash,
+                    None,
+                    malformed(format!("its signer's key is unreadable: {e}")),
                 ),
             },
             Err(why) => self.verdict.quarantine(hash, None, malformed(why)),
@@ -663,7 +673,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         for (_, m) in manifests.iter().chain(&branch_manifests) {
             held.entry(m.commit.principal_id.clone())
                 .or_default()
-                .push(held_of(&m.commit)?);
+                .push(held_of(&m.commit, &m.embedded)?);
         }
 
         // One memo for the whole rebuild: each embedded principal is replayed
@@ -1097,13 +1107,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             std::collections::HashSet::new();
         for (hash, manifest) in branch_manifests {
             let CommitManifest {
-                commit, kind, seen, ..
+                commit,
+                kind,
+                seen,
+                embedded,
+                ..
             } = manifest;
             let tip = commit.primary()?.commit_id.to_string();
             // A commit manifest that lost the canonical walk but extends a
             // held commit is fork evidence: whatever keeps it out of the
             // branch table, it is reported as a fork, never as damage.
-            let child = held_of(&commit)?;
+            let child = held_of(&commit, &embedded)?;
             let fork = kind == COMMIT_MANIFEST_KIND
                 && match &commit.pre {
                     None => commit.sequence == 0,
@@ -1168,7 +1182,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // promotion retains its displaced commits past them, so a
             // quota in the rebuild would drop a once-canonical commit the
             // live store keeps (I1).
-            match row_of(&commit, seen, hash) {
+            match row_of(&commit, seen, hash, &embedded) {
                 Ok(row) => of_principal.push(row),
                 Err(why) => {
                     reject(QuarantineReason::Malformed(why.to_string()));

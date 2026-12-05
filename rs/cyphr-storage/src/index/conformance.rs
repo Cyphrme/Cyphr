@@ -1234,6 +1234,8 @@ fn branch_row(name: &str, sequence: u64) -> BranchRow {
         pre: (sequence > 0).then(|| digest("pre")),
         pr: digest("pr"),
         signed: vec![death_tmb(1)],
+        introduced: vec![death_tmb(2)],
+        via_embedded: false,
         signer: death_tmb(1),
         seen: 1000 + sequence as i64,
         blobs: vec![crate::blob::Blake3Hash::from_bytes(
@@ -1295,6 +1297,7 @@ pub async fn resyncs_are_kept_per_principal_and_asserted_root<I: Indexer + Index
     let (alice, bob) = (pid("alice"), pid("bob"));
     let row = |seed: &str, record: i64| ResyncRow {
         pr: tagged_digest(seed).parse().expect("a tagged digest"),
+        signer: death_tmb(1),
         record: death_record(record),
     };
     let (a, b) = (row("pr-a", 1), row("pr-b", 2));

@@ -507,7 +507,8 @@ impl Record {
                     accepted.push(resync.clone());
                 }
                 if !out.verified.contains(&resync.id) {
-                    out.verified.push(resync.id);
+                    out.verified.push(resync.id.clone());
+                    out.proofs.push((resync.id, resync.tmb.to_b64()));
                 }
             } else if branch_prs.contains(&resync.id) && !out.unverified.contains(&resync.id) {
                 out.unverified.push(resync.id);
@@ -706,17 +707,26 @@ impl Held {
             if index >= from
                 && let (Some(id), Some(pr)) = (self.commit_id_at(index), pr.clone())
             {
-                let signed = index
+                let bundle = index
                     .checked_sub(self.base)
                     .and_then(|i| self.entries.get(i))
-                    .and_then(|e| e.bundle.as_ref().ok())
-                    .map_or_else(Vec::new, signers);
+                    .and_then(|e| e.bundle.as_ref().ok());
+                let signed = bundle.map_or_else(Vec::new, signers);
+                let introduced = bundle.map_or_else(Vec::new, introduced);
+                let via_embedded = bundle.and_then(|b| b.decode().ok()).is_some_and(|b| {
+                    let state = self.principal.state();
+                    let direct =
+                        |tmb: &coz::Thumbprint| cyphr::fork::key_before(state, index as u64, tmb);
+                    cyphr::replay::via_embedded(state, &b, direct)
+                });
                 out.push(HeldCommit {
                     sequence: index as u64,
                     id,
                     pre: if index == 0 { None } else { below.clone() },
                     pr,
                     signed,
+                    introduced,
+                    via_embedded,
                 });
             }
             below = pr;
@@ -894,6 +904,15 @@ pub(super) fn commit_id_of(commit: &Commit) -> Option<String> {
 pub(super) struct Link {
     pub(super) tr: cyphr::TransactionRoot,
     pub(super) pr: cyphr::PrincipalRoot,
+}
+
+/// The thumbprints of the keys the bundle's transactions introduce: the
+/// core's own extraction, as the storage engine fills it.
+pub(super) fn introduced(bundle: &WireBundle) -> Vec<String> {
+    bundle.decode().map_or_else(
+        |_| Vec::new(),
+        |b| b.introduced_keys().map(|k| k.tmb().to_b64()).collect(),
+    )
 }
 
 pub(super) fn signers(bundle: &WireBundle) -> Vec<String> {
