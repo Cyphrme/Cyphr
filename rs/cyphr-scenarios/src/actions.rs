@@ -388,6 +388,7 @@ pub struct ScenarioStore {
         std::collections::HashMap<cyphr::PrincipalGenesis, std::collections::BTreeSet<Vec<u8>>>,
     >,
     overflows: std::sync::Mutex<std::collections::HashSet<cyphr::PrincipalGenesis>>,
+    spent: std::sync::Mutex<std::collections::HashMap<String, i64>>,
 }
 
 fn held<T>(m: &std::sync::Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, cyphr_net::PinError> {
@@ -508,6 +509,15 @@ impl cyphr_net::VerifierStore for ScenarioStore {
     ) -> Result<(), cyphr_net::PinError> {
         held(&self.overflows)?.insert(pg.clone());
         Ok(())
+    }
+
+    async fn spend_challenge(&self, nonce: &str, until: i64) -> Result<bool, cyphr_net::PinError> {
+        let mut spent = held(&self.spent)?;
+        if spent.contains_key(nonce) {
+            return Ok(false);
+        }
+        spent.insert(nonce.to_owned(), until);
+        Ok(true)
     }
 }
 

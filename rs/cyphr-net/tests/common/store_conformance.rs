@@ -26,6 +26,8 @@
 //!     order;
 //! 14. `note_fork_overflow(pg)` is kept once, read by `fork_overflowed(pg)`, durably, and is the
 //!     principal's alone.
+//! 15. `spend_challenge(nonce, until)` is `true` once per nonce and `false` after, durably, and a
+//!     fault is an error, never "unspent".
 //!
 //! The store is not asked to compare heights or tips: it holds no chain.
 //!
@@ -655,6 +657,47 @@ pub async fn the_overflow_fact_is_kept_once_per_principal<H: Harness>(h: &H) {
     );
 }
 
+/// (15) a challenge is spent once, across a restart; a fault is an error and
+/// spends nothing.
+pub async fn a_challenge_is_spent_once<H: Harness>(h: &H) {
+    let store = h.fresh();
+    assert!(
+        store
+            .spend_challenge("nonce-a", BASE)
+            .await
+            .expect("spends")
+    );
+    assert!(!store.spend_challenge("nonce-a", BASE).await.expect("again"));
+    assert!(
+        store
+            .spend_challenge("nonce-b", BASE)
+            .await
+            .expect("spends")
+    );
+
+    h.fault(&store, true);
+    assert!(matches!(
+        store.spend_challenge("nonce-c", BASE).await,
+        Err(PinError::Store(_))
+    ));
+    h.fault(&store, false);
+    assert!(
+        store
+            .spend_challenge("nonce-c", BASE)
+            .await
+            .expect("spends"),
+        "the failed spend left nothing"
+    );
+
+    let store = h.restart(store);
+    for nonce in ["nonce-a", "nonce-b", "nonce-c"] {
+        assert!(
+            !store.spend_challenge(nonce, BASE).await.expect("reads"),
+            "{nonce} is spent after a restart"
+        );
+    }
+}
+
 /// One test per item, over `$harness`.
 #[macro_export]
 macro_rules! store_conformance {
@@ -725,6 +768,10 @@ macro_rules! store_conformance {
         async fn conformance_14_the_overflow_fact_is_kept_once_per_principal() {
             $crate::store_conformance::the_overflow_fact_is_kept_once_per_principal(&$harness)
                 .await;
+        }
+        #[tokio::test]
+        async fn conformance_15_a_challenge_is_spent_once() {
+            $crate::store_conformance::a_challenge_is_spent_once(&$harness).await;
         }
     };
 }

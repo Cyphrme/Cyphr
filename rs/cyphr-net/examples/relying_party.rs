@@ -38,6 +38,7 @@ struct DemoStore {
         std::collections::BTreeMap<cyphr::PrincipalGenesis, std::collections::BTreeSet<Vec<u8>>>,
     >,
     overflows: std::sync::Mutex<std::collections::BTreeSet<cyphr::PrincipalGenesis>>,
+    spent: std::sync::Mutex<std::collections::BTreeMap<String, i64>>,
 }
 
 fn held<T>(lock: &std::sync::Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, PinError> {
@@ -135,6 +136,15 @@ impl VerifierStore for DemoStore {
     async fn note_fork_overflow(&self, pg: &cyphr::PrincipalGenesis) -> Result<(), PinError> {
         held(&self.overflows)?.insert(pg.clone());
         Ok(())
+    }
+
+    async fn spend_challenge(&self, nonce: &str, until: i64) -> Result<bool, PinError> {
+        let mut spent = held(&self.spent)?;
+        if spent.contains_key(nonce) {
+            return Ok(false);
+        }
+        spent.insert(nonce.to_owned(), until);
+        Ok(true)
     }
 }
 

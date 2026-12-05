@@ -36,6 +36,7 @@ pub struct MemPins {
     proofs: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, Vec<Resync>>>>,
     forks: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, BTreeSet<Vec<u8>>>>>,
     overflows: Arc<Mutex<BTreeSet<cyphr::PrincipalGenesis>>>,
+    spent: Arc<Mutex<BTreeMap<String, i64>>>,
     log: Arc<Mutex<Vec<(u64, i64)>>>,
     fail_record: Arc<AtomicBool>,
     fail_read: Arc<AtomicBool>,
@@ -81,6 +82,7 @@ impl MemPins {
             overflows: Arc::new(Mutex::new(
                 self.overflows.lock().expect("overflows").clone(),
             )),
+            spent: Arc::new(Mutex::new(self.spent.lock().expect("spent").clone())),
             log: self.log.clone(),
             fail_record: self.fail_record.clone(),
             fail_read: self.fail_read.clone(),
@@ -231,6 +233,16 @@ impl VerifierStore for MemPins {
         self.writable()?;
         self.overflows.lock().expect("overflows").insert(pg.clone());
         Ok(())
+    }
+
+    async fn spend_challenge(&self, nonce: &str, until: i64) -> Result<bool, PinError> {
+        self.writable()?;
+        let mut spent = self.spent.lock().expect("spent");
+        if spent.contains_key(nonce) {
+            return Ok(false);
+        }
+        spent.insert(nonce.to_owned(), until);
+        Ok(true)
     }
 }
 

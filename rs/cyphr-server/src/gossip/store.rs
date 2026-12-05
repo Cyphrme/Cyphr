@@ -138,4 +138,8 @@ where
     async fn note_fork_overflow(&self, pg: &PrincipalGenesis) -> Result<(), PinError> {
         self.engine.note_fork_overflow(pg).await.map_err(fault)
     }
+
+    async fn spend_challenge(&self, nonce: &str, _until: i64) -> Result<bool, PinError> {
+        self.engine.spend_challenge(nonce).await.map_err(fault)
+    }
 }

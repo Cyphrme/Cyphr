@@ -161,6 +161,10 @@ impl VerifierStore for Gate {
     async fn note_fork_overflow(&self, pg: &PrincipalGenesis) -> Result<(), PinError> {
         self.inner.note_fork_overflow(pg).await
     }
+
+    async fn spend_challenge(&self, nonce: &str, until: i64) -> Result<bool, PinError> {
+        self.inner.spend_challenge(nonce, until).await
+    }
 }
 
 fn addr(url: &str) -> PeerAddr {

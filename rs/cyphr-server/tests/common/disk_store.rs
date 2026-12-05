@@ -207,6 +207,10 @@ impl<A: Adapter> VerifierStore for Held<A> {
     async fn note_fork_overflow(&self, pg: &PrincipalGenesis) -> Result<(), PinError> {
         self.adapter.note_fork_overflow(pg).await
     }
+
+    async fn spend_challenge(&self, nonce: &str, until: i64) -> Result<bool, PinError> {
+        self.adapter.spend_challenge(nonce, until).await
+    }
 }
 
 /// The suite's harness over a real engine on disk.
