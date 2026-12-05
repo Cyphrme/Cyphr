@@ -1341,6 +1341,38 @@ pub async fn actions_are_kept_per_principal_once_each<I: Indexer + IndexerWrite>
     assert_eq!(fresh.action_count(&alice).await.expect("count"), 0);
 }
 
+/// Fork records are kept per principal, once each, and `clear` empties
+/// them.
+pub async fn fork_records_are_kept_per_principal_once_each<I: Indexer + IndexerWrite>(fresh: &I) {
+    let token = DeriveToken::for_conformance_tests();
+    let (alice, bob) = (pid("alice"), pid("bob"));
+    let (a, b) = (death_record(1), death_record(2));
+    assert!(fresh.fork_records(&alice).await.expect("rows").is_empty());
+    for (pg, r) in [(&alice, &a), (&alice, &b), (&bob, &a)] {
+        fresh.keep_fork_record(pg, r, &token).await.expect("keep");
+    }
+    fresh
+        .keep_fork_record(&alice, &a, &token)
+        .await
+        .expect("again");
+    let mut held = fresh.fork_records(&alice).await.expect("rows");
+    held.sort_by_key(|h| *h.as_bytes());
+    let mut want = vec![a, b];
+    want.sort_by_key(|h| *h.as_bytes());
+    assert_eq!(held, want, "each record once");
+    assert_eq!(fresh.fork_records(&bob).await.expect("rows"), vec![a]);
+    assert!(
+        fresh
+            .fork_records(&pid("carol"))
+            .await
+            .expect("rows")
+            .is_empty()
+    );
+
+    fresh.clear(&token).await.expect("clear");
+    assert!(fresh.fork_records(&alice).await.expect("rows").is_empty());
+}
+
 /// Pins are held per URL and positions per principal, each the last row
 /// written; a URL or principal never written has none; `clear` empties
 /// both tables.
@@ -1455,5 +1487,6 @@ pub async fn run_all<I: Indexer + IndexerWrite, G>(fresh: impl Fn() -> (I, G)) {
     branches_are_kept_per_principal_and_dropped_by_id(&fresh().0).await;
     resyncs_are_kept_per_principal_and_asserted_root(&fresh().0).await;
     actions_are_kept_per_principal_once_each(&fresh().0).await;
+    fork_records_are_kept_per_principal_once_each(&fresh().0).await;
     pins_and_positions_are_held_as_last_written(&fresh().0).await;
 }

@@ -370,6 +370,26 @@ impl Scan {
         }
     }
 
+    /// A fork record is the verifier's own keeping of what its peers served;
+    /// the verifier checks it again whenever it reads it, so a rebuild only
+    /// names it again. One that does not decode fails the rebuild: it names
+    /// no principal, so no row could make a read of that principal fault, and
+    /// quarantining it would let a fork or an overflow fact vanish unseen.
+    async fn fork<X: Indexer + IndexerWrite>(
+        &mut self,
+        index: &X,
+        hash: Blake3Hash,
+        data: &[u8],
+    ) -> Result<(), EngineError> {
+        let record = decode_as::<ForkRecord>(RecordKind::Fork, data).map_err(|e| {
+            EngineError::MalformedBlob(format!("fork record {hash} cannot be read: {e}"))
+        })?;
+        index
+            .keep_fork_record(&record.pg, &hash, &DeriveToken::new())
+            .await?;
+        Ok(())
+    }
+
     fn position(&mut self, hash: Blake3Hash, data: &[u8]) {
         match decode_as::<PositionRecord>(RecordKind::Position, data) {
             Ok(record) => {
@@ -749,6 +769,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             Some(RecordKind::Resync) => scan.resync(index, hash, data).await?,
             Some(RecordKind::Pin) => scan.pin(hash, data),
             Some(RecordKind::Position) => scan.position(hash, data),
+            Some(RecordKind::Fork) => scan.fork(index, hash, data).await?,
             Some(RecordKind::Revoke) => scan.revoke(index, hash, data).await?,
             Some(RecordKind::ActionManifest) => scan.action(hash, data),
             Some(RecordKind::BranchManifest) => self.scan_branch(scan, hash, data).await?,

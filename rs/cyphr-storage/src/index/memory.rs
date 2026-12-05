@@ -45,6 +45,8 @@ struct MemoryState {
     resyncs: HashMap<PrincipalGenesis, Vec<ResyncRow>>,
     /// Action manifests held per principal.
     actions: HashMap<PrincipalGenesis, std::collections::HashSet<Blake3Hash>>,
+    /// Fork records held per principal.
+    forks: HashMap<PrincipalGenesis, std::collections::HashSet<Blake3Hash>>,
     /// What each verifier URL is pinned to.
     pins: HashMap<String, PinRow>,
     /// How far each principal's chain was verified.
@@ -335,6 +337,22 @@ impl Indexer for MemoryIndexer {
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
         let mut held: Vec<Blake3Hash> = state
             .actions
+            .get(principal_id)
+            .map_or_else(Vec::new, |held| held.iter().copied().collect());
+        held.sort_by_key(|h| *h.as_bytes());
+        Ok(held)
+    }
+
+    async fn fork_records(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> Result<Vec<Blake3Hash>, IndexerError> {
+        let state = self
+            .state
+            .read()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        let mut held: Vec<Blake3Hash> = state
+            .forks
             .get(principal_id)
             .map_or_else(Vec::new, |held| held.iter().copied().collect());
         held.sort_by_key(|h| *h.as_bytes());
@@ -645,6 +663,7 @@ impl IndexerWrite for MemoryIndexer {
         state.deaths.clear();
         state.resyncs.clear();
         state.actions.clear();
+        state.forks.clear();
         state.pins.clear();
         state.positions.clear();
         Ok(())
@@ -753,6 +772,24 @@ impl IndexerWrite for MemoryIndexer {
             .entry(principal_id.clone())
             .or_default()
             .insert(*manifest);
+        Ok(())
+    }
+
+    async fn keep_fork_record(
+        &self,
+        principal_id: &PrincipalGenesis,
+        record: &Blake3Hash,
+        _token: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        state
+            .forks
+            .entry(principal_id.clone())
+            .or_default()
+            .insert(*record);
         Ok(())
     }
 

@@ -17,7 +17,7 @@ use std::time::Duration;
 use common::{Chain, GenesisMirror, Kp, kp, naked_revoke, sign_as};
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer};
 use cyphr_net::{Anchor, Refusal, RelyingParty, RpConfig};
-use gossip::Rig;
+use gossip::{MemPins, Rig};
 use serde_json::json;
 
 const T0: i64 = 1_700_000_000;
@@ -82,20 +82,22 @@ async fn once_a_revoke_is_held_every_login_by_the_key_is_refused() {
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         clock,
+        MemPins::default(),
     );
     {
         let rig = Rig::new("p1", &mirror).await;
         rig.front.date(clock());
-        rp.refresh(&[rig.as_peer()], &rig.pins).await;
+        rp.refresh(&[rig.as_peer()]).await;
     }
     let challenge = rp.challenge().expect("challenge");
     rp.sign_in(&login_at(&g, &challenge, CUTOFF - 1))
+        .await
         .expect("control: before any revoke is held, the login signs in");
 
     mirror.revoked = vec![naked_revoke(&g, T0 + 10)];
     let rig = Rig::new("p1", &mirror).await;
     rig.front.date(clock());
-    rp.refresh(&[rig.as_peer()], &rig.pins).await;
+    rp.refresh(&[rig.as_peer()]).await;
     assert_eq!(
         rp.record().dead_keys().collect::<Vec<_>>(),
         vec![(g.tmb.to_b64().as_str(), CUTOFF)],
@@ -106,7 +108,7 @@ async fn once_a_revoke_is_held_every_login_by_the_key_is_refused() {
     for x in [CUTOFF - 100, CUTOFF - 1, CUTOFF, CUTOFF + 1, CUTOFF + 30] {
         let challenge = rp.challenge().expect("challenge");
         assert_eq!(
-            rp.sign_in(&login_at(&g, &challenge, x)),
+            rp.sign_in(&login_at(&g, &challenge, x)).await,
             Err(Refusal::KeyNotActive),
             "a login dated {x}"
         );

@@ -42,6 +42,28 @@ impl Adapter for ServerStore {
 // Item 2 of the test list: every function of the suite, over the disk.
 crate::store_conformance!(Disk::<ServerStore>(PhantomData));
 
+/// Claim (I1): the fork evidence a store kept is in the blob store, so an
+/// index lost and rebuilt from the blobs reads back the same items and the
+/// same overflow fact.
+///
+/// Turns red if a fork record is not refilled by a rebuild, or the rebuilt
+/// store reads another set.
+#[tokio::test]
+async fn a_rebuild_from_the_blobs_reproduces_the_fork_evidence() {
+    let pos = Positions::build().await;
+    let store = Held::<ServerStore>::fresh();
+    for item in [&b"item-b"[..], b"item-a"] {
+        store.note_fork(&pos.pg, item).await.expect("notes");
+    }
+    store.note_fork_overflow(&pos.pg).await.expect("notes");
+    let before = store.forks(&pos.pg).await.expect("reads");
+    assert_eq!(before.len(), 2);
+
+    let store = store.rebuilt();
+    assert_eq!(store.forks(&pos.pg).await.expect("reads"), before);
+    assert!(store.fork_overflowed(&pos.pg).await.expect("reads"));
+}
+
 /// The statement a move rests on, as the store is handed it: opaque to it.
 const EVIDENCE: &[u8] = b"{}";
 const BASE: i64 = 1_700_010_000;

@@ -556,6 +556,7 @@ mod eml {
             death_count(&self) -> R<u64>;
             resyncs(&self, id: &Pg) -> R<Vec<cyphr_storage::index::ResyncRow>>;
             actions(&self, id: &Pg) -> R<Vec<Blake3Hash>>;
+            fork_records(&self, id: &Pg) -> R<Vec<Blake3Hash>>;
             pin_of(&self, url: &str) -> R<Option<cyphr_storage::index::PinRow>>;
             position_of(&self, id: &Pg) -> R<Option<cyphr_storage::index::PositionRow>>;
         }
@@ -573,6 +574,7 @@ mod eml {
             note_death(&self, k: &coz::Thumbprint, c: Cutoff, r: Blake3Hash, t: &Tok) -> R<()>;
             keep_resync(&self, id: &Pg, r: &cyphr_storage::index::ResyncRow, t: &Tok) -> R<()>;
             keep_action(&self, id: &Pg, m: &Blake3Hash, t: &Tok) -> R<()>;
+            keep_fork_record(&self, id: &Pg, r: &Blake3Hash, t: &Tok) -> R<()>;
             keep_pin(&self, url: &str, r: &cyphr_storage::index::PinRow, t: &Tok) -> R<()>;
             keep_position(&self, id: &Pg, r: &cyphr_storage::index::PositionRow, t: &Tok) -> R<()>;
         }

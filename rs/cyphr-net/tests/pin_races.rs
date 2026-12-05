@@ -145,6 +145,26 @@ impl VerifierStore for Gate {
     ) -> Result<(), PinError> {
         self.inner.accept(pg, proof, envelope, key).await
     }
+
+    async fn forks(&self, pg: &PrincipalGenesis) -> Result<Vec<Vec<u8>>, PinError> {
+        self.inner.forks(pg).await
+    }
+
+    async fn note_fork(&self, pg: &PrincipalGenesis, item: &[u8]) -> Result<(), PinError> {
+        self.inner.note_fork(pg, item).await
+    }
+
+    async fn fork_overflowed(&self, pg: &PrincipalGenesis) -> Result<bool, PinError> {
+        self.inner.fork_overflowed(pg).await
+    }
+
+    async fn note_fork_overflow(&self, pg: &PrincipalGenesis) -> Result<(), PinError> {
+        self.inner.note_fork_overflow(pg).await
+    }
+
+    async fn spend_challenge(&self, nonce: &str, until: i64) -> Result<bool, PinError> {
+        self.inner.spend_challenge(nonce, until).await
+    }
 }
 
 fn addr(url: &str) -> PeerAddr {

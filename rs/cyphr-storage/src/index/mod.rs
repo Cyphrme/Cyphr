@@ -409,6 +409,14 @@ pub trait Indexer: Send + Sync {
         principal_id: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send;
 
+    /// The fork records held for `principal_id`, by hash, in no promised
+    /// order: each names a blob of what a verifier kept of the principal's
+    /// fork. A cache of the fork records in the blob store (I1).
+    fn fork_records(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send;
+
     /// How many manifests [`Self::actions`] lists, counted without loading
     /// them: a quota reads this on every write.
     fn action_count(
@@ -559,6 +567,15 @@ pub trait IndexerWrite: Send + Sync {
         &self,
         principal_id: &PrincipalGenesis,
         manifest: &Blake3Hash,
+        token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
+
+    /// Hold the fork record `record` as one of `principal_id`'s.
+    /// Idempotent by record hash.
+    fn keep_fork_record(
+        &self,
+        principal_id: &PrincipalGenesis,
+        record: &Blake3Hash,
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 

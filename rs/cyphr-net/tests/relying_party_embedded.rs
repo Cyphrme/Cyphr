@@ -53,27 +53,34 @@ fn login_by(by: &Kp, pg: &cyphr::PrincipalGenesis, challenge: &coz::CozJson) -> 
 }
 
 /// A relying party pinned at `alice`'s genesis key, refreshed from `peers`.
-async fn refreshed(peers: &[Peer], a_pg: &cyphr::PrincipalGenesis, alice: &Kp) -> RelyingParty {
+async fn refreshed(
+    peers: &[Peer],
+    a_pg: &cyphr::PrincipalGenesis,
+    alice: &Kp,
+) -> RelyingParty<MemPins> {
+    let pins = MemPins::default();
     let mut rp = RelyingParty::new(
         a_pg,
         Anchor::GenesisKey(alice.domain_key(T0)),
         config(),
         clock,
+        pins.clone(),
     );
-    let pins = MemPins::default();
     let rigs = rigs(peers, &pins).await;
     let pinned: Vec<_> = rigs.iter().map(gossip::Rig::as_peer).collect();
-    rp.refresh(&pinned, &pins).await;
+    rp.refresh(&pinned).await;
     rp
 }
 
-fn sign_in_by(
-    rp: &mut RelyingParty,
+async fn sign_in_by(
+    rp: &mut RelyingParty<MemPins>,
     by: &Kp,
     pg: &cyphr::PrincipalGenesis,
 ) -> Result<coz::Thumbprint, Refusal> {
     let challenge = rp.challenge().expect("challenge");
-    rp.sign_in(&login_by(by, pg, &challenge)).map(|s| s.key)
+    rp.sign_in(&login_by(by, pg, &challenge))
+        .await
+        .map(|s| s.key)
 }
 
 /// A: genesis, then `member` embedded, then `frank` added by `alice`.
@@ -104,7 +111,10 @@ async fn a_key_the_embedded_principal_authorizes_signs_in() {
     let peers = [Peer::serving(&[(&a_pg, &line), (&b.pg, &b.line)])];
 
     let mut rp = refreshed(&peers, &a_pg, &alice).await;
-    assert_eq!(sign_in_by(&mut rp, &carol, &a_pg), Ok(carol.tmb.clone()));
+    assert_eq!(
+        sign_in_by(&mut rp, &carol, &a_pg).await,
+        Ok(carol.tmb.clone())
+    );
 }
 
 /// Pin (SPEC 17.2): a login by a key A itself holds still signs in, with B
@@ -118,7 +128,10 @@ async fn an_own_key_still_signs_in_beside_an_embedded_principal() {
     let peers = [Peer::serving(&[(&a_pg, &line), (&b.pg, &b.line)])];
 
     let mut rp = refreshed(&peers, &a_pg, &alice).await;
-    assert_eq!(sign_in_by(&mut rp, &frank, &a_pg), Ok(frank.tmb.clone()));
+    assert_eq!(
+        sign_in_by(&mut rp, &frank, &a_pg).await,
+        Ok(frank.tmb.clone())
+    );
 }
 
 /// Pin (SPEC 10.5, 17.2): a login by `carol` after B removed her is
@@ -133,7 +146,7 @@ async fn a_key_the_embedded_principal_removed_does_not_sign_in() {
     let peers = [Peer::serving(&[(&a_pg, &line), (&b.pg, &b.line)])];
 
     let mut rp = refreshed(&peers, &a_pg, &alice).await;
-    let result = sign_in_by(&mut rp, &carol, &a_pg);
+    let result = sign_in_by(&mut rp, &carol, &a_pg).await;
     assert!(
         matches!(
             result,

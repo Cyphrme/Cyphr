@@ -73,10 +73,11 @@ async fn restarted_login(g: &Kp, mirror: &GenesisMirror, store: &MemPins) -> Res
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         rig_clock,
+        store.clone(),
     );
-    rp.refresh(&[rig.as_peer()], store).await;
+    rp.refresh(&[rig.as_peer()]).await;
     let challenge = rp.challenge().expect("challenge");
-    rp.sign_in(&login_by(g, &challenge)).map(drop)
+    rp.sign_in(&login_by(g, &challenge)).await.map(drop)
 }
 
 /// Claim: a cutoff the first process noted through a pull still refuses the
@@ -109,8 +110,9 @@ async fn a_revoke_learned_by_a_pull_refuses_the_key_after_a_restart() {
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         rig_clock,
+        store.clone(),
     );
-    first.refresh(&[rig.as_peer()], &store).await;
+    first.refresh(&[rig.as_peer()]).await;
     assert_eq!(
         store.cutoff(&g.tmb).await.expect("reads"),
         Some(Cutoff(rig_clock())),

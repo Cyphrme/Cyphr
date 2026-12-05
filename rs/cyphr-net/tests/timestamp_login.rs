@@ -1,6 +1,7 @@
 //! SPEC 17.2 Option B at a relying party: a login signed with the
 //! signer's current `now` and no challenge, decided by a freshness window
-//! (`login::in_window`) and a replay cache that expires by the same window.
+//! (`login::in_window`) alone: neither a relying party nor a server keeps a
+//! record of one (SPEC 17.3).
 //! Challenge-response stays the default (nrd: "I think the more secure
 //! option should be the default.").
 //!
@@ -17,7 +18,7 @@ use std::time::Duration;
 use common::{Chain, GenesisMirror, Kp, kp};
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer, TIMESTAMP_WINDOW_SECS};
 use cyphr_net::{Anchor, Refusal, RelyingParty, RpConfig};
-use gossip::Rig;
+use gossip::{MemPins, Rig};
 
 const T0: i64 = 1_700_000_000;
 const AUDIENCE: &str = "rp.example";
@@ -45,7 +46,7 @@ fn config() -> RpConfig {
 }
 
 /// A relying party for `g`'s principal with a current view.
-async fn current(g: &Kp) -> RelyingParty {
+async fn current(g: &Kp) -> RelyingParty<MemPins> {
     let chain = Chain::new(g).await;
     let mirror = GenesisMirror::of(&chain);
     let mut rp = RelyingParty::new(
@@ -53,11 +54,12 @@ async fn current(g: &Kp) -> RelyingParty {
         Anchor::GenesisKey(g.domain_key(T0)),
         config(),
         clock,
+        MemPins::default(),
     );
     let rig = Rig::new("p1", &mirror).await;
     // Never before the date the peer was pinned at.
     rig.front.date(clock().max(gossip::rig_clock()));
-    rp.refresh(&[rig.as_peer()], &rig.pins).await;
+    rp.refresh(&[rig.as_peer()]).await;
     rp
 }
 
@@ -85,7 +87,7 @@ async fn a_timestamp_login_signs_in_exactly_within_the_window() {
     let w = TIMESTAMP_WINDOW_SECS;
     for skew in [-3_600, -w - 1, -w, -1, 0, 1, w - 1, w, w + 1, 3_600] {
         let request = timestamp_login(&g, AUDIENCE, clock() + skew).await;
-        let outcome = rp.sign_in(&request);
+        let outcome = rp.sign_in(&request).await;
         assert_eq!(
             outcome.is_ok(),
             skew.abs() <= w,
@@ -94,39 +96,46 @@ async fn a_timestamp_login_signs_in_exactly_within_the_window() {
     }
     for far in [i64::MIN, i64::MAX] {
         let request = timestamp_login(&g, AUDIENCE, far).await;
-        assert!(rp.sign_in(&request).is_err(), "now = {far}");
+        assert!(rp.sign_in(&request).await.is_err(), "now = {far}");
     }
 
     let wrong_audience = timestamp_login(&g, "other.example", clock()).await;
-    assert_eq!(rp.sign_in(&wrong_audience), Err(Refusal::AudienceMismatch));
+    assert_eq!(
+        rp.sign_in(&wrong_audience).await,
+        Err(Refusal::AudienceMismatch)
+    );
     let stranger = kp();
     let mut impostor = timestamp_login(&stranger, AUDIENCE, clock()).await;
     impostor.coz.pay["pg"] = g.pg().to_string().into();
-    assert!(rp.sign_in(&impostor).is_err(), "a key the chain lacks");
+    assert!(
+        rp.sign_in(&impostor).await.is_err(),
+        "a key the chain lacks"
+    );
 }
 
-/// Claim: a timestamp login is single use while it is fresh. The replayed
-/// request is refused inside the window, and still refused once the window
-/// has passed (its `now` is stale by then); a fresh request signs in.
+/// Claim: a timestamp login is refused once its window has passed, and a
+/// fresh one signs in. The window is the only protection against replay
+/// (SPEC 17.3), so the same signed bytes inside it are not refused.
 ///
-/// Turns red if the first login is refused, the same signed bytes sign in
-/// twice, or a replay is accepted after the clock moves on.
+/// Turns red if a login signs in past its window, or the first is refused.
 #[tokio::test]
-async fn a_timestamp_login_cannot_be_replayed() {
+async fn a_timestamp_login_is_refused_past_its_window() {
     let _clock = CLOCK_USERS.lock().await;
     CLOCK.store(T0 + 100, Ordering::SeqCst);
     let g = kp();
     let mut rp = current(&g).await;
     let request = timestamp_login(&g, AUDIENCE, clock()).await;
-    rp.sign_in(&request).expect("the first login signs in");
-    assert!(rp.sign_in(&request).is_err(), "replayed at once");
-
-    CLOCK.store(T0 + 100 + 30, Ordering::SeqCst);
-    assert!(rp.sign_in(&request).is_err(), "replayed inside the window");
+    rp.sign_in(&request)
+        .await
+        .expect("the first login signs in");
 
     CLOCK.store(T0 + 100 + TIMESTAMP_WINDOW_SECS + 1, Ordering::SeqCst);
-    assert!(rp.sign_in(&request).is_err(), "replayed past the window");
+    assert_eq!(
+        rp.sign_in(&request).await,
+        Err(Refusal::OutsideWindow),
+        "refused past the window"
+    );
 
     let fresh = timestamp_login(&g, AUDIENCE, clock()).await;
-    rp.sign_in(&fresh).expect("a fresh login signs in");
+    rp.sign_in(&fresh).await.expect("a fresh login signs in");
 }

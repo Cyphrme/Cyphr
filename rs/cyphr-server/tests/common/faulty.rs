@@ -272,6 +272,21 @@ impl<I: Indexer> Indexer for Faulty<I> {
         self.inner.actions(id)
     }
 
+    fn fork_records(
+        &self,
+        id: &PrincipalGenesis,
+    ) -> impl Future<Output = Result<Vec<cyphr_storage::blob::Blake3Hash>, IndexerError>> + Send
+    {
+        let down = self.down();
+        let ahead = self.inner.fork_records(id);
+        async move {
+            if down {
+                return Err(IndexerError::Backend("injected fault".into()));
+            }
+            ahead.await
+        }
+    }
+
     fn pin_of(
         &self,
         url: &str,
@@ -461,6 +476,22 @@ impl<I: IndexerWrite> IndexerWrite for Faulty<I> {
     ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
     {
         self.inner.keep_action(id, manifest, token)
+    }
+
+    fn keep_fork_record(
+        &self,
+        id: &PrincipalGenesis,
+        record: &cyphr_storage::blob::Blake3Hash,
+        t: &DeriveToken,
+    ) -> impl Future<Output = Result<(), IndexerError>> + Send {
+        let down = self.down();
+        let ahead = self.inner.keep_fork_record(id, record, t);
+        async move {
+            if down {
+                return Err(IndexerError::Backend("injected fault".into()));
+            }
+            ahead.await
+        }
     }
 
     fn keep_pin(

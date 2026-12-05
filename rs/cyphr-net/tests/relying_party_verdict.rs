@@ -259,12 +259,13 @@ fn restart_clock() -> i64 {
     RESTART_CLOCK.load(Ordering::SeqCst)
 }
 
-fn new_party(pg: &cyphr::PrincipalGenesis, genesis: &Kp) -> RelyingParty {
+fn new_party(pg: &cyphr::PrincipalGenesis, genesis: &Kp, store: MemPins) -> RelyingParty<MemPins> {
     RelyingParty::new(
         pg,
         Anchor::GenesisKey(genesis.domain_key(T0)),
         config(),
         restart_clock,
+        store,
     )
 }
 
@@ -283,8 +284,6 @@ async fn one_commit(g: &Kp, introduce: &Kp, now: i64) -> Line {
 /// End-to-end scenario: yes (two diverging real chains, a restart, a pull
 /// the rival peer does not answer).
 #[tokio::test]
-#[ignore = "RED(proved-fork-survives-restart): a rebuilt relying party over the same store holds \
-            no branches and signs in"]
 async fn a_proved_fork_survives_a_restart() {
     let (g, device, rival_key) = (kp(), kp(), kp());
     let pg = g.pg();
@@ -297,32 +296,71 @@ async fn a_proved_fork_survives_a_restart() {
     // remembers which principal each URL was pinned as.
     let honest = peer("honest", &honest_peer, restart_clock).await;
     let rival = peer("rival", &rival_peer, restart_clock).await;
-    let mut rp = new_party(&pg, &g);
-    let report = rp
-        .refresh(&[honest.as_peer(), rival.as_peer()], &store)
-        .await;
+    let mut rp = new_party(&pg, &g, store.clone());
+    let report = rp.refresh(&[honest.as_peer(), rival.as_peer()]).await;
     assert!(!report.forks.is_empty(), "the rival peer shows a fork");
     drop(rp);
 
-    let mut restarted = new_party(&pg, &g);
-    restarted
-        .refresh(&[honest.as_peer()], &store.restarted())
-        .await;
+    let mut restarted = new_party(&pg, &g, store.restarted());
+    restarted.refresh(&[honest.as_peer()]).await;
     let c = restarted.challenge().expect("challenge");
     assert_eq!(
-        restarted.sign_in(&login(&device, &pg, AUDIENCE, &c)),
+        restarted.sign_in(&login(&device, &pg, AUDIENCE, &c)).await,
         Err(Refusal::Forked),
         "the proved fork outlives the process that proved it"
     );
 
-    let mut fresh = new_party(&pg, &g);
-    fresh
-        .refresh(&[honest.as_peer()], &MemPins::default())
-        .await;
+    let mut fresh = new_party(&pg, &g, MemPins::default());
+    fresh.refresh(&[honest.as_peer()]).await;
     let c = fresh.challenge().expect("challenge");
     assert!(
-        fresh.sign_in(&login(&device, &pg, AUDIENCE, &c)).is_ok(),
+        fresh
+            .sign_in(&login(&device, &pg, AUDIENCE, &c))
+            .await
+            .is_ok(),
         "control: the evidence is in the store, so a fresh store has none"
+    );
+}
+
+/// Claim: a fork the relying party saw but could not write to the store is
+/// not forgotten when the next pull no longer serves it: the write is tried
+/// again, and until the store has it sign-in stays refused.
+///
+/// Turns red if a failed write lets the next refresh start from what the
+/// store holds, so the principal signs in on a view that lost the fork.
+#[tokio::test]
+async fn a_failed_fork_write_does_not_forget_the_fork() {
+    let (g, device, rival_key) = (kp(), kp(), kp());
+    let pg = g.pg();
+    let honest_peer = Mirror::of(one_commit(&g, &device, T0 + 50).await);
+    let rival_peer = Mirror::of(one_commit(&g, &rival_key, T0 + 60).await);
+    RESTART_CLOCK.store(T0 + 100, Ordering::SeqCst);
+
+    let store = MemPins::default();
+    let honest = peer("honest", &honest_peer, restart_clock).await;
+    let rival = peer("rival", &rival_peer, restart_clock).await;
+    let mut rp = new_party(&pg, &g, store.clone());
+    store.fail_fork_writes(true);
+    let report = rp.refresh(&[honest.as_peer(), rival.as_peer()]).await;
+    assert!(!report.forks.is_empty(), "the rival peer shows a fork");
+
+    store.fail_fork_writes(false);
+    rp.refresh(&[honest.as_peer()]).await;
+    let c = rp.challenge().expect("challenge");
+    assert_eq!(
+        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)).await,
+        Err(Refusal::Forked),
+        "the fork the store never got is still refused"
+    );
+    drop(rp);
+
+    let mut restarted = new_party(&pg, &g, store.restarted());
+    restarted.refresh(&[honest.as_peer()]).await;
+    let c = restarted.challenge().expect("challenge");
+    assert_eq!(
+        restarted.sign_in(&login(&device, &pg, AUDIENCE, &c)).await,
+        Err(Refusal::Forked),
+        "and the retried write reached the store"
     );
 }
 
@@ -343,28 +381,68 @@ async fn a_resolved_fork_is_not_raised_again_after_a_restart() {
     RESTART_CLOCK.store(T0 + 100, Ordering::SeqCst);
 
     let store = MemPins::default();
-    let mut rp = new_party(&pg, &g);
+    let mut rp = new_party(&pg, &g, store.clone());
     let tied = forked_peer(&pg, &standing, &abandoned, 2);
     let report = rp
-        .refresh(&[peer("p1", &tied, restart_clock).await.as_peer()], &store)
+        .refresh(&[peer("p1", &tied, restart_clock).await.as_peer()])
         .await;
     assert_eq!(report.forks.len(), 1, "the fork is proved");
     drop(rp);
 
     let settled = Mirror::of(resolved);
-    let mut restarted = new_party(&pg, &g);
+    let mut restarted = new_party(&pg, &g, store.restarted());
     restarted
-        .refresh(
-            &[peer("p2", &settled, restart_clock).await.as_peer()],
-            &store.restarted(),
-        )
+        .refresh(&[peer("p2", &settled, restart_clock).await.as_peer()])
         .await;
     let c = restarted.challenge().expect("challenge");
     assert!(
         restarted
             .sign_in(&login(&device, &pg, AUDIENCE, &c))
+            .await
             .is_ok(),
         "one branch is extended: the principal is Active again"
+    );
+}
+
+/// Claim (SPEC 15.8): a fork resolved against the relying party's own chain
+/// stays resolved across a restart. The record follows one peer onto the
+/// branch another peer's extended chain abandons; a relying party rebuilt
+/// over the same store and pulled from only the first peer still refuses the
+/// key only the abandoned branch added, as one that never restarted does.
+///
+/// Turns red if the rival's extension is not kept, so the restarted party
+/// reads the abandoned branch as the principal's and signs the thief in.
+#[tokio::test]
+async fn a_lost_branch_survives_a_restart() {
+    let (g, device, k2, thief, k4) = (kp(), kp(), kp(), kp(), kp());
+    let pg = g.pg();
+    let c1 = (&device, T0 + 50);
+    let abandoned = Mirror::of(grown(&g, &[c1, (&thief, T0 + 61)]).await);
+    let kept = Mirror::of(grown(&g, &[c1, (&k2, T0 + 60), (&k4, T0 + 70)]).await);
+    RESTART_CLOCK.store(T0 + 100, Ordering::SeqCst);
+
+    let store = MemPins::default();
+    let first = peer("first", &abandoned, restart_clock).await;
+    let second = peer("second", &kept, restart_clock).await;
+    let mut rp = new_party(&pg, &g, store.clone());
+    rp.refresh(&[first.as_peer()]).await;
+    let report = rp.refresh(&[second.as_peer()]).await;
+    assert_eq!(report.forks.len(), 1, "the extended chain shows the fork");
+    let c = rp.challenge().expect("challenge");
+    assert_eq!(
+        rp.sign_in(&login(&thief, &pg, AUDIENCE, &c)).await,
+        Err(Refusal::LostBranch),
+        "control: before the restart"
+    );
+    drop(rp);
+
+    let mut restarted = new_party(&pg, &g, store.restarted());
+    restarted.refresh(&[first.as_peer()]).await;
+    let c = restarted.challenge().expect("challenge");
+    assert_eq!(
+        restarted.sign_in(&login(&thief, &pg, AUDIENCE, &c)).await,
+        Err(Refusal::LostBranch),
+        "the abandoned branch's key is refused after the restart"
     );
 }
 
@@ -382,8 +460,6 @@ const RIVALS: usize = 17;
 ///
 /// Turns red if the overflow state is a process field a restart clears.
 #[tokio::test]
-#[ignore = "RED(overflow-refusal-survives-restart): a rebuilt relying party over the same store \
-            holds no overflow state and signs in"]
 async fn the_bounded_budget_refusal_survives_a_restart() {
     let (g, device) = (kp(), kp());
     let pg = g.pg();
@@ -401,23 +477,21 @@ async fn the_bounded_budget_refusal_survives_a_restart() {
         rigs.push(peer(&format!("rival-{i}"), m, restart_clock).await);
     }
     let peers: Vec<_> = rigs.iter().map(|r| r.as_peer()).collect();
-    let mut rp = new_party(&pg, &g);
-    rp.refresh(&peers, &store).await;
+    let mut rp = new_party(&pg, &g, store.clone());
+    rp.refresh(&peers).await;
     let c = rp.challenge().expect("challenge");
     assert_eq!(
-        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)),
+        rp.sign_in(&login(&device, &pg, AUDIENCE, &c)).await,
         Err(Refusal::Forked),
         "more rivals than the budget keeps: refused"
     );
     drop(rp);
 
-    let mut restarted = new_party(&pg, &g);
-    restarted
-        .refresh(&[rigs[0].as_peer()], &store.restarted())
-        .await;
+    let mut restarted = new_party(&pg, &g, store.restarted());
+    restarted.refresh(&[rigs[0].as_peer()]).await;
     let c = restarted.challenge().expect("challenge");
     assert_eq!(
-        restarted.sign_in(&login(&device, &pg, AUDIENCE, &c)),
+        restarted.sign_in(&login(&device, &pg, AUDIENCE, &c)).await,
         Err(Refusal::Forked),
         "the overflow refusal outlives the process"
     );
@@ -435,15 +509,19 @@ async fn verdict_of(names: &[&str], a: &Kp, b: &Kp) -> (Trust, Session) {
         Anchor::GenesisKey(a.domain_key(T0)),
         config(),
         restart_clock,
+        MemPins::default(),
     );
     let mut rigs = Vec::new();
     for name in names {
         rigs.push(peer(name, &mirror, restart_clock).await);
     }
     let peers: Vec<_> = rigs.iter().map(|r| r.as_peer()).collect();
-    rp.refresh(&peers, &MemPins::default()).await;
+    rp.refresh(&peers).await;
     let c = rp.challenge().expect("challenge");
-    let session = rp.sign_in(&login(b, &pg, AUDIENCE, &c)).expect("signed in");
+    let session = rp
+        .sign_in(&login(b, &pg, AUDIENCE, &c))
+        .await
+        .expect("signed in");
     let trust = rp.check_session(&session.token).expect("session stands");
     (trust, session)
 }

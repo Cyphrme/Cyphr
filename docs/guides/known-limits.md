@@ -65,14 +65,17 @@ A revoke stops a key from now on. It does not reach back.
   the cutoff for good. Run NTP on every server and verifier.
 - **A timestamp login can be replayed inside its window.** A login that
   names no challenge (`cyphr login --timestamp`) is accepted if its `now`
-  is within 60 seconds of the receiving clock. `cyphr-server` keeps no
-  record of such logins, so anyone who captures one can present it again
-  until the window closes. A relying party built on
-  `cyphr_net::RelyingParty` remembers the timestamp logins it accepted, but
-  only in memory: a second relying party for the same audience, or a
-  restart inside the window, accepts the same login once more. A login
-  that answers a challenge is single-use and is the default. Prefer
-  challenge-response wherever replay matters.
+  is within 60 seconds of the receiving clock. Neither `cyphr-server` nor
+  a relying party built on `cyphr_net::RelyingParty` keeps a record of such
+  logins, so anyone who captures one can present it again until the window
+  closes. A login that answers a challenge is single-use and is the
+  default: the challenge is spent in the verifier's store, so the spend
+  survives a restart. Prefer challenge-response wherever replay matters.
+- **A party that rewrites its own store can forget a fork.** A fork is
+  evident only when there is data from both sides. A relying party keeps
+  the evidence it saw in its store so an honest restart does not lose it;
+  whoever can rewrite that store can erase it, and the fork is seen again
+  only when a peer serves both sides.
 - **Data actions are judged at their own `now`.** An action counts if its
   signer was authorized at the action's `now` in the key history (SPEC
   6.2, 6.5). A key that can remove another key K2 dates the removal, so

@@ -122,4 +122,24 @@ where
             .await
             .map_err(fault)
     }
+
+    async fn forks(&self, pg: &PrincipalGenesis) -> Result<Vec<Vec<u8>>, PinError> {
+        self.engine.fork_items(pg).await.map_err(fault)
+    }
+
+    async fn note_fork(&self, pg: &PrincipalGenesis, item: &[u8]) -> Result<(), PinError> {
+        self.engine.note_fork_item(pg, item).await.map_err(fault)
+    }
+
+    async fn fork_overflowed(&self, pg: &PrincipalGenesis) -> Result<bool, PinError> {
+        self.engine.fork_overflowed(pg).await.map_err(fault)
+    }
+
+    async fn note_fork_overflow(&self, pg: &PrincipalGenesis) -> Result<(), PinError> {
+        self.engine.note_fork_overflow(pg).await.map_err(fault)
+    }
+
+    async fn spend_challenge(&self, nonce: &str, _until: i64) -> Result<bool, PinError> {
+        self.engine.spend_challenge(nonce).await.map_err(fault)
+    }
 }

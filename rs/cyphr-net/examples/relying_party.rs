@@ -34,6 +34,11 @@ struct DemoStore {
     at: std::sync::Mutex<std::collections::BTreeMap<cyphr::PrincipalGenesis, Pinned>>,
     deaths: std::sync::Mutex<std::collections::BTreeMap<String, Cutoff>>,
     proofs: std::sync::Mutex<std::collections::BTreeMap<cyphr::PrincipalGenesis, Vec<Resync>>>,
+    forks: std::sync::Mutex<
+        std::collections::BTreeMap<cyphr::PrincipalGenesis, std::collections::BTreeSet<Vec<u8>>>,
+    >,
+    overflows: std::sync::Mutex<std::collections::BTreeSet<cyphr::PrincipalGenesis>>,
+    spent: std::sync::Mutex<std::collections::BTreeMap<String, i64>>,
 }
 
 fn held<T>(lock: &std::sync::Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, PinError> {
@@ -108,6 +113,38 @@ impl VerifierStore for DemoStore {
             kept.push(proof.clone());
         }
         Ok(())
+    }
+
+    async fn forks(&self, pg: &cyphr::PrincipalGenesis) -> Result<Vec<Vec<u8>>, PinError> {
+        Ok(held(&self.forks)?
+            .get(pg)
+            .map_or_else(Vec::new, |items| items.iter().cloned().collect()))
+    }
+
+    async fn note_fork(&self, pg: &cyphr::PrincipalGenesis, item: &[u8]) -> Result<(), PinError> {
+        held(&self.forks)?
+            .entry(pg.clone())
+            .or_default()
+            .insert(item.to_vec());
+        Ok(())
+    }
+
+    async fn fork_overflowed(&self, pg: &cyphr::PrincipalGenesis) -> Result<bool, PinError> {
+        Ok(held(&self.overflows)?.contains(pg))
+    }
+
+    async fn note_fork_overflow(&self, pg: &cyphr::PrincipalGenesis) -> Result<(), PinError> {
+        held(&self.overflows)?.insert(pg.clone());
+        Ok(())
+    }
+
+    async fn spend_challenge(&self, nonce: &str, until: i64) -> Result<bool, PinError> {
+        let mut spent = held(&self.spent)?;
+        if spent.contains_key(nonce) {
+            return Ok(false);
+        }
+        spent.insert(nonce.to_owned(), until);
+        Ok(true)
     }
 }
 
@@ -195,18 +232,25 @@ async fn run(server: &str, audience: &str) -> Result<(), String> {
         refresh_interval: Duration::from_secs(10),
         session_ttl: Duration::from_secs(cyphr_net::login::DEFAULT_SESSION_TTL_SECS.unsigned_abs()),
     };
-    let mut rp = RelyingParty::new(&pg, Anchor::GenesisKey(genesis), config, system_clock);
-    let pins = DemoStore::default();
-    let peer = pin(&PeerAddr(server.to_owned()), &http, &pins, system_clock)
-        .await
-        .map_err(|e| format!("pin: {e}"))?;
-    rp.refresh(
-        &[PinnedPeer {
-            peer: &peer,
-            connector: &http,
-        }],
-        &pins,
+    let mut rp = RelyingParty::new(
+        &pg,
+        Anchor::GenesisKey(genesis),
+        config,
+        system_clock,
+        DemoStore::default(),
+    );
+    let peer = pin(
+        &PeerAddr(server.to_owned()),
+        &http,
+        rp.store(),
+        system_clock,
     )
+    .await
+    .map_err(|e| format!("pin: {e}"))?;
+    rp.refresh(&[PinnedPeer {
+        peer: &peer,
+        connector: &http,
+    }])
     .await;
 
     let challenge = rp.challenge().map_err(|e| e.to_string())?;
@@ -214,7 +258,7 @@ async fn run(server: &str, audience: &str) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
 
-    let session = rp.sign_in(&login).map_err(|r| r.to_string())?;
+    let session = rp.sign_in(&login).await.map_err(|r| r.to_string())?;
     let trust = rp
         .check_session(&session.token)
         .map_err(|r| r.to_string())?;

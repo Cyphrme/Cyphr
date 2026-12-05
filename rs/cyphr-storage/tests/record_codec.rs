@@ -1,7 +1,7 @@
 //! One encode and one decode per record kind. The engine writes
-//! seven kinds of record into the blob store beside the wire blobs
-//! (commit, branch and action manifests; revoke, resync, pin and position
-//! records). For each kind: the decode of an encode is the value, and the
+//! eight kinds of record into the blob store beside the wire blobs
+//! (commit, branch and action manifests; revoke, resync, pin, position
+//! and fork records). For each kind: the decode of an encode is the value, and the
 //! blob of one kind is refused by every other kind's decoder.
 //!
 //! The blobs under test are the ones a real engine writes (a scenario
@@ -107,6 +107,8 @@ async fn one_of_each() -> BTreeMap<usize, Vec<u8>> {
     e.advance_position("https://peer.example", None, &held, b"evidence")
         .await
         .expect("a verifier's position");
+    // A fork record: one evidence item a verifier kept.
+    e.note_fork_item(&rig.id, b"{}").await.expect("a fork item");
     // A branch manifest: a rival to the third commit, kept as evidence.
     // Last, since a principal in Error takes no further action.
     let rival = rig.line(1, 1, NOW + 100).await;
@@ -129,7 +131,7 @@ async fn one_of_each() -> BTreeMap<usize, Vec<u8>> {
     by_kind
 }
 
-/// The harness holds one blob of each of the seven kinds, so the two
+/// The harness holds one blob of each of the eight kinds, so the two
 /// properties below range over all of them.
 #[tokio::test]
 async fn the_scenario_writes_every_record_kind() {
@@ -145,7 +147,7 @@ async fn the_scenario_writes_every_record_kind() {
             .map(|(_, k)| k)
             .collect::<Vec<_>>()
     );
-    assert_eq!(RecordKind::ALL.len(), 7);
+    assert_eq!(RecordKind::ALL.len(), 8);
 }
 
 /// Decode of encode is the value, and encode of decode is the stored
