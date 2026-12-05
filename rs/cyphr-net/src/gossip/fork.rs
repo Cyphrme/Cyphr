@@ -626,4 +626,4 @@ pub(crate) async fn reload(record: &Record, stored: &[Vec<u8>]) -> Kept {
 }
 
 #[cfg(test)]
-mod rival_walk;
+mod tests;
