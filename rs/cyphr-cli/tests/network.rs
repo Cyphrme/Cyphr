@@ -1033,7 +1033,7 @@ fn login_signs_in_to_a_server_by_timestamp_and_by_challenge() {
     );
     assert_eq!(
         token["pay"]["ltmb"],
-        common::tmb(&id),
+        id.as_str(),
         "and the key that signed"
     );
     assert_eq!(
