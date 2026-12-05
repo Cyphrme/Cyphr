@@ -4,8 +4,6 @@
 //! the wire: cozies are verified and applied on A through the public
 //! commit API, with a fake [`TipSource`] standing in for retrieval.
 
-use std::collections::VecDeque;
-
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Key, Principal, Tip, TipSource, Tracking};
@@ -87,25 +85,37 @@ async fn adds(p: &mut Principal, by: &Kp, new: &Kp, now: i64) -> cyphr::error::R
     .await
 }
 
-/// A fake source handing out queued tips, one per request, and counting
-/// the requests: a walk that does not stop shows as a count that grows.
-#[derive(Default)]
-struct Fake {
-    tips: VecDeque<Tip>,
+/// A fake source answering each request with the held tip that names the
+/// member, and counting the requests: a walk that does not stop shows as a
+/// count that grows. Keyed by member, so a resolver may ask for any depth
+/// in any order.
+struct Tips {
+    tips: Vec<Tip>,
     asked: usize,
 }
 
-impl TipSource for Fake {
-    async fn tip(&mut self, _member: &str) -> Option<Tip> {
-        self.asked += 1;
-        self.tips.pop_front()
+impl Tips {
+    fn of(tips: &[&Tip]) -> Self {
+        Self {
+            tips: tips.iter().map(|t| (*t).clone()).collect(),
+            asked: 0,
+        }
     }
 }
 
-async fn follow(p: &mut Principal, tip: Tip) {
-    let mut src = Fake::default();
-    src.tips.push_back(tip);
+impl TipSource for Tips {
+    async fn tip(&mut self, member: &str) -> Option<Tip> {
+        self.asked += 1;
+        let id: cyphr::state::TaggedDigest = member.parse().ok()?;
+        self.tips.iter().find(|t| t.names(&id)).cloned()
+    }
+}
+
+/// `p` follows its members from the tips given; returns the requests made.
+async fn follow(p: &mut Principal, tips: &[&Tip]) -> usize {
+    let mut src = Tips::of(tips);
     p.follow_embedded(&mut src).await;
+    src.asked
 }
 
 async fn principal(first: &Kp, others: &[&Kp]) -> Principal {
@@ -154,11 +164,11 @@ async fn chain(c_hop: impl FnOnce(&Principal) -> Tracking) -> Chain {
     let following = matches!(tracking, Tracking::Follow);
     embed(&mut b, &bob, &c, tracking, T + 1).await;
     if following {
-        follow(&mut b, Tip::new(&c, T + 5)).await;
+        follow(&mut b, &[&Tip::new(&c, T + 5)]).await;
     }
     let mut a = principal(&alice, &[]).await;
     embed(&mut a, &alice, &b, Tracking::Follow, T + 2).await;
-    follow(&mut a, Tip::new(&b, T + 6)).await;
+    follow(&mut a, &[&Tip::new(&b, T + 6), &Tip::new(&c, T + 5)]).await;
     Chain {
         a,
         b,
@@ -229,8 +239,9 @@ async fn a_key_c_removed_cannot_newly_sign_for_a() {
     )
     .await
     .expect("C deletes dan");
-    follow(&mut b, Tip::new(&c, T + 25)).await;
-    follow(&mut a, Tip::new(&b, T + 26)).await;
+    let c_now = Tip::new(&c, T + 25);
+    follow(&mut b, &[&c_now]).await;
+    follow(&mut a, &[&Tip::new(&b, T + 26), &c_now]).await;
 
     let refused = adds(&mut a, &dan, &pool_key("golden"), T + 30).await;
     assert!(
@@ -295,8 +306,9 @@ async fn an_errored_c_refuses_only_what_passes_through_it() {
         dan,
         ..
     } = chain(|_| Tracking::Follow).await;
-    follow(&mut b, Tip::new(&c, T + 8).in_error()).await;
-    follow(&mut a, Tip::new(&b, T + 9)).await;
+    let errored = Tip::new(&c, T + 8).in_error();
+    follow(&mut b, &[&errored]).await;
+    follow(&mut a, &[&Tip::new(&b, T + 9), &errored]).await;
 
     adds(&mut a, &alice, &pool_key("key_b"), T + 10)
         .await
@@ -326,13 +338,13 @@ async fn a_two_cycle_terminates_and_refuses_nothing() {
     let mut b = principal(&bob, &[&carol]).await;
     embed(&mut a, &alice, &b, Tracking::Follow, T + 1).await;
     embed(&mut b, &bob, &a, Tracking::Follow, T + 2).await;
-    let mut src = Fake::default();
-    src.tips.push_back(Tip::new(&b, T + 5));
-    a.follow_embedded(&mut src).await;
-    let mut back = Fake::default();
-    back.tips.push_back(Tip::new(&a, T + 6));
-    b.follow_embedded(&mut back).await;
-    assert_eq!((src.asked, back.asked), (1, 1), "one request per member");
+    let (tip_a, tip_b) = (Tip::new(&a, T + 6), Tip::new(&b, T + 5));
+    let forward = follow(&mut a, &[&tip_b, &tip_a]).await;
+    let back = follow(&mut b, &[&tip_a, &tip_b]).await;
+    assert!(
+        forward <= 2 && back <= 2,
+        "the walk stops at the point of cycle: {forward} and {back} requests"
+    );
 
     for (by, now) in [(&alice, T + 10), (&bob, T + 11), (&carol, T + 12)] {
         let key =
@@ -343,5 +355,317 @@ async fn a_two_cycle_terminates_and_refuses_nothing() {
             "every key of A and B signs: {granted:?}"
         );
     }
-    assert_eq!(src.asked, 1, "signing asks for no more tips");
+}
+
+/// A signing key made for the test, not from the pool.
+fn fresh() -> Kp {
+    let pair = coz::Alg::Ed25519.generate_keypair();
+    let tmb = pair
+        .alg
+        .compute_thumbprint(&pair.pub_bytes)
+        .expect("ed25519 thumbprint");
+    Kp {
+        alg: pair.alg.name().to_string(),
+        pubb: pair.pub_bytes,
+        prv: pair.prv_bytes,
+        tmb,
+    }
+}
+
+/// Pin for SPEC 10.5 ("acceptance wins"): A embeds B, whose C is errored,
+/// and embeds C directly with a healthy view. `dan` signs for A through the
+/// direct path; the errored path through B takes nothing away.
+///
+/// Green today because the direct path is one level. Turns red if depth
+/// lets a refusal through B override the grant through the direct member.
+#[tokio::test]
+async fn a_refusing_path_never_removes_a_grant_another_path_makes() {
+    let Chain {
+        mut a,
+        mut b,
+        c,
+        alice,
+        dan,
+        ..
+    } = chain(|_| Tracking::Follow).await;
+    embed(&mut a, &alice, &c, Tracking::Follow, T + 3).await;
+    let errored = Tip::new(&c, T + 8).in_error();
+    follow(&mut b, &[&errored]).await;
+    let healthy = Tip::new(&c, T + 9);
+    // The source answers each request in turn; the direct member gets the
+    // healthy tip, whatever the walk through B asks for.
+    follow(&mut a, &[&Tip::new(&b, T + 9), &healthy]).await;
+
+    let granted = adds(&mut a, &dan, &pool_key("key_a"), T + 12).await;
+    assert!(
+        matches!(granted, Ok(())),
+        "the direct path grants dan: {granted:?}"
+    );
+}
+
+/// Backs SPEC 10.3 ("stops recursion at the point of cycle") for a
+/// three-cycle: A embeds B, B embeds C, C embeds A. The walk stops at the
+/// back-edge, and every key of the three signs for A, once, through the
+/// path on which it first appears.
+///
+/// Turns red because keys of C are `UnknownKey` on A (one level only).
+/// A count of requests that grows past the members shows a walk that does
+/// not stop.
+#[tokio::test]
+#[ignore = "RED(embedding-is-transitive): C's keys are unknown on A, since the second hop does not \
+            exist"]
+async fn a_three_cycle_terminates_and_every_key_signs_once() {
+    let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
+    let (eve, dan) = (pool_key("eve_ed25519"), pool_key("diana_es384"));
+    let mut a = principal(&alice, &[]).await;
+    let mut b = principal(&bob, &[&carol]).await;
+    let mut c = principal(&eve, &[&dan]).await;
+    embed(&mut a, &alice, &b, Tracking::Follow, T + 1).await;
+    embed(&mut b, &bob, &c, Tracking::Follow, T + 2).await;
+    embed(&mut c, &eve, &a, Tracking::Follow, T + 3).await;
+    for round in 0..3 {
+        let (ta, tb, tc) = (
+            Tip::new(&a, T + 5 + round),
+            Tip::new(&b, T + 5 + round),
+            Tip::new(&c, T + 5 + round),
+        );
+        let asked = [
+            follow(&mut c, &[&ta, &tb, &tc]).await,
+            follow(&mut b, &[&ta, &tb, &tc]).await,
+            follow(&mut a, &[&ta, &tb, &tc]).await,
+        ];
+        assert!(
+            asked.iter().all(|n| *n <= 4),
+            "the walk stops at the point of cycle: {asked:?} requests"
+        );
+    }
+
+    let news = [
+        pool_key("key_a"),
+        pool_key("key_b"),
+        pool_key("golden"),
+        fresh(),
+        fresh(),
+    ];
+    for (i, (by, who)) in [
+        (&alice, "alice"),
+        (&bob, "bob"),
+        (&carol, "carol"),
+        (&eve, "eve"),
+        (&dan, "dan"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let granted = adds(
+            &mut a,
+            by,
+            &news[i],
+            T + 20 + i64::try_from(i).expect("small"),
+        )
+        .await;
+        assert!(
+            matches!(granted, Ok(())),
+            "{who} signs for A in a three-cycle: {granted:?}"
+        );
+    }
+}
+
+/// A chain of `hops` principals under A, each embedding the next, every
+/// hop followed. Returns A and the key of the deepest principal.
+async fn ladder(hops: usize) -> (Principal, Kp) {
+    let keys: Vec<Kp> = (0..=hops).map(|_| fresh()).collect();
+    let mut tips: Vec<Tip> = Vec::new();
+    let mut below: Option<Principal> = None;
+    for (i, key) in keys.iter().enumerate().rev() {
+        let mut p = principal(key, &[]).await;
+        if let Some(child) = &below {
+            embed(&mut p, key, child, Tracking::Follow, T + 1).await;
+            follow(&mut p, &tips.iter().collect::<Vec<_>>()).await;
+        }
+        tips.push(Tip::new(&p, T + 2 + i64::try_from(i).expect("small")));
+        below = Some(p);
+    }
+    let deepest = keys.into_iter().next_back().expect("a key");
+    (below.expect("A"), deepest)
+}
+
+/// Backs the depth bound (the engine's `EMBED_DEPTH` of 16, kept): a key
+/// 15 hops below A signs for A, and one 18 hops below does not. The edge
+/// itself is left to the implementer: whether 16 hops grants is an
+/// off-by-one the spec does not state.
+///
+/// Turns red at the first assertion: no depth past one is resolved.
+#[tokio::test]
+#[ignore = "RED(embedding-is-transitive): only one level resolves, so a key 15 hops down is \
+            UnknownKey"]
+async fn the_depth_bound_grants_inside_and_refuses_outside() {
+    let (mut inside, deep) = ladder(15).await;
+    let granted = adds(&mut inside, &deep, &fresh(), T + 100).await;
+    assert!(
+        matches!(granted, Ok(())),
+        "a key 15 hops down signs for A: {granted:?}"
+    );
+
+    let (mut outside, too_deep) = ladder(18).await;
+    let refused = adds(&mut outside, &too_deep, &fresh(), T + 100).await;
+    assert!(
+        matches!(refused, Err(Error::UnknownKey)),
+        "a key 18 hops down grants nothing: {refused:?}"
+    );
+}
+
+mod oracle {
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    use super::*;
+
+    /// A random embedding graph: node 0 is A. `emb[i][j]` means `i`
+    /// embeds `j`; `removed[i]` means `i` deleted its second key;
+    /// `errored[i]` marks `i` in Error (ignored for A).
+    #[derive(Debug, Clone)]
+    struct Graph {
+        n: usize,
+        emb: Vec<Vec<bool>>,
+        removed: Vec<bool>,
+        errored: Vec<bool>,
+    }
+
+    fn graphs() -> impl Strategy<Value = Graph> {
+        (1usize..=5).prop_flat_map(|n| {
+            (
+                proptest::collection::vec(proptest::collection::vec(any::<bool>(), n), n),
+                proptest::collection::vec(any::<bool>(), n),
+                proptest::collection::vec(any::<bool>(), n),
+            )
+                .prop_map(move |(emb, removed, errored)| Graph {
+                    n,
+                    emb,
+                    removed,
+                    errored,
+                })
+        })
+    }
+
+    /// A direct reading of the rule: `key` of principal `owner` (`which`
+    /// 0 is its genesis key, 1 its second key) signs for `i` if it is an
+    /// active key of `i`, or some member of `i` not on the path grants it
+    /// under that member's own state. A member in Error grants nothing,
+    /// nor anything below it.
+    fn grants(g: &Graph, i: usize, owner: usize, which: usize, path: &[usize]) -> bool {
+        let own = owner == i && (which == 0 || !g.removed[i]);
+        let reached = i == 0 || !g.errored[i];
+        if reached && own {
+            return true;
+        }
+        let mut below = path.to_vec();
+        below.push(i);
+        (0..g.n).any(|j| {
+            i != j
+                && g.emb[i][j]
+                && !below.contains(&j)
+                && !g.errored[j]
+                && grants(g, j, owner, which, &below)
+        })
+    }
+
+    async fn verdicts(g: &Graph) -> Vec<(usize, usize, bool, bool)> {
+        let keys: Vec<(Kp, Kp)> = (0..g.n).map(|_| (fresh(), fresh())).collect();
+        let mut ps: Vec<Principal> = Vec::new();
+        for (first, second) in &keys {
+            ps.push(principal(first, &[second]).await);
+        }
+        let named: Vec<String> = ps.iter().map(|p| p.pr_tagged().expect("PR")).collect();
+        for i in 0..g.n {
+            for j in 0..g.n {
+                if i != j && g.emb[i][j] {
+                    let by = &keys[i].0;
+                    let parts = sign(by, "AT/KT/nonce/create", &named[j], T + 1);
+                    commit(&mut ps[i], by, parts, None, T + 1)
+                        .await
+                        .expect("embeds");
+                    ps[i]
+                        .reveal_embedded(&named[j], Tracking::Follow)
+                        .expect("reveals");
+                }
+            }
+            if g.removed[i] {
+                let by = &keys[i].0;
+                let parts = sign(by, "key/delete", &tmb_id(&keys[i].1), T + 2);
+                commit(&mut ps[i], by, parts, None, T + 2)
+                    .await
+                    .expect("deletes");
+            }
+        }
+        for round in 0..g.n {
+            let tips: Vec<Tip> = ps
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let tip = Tip::new(p, T + 5 + i64::try_from(round).expect("small"));
+                    if g.errored[i] { tip.in_error() } else { tip }
+                })
+                .collect();
+            let all: Vec<&Tip> = tips.iter().collect();
+            for p in &mut ps {
+                follow(p, &all).await;
+            }
+        }
+        let mut a = ps.swap_remove(0);
+        let mut out = Vec::new();
+        for (owner, (first, second)) in keys.iter().enumerate() {
+            for (which, key) in [first, second].into_iter().enumerate() {
+                let new = fresh();
+                let (pay, sig, czd) = sign(key, "key/create", &tmb_id(&new), T + 50);
+                let mut scope = a.begin_commit();
+                let got = scope
+                    .verify_and_apply(&pay, &sig, czd, Some(key_of(&new)))
+                    .is_ok();
+                drop(scope);
+                out.push((owner, which, got, grants(g, 0, owner, which, &[])));
+            }
+        }
+        out
+    }
+
+    /// Backs SPEC 10.3, 10.5 and 10.7 over random graphs of one to five
+    /// principals, with cycles, removals and Error marks: the core's
+    /// verdict for every key of every principal equals a direct reading of
+    /// the rule with back-edges cut. A fixed seed makes the cases the same
+    /// on every run. 24 cases at about a tenth of a second each.
+    ///
+    /// Turns red because a key two or more hops below A is refused by the
+    /// core and granted by the rule.
+    #[test]
+    #[ignore = "RED(embedding-is-transitive): the core grants one level, the rule grants every \
+                level"]
+    fn the_core_agrees_with_the_rule_over_random_graphs() {
+        let config = Config {
+            cases: 24,
+            max_shrink_iters: 32,
+            failure_persistence: None,
+            ..Config::default()
+        };
+        let mut runner =
+            TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let result = runner.run(&graphs(), |g| {
+            let seen = runtime.block_on(verdicts(&g));
+            for (owner, which, core, rule) in seen {
+                prop_assert_eq!(
+                    core,
+                    rule,
+                    "key {} of principal {} in {:?}",
+                    which,
+                    owner,
+                    g
+                );
+            }
+            Ok(())
+        });
+        assert!(result.is_ok(), "{result:?}");
+    }
 }
