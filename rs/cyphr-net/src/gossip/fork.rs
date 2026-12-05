@@ -169,6 +169,7 @@ pub(super) fn held_commit(
     pre: Option<String>,
     pr: String,
     bundle: &WireBundle,
+    state: &cyphr::PrincipalState,
 ) -> HeldCommit {
     HeldCommit {
         sequence: sequence as u64,
@@ -177,10 +178,9 @@ pub(super) fn held_commit(
         pr,
         signed: signers(bundle),
         introduced: introduced(bundle),
-        // Not read: the core does not report whether a bundle's signer was
-        // authorized through an embedded principal, so a commit the engine
-        // marks `via_embedded` is read here as extending.
-        via_embedded: false,
+        via_embedded: bundle
+            .decode()
+            .is_ok_and(|b| cyphr::replay::via_embedded(state, &b)),
     }
 }
 
@@ -311,7 +311,14 @@ pub(super) async fn locate_fork<C: Connector>(
     // The item named the record's commit `a` and the peer's `b`.
     let [_, id] = proof.0.commits.clone();
     let [_, pr] = proof.0.prs.clone();
-    branches.push(held_commit(height, id, proof.0.pre.clone(), pr, &proof.1));
+    branches.push(held_commit(
+        height,
+        id,
+        proof.0.pre.clone(),
+        pr,
+        &proof.1,
+        record.principal()?.state(),
+    ));
     Some(ForkFinding {
         height,
         pre: proof.0.pre,
@@ -389,8 +396,14 @@ pub(super) async fn evidence<C: Connector>(
     for (proof, rival) in set.forks {
         let height = usize::try_from(proof.height).unwrap_or(usize::MAX);
         if let Some((id, pr)) = proof.rival(&chain_ids) {
-            sink.branches
-                .push(held_commit(height, id, proof.pre.clone(), pr, &rival));
+            sink.branches.push(held_commit(
+                height,
+                id,
+                proof.pre.clone(),
+                pr,
+                &rival,
+                held.principal.state(),
+            ));
         }
         forks.push(ForkFinding {
             height,
@@ -401,8 +414,14 @@ pub(super) async fn evidence<C: Connector>(
     }
     for e in set.extensions {
         let height = usize::try_from(e.height).unwrap_or(usize::MAX);
-        sink.branches
-            .push(held_commit(height, e.id, Some(e.pre), e.pr, &e.bundle));
+        sink.branches.push(held_commit(
+            height,
+            e.id,
+            Some(e.pre),
+            e.pr,
+            &e.bundle,
+            held.principal.state(),
+        ));
         sink.extensions.push(e.bundle);
     }
     outcome.rejected_evidence.extend(set.rejected);

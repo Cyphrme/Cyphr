@@ -713,6 +713,9 @@ impl Held {
                     .and_then(|e| e.bundle.as_ref().ok());
                 let signed = bundle.map_or_else(Vec::new, signers);
                 let introduced = bundle.map_or_else(Vec::new, introduced);
+                let via_embedded = bundle
+                    .and_then(|b| b.decode().ok())
+                    .is_some_and(|b| cyphr::replay::via_embedded(self.principal.state(), &b));
                 out.push(HeldCommit {
                     sequence: index as u64,
                     id,
@@ -720,7 +723,7 @@ impl Held {
                     pr,
                     signed,
                     introduced,
-                    via_embedded: false,
+                    via_embedded,
                 });
             }
             below = pr;

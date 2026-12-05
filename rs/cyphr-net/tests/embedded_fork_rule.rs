@@ -1,0 +1,61 @@
+//! A relying party reads a commit signed through an embedded principal as
+//! the engine does: it never extends a branch at a fork (SPEC 15.8, Rule F,
+//! fail closed). A holds `{alice}` and embeds B (keys `bob`, `carol`); a
+//! rival to A's second commit contests it, and A's next commit is signed
+//! by `carol` through B, or by `alice` herself.
+
+mod common;
+#[path = "common/embedded.rs"]
+mod embedded;
+#[path = "common/gossip.rs"]
+mod gossip;
+
+use common::*;
+use cyphr::Tracking;
+use cyphr::fork::{Consensus, Held, assessment};
+use embedded::*;
+
+/// The record's commits for A, then a rival to A's embedding commit that
+/// nothing extends, read through the fork rule.
+async fn verdict_with(extender_is_carol: bool) -> (bool, Consensus) {
+    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let b = b_of(&bob, &carol).await;
+    let member = b.genesis_pr();
+    let (mut a, mut line, a_pg) = a_embedding(&alice, &member).await;
+    a.reveal_embedded(&member, Tracking::Pin(Box::new(b.pin(T0 + 15))))
+        .expect("reveal B");
+    let by = if extender_is_carol { &carol } else { &alice };
+    add_key(&mut a, &mut line, by, &dave, T0 + 20)
+        .await
+        .expect("the extension");
+
+    let peers = [Peer::serving(&[(&a_pg, &line), (&b.pg, &b.line)])];
+    let (record, ..) = pull_a_located(&peers, &a_pg, &alice).await;
+    let mut held = record.commits_from(0);
+    assert_eq!(held.len(), 3, "genesis, the embedding, the extension");
+    let via = held[2].via_embedded;
+    let rival = Held {
+        sequence: 1,
+        id: "rival".to_owned(),
+        pre: held[1].pre.clone(),
+        pr: "rival-pr".to_owned(),
+        signed: vec![alice.tmb.to_b64()],
+        introduced: Vec::new(),
+        via_embedded: false,
+    };
+    held.push(rival);
+    (via, assessment(&held, &[]).consensus)
+}
+
+/// Claim: a commit by an embedded key is marked and does not extend, so the
+/// rival's contest with it stands in Error; one by A's own key extends, so
+/// the rival is abandoned.
+///
+/// Turns red if the record leaves the mark unset: the embedded extension
+/// then settles the contest and the relying party reads Active where the
+/// engine reads Error.
+#[tokio::test]
+async fn an_embedded_signed_commit_does_not_extend_at_a_fork() {
+    assert_eq!(verdict_with(true).await, (true, Consensus::Error));
+    assert_eq!(verdict_with(false).await, (false, Consensus::Active));
+}
