@@ -1031,11 +1031,7 @@ fn login_signs_in_to_a_server_by_timestamp_and_by_challenge() {
         id.as_str(),
         "the token names the principal"
     );
-    assert_eq!(
-        token["pay"]["ltmb"],
-        common::tmb(&id),
-        "and the key that signed"
-    );
+    assert_eq!(token["pay"]["ltmb"], id.as_str(), "and the key that signed");
     assert_eq!(
         answer["audience"], "svc.example",
         "the output names its audience"

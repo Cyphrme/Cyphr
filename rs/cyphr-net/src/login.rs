@@ -71,9 +71,34 @@ pub mod field {
     pub const CHALLENGE: &str = "challenge";
     /// The nonce, in a challenge.
     pub const NONCE: &str = "nonce";
-    /// The Noise handshake hash (b64ut) of the channel a login is sent
+    /// The Noise handshake hash (`BLAKE2s:<b64ut>`) of the channel a login is sent
     /// over, signed so the login names its channel.
     pub const CHANNEL: &str = "h";
+}
+
+/// The label of the Noise suite's hash (`Noise_NN_25519_ChaChaPoly_BLAKE2s`),
+/// the one spelling of a handshake hash carried as text.
+const HANDSHAKE_HASH_LABEL: &str = "BLAKE2s";
+
+/// The text form of a handshake hash, `BLAKE2s:<b64ut>`; the one place it
+/// is built.
+#[must_use]
+pub fn label_handshake_hash(hash: &[u8]) -> String {
+    format!(
+        "{HANDSHAKE_HASH_LABEL}:{}",
+        Base64UrlUnpadded::encode_string(hash)
+    )
+}
+
+/// Read a handshake hash from its `BLAKE2s:<b64ut>` text; `None` for a bare
+/// digest, another label, a non-canonical tail or a length other than 32.
+/// The one place it is parsed.
+#[must_use]
+pub fn parse_handshake_hash(text: &str) -> Option<Vec<u8>> {
+    let tail = text.strip_prefix(HANDSHAKE_HASH_LABEL)?.strip_prefix(':')?;
+    let mut buf = [0u8; 32];
+    let decoded = Base64UrlUnpadded::decode(tail, &mut buf).ok()?;
+    (decoded.len() == 32).then(|| decoded.to_vec())
 }
 
 /// Why a login or challenge was refused when checked.
@@ -91,8 +116,8 @@ pub enum VerifyError {
     /// The `pg` claim is not a labelled principal id.
     #[error("login claim `pg` is not a principal id: {0}")]
     PgMalformed(String),
-    /// The channel claim is not base64url.
-    #[error("login claim `h` is not base64url")]
+    /// The channel claim is not a labelled handshake hash.
+    #[error("login claim `h` is not `BLAKE2s:<b64ut>`")]
     ChannelMalformed,
     /// The challenge is absent where one is needed, is not this issuer's,
     /// is for another audience, is expired, does not match the request's
@@ -286,7 +311,7 @@ pub fn parse_request(request: &LoginRequest) -> Result<ParsedRequest, VerifyErro
         .get(field::CHANNEL)
         .map(|v| {
             v.as_str()
-                .and_then(|s| Base64UrlUnpadded::decode_vec(s).ok())
+                .and_then(parse_handshake_hash)
                 .ok_or(VerifyError::ChannelMalformed)
         })
         .transpose()?;
@@ -340,10 +365,7 @@ pub async fn sign_request<S: Signer>(
         pay.insert(field::CHALLENGE.into(), nonce.into());
     }
     if let Some(h) = channel {
-        pay.insert(
-            field::CHANNEL.into(),
-            Base64UrlUnpadded::encode_string(h).into(),
-        );
+        pay.insert(field::CHANNEL.into(), label_handshake_hash(h).into());
     }
     let mut pay = Value::Object(pay);
     let pay_bytes = cyphr::replay::canonical_pay(&mut pay)
@@ -516,12 +538,29 @@ pub fn redeem_challenge(
     spent: &mut SpentChallenges,
     now: i64,
 ) -> Result<(), VerifyError> {
+    let (nonce, expires) = challenge_to_spend(issuer, request, now)?;
+    spent.spend(&nonce, expires, now)
+}
+
+/// The nonce and expiry of the challenge `request` returns, once it is the
+/// issuer's own ([`verify_challenge`]) and carries the nonce the request
+/// signed: everything [`redeem_challenge`] checks short of the spend, for a
+/// party that keeps its spent set somewhere durable.
+///
+/// # Errors
+///
+/// [`VerifyError::ChallengeInvalid`] when either check fails.
+pub fn challenge_to_spend(
+    issuer: &dyn Issuer,
+    request: &VerifiedRequest,
+    now: i64,
+) -> Result<(String, i64), VerifyError> {
     let challenge = request.challenge().ok_or(VerifyError::ChallengeInvalid)?;
     let (nonce, expires) = verify_challenge(issuer, request.audience(), challenge, now)?;
     if request.nonce() != Some(nonce.as_str()) {
         return Err(VerifyError::ChallengeInvalid);
     }
-    spent.spend(&nonce, expires, now)
+    Ok((nonce, expires))
 }
 
 /// Nonces already redeemed, each kept until its challenge can no longer
@@ -552,6 +591,155 @@ impl SpentChallenges {
         self.until.insert(nonce.to_owned(), expires);
         Ok(())
     }
+}
+
+/// Why a document a pinned peer served as part of a login was not believed.
+#[derive(Debug, thiserror::Error)]
+pub enum PeerLoginError {
+    /// The document is not signed by a key the pinned principal's chain lets
+    /// sign, its signature does not verify, or the peer's pin cannot be held
+    /// to. The cause names the signer the document claims.
+    #[error("not signed by the pinned peer: {0}")]
+    NotSignedByPeer(#[from] crate::PeerFailure),
+    /// The token is not a Coz, or a claim of it is absent or ill-typed.
+    #[error("not a bearer token: {0}")]
+    MalformedToken(String),
+    /// The token's `typ` is not [`BEARER_TYP`]: some other message the peer
+    /// signed, presented as a login.
+    #[error("not a bearer token: `typ` is {found:?}, not {BEARER_TYP:?}")]
+    WrongTyp {
+        /// The `typ` the token states.
+        found: Option<String>,
+    },
+    /// The token's `exp` is not after the verifier's clock.
+    #[error("the bearer token expired at {exp}, before {now}")]
+    Expired {
+        /// The token's `exp`.
+        exp: i64,
+        /// The verifier's clock.
+        now: i64,
+    },
+    /// The token is for another principal.
+    #[error("the bearer token is for {found}, not {expected}")]
+    WrongPrincipal {
+        /// The `pg` the token states.
+        found: String,
+        /// The principal that logged in.
+        expected: String,
+    },
+    /// The token names another key as the one that logged in.
+    #[error("the bearer token names login key {found:?}, not {expected}")]
+    WrongLoginKey {
+        /// The `ltmb` the token states.
+        found: Option<String>,
+        /// The key that signed the login.
+        expected: String,
+    },
+    /// The token was minted for another audience.
+    #[error("the bearer token is for audience {found:?}, not {expected}")]
+    WrongAudience {
+        /// The `aud` the token states.
+        found: Option<String>,
+        /// The audience the login signed.
+        expected: String,
+    },
+}
+
+/// What a login must come back as: the principal, key and audience it
+/// signed, and the verifier's clock.
+#[derive(Debug, Clone, Copy)]
+pub struct ExpectedToken<'a> {
+    /// The principal that logged in.
+    pub principal: &'a PrincipalGenesis,
+    /// The key that signed the login, labelled with its hash family.
+    pub login_key: &'a cyphr::state::TaggedDigest,
+    /// The audience the login signed.
+    pub audience: &'a str,
+    /// The verifier's clock, in Unix seconds.
+    pub now: i64,
+}
+
+/// Believe a challenge only if `peer` signed it: a key its pinned
+/// principal's chain lets sign, under the core's one signature rule. A
+/// device calls this before it signs a login that carries the challenge.
+///
+/// # Errors
+///
+/// [`PeerLoginError::NotSignedByPeer`] when it is not, or the peer's pin
+/// cannot be held to, naming the signer it claims.
+pub async fn verify_peer_challenge(
+    peer: &crate::gossip::Peer,
+    pins: &impl crate::gossip::VerifierStore,
+    challenge: &CozJson,
+) -> Result<(), PeerLoginError> {
+    let (chain, _) = peer.authority(pins).await?;
+    chain.verify_statement(challenge).map(drop)?;
+    Ok(())
+}
+
+/// Believe a bearer token only if `peer` signed it and it is the login that
+/// was asked for: signed by a key its pinned principal's chain lets sign,
+/// of [`BEARER_TYP`], unexpired at `expected.now`, for the principal, login
+/// key and audience in `expected`.
+///
+/// # Errors
+///
+/// A [`PeerLoginError`] naming the first check that failed.
+pub async fn verify_peer_token(
+    peer: &crate::gossip::Peer,
+    pins: &impl crate::gossip::VerifierStore,
+    token: &str,
+    expected: &ExpectedToken<'_>,
+) -> Result<(), PeerLoginError> {
+    let coz: CozJson =
+        serde_json::from_str(token).map_err(|e| PeerLoginError::MalformedToken(e.to_string()))?;
+    let (chain, _) = peer.authority(pins).await?;
+    chain.verify_statement(&coz).map(drop)?;
+
+    let claim = |name: &str| coz.pay.get(name);
+    let text = |name: &str| claim(name).and_then(Value::as_str).map(str::to_owned);
+    let found = text("typ");
+    if found.as_deref() != Some(BEARER_TYP) {
+        return Err(PeerLoginError::WrongTyp { found });
+    }
+    let exp = claim("exp")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| PeerLoginError::MalformedToken("`exp` is absent".into()))?;
+    if exp <= expected.now {
+        return Err(PeerLoginError::Expired {
+            exp,
+            now: expected.now,
+        });
+    }
+    let pg =
+        text(field::PG).ok_or_else(|| PeerLoginError::MalformedToken("`pg` is absent".into()))?;
+    if pg.parse::<PrincipalGenesis>().ok().as_ref() != Some(expected.principal) {
+        return Err(PeerLoginError::WrongPrincipal {
+            found: pg,
+            expected: expected.principal.to_string(),
+        });
+    }
+    // `ltmb` is a labelled digest in the login key's own hash family; a bare
+    // one does not parse and so is not the key that logged in.
+    let found = text("ltmb");
+    let names_login_key = found
+        .as_deref()
+        .and_then(|s| s.parse::<cyphr::state::TaggedDigest>().ok())
+        .is_some_and(|d| d == *expected.login_key);
+    if !names_login_key {
+        return Err(PeerLoginError::WrongLoginKey {
+            found,
+            expected: expected.login_key.to_string(),
+        });
+    }
+    let found = text("aud");
+    if found.as_deref() != Some(expected.audience) {
+        return Err(PeerLoginError::WrongAudience {
+            found,
+            expected: expected.audience.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

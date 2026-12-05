@@ -81,11 +81,6 @@ pub struct AppState {
     /// [`AppState::with_receipt_signer`].
     receipt_signer: Option<Arc<dyn receipt::ReceiptSigner>>,
 
-    /// Single-use challenge store backing the challenge-response login
-    /// flow. In-memory and per-process (ruling R8's spirit: no durable
-    /// auth state beyond short expiry).
-    pub challenges: auth::login::ChallengeStore,
-
     /// The permissions a login is granted, supplied by the integrating
     /// service ([`AppState::with_login_policy`]). Defaults to granting none.
     pub login_policy: Arc<dyn auth::policy::LoginPolicy>,
@@ -177,7 +172,6 @@ impl AppState {
             engine,
             signing: identity.map_or(Signing::Keyless, Signing::Keyed),
             receipt_signer: None,
-            challenges: auth::login::ChallengeStore::new(),
             login_policy: Arc::new(auth::policy::NoPermissions),
             http_client,
             metrics: metrics::Metrics::default(),

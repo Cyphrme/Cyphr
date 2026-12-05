@@ -134,9 +134,9 @@ done
   "v": 1,
   "payload": {
     "blob_hashes": [
-      "b9532fd78782a4692144cca96239112c5fa56dfb38806b3cf58de463e25e019a",
-      "68c7c8bc59eae3106483ef83de11b84d2fe5a6bcc7ae17c429eef387a7058276",
-      "cdccf0ba6195f36a0cba78f72460e9f4c6e532e4e3e9a39035c0700f8720f61b"
+      "BLAKE3:uVMv14eCpGkhRMypYjkRLF-lbfs4gGs89Y3kY-JeAZo",
+      "BLAKE3:aMfIvFnq4xBkg--D3hG4TS_lprzHrhfEKe7zh6cFgnY",
+      "BLAKE3:zczwumGV82oMunj3JGDp9MblMuTj6aOQNcBwD4cg9hs"
     ],
     "commit_id": "SHA-256:eVZPpSYrDKvm8x-O1SyyvzXzqWJ6o3FSCIQloYP325Q",
     "sequence": 0,
@@ -304,9 +304,7 @@ below reports in full, so the numbers here and there match on purpose:
 {
   "v": 1,
   "payload": {
-    "blob_hashes": [
-      "a1cc941d88447059c8db7a99f2c52b53f550ec7fe7f9b33c691c977c9c1be84a"
-    ],
+    "blob_hashes": ["BLAKE3:ocyUHYhEcFnI23qZ8sUrU_VQ7H_n-bM8aRyXfJwb6Eo"],
     "commit_id": "SHA-256:apy0Xxianj4kXkcshKoMRH2Ll5oHIErnEUnh2St1ZzY",
     "sequence": 2,
     "roots": {

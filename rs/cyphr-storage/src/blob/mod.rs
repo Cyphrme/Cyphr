@@ -19,6 +19,7 @@ mod memory;
 use std::fmt;
 use std::str::FromStr;
 
+use coz::base64ct::{Base64UrlUnpadded, Encoding};
 pub use memory::MemoryBlobStore;
 
 /// 32-byte BLAKE3 digest used as content address.
@@ -37,12 +38,14 @@ impl Blake3Hash {
     }
 }
 
+/// The label of a blob address: BLAKE3 is not a protocol `HashAlg`, so its
+/// spelling lives here and nowhere else.
+const LABEL: &str = "BLAKE3";
+
+/// Text form: `BLAKE3:<b64ut>`, the one place a blob address is built.
 impl fmt::Display for Blake3Hash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in &self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
+        write!(f, "{LABEL}:{}", Base64UrlUnpadded::encode_string(&self.0))
     }
 }
 
@@ -52,29 +55,32 @@ impl fmt::Debug for Blake3Hash {
     }
 }
 
+/// Parses `BLAKE3:<b64ut>` only: a bare digest is refused, never guessed.
 impl FromStr for Blake3Hash {
     type Err = Blake3HashParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if s.len() != 64 {
-            return Err(Blake3HashParseError::InvalidLength(s.len()));
-        }
+        let tail = s
+            .strip_prefix(LABEL)
+            .and_then(|t| t.strip_prefix(':'))
+            .ok_or(Blake3HashParseError::Unlabelled)?;
         let mut bytes = [0u8; 32];
-        for (i, chunk) in s.as_bytes().chunks(2).enumerate() {
-            let hex = std::str::from_utf8(chunk).map_err(|_| Blake3HashParseError::InvalidHex)?;
-            bytes[i] = u8::from_str_radix(hex, 16).map_err(|_| Blake3HashParseError::InvalidHex)?;
+        let decoded = Base64UrlUnpadded::decode(tail, &mut bytes)
+            .map_err(|_| Blake3HashParseError::InvalidDigest)?;
+        if decoded.len() != bytes.len() {
+            return Err(Blake3HashParseError::InvalidDigest);
         }
         Ok(Self(bytes))
     }
 }
 
-/// Error parsing a hex-encoded [`Blake3Hash`].
+/// Error parsing a [`Blake3Hash`] from its text form.
 #[derive(Debug, thiserror::Error)]
 pub enum Blake3HashParseError {
-    #[error("expected 64 hex characters, got {0}")]
-    InvalidLength(usize),
-    #[error("invalid hex character")]
-    InvalidHex,
+    #[error("a blob address is `BLAKE3:<b64ut>`, not a bare or otherwise labelled digest")]
+    Unlabelled,
+    #[error("a blob address is 32 bytes of canonical unpadded base64url after `BLAKE3:`")]
+    InvalidDigest,
 }
 
 /// Errors from [`BlobStore`] operations.

@@ -92,10 +92,12 @@ use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 /// principals that introduced it. Version 13 stores no value in those rows:
 /// the key's material was never read back, so an older index is rebuilt
 /// without it. Version 14 records an absent commit root as `null` where
-/// older rows held an empty string, so an older index is rebuilt.
-/// Version 15 adds the keys a rival commit introduces to a branch row and
-/// the signer to a resync row, so an older index is rebuilt.
-const SCHEMA_VERSION: u32 = 15;
+/// older rows held an empty string, so an older index is rebuilt. Version 15
+/// keys `index_digests` by blob hash as `BLAKE3:<b64ut>` where older keys
+/// were bare hex, so an older index is rebuilt. Version 16 adds
+/// `BranchRow.introduced`, `BranchRow.via_embedded` and `ResyncRow.signer`,
+/// which the fork rule reads, so an older index is rebuilt.
+const SCHEMA_VERSION: u32 = 16;
 
 /// Fixed key under which the `meta` partition stores its single tracking
 /// record.

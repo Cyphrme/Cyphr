@@ -173,9 +173,9 @@ done
 ```json
 {
   "blob_hashes": [
-    "1657ddf1261e04ea0cc7f5a01d8665e876a308d151c2ad56f7e8a2f581fe1f99",
-    "6467bf0d61835f53ed99dd0fabb3f5faf4aad005d4aa38422fbe116f4169b55c",
-    "0cf34047e77fc34063659a88cb86b4996977cf9e28a53d4ebcd5a51ee0685a2c"
+    "BLAKE3:Flfd8SYeBOoMx_WgHYZl6HajCNFRwq1W9-ii9YH-H5k",
+    "BLAKE3:ZGe_DWGDX1Ptmd0Pq7P1-vSq0AXUqjhCL74Rb0FptVw",
+    "BLAKE3:DPNAR-d_w0BjZZqIy4a0mWl3z54opT1OvNWlHuBoWiw"
   ],
   "commit_id": "SHA-256:cfPK8sq0HFMdIDVYPH9OU-QdrKT_Ne06n1iJ4eZT5c0",
   "sequence": 0,
@@ -216,7 +216,8 @@ Five steps. Steps 2 and 3 are the only new code in your app.
 2. Your client signs a login request naming the challenge, the audience, and
    which principal it is logging in as (`cyphr login` does this).
 3. Your app posts that to the Cyphr server and gets a bearer token.
-4. Your app verifies the token's signature against the server's public key.
+4. Your app verifies the token against the server's public key and its own
+   audience.
 5. Your app looks up the token's `pg` in your account table and starts its own
    session.
 
@@ -376,7 +377,7 @@ curl -s -X POST http://127.0.0.1:3999/auth/login \
 {
   "v": 1,
   "payload": {
-    "token": "{\"pay\":{\"alg\":\"Ed25519\",\"now\":1795557793,\"tmb\":\"_2aqSvjoCfZPVzhUUrTlVi3vg2PQVVCrSlC6ypYyppmPzhaZsEqfXl_kMCOWRBiv1v-T6nhzihGO1Sbh7y9JSw\",\"typ\":\"cyphr.me/user/login/bearer/create\",\"pg\":\"VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY\",\"exp\":1795558693,\"perms\":[],\"ltmb\":\"VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY\"},\"sig\":\"F_nDBRg7HIbFcyAv8kh4VHGaS6sHQje5D_lkbHayrp6MUy5CEX0jCRmI_G-IGpFN_dEBrQ7D6TLHVhv-6WqDBg\"}"
+    "token": "{\"pay\":{\"alg\":\"Ed25519\",\"now\":1795557793,\"tmb\":\"_2aqSvjoCfZPVzhUUrTlVi3vg2PQVVCrSlC6ypYyppmPzhaZsEqfXl_kMCOWRBiv1v-T6nhzihGO1Sbh7y9JSw\",\"typ\":\"cyphr.me/user/login/bearer/create\",\"pg\":\"VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY\",\"exp\":1795558693,\"perms\":[],\"ltmb\":\"SHA-256:VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY\"},\"sig\":\"F_nDBRg7HIbFcyAv8kh4VHGaS6sHQje5D_lkbHayrp6MUy5CEX0jCRmI_G-IGpFN_dEBrQ7D6TLHVhv-6WqDBg\"}"
   },
   "statement": {
     "kind": "unsigned"
@@ -387,8 +388,11 @@ curl -s -X POST http://127.0.0.1:3999/auth/login \
 `payload.token` is a JSON string containing a Coz message the server signed.
 It lives 15 minutes. `perms` is whatever the service's login policy granted;
 a Cyphr server with no policy grants none, as here. Your own authorization
-stays yours. `ltmb` is the thumbprint of the key that opened the session; the
-server's own routes use it, as the next section says.
+stays yours. `aud` is the audience the login signed, which is the app the token
+was minted for. `ltmb` is the thumbprint of the key that opened the session,
+labelled with that key's hash algorithm (`SHA-256:` for ES256, `SHA-512:` for
+Ed25519); a bare thumbprint is refused. The server's own routes use it, as the
+next section says.
 
 ### 4. Verify the token
 
@@ -404,7 +408,9 @@ Check these, in order:
    compact `pay`, as in step 2. Use a maintained Coz implementation for this
    rather than assembling it from primitives.
 3. `pay.typ` is `cyphr.me/user/login/bearer/create`.
-4. `pay.exp` is still in the future.
+4. `pay.aud` is your own audience, the name you configured the server with and
+   your clients sign into their login `typ`.
+5. `pay.exp` is still in the future.
 
 Then read `pay.pg` and `pay.perms`.
 
@@ -412,6 +418,22 @@ Check `typ`, not just the signature. The server's key signs other things —
 commit receipts, tip reports — and every one of those is a genuine signature
 by the same key. `typ` is what separates "the server said something" from "the
 server issued a session".
+
+Check `aud` too. A token names the app it was minted for, in `aud`, under a
+genuine signature. A token for another audience, say one the same server key
+signed for a different deployment, verifies and still is not yours; accept it
+and a login to that app opens a session in yours. A token with no `aud` was
+minted for no one, so refuse it as well. The server applies the same rule to
+its own routes, with one audience per server: it answers `401` with `bearer
+token was minted for another audience`, or `missing required claim `aud``.
+
+Check `aud` for the same reason. One Cyphr server can sit behind more than one
+relying app, and a token minted for another app carries that app's name in
+`aud` and a genuine signature. Accepting it lets a person who logged in to one
+app act as themselves in another. A token with no `aud` was not minted for
+anyone; refuse it too. The server applies the same rule to its own routes and
+answers `401 bearer token was minted for another audience` for a token of
+another audience.
 
 There is no revocation list your app can consult: a valid signature says
 nothing about whether the key that opened the session is still active. The

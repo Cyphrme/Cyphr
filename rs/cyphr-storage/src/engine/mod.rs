@@ -24,6 +24,7 @@ mod error;
 mod ingest;
 mod invites;
 mod kept;
+mod logins;
 mod read;
 mod rebuild;
 mod records;

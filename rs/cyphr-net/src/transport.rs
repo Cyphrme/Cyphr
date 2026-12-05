@@ -573,7 +573,11 @@ impl BindStatement {
         }
         let sidecar = members.get("keys").cloned();
         Ok(Self {
-            h: b64_field(&coz.pay, "h")?,
+            h: crate::login::parse_handshake_hash(str_field(&coz.pay, "h")?).ok_or(
+                TransportError::BadBinding {
+                    what: "the statement h is not a labelled handshake hash (`BLAKE2s:<b64ut>`)",
+                },
+            )?,
             pg: str_field(&coz.pay, "pg")?
                 .parse()
                 .map_err(|_| TransportError::BadBinding {
@@ -690,7 +694,7 @@ pub fn statement_pay(
 ) -> Result<Vec<u8>, TransportError> {
     serde_json::to_vec(&serde_json::json!({
         "alg": alg,
-        "h": Base64UrlUnpadded::encode_string(handshake_hash),
+        "h": crate::login::label_handshake_hash(handshake_hash),
         "now": now,
         "pg": pg,
         "role": role.as_str(),

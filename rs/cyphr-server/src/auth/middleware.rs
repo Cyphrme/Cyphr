@@ -14,7 +14,6 @@
 //! a session lives only while the key that opened it is active.
 
 use axum::http::HeaderMap;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr_storage::engine::EngineError;
 
@@ -45,10 +44,6 @@ pub enum SessionError {
     /// by a login, so no key vouches for it. Fails closed.
     #[error("bearer token names no login key")]
     NoLoginKey,
-
-    /// The token's login key is not a well-formed thumbprint.
-    #[error("bearer token's login key is malformed")]
-    MalformedLoginKey,
 
     /// The login key is not in the principal's chain (never was, or was
     /// deleted from it).
@@ -120,11 +115,9 @@ pub async fn check_session_key(engine: &Engine, claims: &Claims) -> Result<(), S
 
     let login_tmb = claims
         .login_tmb
-        .as_deref()
+        .as_ref()
+        .map(|d| coz::Thumbprint::from_bytes(d.as_bytes().to_vec()))
         .ok_or(SessionError::NoLoginKey)?;
-    let login_tmb = Base64UrlUnpadded::decode_vec(login_tmb)
-        .map(coz::Thumbprint::from_bytes)
-        .map_err(|_| SessionError::MalformedLoginKey)?;
 
     if principal.get_key(&login_tmb).is_none() {
         return Err(SessionError::KeyNotActive);
@@ -149,7 +142,7 @@ pub async fn check_session_key(engine: &Engine, claims: &Claims) -> Result<(), S
 }
 
 /// The claims of `token`, once every check a session owes has passed: the
-/// signature and `exp`, the channel it arrived on, and the login key still
+/// signature, audience and `exp`, the channel it arrived on, and the login key still
 /// being active in the principal's chain ([`check_session_key`]).
 pub async fn authenticate(
     state: &AppState,
@@ -161,8 +154,13 @@ pub async fn authenticate(
             "this server runs without a signing identity; it issues and accepts no bearer tokens",
         )
     })?;
+    let audience = state.config.audience.as_deref().ok_or_else(|| {
+        AppError::not_implemented(
+            "this server has no configured audience; it issues and accepts no bearer tokens",
+        )
+    })?;
     let claims = identity
-        .verify_token(token, server_now())
+        .verify_token(token, audience, server_now())
         .map_err(|e| AppError::unauthorized(format!("bearer token rejected: {e}")))?;
     check_channel(&claims, channel)?;
     check_session_key(&state.engine, &claims).await?;
@@ -211,6 +209,7 @@ pub async fn require(
 pub async fn check_push_admission(
     token: Option<&str>,
     identity: Option<&ServerIdentity>,
+    audience: Option<&str>,
     engine: &Engine,
     target_principal: &PrincipalGenesis,
     now: i64,
@@ -222,7 +221,14 @@ pub async fn check_push_admission(
     let Some(token) = token else {
         return Ok(());
     };
-    let claims = match identity.verify_token(token, now) {
+    // A server with no audience mints no token, so a presented one is
+    // refused rather than checked against nothing.
+    let Some(audience) = audience else {
+        return Err(AppError::unauthorized(
+            "bearer token rejected: this server has no configured audience",
+        ));
+    };
+    let claims = match identity.verify_token(token, audience, now) {
         Ok(claims) => claims,
         Err(e) => {
             return Err(AppError::unauthorized(format!(
@@ -320,6 +326,7 @@ mod tests {
             check_push_admission(
                 bearer_token(&headers),
                 Some(&identity),
+                Some("cyphr.me"),
                 &state.engine,
                 &pr(),
                 1_100,
@@ -327,6 +334,33 @@ mod tests {
             )
             .await
             .is_err()
+        );
+    }
+
+    /// Backs: a server with no configured audience mints no token, so a
+    /// presented one is refused rather than checked against nothing.
+    /// Unit: the e2e suites always configure an audience.
+    #[tokio::test]
+    async fn check_push_admission_refuses_a_token_without_an_audience() {
+        let identity = test_identity();
+        let (state, _dir) = test_engine();
+        let token = identity
+            .issue_test_token(&pr(), vec![], 1_000, 300)
+            .expect("issue token");
+        let err = check_push_admission(
+            Some(&token),
+            Some(&identity),
+            None,
+            &state.engine,
+            &pr(),
+            1_100,
+            None,
+        )
+        .await
+        .expect_err("a token is refused when no audience is configured");
+        assert!(
+            err.to_string().contains("no configured audience"),
+            "the refusal names the missing audience: {err}"
         );
     }
 }

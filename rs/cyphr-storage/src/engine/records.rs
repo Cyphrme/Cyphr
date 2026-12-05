@@ -284,6 +284,17 @@ pub(super) fn spent_invite_record(token_hash: &[u8; 32]) -> Vec<u8> {
     [SPENT_INVITE_PREFIX, token_hash].concat()
 }
 
+/// Marks a blob as the record of a spent login challenge: these bytes
+/// followed by the challenge's nonce, as the server signed it. As with a
+/// spent invite, the address is a function of the nonce alone, so whether a
+/// challenge is spent is whether that blob is held.
+pub const SPENT_CHALLENGE_PREFIX: &[u8] = b"\0cyphr-storage/spent-challenge/v1\0";
+
+/// The bytes of the record that the challenge with `nonce` is spent.
+pub(super) fn spent_challenge_record(nonce: &str) -> Vec<u8> {
+    [SPENT_CHALLENGE_PREFIX, nonce.as_bytes()].concat()
+}
+
 /// Discriminator of an [`ActionManifest`].
 pub(super) const ACTION_MANIFEST_KIND: &str = "cyphr-storage/action-manifest/v1";
 

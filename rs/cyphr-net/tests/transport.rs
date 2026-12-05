@@ -98,7 +98,7 @@ fn statement(
     // Alphabetical field order: signed bytes are the canonical form.
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": signer.kp.alg.name(),
-        "h": Base64UrlUnpadded::encode_string(h),
+        "h": cyphr_net::login::label_handshake_hash(h),
         "now": NOW,
         "pg": pg.to_string(),
         "role": role,
@@ -408,7 +408,10 @@ async fn sigma_control_honest_responder_receives_the_initiator_statement() {
     let coz: coz::CozJson = serde_json::from_slice(plain).expect("a Coz statement");
     assert_eq!(coz.pay["typ"], BIND_TYP);
     assert_eq!(coz.pay["role"], "initiator");
-    assert_eq!(coz.pay["h"], Base64UrlUnpadded::encode_string(&seen.h));
+    assert_eq!(
+        coz.pay["h"],
+        cyphr_net::login::label_handshake_hash(&seen.h)
+    );
     assert_eq!(coz.pay["pg"], client.pg().to_string());
     assert_eq!(coz.pay["tmb"], client.tmb.to_b64());
     let pay = serde_json::to_vec(&coz.pay).expect("pay");
