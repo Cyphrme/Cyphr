@@ -47,9 +47,10 @@ pub async fn fetch_revoked<C: Connector>(
 
 /// The resync proofs `connector` serves for the principal `principal_id`
 /// (SPEC 15.8 item 2): each `{pay, sig}` as the peer holds it, unverified,
-/// at most [`MAX_RESYNCS`] of them. A reader checks each against the
-/// branch it holds ([`Record::asserted`], or the storage engine's
-/// `submit_resync`): the peer is a mirror of the proof, not its authority.
+/// all of them: a proof that decides is never cut by one that does not. A
+/// reader judges each against the branch it holds ([`Record::asserted`], or
+/// the storage engine's `submit_resync`): the peer is a mirror of the proof,
+/// not its authority.
 ///
 /// # Errors
 ///
@@ -63,14 +64,12 @@ pub async fn fetch_resyncs<C: Connector>(
         "/resync?pg={}",
         crate::patch::percent_encode_query_value(&principal_id.to_string())
     );
-    let mut found = payload_of(connector, &target)
+    payload_of(connector, &target)
         .await?
         .get("resyncs")
         .and_then(Value::as_array)
         .cloned()
-        .ok_or_else(|| PatchFailure::MalformedResponse("resyncs is not an array".into()))?;
-    found.truncate(MAX_RESYNCS);
-    Ok(found)
+        .ok_or_else(|| PatchFailure::MalformedResponse("resyncs is not an array".into()))
 }
 
 pub(super) async fn pull_revokes<C: Connector, S: VerifierStore>(

@@ -42,8 +42,8 @@ async fn sign_in_result(
     rp.sign_in(&login(key, pg, &c)).await.map(|s| s.key)
 }
 
-/// `MAX_RESYNCS` and then some: more parseable proofs than any cache a
-/// relying party keeps holds. Each differs in `now`, so no two are equal.
+/// More parseable proofs than any cache a relying party keeps holds. Each differs in `now`, so no
+/// two are equal.
 fn junk(by: &Kp, count: usize) -> Vec<Value> {
     (0..count)
         .map(|i| resync_by(by, &digest(1), T0 + i64::try_from(i).expect("small")))
@@ -62,7 +62,6 @@ const JUNK: usize = 256;
 /// takes the root, the speaking one is dropped as a duplicate, and the
 /// fork stands as `Forked`.
 #[tokio::test]
-#[ignore = "RED(proof-retain)"]
 async fn a_rival_only_proof_does_not_mask_the_genesis_proof_on_one_root() {
     let (g, device, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
     let pg = g.pg();
@@ -106,7 +105,6 @@ async fn a_rival_only_proof_does_not_mask_the_genesis_proof_on_one_root() {
 /// proof and loses the speaking one, so the restarted party reads the fork
 /// as standing (`Forked`).
 #[tokio::test]
-#[ignore = "RED(proof-retain)"]
 async fn both_signers_proofs_on_one_root_survive_a_restart() {
     let (g, device, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
     let pg = g.pg();
@@ -146,7 +144,6 @@ async fn both_signers_proofs_on_one_root_survive_a_restart() {
 /// Turns red if an answer is truncated before its proofs are judged: the
 /// deciding proof is cut and the fork stands as `Forked`.
 #[tokio::test]
-#[ignore = "RED(proof-retain)"]
 async fn junk_in_one_answer_does_not_cut_the_deciding_proof() {
     let (g, device, k2, k3, k4, noise) = (kp(), kp(), kp(), kp(), kp(), kp());
     let pg = g.pg();
@@ -176,7 +173,6 @@ async fn junk_in_one_answer_does_not_cut_the_deciding_proof() {
 /// later deciding proof finds it full, is dropped, and the fork stands as
 /// `Forked`.
 #[tokio::test]
-#[ignore = "RED(proof-retain)"]
 async fn junk_in_earlier_refreshes_does_not_crowd_out_the_deciding_proof() {
     let (g, device, k2, k3, k4, noise) = (kp(), kp(), kp(), kp(), kp(), kp());
     let pg = g.pg();
@@ -211,7 +207,6 @@ async fn junk_in_earlier_refreshes_does_not_crowd_out_the_deciding_proof() {
 /// Turns red if such a proof is kept as unverified, which refuses sign-in
 /// and is never cleared.
 #[tokio::test]
-#[ignore = "RED(proof-retain)"]
 async fn a_bad_signature_on_a_kept_branch_does_not_refuse_for_good() {
     let (g, device, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
     let pg = g.pg();

@@ -33,6 +33,15 @@ use serde_json::json;
 const T0: i64 = 1_700_000_000;
 const URL: &str = "https://p.example";
 
+/// The roots the proofs judged to speak assert.
+fn roots(judged: &cyphr_net::Asserted) -> Vec<String> {
+    judged
+        .proofs
+        .iter()
+        .map(|((pr, _), _)| pr.clone())
+        .collect()
+}
+
 fn addr() -> PeerAddr {
     PeerAddr(URL.to_owned())
 }
@@ -245,7 +254,7 @@ async fn an_accepted_proof_survives_a_restart() {
         .await
         .expect("a healthy store judges");
     assert_eq!(
-        asserted.verified,
+        roots(&asserted),
         vec![pr_one.clone()],
         "accepted before the revoke"
     );
@@ -264,7 +273,7 @@ async fn an_accepted_proof_survives_a_restart() {
         .await
         .expect("a healthy store judges");
     assert_eq!(
-        asserted.verified,
+        roots(&asserted),
         vec![pr_one],
         "the restarted node agrees with the one that never stopped; {pr_two} is refused"
     );

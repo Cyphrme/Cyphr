@@ -26,6 +26,15 @@ const T0: i64 = 1_700_000_000;
 /// The verifier's clock when it accepts the revoke: the cutoff.
 const CUTOFF: i64 = T0 + 1_000;
 
+/// The roots the proofs judged to speak assert.
+fn roots(judged: &cyphr_net::Asserted) -> Vec<String> {
+    judged
+        .proofs
+        .iter()
+        .map(|((pr, _), _)| pr.clone())
+        .collect()
+}
+
 fn clock() -> i64 {
     CUTOFF
 }
@@ -148,7 +157,7 @@ async fn a_proof_received_after_a_revoke_is_refused_whatever_its_date() {
             .await
             .expect("a healthy store judges");
         assert!(
-            asserted.verified.is_empty(),
+            asserted.proofs.is_empty(),
             "a proof dated {dated} by a revoked key: {asserted:?}"
         );
     }
@@ -172,7 +181,7 @@ async fn a_proof_accepted_before_the_revoke_stands() {
         .asserted(std::slice::from_ref(&earlier), &[], &[], &store)
         .await
         .expect("a healthy store judges");
-    assert_eq!(first.verified, vec![r.pr_one.clone()], "accepted before");
+    assert_eq!(roots(&first), vec![r.pr_one.clone()], "accepted before");
 
     r.record.note_revoked(&r.k1.tmb);
     let again = r
@@ -180,14 +189,14 @@ async fn a_proof_accepted_before_the_revoke_stands() {
         .asserted(std::slice::from_ref(&earlier), &[], &[], &store)
         .await
         .expect("a healthy store judges");
-    assert_eq!(again.verified, vec![r.pr_one.clone()], "still stands");
+    assert_eq!(roots(&again), vec![r.pr_one.clone()], "still stands");
     let new = r
         .record
         .asserted(&[earlier, later], &[], &[], &store)
         .await
         .expect("a healthy store judges");
     assert_eq!(
-        new.verified,
+        roots(&new),
         vec![r.pr_one.clone()],
         "only the proof accepted earlier stands; {} is refused",
         r.pr_two

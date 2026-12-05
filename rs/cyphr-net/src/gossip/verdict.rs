@@ -118,14 +118,13 @@ pub struct BranchLine {
 /// What [`Record::asserted`](super::record::Record::asserted) made of a set of resync proofs.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Asserted {
-    /// The PRs of commits that verified proofs assert.
-    pub verified: Vec<String>,
-    /// The same proofs as the fork rule reads them: each asserted PR with
-    /// the thumbprint that signed the proof.
-    pub proofs: Vec<cyphr::fork::Asserted>,
-    /// The PRs of kept branch commits that proofs name and this holder
-    /// could not check.
-    pub unverified: Vec<String>,
+    /// The proofs that speak, each as the fork rule reads it (the asserted
+    /// PR and the thumbprint that signed it) with the `{pay, sig}` it
+    /// arrived in.
+    pub proofs: Vec<(cyphr::fork::Asserted, serde_json::Value)>,
+    /// The proofs that name a kept branch commit this holder could not
+    /// check the signer of: judged again when its line is at hand.
+    pub unplaced: Vec<serde_json::Value>,
 }
 
 /// The branches `report` verified, each with the commits that extend it,

@@ -66,9 +66,7 @@ pub(crate) use heads::peer_locates;
 pub use heads::{PeerHeads, peer_heads, peer_patch};
 pub use pin::{Peer, PeerAddr, PinError, Pinned, PinnedPeer, VerifierStore, pin};
 pub use pull::{pull, pull_with};
-pub use record::{
-    Anchor, ChainSource, DEFAULT_PATCH_CAP, MAX_RESYNCS, Record, RecordTip, opener_of,
-};
+pub use record::{Anchor, ChainSource, DEFAULT_PATCH_CAP, Record, RecordTip, opener_of};
 pub use revokes::{fetch_resyncs, fetch_revoked, verified_revokes};
 pub use verdict::{
     Asserted, BranchLine, ForkFinding, PeerOutcome, PeerStanding, PullReport, RevokedKey,
