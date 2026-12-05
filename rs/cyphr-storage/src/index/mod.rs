@@ -269,6 +269,9 @@ pub fn coz_entity_type(typ: &str) -> EntityType {
     }
 }
 
+/// What an indexer that holds no fork rows answers to one.
+const NO_FORK_ROWS: &str = "this indexer holds no fork records";
+
 /// The index's read surface. Public and unrestricted — revoke.rs,
 /// routes.rs, and the CLI all read the index legally (ADR-0002 Decision
 /// 2: only mutation is guarded, since a reader cannot violate a
@@ -408,6 +411,19 @@ pub trait Indexer: Send + Sync {
         &self,
         principal_id: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send;
+
+    /// The fork records held for `principal_id`, by hash, in no promised
+    /// order: each names a blob of what a verifier kept of the principal's
+    /// fork. A cache of the fork records in the blob store (I1).
+    ///
+    /// The default is a fault, not an empty answer: an indexer that does
+    /// not hold fork rows must not read as holding none.
+    fn fork_records(
+        &self,
+        _principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send {
+        async { Err(IndexerError::Backend(NO_FORK_ROWS.to_owned())) }
+    }
 
     /// How many manifests [`Self::actions`] lists, counted without loading
     /// them: a quota reads this on every write.
@@ -561,6 +577,18 @@ pub trait IndexerWrite: Send + Sync {
         manifest: &Blake3Hash,
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
+
+    /// Hold the fork record `record` as one of `principal_id`'s.
+    /// Idempotent by record hash. The default is a fault, as for
+    /// [`Indexer::fork_records`].
+    fn keep_fork_record(
+        &self,
+        _principal_id: &PrincipalGenesis,
+        _record: &Blake3Hash,
+        _token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
+        async { Err(IndexerError::Backend(NO_FORK_ROWS.to_owned())) }
+    }
 
     /// Hold `row` as the pin of `url`, replacing any row held: the caller
     /// orders the rows, this stores the last it is given.

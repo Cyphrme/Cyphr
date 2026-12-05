@@ -47,6 +47,7 @@
 //!   it (point lookup; key death is global by thumbprint)
 //! - `index_resyncs` — principal prefix + asserted Principal Root → [`ResyncRow`]
 //! - `index_actions` — principal prefix + action manifest hash → empty (range scan by principal)
+//! - `index_forks` — principal prefix + fork record hash → empty (range scan by principal)
 //! - `index_pins` — a verifier's URL → [`PinRow`] (point lookup)
 //! - `index_positions` — principal prefix → [`PositionRow`] (point lookup)
 //!
@@ -96,8 +97,10 @@ use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 /// keys `index_digests` by blob hash as `BLAKE3:<b64ut>` where older keys
 /// were bare hex, so an older index is rebuilt. Version 16 adds
 /// `BranchRow.introduced`, `BranchRow.via_embedded` and `ResyncRow.signer`,
-/// which the fork rule reads, so an older index is rebuilt.
-const SCHEMA_VERSION: u32 = 16;
+/// which the fork rule reads, so an older index is rebuilt. Version 17 adds
+/// the `index_forks` table of a verifier's kept fork evidence, rebuilt from
+/// its records.
+const SCHEMA_VERSION: u32 = 17;
 
 /// Fixed key under which the `meta` partition stores its single tracking
 /// record.
@@ -124,6 +127,7 @@ const PARTITION_NAMES: &[&str] = &[
     "index_deaths",
     "index_resyncs",
     "index_actions",
+    "index_forks",
     "index_pins",
     "index_positions",
 ];
@@ -238,6 +242,27 @@ fn key_row(thumbprint: &str, principal_id: &PrincipalGenesis) -> Vec<u8> {
 fn action_key(principal_id: &PrincipalGenesis, manifest: &Blake3Hash) -> Vec<u8> {
     let mut key = principal_prefix(principal_id);
     key.extend_from_slice(manifest.as_bytes());
+    key
+}
+
+/// The 32-byte hash a key of `what` ends in, after its `prefix_len`-byte
+/// principal prefix.
+fn hash_of_key(key: &[u8], prefix_len: usize, what: &str) -> Result<Blake3Hash, IndexerError> {
+    let tail = key.get(prefix_len..).unwrap_or(&[]);
+    <[u8; 32]>::try_from(tail)
+        .map(Blake3Hash::from_bytes)
+        .map_err(|_| {
+            IndexerError::Backend(format!(
+                "{what} ends in {} bytes, not a 32-byte hash",
+                tail.len()
+            ))
+        })
+}
+
+/// The `index_forks` key of a fork record: its principal and hash.
+fn fork_key(principal_id: &PrincipalGenesis, record: &Blake3Hash) -> Vec<u8> {
+    let mut key = principal_prefix(principal_id);
+    key.extend_from_slice(record.as_bytes());
     key
 }
 
@@ -356,6 +381,7 @@ pub struct FjallIndexer {
     deaths: Keyspace,
     resyncs: Keyspace,
     actions: Keyspace,
+    forks: Keyspace,
     pins: Keyspace,
     positions: Keyspace,
     write_lock: tokio::sync::Mutex<()>,
@@ -401,6 +427,7 @@ impl FjallIndexer {
         let deaths = open("index_deaths")?;
         let resyncs = open("index_resyncs")?;
         let actions = open("index_actions")?;
+        let forks = open("index_forks")?;
         let pins = open("index_pins")?;
         let positions = open("index_positions")?;
 
@@ -430,6 +457,7 @@ impl FjallIndexer {
                     &deaths,
                     &resyncs,
                     &actions,
+                    &forks,
                     &pins,
                     &positions,
                 ] {
@@ -467,6 +495,7 @@ impl FjallIndexer {
             deaths,
             resyncs,
             actions,
+            forks,
             pins,
             positions,
             write_lock: tokio::sync::Mutex::new(()),
@@ -770,15 +799,28 @@ impl Indexer for FjallIndexer {
                     .prefix(&prefix)
                     .map(|guard| {
                         let key = guard.key().map_err(to_backend_err)?;
-                        let tail = key.get(prefix.len()..).unwrap_or(&[]);
-                        <[u8; 32]>::try_from(tail)
-                            .map(Blake3Hash::from_bytes)
-                            .map_err(|_| {
-                                IndexerError::Backend(format!(
-                                    "an action key ends in {} bytes, not a 32-byte hash",
-                                    tail.len()
-                                ))
-                            })
+                        hash_of_key(&key, prefix.len(), "an action key")
+                    })
+                    .collect()
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
+    fn fork_records(
+        &self,
+        principal_id: &PrincipalGenesis,
+    ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send {
+        let prefix = principal_prefix(principal_id);
+        let forks = self.forks.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                forks
+                    .prefix(&prefix)
+                    .map(|guard| {
+                        let key = guard.key().map_err(to_backend_err)?;
+                        hash_of_key(&key, prefix.len(), "a fork key")
                     })
                     .collect()
             })
@@ -859,6 +901,7 @@ struct Keyspaces {
     deaths: Keyspace,
     resyncs: Keyspace,
     actions: Keyspace,
+    forks: Keyspace,
     pins: Keyspace,
     positions: Keyspace,
 }
@@ -877,6 +920,7 @@ impl FjallIndexer {
             deaths: self.deaths.clone(),
             resyncs: self.resyncs.clone(),
             actions: self.actions.clone(),
+            forks: self.forks.clone(),
             pins: self.pins.clone(),
             positions: self.positions.clone(),
         }
@@ -953,6 +997,7 @@ impl IndexerWrite for FjallIndexer {
                 ks.deaths.clear().map_err(to_backend_err)?;
                 ks.resyncs.clear().map_err(to_backend_err)?;
                 ks.actions.clear().map_err(to_backend_err)?;
+                ks.forks.clear().map_err(to_backend_err)?;
                 ks.pins.clear().map_err(to_backend_err)?;
                 ks.positions.clear().map_err(to_backend_err)?;
                 // The registry claim is derivation output too: clearing
@@ -1098,6 +1143,24 @@ impl IndexerWrite for FjallIndexer {
             tokio::task::spawn_blocking(move || resyncs.insert(key, value).map_err(to_backend_err))
                 .await
                 .map_err(join_err)?
+        }
+    }
+
+    fn keep_fork_record(
+        &self,
+        principal_id: &PrincipalGenesis,
+        record: &Blake3Hash,
+        _token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
+        let key = fork_key(principal_id, record);
+        let forks = self.forks.clone();
+        async move {
+            let _guard = self.write_lock.lock().await;
+            tokio::task::spawn_blocking(move || {
+                forks.insert(key, Vec::<u8>::new()).map_err(to_backend_err)
+            })
+            .await
+            .map_err(join_err)?
         }
     }
 

@@ -295,6 +295,36 @@ pub(super) fn spent_challenge_record(nonce: &str) -> Vec<u8> {
     [SPENT_CHALLENGE_PREFIX, nonce.as_bytes()].concat()
 }
 
+/// Marks a blob as a fork-evidence record: these bytes followed by the
+/// JSON of a [`ForkRecord`]. A keyspace of its own, as [`PIN_RECORD_PREFIX`]
+/// is.
+pub const FORK_RECORD_PREFIX: &[u8] = b"\0cyphr-storage/fork-record/v1\0";
+
+/// One thing a verifier kept about a principal's fork: the record of it
+/// (I1). A record is a function of its content, so noting the same thing
+/// again writes nothing new.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ForkRecord {
+    /// The principal the fork is of.
+    pub pg: cyphr::PrincipalGenesis,
+    /// What was kept.
+    pub entry: ForkEntry,
+}
+
+/// What a [`ForkRecord`] keeps.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkEntry {
+    /// One evidence item exactly as the verifier received it, base64url.
+    /// The engine does not read it: the verifier that kept it verifies it
+    /// again each time it reads it back, and a rebuild brings it back as
+    /// it was.
+    Item(String),
+    /// The verifier could not keep every commit it was shown for the
+    /// principal, so a fork may stand that it cannot see.
+    Overflow,
+}
+
 /// Discriminator of an [`ActionManifest`].
 pub(super) const ACTION_MANIFEST_KIND: &str = "cyphr-storage/action-manifest/v1";
 
@@ -338,11 +368,13 @@ pub enum RecordKind {
     Pin,
     /// How far a verifier verified a principal's chain ([`PositionRecord`]).
     Position,
+    /// What a verifier kept of a principal's fork ([`ForkRecord`]).
+    Fork,
 }
 
 impl RecordKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::CommitManifest,
         Self::BranchManifest,
         Self::ActionManifest,
@@ -350,6 +382,7 @@ impl RecordKind {
         Self::Resync,
         Self::Pin,
         Self::Position,
+        Self::Fork,
     ];
 
     /// The bytes every blob of this kind begins with.
@@ -362,6 +395,7 @@ impl RecordKind {
             Self::Resync => RESYNC_RECORD_PREFIX,
             Self::Pin => PIN_RECORD_PREFIX,
             Self::Position => POSITION_RECORD_PREFIX,
+            Self::Fork => FORK_RECORD_PREFIX,
         }
     }
 
@@ -391,6 +425,8 @@ pub enum Record {
     Pin(PinRecord),
     /// See [`RecordKind::Position`].
     Position(PositionRecord),
+    /// See [`RecordKind::Fork`].
+    Fork(ForkRecord),
 }
 
 impl Record {
@@ -404,6 +440,7 @@ impl Record {
             Self::Resync(_) => RecordKind::Resync,
             Self::Pin(_) => RecordKind::Pin,
             Self::Position(_) => RecordKind::Position,
+            Self::Fork(_) => RecordKind::Fork,
         }
     }
 }
@@ -456,6 +493,7 @@ pub fn decode_record(kind: RecordKind, blob: &[u8]) -> Result<Record, EngineErro
         RecordKind::Resync => Record::Resync(decode_as(kind, blob)?),
         RecordKind::Pin => Record::Pin(decode_as(kind, blob)?),
         RecordKind::Position => Record::Position(decode_as(kind, blob)?),
+        RecordKind::Fork => Record::Fork(decode_as(kind, blob)?),
     })
 }
 
@@ -474,6 +512,7 @@ pub fn encode_record(record: &Record) -> Result<Vec<u8>, EngineError> {
         Record::Resync(r) => encode_as(kind, r),
         Record::Pin(r) => encode_as(kind, r),
         Record::Position(r) => encode_as(kind, r),
+        Record::Fork(r) => encode_as(kind, r),
     }
 }
 

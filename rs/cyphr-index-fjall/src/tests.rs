@@ -51,6 +51,7 @@ async fn alias_table_is_one_registered_kv_table() {
         "index_deaths",
         "index_resyncs",
         "index_actions",
+        "index_forks",
         // The verifier's tables, registered likewise.
         "index_pins",
         "index_positions",
