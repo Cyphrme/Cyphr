@@ -153,3 +153,58 @@ async fn an_accepted_proof_still_decides_the_fork_after_a_restart() {
         "the accepted proof outlives the process"
     );
 }
+
+/// Claim: the proofs a relying party keeps are those that bear on a fork,
+/// so genuine proofs on chain roots far below it, which any peer can relay,
+/// cannot fill the store and crowd out the proof that decides the fork.
+///
+/// Turns red if relayed proofs on old roots use up what the relying party
+/// keeps: the deciding proof is then lost at a restart and the standing
+/// line, abandoned by that proof, signs in.
+#[tokio::test]
+async fn relayed_proofs_on_old_roots_do_not_crowd_out_the_deciding_one() {
+    let (g, k2, k3, k4) = (kp(), kp(), kp(), kp());
+    let pg = g.pg();
+    let keys: Vec<Kp> = (0..64).map(|_| kp()).collect();
+    let chain: Vec<(&Kp, i64)> = keys.iter().zip(T0 + 10..).collect();
+    fn line<'a>(chain: &[(&'a Kp, i64)], tail: &[(&'a Kp, i64)]) -> Vec<(&'a Kp, i64)> {
+        chain.iter().chain(tail).copied().collect()
+    }
+    let standing = grown(&g, &line(&chain, &[(&k2, T0 + 80)])).await;
+    let abandoned = grown(&g, &line(&chain, &[(&k3, T0 + 81)])).await;
+    let resolved = grown(&g, &line(&chain, &[(&k2, T0 + 80), (&k4, T0 + 85)])).await;
+    set_clock(T0 + 100);
+
+    let mut relaying = Mirror::of(standing.clone());
+    relaying.resyncs = (1..=64)
+        .map(|i| resync_by(&g, &standing.prs[i], T0 + 90))
+        .collect();
+    let mut proving = forked_peer(&pg, &standing, &abandoned, 65);
+    proving.resyncs = vec![resync_by(&g, &abandoned.prs[65], T0 + 90)];
+    let extending = Mirror::of(resolved);
+    let (p0, p1, p2) = (
+        peer("p0", &relaying, restart_clock).await,
+        peer("p1", &proving, restart_clock).await,
+        peer("p2", &extending, restart_clock).await,
+    );
+
+    let store = MemPins::default();
+    let mut rp = new_party(&pg, &g, store.clone());
+    rp.refresh(&[p0.as_peer()]).await;
+    rp.refresh(&[p1.as_peer()]).await;
+    rp.refresh(&[p2.as_peer()]).await;
+    assert_eq!(
+        sign_in_result(&mut rp, &k2, &pg).await.err(),
+        Some(Refusal::LostBranch),
+        "control: before the restart"
+    );
+    drop(rp);
+
+    let mut restarted = new_party(&pg, &g, store.restarted());
+    restarted.refresh(&[p2.as_peer()]).await;
+    assert_eq!(
+        sign_in_result(&mut restarted, &k2, &pg).await.err(),
+        Some(Refusal::LostBranch),
+        "the deciding proof was kept"
+    );
+}

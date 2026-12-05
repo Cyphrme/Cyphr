@@ -61,8 +61,8 @@ pub const BRANCH_COMMIT_LIMIT: usize = 16;
 pub const BRANCH_COMMITS_PER_KEY: usize = 2;
 
 /// How many proofs a relying party keeps in its store beside the fork
-/// evidence: one per asserted root that decides a verdict, so what a peer
-/// serves cannot grow it.
+/// evidence: one per asserted root that bears on a fork. Chain commits above
+/// the lowest kept rival are not bounded by the branch budget, so this is.
 const PROOFS_KEPT: usize = 4 * BRANCH_COMMIT_LIMIT;
 
 /// A relying party's own settings.
@@ -484,7 +484,7 @@ impl<S: VerifierStore> RelyingParty<S> {
                 return report;
             };
             if self
-                .keep_proofs_in_store(&pg, &found, kept_ids)
+                .keep_proofs_in_store(&pg, &found, kept_ids, marked)
                 .await
                 .is_err()
             {
@@ -514,30 +514,55 @@ impl<S: VerifierStore> RelyingParty<S> {
         }
     }
 
-    /// Keep the proofs that decide a verdict: those that verified, and those
-    /// that name a kept commit this relying party could not check yet. Proofs
-    /// that name nothing it holds stay out, and so does a second proof for an
-    /// asserted root, so what the store holds is bounded by the roots at
-    /// stake (and [`PROOFS_KEPT`]), never by what a peer serves. A kept proof
-    /// is judged again at every refresh like a served one.
+    /// Keep the proofs that bear on a fork: a proof that verified, or that
+    /// names a kept commit this relying party could not check yet, and that
+    /// names a kept branch commit or a chain commit at or above the lowest
+    /// kept rival. A genuine proof on an older root decides nothing, so the
+    /// proofs any peer can relay cannot use up what is kept. One proof is
+    /// kept per asserted root, within [`PROOFS_KEPT`]; a proof that bears on
+    /// a fork and does not fit sets [`overflowed`](Self::overflowed), which
+    /// refuses, as a kept commit with no evidence does. A kept proof is
+    /// judged again at every refresh like a served one.
     async fn keep_proofs_in_store(
-        &self,
+        &mut self,
         pg: &PrincipalGenesis,
         found: &crate::gossip::Asserted,
         mut kept: std::collections::BTreeSet<String>,
+        marked: bool,
     ) -> Result<(), crate::gossip::PinError> {
+        let Some(lowest) = self.branches.values().map(|h| h.sequence).min() else {
+            return Ok(());
+        };
+        let from = usize::try_from(lowest).unwrap_or(usize::MAX);
+        let bearing: std::collections::BTreeSet<String> = self
+            .branches
+            .values()
+            .map(|h| h.pr.clone())
+            .chain(self.record.commits_from(from).into_iter().map(|c| c.pr))
+            .collect();
+        let mut dropped = false;
         for pop in &self.pops {
             let Ok(resync) = cyphr::resync::parse_resync(pop) else {
                 continue;
             };
             let decides =
                 found.verified.contains(&resync.id) || found.unverified.contains(&resync.id);
-            if !decides || kept.contains(&resync.id) || kept.len() >= PROOFS_KEPT {
+            if !decides || !bearing.contains(&resync.id) || kept.contains(&resync.id) {
+                continue;
+            }
+            if kept.len() >= PROOFS_KEPT {
+                dropped = true;
                 continue;
             }
             if let Ok(bytes) = serde_json::to_vec(pop) {
                 self.pins.note_fork(pg, &bytes).await?;
                 kept.insert(resync.id);
+            }
+        }
+        if dropped {
+            self.overflowed = true;
+            if !marked {
+                self.pins.note_fork_overflow(pg).await?;
             }
         }
         Ok(())
