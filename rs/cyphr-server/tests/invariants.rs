@@ -1,12 +1,11 @@
-//! Invariant acceptance tests for cyphr-server (Node N0).
+//! Invariant acceptance tests for cyphr-server.
 //!
 //! Verifies the four standing server invariants:
-//! - N0.1 / I4: `two_instances_are_independent`
-//! - N0.2 / I5: `refusals_are_never_signed`
-//! - N0.3 / I6: `signed_statements_carry_freshness`
-//! - N0.4 / I7: `no_standing_honesty_claim`
-//! - N0.7: Invariant validation gate for server independence, signature safety, and honesty
-//!   contracts.
+//! - `two_instances_are_independent`
+//! - `refusals_are_never_signed`
+//! - `signed_statements_carry_freshness`
+//! - `no_standing_honesty_claim`
+//! - Invariant validation gate for server independence, signature safety, and honesty contracts.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,6 +16,7 @@ mod common;
 
 use common::multi::MultiServer;
 use common::{build_genesis_push_body, load_pool};
+use cyphr_server::build_app_router;
 
 /// Helper: current wall clock time in Unix seconds.
 fn current_unix_timestamp() -> i64 {
@@ -26,20 +26,7 @@ fn current_unix_timestamp() -> i64 {
         .unwrap_or(0)
 }
 
-/// Render a distinct, valid genesis-identifier string from a repeated
-/// seed byte -- BARE b64ut, no algorithm tag (SPEC §2.2.3's DEFAULT
-/// identifier form; tagging is `roots`/`commit_id`'s labeled exemption,
-/// not a principal's genesis identifier -- `docs/specs/receipts.md`).
-/// `receipt::tip_report`/`commit_receipt` refuse a malformed `pr`, so
-/// these principal identifiers must genuinely parse. Named
-/// `principal_digest` (not `digest`) to stay distinct from the TAGGED
-/// digest helper other test files use for `commit_id`/`roots` fixtures --
-/// same shape, different wire form, never interchangeable.
-fn principal_digest(byte: u8) -> String {
-    Base64UrlUnpadded::encode_string(&[byte; 32])
-}
-
-/// N0.1: `two_instances_are_independent`
+/// `two_instances_are_independent`
 ///
 /// Verifies that two independent server instances (built using `common::multi`)
 /// have completely isolated state, distinct cryptographic key pairs, separate storage
@@ -58,22 +45,22 @@ async fn two_instances_are_independent() {
     assert_ne!(
         id0.pub_key(),
         id1.pub_key(),
-        "N0.1 invariant failure: two independent server instances shared the same public key"
+        "invariant failure: two independent server instances shared the same public key"
     );
 
     let tmb0 = id0.alg().compute_thumbprint(id0.pub_key()).unwrap();
     let tmb1 = id1.alg().compute_thumbprint(id1.pub_key()).unwrap();
     assert_ne!(
         tmb0, tmb1,
-        "N0.1 invariant failure: thumbprints must be distinct across instances"
+        "invariant failure: thumbprints must be distinct across instances"
     );
 
     // 2. Data & Storage engine isolation: push principal to inst0
     let pool = load_pool();
-    let principal_id_digest = principal_digest(0x01);
-    let principal_id = principal_id_digest.as_str();
+    let principal_id_derived = common::golden_principal_id(&pool).await;
+    let principal_id = &principal_id_derived;
     let now = current_unix_timestamp();
-    let push_body = build_genesis_push_body(&pool, principal_id, now);
+    let push_body = build_genesis_push_body(&pool, principal_id, now).await;
 
     let (push_status, push_resp) = inst0.post("/push", push_body.clone()).await;
     assert_eq!(
@@ -83,7 +70,7 @@ async fn two_instances_are_independent() {
     );
 
     // inst0 now has the principal
-    let (tip_status0, tip_resp0) = inst0.get(&format!("/tip?pr={principal_id}")).await;
+    let (tip_status0, tip_resp0) = inst0.get(&format!("/tip?pg={principal_id}")).await;
     assert_eq!(
         tip_status0,
         StatusCode::OK,
@@ -91,11 +78,11 @@ async fn two_instances_are_independent() {
     );
 
     // inst1 must NOT have the principal
-    let (tip_status1, tip_resp1) = inst1.get(&format!("/tip?pr={principal_id}")).await;
+    let (tip_status1, tip_resp1) = inst1.get(&format!("/tip?pg={principal_id}")).await;
     assert_eq!(
         tip_status1,
         StatusCode::NOT_FOUND,
-        "N0.1 invariant failure: inst1 leaked data from inst0! {tip_resp1:?}"
+        "invariant failure: inst1 leaked data from inst0! {tip_resp1:?}"
     );
 
     // 3. Signature verification isolation: receipt from inst0 must fail against inst1's key
@@ -111,7 +98,7 @@ async fn two_instances_are_independent() {
     assert_eq!(
         id1.verify(&pay_json, &sig_bytes),
         Some(false),
-        "N0.1 invariant failure: inst1's key verified a receipt signed by inst0!"
+        "invariant failure: inst1's key verified a receipt signed by inst0!"
     );
 }
 
@@ -119,7 +106,7 @@ fn push_resp0_or_push(resp: &serde_json::Value) -> serde_json::Value {
     resp["statement"]["coz"].clone()
 }
 
-/// N0.2: `refusals_are_never_signed`
+/// `refusals_are_never_signed`
 ///
 /// Verifies that server error responses, rejections, and refusals across all
 /// endpoints (e.g. 400 Bad Request, 404 Not Found, 422 Unprocessable Entity,
@@ -137,7 +124,7 @@ async fn refusals_are_never_signed() {
         // (instance, uri, method, body, expected_status)
         (
             attestor,
-            "/tip?pr=non-existent-principal-xyz",
+            "/tip?pg=SHA-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             "GET",
             None,
             StatusCode::NOT_FOUND,
@@ -146,7 +133,7 @@ async fn refusals_are_never_signed() {
             attestor,
             "/push",
             "POST",
-            Some(serde_json::json!({ "principal_id": "p1", "blobs": [] }).to_string()),
+            Some(serde_json::json!({ "principal_id": "p1", "txs": [] }).to_string()),
             StatusCode::BAD_REQUEST,
         ),
         (
@@ -195,27 +182,26 @@ async fn refusals_are_never_signed() {
         assert_eq!(
             resp["v"],
             serde_json::json!(1),
-            "N0.2 / I5 invariant violation: refusal response MUST be a valid Envelope with v=1: \
-             {resp:?}"
+            "invariant violation: refusal response MUST be a valid Envelope with v=1: {resp:?}"
         );
 
         // Invariant Rule 2: The statement slot MUST be explicitly "unsigned"
         assert_eq!(
             resp["statement"]["kind"],
             serde_json::json!("unsigned"),
-            "N0.2 / I5 invariant violation: refusal response MUST be unsigned, got: {resp:?}"
+            "invariant violation: refusal response MUST be unsigned, got: {resp:?}"
         );
 
         // Invariant Rule 3: `statement.kind` MUST NEVER be "signed"
         assert_ne!(
             resp["statement"]["kind"],
             serde_json::json!("signed"),
-            "N0.2 / I5 CRITICAL DEFECT: server signed a refusal response! {resp:?}"
+            "CRITICAL DEFECT: server signed a refusal response! {resp:?}"
         );
     }
 }
 
-/// N0.3: `signed_statements_carry_freshness`
+/// `signed_statements_carry_freshness`
 ///
 /// Verifies that all signed statements and receipts issued by an attestor server
 /// carry a fresh, positive, non-zero timestamp (`now`), bounded within reasonable clock
@@ -227,10 +213,10 @@ async fn signed_statements_carry_freshness() {
     let identity = inst.identity.as_ref().unwrap();
 
     let pool = load_pool();
-    let principal_id_digest = principal_digest(0x02);
-    let principal_id = principal_id_digest.as_str();
+    let principal_id_derived = common::golden_principal_id(&pool).await;
+    let principal_id = &principal_id_derived;
     let start_time = current_unix_timestamp();
-    let push_body = build_genesis_push_body(&pool, principal_id, start_time);
+    let push_body = build_genesis_push_body(&pool, principal_id, start_time).await;
 
     let (push_status, push_resp) = inst.post("/push", push_body).await;
     assert_eq!(push_status, StatusCode::CREATED);
@@ -244,7 +230,7 @@ async fn signed_statements_carry_freshness() {
         .expect("signed statement pay must carry integer 'now'");
     assert!(
         now_val > 0,
-        "N0.3 / I6 invariant violation: timestamp 'now' must be positive, got {now_val}"
+        "invariant violation: timestamp 'now' must be positive, got {now_val}"
     );
 
     // 2. Bound check: timestamp is within acceptable wall clock drift (60 seconds)
@@ -252,8 +238,8 @@ async fn signed_statements_carry_freshness() {
     let drift = (now_val - current_time).abs();
     assert!(
         drift <= 60,
-        "N0.3 / I6 invariant violation: timestamp 'now' ({now_val}) drifts too far from wall \
-         clock ({current_time}), diff: {drift}s"
+        "invariant violation: timestamp 'now' ({now_val}) drifts too far from wall clock \
+         ({current_time}), diff: {drift}s"
     );
 
     // 3. Receipt signature verifies over this timestamp payload
@@ -262,11 +248,25 @@ async fn signed_statements_carry_freshness() {
     assert_eq!(
         identity.verify(&pay_json, &sig_bytes),
         Some(true),
-        "N0.3 / I6: statement signature must verify over the freshness timestamp"
+        "statement signature must verify over the freshness timestamp"
+    );
+
+    // 4. A later request is stamped later: a server that signs a stamp it
+    // cached (at boot, or at the first request) still passes the drift
+    // bound above for a minute, and fails here.
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    let (tip_status, tip_resp) = inst.get(&format!("/tip?pg={principal_id}")).await;
+    assert_eq!(tip_status, StatusCode::OK, "{tip_resp:?}");
+    let later = tip_resp["statement"]["coz"]["pay"]["now"]
+        .as_i64()
+        .expect("a signed tip report carries an integer 'now'");
+    assert!(
+        later > now_val,
+        "a request a second later must be stamped later ({later} vs {now_val})"
     );
 }
 
-/// N0.4: `no_standing_honesty_claim`
+/// `no_standing_honesty_claim`
 ///
 /// Verifies that keyless or unbootstrapped servers strictly publish `tier: "repository"`
 /// without any identity or attestation fields on `GET /server`, and that no server instance
@@ -283,50 +283,42 @@ async fn no_standing_honesty_claim() {
     assert_eq!(
         server_resp["payload"]["tier"],
         serde_json::json!("repository"),
-        "N0.4 / I7 invariant failure: keyless server must declare tier 'repository'"
+        "invariant failure: keyless server must declare tier 'repository'"
     );
 
-    // 2. Keyless server MUST NOT contain any identity or attestation claims
-    assert!(
-        server_resp["payload"]["pg"].is_null(),
-        "N0.4 / I7 invariant failure: keyless server must not publish 'pg'"
-    );
-    assert!(
-        server_resp["payload"]["pub"].is_null(),
-        "N0.4 / I7 invariant failure: keyless server must not publish 'pub'"
-    );
-    assert!(
-        server_resp["payload"]["tmb"].is_null(),
-        "N0.4 / I7 invariant failure: keyless server must not publish 'tmb'"
-    );
-    assert!(
-        server_resp["payload"]["genesis"].is_null(),
-        "N0.4 / I7 invariant failure: keyless server must not publish 'genesis'"
+    // 2. Keyless server MUST NOT contain any identity or attestation claims.
+    // The whole payload is compared, not a list of field names: a claim under
+    // a name the test does not know would pass a check for absent fields.
+    assert_eq!(
+        server_resp["payload"],
+        serde_json::json!({ "tier": "repository" }),
+        "invariant failure: keyless server must publish the tier and nothing else"
     );
 
     // 3. Response statement MUST be unsigned
     assert_eq!(
         server_resp["statement"]["kind"],
         serde_json::json!("unsigned"),
-        "N0.4 / I7 invariant failure: keyless discovery statement must be unsigned"
+        "invariant failure: keyless discovery statement must be unsigned"
     );
 }
 
-/// N0.5: `multi_server_tcp_socket_listener_option`
-///
-/// Verifies that `MultiServer` instances can bind real ephemeral TCP socket listeners
-/// on `127.0.0.1:0` alongside in-process dispatch, returning distinct local addresses and URLs.
+/// The keyed half: a server with a signing key whose principal is not
+/// yet bootstrapped has nothing to attest, so it too states the `repository`
+/// tier and nothing else, and leaves its answer unsigned.
 #[tokio::test]
-async fn multi_server_tcp_socket_listener_option() {
-    let mut multi = MultiServer::new_attestors(2).await;
-    let addrs = multi.bind_tcp().await.expect("bind_tcp must succeed");
+async fn a_keyed_server_not_yet_bootstrapped_makes_no_standing_claim() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key_path = common::write_signing_key(dir.path());
+    let state = common::keyed_appstate(&dir.path().join("data"), &key_path);
+    let app = build_app_router(std::sync::Arc::new(state)).expect("router");
 
-    assert_eq!(addrs.len(), 2);
-    assert_ne!(addrs[0], addrs[1]);
-    assert_eq!(addrs[0].ip().to_string(), "127.0.0.1");
-    assert_eq!(addrs[1].ip().to_string(), "127.0.0.1");
-
-    let inst0 = multi.get(0);
-    assert_eq!(inst0.tcp_addr(), Some(addrs[0]));
-    assert_eq!(inst0.url(), Some(format!("http://{}", addrs[0])));
+    let (status, resp) = common::get_json(app, "/server").await;
+    assert_eq!(status, StatusCode::OK, "{resp:?}");
+    assert_eq!(
+        resp["payload"],
+        serde_json::json!({ "tier": "repository" }),
+        "invariant failure: an unbootstrapped keyed server must publish the tier only"
+    );
+    assert_eq!(resp["statement"]["kind"], serde_json::json!("unsigned"));
 }

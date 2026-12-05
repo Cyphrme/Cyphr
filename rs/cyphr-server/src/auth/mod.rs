@@ -1,24 +1,38 @@
 //! Server authentication and signing identity.
 //!
 //! This module root holds the server's own signing key
-//! ([`ServerIdentity`]) and is the home later campaign nodes extend with
-//! bearer-token issuance, login flows, and route protection (SPEC.md
-//! 17.4). This node only establishes the identity.
+//! ([`ServerIdentity`]) and is the home of bearer-token issuance, login
+//! flows, and route protection (SPEC 17.4).
 //!
 //! The server holds one signing key, loaded from a file at startup, and
-//! uses it to sign and verify its own Coz payloads (SPEC.md 17.4 bearer
+//! uses it to sign and verify its own Coz payloads (SPEC 17.4 bearer
 //! token issuance signs with this key). Consumers hold a [`ServerIdentity`]
-//! rather than raw key bytes, so a later campaign can back the same
-//! abstraction with a full Cyphr principal without rewriting call sites.
+//! rather than raw key bytes, so the same abstraction can later be backed
+//! by a full Cyphr principal without rewriting call sites.
 
 pub mod login;
 pub mod middleware;
+pub mod policy;
 pub mod principal;
 pub mod token;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use cyphr::signer::SoftwareSigner;
 use serde::{Deserialize, Serialize};
+
+/// The category and position of a JSON fault, never serde's text: for a
+/// wrong-typed field that text quotes the offending scalar, which in a
+/// key file is key material and in a client body is an echo of attacker
+/// input into logs and responses.
+pub(crate) fn json_fault(e: &serde_json::Error) -> String {
+    format!(
+        "{:?} error at line {}, column {}",
+        e.classify(),
+        e.line(),
+        e.column()
+    )
+}
 
 /// Errors loading or using a server signing identity.
 #[derive(Debug, thiserror::Error)]
@@ -28,7 +42,9 @@ pub enum AuthError {
     Io(#[from] std::io::Error),
 
     /// The key file was not valid JSON in the expected shape.
-    #[error("signing key file is malformed: {0}")]
+    ///
+    /// See [`json_fault`] for why serde's text is never echoed.
+    #[error("signing key file is malformed ({})", json_fault(.0))]
     Malformed(#[from] serde_json::Error),
 
     /// The `alg` field named an algorithm coz does not recognize.
@@ -44,6 +60,51 @@ pub enum AuthError {
     /// the stored private key -- the file has drifted or was hand-edited.
     #[error("signing key file's public key does not match its private key")]
     PublicKeyMismatch,
+
+    /// The key file states a format version this build does not read. No
+    /// key was loaded from it.
+    #[error("signing key file version {found} is not the supported {supported}")]
+    UnsupportedVersion { found: u64, supported: u32 },
+
+    /// The key file carries no `v`. A file from before versions is not
+    /// read, and is not rewritten: add `"v": 1` to it.
+    #[error("signing key file has no format version: add \"v\": {FILE_FORMAT_VERSION} to it")]
+    Unversioned,
+}
+
+impl AuthError {
+    /// Whether the file's bytes do not parse (a write cut short, or not
+    /// JSON at all), as opposed to a file that could not be read.
+    pub(crate) fn is_torn_write(&self) -> bool {
+        match self {
+            Self::Malformed(_) => true,
+            // `read_to_string` reports bytes that are not UTF-8 as this.
+            Self::Io(e) => e.kind() == std::io::ErrorKind::InvalidData,
+            _ => false,
+        }
+    }
+}
+
+/// The format version of the signing-key file. A file with no `v` predates versions and is v1 (same
+/// layout).
+pub(crate) const FILE_FORMAT_VERSION: u32 = 1;
+
+/// The version a JSON document states: absent means v1.
+///
+/// # Errors
+///
+/// [`serde_json::Error`] when `v` is present but not an unsigned integer.
+pub(crate) fn document_version(doc: &serde_json::Value) -> Result<u64, serde_json::Error> {
+    match doc.get("v") {
+        None => Ok(u64::from(FILE_FORMAT_VERSION)),
+        Some(v) => v.as_u64().ok_or_else(|| {
+            <serde_json::Error as serde::de::Error>::custom("`v` is not an unsigned integer")
+        }),
+    }
+}
+
+fn file_v1() -> u32 {
+    FILE_FORMAT_VERSION
 }
 
 /// On-disk shape of a server signing key file: algorithm plus a raw
@@ -60,23 +121,27 @@ pub enum AuthError {
 /// on this type would silently reopen exactly that hole.
 #[derive(Serialize, Deserialize)]
 struct KeyFile {
+    /// Format version; absent in files from before versions (v1).
+    #[serde(default = "file_v1")]
+    v: u32,
     alg: String,
     #[serde(with = "base64url_bytes")]
     pub_key: Vec<u8>,
-    #[serde(with = "base64url_bytes")]
-    prv_key: Vec<u8>,
+    #[serde(with = "base64url_secret")]
+    prv_key: zeroize::Zeroizing<Vec<u8>>,
 }
 
 /// The server's own signing key.
 ///
-/// Holds the private key material internally; callers reach it only
-/// through [`ServerIdentity::sign`] and [`ServerIdentity::verify`], never
-/// as raw bytes. The public key is not secret and is available via
+/// The private key lives only inside a [`SoftwareSigner`]; callers sign
+/// through [`ServerIdentity::sign`] or [`ServerIdentity::signer`] and
+/// verify through [`ServerIdentity::verify`], and no accessor returns raw
+/// key bytes. The public key is not secret and is available via
 /// [`ServerIdentity::pub_key`].
 pub struct ServerIdentity {
     alg: coz::Alg,
     pub_bytes: Vec<u8>,
-    prv_bytes: Vec<u8>,
+    signer: SoftwareSigner,
 }
 
 impl std::fmt::Debug for ServerIdentity {
@@ -86,7 +151,7 @@ impl std::fmt::Debug for ServerIdentity {
         f.debug_struct("ServerIdentity")
             .field("alg", &self.alg.name())
             .field("pub_bytes", &self.pub_bytes)
-            .field("prv_bytes", &"<redacted>")
+            .field("signer", &"<redacted>")
             .finish()
     }
 }
@@ -98,8 +163,22 @@ impl ServerIdentity {
     /// unrecognized algorithm, an invalid private key, or a public key
     /// that does not match the private key.
     pub fn load_from_path(path: impl AsRef<Path>) -> Result<Self, AuthError> {
-        let content = std::fs::read_to_string(path)?;
-        let file: KeyFile = serde_json::from_str(&content)?;
+        let path = path.as_ref();
+        warn_if_readable_by_others(path);
+        // The file text holds the private key; it is wiped once parsed.
+        let content = zeroize::Zeroizing::new(std::fs::read_to_string(path)?);
+        let doc: serde_json::Value = serde_json::from_str(&content)?;
+        if doc.get("v").is_none() {
+            return Err(AuthError::Unversioned);
+        }
+        let found = document_version(&doc)?;
+        if found != u64::from(FILE_FORMAT_VERSION) {
+            return Err(AuthError::UnsupportedVersion {
+                found,
+                supported: FILE_FORMAT_VERSION,
+            });
+        }
+        let file: KeyFile = serde_json::from_value(doc)?;
 
         let alg = coz::Alg::from_str(&file.alg)
             .ok_or_else(|| AuthError::UnknownAlgorithm(file.alg.clone()))?;
@@ -111,10 +190,17 @@ impl ServerIdentity {
             return Err(AuthError::PublicKeyMismatch);
         }
 
+        // A public key that derived from the private key always has a
+        // thumbprint; failing here is the same unusable-key refusal.
+        let tmb = alg
+            .compute_thumbprint(&file.pub_key)
+            .ok_or_else(|| AuthError::InvalidPrivateKey(file.alg.clone()))?;
+        let signer = SoftwareSigner::new(alg.name(), &file.prv_key, &file.pub_key, &tmb);
+
         Ok(Self {
             alg,
             pub_bytes: file.pub_key,
-            prv_bytes: file.prv_key,
+            signer,
         })
     }
 
@@ -128,15 +214,11 @@ impl ServerIdentity {
         &self.pub_bytes
     }
 
-    /// The raw private key bytes, for constructing and finalizing the
-    /// server's own chain cozies (see [`principal`]).
-    ///
-    /// Crate-private on purpose: this reopens no logging hole (the
-    /// redacting `Debug` impl still governs every `{:?}` path), it only
-    /// lets the sibling `principal` module sign genesis and rotation
-    /// commits with the same key `sign`/`verify` already use.
-    pub(crate) fn prv_key(&self) -> &[u8] {
-        &self.prv_bytes
+    /// This identity as a [`cyphr::signer::Signer`], for the server's own
+    /// chain cozies (see [`principal`]) and receipts. The one signing path:
+    /// [`Self::sign`] goes through it too.
+    pub fn signer(&self) -> &SoftwareSigner {
+        &self.signer
     }
 
     /// Sign a Coz `pay` payload with this identity's key.
@@ -144,42 +226,228 @@ impl ServerIdentity {
     /// Returns `None` if coz rejects the payload or key (e.g. a key whose
     /// bytes coz can no longer parse for this algorithm).
     pub fn sign(&self, pay_json: &[u8]) -> Option<(Vec<u8>, coz::Cad)> {
-        coz::sign_json(pay_json, self.alg.name(), &self.prv_bytes, &self.pub_bytes)
+        let cad = cyphr::parsed_coz::compute_cad(pay_json, self.alg.name())?;
+        let sig = self.signer.sign_now(&cad).ok()?;
+        Some((sig, cad))
     }
 
-    /// Verify a signature over `pay_json` against this identity's public
-    /// key.
+    /// Verify a signature over `pay_json` under this identity's key, by the
+    /// core's one signature rule. `None` if the key cannot be read as a core
+    /// key; otherwise whether the rule accepts the signature.
     pub fn verify(&self, pay_json: &[u8], sig: &[u8]) -> Option<bool> {
-        coz::verify_json(pay_json, sig, self.alg.name(), &self.pub_bytes)
+        let key = self.signing_key()?;
+        Some(cyphr::parsed_coz::verify_signed(pay_json, sig, &key).is_ok())
+    }
+
+    /// This identity's signing key as the core reads one, for the core's
+    /// one signature rule ([`cyphr::parsed_coz::verify_signed`]). `None`
+    /// for a key whose thumbprint coz cannot compute.
+    pub fn signing_key(&self) -> Option<cyphr::Key> {
+        let tmb = self.alg.compute_thumbprint(&self.pub_bytes)?;
+        cyphr::Key::new(self.alg.name().to_string(), tmb, self.pub_bytes.clone()).ok()
     }
 }
 
-/// Write a keypair to a signing-key file in the on-disk [`KeyFile`] format
-/// that [`ServerIdentity::load_from_path`] reads back.
+/// The server signs login challenges with its own key.
+impl cyphr_net::login::Issuer for ServerIdentity {
+    fn alg(&self) -> &str {
+        self.alg.name()
+    }
+
+    fn pub_key(&self) -> &[u8] {
+        &self.pub_bytes
+    }
+
+    fn sign(&self, pay_bytes: &[u8]) -> Result<Vec<u8>, cyphr_net::login::IssuerError> {
+        ServerIdentity::sign(self, pay_bytes)
+            .map(|(sig, _)| sig)
+            .ok_or_else(|| {
+                cyphr_net::login::IssuerError("coz rejected the server's signing key".into())
+            })
+    }
+}
+
+/// The staging path for a key replacement: `<path>.next`, beside the key
+/// file so the final rename never crosses a filesystem.
+pub fn next_key_path(path: &Path) -> PathBuf {
+    let mut next = path.as_os_str().to_owned();
+    next.push(".next");
+    PathBuf::from(next)
+}
+
+/// Durably write `kp` to `<path>.next` in the on-disk [`KeyFile`] format,
+/// leaving the live key file untouched.
 ///
-/// Used by the server principal's key rotation to persist the freshly
-/// activated key, so a later boot loads the new key rather than the retired
-/// one (see [`principal`]).
-pub(crate) fn write_key_file(path: &Path, kp: &coz::KeyPair) -> Result<(), AuthError> {
-    let file = KeyFile {
-        alg: kp.alg.name().to_string(),
-        pub_key: kp.pub_bytes.clone(),
-        prv_key: kp.prv_bytes.clone(),
-    };
-    std::fs::write(path, serde_json::to_vec(&file)?)?;
+/// This is step one of a crash-safe key replacement (see [`principal`]): the
+/// new key must be on stable storage before the chain commits to it, or a
+/// crash after the commit could leave a chain whose active private key
+/// exists nowhere. The file and the directory entry that names it are fsynced before returning. It
+/// is created owner-only (0600) whether or not a live key file exists: the staging
+/// path is the one moment the private key is on disk under a name the
+/// operator did not create, and the later rename carries that mode onto
+/// the live file.
+pub(crate) fn stage_key_file(path: &Path, kp: &coz::KeyPair) -> Result<(), AuthError> {
+    let next = next_key_path(path);
+    write_key_file(&next, kp, false)?;
+    sync_parent_dir(&next)?;
     Ok(())
 }
 
+/// A freshly generated signing key whose private half is wiped when it
+/// drops, so a key made to be written to a file or rotated in does not
+/// linger in freed memory.
+pub struct FreshKey(coz::KeyPair);
+
+impl FreshKey {
+    /// Generate a key of `alg`.
+    pub fn generate(alg: coz::Alg) -> Self {
+        Self(alg.generate_keypair())
+    }
+}
+
+impl std::ops::Deref for FreshKey {
+    type Target = coz::KeyPair;
+
+    fn deref(&self) -> &coz::KeyPair {
+        &self.0
+    }
+}
+
+impl Drop for FreshKey {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0.prv_bytes);
+    }
+}
+
+/// Write a fresh key file for `kp` at `path`, owner-only, refusing one that
+/// exists: a key file overwritten is a key lost.
+///
+/// # Errors
+///
+/// [`AuthError::Io`] naming `AlreadyExists` when `path` exists.
+pub fn create_key_file(path: &Path, kp: &coz::KeyPair) -> Result<(), AuthError> {
+    write_key_file(path, kp, true)
+}
+
+/// Write `kp` to `path` in the on-disk [`KeyFile`] format, fsynced, created
+/// owner-only. `exclusive` refuses an existing file; otherwise one is
+/// truncated (a `.next` left by a torn run).
+fn write_key_file(path: &Path, kp: &coz::KeyPair, exclusive: bool) -> Result<(), AuthError> {
+    use std::io::Write;
+
+    let file = KeyFile {
+        v: FILE_FORMAT_VERSION,
+        alg: kp.alg.name().to_string(),
+        pub_key: kp.pub_bytes.clone(),
+        prv_key: zeroize::Zeroizing::new(kp.prv_bytes.clone()),
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    if exclusive {
+        options.create_new(true);
+    } else {
+        options.create(true).truncate(true);
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut out = options.open(path)?;
+    // `mode` applies only when the file is created; a `.next` left by a
+    // torn run keeps its old mode, so narrow it explicitly too.
+    #[cfg(unix)]
+    out.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    out.write_all(&zeroize::Zeroizing::new(serde_json::to_vec(&file)?))?;
+    out.sync_all()?;
+    Ok(())
+}
+
+/// Atomically replace the key file with the staged `<path>.next`, then
+/// fsync the directory so the rename itself survives a crash.
+pub(crate) fn promote_staged_key(path: &Path) -> Result<(), AuthError> {
+    std::fs::rename(next_key_path(path), path)?;
+    sync_parent_dir(path)?;
+    Ok(())
+}
+
+/// Delete a staged `<path>.next` the chain does not vouch for, durably.
+pub(crate) fn discard_staged_key(path: &Path) -> Result<(), AuthError> {
+    std::fs::remove_file(next_key_path(path))?;
+    sync_parent_dir(path)?;
+    Ok(())
+}
+
+/// fsync the directory holding `path`, making a rename or unlink in it
+/// durable (POSIX: the directory entry is data of the directory).
+fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+/// Say so when other users can read the signing key file. The server does
+/// not change the mode: it is the operator's file, and the keystore's own
+/// check likewise only reports a directory it does not own.
+#[cfg(unix)]
+fn warn_if_readable_by_others(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            tracing::warn!(
+                path = %path.display(),
+                mode = format!("{mode:04o}"),
+                "signing key file is accessible to other users; restrict it to its owner (0600)"
+            );
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn warn_if_readable_by_others(_path: &Path) {}
+
 /// Wall-clock server time in Unix seconds, shared by every auth surface
 /// that needs "now" for expiry/window checks (login's timestamp window
-/// and token expiry, and route-level bearer verification). A clock set
-/// before the Unix epoch yields 0, which fails every window check closed
-/// rather than panicking.
+/// and token expiry, and route-level bearer verification): the core's one
+/// clock, which reads 0 for a clock set before the epoch and so fails
+/// every window check closed.
 pub(crate) fn server_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    cyphr::principal::system_clock()
+}
+
+/// The date the server gives its own commits and statements: never ahead
+/// of the wall clock, never behind the chain's tip date.
+pub(crate) fn dated_after(tip_date: i64) -> i64 {
+    server_now().max(tip_date)
+}
+
+/// Serde helper for a private key's bytes: base64url, held in a type that
+/// wipes them when it drops, with the decoded text wiped too.
+mod base64url_secret {
+    use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    use serde::{Deserialize, Deserializer, Serializer, de};
+    use zeroize::{Zeroize, Zeroizing};
+
+    pub fn serialize<S>(bytes: &Zeroizing<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut text = Base64UrlUnpadded::encode_string(bytes);
+        let out = serializer.serialize_str(&text);
+        text.zeroize();
+        out
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Zeroizing<Vec<u8>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let mut text = String::deserialize(deserializer)?;
+        let decoded = Base64UrlUnpadded::decode_vec(&text).map_err(de::Error::custom);
+        text.zeroize();
+        decoded.map(Zeroizing::new)
+    }
 }
 
 /// Serde helper for base64url encoding/decoding of byte vectors.
@@ -207,66 +475,37 @@ mod base64url_bytes {
 mod tests {
     use super::*;
 
-    /// Write a genuine keypair to a temp key file and return its path
-    /// alongside the tempdir (kept alive for the caller's duration).
-    fn write_key_file(alg: coz::Alg) -> (tempfile::TempDir, std::path::PathBuf) {
+    /// Backs: `<key>.next` is created owner-only (0600) when no live key
+    /// file exists to inherit a mode from, and a leftover wider `.next` is
+    /// narrowed. Unit: rotation always reads the live key first, so no
+    /// scenario reaches the no-live-file case; a torn earlier staging
+    /// leaving a wide `.next` is likewise unschedulable end to end.
+    #[cfg(unix)]
+    #[test]
+    fn stage_key_file_is_owner_only_without_a_live_file() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("signing-key.json");
-        let kp = alg.generate_keypair();
-        let file = KeyFile {
-            alg: kp.alg.name().to_string(),
-            pub_key: kp.pub_bytes,
-            prv_key: kp.prv_bytes,
-        };
-        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
-        (dir, path)
+        let kp = coz::Alg::Ed25519.generate_keypair();
+        let next = next_key_path(&path);
+        std::fs::write(&next, b"torn").expect("leftover");
+        std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o644)).expect("widen");
+        stage_key_file(&path, &kp).expect("stage");
+        let mode = std::fs::metadata(&next).expect("stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let fresh = dir.path().join("other.json");
+        stage_key_file(&fresh, &kp).expect("stage fresh");
+        let mode = std::fs::metadata(next_key_path(&fresh))
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
-    #[test]
-    fn sign_then_verify_with_own_key_succeeds() {
-        let (_dir, path) = write_key_file(coz::Alg::Ed25519);
-        let identity = ServerIdentity::load_from_path(&path).expect("load signing key");
-
-        let pay = br#"{"typ":"test/sign"}"#;
-        let (sig, _cad) = identity.sign(pay).expect("sign");
-
-        assert_eq!(identity.verify(pay, &sig), Some(true));
-    }
-
-    #[test]
-    fn verify_with_foreign_key_is_rejected() {
-        let (_dir, path) = write_key_file(coz::Alg::Ed25519);
-        let identity = ServerIdentity::load_from_path(&path).expect("load signing key");
-
-        let (_foreign_dir, foreign_path) = write_key_file(coz::Alg::Ed25519);
-        let foreign = ServerIdentity::load_from_path(&foreign_path).expect("load foreign key");
-
-        let pay = br#"{"typ":"test/sign"}"#;
-        let (sig, _cad) = identity.sign(pay).expect("sign");
-
-        assert_eq!(
-            foreign.verify(pay, &sig),
-            Some(false),
-            "a foreign key must not verify another identity's signature"
-        );
-    }
-
-    #[test]
-    fn load_missing_file_returns_typed_error_not_panic() {
-        let result = ServerIdentity::load_from_path("/nonexistent/signing-key.json");
-        assert!(matches!(result, Err(AuthError::Io(_))));
-    }
-
-    #[test]
-    fn load_malformed_json_returns_typed_error_not_panic() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("signing-key.json");
-        std::fs::write(&path, b"not json").unwrap();
-
-        let result = ServerIdentity::load_from_path(&path);
-        assert!(matches!(result, Err(AuthError::Malformed(_))));
-    }
-
+    /// Backs: a signing-key file whose public half does not match its private half is refused at
+    /// startup (typed error). Unit: startup-only path; the lib test for a broken key path covers
+    /// only the missing file.
     #[test]
     fn load_mismatched_pub_key_returns_typed_error() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -274,9 +513,10 @@ mod tests {
         let kp = coz::Alg::Ed25519.generate_keypair();
         let other_kp = coz::Alg::Ed25519.generate_keypair();
         let file = KeyFile {
+            v: FILE_FORMAT_VERSION,
             alg: kp.alg.name().to_string(),
             pub_key: other_kp.pub_bytes, // mismatched on purpose
-            prv_key: kp.prv_bytes,
+            prv_key: zeroize::Zeroizing::new(kp.prv_bytes),
         };
         std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
 
@@ -284,19 +524,64 @@ mod tests {
         assert!(matches!(result, Err(AuthError::PublicKeyMismatch)));
     }
 
+    /// Backs: a key file of the wrong shape is refused with an error that
+    /// never echoes the offending value -- serde's own type-mismatch text
+    /// quotes scalars (`invalid type: integer `N``), and this error reaches
+    /// the server log and, via `EarlyExit`, test output.
+    /// Backs the shared `json_fault` rule on the client-facing login path: a
+    /// wrong-typed payload field is a typed refusal that does not echo it.
     #[test]
-    fn load_unknown_algorithm_returns_typed_error() {
+    fn malformed_login_payload_does_not_echo_values() {
+        let request: cyphr_net::login::LoginRequest =
+            serde_json::from_str(r#"{"pay":{"tmb":424242424242},"sig":"AAAA"}"#).expect("shape");
+        let login = login::parse_login(&request, "cyphr.me").expect_err("tmb must be a string");
+        assert!(matches!(login, login::LoginError::Malformed(_)));
+        assert!(!login.to_string().contains("424242424242"), "{login}");
+    }
+
+    #[test]
+    fn malformed_key_file_error_does_not_echo_values() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("signing-key.json");
+        std::fs::write(
+            &path,
+            br#"{"v":1,"alg":"Ed25519","pub_key":"AAAA","prv_key":424242424242}"#,
+        )
+        .unwrap();
+        let err =
+            ServerIdentity::load_from_path(&path).expect_err("a numeric private key is refused");
+        assert!(matches!(err, AuthError::Malformed(_)));
+        assert!(
+            !err.to_string().contains("424242424242"),
+            "the refusal quotes the key file's value: {err}"
+        );
+    }
+
+    /// Backs: a signing-key file that is not JSON, or names an unknown algorithm, is refused at
+    /// startup with a typed error rather than a panic. Unit: startup-only path; the lib test for
+    /// a broken key path covers only the missing file.
+    #[test]
+    fn load_malformed_and_unknown_algorithm_files_are_typed_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("signing-key.json");
+
+        std::fs::write(&path, b"not json").unwrap();
+        assert!(matches!(
+            ServerIdentity::load_from_path(&path),
+            Err(AuthError::Malformed(_))
+        ));
+
         let kp = coz::Alg::Ed25519.generate_keypair();
         let file = KeyFile {
+            v: FILE_FORMAT_VERSION,
             alg: "NotAnAlgorithm".to_string(),
             pub_key: kp.pub_bytes,
-            prv_key: kp.prv_bytes,
+            prv_key: zeroize::Zeroizing::new(kp.prv_bytes),
         };
         std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
-
-        let result = ServerIdentity::load_from_path(&path);
-        assert!(matches!(result, Err(AuthError::UnknownAlgorithm(_))));
+        assert!(matches!(
+            ServerIdentity::load_from_path(&path),
+            Err(AuthError::UnknownAlgorithm(_))
+        ));
     }
 }

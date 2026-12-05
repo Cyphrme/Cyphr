@@ -56,26 +56,25 @@ impl Drop for Instance {
 impl Instance {
     /// Construct an isolated instance from a given `ServerConfig` and `TempDir` guard.
     pub async fn from_config(config: ServerConfig, dir: TempDir) -> Self {
-        let mut state = AppState::new(config).expect("failed to open AppState");
+        let mut state = super::app_state(config).expect("failed to open AppState");
         state
             .engine
-            .reindex(&[], false)
+            .rebuild_index_from_manifests()
             .await
-            .expect("reindex failed");
+            .expect("index heal failed");
 
         let identity = if let (Some(id), Some(key_path)) = (
-            state.identity.clone(),
+            state.identity().cloned(),
             state.config.signing_key_path.clone(),
         ) {
-            let sp = cyphr_server::auth::principal::ServerPrincipal::bootstrap(
+            let sp = cyphr_server::auth::principal::ServerPrincipal::create(
                 &state.engine,
                 id.clone(),
                 &key_path,
-                &state.config.data_dir,
             )
             .await
             .expect("bootstrap server principal");
-            state.principal = Some(Arc::new(sp));
+            state.establish(Arc::new(sp)).expect("keyed");
             Some(id)
         } else {
             None

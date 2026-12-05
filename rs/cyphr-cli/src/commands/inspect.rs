@@ -1,62 +1,78 @@
 //! Identity inspection command.
 
-use cyphr::StateDigest;
+use cyphr::{PrincipalGenesis, StateDigest};
 
-use super::common::{CliPrincipal, load_principal_from_engine, parse_store};
-use crate::keystore::JsonKeyStore;
+use super::common::{
+    CliPrincipal, labelled_key, load_principal_from_engine, load_principal_from_keystore,
+    parse_store, store_exists, store_path,
+};
 use crate::{Cli, OutputFormat};
 
 /// Run the inspect command.
-pub fn run(cli: &Cli, identity: &str) -> crate::Result<()> {
-    let store = parse_store(cli)?;
-    let keystore = JsonKeyStore::open(&cli.keystore)?;
-    let principal = load_principal_from_engine(&store, &keystore, identity)?;
+pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
+    let keystore = super::common::open_backend(cli)?;
+    // A read opens no store that is not there: an identity not yet
+    // committed is read from the keystore alone.
+    let principal = if store_exists(cli)? {
+        load_principal_from_engine(&parse_store(cli)?, &keystore, identity)?
+    } else {
+        let path = store_path(cli)?;
+        eprintln!(
+            "no store at {}; showing the keystore's uncommitted view",
+            path.display()
+        );
+        load_principal_from_keystore(&keystore, identity)?
+    };
 
-    match cli.output {
+    match cli.format {
         OutputFormat::Json => {
             let active_keys: Vec<_> = principal
                 .active_keys()
                 .map(|k| {
-                    serde_json::json!({
-                        "tmb": k.tmb.to_b64(),
-                        "alg": k.alg,
-                        "tag": k.tag,
-                        "first_seen": k.first_seen,
-                        "last_used": k.last_used,
-                    })
+                    Ok(serde_json::json!({
+                        "tmb": labelled_key(k)?,
+                        "alg": k.alg(),
+                        "tag": k.tag(),
+                        "first_seen": k.first_seen(),
+                        "last_used": k.last_used(),
+                    }))
                 })
-                .collect();
+                .collect::<crate::Result<_>>()?;
 
             let output = serde_json::json!({
                 "pr": format_pr(&principal),
                 "pg": format_pg(&principal),
-                "ks": format_ks(&principal),
-                "as": format_as(&principal),
+                "kr": format_kr(&principal),
+                "ar": format_ar(&principal),
                 "active_keys": active_keys,
                 "commit_count": principal.commits().count(),
+                "tip": cyphr_storage::export_commits(&principal)?
+                    .into_iter()
+                    .rfind(|l| !l.commit_id.is_empty())
+                    .map(|l| l.commit_id),
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Identity: {}", format_pg(&principal));
-            println!();
-            println!("State:");
-            println!("  PR: {}", format_pr(&principal));
-            println!("  PG: {}", format_pg(&principal));
-            println!("  KS: {}", format_ks(&principal));
-            println!("  AS: {}", format_as(&principal));
-            println!();
+            outln!("Identity: {}", format_pg(&principal));
+            outln!();
+            outln!("State:");
+            outln!("  PR: {}", format_pr(&principal));
+            outln!("  PG: {}", format_pg(&principal));
+            outln!("  KR: {}", format_kr(&principal));
+            outln!("  AR: {}", format_ar(&principal));
+            outln!();
 
             let active: Vec<_> = principal.active_keys().collect();
 
-            println!("Active Keys ({}):", active.len());
+            outln!("Active Keys ({}):", active.len());
             for key in active {
-                let tag_str = key.tag.as_deref().unwrap_or("-");
-                println!("  {} ({}) [{}]", key.tmb.to_b64(), key.alg, tag_str);
+                let tag_str = key.tag().unwrap_or("-");
+                outln!("  {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);
             }
 
-            println!();
-            println!("Commits: {}", principal.commits().count());
+            outln!();
+            outln!("Commits: {}", principal.commits().count());
         },
     }
 
@@ -67,52 +83,50 @@ pub fn run(cli: &Cli, identity: &str) -> crate::Result<()> {
 // Display helpers (unique to inspect)
 // ============================================================================
 
+/// A root's bytes as the labelled digest every hash is printed as
+/// (`ALG:digest`): a bare one names no algorithm.
+fn labelled(alg: cyphr::HashAlg, bytes: &[u8]) -> String {
+    cyphr::state::TaggedDigest::new(alg, bytes.to_vec())
+        .map_or_else(|_| "<malformed digest>".to_string(), |d| d.to_string())
+}
+
 /// Format KeyRoot for display.
-fn format_ks(principal: &CliPrincipal) -> String {
-    use base64ct::{Base64UrlUnpadded, Encoding};
-
-    let ks = principal.key_root();
-    let hash_alg = principal.hash_alg();
-
-    ks.get(hash_alg)
-        .map(Base64UrlUnpadded::encode_string)
-        .unwrap_or_else(|| "<no variant>".to_string())
+fn format_kr(principal: &CliPrincipal) -> String {
+    let alg = principal.hash_alg();
+    // A Dead principal has no KR (SPEC 3.7).
+    let Some(ks) = principal.key_root() else {
+        return "<none>".to_string();
+    };
+    ks.get(alg)
+        .map_or_else(|| "<no variant>".to_string(), |b| labelled(alg, b))
 }
 
 /// Format AuthRoot for display.
-fn format_as(principal: &CliPrincipal) -> String {
-    use base64ct::{Base64UrlUnpadded, Encoding};
-
-    let auth_root = principal.auth_root();
-    let hash_alg = principal.hash_alg();
-
+fn format_ar(principal: &CliPrincipal) -> String {
+    let alg = principal.hash_alg();
+    // A Dead principal has no AR (SPEC 3.7).
+    let Some(auth_root) = principal.auth_root() else {
+        return "<none>".to_string();
+    };
     auth_root
-        .get(hash_alg)
-        .map(Base64UrlUnpadded::encode_string)
-        .unwrap_or_else(|| "<no variant>".to_string())
+        .get(alg)
+        .map_or_else(|| "<no variant>".to_string(), |b| labelled(alg, b))
 }
 
 /// Format PrincipalRoot for display.
 fn format_pr(principal: &CliPrincipal) -> String {
-    use base64ct::{Base64UrlUnpadded, Encoding};
-
-    let pr = principal.pr();
-    let hash_alg = principal.hash_alg();
-
-    pr.get(hash_alg)
-        .map(Base64UrlUnpadded::encode_string)
-        .unwrap_or_else(|| "<no variant>".to_string())
+    let alg = principal.hash_alg();
+    principal
+        .pr()
+        .get(alg)
+        .map_or_else(|| "<no variant>".to_string(), |b| labelled(alg, b))
 }
 
 /// Format PrincipalGenesis for display.
 fn format_pg(principal: &CliPrincipal) -> String {
-    use base64ct::{Base64UrlUnpadded, Encoding};
-
-    let hash_alg = principal.hash_alg();
-
+    let alg = principal.hash_alg();
     principal
         .pg()
-        .and_then(|pg| pg.get(hash_alg))
-        .map(Base64UrlUnpadded::encode_string)
+        .and_then(|pg| pg.get(alg).map(|b| labelled(alg, b)))
         .unwrap_or_else(|| "<none>".to_string())
 }

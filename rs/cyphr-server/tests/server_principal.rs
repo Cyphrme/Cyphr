@@ -4,12 +4,13 @@
 //!
 //! The first test pins the premise that a SINGLE-key explicit L3 genesis
 //! is constructible at all (mirroring
-//! `rs/cyphr-storage/tests/f40_multi_key_genesis.rs`, but one genesis key).
+//! `rs/cyphr-storage/tests/multi_key_genesis.rs`, but one genesis key).
 //! The rest exercise [`ServerPrincipal`] as the server boots it.
 
 use std::sync::Arc;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr::{HashAlg, PrincipalGenesis};
 use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_server::AppState;
@@ -17,6 +18,8 @@ use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::config::ServerConfig;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::StorageEngine;
+
+mod common;
 
 // ========================================================================
 // Helpers
@@ -30,6 +33,7 @@ fn write_signing_key(dir: &std::path::Path) -> (std::path::PathBuf, coz::KeyPair
     let file = serde_json::json!({
         "alg": kp.alg.name(),
         "pub_key": Base64UrlUnpadded::encode_string(&kp.pub_bytes),
+        "v": 1,
         "prv_key": Base64UrlUnpadded::encode_string(&kp.prv_bytes),
     });
     std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
@@ -45,7 +49,7 @@ fn keyed_appstate(data_dir: &std::path::Path, key_path: &std::path::Path) -> App
         signing_key_path: Some(key_path.to_path_buf()),
         ..Default::default()
     };
-    AppState::new(config).expect("keyed AppState opens")
+    common::app_state(config).expect("keyed AppState opens")
 }
 
 /// `Arc`-wrapped keyed state for tests that only read it.
@@ -60,6 +64,9 @@ fn tmb_of(kp: &coz::KeyPair) -> coz::Thumbprint {
         .expect("thumbprint")
 }
 
+/// Backs: a single-key explicit genesis built client-side and pushed is
+/// established with a PG derived from its genesis key (SPEC 3.7.1), the
+/// shape the server principal itself is created in.
 #[tokio::test]
 async fn single_key_explicit_genesis_establishes_pg() {
     let kp = coz::Alg::Ed25519.generate_keypair();
@@ -70,27 +77,23 @@ async fn single_key_explicit_genesis_establishes_pg() {
         .expect("thumbprint for server key");
     let tmb_b64 = Base64UrlUnpadded::encode_string(tmb.as_bytes());
 
-    let genesis_key = cyphr::Key {
-        alg: alg.clone(),
-        tmb: tmb.clone(),
-        pub_key: kp.pub_bytes.clone(),
-        first_seen: 0,
-        last_used: None,
-        revocation: None,
-        tag: None,
-    };
-    let genesis = Genesis::Explicit(vec![genesis_key.clone()]);
+    let genesis_key =
+        cyphr::Key::new(alg.clone(), tmb.clone(), kp.pub_bytes.clone()).expect("key binds its tmb");
+    let genesis = Genesis::Disclosed(vec![genesis_key.clone()]);
 
-    // Client-side: build the explicit principal and derive its PG.
-    let mut client = cyphr::Principal::explicit(vec![genesis_key]).expect("explicit genesis");
+    // Client-side: build the principal and derive its PG, which for a
+    // single-key genesis is the genesis key's own PR (SPEC 5.2).
+    let mut client = cyphr::Principal::implicit(genesis_key.clone())
+        .await
+        .expect("genesis");
     let pg_tagged = client
-        .pr_tagged()
-        .expect("pr_tagged for a fresh single-key explicit genesis");
+        .pr_id()
+        .expect("pr_id for a fresh single-key genesis");
 
     let now = 1_700_000_000i64;
     let pc_pay = serde_json::json!({
         "alg": alg,
-        "id": pg_tagged,
+        "id": pg_tagged.to_string(),
         "now": now,
         "tmb": tmb_b64,
         "typ": "cyphr.me/cyphr/principal/create",
@@ -103,18 +106,28 @@ async fn single_key_explicit_genesis_establishes_pg() {
     let pc_czd = coz::czd_for_alg(&pc_cad, &pc_sig, &alg).expect("czd pc");
 
     let mut scope = client.begin_commit();
+    let kc_blob = scope
+        .create_genesis_keys(
+            &cyphr::signer::SoftwareSigner::new(&alg, &kp.prv_bytes, &kp.pub_bytes, &tmb),
+            &[],
+            now,
+            "cyphr.me",
+        )
+        .await
+        .expect("the genesis key creates itself (SPEC 5.2 TX0)")
+        .first()
+        .map(|c| serde_json::to_vec(c).unwrap())
+        .expect("one key/create");
     scope
         .verify_and_apply(&pc_pay_bytes, &pc_sig, pc_czd, None)
         .expect("principal/create applies to single-key explicit genesis");
     let commit = scope
-        .finalize_with_arrow(
-            &alg,
-            &kp.prv_bytes,
-            &kp.pub_bytes,
-            &tmb,
+        .finalize_with_software(
+            &cyphr::signer::SoftwareSigner::new(&alg, &kp.prv_bytes, &kp.pub_bytes, &tmb),
             now + 1,
             "cyphr.me",
         )
+        .await
         .expect("genesis commit finalizes");
 
     // The commit/create finalizer comes off the finalized commit; the
@@ -134,9 +147,8 @@ async fn single_key_explicit_genesis_establishes_pg() {
     let pg = client
         .pg()
         .expect("single-key explicit genesis MUST establish a PG");
-    let pg_from_chain = pg.0.tagged_first().unwrap().to_string();
     assert_eq!(
-        pg_from_chain, pg_tagged,
+        pg, &pg_tagged,
         "PG equals the nascent PR declared as principal/create's id"
     );
 
@@ -147,12 +159,22 @@ async fn single_key_explicit_genesis_establishes_pg() {
         .expect("db");
     let blob_store = FjallBlobStore::from_database(db.clone()).expect("blob store");
     let indexer = FjallIndexer::open(&dir.path().join("index")).expect("indexer");
-    let engine = StorageEngine::with_storage_factory(blob_store, indexer, move |pid: &str| {
-        cyphr_blob_fjall::open_eml_storage_scoped(db.clone(), pid).map_err(|e| e.to_string())
-    });
+    let engine = StorageEngine::with_log_factory(
+        blob_store,
+        indexer,
+        cyphr_blob_fjall::EmlLogs::new(db.clone()).expect("logs"),
+    );
 
     engine
-        .submit_commit(&pg_tagged, Some(genesis), &[&pc_blob, &cc_blob])
+        .submit_commit(
+            &pg_tagged,
+            Some(genesis),
+            &cyphr::replay::WireBundle {
+                txs: vec![vec![kc_blob], vec![pc_blob], vec![cc_blob]],
+                keys: vec![cyphr_storage::KeyEntry::of(&genesis_key)],
+                ..Default::default()
+            },
+        )
         .await
         .expect("genesis commit submits through the validated write path");
 
@@ -166,20 +188,22 @@ async fn single_key_explicit_genesis_establishes_pg() {
 }
 
 /// First keyed boot creates the explicit L3 genesis and serves it through
-/// the ordinary engine surface (`ac-explicit-genesis-on-first-keyed-boot`,
-/// `c-chain-served-publicly`).
+/// the ordinary engine surface .
 #[tokio::test]
 async fn first_keyed_boot_creates_and_serves_the_principal() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, _kp) = write_signing_key(dir.path());
     let state = keyed_state(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("keyed state has identity");
+    let identity = state.identity().cloned().expect("keyed state has identity");
 
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let sp = ServerPrincipal::create(&state.engine, identity, &key_path)
         .await
         .expect("first keyed boot bootstraps the principal");
 
-    assert!(!sp.pg().is_empty(), "a bootstrapped principal has a PG");
+    assert!(
+        !sp.pg().to_string().is_empty(),
+        "a bootstrapped principal has a PG"
+    );
 
     let tip = state
         .engine
@@ -187,30 +211,25 @@ async fn first_keyed_boot_creates_and_serves_the_principal() {
         .await
         .expect("get_tip ok")
         .expect("the server principal's chain is served under its PG");
-    assert_eq!(tip.principal_id, sp.pg(), "chain served under the PG");
+    assert_eq!(&tip.principal_id, sp.pg(), "chain served under the PG");
     assert_eq!(tip.commit_count, 1, "exactly one genesis commit exists");
 }
 
 /// A second boot with the same key and data directory loads the existing
 /// principal — same PG, no duplicate chain
-/// (`ac-explicit-genesis-on-first-keyed-boot`, idempotency).
+/// (idempotency).
 #[tokio::test]
 async fn second_boot_loads_without_duplicating_the_chain() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, _kp) = write_signing_key(dir.path());
     let data_dir = dir.path().join("data");
     let state = keyed_state(&data_dir, &key_path);
-    let identity = state.identity.clone().expect("identity");
+    let identity = state.identity().cloned().expect("identity");
 
-    let sp1 = ServerPrincipal::bootstrap(
-        &state.engine,
-        identity.clone(),
-        &key_path,
-        &state.config.data_dir,
-    )
-    .await
-    .expect("first boot");
-    let pg1 = sp1.pg().to_string();
+    let sp1 = ServerPrincipal::create(&state.engine, identity.clone(), &key_path)
+        .await
+        .expect("first boot");
+    let pg1 = sp1.pg().clone();
     let count1 = state
         .engine
         .get_tip(&pg1)
@@ -219,12 +238,11 @@ async fn second_boot_loads_without_duplicating_the_chain() {
         .unwrap()
         .commit_count;
 
-    let sp2 =
-        ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
-            .await
-            .expect("second boot loads the existing principal");
+    let sp2 = ServerPrincipal::load(&state.engine, &identity, &key_path)
+        .await
+        .expect("second boot loads the existing principal");
 
-    assert_eq!(sp2.pg(), pg1, "second boot resolves the same PG");
+    assert_eq!(sp2.pg(), &pg1, "second boot resolves the same PG");
     let count2 = state
         .engine
         .get_tip(&pg1)
@@ -238,18 +256,18 @@ async fn second_boot_loads_without_duplicating_the_chain() {
 
 /// A key rotation on the server's own chain succeeds end to end: the PG is
 /// unchanged, the old key is inactive, the new key is active, and the chain
-/// has grown (`ac-rotation-exercised`, `c-pg-stable-across-rotation`).
+/// has grown.
 #[tokio::test]
 async fn rotation_preserves_pg_and_swaps_active_key() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, kp) = write_signing_key(dir.path());
     let state = keyed_state(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("identity");
+    let identity = state.identity().cloned().expect("identity");
 
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let sp = ServerPrincipal::create(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
-    let pg_before = sp.pg().to_string();
+    let pg_before = sp.pg().clone();
 
     let old_tmb = tmb_of(&kp);
     let new_kp = coz::Alg::Ed25519.generate_keypair();
@@ -259,12 +277,12 @@ async fn rotation_preserves_pg_and_swaps_active_key() {
         .await
         .expect("rotation succeeds on the server's own chain");
 
-    assert_eq!(sp.pg(), pg_before, "PG is unchanged by rotation");
+    assert_eq!(sp.pg(), &pg_before, "PG is unchanged by rotation");
 
     // Reload the chain and inspect its key state.
     let principal = state
         .engine
-        .load_principal(sp.pg(), Genesis::Explicit(vec![sp.genesis_key().clone()]))
+        .load_principal(sp.pg(), Genesis::Disclosed(vec![sp.genesis_key().clone()]))
         .await
         .expect("reload the rotated chain");
 
@@ -292,12 +310,12 @@ async fn reboot_after_rotation_loads_the_rotated_principal() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, _kp) = write_signing_key(dir.path());
     let state = keyed_state(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("identity");
+    let identity = state.identity().cloned().expect("identity");
 
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let sp = ServerPrincipal::create(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
-    let pg = sp.pg().to_string();
+    let pg = sp.pg().clone();
 
     let new_kp = coz::Alg::Ed25519.generate_keypair();
     sp.rotate(&state.engine, &new_kp)
@@ -311,12 +329,11 @@ async fn reboot_after_rotation_loads_the_rotated_principal() {
         cyphr_server::auth::ServerIdentity::load_from_path(&key_path)
             .expect("reload the signing key file"),
     );
-    let sp2 =
-        ServerPrincipal::bootstrap(&state.engine, rebooted, &key_path, &state.config.data_dir)
-            .await
-            .expect("a reboot after rotation must load the principal, not fail on a stale key");
+    let sp2 = ServerPrincipal::load(&state.engine, &rebooted, &key_path)
+        .await
+        .expect("a reboot after rotation must load the principal, not fail on a stale key");
 
-    assert_eq!(sp2.pg(), pg, "reboot resolves the same PG");
+    assert_eq!(sp2.pg(), &pg, "reboot resolves the same PG");
 }
 
 /// The principal must be able to rotate again after a rotation: the second
@@ -326,12 +343,12 @@ async fn principal_can_rotate_again_after_rotation() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, _kp) = write_signing_key(dir.path());
     let state = keyed_state(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("identity");
+    let identity = state.identity().cloned().expect("identity");
 
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
+    let sp = ServerPrincipal::create(&state.engine, identity, &key_path)
         .await
         .expect("bootstrap");
-    let pg = sp.pg().to_string();
+    let pg = sp.pg().clone();
 
     let kp1 = coz::Alg::Ed25519.generate_keypair();
     sp.rotate(&state.engine, &kp1)
@@ -342,11 +359,11 @@ async fn principal_can_rotate_again_after_rotation() {
         .await
         .expect("a second rotation must sign with the rotated-in key, not a retired one");
 
-    assert_eq!(sp.pg(), pg, "PG is stable across two rotations");
+    assert_eq!(sp.pg(), &pg, "PG is stable across two rotations");
 
     let principal = state
         .engine
-        .load_principal(sp.pg(), Genesis::Explicit(vec![sp.genesis_key().clone()]))
+        .load_principal(sp.pg(), Genesis::Disclosed(vec![sp.genesis_key().clone()]))
         .await
         .expect("reload the twice-rotated chain");
     assert!(
@@ -375,12 +392,7 @@ async fn token_after_rotation_is_signed_by_the_new_key() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, _kp) = write_signing_key(dir.path());
     let mut state = keyed_appstate(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("identity");
-
-    let sp = ServerPrincipal::bootstrap(&state.engine, identity, &key_path, &state.config.data_dir)
-        .await
-        .expect("bootstrap");
-    state.principal = Some(Arc::new(sp));
+    common::establish_server_principal(&mut state, &key_path).await;
 
     let new_kp = coz::Alg::Ed25519.generate_keypair();
     state
@@ -391,23 +403,100 @@ async fn token_after_rotation_is_signed_by_the_new_key() {
     // Issue a token through the same handle login and token verification use.
     let now = 1_800_000_000i64;
     let token = state
-        .identity
+        .identity()
         .as_ref()
         .expect("identity present after rotation")
-        .issue_token("some-principal", vec!["read".to_string()], now, 900)
+        .issue_login_token(
+            &PrincipalGenesis::from_digest(HashAlg::Sha256, vec![3; 32]).expect("id"),
+            "cyphr.me",
+            &cyphr::state::TaggedDigest::new(HashAlg::Sha512, tmb_of(&new_kp).as_bytes().to_vec())
+                .expect("a SHA-512 thumbprint"),
+            vec!["read".to_string()],
+            now,
+            900,
+            None,
+        )
         .expect("issue token");
 
     // The token carries the issuing key's thumbprint; after rotation it must
     // be the new key's, proving the token was signed by the rotated-in key.
     let claims = state
-        .identity
+        .identity()
         .as_ref()
         .unwrap()
-        .verify_token(&token, now)
+        .verify_token(&token, "cyphr.me", now)
         .expect("the current identity verifies its own token");
     let new_tmb_b64 = Base64UrlUnpadded::encode_string(tmb_of(&new_kp).as_bytes());
     assert_eq!(
         claims.tmb, new_tmb_b64,
         "a token issued after rotation must be signed by the rotated-in key"
     );
+}
+
+// ========================================================================
+// The keyed server answers /tip for its own principal
+// ========================================================================
+
+/// Claim: a keyed server signs its own tip. A client that pins the server's
+/// PG (from `GET /server`) reads `/tip?pg=<PG>` in either spelling and gets
+/// a signed 200. Red if the keyed server 500s or answers unsigned on its
+/// own PG (the keyless genesis blob defeats root re-derivation). Lying impls
+/// it catches: an unsigned 200 fallback, or fixing only one spelling.
+/// E2E: bootstrap, then HTTP.
+#[tokio::test]
+async fn own_tip_keyed_server_signs_its_own_pg_tip() {
+    let (state, _identity, _dir) = common::attestor_server().await;
+    let pg = state
+        .principal()
+        .as_ref()
+        .expect("bootstrapped")
+        .pg()
+        .clone();
+    let bare = pg
+        .to_string()
+        .split_once(':')
+        .expect("labelled id")
+        .1
+        .to_string();
+    let app = cyphr_server::build_router(state);
+
+    let (status, env) = common::get_json(app.clone(), &format!("/tip?pg={pg}")).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{pg}: {env:?}");
+    assert_eq!(env["statement"]["kind"], "signed", "{pg}: {env:?}");
+    assert_eq!(
+        env["statement"]["coz"]["pay"]["pg"],
+        pg.to_string(),
+        "the report attests the server's own PG"
+    );
+
+    // The bare spelling is not an id any more: refused at the edge, never
+    // answered with an unsigned or signed tip. (The error text is pinned in
+    // `principal_id_edges.rs`; the refusal body is not JSON.)
+    let (status, env) = common::get_json(app, &format!("/tip?pg={bare}")).await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{env:?}");
+}
+
+/// A rebooted server signs its own PG's tip with no derived roots
+/// remembered: the roots are re-derived from the stored chain, genesis
+/// included. Regression test; lying impls it catches: an unsigned answer
+/// or a re-derivation that cannot read the server's own genesis.
+/// E2E: boot, drop, reboot, then HTTP.
+#[tokio::test]
+async fn rebooted_server_signs_its_own_pg_tip() {
+    let (first, _identity, dir) = common::attestor_server().await;
+    let pg = first
+        .principal()
+        .as_ref()
+        .expect("bootstrapped")
+        .pg()
+        .clone();
+    drop(first);
+    let key_path = dir.path().join("signing-key.json");
+    let mut state = common::keyed_appstate(&dir.path().join("data"), &key_path);
+    common::establish_server_principal(&mut state, &key_path).await;
+    let app = cyphr_server::build_router(Arc::new(state));
+
+    let (status, env) = common::get_json(app, &format!("/tip?pg={pg}")).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{env:?}");
+    assert_eq!(env["statement"]["kind"], "signed", "{env:?}");
 }

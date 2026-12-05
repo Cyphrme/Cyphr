@@ -9,14 +9,14 @@ STORE="./demo-data"
 KEYSTORE="./demo-keys.json"
 
 # Cleanup from previous runs
-rm -rf "$STORE" "$KEYSTORE" ./demo-export.jsonl ./demo-import-data 2>/dev/null || true
+rm -rf "$STORE" "$KEYSTORE" ./demo-export.json ./demo-import-data 2>/dev/null || true
 
 echo "=== Cyphr CLI Demo ==="
 echo ""
 
 # 1. Key Generate
 echo "=== 1. key generate ==="
-GENESIS=$($CLI --keystore "$KEYSTORE" --store "file:$STORE" --output json key generate --algo ES256 --tag genesis | jq -r '.tmb')
+GENESIS=$($CLI --keystore "$KEYSTORE" --store "file:$STORE" --format json key generate --algo ES256 --tag genesis | jq -r '.tmb')
 echo "✅ Generated genesis key: $GENESIS"
 echo ""
 
@@ -37,7 +37,7 @@ echo ""
 
 # 5. Key Add (creates first transaction)
 echo "=== 5. key add ==="
-ADD_OUT=$($CLI --keystore "$KEYSTORE" --store "file:$STORE" --output json key add --identity="$GENESIS" --signer="$GENESIS")
+ADD_OUT=$($CLI --keystore "$KEYSTORE" --store "file:$STORE" --format json key add --identity="$GENESIS" --signer="$GENESIS")
 SECOND=$(echo "$ADD_OUT" | jq -r '.added_key')
 echo "$ADD_OUT" | jq .
 echo ""
@@ -49,12 +49,12 @@ echo ""
 
 # 7. Export
 echo "=== 7. export ==="
-$CLI --keystore "$KEYSTORE" --store "file:$STORE" export --identity="$GENESIS" --output=./demo-export.jsonl
+$CLI --keystore "$KEYSTORE" --store "file:$STORE" gossip export --identity="$GENESIS" --file=./demo-export.json
 echo ""
 
 # 8. Import (to new store)
 echo "=== 8. import ==="
-$CLI --keystore "$KEYSTORE" --store "file:./demo-import-data" import --input=./demo-export.jsonl
+$CLI --keystore "$KEYSTORE" --store "file:./demo-import-data" gossip import --identity="$GENESIS" --file=./demo-export.json
 echo ""
 
 # 9. Verify imported identity
@@ -75,6 +75,6 @@ echo ""
 
 # Cleanup
 echo "🧹 Cleaning up demo files..."
-rm -rf "$STORE" "$KEYSTORE" ./demo-export.jsonl ./demo-import-data 2>/dev/null || true
+rm -rf "$STORE" "$KEYSTORE" ./demo-export.json ./demo-import-data 2>/dev/null || true
 
 echo "✅ Demo complete!"

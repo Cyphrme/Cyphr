@@ -9,6 +9,8 @@
 //! — declares `repository` with no identity-shaped fields a client could
 //! mistake for attestation.
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -33,6 +35,7 @@ fn write_signing_key(dir: &std::path::Path) -> std::path::PathBuf {
     let file = serde_json::json!({
         "alg": kp.alg.name(),
         "pub_key": Base64UrlUnpadded::encode_string(&kp.pub_bytes),
+        "v": 1,
         "prv_key": Base64UrlUnpadded::encode_string(&kp.prv_bytes),
     });
     std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
@@ -49,7 +52,7 @@ fn keyed_appstate(data_dir: &std::path::Path, key_path: &std::path::Path) -> App
         signing_key_path: Some(key_path.to_path_buf()),
         ..Default::default()
     };
-    AppState::new(config).expect("keyed AppState opens")
+    common::app_state(config).expect("keyed AppState opens")
 }
 
 /// An `AppState` with a temporary database and NO signing identity.
@@ -60,7 +63,7 @@ fn keyless_state() -> Arc<AppState> {
         ..Default::default()
     };
     std::mem::forget(temp_dir);
-    Arc::new(AppState::new(config).expect("failed to open keyless AppState"))
+    Arc::new(common::app_state(config).expect("failed to open keyless AppState"))
 }
 
 async fn get_json(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
@@ -88,6 +91,24 @@ fn assert_unsigned_envelope(body: &serde_json::Value) -> &serde_json::Value {
     &body["payload"]
 }
 
+/// Assert `body` is a well-formed envelope whose statement the server signed,
+/// naming the principal the payload states, and return its `payload`: what a
+/// peer pins a keyed server from.
+fn assert_signed_envelope(body: &serde_json::Value) -> &serde_json::Value {
+    assert_eq!(body["v"], serde_json::json!(1), "envelope v=1: {body:?}");
+    assert_eq!(
+        body["statement"]["kind"], "signed",
+        "a keyed server signs: {body:?}"
+    );
+    let pay = &body["statement"]["coz"]["pay"];
+    assert_eq!(pay["typ"], "cyphr-server/receipt/server", "{body:?}");
+    assert_eq!(
+        pay["pg"], body["payload"]["pg"],
+        "it names its principal: {body:?}"
+    );
+    &body["payload"]
+}
+
 // ========================================================================
 // Keyed + bootstrapped: attestor
 // ========================================================================
@@ -99,18 +120,13 @@ async fn keyed_bootstrapped_server_publishes_attestor_identity() {
     let dir = tempfile::tempdir().expect("tempdir");
     let key_path = write_signing_key(dir.path());
     let mut state = keyed_appstate(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("keyed state has identity");
+    let identity = state.identity().cloned().expect("keyed state has identity");
 
-    let sp = ServerPrincipal::bootstrap(
-        &state.engine,
-        identity.clone(),
-        &key_path,
-        &state.config.data_dir,
-    )
-    .await
-    .expect("bootstrap the server principal");
+    let sp = ServerPrincipal::create(&state.engine, identity.clone(), &key_path)
+        .await
+        .expect("bootstrap the server principal");
     let pg = sp.pg().to_string();
-    state.principal = Some(Arc::new(sp));
+    state.establish(Arc::new(sp)).expect("keyed");
 
     let app = build_router(Arc::new(state));
     let (status, envelope) = get_json(app, "/server").await;
@@ -120,7 +136,7 @@ async fn keyed_bootstrapped_server_publishes_attestor_identity() {
         "discovery must succeed: {envelope:?}"
     );
 
-    let payload = assert_unsigned_envelope(&envelope);
+    let payload = assert_signed_envelope(&envelope);
     assert_eq!(payload["tier"], serde_json::json!("attestor"));
     assert_eq!(
         payload["pg"],
@@ -152,34 +168,24 @@ async fn published_pg_is_stable_across_a_reboot() {
     let data_dir = dir.path().join("data");
 
     let mut state1 = keyed_appstate(&data_dir, &key_path);
-    let identity1 = state1.identity.clone().expect("identity");
-    let sp1 = ServerPrincipal::bootstrap(
-        &state1.engine,
-        identity1,
-        &key_path,
-        &state1.config.data_dir,
-    )
-    .await
-    .expect("first boot bootstraps");
-    state1.principal = Some(Arc::new(sp1));
+    let identity1 = state1.identity().cloned().expect("identity");
+    let sp1 = ServerPrincipal::create(&state1.engine, identity1, &key_path)
+        .await
+        .expect("first boot bootstraps");
+    state1.establish(Arc::new(sp1)).expect("keyed");
     let app1 = build_router(Arc::new(state1));
     let (_, envelope1) = get_json(app1, "/server").await;
-    let pg1 = assert_unsigned_envelope(&envelope1)["pg"].clone();
+    let pg1 = assert_signed_envelope(&envelope1)["pg"].clone();
 
     let mut state2 = keyed_appstate(&data_dir, &key_path);
-    let identity2 = state2.identity.clone().expect("identity");
-    let sp2 = ServerPrincipal::bootstrap(
-        &state2.engine,
-        identity2,
-        &key_path,
-        &state2.config.data_dir,
-    )
-    .await
-    .expect("second boot loads the existing principal");
-    state2.principal = Some(Arc::new(sp2));
+    let identity2 = state2.identity().cloned().expect("identity");
+    let sp2 = ServerPrincipal::load(&state2.engine, &identity2, &key_path)
+        .await
+        .expect("second boot loads the existing principal");
+    state2.establish(Arc::new(sp2)).expect("keyed");
     let app2 = build_router(Arc::new(state2));
     let (_, envelope2) = get_json(app2, "/server").await;
-    let pg2 = assert_unsigned_envelope(&envelope2)["pg"].clone();
+    let pg2 = assert_signed_envelope(&envelope2)["pg"].clone();
 
     assert_eq!(pg1, pg2, "the published PG must survive a reboot");
 }
@@ -234,9 +240,9 @@ async fn keyed_but_unbootstrapped_principal_declares_repository() {
     let dir = tempfile::tempdir().expect("tempdir");
     let key_path = write_signing_key(dir.path());
     let state = keyed_appstate(&dir.path().join("data"), &key_path);
-    assert!(state.identity.is_some(), "state is keyed");
+    assert!(state.identity().is_some(), "state is keyed");
     assert!(
-        state.principal.is_none(),
+        state.principal().is_none(),
         "principal was never bootstrapped"
     );
 

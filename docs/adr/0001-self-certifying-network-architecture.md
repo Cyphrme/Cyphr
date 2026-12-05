@@ -5,8 +5,6 @@ see "Implementation Status" below
 
 **Date:** 2026-05-11
 
-**Plan:** `docs/plans/archive/cyphr-server.md` (continuity from Phases 1-4)
-
 ---
 
 ## Context
@@ -173,7 +171,7 @@ reinforces it and adds two supplementary terms for the proof boundary:
 | Role          | Definition                                                                                                                                                              | Source             |
 | :------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------- |
 | **Principal** | The identity itself — the cryptographic state tree rooted at PG. Sole source of truth for its own state.                                                                | SPEC §2.2.1        |
-| **Witness**   | An infrastructure node that stores, verifies, and propagates principal state. Zero cryptographic authority. May hold partial history.                                   | SPEC §2.2.11       |
+| **Witness**   | An infrastructure server that stores, verifies, and propagates principal state. Zero cryptographic authority. May hold partial history.                                 | SPEC §2.2.11       |
 | **Oracle**    | A witness with delegated trust — the client trusts the oracle to have correctly processed commits it hasn't verified itself. Trust is explicitly granted, not inherent. | SPEC §2.2.11       |
 | **Prover**    | The entity that generates MALT proofs. Typically the principal (on push) or a fat witness (on sync). Requires access to the tree's leaf data.                           | Adopted (this ADR) |
 | **Verifier**  | The entity that checks MALT proofs against stored trust anchors. Requires only roots + proof paths. Any witness can be a verifier.                                      | Adopted (this ADR) |
@@ -193,7 +191,7 @@ request-response API. The four fundamental network operations:
 
 | Operation            | HTTP Mapping                 | Semantics                                                                               |
 | :------------------- | :--------------------------- | :-------------------------------------------------------------------------------------- |
-| **GetTreeHead**      | `GET /tip?pr=<PG>`           | Obtain the witness's latest trust anchor (CR, tree_size) for a principal                |
+| **GetTreeHead**      | `GET /tip?pg=<PG>`           | Obtain the witness's latest trust anchor (CR, tree_size) for a principal                |
 | **AppendTransition** | `POST /push`                 | Principal declares an auth state mutation with signed blobs + consistency proof         |
 | **ProveConsistency** | Part of push/sync payload    | Mathematical proof that CR_new is a strict append-only extension of CR_old — O(log n)   |
 | **ProveInclusion**   | Part of audit/query response | Mathematical proof that a specific commit (TR) exists in a tree with root CR — O(log n) |
@@ -322,11 +320,13 @@ governing mental model and are not in question. What is **not yet landed**
 is the specific server-side consequence this ADR calls for in "Consequences"
 below (thin-witness push replacing full replay as the default path):
 
-- **Proof primitives exist as a library capability.** `rs/cyphr/src/principal.rs`
-  implements `Principal::inclusion_proof`, `Principal::consistency_proof`,
-  `Principal::verify_transaction_inclusion`, and `Principal::verify_key_inclusion`
+- **Proof primitives exist as a library capability.** `rs/cyphr/src/principal/proofs.rs`
+  implements `Principal::inclusion_proof` and `Principal::consistency_proof`
   (built on EML's proof primitives, exposed via `rs/cyphr/src/commit_root.rs`),
-  all covered by unit tests.
+  covered by unit tests. The transaction and key inclusion verifiers
+  (`verify_transaction_inclusion`, `verify_key_inclusion`) read the digest
+  lists of an eml keyed tree's opening and need no store
+  (`docs/specs/proof-portability.md`).
 - **Nothing in the storage or server layer calls them.** `rs/cyphr-storage/src/engine/mod.rs`'s
   `submit_commit` unconditionally calls `load_principal`, which replays the
   full commit chain from the indexer on every push — there is no
@@ -394,7 +394,7 @@ intent — the next implementation step, not a status claim.
    | G5  | Proof wire format undefined                                         | §4.4             |
    | G6  | Client proof generation obligation (SHOULD vs MUST)                 | —                |
 
-   These are forwarded to Zami for SPEC augmentation.
+   These are forwarded to the spec author for SPEC augmentation.
 
 ### Negative
 
@@ -479,4 +479,3 @@ nature requires fundamentally different verification primitives.
 - iroh (n0) — BLAKE3 verified streaming, P2P content-addressed networking
 - Sketch: 2026-05-07 MALT proof-verification design sketch (no longer in
   the repository)
-- Previous plan: `docs/plans/archive/cyphr-server.md`

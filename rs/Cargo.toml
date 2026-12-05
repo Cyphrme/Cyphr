@@ -4,8 +4,11 @@ members = [
   "cyphr-storage",
   "cyphr-blob-fjall",
   "cyphr-index-fjall",
+  "cyphr-net",
   "cyphr-server",
   "cyphr-cli",
+  "cyphr-keystore",
+  "cyphr-scenarios",
   "test-fixtures",
   "fixture-gen",
   "fuzz",
@@ -17,20 +20,25 @@ edition      = "2024"
 homepage     = "https://cyphr.me"
 license-file = "../LICENSE"
 repository   = "https://github.com/Cyphrme/Cyphr"
-rust-version = "1.85"
+rust-version = "1.90"
 
 [workspace.dependencies]
 # Core crypto - from coz-rs (re-exports digest, sha2)
-coz = { package = "coz-rs", version = "0.4.1" }
+coz = { package = "coz-rs", version = "0.7.0" }
 
 # Storage
-blake3            = "1"
-cyphr-blob-fjall  = { path = "cyphr-blob-fjall", version = "0.1.0" }
-cyphr-index-fjall = { path = "cyphr-index-fjall", version = "0.1.0" }
-eml               = { version = "0.11" }
-fjall             = "3"
-polydigest        = { version = "0.1" }
-storage-fjall     = { package = "polydigest-storage-fjall", version = "0.1" }
+blake3        = "1"
+canonical-kt  = "0.3.1"
+eml           = "0.14"
+fjall         = "3"
+polydigest    = "0.4"
+storage-fjall = { package = "polydigest-storage-fjall", version = "0.5" }
+# The free and total space of a filesystem, for the default storage ceiling.
+fs4 = { version = "1.1", default-features = false, features = ["sync"] }
+
+# Key material
+# Wipes private-key bytes when they drop.
+zeroize = "1"
 
 # Serialization
 base64ct   = { version = "1", features = ["alloc"] }
@@ -60,3 +68,21 @@ proptest = { version = "1.6.0", default-features = false, features = [
   "std",
   "alloc",
 ] }
+
+# Test builds are compiled cold by every worker; panics still carry file and
+# line, and nothing here is stepped through a debugger.
+[profile.dev]
+debug = "line-tables-only"
+
+# Dependencies (crypto above all) dominate test time when unoptimised.
+[profile.dev.package."*"]
+opt-level = 2
+
+# The protocol core and storage engine are the hot loops of the heaviest
+# tests (replay, fork rules, Merkle state); workspace members are not
+# covered by the "*" rule.
+[profile.dev.package.cyphr]
+opt-level = 2
+
+[profile.dev.package.cyphr-storage]
+opt-level = 2

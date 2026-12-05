@@ -1,10 +1,15 @@
-//! Domain types for the relational index.
+//! Domain types for the index.
 //!
 //! These types live at the storage boundary — they carry serialized
 //! representations of protocol state (strings, blob hashes), not live
 //! protocol objects. The engine (Phase 3) bridges protocol types to
 //! these index-level representations.
 
+use cyphr::PrincipalGenesis;
+use cyphr::revoke::Cutoff;
+use cyphr::state::TaggedDigest;
+
+use super::IndexerError;
 use crate::blob::Blake3Hash;
 
 /// Per-Coz metadata for the canonical event log.
@@ -36,27 +41,30 @@ pub struct IndexableCoz {
 /// durable, content-addressed commit-manifest blob (see
 /// `engine::CommitManifest`) — the index-rebuild signal that keeps the
 /// blob store the sole source of truth for a commit's ingest order.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct IndexableCommit {
     /// Principal genesis identifier (tagged digest string).
-    pub principal_id: String,
-    /// Commit ID variants (tagged digest strings).
-    pub commit_ids: Vec<String>,
+    pub principal_id: PrincipalGenesis,
+    /// Commit ID variants, the first the primary. At least one: a commit
+    /// with none is refused by every indexer.
+    pub commit_ids: Vec<TaggedDigest>,
     /// Commit sequence number within this principal (0-indexed).
     pub sequence: u64,
     /// Prior PR variants (tagged digest strings, None for genesis).
     pub pre: Option<String>,
-    /// Principal Root variants after this commit (tagged digest strings).
-    pub prs: Vec<String>,
-    /// State Root variants after this commit (tagged digest strings).
-    pub srs: Vec<String>,
-    /// Auth Root variants after this commit (tagged digest strings).
-    pub ars: Vec<String>,
-    /// Commit Root variants after this commit (tagged digest strings).
+    /// Principal Root variants after this commit, the first the primary.
+    /// At least one.
+    pub prs: Vec<TaggedDigest>,
+    /// State Root variants after this commit.
+    pub srs: Vec<TaggedDigest>,
+    /// Auth Root variants after this commit.
+    pub ars: Vec<TaggedDigest>,
+    /// Commit Root variants after this commit.
     ///
-    /// Empty for commits that predate any CR (there is none at genesis —
-    /// PR = SR until the first commit populates the EML log).
-    pub crs: Vec<String>,
+    /// Empty at genesis only (there is no CR until the first commit
+    /// populates the EML log, and PR = SR until then); required from
+    /// sequence 1 on.
+    pub crs: Vec<TaggedDigest>,
     /// BLAKE3 hashes of individual coz blobs stored for this commit.
     pub blob_hashes: Vec<Blake3Hash>,
     /// Per-coz metadata for the event log.
@@ -65,6 +73,59 @@ pub struct IndexableCommit {
     pub timestamp: i64,
     /// Public keys extracted from key-introducing transactions.
     pub keys: Vec<PublicKeyInfo>,
+    /// Principal Genesis variants (each a single-variant id), set only on the
+    /// commit that establishes the PG (`principal/create`): the PR held
+    /// immediately BEFORE that commit, not the commit's own post-commit PR
+    /// (SPEC §3.7.1). Empty on every other commit. `serde(default)` so a
+    /// manifest written before this field existed still deserializes.
+    #[serde(default)]
+    pub pg: Vec<PrincipalGenesis>,
+    /// The hash of the manifest blob that records this commit: where its
+    /// grouping, signers and first-seen time are read from when needed.
+    /// Set once the manifest is stored; `None` inside the manifest itself,
+    /// which cannot name its own hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<Blake3Hash>,
+}
+
+/// The digests every indexed commit must carry, borrowed from it
+/// ([`IndexableCommit::primary`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Primary<'a> {
+    /// The commit id.
+    pub commit_id: &'a TaggedDigest,
+    /// The Principal Root after the commit.
+    pub pr: &'a TaggedDigest,
+    /// The Commit Root after the commit: `None` at genesis alone.
+    pub cr: Option<&'a TaggedDigest>,
+}
+
+impl IndexableCommit {
+    /// The first commit id, Principal Root and Commit Root.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexerError::Consistency`] naming the digest the commit lacks: a
+    /// commit with no commit id or PR, or a commit past genesis with no CR,
+    /// is not one an index can hold, and is never stored under an empty
+    /// digest.
+    pub fn primary(&self) -> Result<Primary<'_>, IndexerError> {
+        let lacks = |what: &str| {
+            IndexerError::Consistency(format!(
+                "commit {} of {} has no {what}",
+                self.sequence, self.principal_id
+            ))
+        };
+        let cr = self.crs.first();
+        if cr.is_none() && self.sequence > 0 {
+            return Err(lacks("commit root"));
+        }
+        Ok(Primary {
+            commit_id: self.commit_ids.first().ok_or_else(|| lacks("commit id"))?,
+            pr: self.prs.first().ok_or_else(|| lacks("principal root"))?,
+            cr,
+        })
+    }
 }
 
 /// Public key metadata.
@@ -85,16 +146,16 @@ pub struct PublicKeyInfo {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct TipState {
     /// Principal genesis identifier.
-    pub principal_id: String,
+    pub principal_id: PrincipalGenesis,
     /// Current Principal Root.
     pub pr: String,
-    /// Current State Root.
-    pub sr: String,
-    /// Current Auth Root.
-    pub ar: String,
-    /// Current Commit Root (empty string if no commit has populated the EML
-    /// log yet).
-    pub cr: String,
+    /// Current State Root; `None` for a Dead principal with no data.
+    pub sr: Option<String>,
+    /// Current Auth Root; `None` for a Dead principal (no keys).
+    pub ar: Option<String>,
+    /// Current Commit Root; `None` if no commit has populated the EML log
+    /// yet.
+    pub cr: Option<String>,
     /// Most recent Commit ID.
     pub commit_id: String,
     /// Total number of commits for this principal.
@@ -118,14 +179,18 @@ pub struct CommitRef {
     pub pre: Option<String>,
     /// Principal Root after this commit.
     pub pr: String,
-    /// State Root after this commit.
-    pub sr: String,
-    /// Auth Root after this commit.
-    pub ar: String,
-    /// Commit Root after this commit (empty string if none yet).
-    pub cr: String,
+    /// State Root after this commit (`None` if absent).
+    pub sr: Option<String>,
+    /// Auth Root after this commit (`None` if absent).
+    pub ar: Option<String>,
+    /// Commit Root after this commit (`None` if none yet).
+    pub cr: Option<String>,
     /// BLAKE3 hashes of blobs belonging to this commit.
     pub blob_hashes: Vec<Blake3Hash>,
+    /// The manifest blob that records the commit ([`IndexableCommit::manifest`]).
+    /// `None` in an index built before it was kept; a rebuild fills it.
+    #[serde(default)]
+    pub manifest: Option<Blake3Hash>,
 }
 
 /// Reference to an entity resolved by digest.
@@ -149,27 +214,39 @@ pub struct EntityRef {
     /// `digests` record deserializes instead of failing to open).
     #[serde(default)]
     pub sequence: Option<u64>,
+    /// The principal whose commit produced this digest. A locator hint
+    /// only (`None` in a record written before this field existed): any
+    /// authorisation decision must re-verify against replayed state.
+    #[serde(default)]
+    pub principal_id: Option<PrincipalGenesis>,
+    /// Whether this digest is a Principal Root variant (as opposed to a
+    /// commit id, state, auth or commit root, or a coz digest). Lets a
+    /// caller tell a PR claim from any other digest without loading
+    /// history. `false` in a record written before this field existed.
+    #[serde(default)]
+    pub principal_root: bool,
 }
 
 /// Classification of indexed entities.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EntityType {
     /// A finalized commit bundle.
-    Commit,
+    Commit = 0,
     /// An individual transaction (coz) within a commit.
-    Transaction,
+    Transaction = 1,
     /// A data action entry.
-    Action,
+    Action = 2,
 }
 
 /// Summary of a principal for listing.
 ///
-/// Returned by [`super::Indexer::list_principals`]. Lightweight
+/// Returned by [`super::Indexer::principals_after`]. Lightweight
 /// overview without full state details.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct PrincipalSummary {
     /// Principal genesis identifier.
-    pub principal_id: String,
+    pub principal_id: PrincipalGenesis,
     /// Current Principal Root.
     pub pr: String,
     /// Total number of commits.
@@ -179,3 +256,88 @@ pub struct PrincipalSummary {
     /// Timestamp of the most recent commit.
     pub last_updated: i64,
 }
+
+/// A rival commit this principal holds beside its chain: the fields the
+/// fork rule reads of it ([`cyphr::fork::Held`]) and the blobs that are the
+/// truth of it. The row is a cache of the branch manifest named by
+/// `manifest` (I1): a rebuild clears and refills it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct BranchRow {
+    /// The commit's position.
+    pub sequence: u64,
+    /// The commit id.
+    pub id: TaggedDigest,
+    /// The Principal Root the commit was verified against; `None` at
+    /// sequence 0.
+    pub pre: Option<TaggedDigest>,
+    /// The commit's own Principal Root.
+    pub pr: TaggedDigest,
+    /// The thumbprints that signed the commit's cozies, in coz order.
+    pub signed: Vec<coz::Thumbprint>,
+    /// The thumbprints of the keys the commit's own transactions
+    /// introduce: what the fork rule reads to tell a key of a fork point
+    /// from one added after it.
+    pub introduced: Vec<coz::Thumbprint>,
+    /// Whether a signer of the commit was authorized through an embedded
+    /// principal (the commit's manifest holds pins).
+    pub via_embedded: bool,
+    /// The key that signed the closing `commit/create`: what a per-key
+    /// retention quota counts.
+    pub signer: coz::Thumbprint,
+    /// When this engine first stored the commit (Unix seconds), if
+    /// recorded.
+    pub seen: i64,
+    /// The commit's coz blobs, in bundle order.
+    pub blobs: Vec<Blake3Hash>,
+    /// The branch manifest blob that records the commit: where its
+    /// grouping, keys and embedded pins are read from.
+    pub manifest: Blake3Hash,
+}
+
+/// A resync proof of possession this principal holds: the Principal Root it
+/// asserts and the resync record blob that is the proof (I1).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ResyncRow {
+    /// The asserted tip's Principal Root.
+    pub pr: TaggedDigest,
+    /// The thumbprint that signed the proof.
+    pub signer: coz::Thumbprint,
+    /// The resync record blob.
+    pub record: Blake3Hash,
+}
+
+/// What a verifier's URL is pinned to: the record of the pin, newest first
+/// by `seq`. A URL that was forgotten holds a row with no `pg`: the blob
+/// store has no delete, so a forgetting is a record too (I1).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct PinRow {
+    /// The principal the URL answers as, `None` once the pin was forgotten.
+    pub pg: Option<PrincipalGenesis>,
+    /// How many pin records the URL has had, this one included, from 1.
+    pub seq: u64,
+    /// The pin record blob.
+    pub record: Blake3Hash,
+}
+
+/// How far a verifier verified a principal's chain: the position record
+/// that is its truth (I1), with the date of the newest statement accepted,
+/// which only the row holds beyond the record.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct PositionRow {
+    /// How many position records the principal has had, this one included,
+    /// from 1: the order a rebuild takes the newest record by.
+    pub seq: u64,
+    /// The commits verified.
+    pub height: u64,
+    /// The Principal Root after commit `height - 1`, one digest per
+    /// variant it holds.
+    pub tip: Vec<TaggedDigest>,
+    /// The newest statement `now` accepted: at least the record's own.
+    pub latest_now: i64,
+    /// The position record blob.
+    pub record: Blake3Hash,
+}
+
+/// A key's death: the cutoff from which it is dead and the hash of the
+/// record that proves it.
+pub type Death = (Cutoff, Blake3Hash);

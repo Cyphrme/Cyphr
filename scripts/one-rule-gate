@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+# One implementation per protocol rule: each rule below is a grep that must
+# print nothing once the rule has a single owner in rs/cyphr.
+#
+# usage: scripts/one-rule-gate [--crate NAME] [--list] [--self-test] [RULE...]
+#   --crate NAME  keep only hits under rs/NAME/ (judge one crate's lane)
+#   --list        print the rule names
+#   --self-test   plant each rule's pattern in a scratch git repository and
+#                 assert the rule fires there (and that a clean tree is
+#                 silent); a rule that cannot fire is decoration
+#   RULE...       run only the named rules (default: all)
+# Exit 0 when every selected rule is empty, 1 when any prints a hit.
+#
+# Excluded everywhere: tests/, tests.rs, benches/, cyphr-scenarios,
+# test-fixtures, fuzz, and any hit after a line-start `#[cfg(test)]` in
+# the same file (an inline test module sits at the end of its file).
+# Patterns avoid `\b`: the macOS regex library does not read it as a word
+# boundary, so a rule ending in one never fired there.
+# Pathspecs use `:(glob)` because plain `rs/*/src` matches only the
+# directory entry itself and so silently selects no file.
+set -u
+
+# PLANTS: `rule|path|body`, one per pattern a rule matches. `--self-test`
+# writes each body at its path in a scratch repository and asks that rule
+# alone; it must exit 1 and name the path. Bodies are single lines of text
+# the rule's grep matches, not compilable Rust.
+PLANTS=(
+  'signature|rs/cyphr-storage/src/p.rs|fn f() { verify_json(x); }'
+  'key_authority|rs/cyphr-server/src/p.rs|key_ever_held'
+  'revoke_cutoff|rs/cyphr-net/src/p.rs|if now >= cutoff {}'
+  'lifecycle|rs/cyphr-cli/src/p.rs|LifecycleState::Active'
+  'parent_walk|rs/cyphr-server/src/p.rs|x.checked_sub(1)'
+  'wire_decoding|rs/cyphr-server/src/p.rs|let a = v["pay"];'
+  'czd|rs/cyphr-cli/src/p.rs|fn canonicalize'
+  'error_names|rs/cyphr-storage/tests/p.rs|"UnknownError"'
+  'wall_clock|rs/cyphr-server/src/p.rs|SystemTime::now'
+  "id_spelling|rs/cyphr-cli/src/p.rs|split_once(':')"
+  "id_spelling|rs/cyphr-cli/src/q.rs|let d = s.rsplit(':').next();"
+  "id_spelling|rs/cyphr-cli/src/r.rs|let d = s.split(':').next_back();"
+  'unsigned_claims|rs/cyphr-net/src/p.rs|fn fetch_payload'
+  'crate_name|rs/cyphr-cli/src/p.rs|cyphr_client'
+  'principal_id_type|rs/cyphr-cli/src/p.rs|fn f(principal_id: &str) {}'
+  'pg_private|rs/cyphr/src/state.rs|struct PrincipalGenesis(pub String);'
+  'pg_private|rs/cyphr-cli/src/p.rs|let g = PrincipalGenesis(s);'
+  'in_memory_state|rs/cyphr-storage/src/p.rs|struct Resyncs(HashMap<u8, u8>);'
+  'labelled_digests|rs/cyphr-net/src/p.rs|alg_of_width'
+  'core_cuts|rs/cyphr/src/p.rs|fn to_cad'
+  'commit_shape|rs/cyphr/src/commit.rs|Error::MissingCommit'
+  'no_panic_sites|rs/cyphr/src/commit.rs|let t = v.last().unwrap();'
+  'paged_principals|rs/cyphr-server/src/p.rs|list_principals'
+  "netsim_text_digests|rs/cyphr-scenarios/src/netsim/p.rs|split_once(':')"
+  'orphan_spawns|rs/cyphr-server/tests/p.rs|cmd.spawn()'
+  'cli_stdout|rs/cyphr-cli/src/p.rs|println!("x");'
+  'indexer_defaults|rs/cyphr-index-fjall/src/p.rs|let _ = x.unwrap_or_default();'
+  'indexer_defaults|rs/cyphr-storage/src/index/p.rs|let _ = x.unwrap_or_default();'
+  'engine_first_default|rs/cyphr-storage/src/engine/p.rs|v.first().cloned().unwrap_or_default()'
+  'deleted_copies|rs/cyphr-server/src/p.rs|fn head_is_bound() {}'
+  'deleted_copies|rs/cyphr-server/src/q.rs|fn tip_matches_report() {}'
+  'deleted_copies|rs/cyphr-cli/src/p.rs|fn check_equivocation() {}'
+  'deleted_copies|rs/cyphr-cli/src/q.rs|fn receipt_signature_verifies() {}'
+  'deleted_copies|rs/cyphr-server/src/r.rs|fn abandoned() {}'
+  'deleted_copies|rs/cyphr-cli/src/r.rs|fn latest_now() {}'
+  'deleted_copies|rs/cyphr-server/src/s.rs|struct PeerEntry;'
+  'deleted_copies|rs/cyphr-cli/src/s.rs|struct PullPeer;'
+  'state_trees|rs/cyphr/src/p.rs|fn compute_dr() {}'
+  'state_trees|rs/cyphr/src/q.rs|type T = polydigest::EpochTree;'
+  'dead_names|rs/cyphr-index-fjall/src/p.rs|fn get_key() {}'
+  'dead_names|rs/cyphr-storage/src/index/mod.rs|NotFound(String),'
+  'dead_names|rs/cyphr/src/p.rs|max_clock_skew'
+  'campaign_labels|rs/cyphr-net/tests/p.rs|//! Node K3, the import.'
+  'campaign_labels|rs/cyphr-storage/tests/p.rs|//! Red at 34c5bb67: does not compile.'
+  'campaign_labels|rs/cyphr-storage/tests/q.rs|fn archrev_a3_rebuild() {}'
+  'campaign_labels|docs/p.md|per FIX-FRAME 2.5 and the frame names no number.'
+  'campaign_labels|rs/cyphr-server/tests/r.rs|/// (ac-commit-receipt) and the hacker second round.'
+  'campaign_labels|rs/cyphr-server/tests/s.rs|//! the format (N07).'
+  'campaign_labels|rs/cyphr-server/src/p.rs|/// here (S3: sequence is metadata).'
+  'campaign_labels|rs/cyphr-storage/src/q.rs|// (S0.1: the anchor root is PR)'
+  'campaign_labels|tests/intents/p.toml|# archrev:A1, SPEC 4.3'
+  'campaign_labels|rs/cyphr-storage/tests/t.rs|/// Backs F0-1: a revoke landing'
+  'campaign_labels|rs/cyphr-server/tests/u.rs|/// (the SC0-F0 red covers a day)'
+  'campaign_labels|rs/cyphr-server/tests/v.rs|//! SPEC conformance (SC0), server'
+)
+
+self_test() {
+  local self scratch bad=0 entry rule path body out code
+  self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+  scratch=$(mktemp -d) || exit 2
+  trap 'rm -rf "$scratch"' EXIT
+  git -C "$scratch" init -q || exit 2
+  mkdir -p "$scratch/scripts" "$scratch/rs/cyphr-server/src"
+  cp "$self" "$scratch/scripts/one-rule-gate"
+  printf 'fn ok() {}\n' >"$scratch/rs/cyphr-server/src/ok.rs"
+  git -C "$scratch" add -A
+  out=$(cd "$scratch" && bash scripts/one-rule-gate); code=$?
+  if [ $code -ne 0 ] || [ -n "$out" ]; then
+    echo "self-test: the clean tree is not silent (exit $code): $out" >&2; bad=1
+  fi
+  for entry in "${PLANTS[@]}"; do
+    IFS='|' read -r rule path body <<<"$entry"
+    mkdir -p "$scratch/$(dirname "$path")"
+    printf '%s\n' "$body" >"$scratch/$path"
+    git -C "$scratch" add -A
+    out=$(cd "$scratch" && bash scripts/one-rule-gate "$rule"); code=$?
+    if [ $code -ne 1 ] || ! grep -qF "$path:" <<<"$out"; then
+      echo "self-test: rule $rule does not fire on $path (exit $code)" >&2; bad=1
+    fi
+    git -C "$scratch" rm -qf --cached "$path"; rm -f "$scratch/$path"
+  done
+  # Every rule has a plant, or it could be decoration.
+  for rule in "${RULES[@]}"; do
+    case "$(printf '%s\n' "${PLANTS[@]}")" in
+      *"$rule|"*) ;;
+      *) echo "self-test: rule $rule has no plant" >&2; bad=1 ;;
+    esac
+  done
+  exit $bad
+}
+
+if [ "${1:-}" = "--self-test" ]; then SELF_TEST=1; else SELF_TEST=0; cd "$(git rev-parse --show-toplevel)" || exit 2; fi
+
+SRC=':(glob)rs/*/src/**'
+TESTS=(':(exclude,glob)**/tests/**' ':(exclude,glob)**/tests.rs'
+  ':(exclude,glob)**/benches/**' ':(exclude)rs/cyphr-scenarios'
+  ':(exclude)rs/test-fixtures' ':(exclude)rs/fuzz')
+
+# drop_inline_tests: stdin is `git grep -n` output; drop hits that follow
+# their file's first `^#[cfg(test)]` that is directly followed by an inline
+# `mod NAME {` (a `#[cfg(test)]` on a lone `use`, fn, or `mod NAME;`
+# declaration hides nothing after it: lib.rs declares `mod restructure_props;`
+# at line 73 and its re-exports follow).
+drop_inline_tests() {
+  while IFS= read -r hit; do
+    f=${hit%%:*}; rest=${hit#*:}; n=${rest%%:*}
+    cut=$(awk '/^#\[cfg\(test\)\]/ {a=NR; next} a && NR==a+1 && /^(pub(\([a-z]+\))? )?mod [A-Za-z_0-9]+ *\{/ {print a; exit} {a=0}' "$f" 2>/dev/null)
+    if [ -z "$cut" ] || [ "$n" -lt "$cut" ]; then printf '%s\n' "$hit"; fi
+  done
+}
+
+# rule NAME GREP-FLAGS PATTERN PATHSPEC...  (each rule is one grep)
+rule_signature()     { git grep -n 'verify_json(' -- "$SRC" ':(exclude)rs/cyphr/src/parsed_coz.rs' "${TESTS[@]}"; }
+rule_key_authority() { git grep -nE 'key_ever_held|is_key_active|embedded_key_ever_held' -- rs/cyphr-storage/src rs/cyphr-server/src rs/cyphr-net/src rs/cyphr-cli/src "${TESTS[@]}"; }
+# The frame's pattern `>= *(death\.)?(wrt|cutoff)` misses `n >= *cutoff`
+# (client/peer.rs) because of the deref; `\*?` closes that.
+rule_revoke_cutoff() { git grep -nE '>= *\*?(death\.)?(wrt|cutoff)' -- "$SRC" ':(exclude)rs/cyphr/src/revoke.rs' "${TESTS[@]}"; }
+rule_lifecycle()     { git grep -n 'LifecycleState::Active' -- rs/cyphr-server/src rs/cyphr-net/src rs/cyphr-cli/src rs/cyphr-storage/src "${TESTS[@]}"; }
+rule_parent_walk()   { git grep -nE 'checked_sub\(1\)|\.pre\.as_deref\(\)' -- rs/cyphr-storage/src rs/cyphr-net/src rs/cyphr-cli/src rs/cyphr-server/src "${TESTS[@]}"; }
+rule_wire_decoding() { git grep -nE '\["pay"\]|pay\["[a-z]+"\]|"/pay/' -- "$SRC" ':(exclude,glob)rs/cyphr/src/**' ':(exclude)rs/cyphr-net/src/report.rs' ':(exclude)rs/cyphr-net/src/login.rs' "${TESTS[@]}"; }
+rule_czd()           { git grep -nE 'czd_for_alg|canonical_hash_for_alg|fn canonicalize' -- "$SRC" ':(exclude,glob)rs/cyphr/src/**' "${TESTS[@]}"; }
+rule_error_names()   { git grep -n '"UnknownError"' -- rs; }
+rule_wall_clock()    { git grep -nE 'UNIX_EPOCH|SystemTime::now' -- "$SRC" ':(exclude)rs/cyphr/src/principal/mod.rs' "${TESTS[@]}"; }
+rule_id_spelling()   { git grep -nE "(split|rsplit|split_once|rsplit_once)\(':'\)|fn bare_digest|fn bare_id|fn bare_principal|ID_LABELS" -- "$SRC" ':(exclude)rs/cyphr/src/state.rs' "${TESTS[@]}"; }
+rule_unsigned_claims() { git grep -nE 'fn fetch_payload|BindingPolicy::NotRequired, None|PeerEntry::Url|pg: Option<' -- rs/cyphr-net/src rs/cyphr-cli/src rs/cyphr-server/src "${TESTS[@]}"; }
+rule_crate_name()    { git grep -nE 'cyphr-client|cyphr_client' -- rs packaging .github docs; git ls-files -- rs/cyphr-client | sed 's|$|:1: crate directory not renamed|'; }
+# No principal id travels as text inside the workspace. `&str` is never
+# a wire DTO, so every parameter spelled `principal_id: &str` (or the
+# short names `pg`, `principal`, `own_principal`, `id` for one) is a place
+# the type was not adopted. Plain `rs/*/src` would match nothing; the
+# `:(glob)` form is the one that selects files.
+# `cyphr-scenarios` is outside this line on purpose (see TESTS): it is a
+# black-box harness that drives the CLI and server binaries and holds a
+# principal as the text those programs print (its `Principal` handle),
+# parsing to the type at each call into a library (`Principal::pg`).
+rule_principal_id_type() { git grep -nE 'principal_id: &str|(^|[^A-Za-z0-9_])(pg|principal|own_principal): &str' -- "$SRC" "${TESTS[@]}"; }
+# The field of `PrincipalGenesis` is private and nothing outside
+# `rs/cyphr/src/state.rs` builds one as a tuple. Tests count here: the
+# frame's grep names tests, and a tuple construction in a test is the
+# same bypass of the empty-value refusal.
+rule_pg_private() {
+  git grep -nE 'struct PrincipalGenesis\(pub' -- rs/cyphr/src/state.rs
+  git grep -n 'PrincipalGenesis(' -- ':(glob)rs/*/src/**' ':(glob)rs/*/tests/**' ':(exclude)rs/cyphr/src/state.rs'
+}
+rule_in_memory_state() { git grep -nE 'Mutex<HashMap<PrincipalGenesis, Vec<Retained>>>|struct Revoked\(HashMap|struct Resyncs\(HashMap' -- rs/cyphr-storage/src; }
+
+# Each is one grep over rs/cyphr/src that must print nothing.
+# Every hash is labelled; a bare digest is refused, never matched to a
+# family by its width.
+rule_labelled_digests() { git grep -nE 'alg_of_width|width\(a\) == czd|of_thumbprint|HASH_ALGS.*find_map' -- "$SRC" "${TESTS[@]}"; }
+# Decided cuts and the two `Cutoff` helpers only `timeline` calls.
+rule_core_cuts() { git grep -nE 'fn into_transactions|fn to_cad|pub fn runs_past|pub fn end_of_period_from' -- rs/cyphr/src; }
+# `commit_tx` is a field, not `last().unwrap()`; and the genesis
+# guard `DuplicatePrincipal` made dead.
+rule_no_panic_sites() { git grep -nE '\.last\(\)\.unwrap\(\)' -- rs/cyphr/src/commit.rs; git grep -n 'already established' -- rs/cyphr/src/principal/genesis.rs; }
+
+# The shape of a commit (a mutation transaction, one `typ` per
+# transaction, one `arrow` coz alone and last) is tested in one place,
+# `replay::commit_shape`. `commit.rs` held a second `MissingCommit` check, in
+# `Commit::new` and in `finalize`; `commit_shape` is the first and the
+# commit path calls it.
+rule_commit_shape() { git grep -nE 'Error::MissingCommit' -- rs/cyphr/src/commit.rs; }
+
+# No caller loads every principal at once: the two whole-set loads
+# (the gossip round, `commit_counts`) page through `principals_after`, and
+# `list_principals` leaves the `Indexer`. The conformance suite is the one
+# place the history of the old method may stay named.
+rule_paged_principals() { git grep -n 'list_principals' -- rs ':(exclude)rs/cyphr-storage/src/index/conformance.rs'; }
+# The netsim compares a peer's digests with the owner's as typed values, not
+# as text after the label is cut off. (`cli.rs` and `oracle.rs` read the text
+# the programs print and keep their own splits.)
+rule_netsim_text_digests() { git grep -n "split_once(':')" -- rs/cyphr-scenarios/src/netsim; }
+# Every spawned test server is tied to its parent by one helper, so a test
+# that spawns a process outside `common/` is a harness that does not use it.
+# The two `orphaned_server.rs` tests spawn a helper process on purpose.
+rule_orphan_spawns() {
+  git grep -nE '\.spawn\(\)' -- ':(glob)rs/cyphr-server/tests/*.rs' ':(glob)rs/cyphr-cli/tests/*.rs' \
+    ':(exclude)rs/cyphr-cli/tests/orphaned_server.rs'
+}
+
+# The CLI writes stdout through `outln!`/`output::line`, which keeps a closed
+# reader from panicking the command; `println!`/`print!` anywhere else in its
+# source brings that back. (`eprintln!` is stderr and not matched.)
+rule_cli_stdout() {
+  git grep -nE '(^|[^a-z_])(println|print)!\(' -- ':(glob)rs/cyphr-cli/src/**' ':(exclude)rs/cyphr-cli/src/output.rs'
+}
+
+# A missing value is an error, never a default: `unwrap_or_default()` in the
+# indexers would turn an absent digest into an empty one, and
+# `first().cloned().unwrap_or_default()` in the engine does the same for a
+# list head.
+rule_indexer_defaults() {
+  git grep -nF 'unwrap_or_default()' -- rs/cyphr-storage/src/index rs/cyphr-index-fjall/src
+}
+rule_engine_first_default() {
+  git grep -nF 'first().cloned().unwrap_or_default()' -- rs/cyphr-storage/src/engine
+}
+
+# Copies the server and the CLI deleted in favour of the core, the network
+# library and the engine; each pattern is a definition or a type that must
+# not return. (`PeerEntry` was the optional-`pg` branch of the configuration.)
+rule_deleted_copies() {
+  git grep -nE 'fn (head_is_bound|tip_matches_report|check_equivocation|receipt_signature_verifies|abandoned|latest_now)([^A-Za-z0-9_]|$)|PeerEntry|PullPeer' \
+    -- rs/cyphr-server/src rs/cyphr-cli/src
+}
+
+# The one-row key reader the indexers dropped for `is_key_held` (`-w` spares
+# the map method `get_key_value`; `get_key` on a `Principal` is core's), the
+# never-built `IndexerError` variant, and the clock-skew field that only ever
+# held its default.
+rule_dead_names() {
+  git grep -nw 'get_key' -- ':(glob)rs/cyphr-storage/src/index/**' ':(glob)rs/cyphr-index-fjall/src/**'
+  git grep -n 'NotFound' -- rs/cyphr-storage/src/index/mod.rs
+  git grep -n 'max_clock_skew' -- "$SRC"
+}
+
+# The names of the deleted hand-built tree code stay deleted: the
+# positional tree type `EpochTree` and the flat root, cell-fold and
+# derive-everything functions. This checks those names only; that no other
+# tree has been written is for review.
+rule_state_trees() {
+  git grep -nE 'EpochTree|fn compute_dr|fn compute_kr|fn compute_ar|fn compute_sr|fn fold_cells|fn derive_state_roots' -- ':(glob)rs/*/src/**'
+}
+
+# Words of the campaigns that built this tree: a node or finding label, the
+# frame that scoped it, an acceptance-criterion id, a baseline sha a test
+# once failed at. A shipped file must read whole to a stranger holding only
+# the repository, and these name planning state that never ships. The
+# narrow tokens are deliberate: a short key or peer name in a test is not
+# a label, so bare ids are left to review.
+rule_campaign_labels() {
+  git grep -nE "(^|[^A-Za-z0-9_])Node [A-Z][A-Z0-9]*[ ,.:]|FIX-FRAME|CLOSE-(DECISIONS|READINESS)|the frame('s)? (leaves|names|says|gives|settles|means|default)|frame rule|(hacker|attacker)'s (first|second|third) round|archrev|(Red|Fails) at [0-9a-f]{7}|Red on base|(^|[^A-Za-z0-9_])ac-[a-z]+-[a-z-]+|(^|[^A-Za-z0-9_])c-[a-z]+-[a-z-]+[ ,):/]|merge-gate|(^|[^A-Za-z0-9_])(N[0-9]{2}|S[0-9]\\.[0-9]|S[0-9][:)]|S[0-9] (baseline|wedge))([^0-9A-Za-z_]|$)|archrev|(^|[^A-Za-z0-9_])(F[0-9]+-[0-9]+|SC[0-9]+(-F[0-9]+)?|AC-[A-Z0-9-]+|TD[0-9]+)([^0-9A-Za-z_]|$)" \
+    -- rs docs tests/intents AGENTS.md ':(exclude)docs/proposals' ':(exclude)docs/sites/blog' ':(exclude)rs/Cargo.lock'
+}
+
+RULES=(signature key_authority revoke_cutoff lifecycle parent_walk
+  wire_decoding czd error_names wall_clock id_spelling unsigned_claims
+  crate_name principal_id_type pg_private in_memory_state labelled_digests core_cuts
+  commit_shape no_panic_sites paged_principals netsim_text_digests orphan_spawns cli_stdout
+  indexer_defaults engine_first_default deleted_copies dead_names state_trees
+  campaign_labels)
+
+crate=''; list=0; sel=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --crate) crate=$2; shift 2 ;;
+    --list) list=1; shift ;;
+    --self-test) shift ;;
+    *) sel+=("${1//-/_}"); shift ;;
+  esac
+done
+[ $SELF_TEST -eq 1 ] && self_test
+[ ${#sel[@]} -eq 0 ] && sel=("${RULES[@]}")
+if [ $list -eq 1 ]; then printf '%s\n' "${RULES[@]//_/-}"; exit 0; fi
+
+fail=0
+for r in "${sel[@]}"; do
+  if ! declare -F "rule_$r" >/dev/null; then echo "unknown rule: $r" >&2; exit 2; fi
+  hits=$("rule_$r" | drop_inline_tests)
+  [ -n "$crate" ] && hits=$(printf '%s\n' "$hits" | grep "^rs/$crate/")
+  if [ -n "$hits" ]; then
+    printf '%s\n' "$hits" | sed "s|^|${r//_/-}: |"
+    fail=1
+  fi
+done
+exit $fail
