@@ -208,3 +208,49 @@ async fn relayed_proofs_on_old_roots_do_not_crowd_out_the_deciding_one() {
         "the deciding proof was kept"
     );
 }
+
+/// Claim: a proof that bears on a fork and does not fit what the relying
+/// party keeps refuses, before and after a restart, rather than being
+/// skipped: with more bearing proofs than it keeps, the deciding one, last
+/// in line, is not stored, and a restart without the overflow fact would
+/// read the extended standing line as the principal's.
+///
+/// Turns red if a bearing proof that does not fit is dropped without
+/// setting the overflow fact: the restarted party signs the standing
+/// line's key in.
+#[tokio::test]
+async fn a_bearing_proof_that_does_not_fit_refuses_across_a_restart() {
+    let (g, device, k2, k3) = (kp(), kp(), kp(), kp());
+    let pg = g.pg();
+    let keys: Vec<Kp> = (0..70).map(|_| kp()).collect();
+    let mut tail: Vec<(&Kp, i64)> = vec![(&device, T0 + 5), (&k2, T0 + 6)];
+    tail.extend(keys.iter().zip(T0 + 8..));
+    let standing = grown(&g, &tail).await;
+    let abandoned = grown(&g, &[(&device, T0 + 5), (&k3, T0 + 7)]).await;
+    set_clock(T0 + 100);
+
+    let mut proving = forked_peer(&pg, &standing, &abandoned, 2);
+    proving.resyncs = (3..=72)
+        .map(|i| resync_by(&g, &standing.prs[i], T0 + 90))
+        .chain([resync_by(&g, &abandoned.prs[2], T0 + 90)])
+        .collect();
+    let honest = Mirror::of(standing.clone());
+    let first = peer("p1", &proving, restart_clock).await;
+    let second = peer("p2", &honest, restart_clock).await;
+
+    let store = MemPins::default();
+    let mut rp = new_party(&pg, &g, store.clone());
+    rp.refresh(&[first.as_peer()]).await;
+    assert!(
+        sign_in_result(&mut rp, &k2, &pg).await.is_err(),
+        "control: the deciding proof refuses before the restart"
+    );
+    drop(rp);
+
+    let mut restarted = new_party(&pg, &g, store.restarted());
+    restarted.refresh(&[second.as_peer()]).await;
+    assert!(
+        sign_in_result(&mut restarted, &k2, &pg).await.is_err(),
+        "the proof that did not fit still refuses after the restart"
+    );
+}
