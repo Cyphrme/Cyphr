@@ -21,7 +21,6 @@ const LABEL: &str = "BLAKE3";
 /// red while the response prints `Blake3Hash` as bare hex. End-to-end: one
 /// `AppState`, one push (about a second).
 #[tokio::test]
-#[ignore = "RED(labelled-blob-address): blob_hashes entries are 64 bare hex digits"]
 async fn push_blob_hashes_are_labelled() {
     let pool = load_pool();
     let principal_id = golden_principal_id(&pool).await;

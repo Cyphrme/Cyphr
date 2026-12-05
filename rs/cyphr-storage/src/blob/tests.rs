@@ -21,17 +21,22 @@ async fn memory_blob_store_passes_the_shared_conformance_suite() {
 
 // -- Blake3Hash unit tests --
 
-/// Backs I1: blob addresses are 64-char hex BLAKE3 digests; a malformed
-/// address (wrong length, non-hex) is refused rather than parsed. Unit: the
+/// Backs I1: blob addresses are `BLAKE3:<b64ut>` digests; a malformed
+/// address (bare hex, wrong length, bad base64) is refused rather than parsed. Unit: the
 /// parser is reached end to end only through already-valid manifests.
 #[test]
 fn blake3_hash_round_trips_and_rejects_malformed() {
     let hash = Blake3Hash::from_bytes(*blake3::hash(b"test").as_bytes());
-    let hex = hash.to_string();
-    assert_eq!(hex.len(), 64, "hex string should be 64 chars");
-    assert_eq!(hash, hex.parse().expect("parse failed"));
-    assert!("abcd".parse::<Blake3Hash>().is_err(), "short hex");
-    assert!("z".repeat(64).parse::<Blake3Hash>().is_err(), "non-hex");
+    let text = hash.to_string();
+    assert_eq!(text.len(), 7 + 43, "`BLAKE3:` and 43 b64ut characters");
+    assert_eq!(hash, text.parse().expect("parse failed"));
+    assert!("BLAKE3:abcd".parse::<Blake3Hash>().is_err(), "short digest");
+    assert!(
+        format!("BLAKE3:{}", "!".repeat(43))
+            .parse::<Blake3Hash>()
+            .is_err(),
+        "not base64url"
+    );
 }
 
 /// Backs I1 (the BLAKE3 content-addressed blob store is the source of

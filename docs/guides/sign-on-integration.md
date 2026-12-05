@@ -173,9 +173,9 @@ done
 ```json
 {
   "blob_hashes": [
-    "1657ddf1261e04ea0cc7f5a01d8665e876a308d151c2ad56f7e8a2f581fe1f99",
-    "6467bf0d61835f53ed99dd0fabb3f5faf4aad005d4aa38422fbe116f4169b55c",
-    "0cf34047e77fc34063659a88cb86b4996977cf9e28a53d4ebcd5a51ee0685a2c"
+    "BLAKE3:Flfd8SYeBOoMx_WgHYZl6HajCNFRwq1W9-ii9YH-H5k",
+    "BLAKE3:ZGe_DWGDX1Ptmd0Pq7P1-vSq0AXUqjhCL74Rb0FptVw",
+    "BLAKE3:DPNAR-d_w0BjZZqIy4a0mWl3z54opT1OvNWlHuBoWiw"
   ],
   "commit_id": "SHA-256:cfPK8sq0HFMdIDVYPH9OU-QdrKT_Ne06n1iJ4eZT5c0",
   "sequence": 0,

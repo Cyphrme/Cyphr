@@ -21,7 +21,6 @@ proptest! {
     /// Catches: `Display` printing bare hex. The text must be the label, a
     /// colon and 43 b64ut characters, and must round-trip through `FromStr`.
     #[test]
-    #[ignore = "RED(labelled-blob-address): Display prints 64 bare hex digits"]
     fn a_blob_address_prints_labelled_and_round_trips(bytes in any::<[u8; 32]>()) {
         let hash = Blake3Hash::from_bytes(bytes);
         let text = hash.to_string();
@@ -40,7 +39,6 @@ proptest! {
 /// The control (the labelled form parses) keeps a parser that refuses
 /// everything from passing.
 #[test]
-#[ignore = "RED(labelled-blob-address): FromStr parses only bare hex and refuses the labelled form"]
 fn a_blob_address_refuses_every_form_but_the_labelled_one() {
     let bytes = *blake3::hash(b"blob").as_bytes();
     let good = labelled(&bytes);
