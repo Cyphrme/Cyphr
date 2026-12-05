@@ -658,7 +658,7 @@ new principal's genesis.
 {
   "v": 1,
   "payload": {
-    "blob_hashes": ["<hex>"],
+    "blob_hashes": ["BLAKE3:…"],
     "commit_id": "SHA-256:…",
     "sequence": 0,
     "roots": { "pr": "SHA-256:…", "sr": "SHA-256:…", "ar": "SHA-256:…", "cr": "SHA-256:…" }
