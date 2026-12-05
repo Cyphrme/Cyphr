@@ -349,6 +349,29 @@ async fn a_two_cycle_terminates_and_refuses_nothing() {
     }
 }
 
+/// Backs the record a storage engine keeps with an admitted commit: the
+/// path names each hop a key was authorized through, from A down, and is
+/// empty of A's own keys.
+///
+/// Turns red if the path stops at B, or names a hop that did not authorize.
+#[tokio::test]
+async fn the_authorizing_path_names_each_hop() {
+    let Chain {
+        a,
+        b,
+        c,
+        alice,
+        carol,
+        dan,
+        ..
+    } = chain(|_| Tracking::Follow).await;
+    let (b_pr, c_pr) = (b.pr_tagged().expect("B"), c.pr_tagged().expect("C"));
+    assert_eq!(a.authorizing_path(&alice.tmb), None, "A's own key");
+    assert_eq!(a.authorizing_path(&carol.tmb), Some(vec![b_pr.clone()]));
+    assert_eq!(a.authorizing_path(&dan.tmb), Some(vec![b_pr, c_pr]));
+    assert_eq!(a.authorizing_path(&fresh().tmb), None, "a stranger");
+}
+
 /// Pin for SPEC 10.3 ("stops recursion at the point of cycle"): B pins an
 /// old state of A that holds `carol`, then A removes `carol`. The way back
 /// to A through B contributes no key, so `carol` is refused on A, not

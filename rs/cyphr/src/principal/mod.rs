@@ -300,6 +300,15 @@ impl PrincipalState {
         &mut self.core_mut().embedded
     }
 
+    /// Reveal every Key Tree digest as an embedded principal to follow.
+    pub(crate) fn follow_every_kt_digest(&mut self) {
+        for digest in self.kt_digests() {
+            if let Ok(id) = digest.parse() {
+                self.embedded_mut().reveal_followed(id);
+            }
+        }
+    }
+
     /// The core, for a change no verdict of [`Self::judge`] on held history
     /// reads: the cache of verdicts stays. `judge` reads the key timeline
     /// (changed only where [`data::Hidden::invalidate_from`] is called),
@@ -485,6 +494,17 @@ impl PrincipalCore {
     /// `tmb`, judged per `mode`: the one walk of the members this state
     /// holds, for a commit's signer and a data action's alike.
     pub(super) fn embedded_signer(&self, tmb: &Thumbprint, mode: Mode) -> Result<&Key> {
+        self.embedded_walk(tmb, mode, &mut Vec::new())
+    }
+
+    /// [`Self::embedded_signer`], leaving in `via` the members it found the
+    /// key through, from the one this state's Key Tree holds down.
+    fn embedded_walk<'a>(
+        &'a self,
+        tmb: &Thumbprint,
+        mode: Mode,
+        via: &mut Vec<&'a crate::state::TaggedDigest>,
+    ) -> Result<&'a Key> {
         // The principal itself is on the walk from the start.
         let mut walk: Vec<&PrincipalRoot> = self.held_prs.iter().next().into_iter().collect();
         self.embedded
@@ -493,8 +513,24 @@ impl PrincipalCore {
                 mode,
                 &|d| self.nonces.holds(NonceLevel::Kt, d),
                 &mut walk,
+                via,
             )
             .unwrap_or(Err(Error::UnknownKey))
+    }
+
+    /// The embedded principals `tmb` is authorized through at the tips this
+    /// state holds, tagged `ALG:digest`, from the one this principal's Key
+    /// Tree holds down to the one whose key it is; `None` if it is no key
+    /// of an embedded principal here. A storage engine records this path
+    /// with a commit so a replay judges each hop as it stood.
+    #[must_use]
+    pub fn authorizing_path(&self, tmb: &Thumbprint) -> Option<Vec<String>> {
+        if self.auth.keys.contains_key(&tmb.to_b64()) || self.ever_revoked(tmb) {
+            return None;
+        }
+        let mut via = Vec::new();
+        self.embedded_walk(tmb, Mode::Tip, &mut via).ok()?;
+        Some(via.into_iter().map(ToString::to_string).collect())
     }
 
     /// The algorithm set the principal's roots hash under: that of its

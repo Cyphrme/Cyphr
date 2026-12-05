@@ -21,6 +21,14 @@ impl<S: eml::Storage> Principal<S> {
         self.state.core_mut().embedded.reveal(id, tracking)
     }
 
+    /// Reveal every Key Tree digest as an embedded principal to follow
+    /// (SPEC 10.7), whatever it was revealed as: the digests no one has
+    /// told from nonces stay harmless, as an unfollowed digest authorizes
+    /// nothing. Lists them with [`kt_digests`](crate::PrincipalState::kt_digests).
+    pub fn follow_every_kt_digest(&mut self) {
+        self.state.follow_every_kt_digest();
+    }
+
     /// Ask `source` for the tip of every followed embedding in KT, and
     /// report how every KT digest stands. Pinned and opaque digests are
     /// not retrieved. The commits already held are not judged again.

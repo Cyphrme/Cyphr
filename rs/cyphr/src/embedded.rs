@@ -105,6 +105,31 @@ impl Tip {
         self
     }
 
+    /// Reveal every Key Tree digest of B as an embedded principal to follow
+    /// (SPEC 10.7), so B's own members are retrieved with B. A digest that
+    /// names no principal is a nonce and stays harmless; one B had pinned
+    /// is followed from now on.
+    #[must_use]
+    pub fn following_kt(mut self) -> Self {
+        self.state.follow_every_kt_digest();
+        self
+    }
+
+    /// Pin B's member `member` (tagged `ALG:digest`) to `tip`, as B's own
+    /// replay judged a commit against it.
+    ///
+    /// # Errors
+    ///
+    /// `MalformedPayload` if `member` is not a tagged digest;
+    /// `StateMismatch` if `tip` is not a state of `member`.
+    pub fn with_pinned_member(mut self, member: &str, tip: Tip) -> Result<Self> {
+        let id: TaggedDigest = member.parse().map_err(|_| Error::MalformedPayload)?;
+        self.state
+            .embedded_mut()
+            .reveal(id, Tracking::Pin(Box::new(tip)))?;
+        Ok(self)
+    }
+
     /// Mark B as in `Error` (SPEC 11.1): the source found a fork.
     #[must_use]
     pub fn in_error(mut self) -> Self {
@@ -177,6 +202,7 @@ impl Tip {
         tmb: &Thumbprint,
         mode: Mode,
         walk: &mut Vec<&'a PrincipalRoot>,
+        via: &mut Vec<&'a TaggedDigest>,
     ) -> Option<Result<&'a Key>> {
         let origin = self.origin()?;
         if walk.len() > MAX_EMBED_DEPTH || walk.iter().any(|on| on.0.matches(&origin.0)) {
@@ -184,18 +210,28 @@ impl Tip {
         }
         walk.push(origin);
         let own = self.own(tmb, mode);
-        let below = self
-            .state
-            .embedded
-            .signer(tmb, mode, &|d| self.state.nonces.holds(NonceLevel::Kt, d), walk);
+        let mark = via.len();
+        let below = self.state.embedded.signer(
+            tmb,
+            mode,
+            &|d| self.state.nonces.holds(NonceLevel::Kt, d),
+            walk,
+            via,
+        );
         walk.pop();
+        if matches!(own, Some(Ok(_))) {
+            via.truncate(mark);
+        }
         let found = match (own, below) {
             (Some(Ok(key)), _) | (_, Some(Ok(key))) => Some(Ok(key)),
             (Some(refused), _) | (None, Some(refused)) => Some(refused),
             (None, None) => None,
         };
         match found {
-            Some(Ok(_)) if self.is_errored() => Some(Err(Error::EmbeddedErrored)),
+            Some(Ok(_)) if self.is_errored() => {
+                via.truncate(mark);
+                Some(Err(Error::EmbeddedErrored))
+            },
             found => found,
         }
     }
@@ -314,6 +350,18 @@ impl Members {
         Ok(())
     }
 
+    /// Reveal `id` as followed.
+    pub(crate) fn reveal_followed(&mut self, id: TaggedDigest) {
+        self.0.insert(
+            id.as_bytes().to_vec(),
+            Member {
+                id,
+                follow: true,
+                view: None,
+            },
+        );
+    }
+
     /// The members of the principal `above` names (digests from this
     /// level down, each a followed or pinned view), and the genesis PRs of
     /// the principals on the way, `root` first. `None` if a view on the way
@@ -425,27 +473,30 @@ impl Members {
     /// already on the way. `None` if no member reached knows `tmb`. A
     /// refusal from one member wins over silence from the rest; an
     /// acceptance wins over both.
+    ///
+    /// `via` is left holding the members, from this level down, the key was
+    /// found through when it is accepted.
     pub(crate) fn signer<'a>(
         &'a self,
         tmb: &Thumbprint,
         mode: Mode,
         in_kt: &dyn Fn(&[u8]) -> bool,
         walk: &mut Vec<&'a PrincipalRoot>,
+        via: &mut Vec<&'a TaggedDigest>,
     ) -> Option<Result<&'a Key>> {
         let mut refusal = None;
         for (bytes, member) in &self.0 {
-            let Some(found) = member
-                .view
-                .as_ref()
-                .filter(|_| in_kt(bytes))
-                .and_then(|t| t.signer(tmb, mode, walk))
-            else {
+            let Some(tip) = member.view.as_ref().filter(|_| in_kt(bytes)) else {
                 continue;
             };
-            match found {
-                Ok(key) => return Some(Ok(key)),
-                Err(e) => refusal = Some(Err(e)),
+            let mark = via.len();
+            via.push(&member.id);
+            match tip.signer(tmb, mode, walk, via) {
+                Some(Ok(key)) => return Some(Ok(key)),
+                Some(Err(e)) => refusal = Some(Err(e)),
+                None => {},
             }
+            via.truncate(mark);
         }
         refusal
     }
