@@ -639,27 +639,38 @@ async fn rival_signed_through_b_is_retained_and_a_is_in_error() {
     assert!(in_error(&restarted, &f.a.id).await, "restart: in Error");
 }
 
-/// Claim (SPEC 15.8 item 1): the owner's resolving commit through B,
-/// extending the retained rival, promotes it; A leaves Error with the
-/// resolved history, and so does a rebuild from blobs alone.
+/// Claim (SPEC 15.8, Rule F, fail closed): a commit signed through an
+/// embedded principal never extends a branch at a fork. Which member of B
+/// signed is not read, so no key of B is taken for a key of A's fork
+/// point: the resolving commit through B is refused as the Error gate
+/// refuses, and A stays in Error, live and after a rebuild from blobs
+/// alone (the rebuild derives the mark from the manifest's pins).
 ///
-/// Turns red if the resolution is refused, or the rebuild does not replay
-/// the promoted commits against B as admitted.
+/// This was `resolving_commit_through_b_promotes_the_rival`: before Rule F
+/// such a commit resolved the fork. The cost is that a principal whose
+/// keys are all embedded members cannot settle a fork by extension until
+/// members are read per signer.
+///
+/// Turns red if the commit extends (A leaves Error), or a rebuild reads A
+/// Active.
 /// End to end: yes.
 #[tokio::test]
-async fn resolving_commit_through_b_promotes_the_rival() {
+async fn a_resolving_commit_through_b_selects_nothing() {
     let f = forked().await;
     let _ = f.a.push(&f.engine, &f.rival).await;
-    f.a.push(&f.engine, &f.resolving)
-        .await
-        .expect("the resolution through B is admitted");
-    assert!(!in_error(&f.engine, &f.a.id).await, "live: resolved");
-    let want = f.resolved.pr_tagged().expect("pr");
-    let live = f.a.roots(&f.engine).await;
-    assert_eq!(live.pr, want, "live: the resolved chain");
+    assert!(
+        matches!(
+            f.a.push(&f.engine, &f.resolving).await,
+            Err(EngineError::Errored { .. })
+        ),
+        "the resolution through B is refused"
+    );
+    assert!(in_error(&f.engine, &f.a.id).await, "live: still in Error");
     let restarted = restart(&f.blobs).await;
-    assert!(!in_error(&restarted, &f.a.id).await, "restart: resolved");
-    assert_eq!(f.a.roots(&restarted).await, live, "restart: same roots");
+    assert!(
+        in_error(&restarted, &f.a.id).await,
+        "restart: still in Error"
+    );
 }
 
 /// Claim (SPEC 10.5 "to sign/act as a primary principal", 6.5): a data

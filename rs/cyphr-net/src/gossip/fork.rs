@@ -177,6 +177,10 @@ pub(super) fn held_commit(
         pr,
         signed: signers(bundle),
         introduced: introduced(bundle),
+        // Not read: the core does not report whether a bundle's signer was
+        // authorized through an embedded principal, so a commit the engine
+        // marks `via_embedded` is read here as extending.
+        via_embedded: false,
     }
 }
 

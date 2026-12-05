@@ -356,8 +356,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let before = assessment(&held, &asserted);
         let chain_tip = Some(tip.commit_id.as_str());
         let mut with_line = held;
-        for (commit, _) in carried {
-            with_line.push(held_of(commit)?);
+        for (commit, embedded) in carried {
+            with_line.push(held_of(commit, embedded)?);
         }
         // A key added after the fork point is no key of the principal at
         // the contest the proof would decide (SPEC 15.8, 13): refused

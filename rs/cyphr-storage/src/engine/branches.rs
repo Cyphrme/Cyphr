@@ -139,6 +139,7 @@ impl Retained {
             pr: self.pr.clone(),
             signed: self.signed.clone(),
             introduced: self.keys.iter().map(|k| k.tmb.clone()).collect(),
+            via_embedded: !self.embedded.is_empty(),
         }
     }
 }
@@ -152,6 +153,7 @@ pub(super) fn held_of_row(row: &BranchRow) -> Held {
         pr: row.pr.to_string(),
         signed: row.signed.iter().map(coz::Thumbprint::to_b64).collect(),
         introduced: row.introduced.iter().map(coz::Thumbprint::to_b64).collect(),
+        via_embedded: row.via_embedded,
     }
 }
 
@@ -186,6 +188,7 @@ pub(super) fn row_of(
     commit: &IndexableCommit,
     seen: i64,
     manifest: Blake3Hash,
+    embedded: &[EmbeddedPin],
 ) -> Result<BranchRow, EngineError> {
     let primary = commit.primary()?;
     Ok(BranchRow {
@@ -199,6 +202,7 @@ pub(super) fn row_of(
         pr: primary.pr.clone(),
         signed: signed_thumbprints(&signed_of(commit))?,
         introduced: signed_thumbprints(&introduced_of(commit))?,
+        via_embedded: !embedded.is_empty(),
         signer: commit_signer(commit)?,
         seen,
         blobs: commit.blob_hashes.clone(),
@@ -229,7 +233,7 @@ pub(super) async fn row_of_indexed<
         .manifest_of(hash)
         .await?
         .ok_or_else(|| inconsistent("names a manifest the store does not hold"))?;
-    row_of(&manifest.commit, manifest.seen, hash)
+    row_of(&manifest.commit, manifest.seen, hash, &manifest.embedded)
 }
 
 /// Whether a rival commit `candidate`, signed by `signer`, may still be
@@ -470,7 +474,10 @@ fn refusal_or_fault<T>(tried: Result<T, EngineError>) -> Result<Option<T>, Engin
 /// # Errors
 ///
 /// The commit lacks a digest every indexed commit carries.
-pub(super) fn held_of(commit: &IndexableCommit) -> Result<Held, EngineError> {
+pub(super) fn held_of(
+    commit: &IndexableCommit,
+    embedded: &[EmbeddedPin],
+) -> Result<Held, EngineError> {
     let primary = commit.primary()?;
     Ok(Held {
         sequence: commit.sequence,
@@ -479,6 +486,7 @@ pub(super) fn held_of(commit: &IndexableCommit) -> Result<Held, EngineError> {
         pr: primary.pr.to_string(),
         signed: signed_of(commit),
         introduced: introduced_of(commit),
+        via_embedded: !embedded.is_empty(),
     })
 }
 
@@ -499,9 +507,10 @@ pub(super) fn stays_errored(
     held: &[Held],
     asserted: &[cyphr::fork::Asserted],
     candidate: &IndexableCommit,
+    embedded: &[EmbeddedPin],
 ) -> Result<bool, EngineError> {
     let mut after = held.to_vec();
-    after.push(held_of(candidate)?);
+    after.push(held_of(candidate, embedded)?);
     Ok(in_error(&after, asserted))
 }
 
@@ -1053,12 +1062,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let signer = commit_signer(&pair.root)?;
         let allowed = has_slot(
             &self.retained_rows(&pair.root.principal_id).await?,
-            &held_of(&pair.root)?,
+            &held_of(&pair.root, &pair.root_embedded)?,
             &signer,
         );
         if !allowed
             && !self
-                .changes_verdict(principal_id, &[&pair.root, &pair.ext])
+                .changes_verdict(
+                    principal_id,
+                    &[
+                        (&pair.root, pair.root_embedded.as_slice()),
+                        (&pair.ext, pair.ext_embedded.as_slice()),
+                    ],
+                )
                 .await?
         {
             return Err(EngineError::BranchLimit {
@@ -1078,8 +1093,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> Result<bool, EngineError> {
         let lowest = Some(pair.root.sequence);
         let mut after = self.held_with(principal_id, lowest).await?;
-        after.push(held_of(&pair.root)?);
-        after.push(held_of(&pair.ext)?);
+        after.push(held_of(&pair.root, &pair.root_embedded)?);
+        after.push(held_of(&pair.ext, &pair.ext_embedded)?);
         let after = self.assessed(principal_id, &after).await?;
         Ok(after.consensus == Consensus::Active
             && after.heads == [pair.ext.primary()?.commit_id.to_string()])
@@ -1331,7 +1346,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let before = self.held(principal_id).await?;
             let next_id = next_commit.primary()?.commit_id.to_string();
             let mut after = before.clone();
-            after.push(held_of(&next_commit)?);
+            after.push(held_of(&next_commit, &embedded)?);
             let after = self.assessed(principal_id, &after).await?;
             if after.consensus == Consensus::Error || after.heads != [next_id] {
                 if self.assessed(principal_id, &before).await?.consensus == Consensus::Error {
@@ -1691,15 +1706,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub(super) async fn changes_verdict(
         &self,
         principal_id: &PrincipalGenesis,
-        offer: &[&IndexableCommit],
+        offer: &[(&IndexableCommit, &[EmbeddedPin])],
     ) -> Result<bool, EngineError> {
-        let lowest = offer.iter().map(|c| c.sequence).min();
+        let lowest = offer.iter().map(|(c, _)| c.sequence).min();
         let before = self
             .assessed(principal_id, &self.held_with(principal_id, lowest).await?)
             .await?;
         let mut held = self.held_with(principal_id, lowest).await?;
-        for commit in offer {
-            held.push(held_of(commit)?);
+        for (commit, embedded) in offer {
+            held.push(held_of(commit, embedded)?);
         }
         let after = self.assessed(principal_id, &held).await?;
         Ok(after.consensus != before.consensus || after.fork_point != before.fork_point)
@@ -1736,10 +1751,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         {
             return Ok(());
         }
-        let capped = !force && !has_slot(&rows, &held_of(&commit)?, &signer);
+        let capped = !force && !has_slot(&rows, &held_of(&commit, embedded)?, &signer);
         if capped
             && !self
-                .changes_verdict(&commit.principal_id, &[&commit])
+                .changes_verdict(&commit.principal_id, &[(&commit, embedded)])
                 .await?
         {
             return Err(EngineError::BranchLimit {
@@ -1761,7 +1776,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.indexer
             .keep_branch(
                 &principal_id,
-                &row_of(&stored, seen, manifest)?,
+                &row_of(&stored, seen, manifest, embedded)?,
                 &DeriveToken::new(),
             )
             .await?;
@@ -2268,6 +2283,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 pr: c.pr,
                 signed: frame.signed,
                 introduced: frame.keys.iter().map(|k| k.tmb.clone()).collect(),
+                via_embedded: !frame.embedded.is_empty(),
             });
         }
         Ok(held)

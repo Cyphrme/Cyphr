@@ -20,6 +20,7 @@ fn held(id: &str, sequence: u64, pre: Option<&str>, pr: &str) -> Held {
         pr: pr.to_string(),
         signed: vec![],
         introduced: vec![],
+        via_embedded: false,
     }
 }
 

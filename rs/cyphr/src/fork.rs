@@ -135,6 +135,11 @@ pub struct Held {
     /// introduce, in the same base64url form: what [`assessment`] reads to
     /// tell a key active at a fork point from one added after it (Rule F).
     pub introduced: Vec<String>,
+    /// Whether a signer of the commit was authorized through an embedded
+    /// principal. Such a commit never extends a branch at a fork: an
+    /// embedded principal's key is no key of the fork point, and which
+    /// member signed is not read here (fail closed).
+    pub via_embedded: bool,
 }
 
 /// A held `resync/create` proof of possession as [`assessment`] reads it:
@@ -218,7 +223,8 @@ pub fn first_divergence(ours: &[TaggedDigest], theirs: &[TaggedDigest]) -> Optio
 /// principal there (Rule F; SPEC 15.8: "Keys that were only added in the
 /// abandoned branch are not part of KR"). An extending commit counts as
 /// the extension of a child only when none of its signers is a key the
-/// child commit introduces; a proof of possession selects a child only
+/// child commit introduces and none was authorized through an embedded
+/// principal; a proof of possession selects a child only
 /// when it speaks ([`pop_speaks`]). Such an act contests and selects
 /// nothing, and the commit stays held. A key a branch deletes and adds
 /// back does not speak there, which fails closed.
@@ -273,7 +279,7 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
     let extended = |c: &Held| {
         children_of(c)
             .iter()
-            .any(|d| d.signed.iter().all(|k| !added_after_fork(c).contains(k)))
+            .any(|d| !d.via_embedded && d.signed.iter().all(|k| !added_after_fork(c).contains(k)))
     };
 
     // The held commits whose subtree holds a proof of possession that

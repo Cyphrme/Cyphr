@@ -720,6 +720,7 @@ impl Held {
                     pr,
                     signed,
                     introduced,
+                    via_embedded: false,
                 });
             }
             below = pr;

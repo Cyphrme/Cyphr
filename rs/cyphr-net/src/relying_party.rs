@@ -844,6 +844,7 @@ mod tests {
             pr: format!("pr-{n}"),
             signed: vec![signer.to_owned()],
             introduced: vec![],
+            via_embedded: false,
         }
     }
 
@@ -902,6 +903,7 @@ mod tests {
             pr: format!("p{i}"),
             signed: vec!["owner".to_owned()],
             introduced: vec![],
+            via_embedded: false,
         };
         let chain: Vec<_> = (0..=top).map(at).collect();
         let old_rival = |i: u64| cyphr::fork::Held {
@@ -911,6 +913,7 @@ mod tests {
             pr: format!("q{i}"),
             signed: vec![format!("thief-{i}")],
             introduced: vec![],
+            via_embedded: false,
         };
         let mut rp = relying_party();
         let old: Vec<_> = (1..=BRANCH_COMMIT_LIMIT as u64).map(old_rival).collect();
@@ -925,6 +928,7 @@ mod tests {
                 pr: "qb".to_owned(),
                 signed: vec!["second".to_owned()],
                 introduced: vec![],
+                via_embedded: false,
             }],
             &chain,
         );

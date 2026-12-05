@@ -278,6 +278,9 @@ pub struct BranchRow {
     /// introduce: what the fork rule reads to tell a key of a fork point
     /// from one added after it.
     pub introduced: Vec<coz::Thumbprint>,
+    /// Whether a signer of the commit was authorized through an embedded
+    /// principal (the commit's manifest holds pins).
+    pub via_embedded: bool,
     /// The key that signed the closing `commit/create`: what a per-key
     /// retention quota counts.
     pub signer: coz::Thumbprint,

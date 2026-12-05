@@ -17,6 +17,7 @@ fn held(id: &str, sequence: u64, pre: &str, signer: &str, introduced: &[&str]) -
         pr: id.to_owned(),
         signed: vec![signer.to_owned()],
         introduced: introduced.iter().map(|k| (*k).to_owned()).collect(),
+        via_embedded: false,
     }
 }
 
@@ -28,6 +29,7 @@ fn base() -> Held {
         pr: "p0".to_owned(),
         signed: vec!["k".to_owned()],
         introduced: vec!["k".to_owned()],
+        via_embedded: false,
     }
 }
 
@@ -120,6 +122,7 @@ fn a_genesis_key_extends_a_genesis_contest() {
         pr: id.to_owned(),
         signed: vec!["k".to_owned()],
         introduced: vec!["k".to_owned()],
+        via_embedded: false,
     };
     let held = vec![genesis("a"), genesis("b"), held("a1", 1, "a", "k", &[])];
     let a = assessment(&held, &[]);
@@ -137,4 +140,18 @@ fn a_proof_speaks_unless_its_signer_was_added_after_the_fork() {
     assert!(pop_speaks(&held, "h2", "k"));
     assert!(pop_speaks(&held, "nothing-held", "eve"));
     assert!(pop_speaks(&[base()], "p0", "eve"), "no contest on the line");
+}
+
+/// A commit signed through an embedded principal never extends at a fork,
+/// whichever key signed it: both branches extended, one of them through an
+/// embedded member, is a fork the principal has resolved.
+#[test]
+fn a_commit_through_an_embedded_principal_never_extends() {
+    let mut held = scene("k", "k");
+    assert_eq!(assessment(&held, &[]).consensus, Consensus::Error);
+    for h in held.iter_mut().filter(|h| h.id == "c-r2") {
+        h.via_embedded = true;
+    }
+    let a = assessment(&held, &[]);
+    assert_eq!(verdict(&a), (Consensus::Active, vec!["c-h2".to_owned()]));
 }
