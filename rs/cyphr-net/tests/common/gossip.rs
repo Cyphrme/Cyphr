@@ -6,7 +6,7 @@
 #![allow(dead_code)]
 
 // ---- a signed front for the suite's unsigned peers ------------------------
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -34,6 +34,8 @@ pub struct MemPins {
     at: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, Pinned>>>,
     deaths: Arc<Mutex<BTreeMap<String, Cutoff>>>,
     proofs: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, Vec<Resync>>>>,
+    forks: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, BTreeSet<Vec<u8>>>>>,
+    overflows: Arc<Mutex<BTreeSet<cyphr::PrincipalGenesis>>>,
     log: Arc<Mutex<Vec<(u64, i64)>>>,
     fail_record: Arc<AtomicBool>,
     fail_read: Arc<AtomicBool>,
@@ -75,6 +77,10 @@ impl MemPins {
             at: Arc::new(Mutex::new(self.at.lock().expect("at").clone())),
             deaths: Arc::new(Mutex::new(self.deaths.lock().expect("deaths").clone())),
             proofs: Arc::new(Mutex::new(self.proofs.lock().expect("proofs").clone())),
+            forks: Arc::new(Mutex::new(self.forks.lock().expect("forks").clone())),
+            overflows: Arc::new(Mutex::new(
+                self.overflows.lock().expect("overflows").clone(),
+            )),
             log: self.log.clone(),
             fail_record: self.fail_record.clone(),
             fail_read: self.fail_read.clone(),
@@ -192,6 +198,38 @@ impl VerifierStore for MemPins {
         if !held.contains(proof) {
             held.push(proof.clone());
         }
+        Ok(())
+    }
+
+    async fn forks(&self, pg: &cyphr::PrincipalGenesis) -> Result<Vec<Vec<u8>>, PinError> {
+        self.readable()?;
+        Ok(self
+            .forks
+            .lock()
+            .expect("forks")
+            .get(pg)
+            .map_or_else(Vec::new, |items| items.iter().cloned().collect()))
+    }
+
+    async fn note_fork(&self, pg: &cyphr::PrincipalGenesis, item: &[u8]) -> Result<(), PinError> {
+        self.writable()?;
+        self.forks
+            .lock()
+            .expect("forks")
+            .entry(pg.clone())
+            .or_default()
+            .insert(item.to_vec());
+        Ok(())
+    }
+
+    async fn fork_overflowed(&self, pg: &cyphr::PrincipalGenesis) -> Result<bool, PinError> {
+        self.readable()?;
+        Ok(self.overflows.lock().expect("overflows").contains(pg))
+    }
+
+    async fn note_fork_overflow(&self, pg: &cyphr::PrincipalGenesis) -> Result<(), PinError> {
+        self.writable()?;
+        self.overflows.lock().expect("overflows").insert(pg.clone());
         Ok(())
     }
 }

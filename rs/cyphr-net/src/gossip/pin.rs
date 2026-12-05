@@ -109,7 +109,16 @@ impl Pinned {
 /// - `cutoff(tmb)` is the earliest cutoff noted for the key; `note_death` is handed the verified
 ///   naked revoke as received, to keep it;
 /// - `accepted(pg)` is the resync proofs accepted for the principal; `accept` is handed the
-///   verified proof as received and the key that signed it, to keep both.
+///   verified proof as received and the key that signed it, to keep both;
+/// - `forks(pg)` is the fork evidence items kept for the principal, in byte order, each exactly as
+///   `note_fork` was handed it; noting the same bytes again keeps one. The store does not read an
+///   item: the caller checks each against the chain it replays, so a store holds evidence and never
+///   a verdict;
+/// - `fork_overflowed(pg)` is whether `note_fork_overflow` was ever called for the principal: the
+///   caller could not keep every commit it was shown, so a fork may stand that it cannot see.
+///
+/// Every one of these is a fault ([`PinError::Store`]) when the store cannot be read or written,
+/// never an empty answer.
 pub trait VerifierStore {
     /// The pin at `url`, with its principal's position, if any.
     fn pinned(&self, url: &str) -> impl Future<Output = Result<Option<Pinned>, PinError>> + Send;
@@ -166,6 +175,33 @@ pub trait VerifierStore {
         proof: &Resync,
         envelope: &[u8],
         key: &Key,
+    ) -> impl Future<Output = Result<(), PinError>> + Send;
+
+    /// The fork evidence items kept for the principal `pg`, in byte order.
+    fn forks(
+        &self,
+        pg: &PrincipalGenesis,
+    ) -> impl Future<Output = Result<Vec<Vec<u8>>, PinError>> + Send;
+
+    /// Keep `item`, a fork evidence item of `pg`, exactly as handed.
+    fn note_fork(
+        &self,
+        pg: &PrincipalGenesis,
+        item: &[u8],
+    ) -> impl Future<Output = Result<(), PinError>> + Send;
+
+    /// Whether the caller noted that it could not keep every commit it was
+    /// shown for `pg`.
+    fn fork_overflowed(
+        &self,
+        pg: &PrincipalGenesis,
+    ) -> impl Future<Output = Result<bool, PinError>> + Send;
+
+    /// Keep that the caller could not keep every commit it was shown for
+    /// `pg`.
+    fn note_fork_overflow(
+        &self,
+        pg: &PrincipalGenesis,
     ) -> impl Future<Output = Result<(), PinError>> + Send;
 }
 

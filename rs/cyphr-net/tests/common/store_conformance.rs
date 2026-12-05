@@ -17,6 +17,15 @@
 //!    reads it, durably; the envelope is the verified naked revoke as received;
 //! 9. `accept(pg, proof, envelope)` keeps a resync proof once, per principal, and `accepted(pg)`
 //!    reads them, durably; the envelope is the verified `{pay, sig}` proof as received.
+//! 10. `note_fork(pg, item)` keeps the item exactly as handed and `forks(pg)` reads it back whole,
+//!     durably: the store holds evidence and never a verdict;
+//! 11. fork evidence is per principal: one principal's is never read for another;
+//! 12. a fault is an error for every fork method, never "no evidence", and a failed write leaves
+//!     nothing behind;
+//! 13. noting the same bytes twice keeps one item and two different items keeps both, in byte
+//!     order;
+//! 14. `note_fork_overflow(pg)` is kept once, read by `fork_overflowed(pg)`, durably, and is the
+//!     principal's alone.
 //!
 //! The store is not asked to compare heights or tips: it holds no chain.
 //!
@@ -536,6 +545,116 @@ pub async fn an_acceptance_is_kept_once_per_principal<H: Harness>(h: &H) {
     );
 }
 
+/// Items as the store is handed them: opaque to it, and not all valid JSON,
+/// since a store keeps bytes.
+const ITEM_A: &[u8] = b"{\"kind\":\"principal-fork\",\"n\":1}";
+const ITEM_B: &[u8] = &[0xff, 0x00, b'b'];
+
+/// (10) an item is read back whole, and the same after a restart.
+pub async fn fork_evidence_is_kept_whole_across_a_restart<H: Harness>(h: &H) {
+    let (store, pos) = (h.fresh(), Positions::build().await);
+    assert!(store.forks(&pos.pg).await.expect("reads").is_empty());
+    store.note_fork(&pos.pg, ITEM_A).await.expect("notes");
+    assert_eq!(
+        store.forks(&pos.pg).await.expect("reads"),
+        vec![ITEM_A.to_vec()]
+    );
+    let store = h.restart(store);
+    assert_eq!(
+        store.forks(&pos.pg).await.expect("reads"),
+        vec![ITEM_A.to_vec()],
+        "the same after a restart"
+    );
+}
+
+/// (11) one principal's evidence is not another's.
+pub async fn fork_evidence_is_per_principal<H: Harness>(h: &H) {
+    let (store, one, two) = (
+        h.fresh(),
+        Positions::build().await,
+        Positions::build().await,
+    );
+    store.note_fork(&one.pg, ITEM_A).await.expect("notes");
+    store.note_fork_overflow(&one.pg).await.expect("notes");
+    assert!(store.forks(&two.pg).await.expect("reads").is_empty());
+    assert!(!store.fork_overflowed(&two.pg).await.expect("reads"));
+    let store = h.restart(store);
+    assert!(store.forks(&two.pg).await.expect("reads").is_empty());
+    assert!(!store.fork_overflowed(&two.pg).await.expect("reads"));
+    assert_eq!(
+        store.forks(&one.pg).await.expect("reads"),
+        vec![ITEM_A.to_vec()]
+    );
+}
+
+/// (12) a fault is an error for every fork method, and a failed write
+/// left nothing behind.
+pub async fn a_fault_is_an_error_for_fork_evidence<H: Harness>(h: &H) {
+    let (store, pos) = (h.fresh(), Positions::build().await);
+    store.note_fork(&pos.pg, ITEM_A).await.expect("notes");
+
+    h.fault(&store, true);
+    assert!(
+        matches!(store.forks(&pos.pg).await, Err(PinError::Store(_))),
+        "forks must not read as empty"
+    );
+    assert!(
+        matches!(
+            store.fork_overflowed(&pos.pg).await,
+            Err(PinError::Store(_))
+        ),
+        "fork_overflowed must not read as false"
+    );
+    assert!(matches!(
+        store.note_fork(&pos.pg, ITEM_B).await,
+        Err(PinError::Store(_))
+    ));
+    assert!(matches!(
+        store.note_fork_overflow(&pos.pg).await,
+        Err(PinError::Store(_))
+    ));
+    h.fault(&store, false);
+
+    assert_eq!(
+        store.forks(&pos.pg).await.expect("reads"),
+        vec![ITEM_A.to_vec()],
+        "the failed write left nothing"
+    );
+    assert!(!store.fork_overflowed(&pos.pg).await.expect("reads"));
+}
+
+/// (13) the same bytes twice are one item; two different items are both
+/// kept, in byte order.
+pub async fn fork_evidence_is_idempotent_by_bytes<H: Harness>(h: &H) {
+    let (store, pos) = (h.fresh(), Positions::build().await);
+    for item in [ITEM_B, ITEM_A, ITEM_B, ITEM_A] {
+        store.note_fork(&pos.pg, item).await.expect("notes");
+    }
+    let mut want = vec![ITEM_A.to_vec(), ITEM_B.to_vec()];
+    want.sort();
+    assert_eq!(store.forks(&pos.pg).await.expect("reads"), want);
+}
+
+/// (14) the overflow fact is kept once, durably, and is the principal's
+/// alone.
+pub async fn the_overflow_fact_is_kept_once_per_principal<H: Harness>(h: &H) {
+    let (store, one, two) = (
+        h.fresh(),
+        Positions::build().await,
+        Positions::build().await,
+    );
+    assert!(!store.fork_overflowed(&one.pg).await.expect("reads"));
+    store.note_fork_overflow(&one.pg).await.expect("notes");
+    store.note_fork_overflow(&one.pg).await.expect("again");
+    let store = h.restart(store);
+    assert!(store.fork_overflowed(&one.pg).await.expect("reads"));
+    assert!(!store.fork_overflowed(&two.pg).await.expect("reads"));
+    assert!(
+        store.forks(&one.pg).await.expect("reads").is_empty(),
+        "the marker is not an item"
+    );
+}
+
 /// One test per item, over `$harness`.
 #[macro_export]
 macro_rules! store_conformance {
@@ -584,6 +703,28 @@ macro_rules! store_conformance {
         #[tokio::test]
         async fn conformance_9_an_acceptance_is_kept_once_per_principal() {
             $crate::store_conformance::an_acceptance_is_kept_once_per_principal(&$harness).await;
+        }
+        #[tokio::test]
+        async fn conformance_10_fork_evidence_is_kept_whole_across_a_restart() {
+            $crate::store_conformance::fork_evidence_is_kept_whole_across_a_restart(&$harness)
+                .await;
+        }
+        #[tokio::test]
+        async fn conformance_11_fork_evidence_is_per_principal() {
+            $crate::store_conformance::fork_evidence_is_per_principal(&$harness).await;
+        }
+        #[tokio::test]
+        async fn conformance_12_a_fault_is_an_error_for_fork_evidence() {
+            $crate::store_conformance::a_fault_is_an_error_for_fork_evidence(&$harness).await;
+        }
+        #[tokio::test]
+        async fn conformance_13_fork_evidence_is_idempotent_by_bytes() {
+            $crate::store_conformance::fork_evidence_is_idempotent_by_bytes(&$harness).await;
+        }
+        #[tokio::test]
+        async fn conformance_14_the_overflow_fact_is_kept_once_per_principal() {
+            $crate::store_conformance::the_overflow_fact_is_kept_once_per_principal(&$harness)
+                .await;
         }
     };
 }

@@ -191,6 +191,22 @@ impl<A: Adapter> VerifierStore for Held<A> {
     ) -> Result<(), PinError> {
         self.adapter.accept(pg, proof, envelope, key).await
     }
+
+    async fn forks(&self, pg: &PrincipalGenesis) -> Result<Vec<Vec<u8>>, PinError> {
+        self.adapter.forks(pg).await
+    }
+
+    async fn note_fork(&self, pg: &PrincipalGenesis, item: &[u8]) -> Result<(), PinError> {
+        self.adapter.note_fork(pg, item).await
+    }
+
+    async fn fork_overflowed(&self, pg: &PrincipalGenesis) -> Result<bool, PinError> {
+        self.adapter.fork_overflowed(pg).await
+    }
+
+    async fn note_fork_overflow(&self, pg: &PrincipalGenesis) -> Result<(), PinError> {
+        self.adapter.note_fork_overflow(pg).await
+    }
 }
 
 /// The suite's harness over a real engine on disk.

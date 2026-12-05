@@ -384,6 +384,10 @@ pub struct ScenarioStore {
     proofs: std::sync::Mutex<
         std::collections::HashMap<cyphr::PrincipalGenesis, Vec<cyphr::resync::Resync>>,
     >,
+    forks: std::sync::Mutex<
+        std::collections::HashMap<cyphr::PrincipalGenesis, std::collections::BTreeSet<Vec<u8>>>,
+    >,
+    overflows: std::sync::Mutex<std::collections::HashSet<cyphr::PrincipalGenesis>>,
 }
 
 fn held<T>(m: &std::sync::Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, cyphr_net::PinError> {
@@ -467,6 +471,42 @@ impl cyphr_net::VerifierStore for ScenarioStore {
         if !kept.contains(proof) {
             kept.push(proof.clone());
         }
+        Ok(())
+    }
+
+    async fn forks(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+    ) -> Result<Vec<Vec<u8>>, cyphr_net::PinError> {
+        Ok(held(&self.forks)?
+            .get(pg)
+            .map_or_else(Vec::new, |items| items.iter().cloned().collect()))
+    }
+
+    async fn note_fork(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+        item: &[u8],
+    ) -> Result<(), cyphr_net::PinError> {
+        held(&self.forks)?
+            .entry(pg.clone())
+            .or_default()
+            .insert(item.to_vec());
+        Ok(())
+    }
+
+    async fn fork_overflowed(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+    ) -> Result<bool, cyphr_net::PinError> {
+        Ok(held(&self.overflows)?.contains(pg))
+    }
+
+    async fn note_fork_overflow(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+    ) -> Result<(), cyphr_net::PinError> {
+        held(&self.overflows)?.insert(pg.clone());
         Ok(())
     }
 }
