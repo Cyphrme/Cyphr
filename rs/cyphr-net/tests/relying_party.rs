@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use common::*;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer};
 use cyphr_net::{
     Anchor, BindingKind, ChannelBinding, ConnectError, Connector, Refusal, RelyingParty, Request,
