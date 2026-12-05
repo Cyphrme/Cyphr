@@ -188,8 +188,6 @@ async fn chain(c_hop: impl FnOnce(&Principal) -> Tracking) -> Chain {
 /// Turns red because the core resolves one level: a signer is looked up
 /// among B's own keys only, so a key of C is `UnknownKey` on A.
 #[tokio::test]
-#[ignore = "RED(embedding-is-transitive): a signer is resolved in B's own keys only, so C's key is \
-            UnknownKey on A"]
 async fn a_key_of_c_signs_for_a_through_b() {
     let Chain {
         mut a, carol, dan, ..
@@ -212,8 +210,6 @@ async fn a_key_of_c_signs_for_a_through_b() {
 /// Turns red at the control: `dan` cannot sign for A before the deletion
 /// either, because the second hop does not exist.
 #[tokio::test]
-#[ignore = "RED(embedding-is-transitive): the control commit by C's key is UnknownKey, the second \
-            hop does not exist"]
 async fn a_key_c_removed_cannot_newly_sign_for_a() {
     let Chain {
         mut a,
@@ -261,8 +257,6 @@ async fn a_key_c_removed_cannot_newly_sign_for_a() {
 /// Turns red at the first signature for the same reason as the tests
 /// above: the second hop does not exist.
 #[tokio::test]
-#[ignore = "RED(embedding-is-transitive): a pinned member's keys are not resolved through B, so \
-            C's key is UnknownKey on A"]
 async fn a_member_b_pinned_never_updates_at_depth() {
     let Chain {
         mut a,
@@ -294,8 +288,6 @@ async fn a_member_b_pinned_never_updates_at_depth() {
 ///
 /// Turns red at the last assertion: C's key is `UnknownKey` today.
 #[tokio::test]
-#[ignore = "RED(embedding-is-transitive): an errored C is not reached, so its key is UnknownKey \
-            rather than EmbeddedErrored"]
 async fn an_errored_c_refuses_only_what_passes_through_it() {
     let Chain {
         mut a,
@@ -357,6 +349,44 @@ async fn a_two_cycle_terminates_and_refuses_nothing() {
     }
 }
 
+/// Pin for SPEC 10.3 ("stops recursion at the point of cycle"): B pins an
+/// old state of A that holds `carol`, then A removes `carol`. The way back
+/// to A through B contributes no key, so `carol` is refused on A, not
+/// resurrected by B's stale view of A.
+///
+/// Turns red if the walk descends into a principal already on its way.
+#[tokio::test]
+async fn a_back_edge_never_resurrects_a_removed_key() {
+    let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
+    let mut a = principal(&alice, &[&carol]).await;
+    let mut b = principal(&bob, &[]).await;
+    embed(&mut a, &alice, &b, Tracking::Follow, T + 1).await;
+    embed(
+        &mut b,
+        &bob,
+        &a,
+        Tracking::Pin(Box::new(Tip::new(&a, T + 2))),
+        T + 2,
+    )
+    .await;
+    commit(
+        &mut a,
+        &alice,
+        sign(&alice, "key/delete", &tmb_id(&carol), T + 5),
+        None,
+        T + 5,
+    )
+    .await
+    .expect("A removes carol");
+    follow(&mut a, &[&Tip::new(&b, T + 6)]).await;
+
+    let refused = adds(&mut a, &carol, &pool_key("key_a"), T + 10).await;
+    assert!(
+        matches!(refused, Err(Error::UnknownKey)),
+        "a removed key is not resurrected through the back-edge: {refused:?}"
+    );
+}
+
 /// A signing key made for the test, not from the pool.
 fn fresh() -> Kp {
     let pair = coz::Alg::Ed25519.generate_keypair();
@@ -412,8 +442,6 @@ async fn a_refusing_path_never_removes_a_grant_another_path_makes() {
 /// A count of requests that grows past the members shows a walk that does
 /// not stop.
 #[tokio::test]
-#[ignore = "RED(embedding-is-transitive): C's keys are unknown on A, since the second hop does not \
-            exist"]
 async fn a_three_cycle_terminates_and_every_key_signs_once() {
     let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
     let (eve, dan) = (pool_key("eve_ed25519"), pool_key("diana_es384"));
@@ -497,8 +525,6 @@ async fn ladder(hops: usize) -> (Principal, Kp) {
 ///
 /// Turns red at the first assertion: no depth past one is resolved.
 #[tokio::test]
-#[ignore = "RED(embedding-is-transitive): only one level resolves, so a key 15 hops down is \
-            UnknownKey"]
 async fn the_depth_bound_grants_inside_and_refuses_outside() {
     let (mut inside, deep) = ladder(15).await;
     let granted = adds(&mut inside, &deep, &fresh(), T + 100).await;
@@ -512,6 +538,64 @@ async fn the_depth_bound_grants_inside_and_refuses_outside() {
     assert!(
         matches!(refused, Err(Error::UnknownKey)),
         "a key 18 hops down grants nothing: {refused:?}"
+    );
+}
+
+/// Pins the edge of the depth bound ([`cyphr::MAX_EMBED_DEPTH`]): a key 16
+/// hops below A signs for A, and one 17 hops below does not.
+///
+/// Turns red if the bound is off by one in either direction.
+#[tokio::test]
+async fn the_depth_bound_edge_is_sixteen_hops() {
+    assert_eq!(cyphr::MAX_EMBED_DEPTH, 16);
+    let (mut at_edge, deep) = ladder(16).await;
+    let granted = adds(&mut at_edge, &deep, &fresh(), T + 100).await;
+    assert!(
+        matches!(granted, Ok(())),
+        "a key 16 hops down signs for A: {granted:?}"
+    );
+
+    let (mut past, too_deep) = ladder(17).await;
+    let refused = adds(&mut past, &too_deep, &fresh(), T + 100).await;
+    assert!(
+        matches!(refused, Err(Error::UnknownKey)),
+        "a key 17 hops down grants nothing: {refused:?}"
+    );
+}
+
+/// Pins the retrieval budget: a follow that may retrieve one member asks
+/// the source once, B is reached and C is dropped, so B's own keys sign
+/// for A and a key of C does not; `kt_digests` lists what A embeds.
+///
+/// Turns red if the budget is not charged per retrieval or an unreached
+/// member keeps its stale view.
+#[tokio::test]
+async fn a_follow_spends_its_retrieval_budget_and_drops_the_rest() {
+    let Chain {
+        mut a,
+        b,
+        c,
+        carol,
+        dan,
+        ..
+    } = chain(|_| Tracking::Follow).await;
+    assert_eq!(a.kt_digests(), vec![b.pr_tagged().expect("B PR")]);
+
+    let tips = [Tip::new(&b, T + 40), Tip::new(&c, T + 40)];
+    let mut src = Tips::of(&tips.iter().collect::<Vec<_>>());
+    let reports = a.follow_embedded_within(&mut src, 1).await;
+    assert_eq!(src.asked, 1, "one retrieval, then the budget is spent");
+    assert!(
+        matches!(reports.as_slice(), [r] if matches!(r.status, cyphr::EmbedStatus::Followed { .. })),
+        "B was reached: {reports:?}"
+    );
+    adds(&mut a, &carol, &pool_key("key_b"), T + 50)
+        .await
+        .expect("B's own key signs");
+    let refused = adds(&mut a, &dan, &pool_key("key_a"), T + 51).await;
+    assert!(
+        matches!(refused, Err(Error::UnknownKey)),
+        "C was past the budget and grants nothing: {refused:?}"
     );
 }
 
@@ -638,8 +722,6 @@ mod oracle {
     /// Turns red because a key two or more hops below A is refused by the
     /// core and granted by the rule.
     #[test]
-    #[ignore = "RED(embedding-is-transitive): the core grants one level, the rule grants every \
-                level"]
     fn the_core_agrees_with_the_rule_over_random_graphs() {
         let config = Config {
             cases: 24,

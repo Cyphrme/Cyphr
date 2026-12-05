@@ -6,13 +6,17 @@
 //! (10.1). At the default weight of one it is one member of A's KR, so
 //! below Level 5 (no rules) any key B authorizes may sign for A.
 //!
-//! Authorization through B is conjunctive (10.5): the signer is an active
-//! key of B at the tip the verifier holds for B (B's own AR), and B's digest
-//! is in A's KT when the coz is applied (A's rule). A key B has removed is
-//! refused whatever `now` it claims, because the tip shows it gone; B in
-//! `Error` makes the authorization `EmbeddedErrored`. Only one level is
-//! resolved: B's keys sign, B's own embeddings do not, so a cycle of
-//! embeddings cannot recurse (10).
+//! Authorization is transitive and conjunctive at every hop (10.3, 10.5):
+//! the signer is an active key of B at the tip the verifier holds for B, or
+//! a key B's own members authorize in turn, and each digest on the way is
+//! in the Key Tree of the principal that embeds it when the coz is applied.
+//! A key a member has removed is refused whatever `now` it claims, because
+//! the tip shows it gone; a member in `Error` makes everything that passes
+//! through it `EmbeddedErrored`. The walk stops at the point of cycle (10):
+//! a member that is a principal already on the walk contributes nothing
+//! through that edge. It goes no deeper than [`MAX_EMBED_DEPTH`] hops, and
+//! a followed tip is retrieved for a member at every depth, within one
+//! budget of retrievals per [`follow_embedded`](crate::Principal::follow_embedded).
 //!
 //! Only PG and PR follow a tip (10.7; the "AR" of 10.3 is an editorial
 //! error the spec author acknowledged). The verifier reveals a KT digest as
@@ -21,11 +25,14 @@
 //! through [`TipSource`], so the core reaches no network and reads no clock
 //! for a tip: the source states when it pulled. A digest never revealed is
 //! opaque: nothing is retrieved for it and it authorizes nothing, as a pin
-//! to an unknown state would.
+//! to an unknown state would. A pinned member is static at every depth: it
+//! and what it holds are never retrieved again.
 //!
 //! Verdicts do not change after the fact: a newer tip is consulted for the
 //! cozies verified after it arrives, and the commits A already holds are
-//! never judged again.
+//! never judged again. History being replayed is the exception that proves
+//! it: a commit already admitted is judged by the key history each member
+//! showed at the commit's own `now`, a new submission by the tip.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -34,8 +41,35 @@ use coz::Thumbprint;
 
 use crate::error::{Error, Result};
 use crate::key::Key;
+use crate::nonce::NonceLevel;
 use crate::principal::PrincipalState;
-use crate::state::{StateDigest as _, TaggedDigest};
+use crate::state::{PrincipalRoot, StateDigest as _, TaggedDigest};
+
+/// The most hops a key may be from the principal it signs for: a member at
+/// hop 1 is embedded by the principal itself, one at hop 16 is the deepest
+/// that authorizes anything and is retrieved. Past it a member is
+/// [`Unavailable`](EmbedStatus::Unavailable) and grants nothing.
+pub const MAX_EMBED_DEPTH: usize = 16;
+
+/// The retrievals one [`follow_embedded`](crate::Principal::follow_embedded)
+/// spends by default, across every depth. A member the source is asked
+/// about once is not asked again within the call.
+pub const DEFAULT_RETRIEVALS: usize = 64;
+
+/// The most members one follow visits, retrieved or remembered: the walk
+/// over a graph of shared members is bounded by it whatever the sources
+/// answer. The rest stay [`Unavailable`](EmbedStatus::Unavailable).
+const MAX_VISITS: usize = 4096;
+
+/// Whether a key is judged by the member's tip or by its history at a
+/// `now`: the one rule the commit path and the data-action path share.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Mode {
+    /// By the tip the verifier holds.
+    Tip,
+    /// By the key history at this `now` (SPEC 6.5).
+    At(i64),
+}
 
 /// What a verifier holds of an embedded principal B: B's state replayed to
 /// a tip, when the verifier pulled it, and what else the source verified
@@ -109,33 +143,81 @@ impl Tip {
                 .any(|pr| same(pr.get(member.alg())))
     }
 
-    /// B's key `tmb` if B's key history authorizes it at `now` (SPEC 6.5):
-    /// `None` if `tmb` was never a key of B.
-    fn signer_at(&self, tmb: &Thumbprint, now: i64) -> Option<Result<&Key>> {
-        if self.revoked.contains(&tmb.to_b64()) {
-            return Some(Err(Error::KeyRevoked));
-        }
-        let verdict = self.state.key_timeline.authorize(tmb, now)?;
-        Some(if verdict.is_ok() && self.is_errored() {
-            Err(Error::EmbeddedErrored)
-        } else {
-            verdict
-        })
+    /// The principal this tip is a state of, named by the first PR it held:
+    /// the genesis PR, which no other chain shares.
+    fn origin(&self) -> Option<&PrincipalRoot> {
+        self.state.held_prs.iter().next()
     }
 
-    /// B's key `tmb` if B authorizes it at this tip: `None` if `tmb` is no
-    /// key B has ever revoked or holds.
-    fn signer(&self, tmb: &Thumbprint) -> Option<Result<&Key>> {
-        let b64 = tmb.to_b64();
-        if self.revoked.contains(&b64) || self.state.ever_revoked(tmb) {
-            return Some(Err(Error::KeyRevoked));
+    /// B's own key `tmb`, judged per `mode`: `None` if `tmb` was never a
+    /// key of B (or, at `now`, not one B's history knows).
+    fn own(&self, tmb: &Thumbprint, mode: Mode) -> Option<Result<&Key>> {
+        match mode {
+            Mode::At(now) => {
+                if self.revoked.contains(&tmb.to_b64()) {
+                    return Some(Err(Error::KeyRevoked));
+                }
+                self.state.key_timeline.authorize(tmb, now)
+            },
+            Mode::Tip => {
+                let b64 = tmb.to_b64();
+                if self.revoked.contains(&b64) || self.state.ever_revoked(tmb) {
+                    return Some(Err(Error::KeyRevoked));
+                }
+                self.state.auth.keys.get(&b64).map(Ok)
+            },
         }
-        let key = self.state.auth.keys.get(&b64)?;
-        Some(if self.is_errored() {
-            Err(Error::EmbeddedErrored)
-        } else {
-            Ok(key)
-        })
+    }
+
+    /// `tmb` as this member authorizes it: one of B's keys, or one B's own
+    /// members authorize below it, `walk` carrying the principals already
+    /// on the way. B in `Error` refuses whatever passes through it.
+    fn signer<'a>(
+        &'a self,
+        tmb: &Thumbprint,
+        mode: Mode,
+        walk: &mut Vec<&'a PrincipalRoot>,
+    ) -> Option<Result<&'a Key>> {
+        let origin = self.origin()?;
+        if walk.len() > MAX_EMBED_DEPTH || walk.iter().any(|on| on.0.matches(&origin.0)) {
+            return None;
+        }
+        walk.push(origin);
+        let own = self.own(tmb, mode);
+        let below = self
+            .state
+            .embedded
+            .signer(tmb, mode, &|d| self.state.nonces.holds(NonceLevel::Kt, d), walk);
+        walk.pop();
+        let found = match (own, below) {
+            (Some(Ok(key)), _) | (_, Some(Ok(key))) => Some(Ok(key)),
+            (Some(refused), _) | (None, Some(refused)) => Some(refused),
+            (None, None) => None,
+        };
+        match found {
+            Some(Ok(_)) if self.is_errored() => Some(Err(Error::EmbeddedErrored)),
+            found => found,
+        }
+    }
+
+    /// A key some principal this tip holds has held under `tmb` at any
+    /// commit, at any depth ([`PrincipalState::key_ever_held`]).
+    fn key_ever_held<'a>(
+        &'a self,
+        tmb: &Thumbprint,
+        walk: &mut Vec<&'a PrincipalRoot>,
+    ) -> Option<&'a Key> {
+        let origin = self.origin()?;
+        if walk.len() > MAX_EMBED_DEPTH || walk.iter().any(|on| on.0.matches(&origin.0)) {
+            return None;
+        }
+        walk.push(origin);
+        let found = self
+            .state
+            .key_ever_held(tmb)
+            .or_else(|| self.state.embedded.key_ever_held(tmb, walk));
+        walk.pop();
+        found
     }
 }
 
@@ -146,6 +228,16 @@ pub trait TipSource {
     /// The tip of the principal `member` names (its PG or a PR it held,
     /// tagged `ALG:digest`), or `None` if the source has none.
     fn tip(&mut self, member: &str) -> impl Future<Output = Option<Tip>>;
+}
+
+/// A [`TipSource`] that holds no tip: for a replay that follows nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoTips;
+
+impl TipSource for NoTips {
+    async fn tip(&mut self, _member: &str) -> Option<Tip> {
+        None
+    }
 }
 
 /// How a revealed embedding is tracked (SPEC 10.7).
@@ -222,57 +314,131 @@ impl Members {
         Ok(())
     }
 
+    /// The members of the principal `above` names (digests from this
+    /// level down, each a followed or pinned view), and the genesis PRs of
+    /// the principals on the way, `root` first. `None` if a view on the way
+    /// is gone.
+    fn descend(
+        &mut self,
+        above: &[Vec<u8>],
+        root: Option<&PrincipalRoot>,
+    ) -> Option<(&mut Members, Vec<PrincipalRoot>)> {
+        let mut walk: Vec<PrincipalRoot> = root.cloned().into_iter().collect();
+        let mut at = self;
+        for digest in above {
+            let tip = at.0.get_mut(digest)?.view.as_mut()?;
+            walk.extend(tip.origin().cloned());
+            at = tip.state.embedded_mut();
+        }
+        Some((at, walk))
+    }
+
     /// Refresh every followed member in `kt` (A's KT digests) from
-    /// `source`, and report every digest of `kt`.
+    /// `source`, and report every digest of `kt`. Each fetched tip is
+    /// refreshed in turn: the members it follows are retrieved too, down
+    /// to [`MAX_EMBED_DEPTH`], never through a principal already on the
+    /// way (`root` is A's genesis PR), at most `retrievals` times in all and
+    /// once per member. A member the walk does not reach is dropped, not
+    /// kept as if it were still the newest.
     pub(crate) async fn follow<T: TipSource>(
         &mut self,
         kt: &[(Vec<u8>, TaggedDigest)],
+        root: Option<&PrincipalRoot>,
         source: &mut T,
+        retrievals: usize,
     ) -> Vec<EmbedReport> {
-        let mut reports = Vec::with_capacity(kt.len());
-        for (bytes, tagged) in kt {
-            let status = match self.0.get_mut(bytes) {
-                None => EmbedStatus::Pinned { opaque: true },
-                Some(m) if !m.follow => EmbedStatus::Pinned { opaque: false },
-                Some(m) => {
-                    // A failed refresh fails closed: the old tip is dropped
-                    // rather than kept as if it were still the newest.
-                    m.view = source
-                        .tip(&m.id.to_string())
-                        .await
-                        .filter(|t| t.names(&m.id));
-                    m.view
+        let mut budget = retrievals;
+        let mut visits = 0usize;
+        let mut asked: BTreeMap<String, Option<Tip>> = BTreeMap::new();
+        // Locations of followed members, as the digests from A down.
+        let mut work: Vec<Vec<Vec<u8>>> = kt
+            .iter()
+            .filter(|(bytes, _)| self.0.get(bytes).is_some_and(|m| m.follow))
+            .map(|(bytes, _)| vec![bytes.clone()])
+            .collect();
+        work.reverse();
+        while let Some(at) = work.pop() {
+            let Some((last, above)) = at.split_last() else {
+                continue;
+            };
+            let Some((members, walk)) = self.descend(above, root) else {
+                continue;
+            };
+            let Some(member) = members.0.get_mut(last).filter(|m| m.follow) else {
+                continue;
+            };
+            visits += 1;
+            let hop = at.len();
+            let id = member.id.clone();
+            let name = id.to_string();
+            let reached = if hop > MAX_EMBED_DEPTH || visits > MAX_VISITS {
+                None
+            } else if let Some(known) = asked.get(&name) {
+                known.clone()
+            } else if budget == 0 {
+                None
+            } else {
+                budget -= 1;
+                let tip = source.tip(&name).await.filter(|t| t.names(&id));
+                asked.insert(name, tip.clone());
+                tip
+            };
+            // A tip that is a principal already on the way closes a cycle.
+            let reached = reached.filter(|t| {
+                t.origin()
+                    .is_none_or(|o| !walk.iter().any(|on| on.0.matches(&o.0)))
+            });
+            member.view = reached;
+            if let Some(view) = &member.view {
+                for (digest, _) in view.state.nonces.at_level(NonceLevel::Kt) {
+                    if view.state.embedded.0.get(digest).is_some_and(|m| m.follow) {
+                        let mut below = at.clone();
+                        below.push(digest.to_vec());
+                        work.push(below);
+                    }
+                }
+            }
+        }
+        kt.iter()
+            .map(|(bytes, tagged)| {
+                let status = match self.0.get(bytes) {
+                    None => EmbedStatus::Pinned { opaque: true },
+                    Some(m) if !m.follow => EmbedStatus::Pinned { opaque: false },
+                    Some(m) => m
+                        .view
                         .as_ref()
                         .map_or(EmbedStatus::Unavailable, |t| EmbedStatus::Followed {
                             pulled_at: t.pulled_at(),
                             newest_now: t.newest_now(),
-                        })
-                },
-            };
-            reports.push(EmbedReport {
-                member: tagged.to_string(),
-                status,
-            });
-        }
-        reports
+                        }),
+                };
+                EmbedReport {
+                    member: tagged.to_string(),
+                    status,
+                }
+            })
+            .collect()
     }
 
     /// The key `tmb` of a member that is in A's KT (`in_kt`) and authorizes
-    /// it, or `None` if no such member knows `tmb`. A refusal from one
-    /// member wins over silence from the rest; an acceptance wins over
-    /// both.
-    pub(crate) fn signer(
-        &self,
+    /// it, judged per `mode` at every depth: `walk` holds the principals
+    /// already on the way. `None` if no member reached knows `tmb`. A
+    /// refusal from one member wins over silence from the rest; an
+    /// acceptance wins over both.
+    pub(crate) fn signer<'a>(
+        &'a self,
         tmb: &Thumbprint,
-        in_kt: impl Fn(&[u8]) -> bool,
-    ) -> Option<Result<&Key>> {
+        mode: Mode,
+        in_kt: &dyn Fn(&[u8]) -> bool,
+        walk: &mut Vec<&'a PrincipalRoot>,
+    ) -> Option<Result<&'a Key>> {
         let mut refusal = None;
         for (bytes, member) in &self.0 {
             let Some(found) = member
                 .view
                 .as_ref()
                 .filter(|_| in_kt(bytes))
-                .and_then(|t| t.signer(tmb))
+                .and_then(|t| t.signer(tmb, mode, walk))
             else {
                 continue;
             };
@@ -284,38 +450,16 @@ impl Members {
         refusal
     }
 
-    /// A key some member in view has held under `tmb` at any commit
-    /// ([`PrincipalState::key_ever_held`]).
-    pub(crate) fn key_ever_held(&self, tmb: &Thumbprint) -> Option<&Key> {
+    /// A key some member in view, at any depth, has held under `tmb` at
+    /// any commit ([`PrincipalState::key_ever_held`]).
+    pub(crate) fn key_ever_held<'a>(
+        &'a self,
+        tmb: &Thumbprint,
+        walk: &mut Vec<&'a PrincipalRoot>,
+    ) -> Option<&'a Key> {
         self.0
             .values()
             .filter_map(|member| member.view.as_ref())
-            .find_map(|tip| tip.state.key_ever_held(tmb))
-    }
-
-    /// [`Self::signer`] judged by each member's key history at `now`
-    /// rather than at its tip: the authority for a data action.
-    pub(crate) fn signer_at(
-        &self,
-        tmb: &Thumbprint,
-        now: i64,
-        in_kt: impl Fn(&[u8]) -> bool,
-    ) -> Option<Result<&Key>> {
-        let mut refusal = None;
-        for (bytes, member) in &self.0 {
-            let Some(found) = member
-                .view
-                .as_ref()
-                .filter(|_| in_kt(bytes))
-                .and_then(|t| t.signer_at(tmb, now))
-            else {
-                continue;
-            };
-            match found {
-                Ok(key) => return Some(Ok(key)),
-                Err(e) => refusal = Some(Err(e)),
-            }
-        }
-        refusal
+            .find_map(|tip| tip.key_ever_held(tmb, walk))
     }
 }

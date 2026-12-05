@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::key::Key;
 use crate::parsed_coz::VerifiedCoz;
 use crate::state::{
-    AuthRoot, DataRoot, HashAlg, KeyRoot, PrincipalGenesis, PrincipalRoot, StateRoot,
+    AuthRoot, DataRoot, HashAlg, KeyRoot, PrincipalGenesis, PrincipalRoot, StateRoot, TaggedDigest,
 };
 
 impl PrincipalState {
@@ -154,7 +154,8 @@ impl PrincipalState {
     /// [`Self::key_ever_held`], it says whose key a signature is, not that
     /// the key authorized anything.
     pub fn embedded_key_ever_held(&self, tmb: &Thumbprint) -> Option<&Key> {
-        self.embedded.key_ever_held(tmb)
+        let mut walk: Vec<&PrincipalRoot> = self.held_prs.iter().next().into_iter().collect();
+        self.embedded.key_ever_held(tmb, &mut walk)
     }
 
     /// Check if a key is currently active.
@@ -276,10 +277,20 @@ impl PrincipalState {
     /// an embedded principal (SPEC §10.1, §10.3), which no one can tell
     /// apart until the verifier reveals it.
     pub fn has_kt_digests(&self) -> bool {
-        !self
-            .nonces
+        !self.kt_digests().is_empty()
+    }
+
+    /// The digests of the Key Tree that are no key, tagged `ALG:digest`, in
+    /// ascending byte order: the candidates for embedded principals, which
+    /// only the verifier's reveal tells from a nonce. Reads nothing of the
+    /// members the verifier already revealed.
+    pub fn kt_digests(&self) -> Vec<String> {
+        self.nonces
             .at_level(crate::nonce::NonceLevel::Kt)
-            .is_empty()
+            .into_iter()
+            .filter_map(|(bytes, alg)| TaggedDigest::new(alg, bytes.to_vec()).ok())
+            .map(|t| t.to_string())
+            .collect()
     }
 
     /// Derive the current lifecycle base state (SPEC.md §11.2).

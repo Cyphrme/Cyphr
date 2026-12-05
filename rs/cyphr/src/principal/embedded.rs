@@ -24,7 +24,25 @@ impl<S: eml::Storage> Principal<S> {
     /// Ask `source` for the tip of every followed embedding in KT, and
     /// report how every KT digest stands. Pinned and opaque digests are
     /// not retrieved. The commits already held are not judged again.
+    ///
+    /// Each tip fetched is refreshed in turn, its own members too, down to
+    /// [`MAX_EMBED_DEPTH`](crate::MAX_EMBED_DEPTH) and across at most
+    /// [`DEFAULT_RETRIEVALS`](crate::DEFAULT_RETRIEVALS) retrievals.
     pub async fn follow_embedded<T: TipSource>(&mut self, source: &mut T) -> Vec<EmbedReport> {
+        self.follow_embedded_within(source, crate::DEFAULT_RETRIEVALS)
+            .await
+    }
+
+    /// [`follow_embedded`](Self::follow_embedded) spending at most
+    /// `retrievals` calls of `source`, once per member: the members the
+    /// budget does not reach are [`Unavailable`](crate::EmbedStatus), which
+    /// authorizes nothing.
+    pub async fn follow_embedded_within<T: TipSource>(
+        &mut self,
+        source: &mut T,
+        retrievals: usize,
+    ) -> Vec<EmbedReport> {
+        let root = self.held_prs.iter().next().cloned();
         let kt: Vec<_> = self
             .nonces
             .at_level(NonceLevel::Kt)
@@ -35,6 +53,9 @@ impl<S: eml::Storage> Principal<S> {
                     .map(|t| (bytes.to_vec(), t))
             })
             .collect();
-        self.state.core_mut().embedded.follow(&kt, source).await
+        self.state
+            .embedded_mut()
+            .follow(&kt, root.as_ref(), source, retrievals)
+            .await
     }
 }

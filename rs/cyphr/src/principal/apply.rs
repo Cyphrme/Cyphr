@@ -2,7 +2,7 @@
 
 use coz::Thumbprint;
 
-use super::{Principal, PrincipalState};
+use super::{Arrival, Principal, PrincipalState};
 use crate::commit::{Commit, CommitScope, PendingCommit};
 use crate::error::{Error, Result};
 use crate::key::Key;
@@ -286,7 +286,8 @@ impl PrincipalState {
     // ParsedCoz application (internal)
     // ========================================================================
 
-    /// Apply a verified coz to mutate principal state (internal).
+    /// Apply a verified coz to mutate principal state (internal), as a new
+    /// submission.
     ///
     /// Called by `CommitScope::apply()`. This mutates the principal eagerly;
     /// the commit scope holds `&mut self` preventing external observation
@@ -298,11 +299,23 @@ impl PrincipalState {
     /// - `TimestampFuture`: ParsedCoz timestamp is too far in the future
     /// - `DuplicateKey`: Adding key already in KS
     /// - `CozReuse`: This principal already included this coz (SPEC §7.6)
+    #[cfg(test)]
     pub(crate) fn apply_verified_internal(
         &mut self,
         vtx: crate::parsed_coz::VerifiedCoz,
     ) -> Result<()> {
-        self.apply_transaction_internal(vtx)?;
+        self.apply_transaction_internal(vtx, Arrival::Submitted)?;
+        Ok(())
+    }
+
+    /// [`Self::apply_verified_internal`] for a coz that arrives as `arrival`:
+    /// held history judges an embedded signer at the coz's own `now`.
+    pub(crate) fn apply_verified_arriving(
+        &mut self,
+        vtx: crate::parsed_coz::VerifiedCoz,
+        arrival: Arrival,
+    ) -> Result<()> {
+        self.apply_transaction_internal(vtx, arrival)?;
         Ok(())
     }
 
@@ -335,7 +348,11 @@ impl PrincipalState {
     }
 
     /// Internal coz application logic.
-    fn apply_transaction_internal(&mut self, vtx: crate::parsed_coz::VerifiedCoz) -> Result<()> {
+    fn apply_transaction_internal(
+        &mut self,
+        vtx: crate::parsed_coz::VerifiedCoz,
+        arrival: Arrival,
+    ) -> Result<()> {
         use crate::parsed_coz::CozKind;
 
         // Access the underlying ParsedCoz via Deref
@@ -364,7 +381,7 @@ impl PrincipalState {
         // after it, the closing `commit/create` included. The one exception
         // is a self-revoke, which `revoke_key` judges itself.
         if !matches!(&cz.kind, CozKind::SelfRevoke { .. }) {
-            self.active_signer(&cz.signer)?;
+            self.active_signer(&cz.signer, arrival.commit_mode(cz.now))?;
         }
         self.check_genesis_signer(cz)?;
         // The PG is the state at the `principal/create`, so nothing but

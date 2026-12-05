@@ -402,6 +402,10 @@ pub struct CommitScope<'a, S: eml::Storage = eml::MemoryStorage> {
     /// How many of the projected state's recorded tree changes are staged
     /// on the tip's trees, which this scope reads its roots from.
     synced: usize,
+    /// How the commit reached this principal: a new submission, or history
+    /// already admitted elsewhere, whose embedded signers are judged at the
+    /// commit's own `now` (SPEC 6.5, 10.7).
+    arrival: crate::principal::Arrival,
 }
 
 impl<'a, S: eml::Storage> CommitScope<'a, S> {
@@ -415,7 +419,14 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
             pending: PendingCommit::new(),
             projected,
             synced: 0,
+            arrival: crate::principal::Arrival::Submitted,
         }
+    }
+
+    /// The scope of a commit that is history already admitted elsewhere.
+    pub(crate) fn held(mut self) -> Self {
+        self.arrival = crate::principal::Arrival::Held;
+        self
     }
 
     /// Stage the changes the applied cozies recorded on the tip's trees, so
@@ -492,7 +503,8 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     /// - `TimestampFuture`: ParsedCoz timestamp is too far in the future
     /// - `DuplicateKey`: Adding key already in KS
     pub fn apply(&mut self, vtx: VerifiedCoz) -> crate::error::Result<()> {
-        self.projected.apply_verified_internal(vtx.clone())?;
+        self.projected
+            .apply_verified_arriving(vtx.clone(), self.arrival)?;
         self.pending
             .push_tx(crate::transaction::Transaction(vec![vtx]));
         Ok(())
@@ -515,7 +527,8 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         crate::replay::one_typ(&shapes)?;
         let mut tx = Vec::with_capacity(vts.len());
         for vt in vts {
-            self.projected.apply_verified_internal(vt.clone())?;
+            self.projected
+                .apply_verified_arriving(vt.clone(), self.arrival)?;
             tx.push(vt);
         }
         self.pending.push_tx(crate::transaction::Transaction(tx));
@@ -611,7 +624,8 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         {
             return Err(crate::error::Error::CozReuse);
         }
-        let signer_key = self.resolve_signer(signer_tmb)?;
+        let now = pay.now.ok_or(crate::error::Error::MalformedPayload)?;
+        let signer_key = self.resolve_signer(signer_tmb, self.arrival.commit_mode(now))?;
         crate::parsed_coz::verify_coz(pay_json, sig, signer_key, czd, new_key)
     }
 
@@ -716,8 +730,12 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     /// `KeyRevoked` for a revoked key, `UnknownKey` for one not in KT
     /// (deleted, replaced or never held); see
     /// [`PrincipalState::active_signer`](crate::principal::PrincipalState).
-    fn resolve_signer(&self, tmb: &coz::Thumbprint) -> crate::error::Result<&crate::key::Key> {
-        self.projected.active_signer(tmb)
+    fn resolve_signer(
+        &self,
+        tmb: &coz::Thumbprint,
+        mode: crate::embedded::Mode,
+    ) -> crate::error::Result<&crate::key::Key> {
+        self.projected.active_signer(tmb, mode)
     }
 
     /// Step 1 of the three-step finalize: compute the Arrow and the
@@ -744,7 +762,9 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
 
         // The signer is only a claim: bind it to the principal. The stored
         // key (never the signer's own copy) supplies alg and public key.
-        let stored = self.resolve_signer(signer.tmb())?.clone();
+        let stored = self
+            .resolve_signer(signer.tmb(), crate::embedded::Mode::Tip)?
+            .clone();
         if signer.alg() != stored.alg() {
             return Err(crate::error::Error::InvalidSignature);
         }

@@ -1135,6 +1135,9 @@ async fn stage<'a, S: eml::Storage>(
     }
 
     let mut scope = principal.begin_commit();
+    if arrival == Arrival::Held {
+        scope = scope.held();
+    }
     for (i, c) in bundle.actions.iter().enumerate() {
         scope
             .hold_action(&c.pay_json, &c.sig, c.czd.clone(), arrival)

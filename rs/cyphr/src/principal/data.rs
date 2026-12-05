@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use super::{Principal, PrincipalState};
 use crate::action::Action;
+use crate::embedded::Mode;
 use crate::error::{Error, Result};
 use crate::state::PrincipalRoot;
 
@@ -17,6 +18,18 @@ pub(crate) enum Arrival {
     /// signature is checked, and whether the action counts is left to
     /// the view ([`PrincipalState::actions`]).
     Held,
+}
+
+impl Arrival {
+    /// How an embedded signer of a commit is judged: a new submission by
+    /// the tip, history already admitted by the key history at the
+    /// commit's own `now`.
+    pub(crate) fn commit_mode(self, now: i64) -> Mode {
+        match self {
+            Self::Submitted => Mode::Tip,
+            Self::Held => Mode::At(now),
+        }
+    }
 }
 
 /// The held actions DT does not show: those [`PrincipalState::judge`]
@@ -256,7 +269,7 @@ impl PrincipalState {
         if self.ever_revoked(tmb) {
             return Err(Error::KeyRevoked);
         }
-        self.embedded_signer(tmb, now)
+        self.embedded_signer(tmb, Mode::At(now))
     }
 
     /// The key that authorizes a message of `tmb` dated `now`, or why none
@@ -274,15 +287,6 @@ impl PrincipalState {
         self.judge(tmb, now, Arrival::Submitted)
     }
 
-    /// The key of an embedded principal that signs for `tmb` at `now`.
-    fn embedded_signer(&self, tmb: &coz::Thumbprint, now: i64) -> Result<&crate::key::Key> {
-        self.embedded
-            .signer_at(tmb, now, |d| {
-                self.nonces.holds(crate::nonce::NonceLevel::Kt, d)
-            })
-            .unwrap_or(Err(Error::UnknownKey))
-    }
-
     /// The key whose signature a held action of `tmb` is checked against:
     /// any key this principal has held under that thumbprint. Whether the
     /// action counts is [`Self::judge`]'s, at read.
@@ -296,7 +300,7 @@ impl PrincipalState {
         if let Some(key) = self.auth.revoked.get(&tmb.to_b64()) {
             return Ok(key);
         }
-        self.embedded_signer(tmb, now)
+        self.embedded_signer(tmb, Mode::At(now))
     }
 
     /// Hold `action`: the one insertion into DT, for a submission and for

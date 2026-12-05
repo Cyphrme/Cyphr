@@ -156,8 +156,6 @@ async fn embed(host: &mut Principal, by: &Kp, member: &Principal, tracking: Trac
 /// Turns red because a replayed commit is judged against B's tip, where
 /// `carol` is gone: `UnknownKey`.
 #[tokio::test]
-#[ignore = "RED(history-replays-at-commit-now): a replayed commit's embedded signer is judged at \
-            B's tip, where carol is gone"]
 async fn a_replayed_commit_is_judged_at_its_own_now() {
     let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
     let mut b = principal(&bob, &[&carol]).await;

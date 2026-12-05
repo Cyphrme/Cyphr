@@ -30,6 +30,7 @@ use indexmap::IndexMap;
 
 use crate::action::Action;
 use crate::commit::Commit;
+use crate::embedded::Mode;
 use crate::error::{Error, Result};
 use crate::grown::Grown;
 use crate::key::Key;
@@ -293,6 +294,12 @@ impl PrincipalState {
         &mut self.core
     }
 
+    /// The embedded members of this state, mutable: a followed tip's own
+    /// members are refreshed in place. The cache of verdicts is dropped.
+    pub(crate) fn embedded_mut(&mut self) -> &mut crate::embedded::Members {
+        &mut self.core_mut().embedded
+    }
+
     /// The core, for a change no verdict of [`Self::judge`] on held history
     /// reads: the cache of verdicts stays. `judge` reads the key timeline
     /// (changed only where [`data::Hidden::invalidate_from`] is called),
@@ -457,13 +464,13 @@ impl PrincipalCore {
     /// classified the same way wherever it signs: an active key resolves,
     /// a revoked key (SPEC §6.4, never trusted again) is `KeyRevoked`, a
     /// key of an embedded principal in KT is judged by that principal's tip
-    /// ([`crate::embedded`]), and anything else is `UnknownKey`.
+    /// ([`crate::embedded`]), at any depth, and anything else is `UnknownKey`.
     ///
     /// # Errors
     ///
     /// `KeyRevoked` or `UnknownKey` as above; `EmbeddedErrored` for a key
     /// of an embedded principal in `Error`.
-    pub(crate) fn active_signer(&self, tmb: &Thumbprint) -> Result<&Key> {
+    pub(crate) fn active_signer(&self, tmb: &Thumbprint, mode: Mode) -> Result<&Key> {
         let tmb_b64 = tmb.to_b64();
         if let Some(key) = self.auth.keys.get(&tmb_b64) {
             return Ok(key);
@@ -471,8 +478,22 @@ impl PrincipalCore {
         if self.ever_revoked(tmb) {
             return Err(Error::KeyRevoked);
         }
+        self.embedded_signer(tmb, mode)
+    }
+
+    /// The key of an embedded principal, at any depth, that signs for
+    /// `tmb`, judged per `mode`: the one walk of the members this state
+    /// holds, for a commit's signer and a data action's alike.
+    pub(super) fn embedded_signer(&self, tmb: &Thumbprint, mode: Mode) -> Result<&Key> {
+        // The principal itself is on the walk from the start.
+        let mut walk: Vec<&PrincipalRoot> = self.held_prs.iter().next().into_iter().collect();
         self.embedded
-            .signer(tmb, |d| self.nonces.holds(NonceLevel::Kt, d))
+            .signer(
+                tmb,
+                mode,
+                &|d| self.nonces.holds(NonceLevel::Kt, d),
+                &mut walk,
+            )
             .unwrap_or(Err(Error::UnknownKey))
     }
 

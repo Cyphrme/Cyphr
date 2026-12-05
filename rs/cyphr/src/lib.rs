@@ -70,7 +70,10 @@ pub use commit::{Commit, CommitScope, PendingCommit, PreparedCommit, PreparedCoz
 pub use commit_root::{
     CommitRoot, CommitTrees, ForkStorage, MaltHasher, verify_consistency, verify_inclusion,
 };
-pub use embedded::{EmbedReport, EmbedStatus, Tip, TipSource, Tracking};
+pub use embedded::{
+    DEFAULT_RETRIEVALS, EmbedReport, EmbedStatus, MAX_EMBED_DEPTH, NoTips, Tip, TipSource,
+    Tracking,
+};
 // The full `eml` crate, re-exported so a durable-storage caller (e.g.
 // `cyphr-storage`'s `StorageEngine<B, I, S>`) can name `eml::Storage` and
 // `eml::MemoryStorage` — the bound and default for `Principal`'s storage
