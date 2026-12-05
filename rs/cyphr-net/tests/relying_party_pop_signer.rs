@@ -112,3 +112,44 @@ async fn a_rival_only_signers_proof_does_not_undo_a_resolved_fork() {
         "the resolved line stands against a rival-only signer's proof"
     );
 }
+
+/// Claim (SPEC 15.8, 15.9): a proof a relying party accepted keeps deciding
+/// the fork after a restart. A genesis-key proof names the abandoned
+/// branch, and the standing branch is then extended: the standing line is
+/// the lost one, and a relying party rebuilt over the same store and pulled
+/// from only the extending peer still refuses its keys.
+///
+/// Turns red if an accepted proof lives only in the process, so the
+/// restarted party reads the extended standing line as the principal's.
+#[tokio::test]
+async fn an_accepted_proof_still_decides_the_fork_after_a_restart() {
+    let (g, device, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
+    let pg = g.pg();
+    let f = fork(&g, &device, &k2, &k3, &k4).await;
+    set_clock(T0 + 100);
+
+    let mut proving = forked_peer(&pg, &f.standing, &f.abandoned, 2);
+    proving.resyncs = vec![resync_by(&g, &f.abandoned.prs[2], T0 + 90)];
+    let extending = Mirror::of(f.resolved.clone());
+    let first = peer("p1", &proving, restart_clock).await;
+    let second = peer("p2", &extending, restart_clock).await;
+
+    let store = MemPins::default();
+    let mut rp = new_party(&pg, &g, store.clone());
+    rp.refresh(&[first.as_peer()]).await;
+    rp.refresh(&[second.as_peer()]).await;
+    assert_eq!(
+        sign_in_result(&mut rp, &k2, &pg).await.err(),
+        Some(Refusal::LostBranch),
+        "control: before the restart"
+    );
+    drop(rp);
+
+    let mut restarted = new_party(&pg, &g, store.restarted());
+    restarted.refresh(&[second.as_peer()]).await;
+    assert_eq!(
+        sign_in_result(&mut restarted, &k2, &pg).await.err(),
+        Some(Refusal::LostBranch),
+        "the accepted proof outlives the process"
+    );
+}

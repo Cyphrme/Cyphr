@@ -60,6 +60,11 @@ pub const BRANCH_COMMIT_LIMIT: usize = 16;
 /// `BRANCH_PER_KEY` counts lines a signer opens, not commits.
 pub const BRANCH_COMMITS_PER_KEY: usize = 2;
 
+/// How many proofs a relying party keeps in its store beside the fork
+/// evidence: one per asserted root that decides a verdict, so what a peer
+/// serves cannot grow it.
+const PROOFS_KEPT: usize = 4 * BRANCH_COMMIT_LIMIT;
+
 /// A relying party's own settings.
 #[derive(Debug, Clone)]
 pub struct RpConfig {
@@ -387,6 +392,24 @@ impl<S: VerifierStore> RelyingParty<S> {
             // is kept. The proofs the peers hold, checked against the chain
             // just pulled: a peer that serves none or a bad one changes
             // nothing.
+            let pg = self.record.principal_id().clone();
+            let Ok(stored) = self.pins.forks(&pg).await else {
+                return report;
+            };
+            let Ok(marked) = self.pins.fork_overflowed(&pg).await else {
+                return report;
+            };
+            // The proofs the store holds are judged again with the served
+            // ones, and first, so a flood of served proofs cannot crowd
+            // them out of the cache.
+            let (stored, stored_pops) = split_stored(stored);
+            let kept_ids: std::collections::BTreeSet<String> = stored_pops
+                .iter()
+                .filter_map(|pop| cyphr::resync::parse_resync(pop).ok().map(|r| r.id))
+                .collect();
+            for pop in stored_pops {
+                self.keep_pop(pop);
+            }
             let mut pops = Vec::new();
             for peer in peers {
                 match crate::fetch_resyncs(peer.connector, self.record.principal_id()).await {
@@ -397,13 +420,6 @@ impl<S: VerifierStore> RelyingParty<S> {
             for pop in pops {
                 self.keep_pop(pop);
             }
-            let pg = self.record.principal_id().clone();
-            let Ok(stored) = self.pins.forks(&pg).await else {
-                return report;
-            };
-            let Ok(marked) = self.pins.fork_overflowed(&pg).await else {
-                return report;
-            };
             // The cache only grows until the store has what it holds: a
             // write that failed must not lose a fork the next pull no longer
             // serves.
@@ -467,6 +483,13 @@ impl<S: VerifierStore> RelyingParty<S> {
             else {
                 return report;
             };
+            if self
+                .keep_proofs_in_store(&pg, &found, kept_ids)
+                .await
+                .is_err()
+            {
+                return report;
+            }
             // Every revoke the node has noted, from any process, is loaded
             // into the record's read cache before a login is judged by it.
             if self.record.load_cutoffs(&self.pins).await.is_err() {
@@ -491,6 +514,35 @@ impl<S: VerifierStore> RelyingParty<S> {
         }
     }
 
+    /// Keep the proofs that decide a verdict: those that verified, and those
+    /// that name a kept commit this relying party could not check yet. Proofs
+    /// that name nothing it holds stay out, and so does a second proof for an
+    /// asserted root, so what the store holds is bounded by the roots at
+    /// stake (and [`PROOFS_KEPT`]), never by what a peer serves. A kept proof
+    /// is judged again at every refresh like a served one.
+    async fn keep_proofs_in_store(
+        &self,
+        pg: &PrincipalGenesis,
+        found: &crate::gossip::Asserted,
+        mut kept: std::collections::BTreeSet<String>,
+    ) -> Result<(), crate::gossip::PinError> {
+        for pop in &self.pops {
+            let Ok(resync) = cyphr::resync::parse_resync(pop) else {
+                continue;
+            };
+            let decides =
+                found.verified.contains(&resync.id) || found.unverified.contains(&resync.id);
+            if !decides || kept.contains(&resync.id) || kept.len() >= PROOFS_KEPT {
+                continue;
+            }
+            if let Ok(bytes) = serde_json::to_vec(pop) {
+                self.pins.note_fork(pg, &bytes).await?;
+                kept.insert(resync.id);
+            }
+        }
+        Ok(())
+    }
+
     /// Write to the store what the cache holds and the store does not: the
     /// evidence for each kept commit the store did not give back, and the
     /// overflow fact. A kept commit with no evidence to write is a fork the
@@ -503,6 +555,10 @@ impl<S: VerifierStore> RelyingParty<S> {
         reloaded: &std::collections::BTreeSet<String>,
         marked: bool,
     ) -> Result<(), crate::gossip::PinError> {
+        // Only writes still outstanding stay: a commit the store gave back,
+        // or the cache let go, has nothing left to write.
+        self.pending
+            .retain(|id, _| self.branches.contains_key(id) && !reloaded.contains(id));
         let ids: Vec<String> = self.branches.keys().cloned().collect();
         for id in ids {
             if reloaded.contains(&id) {
@@ -890,6 +946,21 @@ impl<S: VerifierStore> RelyingParty<S> {
             anchor,
         })
     }
+}
+
+/// What the store gave back, split into fork evidence (items that name a
+/// `kind`) and the resync proofs kept beside it. An item that is not JSON
+/// stays with the evidence, where reading it fails closed.
+fn split_stored(stored: Vec<Vec<u8>>) -> (Vec<Vec<u8>>, Vec<serde_json::Value>) {
+    let mut evidence = Vec::new();
+    let mut proofs = Vec::new();
+    for bytes in stored {
+        match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(item) if item.get("kind").is_none() => proofs.push(item),
+            _ => evidence.push(bytes),
+        }
+    }
+    (evidence, proofs)
 }
 
 /// The URLs of the peers that did not fail, each once, spelt as pinned.
