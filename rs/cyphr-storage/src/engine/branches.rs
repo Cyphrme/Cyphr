@@ -1423,7 +1423,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             _alias_guards.push(lock.lock().await);
         }
         let token = DeriveToken::new();
-        if let Some((_, next, _)) = &next {
+        // A resolving commit at a position the displaced chain holds is
+        // the chain's replacement there, not a rival of it: the index's
+        // rival refusal would refuse every such resolution, and the
+        // replacement below withdraws what it displaces.
+        let past_chain = base.saturating_add(displaced_chain.len() as u64);
+        if let Some((_, next, _)) = next.as_ref().filter(|(_, c, _)| c.sequence >= past_chain) {
             self.indexer.check_commit(next, &token).await?;
         }
 

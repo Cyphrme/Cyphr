@@ -5,7 +5,7 @@
 //! its one extension (`submit_pair`).
 
 use cyphr_storage::blob::BlobStore;
-use cyphr_storage::engine::{BRANCH_MANIFEST_PREFIX, BRANCH_PER_KEY, EngineError};
+use cyphr_storage::engine::{BRANCH_MANIFEST_PREFIX, BRANCH_PER_KEY, Consensus, EngineError};
 use proptest::prelude::*;
 
 mod common;
@@ -363,9 +363,13 @@ async fn a_pair_that_rule_e_selects_is_promoted_like_two_pushes() {
 /// Catches an extension authenticated only against the held keys: the
 /// owner's answer root rotates away from the shared key (it creates K2, the
 /// pair's extension is signed by K2), and K's quota at the holder is full.
-/// The pair carries the key it needs, so it must land and the holder must
-/// read what a holder fed the owner's commits first reads: Error at the
-/// same fork point.
+/// K2 is introduced after the fork point, so by Rule F its extension
+/// selects nothing; over every commit submitted the fork rule reads Active
+/// on the thief's line J, whose extension is signed by the fork-point key.
+/// Whatever the order, a holder must read that verdict: the one that saw J
+/// first (the pair changes nothing, so it is not kept) and the one that saw
+/// the owner first (J's extension must resolve the fork, the owner's own
+/// commits being displaced).
 #[tokio::test]
 async fn an_answer_that_rotates_its_key_is_kept_like_one_that_does_not() {
     let rig = Rig::new(3).await;
@@ -405,11 +409,13 @@ async fn an_answer_that_rotates_its_key_is_kept_like_one_that_does_not() {
     for p in [&o3, &o4, &j[0], &j[1]] {
         let _ = rig.submit(&g, &last(p)).await;
     }
-    let at_g = rig.verdict(&g).await;
-    assert!(at_g.0, "premise: fed the owner first, G reads Error");
-    assert_eq!(
-        rig.verdict(&h).await,
-        at_g,
-        "the same commits, the same verdict"
-    );
+    for (name, e) in [("saw J first", &h), ("saw the owner first", &g)] {
+        let a = e.assess(&rig.id).await.expect("assess");
+        assert_eq!(
+            (a.consensus, a.heads),
+            (Consensus::Active, vec![commit_id(&j[1])]),
+            "{name}: the owner's rotated key selects nothing"
+        );
+    }
+    assert!(rig.holds(&g, &j[1]).await, "the resolving commit is held");
 }
