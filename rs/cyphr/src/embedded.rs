@@ -183,8 +183,9 @@ impl Tip {
             Mode::Both(now) => match (self.own(tmb, Mode::Tip), self.own(tmb, Mode::At(now))) {
                 (Some(Ok(key)), Some(Ok(_))) => Some(Ok(key)),
                 (Some(Err(e)), _) | (_, Some(Err(e))) => Some(Err(e)),
-                // A key of B now that B's history never held at `now`.
-                (Some(Ok(_)), None) => Some(Err(Error::UnknownKey)),
+                // Only a principal with no commit yet holds a key its key
+                // history does not know; it has no history to judge by.
+                (Some(Ok(key)), None) => Some(Ok(key)),
                 (None, _) => None,
             },
             Mode::At(now) => {
