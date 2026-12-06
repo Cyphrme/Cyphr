@@ -32,6 +32,17 @@ impl PrincipalState {
         self.held_prs.iter().any(|h| h.0.matches(&pr.0))
     }
 
+    /// Whether this principal has held the PR `member` names (tagged
+    /// `ALG:digest`), under the member's algorithm. A PG is no held PR: it
+    /// names no one chain, so an embedding of it alone follows nothing.
+    pub fn has_held_tagged(&self, member: &str) -> bool {
+        member
+            .parse::<TaggedDigest>()
+            .ok()
+            .and_then(|t| crate::multihash::MultihashDigest::from_single(t.alg(), t.as_bytes()).ok())
+            .is_some_and(|digest| self.has_held(&PrincipalRoot(digest)))
+    }
+
     /// Get the current Auth Root; `None` for a Dead principal, which has
     /// no keys and so no AR (SPEC 3.7: empty components are omitted).
     pub fn auth_root(&self) -> Option<&AuthRoot> {
