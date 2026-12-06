@@ -52,9 +52,9 @@ use crate::state::{PrincipalRoot, StateDigest as _, TaggedDigest};
 pub const MAX_EMBED_DEPTH: usize = 16;
 
 /// The retrievals one [`follow_embedded`](crate::Principal::follow_embedded)
-/// spends by default, across every depth. A member the source is asked
-/// about once is not asked again within the call.
-pub const DEFAULT_RETRIEVALS: usize = 64;
+/// spends, across every depth. A member the source is asked about once is
+/// not asked again within the call.
+const RETRIEVALS: usize = 64;
 
 /// The most members one follow visits, retrieved or remembered: the walk
 /// over a graph of shared members is bounded by it whatever the sources
@@ -113,7 +113,8 @@ impl Tip {
     /// is followed from now on.
     #[must_use]
     pub fn following_kt(mut self) -> Self {
-        self.state.follow_every_kt_digest();
+        let digests = self.state.kt_digests();
+        self.state.embedded_mut().reveal_followed(&digests);
         self
     }
 
@@ -360,16 +361,13 @@ impl Members {
         Ok(())
     }
 
-    /// Reveal `id` as followed.
-    pub(crate) fn reveal_followed(&mut self, id: TaggedDigest) {
-        self.0.insert(
-            id.as_bytes().to_vec(),
-            Member {
-                id,
-                follow: true,
-                view: None,
-            },
-        );
+    /// Reveal each of `digests` (tagged `ALG:digest`) as followed; a string
+    /// that is no digest is skipped.
+    pub(crate) fn reveal_followed(&mut self, digests: &[String]) {
+        for id in digests.iter().filter_map(|d| d.parse().ok()) {
+            // Following asks nothing of the state, so it cannot be refused.
+            let _ = self.reveal(id, Tracking::Follow);
+        }
     }
 
     /// The members of the principal `above` names (digests from this
@@ -395,7 +393,7 @@ impl Members {
     /// `source`, and report every digest of `kt`. Each fetched tip is
     /// refreshed in turn: the members it follows are retrieved too, down
     /// to [`MAX_EMBED_DEPTH`], never through a principal already on the
-    /// way (`root` is A's genesis PR), at most `retrievals` times in all and
+    /// way (`root` is A's genesis PR), at most [`RETRIEVALS`] times in all and
     /// once per member. A member the walk does not reach is dropped, not
     /// kept as if it were still the newest.
     pub(crate) async fn follow<T: TipSource>(
@@ -403,9 +401,8 @@ impl Members {
         kt: &[(Vec<u8>, TaggedDigest)],
         root: Option<&PrincipalRoot>,
         source: &mut T,
-        retrievals: usize,
     ) -> Vec<EmbedReport> {
-        let mut budget = retrievals;
+        let mut budget = RETRIEVALS;
         let mut visits = 0usize;
         let mut asked: BTreeMap<String, Option<Tip>> = BTreeMap::new();
         // Locations of followed members, as the digests from A down.

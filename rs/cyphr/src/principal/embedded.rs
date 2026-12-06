@@ -26,7 +26,8 @@ impl<S: eml::Storage> Principal<S> {
     /// told from nonces stay harmless, as an unfollowed digest authorizes
     /// nothing. Lists them with [`kt_digests`](crate::PrincipalState::kt_digests).
     pub fn follow_every_kt_digest(&mut self) {
-        self.state.follow_every_kt_digest();
+        let digests = self.kt_digests();
+        self.state.embedded_mut().reveal_followed(&digests);
     }
 
     /// Ask `source` for the tip of every followed embedding in KT, and
@@ -34,22 +35,10 @@ impl<S: eml::Storage> Principal<S> {
     /// not retrieved. The commits already held are not judged again.
     ///
     /// Each tip fetched is refreshed in turn, its own members too, down to
-    /// [`MAX_EMBED_DEPTH`](crate::MAX_EMBED_DEPTH) and across at most
-    /// [`DEFAULT_RETRIEVALS`](crate::DEFAULT_RETRIEVALS) retrievals.
+    /// [`MAX_EMBED_DEPTH`](crate::MAX_EMBED_DEPTH) and across a bounded
+    /// number of retrievals, once per member; the members the walk does not
+    /// reach are `Unavailable`, which authorizes nothing.
     pub async fn follow_embedded<T: TipSource>(&mut self, source: &mut T) -> Vec<EmbedReport> {
-        self.follow_embedded_within(source, crate::DEFAULT_RETRIEVALS)
-            .await
-    }
-
-    /// [`follow_embedded`](Self::follow_embedded) spending at most
-    /// `retrievals` calls of `source`, once per member: the members the
-    /// budget does not reach are [`Unavailable`](crate::EmbedStatus), which
-    /// authorizes nothing.
-    pub async fn follow_embedded_within<T: TipSource>(
-        &mut self,
-        source: &mut T,
-        retrievals: usize,
-    ) -> Vec<EmbedReport> {
         let root = self.held_prs.iter().next().cloned();
         let kt: Vec<_> = self
             .nonces
@@ -63,7 +52,7 @@ impl<S: eml::Storage> Principal<S> {
             .collect();
         self.state
             .embedded_mut()
-            .follow(&kt, root.as_ref(), source, retrievals)
+            .follow(&kt, root.as_ref(), source)
             .await
     }
 }

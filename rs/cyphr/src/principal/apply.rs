@@ -154,6 +154,7 @@ impl<S: eml::Storage> Principal<S> {
         for (cz, key) in &cozies {
             projected.apply_verified_internal(
                 crate::parsed_coz::VerifiedCoz::from_transaction_unsafe(cz.clone(), key.clone()),
+                Arrival::Submitted,
             )?;
         }
         let id = AuthRoot(projected.genesis_pr()?.0);
@@ -177,7 +178,8 @@ impl<S: eml::Storage> Principal<S> {
         for (cz, new_key) in cozies {
             // Apply mutation eagerly (same as apply_verified_internal)
             let mutation_vtx = VerifiedCoz::from_transaction_unsafe(cz.clone(), new_key);
-            self.state.apply_verified_internal(mutation_vtx)?;
+            self.state
+                .apply_verified_internal(mutation_vtx, Arrival::Submitted)?;
             // Push mutation coz to transactions (no arrow)
             pending.push_tx(crate::transaction::Transaction(vec![
                 VerifiedCoz::from_transaction_unsafe(cz.clone(), None),
@@ -286,8 +288,7 @@ impl PrincipalState {
     // ParsedCoz application (internal)
     // ========================================================================
 
-    /// Apply a verified coz to mutate principal state (internal), as a new
-    /// submission.
+    /// Apply a verified coz to mutate principal state (internal).
     ///
     /// Called by `CommitScope::apply()`. This mutates the principal eagerly;
     /// the commit scope holds `&mut self` preventing external observation
@@ -299,18 +300,10 @@ impl PrincipalState {
     /// - `TimestampFuture`: ParsedCoz timestamp is too far in the future
     /// - `DuplicateKey`: Adding key already in KS
     /// - `CozReuse`: This principal already included this coz (SPEC §7.6)
-    #[cfg(test)]
+    ///
+    /// A coz that arrives as held history judges an embedded signer at its
+    /// own `now`, a new submission at the tip and at `now`.
     pub(crate) fn apply_verified_internal(
-        &mut self,
-        vtx: crate::parsed_coz::VerifiedCoz,
-    ) -> Result<()> {
-        self.apply_transaction_internal(vtx, Arrival::Submitted)?;
-        Ok(())
-    }
-
-    /// [`Self::apply_verified_internal`] for a coz that arrives as `arrival`:
-    /// held history judges an embedded signer at the coz's own `now`.
-    pub(crate) fn apply_verified_arriving(
         &mut self,
         vtx: crate::parsed_coz::VerifiedCoz,
         arrival: Arrival,

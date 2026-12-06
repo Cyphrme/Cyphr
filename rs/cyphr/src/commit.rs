@@ -504,7 +504,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     /// - `DuplicateKey`: Adding key already in KS
     pub fn apply(&mut self, vtx: VerifiedCoz) -> crate::error::Result<()> {
         self.projected
-            .apply_verified_arriving(vtx.clone(), self.arrival)?;
+            .apply_verified_internal(vtx.clone(), self.arrival)?;
         self.pending
             .push_tx(crate::transaction::Transaction(vec![vtx]));
         Ok(())
@@ -528,7 +528,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         let mut tx = Vec::with_capacity(vts.len());
         for vt in vts {
             self.projected
-                .apply_verified_arriving(vt.clone(), self.arrival)?;
+                .apply_verified_internal(vt.clone(), self.arrival)?;
             tx.push(vt);
         }
         self.pending.push_tx(crate::transaction::Transaction(tx));

@@ -300,15 +300,6 @@ impl PrincipalState {
         &mut self.core_mut().embedded
     }
 
-    /// Reveal every Key Tree digest as an embedded principal to follow.
-    pub(crate) fn follow_every_kt_digest(&mut self) {
-        for digest in self.kt_digests() {
-            if let Ok(id) = digest.parse() {
-                self.embedded_mut().reveal_followed(id);
-            }
-        }
-    }
-
     /// The core, for a change no verdict of [`Self::judge`] on held history
     /// reads: the cache of verdicts stays. `judge` reads the key timeline
     /// (changed only where [`data::Hidden::invalidate_from`] is called),
