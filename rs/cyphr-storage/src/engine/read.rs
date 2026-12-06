@@ -991,13 +991,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let b = self.state_at(source, &pin.member, &pin.b, depth).await?;
             let mut tip = cyphr::Tip::new(&b, 0);
             for below in &pin.via {
-                let Some(depth) = depth.checked_sub(1) else {
+                if depth == 0 {
                     return Err(EngineError::MalformedBlob(format!(
                         "embedded principals nest deeper than {EMBED_DEPTH} replaying {}",
                         below.member
                     )));
-                };
-                let inner = self.pinned_tip(source, below, depth).await?;
+                }
+                let inner = self.pinned_tip(source, below, depth - 1).await?;
                 tip = tip
                     .with_pinned_member(&below.member, inner)
                     .map_err(EngineError::Protocol)?;

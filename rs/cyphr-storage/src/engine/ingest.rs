@@ -1707,7 +1707,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // for every holder (the fork rule's `via_embedded`): no key of the
         // principal now, none the bundle introduces, one a member held.
         let state = principal.state();
-        if !cyphr::replay::via_embedded(state, &decoded, |tmb| state.is_key_active(tmb)) {
+        let next = principal.commits().count() as u64;
+        if !cyphr::replay::via_embedded(state, &decoded, |tmb| {
+            cyphr::fork::key_before(state, next, tmb)
+        }) {
             return Ok(Vec::new());
         }
         let mut pins: Vec<EmbeddedPin> = Vec::new();
