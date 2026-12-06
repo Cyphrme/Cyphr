@@ -109,8 +109,6 @@ fn holds_all(record: &cyphr_net::Record, line: &Line) -> bool {
 /// Turns red at the first assertion: the pull step resolves one level, so
 /// `dan` is an unknown key and the peer `Failed`s at the commit.
 #[tokio::test]
-#[ignore = "RED(embedding-is-transitive): the pull step resolves one level, so a key of C is an \
-            unknown key on A"]
 async fn a_commit_signed_through_two_hops_replays() {
     let w = world(false, 1).await;
     let peers = [w.peer()];
@@ -285,8 +283,6 @@ async fn a_lying_peer_costs_a_bounded_number_of_pulls_and_keeps_nothing() {
 /// Turns red because the pull step judges the commit against B's tip,
 /// where `carol` is gone: the peer `Failed`s at the commit.
 #[tokio::test]
-#[ignore = "RED(history-replays-at-commit-now): the pulled commit's embedded signer is judged at \
-            B's tip, where carol is gone"]
 async fn a_later_removal_by_b_does_not_unreplay_a_commit() {
     let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
     let mut b = b_of(&bob, &carol).await;

@@ -14,16 +14,13 @@ use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{WireBundle, replay_held};
 use cyphr::revoke::Cutoff;
 use cyphr::state::TaggedDigest;
-use cyphr::{
-    Commit, Key, MultihashDigest, Principal, PrincipalGenesis, PrincipalRoot, StateDigest as _,
-    TipSource,
-};
+use cyphr::{Commit, Key, NoTips, Principal, PrincipalGenesis, StateDigest as _, TipSource};
 use serde_json::Value;
 
 use super::heads::*;
 use super::verdict::*;
 use super::{PinError, VerifierStore};
-use crate::embedded::{NoTips, follow_kt};
+use crate::embedded::follow_kt;
 use crate::evidence::pg_names;
 use crate::extension::{ExtensionOffer, confirm_extension};
 use crate::patch::{ActionBundle, PatchEntry, Step, replay_order};
@@ -644,7 +641,7 @@ impl Record {
             return Err(PeerFailure::AnchorMismatch);
         }
         if let Anchor::HeldPr(member) = &self.anchor
-            && !held_pr(&held.principal, member)
+            && !held.principal.has_held_tagged(member)
         {
             return Err(PeerFailure::AnchorMismatch);
         }
@@ -845,16 +842,6 @@ async fn replay_following<T: TipSource>(
     replay_held(principal, &decoded)
         .await
         .map_err(|e| EntryRefusal::Replay(e.source))
-}
-
-/// Whether `principal` has held the PR `member` names (tagged), under the
-/// member's algorithm. Its PG is no held PR.
-fn held_pr(principal: &Principal<MemoryStorage>, member: &str) -> bool {
-    member
-        .parse::<TaggedDigest>()
-        .ok()
-        .and_then(|t| MultihashDigest::from_single(t.alg(), t.as_bytes()).ok())
-        .is_some_and(|digest| principal.has_held(&PrincipalRoot(digest)))
 }
 
 pub(super) fn entry_failure(index: usize, refusal: EntryRefusal) -> PeerFailure {

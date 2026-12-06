@@ -1,5 +1,6 @@
 //! Importing an exchange file: a chain with no peer to pin, so no claim to attest.
 
+use cyphr::NoTips;
 use cyphr::revoke::Cutoff;
 
 use super::pull::*;
@@ -7,7 +8,6 @@ use super::record::*;
 use super::revokes::*;
 use super::verdict::*;
 use super::{PinError, VerifierStore};
-use crate::embedded::NoTips;
 use crate::exchange::ExchangeBundle;
 use crate::patch::{ActionBundle, PatchEntry};
 

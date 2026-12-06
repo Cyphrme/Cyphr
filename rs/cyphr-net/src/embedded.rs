@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use cyphr::eml::MemoryStorage;
 use cyphr::principal::Clock;
-use cyphr::{Principal, PrincipalGenesis, Tip, TipSource, Tracking};
+use cyphr::{NoTips, Principal, PrincipalGenesis, Tip, TipSource};
 
 use crate::connector::Connector;
 use crate::gossip::{
@@ -146,8 +146,10 @@ impl<C: Connector, S: VerifierStore> GossipTips<'_, C, S> {
     /// signed answer that is not the member itself (a PG, which names no
     /// one chain, so nothing is requested for it).
     async fn locate(&self, member: &str) -> Option<PrincipalGenesis> {
-        // Whether the answer names the member itself is judged by value, in
-        // any hash variant: a PG prints one variant only.
+        // The answer names the member itself when the member, taken as a
+        // PG, is one variant of the located genesis by label and digest
+        // (`has_variant`): a PG prints one variant only, so the printed one
+        // need not be the member's. No such answer says where a PR is.
         let claimed = member.parse::<PrincipalGenesis>().ok();
         for peer in self.peers {
             if let Ok(Some(pg)) = peer_locates(peer, member, self.pins, self.clock).await
@@ -169,8 +171,9 @@ impl<C: Connector, S: VerifierStore> GossipTips<'_, C, S> {
             store_fault: None,
         };
         for peer in self.peers {
-            // A member's own embeddings are not followed: one level only
-            // (SPEC 10).
+            // The member's own chain replays by its own keys: a commit of
+            // the member signed through a member of its own is not judged
+            // here, so such a chain is held only up to it.
             let pulled =
                 pull_with(record, std::slice::from_ref(peer), self.pins, &mut NoTips).await;
             report.forked |= !pulled.forks.is_empty();
@@ -195,7 +198,11 @@ impl<C: Connector, S: VerifierStore> GossipTips<'_, C, S> {
             .find(|p| p.answered)
             .map(|p| p.pulled_at);
         let tip = record.principal().zip(pulled_at).map(|(b, at)| {
-            let tip = Tip::new(b, at).with_revoked(record.dead_keys().map(|(tmb, _)| tmb));
+            // Its own members are followed at their tips too (SPEC 10.7):
+            // the core retrieves them through this source.
+            let tip = Tip::new(b, at)
+                .with_revoked(record.dead_keys().map(|(tmb, _)| tmb))
+                .following_kt();
             if report.forked { tip.in_error() } else { tip }
         });
         report.newest_now = tip.as_ref().map(Tip::newest_now);
@@ -233,21 +240,10 @@ impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
     }
 }
 
-/// A [`TipSource`] that holds no tip: a source for a replay that follows
-/// nothing, and the way to list a principal's Key Tree digests.
-pub(crate) struct NoTips;
-
-impl TipSource for NoTips {
-    async fn tip(&mut self, _member: &str) -> Option<Tip> {
-        None
-    }
-}
-
 /// Reveal every Key Tree digest of `principal` as an embedded principal to
-/// follow, and follow each through `tips` (SPEC 10.7). The core reports
-/// every Key Tree digest but offers no list of them, and only a revealed
-/// digest is followed, so a source with no tips names them first. A digest
-/// that cannot be revealed stays opaque, which authorizes nothing.
+/// follow, and follow each through `tips` (SPEC 10.7). Only a revealed
+/// digest is followed, so all are: one that names no principal is a nonce
+/// the source has no tip for, which authorizes nothing.
 pub(crate) async fn follow_kt<T: TipSource>(
     principal: &mut Principal<MemoryStorage>,
     tips: &mut T,
@@ -255,14 +251,6 @@ pub(crate) async fn follow_kt<T: TipSource>(
     if !principal.has_kt_digests() {
         return;
     }
-    let members: Vec<String> = principal
-        .follow_embedded(&mut NoTips)
-        .await
-        .into_iter()
-        .map(|report| report.member)
-        .collect();
-    for member in &members {
-        let _opaque_if_refused = principal.reveal_embedded(member, Tracking::Follow);
-    }
+    principal.follow_every_kt_digest();
     principal.follow_embedded(tips).await;
 }

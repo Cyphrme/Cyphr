@@ -353,7 +353,8 @@ pub async fn pull_a(peers: &[Peer], a_pg: &PrincipalGenesis, alice: &Kp) -> (Rec
 }
 
 /// [`pull_a`], through a [`GossipTips`] kept so the records it located can
-/// be read: the member's tagged digest with the record its pulls filled.
+/// be read: the records of the members it located, each as its pulls
+/// filled it (empty of a chain when the pulls found none).
 pub async fn pull_a_located(
     peers: &[Peer],
     a_pg: &PrincipalGenesis,
