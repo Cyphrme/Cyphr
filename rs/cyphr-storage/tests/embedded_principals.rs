@@ -738,14 +738,14 @@ async fn embedding_created_and_used_in_one_bundle_is_an_unknown_key() {
         (pay, sig, czd)
     };
     let mut scope = a.state.begin_commit();
-    let (p, s, c) = pay(&alice, "AT/KT/nonce/create", &b_pr, T0 + 1);
+    let (p, s, c) = pay(&alice, "AT/KT/nonce/create", &b_pr, T0 + 20);
     scope.verify_and_apply(&p, &s, c, None).expect("embed");
-    let (p, s, c) = pay(&carol, "key/create", &dave.tmb.to_b64(), T0 + 1);
+    let (p, s, c) = pay(&carol, "key/create", &dave.tmb.to_b64(), T0 + 20);
     scope
-        .verify_and_apply(&p, &s, c, Some(dave.key(T0 + 1)))
+        .verify_and_apply(&p, &s, c, Some(dave.key(T0 + 20)))
         .expect("carol signs in the same commit");
     scope
-        .finalize_with_software(&alice.signer(), T0 + 1, "cyphr.me")
+        .finalize_with_software(&alice.signer(), T0 + 20, "cyphr.me")
         .await
         .expect("finalize");
     let bundle = test_fixtures::bundle::last_commit_bundle(&a.state).expect("bundle");
