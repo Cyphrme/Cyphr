@@ -286,6 +286,11 @@ fn pr_history(principal: &cyphr::Principal) -> Vec<String> {
         .collect()
 }
 
+/// An embedded peer being generated, boxed because it recurses.
+type PeerBuild<'f> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(cyphr::Principal, GoldenPeer), Error>> + 'f>,
+>;
+
 type SignResult = Result<(String, Vec<u8>, String, coz::Czd, Option<GoldenKey>), Error>;
 
 impl<'a> Generator<'a> {
@@ -619,9 +624,7 @@ impl<'a> Generator<'a> {
         name: String,
         peer: &'f PeerIntent,
         root: &'f cyphr::Principal,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<(cyphr::Principal, GoldenPeer), Error>> + 'f>,
-    > {
+    ) -> PeerBuild<'f> {
         Box::pin(async move {
             let peer_test = TestIntent {
                 name: name.clone(),
