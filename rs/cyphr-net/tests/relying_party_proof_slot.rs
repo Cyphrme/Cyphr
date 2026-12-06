@@ -142,8 +142,6 @@ async fn control_a_genuine_proof_alone_outlives_a_restart() {
 /// its line is at hand) is all the store holds, so the fork stands as
 /// `Forked`.
 #[tokio::test]
-#[ignore = "RED(forged-proof-holds-slot): the stored forged proof's pair is read as kept, so the \
-            judged genuine proof is not written"]
 async fn an_unplaced_forged_proof_does_not_hold_the_slot_of_the_genuine_one() {
     let w = world().await;
     let store = MemPins::default();
