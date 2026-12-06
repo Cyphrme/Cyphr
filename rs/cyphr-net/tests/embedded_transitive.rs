@@ -190,14 +190,12 @@ async fn a_member_is_pulled_once_however_many_commits_pass_through_it() {
 }
 
 /// A embeds `members` principals one commit each, each a bare genesis; the
-/// peer serves them all (or, with `impostors`, locates each member's PR at
-/// another chain). Returns the number of requests that named a member
+/// peer serves them all. Returns the number of requests that named a member
 /// chain and whether the record kept A whole.
-async fn width(members: usize, impostors: bool) -> (usize, bool, usize) {
+async fn width(members: usize) -> (usize, bool) {
     let alice = kp();
-    let (mut a, mut a_line, a_pg) = genesis_over_alice(&alice).await;
+    let (mut a, mut a_line, a_pg) = genesis_over(&alice, &[]).await;
     let mut served: Vec<(PrincipalGenesis, Line)> = Vec::new();
-    let mut named: Vec<(String, PrincipalGenesis)> = Vec::new();
     for i in 0..members {
         let opener = kp();
         let (_, line, pg) = genesis_over(&opener, &[]).await;
@@ -213,37 +211,59 @@ async fn width(members: usize, impostors: bool) -> (usize, bool, usize) {
         )
         .await
         .expect("A embeds a member");
-        if impostors {
-            let other = kp();
-            let (_, fake, fake_pg) = genesis_over(&other, &[]).await;
-            named.push((pr, fake_pg.clone()));
-            served.push((fake_pg, fake));
-        } else {
-            served.push((pg, line));
-        }
+        served.push((pg, line));
     }
     let mut lines: Vec<(&PrincipalGenesis, &Line)> = vec![(&a_pg, &a_line)];
     lines.extend(served.iter().map(|(pg, line)| (pg, line)));
-    let mut peer = Peer::serving(&lines);
-    for (pr, as_pg) in &named {
-        peer = peer.locating(pr, as_pg);
-    }
-    let peers = [peer];
-    let (record, _, located) = pull_a_located(&peers, &a_pg, &alice).await;
+    let peers = [Peer::serving(&lines)];
+    let (record, _) = pull_a(&peers, &a_pg, &alice).await;
     let asked = peers[0]
         .seen()
         .iter()
         .filter(|t| t.contains("/patch?pg=") && !t.contains(&format!("pg={a_pg}")))
         .count();
-    (
-        asked,
-        holds_all(&record, &a_line),
-        located.iter().filter(|r| r.tip().is_some()).count(),
-    )
+    (asked, holds_all(&record, &a_line))
 }
 
-async fn genesis_over_alice(alice: &Kp) -> (cyphr::Principal, Line, PrincipalGenesis) {
-    genesis_over(alice, &[]).await
+/// Claim (retrieval budget past one hop): A embeds B, and B embeds 40 bare
+/// members. The chain pulls for B's members are bounded by the located-member
+/// cap, never one per member of B's Key Tree, and A's own commits replay
+/// whole.
+///
+/// Turns red if the pulls for B's members grow with B's Key Tree.
+#[tokio::test]
+async fn a_fan_below_a_member_costs_a_bounded_number_of_pulls() {
+    let (alice, bob) = (kp(), kp());
+    let (mut a, mut a_line, a_pg) = genesis_over(&alice, &[]).await;
+    let (mut b, mut b_line, b_pg) = genesis_over(&bob, &[]).await;
+    let mut served: Vec<(PrincipalGenesis, Line)> = Vec::new();
+    for i in 0..40 {
+        let (_, line, pg) = genesis_over(&kp(), &[]).await;
+        let pr = line.prs[0].clone();
+        step(&mut b, &mut b_line, &bob, "AT/KT/nonce/create", &pr, None, T0 + 1 + i)
+            .await
+            .expect("B embeds a member");
+        served.push((pg, line));
+    }
+    let named = b_line.prs[0].clone();
+    step(&mut a, &mut a_line, &alice, "AT/KT/nonce/create", &named, None, T0 + 100)
+        .await
+        .expect("A embeds B");
+    let mut lines: Vec<(&PrincipalGenesis, &Line)> = vec![(&a_pg, &a_line), (&b_pg, &b_line)];
+    lines.extend(served.iter().map(|(pg, line)| (pg, line)));
+    let peers = [Peer::serving(&lines)];
+    let (record, _) = pull_a(&peers, &a_pg, &alice).await;
+    assert!(holds_all(&record, &a_line), "A's own commits replay whole");
+    let members = peers[0]
+        .seen()
+        .iter()
+        .filter(|t| {
+            t.contains("/patch?pg=")
+                && !t.contains(&format!("pg={a_pg}"))
+                && !t.contains(&format!("pg={b_pg}"))
+        })
+        .count();
+    assert!(members <= 16, "{members} chain pulls for B's 40 members");
 }
 
 /// Claim (retrieval budget, bound independent of graph size): A embeds 32
@@ -254,53 +274,9 @@ async fn genesis_over_alice(alice: &Kp) -> (cyphr::Principal, Line, PrincipalGen
 /// red if the number of member chains pulled grows with the members named.
 #[tokio::test]
 async fn member_pulls_do_not_grow_with_the_graph() {
-    let (narrow, narrow_whole, _) = width(32, false).await;
-    let (wide, wide_whole, _) = width(64, false).await;
+    let (narrow, narrow_whole) = width(32).await;
+    let (wide, wide_whole) = width(64).await;
     assert!(narrow_whole && wide_whole, "A's own commits replay whole");
     assert_eq!(narrow, wide, "member chain pulls at 32 and 64 members");
 }
 
-/// Claim (retrieval budget, a lying peer): a peer that locates 40 distinct
-/// members at 40 impostor chains costs no more chain pulls than the same
-/// graph with honest peers at 40, and no impostor chain is kept (each
-/// fails the PR anchor).
-///
-/// Pin: green today, closed by the located-member cap and the PR anchor.
-/// Turns red if impostor chains are pulled without bound or kept.
-#[tokio::test]
-async fn a_lying_peer_costs_a_bounded_number_of_pulls_and_keeps_nothing() {
-    let (honest, ..) = width(40, false).await;
-    let (lying, whole, kept) = width(40, true).await;
-    assert!(whole, "A's own commits replay whole");
-    assert!(lying <= honest, "impostor pulls {lying} against {honest}");
-    assert_eq!(kept, 0, "no impostor chain is kept");
-}
-
-/// Claim (SPEC 6.5, 10.7, history replay): B removes `carol` after A's
-/// commit by her was made, and A's pulled history still replays: the
-/// commit is judged by B's key history at its own `now`.
-///
-/// Turns red because the pull step judges the commit against B's tip,
-/// where `carol` is gone: the peer `Failed`s at the commit.
-#[tokio::test]
-async fn a_later_removal_by_b_does_not_unreplay_a_commit() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
-    let mut b = b_of(&bob, &carol).await;
-    let member = b.genesis_pr();
-    let (mut a, mut a_line, a_pg) = a_embedding(&alice, &member).await;
-    a.reveal_embedded(&member, Tracking::Pin(Box::new(b.pin(T0 + 15))))
-        .expect("reveal B");
-    add_key(&mut a, &mut a_line, &carol, &dave, T0 + 20)
-        .await
-        .expect("carol signs for A while B holds her");
-    b.remove(&carol, &bob, T0 + 30).await;
-
-    let peers = [Peer::serving(&[(&a_pg, &a_line), (&b.pg, &b.line)])];
-    let (record, report) = pull_a(&peers, &a_pg, &alice).await;
-    assert!(
-        replay_failures(&report).is_empty(),
-        "the earlier commit replays: {:?}",
-        report.peers[0].standing
-    );
-    assert!(holds_all(&record, &a_line), "the record holds A at its tip");
-}

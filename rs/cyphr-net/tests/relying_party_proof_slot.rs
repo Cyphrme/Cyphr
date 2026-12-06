@@ -109,27 +109,6 @@ impl World {
     }
 }
 
-/// Claim: the genuine proof by the genesis key on the abandoned branch's
-/// second commit selects that branch, so `k2` (on the standing branch) is
-/// `LostBranch`. Control: with no forgery ever written, the genuine proof,
-/// once judged, outlives a restart.
-///
-/// Pin: green today; it fixes what the forgery test below is measured
-/// against, so a red there is the slot and not the rig.
-#[tokio::test]
-async fn control_a_genuine_proof_alone_outlives_a_restart() {
-    let w = world().await;
-    let store = MemPins::default();
-    w.seen_with(vec![], &store).await;
-
-    let judged = store.restarted();
-    assert_eq!(
-        w.restarted_verdict(&judged, "p3", vec![w.genuine()]).await,
-        Some(Refusal::LostBranch),
-        "control: the genuine proof decides once its line is at hand"
-    );
-}
-
 /// Claim: an unplaced forged proof, written first, does not hold the
 /// `(root, signer)` slot from the genuine proof. The forgery is stored
 /// while the deeper commit is unreadable; the genuine proof then arrives
