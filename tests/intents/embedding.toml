@@ -67,3 +67,134 @@ tx = [
 
 [test.expected]
 key_count = 2
+
+# Authorization is transitive (SPEC 10.3): A embeds B, B embeds C, and a
+# key of C signs for A through both hops. Each hop is a nested peer: C is
+# generated first and pinned on B, B pinned on A.
+[[test]]
+name      = "embedded_depth_two_grant"
+principal = ["alice"]
+
+[[test.commit]]
+tx = [
+  [
+    { id = "peer:0", now = 1700000001, signer = "alice", typ = "cyphr.me/cyphr/AT/KT/nonce/create" },
+  ],
+]
+
+[[test.commit]]
+tx = [
+  [
+    { now = 1700000002, signer = "diana_es384", target = "key_a", typ = "cyphr.me/cyphr/key/create" },
+  ],
+]
+
+[test.peer]
+embedded  = true
+principal = ["bob"]
+
+[[test.peer.commit]]
+tx = [
+  [
+    { id = "peer:0", now = 1700000000, signer = "bob", typ = "cyphr.me/cyphr/AT/KT/nonce/create" },
+  ],
+]
+
+[test.peer.peer]
+embedded  = true
+principal = ["diana_es384", "golden"]
+
+[test.expected]
+key_count = 2
+
+# C removes `golden`; `diana_es384`, the key C keeps, still signs for A
+# through B and C.
+[[test]]
+name      = "embedded_depth_two_grant_after_a_removal"
+principal = ["alice"]
+
+[[test.commit]]
+tx = [
+  [
+    { id = "peer:0", now = 1700000001, signer = "alice", typ = "cyphr.me/cyphr/AT/KT/nonce/create" },
+  ],
+]
+
+[[test.commit]]
+tx = [
+  [
+    { now = 1700000002, signer = "diana_es384", target = "key_a", typ = "cyphr.me/cyphr/key/create" },
+  ],
+]
+
+[test.peer]
+embedded  = true
+principal = ["bob"]
+
+[[test.peer.commit]]
+tx = [
+  [
+    { id = "peer:0", now = 1700000000, signer = "bob", typ = "cyphr.me/cyphr/AT/KT/nonce/create" },
+  ],
+]
+
+[test.peer.peer]
+embedded  = true
+principal = ["diana_es384", "golden"]
+
+[[test.peer.peer.commit]]
+tx = [
+  [
+    { now = 1700000001, signer = "diana_es384", target = "golden", typ = "cyphr.me/cyphr/key/delete" },
+  ],
+]
+
+[test.expected]
+key_count = 2
+
+# A embeds B, B embeds C, C embeds A (SPEC 10.3: embedding stops recursion
+# at the point of cycle). The way back to A contributes no key; every key
+# of C still signs for A once, through B.
+[[test]]
+name      = "embedded_three_cycle"
+principal = ["alice"]
+
+[[test.commit]]
+tx = [
+  [
+    { id = "peer:0", now = 1700000001, signer = "alice", typ = "cyphr.me/cyphr/AT/KT/nonce/create" },
+  ],
+]
+
+[[test.commit]]
+tx = [
+  [
+    { now = 1700000002, signer = "eve_ed25519", target = "key_a", typ = "cyphr.me/cyphr/key/create" },
+  ],
+]
+
+[test.peer]
+embedded  = true
+principal = ["bob"]
+
+[[test.peer.commit]]
+tx = [
+  [
+    { id = "peer:0", now = 1700000000, signer = "bob", typ = "cyphr.me/cyphr/AT/KT/nonce/create" },
+  ],
+]
+
+[test.peer.peer]
+embedded    = true
+embeds_root = true
+principal   = ["eve_ed25519"]
+
+[[test.peer.peer.commit]]
+tx = [
+  [
+    { id = "root:0", now = 1700000000, signer = "eve_ed25519", typ = "cyphr.me/cyphr/AT/KT/nonce/create" },
+  ],
+]
+
+[test.expected]
+key_count = 2
