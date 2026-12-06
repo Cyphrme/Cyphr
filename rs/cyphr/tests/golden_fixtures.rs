@@ -478,15 +478,12 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
     // ========================================================================
     // An embedded peer (SPEC 10.3) is replayed first, and every PR it held
     // is pinned on the test principal to the peer's tip.
-    if let Some(peer) = fixture.peer.as_ref().filter(|p| p.embedded) {
-        let other = replay_peer(pool, peer, &fixture.name).await;
-        for commit in other.commits() {
-            let pr = commit.pr().as_multihash().tagged_first().expect("PR");
-            let tip = cyphr::Tip::new(&other, 0);
-            principal
-                .reveal_embedded(&pr.to_string(), cyphr::Tracking::Pin(Box::new(tip)))
-                .expect("pin peer");
-        }
+    // A peer that embeds the test principal (a cycle) is pinned once the
+    // principal's genesis commit is replayed, so it has a state to pin.
+    let embedded = fixture.peer.as_ref().filter(|p| p.embedded);
+    let after_genesis = embedded.is_some_and(embeds_root);
+    if let Some(peer) = embedded.filter(|_| !after_genesis) {
+        pin_embedded_peer(pool, peer, &fixture.name, &mut principal).await;
     }
 
     if let Some(commits) = &fixture.commits {
@@ -497,6 +494,9 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
             // The lines are held history, judged as a replay is; an error
             // vector's last line is the submission it pins, judged as
             // admission is.
+            if let Some(peer) = embedded.filter(|_| after_genesis && ci == 1) {
+                pin_embedded_peer(pool, peer, &fixture.name, &mut principal).await;
+            }
             let submitted = expected_error.is_some() && ci + 1 == commits.len();
             let replayed = match commit.bundle().decode() {
                 Ok(bundle) if submitted => cyphr::replay::replay_bundle(&mut principal, &bundle)
@@ -551,7 +551,7 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
         // A two-principal vector: replay the peer the same way, then the
         // merge status of the test principal (source) into it (SPEC 11.5.1).
         if let Some(peer) = fixture.peer.as_ref().filter(|p| !p.embedded) {
-            let other = replay_peer(pool, peer, &fixture.name).await;
+            let other = replay_peer(pool, peer, &fixture.name, principal.state()).await;
             let status = format!("{:?}", cyphr::merge_status(&principal, &other));
             assert_eq!(
                 Some(status.as_str()),
@@ -585,20 +585,63 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
 
 /// The second principal of a two-principal vector, replayed through the
 /// same entry point as the first.
-async fn replay_peer(pool: &Pool, peer: &GoldenPeer, name: &str) -> Principal {
-    let first = pool
-        .get(&peer.principal[0])
-        .unwrap_or_else(|| panic!("{name}: peer key not in pool"));
-    let mut other = Principal::implicit(try_pool_key_to_domain(first).expect("peer genesis key"))
-        .await
-        .expect("peer genesis");
-    for (ci, commit) in peer.commits.iter().enumerate() {
-        let bundle = commit.bundle().decode().expect("peer bundle");
-        cyphr::replay::replay_bundle(&mut other, &bundle)
-            .await
-            .unwrap_or_else(|e| panic!("{name}: peer line {} failed: {e}", ci + 1));
+/// Whether `peer`, or an embedded peer of it, embeds the test principal.
+fn embeds_root(peer: &GoldenPeer) -> bool {
+    peer.embeds_root || peer.peer.as_deref().is_some_and(embeds_root)
+}
+
+/// Replay `peer` after the embedded peers it holds, each pinned on it at its
+/// tip, and `root` pinned on it if it embeds the test principal (SPEC
+/// 10.3, transitive).
+fn replay_peer<'a>(
+    pool: &'a Pool,
+    peer: &'a GoldenPeer,
+    name: &'a str,
+    root: &'a cyphr::PrincipalState,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Principal> + Send + 'a>> {
+    Box::pin(async move {
+        let first = pool
+            .get(&peer.principal[0])
+            .unwrap_or_else(|| panic!("{name}: peer key not in pool"));
+        let mut other =
+            Principal::implicit(try_pool_key_to_domain(first).expect("peer genesis key"))
+                .await
+                .expect("peer genesis");
+        if let Some(below) = &peer.peer {
+            let below = replay_peer(pool, below, name, root).await;
+            pin_all(&mut other, &below);
+        }
+        if peer.embeds_root {
+            pin_all(&mut other, root);
+        }
+        for (ci, commit) in peer.commits.iter().enumerate() {
+            let bundle = commit.bundle().decode().expect("peer bundle");
+            cyphr::replay::replay_bundle(&mut other, &bundle)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: peer line {} failed: {e}", ci + 1));
+        }
+        other
+    })
+}
+
+/// Pin every PR `below` held on `above` to `below`'s tip.
+fn pin_all(above: &mut Principal, below: &cyphr::PrincipalState) {
+    for commit in below.commits() {
+        let pr = commit.pr().as_multihash().tagged_first().expect("PR");
+        above
+            .reveal_embedded(
+                &pr.to_string(),
+                cyphr::Tracking::Pin(Box::new(cyphr::Tip::new(below, 0))),
+            )
+            .expect("pin embedded");
     }
-    other
+}
+
+/// Replay the embedded `peer` and pin every PR it held on `principal`.
+async fn pin_embedded_peer(pool: &Pool, peer: &GoldenPeer, name: &str, principal: &mut Principal) {
+    let root = principal.state().clone();
+    let other = replay_peer(pool, peer, name, &root).await;
+    pin_all(principal, &other);
 }
 
 async fn run_golden_dir(subdir: &str) {

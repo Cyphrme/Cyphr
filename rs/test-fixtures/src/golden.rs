@@ -104,6 +104,14 @@ pub struct GoldenPeer {
     /// 10.3): replay it first and pin every PR it held to its tip.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub embedded: bool,
+    /// An embedded principal of this peer, replayed before it and pinned
+    /// on it (SPEC 10.3: authorization is transitive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<Box<GoldenPeer>>,
+    /// This peer embeds the test principal itself (a cycle): the verifier
+    /// pins the principal at its genesis commit to the PRs it names.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub embeds_root: bool,
 }
 
 /// Setup modifiers for golden test.
@@ -265,6 +273,8 @@ pub struct Generator<'a> {
 struct MergeRefs {
     own: Vec<String>,
     other: Vec<String>,
+    /// The test principal's, for a peer that embeds it (`root:<n>`).
+    root: Vec<String>,
 }
 
 /// The PR `principal` held after each of its commits, tagged.
@@ -298,6 +308,7 @@ impl<'a> Generator<'a> {
         let history = match who {
             "self" => &refs.own,
             "peer" => &refs.other,
+            "root" => &refs.root,
             _ => return Err(bad()),
         };
         history.get(n).cloned().ok_or_else(bad)
@@ -492,6 +503,9 @@ impl<'a> Generator<'a> {
         peer: &PeerIntent,
         mut principal: cyphr::Principal,
     ) -> Result<Golden, Error> {
+        if peer.embedded {
+            return self.generate_embedded(test, peer, principal).await;
+        }
         let peer_test = TestIntent {
             name: format!("{} (peer)", test.name),
             principal: peer.principal.clone(),
@@ -503,9 +517,6 @@ impl<'a> Generator<'a> {
             .await?;
         self.commit_generated_genesis(&peer_test, &mut other)
             .await?;
-        if peer.embedded {
-            return self.generate_embedded(test, peer, principal, other).await;
-        }
 
         self.refs.borrow_mut().other = pr_history(&other);
         for commit in &test.commit {
@@ -547,28 +558,28 @@ impl<'a> Generator<'a> {
                 principal: peer.principal.clone(),
                 commits: peer_commits,
                 embedded: false,
+                peer: None,
+                embeds_root: false,
             }),
             expected,
         })
     }
 
     /// Generate a test whose peer is embedded in the test principal (SPEC
-    /// 10.3): the peer's commits are signed first, every PR it held is
-    /// pinned on the test principal to the peer's tip, then the test
-    /// principal's commits are signed, a `peer:<n>` id naming the peer.
+    /// 10.3): the peer's chain is generated first (its own embedded peers
+    /// before it), every PR it held is pinned on the test principal to the
+    /// peer's tip, then the test principal's commits are signed, a
+    /// `peer:<n>` id naming the peer.
     async fn generate_embedded(
         &self,
         test: &TestIntent,
         peer: &PeerIntent,
         mut principal: cyphr::Principal,
-        mut other: cyphr::Principal,
     ) -> Result<Golden, Error> {
-        let peer_name = format!("{} (peer)", test.name);
-        for commit in &peer.commit {
-            let pre = Self::format_pr_tagged(&other)?;
-            self.sign_and_apply_commit(&peer_name, commit, &mut other, &pre)
-                .await?;
-        }
+        self.refs.borrow_mut().root = pr_history(&principal);
+        let (other, golden_peer) = self
+            .embedded_peer(format!("{} (peer)", test.name), peer, &principal)
+            .await?;
         let held = pr_history(&other);
         for pr in &held {
             let tip = cyphr::Tip::new(&other, 0);
@@ -587,7 +598,6 @@ impl<'a> Generator<'a> {
         }
         let expected = self.build_expected_from_principal(&principal, test.expected.as_ref());
         let (commits, digests) = Self::export_principal_commits(&principal)?;
-        let (peer_commits, _) = Self::export_principal_commits(&other)?;
         Ok(Golden {
             naked_revokes: None,
             name: test.name.clone(),
@@ -596,12 +606,71 @@ impl<'a> Generator<'a> {
             genesis_keys: self.build_genesis_keys(&test.principal).ok(),
             commits: Some(commits),
             digests: Some(digests),
-            peer: Some(GoldenPeer {
-                principal: peer.principal.clone(),
-                commits: peer_commits,
-                embedded: true,
-            }),
+            peer: Some(golden_peer),
             expected,
+        })
+    }
+
+    /// An embedded peer, with its own embedded peer pinned on it first and,
+    /// when it embeds the test principal `root`, that principal pinned at
+    /// its state now. Boxed: it recurses down the peers.
+    fn embedded_peer<'f>(
+        &'f self,
+        name: String,
+        peer: &'f PeerIntent,
+        root: &'f cyphr::Principal,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(cyphr::Principal, GoldenPeer), Error>> + 'f>,
+    > {
+        Box::pin(async move {
+            let peer_test = TestIntent {
+                name: name.clone(),
+                principal: peer.principal.clone(),
+                commit: peer.commit.clone(),
+                ..TestIntent::default()
+            };
+            let mut other = self.create_principal(&peer.principal, None, &name).await?;
+            self.commit_generated_genesis(&peer_test, &mut other)
+                .await?;
+            let pin = |who: &mut cyphr::Principal, below: &cyphr::Principal| {
+                for pr in pr_history(below) {
+                    who.reveal_embedded(
+                        &pr,
+                        cyphr::Tracking::Pin(Box::new(cyphr::Tip::new(below, 0))),
+                    )
+                    .map_err(|e| Error::Generation {
+                        name: name.clone(),
+                        reason: format!("pin PR {pr}: {e}"),
+                    })?;
+                }
+                Ok::<(), Error>(())
+            };
+            let mut inner = None;
+            if let Some(below) = &peer.peer {
+                let (c, golden) = self
+                    .embedded_peer(format!("{name} (peer)"), below, root)
+                    .await?;
+                pin(&mut other, &c)?;
+                self.refs.borrow_mut().other = pr_history(&c);
+                inner = Some(Box::new(golden));
+            }
+            if peer.embeds_root {
+                pin(&mut other, root)?;
+            }
+            for commit in &peer.commit {
+                let pre = Self::format_pr_tagged(&other)?;
+                self.sign_and_apply_commit(&name, commit, &mut other, &pre)
+                    .await?;
+            }
+            let (commits, _) = Self::export_principal_commits(&other)?;
+            let golden = GoldenPeer {
+                principal: peer.principal.clone(),
+                commits,
+                embedded: true,
+                peer: inner,
+                embeds_root: peer.embeds_root,
+            };
+            Ok((other, golden))
         })
     }
 
@@ -2021,9 +2090,10 @@ impl<'a> Generator<'a> {
             // A stated `id`, for values no pool key's thumbprint can
             // express (e.g. a nonce of an off-by-one width, or a
             // `ds/create` naming a DR over actions this principal lacks).
-            let id = match id.strip_prefix("peer:") {
-                Some(_) => self.resolve_ref(id)?,
-                None => id.clone(),
+            let id = if id.starts_with("peer:") || id.starts_with("root:") {
+                self.resolve_ref(id)?
+            } else {
+                id.clone()
             };
             fields.insert("id".to_string(), Value::String(id));
         } else if targets_own_pr {
