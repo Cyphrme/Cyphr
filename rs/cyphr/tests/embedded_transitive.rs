@@ -404,6 +404,57 @@ async fn a_submission_dated_before_the_key_existed_is_refused() {
     assert!(matches!(on_time, Ok(())), "dated after it: {on_time:?}");
 }
 
+/// Backs SPEC 10.7 and 10.5 on a diamond: A embeds B1 and B2, both embed
+/// C, B1 pinned C at a state holding `dan` and B2 follows C, which has
+/// since deleted `dan`. One member, C, is reached at two states by two
+/// paths; `dan` signs for A through B1's pin (acceptance wins over B2's
+/// refusal). A registry holding one view per member cannot say both.
+///
+/// Turns red if C's views collapse to one, so the stale pin of B1 or the
+/// followed tip of B2 is lost.
+#[tokio::test]
+async fn one_member_reached_at_two_states_by_two_paths() {
+    let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
+    let (eve, dan, other) = (pool_key("eve_ed25519"), pool_key("diana_es384"), fresh());
+    let mut c = principal(&eve, &[&dan]).await;
+    let mut b1 = principal(&bob, &[&carol]).await;
+    let mut b2 = principal(&other, &[]).await;
+    embed(
+        &mut b1,
+        &bob,
+        &c,
+        Tracking::Pin(Box::new(Tip::new(&c, T + 5))),
+        T + 1,
+    )
+    .await;
+    embed(&mut b2, &other, &c, Tracking::Follow, T + 1).await;
+    let mut a = principal(&alice, &[]).await;
+    embed(&mut a, &alice, &b1, Tracking::Follow, T + 2).await;
+    embed(&mut a, &alice, &b2, Tracking::Follow, T + 3).await;
+    commit(
+        &mut c,
+        &eve,
+        sign(&eve, "key/delete", &tmb_id(&dan), T + 20),
+        None,
+        T + 20,
+    )
+    .await
+    .expect("C deletes dan");
+    let c_now = Tip::new(&c, T + 25);
+    follow(&mut b2, &[&c_now]).await;
+    follow(
+        &mut a,
+        &[&Tip::new(&b1, T + 26), &Tip::new(&b2, T + 26), &c_now],
+    )
+    .await;
+
+    let granted = adds(&mut a, &dan, &pool_key("key_a"), T + 30).await;
+    assert!(
+        matches!(granted, Ok(())),
+        "B1's pin of C holds dan whatever B2 sees: {granted:?}"
+    );
+}
+
 /// Pin for SPEC 10.3 ("stops recursion at the point of cycle"): B pins an
 /// old state of A that holds `carol`, then A removes `carol`. The way back
 /// to A through B contributes no key, so `carol` is refused on A, not
