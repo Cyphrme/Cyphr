@@ -437,3 +437,63 @@ async fn a_three_cycle_is_admitted_and_survives_a_rebuild() {
     let restarted = restart(&blobs).await;
     assert_eq!(a.roots(&restarted).await, before, "the cycle survives");
 }
+
+/// A line over a two-key genesis, so its PG is no PR it ever held (a
+/// one-key principal's PG is its genesis key's PR).
+async fn line_over(first: &Kp, second: &Kp) -> Line {
+    let key = first.key(T0);
+    let mut state = Principal::implicit(key.clone()).await.expect("genesis");
+    state
+        .commit_genesis(&first.signer(), &[second.key(T0)], T0, "cyphr.me")
+        .await
+        .expect("genesis commit");
+    let g = test_fixtures::bundle::last_commit_bundle(&state).expect("bundle");
+    Line {
+        genesis: Genesis::Disclosed(vec![key, second.key(T0)]),
+        id: test_fixtures::bundle::genesis_id(&g).expect("pg"),
+        state,
+        bundles: vec![g],
+    }
+}
+
+/// Claim (SPEC 10.3, one rule on every path): a member named by its PG
+/// alone follows nothing at admission, as on the network path, because a
+/// PG names no one chain. B holds `carol`; A embeds B by a PR B held and
+/// `carol` signs for A (control), or A embeds B by B's PG and the same
+/// push is refused as an unknown key.
+///
+/// Turns red if the store resolves a PG alias to B's tip.
+#[tokio::test]
+async fn a_member_named_by_its_pg_authorizes_nothing_at_admission() {
+    for by_pg in [false, true] {
+        let (alice, bob, carol, erin) = (kp(), kp(), kp(), kp());
+        let b = line_over(&bob, &carol).await;
+        let named = if by_pg {
+            b.id.to_string()
+        } else {
+            b.state.pr_tagged().expect("pr")
+        };
+        let mut a = a_embedding(&alice, &named, &b.state).await;
+        a.commit(&carol, "key/create", &erin.tmb.to_b64(), Some(&erin), T0 + 20)
+            .await
+            .expect("carol signs for A against B");
+
+        let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
+        b.push_all(&engine).await;
+        for bundle in &a.bundles[..2] {
+            a.push(&engine, bundle).await.expect("A's own commits");
+        }
+        let pushed = a.push(&engine, &a.bundles[2]).await;
+        if by_pg {
+            assert!(
+                matches!(
+                    pushed,
+                    Err(EngineError::Protocol(cyphr::Error::UnknownKey))
+                ),
+                "a PG-named member: {pushed:?}"
+            );
+        } else {
+            assert_pushed(&pushed, "control: named by a PR B held");
+        }
+    }
+}
