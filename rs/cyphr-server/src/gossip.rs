@@ -59,7 +59,6 @@ use cyphr_net::{
     PinnedPeer, Record, branch_bundles, fetch_resyncs, opener_of, peer_heads, peer_patch, pin,
     pull_with, verified_revokes,
 };
-use cyphr_storage::Genesis;
 use cyphr_storage::engine::{PulledOffer, ResyncOffer};
 use cyphr_storage::index::Indexer as _;
 use tracing::{debug, error, info, warn};
@@ -460,26 +459,12 @@ async fn store_embedded(state: &Arc<AppState>, located: &[Record]) {
         };
         let answers = state
             .engine
-            .ingest_pulled(
-                record.principal_id(),
-                &PulledOffer {
-                    genesis: Some(&Genesis::Implicit(opener)),
-                    commits: bundles,
-                    branches: &[],
-                    resyncs: &[],
-                },
-            )
+            .store_located(record.principal_id(), opener, bundles)
             .await;
         for answer in &answers.commits {
             match &answer.result {
-                Ok(_) => {
-                    info!(member = %record.principal_id(), "gossip: stored an embedded principal's commit")
-                },
-                Err(err) => refused(
-                    record.principal_id(),
-                    err,
-                    "gossip: embedded commit not stored",
-                ),
+                Ok(_) => info!(member = %record.principal_id(), "gossip: stored an embedded principal's commit"),
+                Err(err) => refused(record.principal_id(), err, "gossip: embedded commit not stored"),
             }
         }
     }

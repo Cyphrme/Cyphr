@@ -426,14 +426,11 @@ impl<'a> Round<'a> {
                 continue;
             };
             let opener = opener_of(first).map_err(|e| Error::InvalidArgument(e.to_owned()))?;
-            self.offer(
-                record.principal_id(),
-                Some(Genesis::Implicit(opener)),
-                bundles,
-                &[],
-                &[],
-            )
-            .await?;
+            let answers = self
+                .store
+                .store_located(record.principal_id(), opener, bundles)
+                .await;
+            store_fault(answers)?;
         }
         Ok(())
     }
@@ -459,18 +456,23 @@ impl<'a> Round<'a> {
                 },
             )
             .await;
-        let faults = answers
-            .commits
-            .into_iter()
-            .chain(answers.branches)
-            .filter_map(|a| a.result.err())
-            .chain(answers.resyncs.into_iter().filter_map(Result::err));
-        // A proof the store refuses, a peer's bad one included, changes
-        // nothing; only a store fault ends the round.
-        match faults.into_iter().find(EngineError::is_store_fault) {
-            Some(fault) => Err(fault.into()),
-            None => Ok(()),
-        }
+        store_fault(answers)
+    }
+}
+
+/// The store fault among the answers, if any: a proof or commit the store
+/// refuses, a peer's bad one included, changes nothing; only a store fault
+/// ends the round.
+fn store_fault(answers: cyphr_storage::engine::PulledAnswers) -> crate::Result<()> {
+    let faults = answers
+        .commits
+        .into_iter()
+        .chain(answers.branches)
+        .filter_map(|a| a.result.err())
+        .chain(answers.resyncs.into_iter().filter_map(Result::err));
+    match faults.into_iter().find(EngineError::is_store_fault) {
+        Some(fault) => Err(fault.into()),
+        None => Ok(()),
     }
 }
 

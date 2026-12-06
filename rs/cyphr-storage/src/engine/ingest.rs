@@ -445,6 +445,30 @@ impl Durability {
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
+    /// Store the whole chain of an embedded principal a pull located and
+    /// verified (it held the PR its embedder commits), read against
+    /// `opener`, its genesis key: the engine admits a commit signed by an
+    /// embedded principal's key only against the tip it holds of that
+    /// principal, so this goes before the embedder's own commits. The one
+    /// way a verifier and a gossiping server keep what a pull located.
+    pub async fn store_located(
+        &self,
+        id: &PrincipalGenesis,
+        opener: cyphr::Key,
+        chain: &[WireBundle],
+    ) -> PulledAnswers {
+        self.ingest_pulled(
+            id,
+            &PulledOffer {
+                genesis: Some(&crate::Genesis::Implicit(opener)),
+                commits: chain,
+                branches: &[],
+                resyncs: &[],
+            },
+        )
+        .await
+    }
+
     /// Apply what a pull handed over for `principal_id`: the verified
     /// commits, then each branch commit, then the resync proofs. This is
     /// the one place a pulled bundle meets the engine, whoever pulled it.
