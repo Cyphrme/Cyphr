@@ -427,7 +427,11 @@ impl Members {
                 None
             } else {
                 budget -= 1;
-                let tip = source.tip(&name).await.filter(|t| t.names(&id));
+                // Boxed: a source's retrieval is a whole pull, and kept inline
+                // it would sit in this future, on the stack of every caller.
+                let tip = Box::pin(source.tip(&name))
+                    .await
+                    .filter(|t| t.names(&id));
                 asked.insert(name, tip.clone());
                 tip
             };
