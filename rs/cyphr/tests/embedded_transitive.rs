@@ -334,7 +334,9 @@ async fn a_submission_dated_before_the_key_existed_is_refused() {
         ..
     } = chain(|_| Tracking::Follow).await;
     let late = fresh();
-    adds(&mut c, &eve, &late, T + 50).await.expect("C adds late");
+    adds(&mut c, &eve, &late, T + 50)
+        .await
+        .expect("C adds late");
     let tip_c = Tip::new(&c, T + 55);
     follow(&mut b, &[&tip_c]).await;
     follow(&mut a, &[&Tip::new(&b, T + 56), &tip_c]).await;

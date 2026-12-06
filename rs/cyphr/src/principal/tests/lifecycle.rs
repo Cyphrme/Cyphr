@@ -132,12 +132,10 @@ async fn frozen_principal_is_default_deny_for_every_coz_kind() {
         let want = expect(&kind);
         let mut p = frozen().await;
         let cz = make_lifecycle_cz(kind, &tmb, 2001);
-        let got = p
-            .state_mut()
-            .apply_verified_internal(
-                VerifiedCoz::from_transaction_unsafe(cz, None),
-                crate::principal::Arrival::Submitted,
-            );
+        let got = p.state_mut().apply_verified_internal(
+            VerifiedCoz::from_transaction_unsafe(cz, None),
+            crate::principal::Arrival::Submitted,
+        );
         match (want, &got) {
             (Expect::Frozen, Err(Error::Frozen))
             | (Expect::AlreadyFrozen, Err(Error::AlreadyFrozen))

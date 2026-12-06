@@ -240,15 +240,31 @@ async fn a_fan_below_a_member_costs_a_bounded_number_of_pulls() {
     for i in 0..40 {
         let (_, line, pg) = genesis_over(&kp(), &[]).await;
         let pr = line.prs[0].clone();
-        step(&mut b, &mut b_line, &bob, "AT/KT/nonce/create", &pr, None, T0 + 1 + i)
-            .await
-            .expect("B embeds a member");
+        step(
+            &mut b,
+            &mut b_line,
+            &bob,
+            "AT/KT/nonce/create",
+            &pr,
+            None,
+            T0 + 1 + i,
+        )
+        .await
+        .expect("B embeds a member");
         served.push((pg, line));
     }
     let named = b_line.prs[0].clone();
-    step(&mut a, &mut a_line, &alice, "AT/KT/nonce/create", &named, None, T0 + 100)
-        .await
-        .expect("A embeds B");
+    step(
+        &mut a,
+        &mut a_line,
+        &alice,
+        "AT/KT/nonce/create",
+        &named,
+        None,
+        T0 + 100,
+    )
+    .await
+    .expect("A embeds B");
     let mut lines: Vec<(&PrincipalGenesis, &Line)> = vec![(&a_pg, &a_line), (&b_pg, &b_line)];
     lines.extend(served.iter().map(|(pg, line)| (pg, line)));
     let peers = [Peer::serving(&lines)];
@@ -279,4 +295,3 @@ async fn member_pulls_do_not_grow_with_the_graph() {
     assert!(narrow_whole && wide_whole, "A's own commits replay whole");
     assert_eq!(narrow, wide, "member chain pulls at 32 and 64 members");
 }
-

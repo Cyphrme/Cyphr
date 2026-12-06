@@ -463,8 +463,14 @@ async fn store_embedded(state: &Arc<AppState>, located: &[Record]) {
             .await;
         for answer in &answers.commits {
             match &answer.result {
-                Ok(_) => info!(member = %record.principal_id(), "gossip: stored an embedded principal's commit"),
-                Err(err) => refused(record.principal_id(), err, "gossip: embedded commit not stored"),
+                Ok(_) => {
+                    info!(member = %record.principal_id(), "gossip: stored an embedded principal's commit")
+                },
+                Err(err) => refused(
+                    record.principal_id(),
+                    err,
+                    "gossip: embedded commit not stored",
+                ),
             }
         }
     }
