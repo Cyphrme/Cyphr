@@ -372,6 +372,38 @@ async fn the_authorizing_path_names_each_hop() {
     assert_eq!(a.authorizing_path(&fresh().tmb), None, "a stranger");
 }
 
+/// Backs the submission rule (SPEC 6.5, 10.7): a new commit is judged at
+/// the tip and at its own `now`, and the key must be valid at both, so
+/// what is admitted is what a replay at `now` accepts. C creates `late`
+/// at T + 50; a commit of A by `late` dated T + 40 is refused although
+/// `late` is C's key at the tip, and one dated T + 60 is accepted.
+///
+/// Turns red because a submission is judged by the tip alone: the commit
+/// dated before the key existed is admitted, then fails replay.
+#[tokio::test]
+async fn a_submission_dated_before_the_key_existed_is_refused() {
+    let Chain {
+        mut a,
+        mut b,
+        mut c,
+        eve,
+        ..
+    } = chain(|_| Tracking::Follow).await;
+    let late = fresh();
+    adds(&mut c, &eve, &late, T + 50).await.expect("C adds late");
+    let tip_c = Tip::new(&c, T + 55);
+    follow(&mut b, &[&tip_c]).await;
+    follow(&mut a, &[&Tip::new(&b, T + 56), &tip_c]).await;
+
+    let early = adds(&mut a, &late, &fresh(), T + 40).await;
+    assert!(
+        matches!(early, Err(Error::UnknownKey)),
+        "dated before the key existed: {early:?}"
+    );
+    let on_time = adds(&mut a, &late, &fresh(), T + 60).await;
+    assert!(matches!(on_time, Ok(())), "dated after it: {on_time:?}");
+}
+
 /// Pin for SPEC 10.3 ("stops recursion at the point of cycle"): B pins an
 /// old state of A that holds `carol`, then A removes `carol`. The way back
 /// to A through B contributes no key, so `carol` is refused on A, not

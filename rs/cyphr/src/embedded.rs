@@ -69,6 +69,8 @@ pub(crate) enum Mode {
     Tip,
     /// By the key history at this `now` (SPEC 6.5).
     At(i64),
+    /// By both: a key must be valid at the tip and at this `now`.
+    Both(i64),
 }
 
 /// What a verifier holds of an embedded principal B: B's state replayed to
@@ -178,6 +180,13 @@ impl Tip {
     /// key of B (or, at `now`, not one B's history knows).
     fn own(&self, tmb: &Thumbprint, mode: Mode) -> Option<Result<&Key>> {
         match mode {
+            Mode::Both(now) => match (self.own(tmb, Mode::Tip), self.own(tmb, Mode::At(now))) {
+                (Some(Ok(key)), Some(Ok(_))) => Some(Ok(key)),
+                (Some(Err(e)), _) | (_, Some(Err(e))) => Some(Err(e)),
+                // A key of B now that B's history never held at `now`.
+                (Some(Ok(_)), None) => Some(Err(Error::UnknownKey)),
+                (None, _) => None,
+            },
             Mode::At(now) => {
                 if self.revoked.contains(&tmb.to_b64()) {
                     return Some(Err(Error::KeyRevoked));

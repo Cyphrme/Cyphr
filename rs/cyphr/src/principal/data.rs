@@ -21,12 +21,12 @@ pub(crate) enum Arrival {
 }
 
 impl Arrival {
-    /// How an embedded signer of a commit is judged: a new submission by
-    /// the tip, history already admitted by the key history at the
-    /// commit's own `now`.
+    /// How an embedded signer of a commit is judged: a new submission at
+    /// the tip and at the commit's own `now` (so what is admitted replays),
+    /// history already admitted at the commit's own `now`.
     pub(crate) fn commit_mode(self, now: i64) -> Mode {
         match self {
-            Self::Submitted => Mode::Tip,
+            Self::Submitted => Mode::Both(now),
             Self::Held => Mode::At(now),
         }
     }

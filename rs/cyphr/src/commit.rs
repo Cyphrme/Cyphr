@@ -763,7 +763,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         // The signer is only a claim: bind it to the principal. The stored
         // key (never the signer's own copy) supplies alg and public key.
         let stored = self
-            .resolve_signer(signer.tmb(), crate::embedded::Mode::Tip)?
+            .resolve_signer(signer.tmb(), crate::embedded::Mode::Both(now))?
             .clone();
         if signer.alg() != stored.alg() {
             return Err(crate::error::Error::InvalidSignature);
