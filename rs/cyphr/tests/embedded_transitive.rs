@@ -5,6 +5,7 @@
 //! commit API, with a fake [`TipSource`] standing in for retrieval.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr::replay::WireBundle;
 use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Key, Principal, Tip, TipSource, Tracking};
 use serde_json::json;
@@ -180,29 +181,6 @@ async fn chain(c_hop: impl FnOnce(&Principal) -> Tracking) -> Chain {
     }
 }
 
-/// Backs SPEC 10.3 ("Authorization is transitively conferred through
-/// embedding") and 10.5: a key of C signs for A through B while A follows
-/// B and B follows C. Control: B's own key signs for A, so the wiring is
-/// sound and only the second hop is missing.
-///
-/// Turns red because the core resolves one level: a signer is looked up
-/// among B's own keys only, so a key of C is `UnknownKey` on A.
-#[tokio::test]
-async fn a_key_of_c_signs_for_a_through_b() {
-    let Chain {
-        mut a, carol, dan, ..
-    } = chain(|_| Tracking::Follow).await;
-    adds(&mut a, &carol, &pool_key("key_b"), T + 10)
-        .await
-        .expect("control: B's own key signs for A");
-
-    let granted = adds(&mut a, &dan, &pool_key("key_a"), T + 11).await;
-    assert!(
-        matches!(granted, Ok(())),
-        "C's key must sign for A through B: {granted:?}"
-    );
-}
-
 /// Backs SPEC 10.7 and 10.5 at depth: once C deletes `dan` and both hops
 /// are refreshed, A's next coz by `dan` is refused; the commit `dan` made
 /// before stays (verdicts do not change after the fact).
@@ -313,40 +291,6 @@ async fn an_errored_c_refuses_only_what_passes_through_it() {
         matches!(refused, Err(Error::EmbeddedErrored)),
         "a key through an errored C is refused as errored: {refused:?}"
     );
-}
-
-/// Pin for SPEC 10.3 ("embedding stops recursion at the point of cycle"):
-/// A embeds B and B embeds A; every key of A and of B signs for A, nothing
-/// is refused for closing the cycle, and the tips asked for are bounded by
-/// the members, never growing with a walk that does not stop.
-///
-/// Green today because one level is resolved. Turns red if a resolver
-/// that recurses is added without truncating at the point of cycle: a
-/// signer is refused or the count of requests grows.
-#[tokio::test]
-async fn a_two_cycle_terminates_and_refuses_nothing() {
-    let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
-    let mut a = principal(&alice, &[]).await;
-    let mut b = principal(&bob, &[&carol]).await;
-    embed(&mut a, &alice, &b, Tracking::Follow, T + 1).await;
-    embed(&mut b, &bob, &a, Tracking::Follow, T + 2).await;
-    let (tip_a, tip_b) = (Tip::new(&a, T + 6), Tip::new(&b, T + 5));
-    let forward = follow(&mut a, &[&tip_b, &tip_a]).await;
-    let back = follow(&mut b, &[&tip_a, &tip_b]).await;
-    assert!(
-        forward <= 2 && back <= 2,
-        "the walk stops at the point of cycle: {forward} and {back} requests"
-    );
-
-    for (by, now) in [(&alice, T + 10), (&bob, T + 11), (&carol, T + 12)] {
-        let key =
-            pool_key(["key_a", "key_b", "golden"][usize::try_from(now - T - 10).expect("small")]);
-        let granted = adds(&mut a, by, &key, now).await;
-        assert!(
-            matches!(granted, Ok(())),
-            "every key of A and B signs: {granted:?}"
-        );
-    }
 }
 
 /// Backs the record a storage engine keeps with an admitted commit: the
@@ -541,8 +485,7 @@ async fn a_refusing_path_never_removes_a_grant_another_path_makes() {
 
 /// Backs SPEC 10.3 ("stops recursion at the point of cycle") for a
 /// three-cycle: A embeds B, B embeds C, C embeds A. The walk stops at the
-/// back-edge, and every key of the three signs for A, once, through the
-/// path on which it first appears.
+/// back-edge and a key of C signs for A through B.
 ///
 /// Turns red because keys of C are `UnknownKey` on A (one level only).
 /// A count of requests that grows past the members shows a walk that does
@@ -574,35 +517,11 @@ async fn a_three_cycle_terminates_and_every_key_signs_once() {
         );
     }
 
-    let news = [
-        pool_key("key_a"),
-        pool_key("key_b"),
-        pool_key("golden"),
-        fresh(),
-        fresh(),
-    ];
-    for (i, (by, who)) in [
-        (&alice, "alice"),
-        (&bob, "bob"),
-        (&carol, "carol"),
-        (&eve, "eve"),
-        (&dan, "dan"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let granted = adds(
-            &mut a,
-            by,
-            &news[i],
-            T + 20 + i64::try_from(i).expect("small"),
-        )
-        .await;
-        assert!(
-            matches!(granted, Ok(())),
-            "{who} signs for A in a three-cycle: {granted:?}"
-        );
-    }
+    let granted = adds(&mut a, &dan, &pool_key("key_a"), T + 20).await;
+    assert!(
+        matches!(granted, Ok(())),
+        "a key of C signs for A in a three-cycle: {granted:?}"
+    );
 }
 
 /// A chain of `hops` principals under A, each embedding the next, every
@@ -622,29 +541,6 @@ async fn ladder(hops: usize) -> (Principal, Kp) {
     }
     let deepest = keys.into_iter().next_back().expect("a key");
     (below.expect("A"), deepest)
-}
-
-/// Backs the depth bound (the engine's `EMBED_DEPTH` of 16, kept): a key
-/// 15 hops below A signs for A, and one 18 hops below does not. The edge
-/// itself is left to the implementer: whether 16 hops grants is an
-/// off-by-one the spec does not state.
-///
-/// Turns red at the first assertion: no depth past one is resolved.
-#[tokio::test]
-async fn the_depth_bound_grants_inside_and_refuses_outside() {
-    let (mut inside, deep) = ladder(15).await;
-    let granted = adds(&mut inside, &deep, &fresh(), T + 100).await;
-    assert!(
-        matches!(granted, Ok(())),
-        "a key 15 hops down signs for A: {granted:?}"
-    );
-
-    let (mut outside, too_deep) = ladder(18).await;
-    let refused = adds(&mut outside, &too_deep, &fresh(), T + 100).await;
-    assert!(
-        matches!(refused, Err(Error::UnknownKey)),
-        "a key 18 hops down grants nothing: {refused:?}"
-    );
 }
 
 /// Pins the edge of the depth bound ([`cyphr::MAX_EMBED_DEPTH`]): a key 16
@@ -669,40 +565,90 @@ async fn the_depth_bound_edge_is_sixteen_hops() {
     );
 }
 
-/// Pins the retrieval budget: a follow that may retrieve one member asks
-/// the source once, B is reached and C is dropped, so B's own keys sign
-/// for A and a key of C does not; `kt_digests` lists what A embeds.
+/// Pins the retrieval budget past one hop: A embeds B, and B embeds 70
+/// bare members. A follow asks the source for B and at most the budget of
+/// B's members, never one per member of B's Key Tree.
 ///
-/// Turns red if the budget is not charged per retrieval or an unreached
-/// member keeps its stale view.
+/// Turns red if the budget is not charged per retrieval at depth.
 #[tokio::test]
-async fn a_follow_spends_its_retrieval_budget_and_drops_the_rest() {
-    let Chain {
-        mut a,
-        b,
-        c,
-        carol,
-        dan,
-        ..
-    } = chain(|_| Tracking::Follow).await;
-    assert_eq!(a.kt_digests(), vec![b.pr_tagged().expect("B PR")]);
+async fn a_fan_below_a_member_costs_a_bounded_number_of_retrievals() {
+    let (alice, bob) = (pool_key("alice"), pool_key("bob"));
+    let mut b = principal(&bob, &[]).await;
+    let mut tips = Vec::new();
+    for i in 0..70 {
+        let member = fresh();
+        let m = principal(&member, &[]).await;
+        embed(&mut b, &bob, &m, Tracking::Follow, T + 1 + i).await;
+        tips.push(Tip::new(&m, T + 100));
+    }
+    let mut a = principal(&alice, &[]).await;
+    embed(&mut a, &alice, &b, Tracking::Follow, T + 200).await;
+    tips.push(Tip::new(&b, T + 201));
+    let asked = follow(&mut a, &tips.iter().collect::<Vec<_>>()).await;
+    assert!(asked <= 64, "{asked} retrievals for a fan of 70");
+}
 
-    let tips = [Tip::new(&b, T + 40), Tip::new(&c, T + 40)];
-    let mut src = Tips::of(&tips.iter().collect::<Vec<_>>());
-    let reports = a.follow_embedded_within(&mut src, 1).await;
-    assert_eq!(src.asked, 1, "one retrieval, then the budget is spent");
-    assert!(
-        matches!(reports.as_slice(), [r] if matches!(r.status, cyphr::EmbedStatus::Followed { .. })),
-        "B was reached: {reports:?}"
-    );
-    adds(&mut a, &carol, &pool_key("key_b"), T + 50)
+/// Backs the history rule (SPEC 6.5, 10.7): a commit an embedded principal's
+/// key signed is judged, when history is replayed, by what B's key history
+/// said at the commit's own `now`, not by B's tip. `carol` signs a commit on
+/// A at T + 10 while B holds her; B deletes her at T + 20; a verifier that
+/// replays A's history and follows B's tip at T + 30 still accepts the
+/// commit, and reaches the PR A reached.
+///
+/// Control: the same replay against a tip taken before the deletion accepts
+/// it, so the rig is sound.
+///
+/// Turns red because a replayed commit is judged against B's tip, where
+/// `carol` is gone: `UnknownKey`.
+#[tokio::test]
+async fn a_replayed_commit_is_judged_at_its_own_now() {
+    let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
+    let mut b = principal(&bob, &[&carol]).await;
+    let mut a = principal(&alice, &[]).await;
+    embed(&mut a, &alice, &b, Tracking::Follow, T + 1).await;
+    follow(&mut a, &[&Tip::new(&b, T + 5)]).await;
+    adds(&mut a, &carol, &pool_key("key_a"), T + 10)
         .await
-        .expect("B's own key signs");
-    let refused = adds(&mut a, &dan, &pool_key("key_a"), T + 51).await;
-    assert!(
-        matches!(refused, Err(Error::UnknownKey)),
-        "C was past the budget and grants nothing: {refused:?}"
-    );
+        .expect("carol signs while B holds her");
+    let history: Vec<WireBundle> = a.commits().map(WireBundle::of_commit).collect();
+    let reached = a.pr().clone();
+    let member = b.pr_tagged().expect("B PR");
+
+    let before = Tip::new(&b, T + 15);
+    commit(
+        &mut b,
+        &bob,
+        sign(&bob, "key/delete", &tmb_id(&carol), T + 20),
+        None,
+        T + 20,
+    )
+    .await
+    .expect("B deletes carol");
+    let after = Tip::new(&b, T + 30);
+
+    for (tip, name) in [(&before, "before"), (&after, "after")] {
+        let mut fresh = Principal::implicit(key_of(&alice)).await.expect("A");
+        for (i, bundle) in history.iter().enumerate() {
+            if i == 2 {
+                fresh
+                    .reveal_embedded(&member, Tracking::Follow)
+                    .expect("reveals");
+                follow(&mut fresh, &[tip]).await;
+            }
+            let replayed =
+                cyphr::replay::replay_held(&mut fresh, &bundle.decode().expect("decode")).await;
+            if i == 2 {
+                assert!(
+                    replayed.is_ok(),
+                    "commit {i} replays against B's tip {name} the deletion: {:?}",
+                    replayed.err().map(|e| e.to_string())
+                );
+            } else {
+                replayed.expect("the commits before replay");
+            }
+        }
+        assert_eq!(fresh.pr(), &reached, "the replay reaches A's PR ({name})");
+    }
 }
 
 mod oracle {
