@@ -253,8 +253,6 @@ fn assert_pushed(pushed: &Result<(), EngineError>, what: &str) {
 /// state, so the push is refused as an unknown key. A rebuild that loses a
 /// hop of the recorded path fails the last assertions.
 #[tokio::test]
-#[ignore = "RED(embedding-is-transitive): the engine resolves one hop, so a key of C pushed \
-            through B is UnknownKey"]
 async fn a_push_through_two_hops_is_admitted_and_survives_a_rebuild() {
     let r = rig().await;
     let blobs = MemoryBlobStore::new();
@@ -288,8 +286,6 @@ async fn a_push_through_two_hops_is_admitted_and_survives_a_rebuild() {
 ///
 /// Turns red at the control: the engine admits no key of C.
 #[tokio::test]
-#[ignore = "RED(embedding-is-transitive): the control push by a key of C is UnknownKey, the engine \
-            resolves one hop"]
 async fn a_key_c_removed_is_refused_through_b() {
     let mut r = rig().await;
     let frank = kp();
@@ -336,8 +332,6 @@ async fn a_key_c_removed_is_refused_through_b() {
 ///
 /// Turns red at the control, as above.
 #[tokio::test]
-#[ignore = "RED(embedding-is-transitive): the control push by a key of C is UnknownKey, the engine \
-            resolves one hop"]
 async fn a_forked_c_makes_the_authorization_errored_and_a_still_loads() {
     let mut r = rig().await;
     let frank = kp();
@@ -407,8 +401,6 @@ async fn a_forked_c_makes_the_authorization_errored_and_a_still_loads() {
 ///
 /// Turns red at `dan`'s push: the engine resolves one hop.
 #[tokio::test]
-#[ignore = "RED(embedding-is-transitive): the push by a key of C is UnknownKey, the engine \
-            resolves one hop"]
 async fn a_three_cycle_is_admitted_and_survives_a_rebuild() {
     let (alice, bob, eve, dan, erin) = (kp(), kp(), kp(), kp(), kp());
     let mut c = Line::new(&eve).await;

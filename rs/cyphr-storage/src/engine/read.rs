@@ -172,8 +172,6 @@ pub(super) struct HeldTips<'e, B, I, S: cyphr::eml::Storage> {
     pub(super) engine: &'e StorageEngine<B, I, S>,
     pub(super) own_id: &'e PrincipalGenesis,
     pub(super) cache: &'e mut HeldCache<S>,
-    /// The followed digests that name a held principal, read from `cache`.
-    pub(super) found: std::collections::BTreeSet<String>,
     pub(super) failed: Option<EngineError>,
 }
 
@@ -193,24 +191,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> cyphr::Tip
             }
         }
         let (tip, ..) = self.cache.get(member)?.as_ref()?;
-        self.found.insert(member.to_string());
         Some(tip.clone())
-    }
-}
-
-/// A [`cyphr::TipSource`] that holds no tip.
-pub(super) struct NoTips;
-
-impl cyphr::TipSource for NoTips {
-    async fn tip(&mut self, _member: &str) -> Option<cyphr::Tip> {
-        None
     }
 }
 
 /// How many embedded principals may nest when a pin is replayed. A pin
 /// names a state held before its commit was admitted, so the real depth is
 /// finite; the bound is for a store that forged a cycle.
-pub(super) const EMBED_DEPTH: u8 = 16;
+pub(super) const EMBED_DEPTH: u8 = {
+    assert!(cyphr::MAX_EMBED_DEPTH <= u8::MAX as usize);
+    cyphr::MAX_EMBED_DEPTH as u8
+};
 
 /// What the index's commit record lacks for a stored chain commit: how its
 /// blobs group into its bundle and the keys it introduced (to serve the
@@ -977,15 +968,42 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         depth: u8,
     ) -> Result<(), EngineError> {
         for pin in pins {
-            let b = self.state_at(source, &pin.member, &pin.b, depth).await?;
+            let tip = self.pinned_tip(source, pin, depth).await?;
             principal
-                .reveal_embedded(
-                    &pin.member,
-                    cyphr::Tracking::Pin(Box::new(cyphr::Tip::new(&b, 0))),
-                )
+                .reveal_embedded(&pin.member, cyphr::Tracking::Pin(Box::new(tip)))
                 .map_err(EngineError::Protocol)?;
         }
         Ok(())
+    }
+
+    /// The tip `pin` names: B at the PR the admission recorded, holding
+    /// each principal below it on the authorizing path pinned as it
+    /// stood. Boxed: it recurses down the path.
+    fn pinned_tip<'a>(
+        &'a self,
+        source: &'a PinSource<'a>,
+        pin: &'a EmbeddedPin,
+        depth: u8,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<cyphr::Tip, EngineError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let b = self.state_at(source, &pin.member, &pin.b, depth).await?;
+            let mut tip = cyphr::Tip::new(&b, 0);
+            for below in &pin.via {
+                let Some(depth) = depth.checked_sub(1) else {
+                    return Err(EngineError::MalformedBlob(format!(
+                        "embedded principals nest deeper than {EMBED_DEPTH} replaying {}",
+                        below.member
+                    )));
+                };
+                let inner = self.pinned_tip(source, below, depth).await?;
+                tip = tip
+                    .with_pinned_member(&below.member, inner)
+                    .map_err(EngineError::Protocol)?;
+            }
+            Ok(tip)
+        })
     }
 
     /// The state of the principal `member` names at the commit that left it

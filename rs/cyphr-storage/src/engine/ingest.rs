@@ -1679,12 +1679,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(Vec::new());
         }
         let decoded = decode_bundle(bundle)?;
-        // Whether `tmb` is no key of the principal itself, held now or
-        // introduced by the bundle: the signers left are an embedded
-        // principal's to authorize.
-        let outside = |p: &cyphr::Principal<T>, tmb: &coz::Thumbprint| {
-            !(p.state().get_key(tmb).is_some() || decoded.introduced_keys().any(|k| k.tmb() == tmb))
-        };
         // With every signer a key of the principal now, none can be an
         // embedded principal's and there is nothing to follow, which saves
         // every embedded principal's replay. A key the bundle introduces
@@ -1697,50 +1691,43 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         {
             return Ok(Vec::new());
         }
-        // The core reports every Key Tree digest but offers no list of
-        // them, and only a revealed digest is followed: a source with no
-        // tips names them, then each is revealed as followed.
-        let members: Vec<String> = principal
-            .follow_embedded(&mut NoTips)
-            .await
-            .into_iter()
-            .map(|report| report.member)
-            .collect();
-        for member in &members {
-            principal
-                .reveal_embedded(member, cyphr::Tracking::Follow)
-                .map_err(EngineError::Protocol)?;
-        }
+        // Only a revealed digest is followed: every one is revealed as such.
+        principal.follow_every_kt_digest();
         let mut tips = HeldTips {
             engine: self,
             own_id,
             cache: held,
-            found: std::collections::BTreeSet::new(),
             failed: None,
         };
         principal.follow_embedded(&mut tips).await;
         if let Some(failed) = tips.failed {
             return Err(failed);
         }
-        let found = tips.found;
+        // Whether a signer is an embedded principal's, as the core reads it
+        // for every holder (the fork rule's `via_embedded`): no key of the
+        // principal now, none the bundle introduces, one a member held.
+        let state = principal.state();
+        if !cyphr::replay::via_embedded(state, &decoded, |tmb| state.is_key_active(tmb)) {
+            return Ok(Vec::new());
+        }
         let mut pins: Vec<EmbeddedPin> = Vec::new();
         for coz in decoded.cozies() {
             let tmb = &coz.header().tmb;
-            if !outside(principal, tmb) {
+            let Some(path) = principal.authorizing_path(tmb) else {
                 continue;
-            }
-            for member in &found {
-                let Some((_, b, state)) = held.get(member).and_then(Option::as_ref) else {
-                    continue;
+            };
+            // Each hop at the PR the engine held for it now: what a replay
+            // pins to judge the commit as it was judged.
+            let mut hops = Vec::with_capacity(path.len());
+            for member in path {
+                let Some((_, b, _)) = held.get(&member).and_then(Option::as_ref) else {
+                    return Err(EngineError::MalformedBlob(format!(
+                        "embedded principal {member} authorized a signer but its tip is not held"
+                    )));
                 };
-                let pin = EmbeddedPin {
-                    member: member.clone(),
-                    b: b.clone(),
-                };
-                if state.held_key(tmb) && !pins.contains(&pin) {
-                    pins.push(pin);
-                }
+                hops.push((member, b.clone()));
             }
+            add_path(&mut pins, &hops);
         }
         Ok(pins)
     }
@@ -1802,6 +1789,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     self.replay_stored(&id, genesis).await?
                 },
             };
+            // A PG alone names no one chain: only a PR B held follows to B's
+            // tip, as on the network path (one rule on every path).
+            if !state.has_held_tagged(member) {
+                return Ok(None);
+            }
             let pr = state.pr_tagged().map_err(EngineError::Protocol)?;
             // The dead keys among B's own: the death table is global, so
             // only B's keys are asked after.
@@ -1811,8 +1803,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     revoked.push(tmb.to_b64());
                 }
             }
+            // B's own members are followed at their tips too (SPEC 10.7), not
+            // as the pins B's own replay left.
             let mut tip = cyphr::Tip::new(&state, cyphr::principal::system_clock())
-                .with_revoked(revoked.iter().map(String::as_str));
+                .with_revoked(revoked.iter().map(String::as_str))
+                .following_kt();
             if self.error_state_of(&id).await?.is_some() {
                 tip = tip.in_error();
             }
@@ -2124,4 +2119,27 @@ pub(super) fn decode_bundle(bundle: &WireBundle) -> Result<cyphr::replay::Bundle
             None => EngineError::MalformedBlob(format!("keys: {other}")),
         },
     })
+}
+
+/// Record the authorizing path `hops` (each a member and the PR it stood
+/// at, from A's Key Tree down) in `pins`, joining a pin of the same member
+/// at the same PR that another signer of the commit already made.
+fn add_path(pins: &mut Vec<EmbeddedPin>, hops: &[(String, String)]) {
+    let Some(((member, b), below)) = hops.split_first() else {
+        return;
+    };
+    let at = match pins.iter().position(|p| p.member == *member && p.b == *b) {
+        Some(at) => at,
+        None => {
+            pins.push(EmbeddedPin {
+                member: member.clone(),
+                b: b.clone(),
+                via: Vec::new(),
+            });
+            pins.len() - 1
+        },
+    };
+    if let Some(pin) = pins.get_mut(at) {
+        add_path(&mut pin.via, below);
+    }
 }

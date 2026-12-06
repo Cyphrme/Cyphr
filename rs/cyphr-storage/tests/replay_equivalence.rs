@@ -1480,7 +1480,7 @@ async fn forged_actions_are_quarantined_by_the_scratch_rebuild() {
     let forged = alice.unrecorded_action(t + 10, "not this principal's key");
     let blob = engine.blob_store().put(&forged).await.expect("put");
     let manifest = serde_json::json!({
-        "kind": "cyphr-storage/action-manifest/v1",
+        "kind": "cyphr-storage/action-manifest/v2",
         "principal_id": id,
         "after": 1,
         "blob_hashes": [blob],
@@ -1545,7 +1545,7 @@ async fn forge_action_manifest(
         hashes.push(store.put(blob).await.expect("put"));
     }
     let manifest = serde_json::json!({
-        "kind": "cyphr-storage/action-manifest/v1",
+        "kind": "cyphr-storage/action-manifest/v2",
         "principal_id": id,
         "after": after,
         "blob_hashes": hashes,

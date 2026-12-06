@@ -26,7 +26,7 @@ use cyphr_storage::index::{IndexableCommit, IndexableCoz, MemoryIndexer};
 
 /// Mirrors the private `COMMIT_MANIFEST_KIND` constant in
 /// `rs/cyphr-storage/src/engine/records.rs`.
-const COMMIT_MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v1";
+const COMMIT_MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v2";
 
 /// Mirrors the private `CommitManifest` struct in
 /// `rs/cyphr-storage/src/engine/records.rs` -- only the JSON shape needs

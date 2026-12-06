@@ -41,7 +41,7 @@ use common::{
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 
-const MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v1";
+const MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v2";
 
 /// A well-formed (parseable) tagged digest, distinct per `tag`.
 fn fake_digest(tag: u8) -> String {
