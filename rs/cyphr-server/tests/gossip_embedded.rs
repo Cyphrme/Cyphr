@@ -62,8 +62,6 @@ async fn tip_of(
 /// commit fails to replay as an unknown key, so A stays at its second
 /// commit and B is never stored. Two in-process routers, one round.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "RED(gossip-stores-embedded-record): the round pulls with no tip source, so the \
-            B-signed commit is an unknown key"]
 async fn a_round_stores_an_embedded_signed_commit_and_the_embedded_chain() {
     let fixture = load_golden("embedding", "embedded_member_signs_for_principal");
     let id = fixture_principal_id(&fixture);
