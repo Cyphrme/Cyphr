@@ -429,9 +429,7 @@ impl Members {
                 budget -= 1;
                 // Boxed: a source's retrieval is a whole pull, and kept inline
                 // it would sit in this future, on the stack of every caller.
-                let tip = Box::pin(source.tip(&name))
-                    .await
-                    .filter(|t| t.names(&id));
+                let tip = Box::pin(source.tip(&name)).await.filter(|t| t.names(&id));
                 asked.insert(name, tip.clone());
                 tip
             };
@@ -456,13 +454,12 @@ impl Members {
                 let status = match self.0.get(bytes) {
                     None => EmbedStatus::Pinned { opaque: true },
                     Some(m) if !m.follow => EmbedStatus::Pinned { opaque: false },
-                    Some(m) => m
-                        .view
-                        .as_ref()
-                        .map_or(EmbedStatus::Unavailable, |t| EmbedStatus::Followed {
+                    Some(m) => m.view.as_ref().map_or(EmbedStatus::Unavailable, |t| {
+                        EmbedStatus::Followed {
                             pulled_at: t.pulled_at(),
                             newest_now: t.newest_now(),
-                        }),
+                        }
+                    }),
                 };
                 EmbedReport {
                     member: tagged.to_string(),

@@ -39,7 +39,9 @@ impl PrincipalState {
         member
             .parse::<TaggedDigest>()
             .ok()
-            .and_then(|t| crate::multihash::MultihashDigest::from_single(t.alg(), t.as_bytes()).ok())
+            .and_then(|t| {
+                crate::multihash::MultihashDigest::from_single(t.alg(), t.as_bytes()).ok()
+            })
             .is_some_and(|digest| self.has_held(&PrincipalRoot(digest)))
     }
 

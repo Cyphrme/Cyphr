@@ -474,9 +474,15 @@ async fn a_member_named_by_its_pg_authorizes_nothing_at_admission() {
             b.state.pr_tagged().expect("pr")
         };
         let mut a = a_embedding(&alice, &named, &b.state).await;
-        a.commit(&carol, "key/create", &erin.tmb.to_b64(), Some(&erin), T0 + 20)
-            .await
-            .expect("carol signs for A against B");
+        a.commit(
+            &carol,
+            "key/create",
+            &erin.tmb.to_b64(),
+            Some(&erin),
+            T0 + 20,
+        )
+        .await
+        .expect("carol signs for A against B");
 
         let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
         b.push_all(&engine).await;
@@ -486,10 +492,7 @@ async fn a_member_named_by_its_pg_authorizes_nothing_at_admission() {
         let pushed = a.push(&engine, &a.bundles[2]).await;
         if by_pg {
             assert!(
-                matches!(
-                    pushed,
-                    Err(EngineError::Protocol(cyphr::Error::UnknownKey))
-                ),
+                matches!(pushed, Err(EngineError::Protocol(cyphr::Error::UnknownKey))),
                 "a PG-named member: {pushed:?}"
             );
         } else {
