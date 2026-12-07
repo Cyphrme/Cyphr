@@ -279,12 +279,6 @@ pub trait TipSource: Send {
     /// The tip of the principal `member` names (its PG or a PR it held,
     /// tagged `ALG:digest`), or `None` if the source has none.
     fn tip(&mut self, member: &str) -> impl Future<Output = Option<Tip>> + Send;
-
-    /// The visits a follow through this source may spend: a service's policy
-    /// on what resolving an embedded principal may cost.
-    fn budget(&self) -> usize {
-        DEFAULT_BUDGET
-    }
 }
 
 /// A [`TipSource`] that holds no tip: for a replay that follows nothing.

@@ -360,21 +360,23 @@ pub async fn pull_a_located(
     a_pg: &PrincipalGenesis,
     alice: &Kp,
 ) -> (Record, PullReport, Vec<Record>) {
-    pull_a_within(peers, a_pg, alice, cyphr_net::FollowLimits::default()).await
+    pull_a_within(peers, a_pg, alice, cyphr::DEFAULT_BUDGET).await
 }
 
-/// [`pull_a_located`] with the source allowed only `limits`.
+/// [`pull_a_located`] with the pull allowed only `budget` visits.
 pub async fn pull_a_within(
     peers: &[Peer],
     a_pg: &PrincipalGenesis,
     alice: &Kp,
-    limits: cyphr_net::FollowLimits,
+    budget: usize,
 ) -> (Record, PullReport, Vec<Record>) {
     let pins = MemPins::default();
     let rigs = rigs(peers, &pins).await;
     let pinned: Vec<_> = rigs.iter().map(Rig::as_peer).collect();
-    let mut record = Record::new(a_pg, Anchor::GenesisKey(alice.domain_key(T0))).with_clock(clock);
-    let mut tips = GossipTips::new(&pinned, &pins, clock, limits);
+    let mut record = Record::new(a_pg, Anchor::GenesisKey(alice.domain_key(T0)))
+        .with_clock(clock)
+        .with_follow_budget(budget);
+    let mut tips = GossipTips::new(&pinned, &pins, clock, cyphr_net::DEFAULT_MAX_LOCATED);
     let report = pull_with(&mut record, &pinned, &pins, &mut tips).await;
     (record, report, tips.into_located())
 }

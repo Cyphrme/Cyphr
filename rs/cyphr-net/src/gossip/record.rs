@@ -56,6 +56,9 @@ pub struct Record {
     pub(super) id: PrincipalGenesis,
     pub(super) anchor: Anchor,
     pub(super) clock: Clock,
+    /// The visits one follow of an embedded principal may spend while a
+    /// commit of this record is replayed.
+    pub(super) follow_budget: usize,
     pub(super) held: Option<Held>,
     /// Where the commits a [`resume`](Record::resume)d record holds only as
     /// verified state are stored.
@@ -118,6 +121,7 @@ impl Record {
             id: principal_id.clone(),
             anchor,
             clock: system_clock,
+            follow_budget: cyphr::DEFAULT_BUDGET,
             held: None,
             source: None,
             dead: BTreeMap::new(),
@@ -140,7 +144,16 @@ impl Record {
         entries: &[PatchEntry],
         actions: &[ActionBundle],
     ) -> Result<Self, PeerFailure> {
-        Self::from_entries_with(principal_id, anchor, clock, entries, actions, &mut NoTips).await
+        Self::from_entries_with(
+            principal_id,
+            anchor,
+            clock,
+            entries,
+            actions,
+            cyphr::DEFAULT_BUDGET,
+            &mut NoTips,
+        )
+        .await
     }
 
     /// [`from_entries`](Self::from_entries) judging the signers of embedded
@@ -155,9 +168,12 @@ impl Record {
         clock: Clock,
         entries: &[PatchEntry],
         actions: &[ActionBundle],
+        budget: usize,
         tips: &mut T,
     ) -> Result<Self, PeerFailure> {
-        let mut record = Self::new(principal_id, anchor).with_clock(clock);
+        let mut record = Self::new(principal_id, anchor)
+            .with_clock(clock)
+            .with_follow_budget(budget);
         if !entries.is_empty() {
             record.held = Some(record.replay_full(entries, actions, tips).await?);
         }
@@ -222,6 +238,14 @@ impl Record {
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Spend at most `budget` visits following the embedded principals a
+    /// signer of a replayed commit may belong to; a service's policy.
+    #[must_use]
+    pub fn with_follow_budget(mut self, budget: usize) -> Self {
+        self.follow_budget = budget;
         self
     }
 
@@ -608,8 +632,15 @@ impl Record {
             self.held = Some(self.replay_full(entries, actions, tips).await?);
             return Ok(());
         };
-        held.extend(entries, actions, claim, self.clock, &self.replayed, tips)
-            .await
+        held.extend(
+            entries,
+            actions,
+            claim,
+            self.clock,
+            (&self.replayed, self.follow_budget),
+            tips,
+        )
+        .await
     }
 
     /// The chain `entries` form from the anchor, replayed from scratch.
@@ -634,7 +665,8 @@ impl Record {
             entries: Vec::with_capacity(entries.len()),
             log: Vec::new(),
         };
-        held.replay(entries, actions, &self.replayed, tips).await?;
+        held.replay(entries, actions, (&self.replayed, self.follow_budget), tips)
+            .await?;
         if let Anchor::GenesisCommit(want) = &self.anchor
             && held.commit_id_at(0).as_ref() != Some(want)
         {
@@ -662,7 +694,7 @@ impl Held {
         &mut self,
         entries: &[PatchEntry],
         actions: &[ActionBundle],
-        tally: &AtomicU64,
+        (tally, budget): (&AtomicU64, usize),
         tips: &mut T,
     ) -> Result<(), PeerFailure> {
         for step in replay_order(self.principal.commit_count(), entries, actions) {
@@ -672,7 +704,7 @@ impl Held {
                         index,
                         defect: *defect,
                     })?;
-                    replay_following(&mut self.principal, bundle, tips)
+                    replay_following(&mut self.principal, bundle, budget, tips)
                         .await
                         .map_err(|refusal| entry_failure(index, refusal))?;
                     tally.fetch_add(1, Ordering::Relaxed);
@@ -691,7 +723,7 @@ impl Held {
                     if self.holds_actions(&only) {
                         continue;
                     }
-                    replay_following(&mut self.principal, &only, tips)
+                    replay_following(&mut self.principal, &only, budget, tips)
                         .await
                         .map_err(|refusal| entry_failure(index, refusal))?;
                     self.log.push(only);
@@ -791,7 +823,7 @@ impl Held {
         actions: &[ActionBundle],
         claim: Option<&ExtensionOffer>,
         clock: Clock,
-        tally: &AtomicU64,
+        (tally, budget): (&AtomicU64, usize),
         tips: &mut T,
     ) -> Result<(), PeerFailure> {
         let mut principal = self
@@ -807,7 +839,7 @@ impl Held {
         std::mem::swap(&mut self.principal, &mut principal);
         // The claim is held to the replayed log before the chain is kept, so
         // a claim the commits contradict leaves the chain as it was.
-        let replayed = match self.replay(entries, actions, tally, tips).await {
+        let replayed = match self.replay(entries, actions, (tally, budget), tips).await {
             Ok(()) => claim.map_or(Ok(()), |c| {
                 confirm_extension(&self.principal, c).map_err(PeerFailure::from)
             }),
@@ -830,6 +862,7 @@ impl Held {
 async fn replay_following<T: TipSource>(
     principal: &mut Principal<MemoryStorage>,
     bundle: &WireBundle,
+    budget: usize,
     tips: &mut T,
 ) -> Result<cyphr::replay::BundleId, EntryRefusal> {
     let decoded = decode_entry(bundle)?;
@@ -837,7 +870,7 @@ async fn replay_following<T: TipSource>(
         .cozies()
         .any(|coz| principal.state().get_key(&coz.header().tmb).is_none())
     {
-        follow_kt(principal, tips).await;
+        follow_kt(principal, tips, budget).await;
     }
     replay_held(principal, &decoded)
         .await

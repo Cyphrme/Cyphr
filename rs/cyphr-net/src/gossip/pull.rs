@@ -14,7 +14,7 @@ use super::revokes::*;
 use super::verdict::*;
 use super::{PinnedPeer, VerifierStore};
 use crate::connector::Connector;
-use crate::embedded::{FollowLimits, GossipTips};
+use crate::embedded::{DEFAULT_MAX_LOCATED, GossipTips};
 use crate::extension::{ExtensionFailure, ExtensionOffer, verify_extension_at};
 use crate::patch::{ActionBundle, PatchEntry, PatchFailure, percent_encode_query_value};
 use crate::peer::PeerFailure;
@@ -32,12 +32,12 @@ use crate::peer::PeerFailure;
 /// by the embedded principals its Key Tree names (SPEC 10.3), each located
 /// and pulled from the same peers once per call ([`GossipTips`]), and the
 /// record keeps the tips it followed so it can authorize those keys after.
-pub async fn pull<C: Connector, S: VerifierStore>(
+pub async fn pull<C: Connector + Sync, S: VerifierStore + Sync>(
     record: &mut Record,
     peers: &[PinnedPeer<'_, C>],
     pins: &S,
 ) -> PullReport {
-    let mut tips = GossipTips::new(peers, pins, record.clock, FollowLimits::default());
+    let mut tips = GossipTips::new(peers, pins, record.clock, DEFAULT_MAX_LOCATED);
     pull_with(record, peers, pins, &mut tips).await
 }
 
@@ -113,7 +113,7 @@ pub async fn pull_with<C: Connector, S: VerifierStore, T: TipSource>(
         pull_revokes(record, peer, pins, keys, outcome, &mut report.revoked).await;
     }
     if let Some(held) = &mut record.held {
-        crate::embedded::follow_kt(&mut held.principal, tips).await;
+        crate::embedded::follow_kt(&mut held.principal, tips, record.follow_budget).await;
     }
     report
 }

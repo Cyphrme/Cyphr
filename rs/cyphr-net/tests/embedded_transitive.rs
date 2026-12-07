@@ -124,11 +124,7 @@ async fn a_commit_signed_through_two_hops_replays() {
     );
 
     // A budget that reaches no member is a retry, not the peer's refusal.
-    let limits = cyphr_net::FollowLimits {
-        budget: 0,
-        ..cyphr_net::FollowLimits::default()
-    };
-    let (_, report, _) = pull_a_within(&peers, &w.a_pg, &w.alice, limits).await;
+    let (_, report, _) = pull_a_within(&peers, &w.a_pg, &w.alice, 0).await;
     assert!(
         matches!(
             &report.peers[0].standing,

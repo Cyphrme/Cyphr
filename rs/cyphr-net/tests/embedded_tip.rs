@@ -175,7 +175,7 @@ async fn gossip_follow_reports_pull_ages_and_authorizes_b() {
     up_rig.front.date(clock());
     let peers = [down_rig.as_peer(), up_rig.as_peer()];
     let record = Record::new(&pg, Anchor::GenesisKey(bob.domain_key(T0))).with_clock(clock);
-    let mut tips = GossipTips::new(&peers, &pins, clock, cyphr_net::FollowLimits::default())
+    let mut tips = GossipTips::new(&peers, &pins, clock, cyphr_net::DEFAULT_MAX_LOCATED)
         .follow(&member, record);
 
     let mut a = a_embedding(&alice, &[&member]).await;

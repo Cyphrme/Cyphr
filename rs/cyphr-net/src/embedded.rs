@@ -75,27 +75,13 @@ impl FollowReport {
     }
 }
 
-/// What a [`GossipTips`] may spend, a service's policy: the Key Tree of the
-/// principal followed is its own word, so each digest it holds that names no
-/// principal would otherwise cost every peer a request, and each that does
-/// a chain held in memory until the round ends.
-#[derive(Debug, Clone, Copy)]
-pub struct FollowLimits {
-    /// Most members located and pulled; a digest past it has no tip, which
-    /// authorizes nothing.
-    pub max_located: usize,
-    /// Visits one follow may spend ([`cyphr::DEFAULT_BUDGET`] by default).
-    pub budget: usize,
-}
-
-impl Default for FollowLimits {
-    fn default() -> Self {
-        Self {
-            max_located: 16,
-            budget: cyphr::DEFAULT_BUDGET,
-        }
-    }
-}
+/// Members one [`GossipTips`] locates unless its caller sets another bound:
+/// the Key Tree of the principal followed is its own word, so each digest it
+/// holds that names no principal would otherwise cost every peer a request,
+/// and each that does a chain held in memory until the round ends. A digest
+/// past the bound has no tip, which authorizes nothing. How many to afford
+/// is a service's policy.
+pub const DEFAULT_MAX_LOCATED: usize = 16;
 
 /// A member this source located: the tip its pulls came to, and the
 /// record they filled.
@@ -113,19 +99,19 @@ pub struct GossipTips<'a, C, S> {
     records: BTreeMap<String, Record>,
     /// The members located by this source, each located and pulled once.
     located: BTreeMap<String, Located>,
-    limits: FollowLimits,
+    max_located: usize,
     reports: Vec<FollowReport>,
 }
 
 impl<'a, C: Connector, S: VerifierStore> GossipTips<'a, C, S> {
     /// A source pulling from `peers`, which `pins` holds, stamping pulls
-    /// with `clock`, within `limits`.
+    /// with `clock`, locating at most `max_located` members.
     #[must_use]
     pub fn new(
         peers: &'a [PinnedPeer<'a, C>],
         pins: &'a S,
         clock: Clock,
-        limits: FollowLimits,
+        max_located: usize,
     ) -> Self {
         Self {
             peers,
@@ -133,7 +119,7 @@ impl<'a, C: Connector, S: VerifierStore> GossipTips<'a, C, S> {
             clock,
             records: BTreeMap::new(),
             located: BTreeMap::new(),
-            limits,
+            max_located,
             reports: Vec::new(),
         }
     }
@@ -233,11 +219,7 @@ impl<C: Connector, S: VerifierStore> GossipTips<'_, C, S> {
     }
 }
 
-impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
-    fn budget(&self) -> usize {
-        self.limits.budget
-    }
-
+impl<C: Connector + Sync, S: VerifierStore + Sync> TipSource for GossipTips<'_, C, S> {
     async fn tip(&mut self, member: &str) -> Option<Tip> {
         if let Some(mut record) = self.records.remove(member) {
             let tip = self.follow_record(member, &mut record).await;
@@ -247,7 +229,7 @@ impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
         if let Some(settled) = self.located.get(member) {
             return settled.tip.clone();
         }
-        if self.located.len() >= self.limits.max_located {
+        if self.located.len() >= self.max_located {
             return None;
         }
         let mut located = Located {
@@ -267,16 +249,18 @@ impl<C: Connector, S: VerifierStore> TipSource for GossipTips<'_, C, S> {
 }
 
 /// Reveal every Key Tree digest of `principal` as an embedded principal to
-/// follow, and follow each through `tips` (SPEC 10.7). Only a revealed
+/// follow, and follow each through `tips` within `budget` visits (SPEC
+/// 10.7). Only a revealed
 /// digest is followed, so all are: one that names no principal is a nonce
 /// the source has no tip for, which authorizes nothing.
 pub(crate) async fn follow_kt<T: TipSource>(
     principal: &mut Principal<MemoryStorage>,
     tips: &mut T,
+    budget: usize,
 ) {
     if !principal.has_kt_digests() {
         return;
     }
     principal.follow_every_kt_digest();
-    principal.follow_embedded(tips, tips.budget()).await;
+    principal.follow_embedded(tips, budget).await;
 }

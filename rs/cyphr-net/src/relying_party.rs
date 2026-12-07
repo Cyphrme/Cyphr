@@ -374,7 +374,10 @@ impl<S: VerifierStore> RelyingParty<S> {
     /// chain just replayed, before any login is judged: the relying party's
     /// own fields are a cache of it. A store that cannot be read or written
     /// leaves the view as old as it was.
-    pub async fn refresh<C: Connector>(&mut self, peers: &[PinnedPeer<'_, C>]) -> PullReport {
+    pub async fn refresh<C: Connector + Sync>(&mut self, peers: &[PinnedPeer<'_, C>]) -> PullReport
+    where
+        S: Sync,
+    {
         let report = pull(&mut self.record, peers, &self.pins).await;
         let answered = report
             .peers
