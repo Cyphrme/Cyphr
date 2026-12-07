@@ -55,14 +55,19 @@ async fn s04_theft() {
         .ok(thief.push(&pr, &["p3"]).await)
         .accepted("thief branch");
     assert_ne!(at, tt, "the thief must have forked");
-    assert_eq!(
-        h.peer_view("p1", &pr).await.map(|v| v.tip),
-        Some(at.clone())
-    );
-    assert_eq!(
-        h.peer_view("p3", &pr).await.map(|v| v.tip),
-        Some(tt.clone())
-    );
+    // Gossip runs live: once a peer has both branches its single `tip` is
+    // just its first head, so the assertion is on the head set, which
+    // holds the pushed branch whether or not gossip has already run.
+    let held = |peer: &'static str, want: &Tip| {
+        let (h, pr, want) = (&h, &pr, want.clone());
+        async move {
+            h.peer_view(peer, pr)
+                .await
+                .is_some_and(|v| v.heads.contains(&want))
+        }
+    };
+    assert!(held("p1", &at).await, "p1 must hold alice's branch");
+    assert!(held("p3", &tt).await, "p3 must hold the thief's branch");
 
     h.eventually(
         "every verdict to converge on Error plus evidence",
