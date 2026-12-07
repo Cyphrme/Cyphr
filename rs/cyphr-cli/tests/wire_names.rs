@@ -48,6 +48,27 @@ fn login_prints_tmb_and_no_key() {
             "{form}: the signing key"
         );
     }
+
+    // In the table format stdout is the signed login alone: the status line
+    // is on stderr, so the output pipes into a request.
+    let table = Command::new(env!("CARGO_BIN_EXE_cyphr"))
+        .arg("--keystore")
+        .arg(a.keystore())
+        .arg("--store")
+        .arg(a.store_uri())
+        .args(["--format", "table", "login", &ident, &signer])
+        .args(["--audience=svc.example", "--sign-only", "--timestamp"])
+        .output()
+        .expect("running cyphr");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&table.stdout),
+        String::from_utf8_lossy(&table.stderr),
+    );
+    assert!(table.status.success(), "table login failed: {stderr}");
+    let login: Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not the login ({e}): {stdout:?}"));
+    assert!(login.get("pay").is_some(), "stdout is the login: {stdout}");
+    assert!(stderr.contains("Signed a login"), "{stderr}");
 }
 
 // ---- pairing: `keys`, an array of exactly one -----------------------------

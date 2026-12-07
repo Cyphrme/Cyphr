@@ -407,50 +407,42 @@ pub(crate) fn protocol_kind(message: &str) -> RefusalKind {
 mod tests {
     use super::*;
 
-    // Claim: a child that outlives its bound has its threads dumped before
-    // it is killed. Positive control: a deliberately hung `sleep` is dumped
-    // (gdb attaches to it, and a thread's backtrace is in the file).
-    // Negative control: a child that finishes in time yields its output and
+    // Claim: a child that finishes inside its bound yields its output and
     // no dump.
-    // Turns red if: the bound kills the child without a dump, or the dump
-    // is attached to the wrong process.
+    // Turns red if the bound kills a child that finishes in time, or its
+    // output is lost.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_hung_child_is_dumped_before_it_is_killed() {
-        let done = run_bounded(
-            {
-                let mut c = tokio::process::Command::new("echo");
-                c.arg("fine");
-                c
-            },
-            Duration::from_secs(30),
-        )
-        .await;
+    async fn a_child_that_finishes_in_time_yields_its_output() {
+        let mut echo = tokio::process::Command::new("echo");
+        echo.arg("fine");
+        let done = run_bounded(echo, Duration::from_secs(30)).await;
         assert_eq!(
             done.ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()),
             Some("fine".to_owned())
         );
+    }
 
+    // Claim: a child that outlives its bound has its threads dumped before
+    // it is killed. A deliberately hung `sleep` is dumped.
+    // Turns red if the bound does not fire, the dump is missing, or it lacks
+    // a thread backtrace in the sleep. Ignored by default because the dump
+    // needs a debugger: `gdb`, or `nix shell nixpkgs#gdb`, which may download
+    // it. Fails, with the reason, on a host that can take no dump.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "large: needs a debugger; dumps a hung child"]
+    async fn a_hung_child_is_dumped_before_it_is_killed() {
         let mut hung = tokio::process::Command::new("sleep");
         hung.arg("600");
-        let Err(Bounded::Hung(dump)) = run_bounded(hung, Duration::from_secs(1)).await else {
-            panic!("a child that sleeps for 600s must exceed a 1s bound");
+        let Err(Bounded::Hung(dump)) = run_bounded(hung, Duration::from_millis(200)).await else {
+            panic!("a child that sleeps for 600s must exceed a 200ms bound");
         };
-        match dump.outcome {
-            Ok(path) => {
-                let text = std::fs::read_to_string(&path).expect("read the dump");
-                assert!(text.contains("Thread 1"), "no thread backtrace in {text}");
-                assert!(
-                    text.contains("nanosleep") || text.contains("clock_nanosleep"),
-                    "{text}"
-                );
-            },
-            // A host with neither gdb nor a reachable nix cannot take it;
-            // the report must then say why.
-            Err(why) => {
-                eprintln!("no dump: {why}");
-                assert!(!why.is_empty());
-            },
-        }
+        let path = dump.outcome.unwrap_or_else(|why| panic!("no dump: {why}"));
+        let text = std::fs::read_to_string(&path).expect("read the dump");
+        assert!(text.contains("Thread 1"), "no thread backtrace in {text}");
+        assert!(
+            text.contains("nanosleep") || text.contains("clock_nanosleep"),
+            "{text}"
+        );
     }
 }

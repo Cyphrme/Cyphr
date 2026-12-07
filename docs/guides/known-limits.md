@@ -155,8 +155,31 @@ clocks correct.
   fork point speaks even when the principal has since removed that key
   (forge #203, "Which state's key set a proof signer must be active in").
   A holder of such keys can sign enough proofs on different roots to fill
-  the budget, and the refusal stands. Junk, and proofs that cannot speak,
-  never count toward it.
+  the budget, and the refusal stands. A proof that fails to verify, or
+  names a root the relying party does not hold, or that cannot speak, is
+  dropped and never counts. A proof that names a held rival commit whose
+  signer the relying party cannot yet read is different: it is kept
+  unplaced, one per root and signer, and counts toward the cap of 64
+  (`PROOFS_KEPT`, `rs/cyphr-net/src/relying_party.rs`;
+  `Record::asserted` in `rs/cyphr-net/src/gossip/record.rs`). Because it
+  cannot be told from a real proof until its line is at hand, a peer can
+  fill the cap with unplaced proofs that turn out to be junk, and sign-in
+  is refused while any proof remains unplaced.
+- **A proof for a root below the lowest rival is not stored.** A relying
+  party writes a proof to its store only when the proof's root is a held
+  rival commit or a chain commit at or above the lowest rival
+  (`keep_proofs_in_store`, `rs/cyphr-net/src/relying_party.rs`). A proof
+  for a root below that is judged in the refresh that serves it and is
+  not kept, so what the relying party knows of it lasts only while the
+  peers keep re-serving it.
+- **A peer can make a relying party verify many signatures per refresh.**
+  A peer's answer is read up to 64 MiB (`MAX_RESPONSE_BYTES`,
+  `rs/cyphr-net/src/http.rs`), and the relying party checks the signature
+  of each proof in it that names a held root and a key it can read, with
+  no count limit beyond the size of the answer
+  (`Record::asserted`, `rs/cyphr-net/src/gossip/record.rs`). Each refresh
+  asks every peer again, so a hostile peer can cost CPU time up to that
+  size on every refresh.
 - **A proof's revoke check uses the signer's own `now`.** Like a commit
   (see the backdating limit above), a proof signed by a revoked key is
   refused only if its `now` is at or after the receipt time of the
@@ -289,6 +312,15 @@ principal. Do not run an older binary on such a store.
   `key` field instead of `keys: [{alg, pub}]`. The second leaves the key
   alive in the engine until its holder sends a fresh revoke. Re-create such
   a store and have its principals push again.
+- **`--upgrade` on a mistyped store path starts a new store.** A command
+  given `--upgrade` creates the store when none exists at `--store`
+  (`parse_store_for_commit`, `rs/cyphr-cli/src/commands/common.rs`). With
+  a wrong path the identity's keys are still found in the keystore, so the
+  command makes a new genesis commit in the empty store, and that can fork
+  a principal whose real history was committed elsewhere. The CLI says
+  `created a new store at <path>` on stderr, but it prints that before the
+  later steps run, so the line appears even when a later step fails and
+  the empty store stays behind. Check the path before using `--upgrade`.
 - **A failed disk sync stops all writes until restart.** See "Durability"
   in the [operating guide](operating-a-server.md).
 - **Reads and writes of one principal queue behind one lock.** The engine
