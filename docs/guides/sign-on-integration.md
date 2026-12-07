@@ -58,8 +58,8 @@ file holding a raw keypair:
 {
   "v": 1,
   "alg": "Ed25519",
-  "pub_key": "jPTSUUyNf2ZAQe77EsWmE0A6qXsuKkqfUDC5U87oJQk",
-  "prv_key": "-YSZ3MD_vmCxINuQHpTM3LkQ9zCdBVkYEVr1glDJp-Q"
+  "pub_key": "5WoSBsRvhGa8e-MaacAftYi0DwhluQdcAczY3tkS80o",
+  "prv_key": "_T0Z2rSa_mfEAdSDOpm6TIwvAknqiKRwUTebQFoM6Ko"
 }
 ```
 
@@ -112,18 +112,30 @@ curl -s http://127.0.0.1:3999/server
   "v": 1,
   "payload": {
     "tier": "attestor",
-    "pg": "SHA-512:lsraVr9sNuOt...",
+    "pg": "SHA-512:jDDG_MWdxJNJ8TRZKIo13yjcT1LpyEycJRsDfrdCiTI9l2CtAjCxJ7hQvNBf2YB0q6JstmWrt6bdkosTfxvzgw",
     "alg": "Ed25519",
-    "pub": "jPTSUUyNf2ZAQe77EsWmE0A6qXsuKkqfUDC5U87oJQk",
-    "tmb": "lsraVr9sNuOt...",
+    "pub": "5WoSBsRvhGa8e-MaacAftYi0DwhluQdcAczY3tkS80o",
+    "tmb": "jDDG_MWdxJNJ8TRZKIo13yjcT1LpyEycJRsDfrdCiTI9l2CtAjCxJ7hQvNBf2YB0q6JstmWrt6bdkosTfxvzgw",
     "genesis": {
       "alg": "Ed25519",
-      "pub": "jPTSUUyNf2ZAQe77EsWmE0A6qXsuKkqfUDC5U87oJQk",
-      "tmb": "lsraVr9sNuOt...",
+      "pub": "5WoSBsRvhGa8e-MaacAftYi0DwhluQdcAczY3tkS80o",
+      "tmb": "jDDG_MWdxJNJ8TRZKIo13yjcT1LpyEycJRsDfrdCiTI9l2CtAjCxJ7hQvNBf2YB0q6JstmWrt6bdkosTfxvzgw",
       "first_seen": 0
     }
   },
-  "statement": { "kind": "unsigned" }
+  "statement": {
+    "kind": "signed",
+    "coz": {
+      "pay": {
+        "alg": "Ed25519",
+        "now": 1796671616,
+        "tmb": "jDDG_MWdxJNJ8TRZKIo13yjcT1LpyEycJRsDfrdCiTI9l2CtAjCxJ7hQvNBf2YB0q6JstmWrt6bdkosTfxvzgw",
+        "typ": "cyphr-server/receipt/server",
+        "pg": "SHA-512:jDDG_MWdxJNJ8TRZKIo13yjcT1LpyEycJRsDfrdCiTI9l2CtAjCxJ7hQvNBf2YB0q6JstmWrt6bdkosTfxvzgw"
+      },
+      "sig": "orcC70wwbLBurPQRtN4ECL4e5ZJ3CbuhAUQnyh2gSYjGW1vpRU0OQV9Hpd2X0gen8Q3L2bluhaFmyT-T2C_mAg"
+    }
+  }
 }
 ```
 
@@ -167,23 +179,46 @@ while IFS= read -r body; do
 done
 ```
 
-`201`, with this `payload` (the response also carries a `statement` of kind
-`signed` — a receipt the server signed over exactly these roots):
+`201`, with a receipt the server signed over exactly these roots:
 
 ```json
 {
-  "blob_hashes": [
-    "BLAKE3:Ef3Ahy9NZumQKP8EPI-WSsPO72twGQKZlDqhfPRkhOs",
-    "BLAKE3:4BMMv4wFl5cLhKW9zObFRA2PMioSpjd7-jqVVSWRkeY",
-    "BLAKE3:B69q_A23u3OE9UPJIwJUbDzV9t_z7kB21778ksAxvTg"
-  ],
-  "commit_id": "SHA-256:-VeBukK45-AuzYIGyKTB5U7BnuWJE-H4PKPyyS8I6H4",
-  "sequence": 0,
-  "roots": {
-    "pr": "SHA-256:KAmHNOUh0N-oonxMDjysoH9bi44_JjlmjrVhHndfxpE",
-    "sr": "SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU",
-    "ar": "SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU",
-    "cr": "SHA-256:-VeBukK45-AuzYIGyKTB5U7BnuWJE-H4PKPyyS8I6H4"
+  "v": 1,
+  "payload": {
+    "blob_hashes": [
+      "BLAKE3:Ef3Ahy9NZumQKP8EPI-WSsPO72twGQKZlDqhfPRkhOs",
+      "BLAKE3:4BMMv4wFl5cLhKW9zObFRA2PMioSpjd7-jqVVSWRkeY",
+      "BLAKE3:B69q_A23u3OE9UPJIwJUbDzV9t_z7kB21778ksAxvTg"
+    ],
+    "commit_id": "SHA-256:-VeBukK45-AuzYIGyKTB5U7BnuWJE-H4PKPyyS8I6H4",
+    "sequence": 0,
+    "roots": {
+      "pr": "SHA-256:KAmHNOUh0N-oonxMDjysoH9bi44_JjlmjrVhHndfxpE",
+      "sr": "SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU",
+      "ar": "SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU",
+      "cr": "SHA-256:-VeBukK45-AuzYIGyKTB5U7BnuWJE-H4PKPyyS8I6H4"
+    }
+  },
+  "statement": {
+    "kind": "signed",
+    "coz": {
+      "pay": {
+        "alg": "Ed25519",
+        "now": 1796671616,
+        "tmb": "jDDG_MWdxJNJ8TRZKIo13yjcT1LpyEycJRsDfrdCiTI9l2CtAjCxJ7hQvNBf2YB0q6JstmWrt6bdkosTfxvzgw",
+        "typ": "cyphr-server/receipt/commit",
+        "pg": "SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU",
+        "sequence": 0,
+        "commit_id": "SHA-256:-VeBukK45-AuzYIGyKTB5U7BnuWJE-H4PKPyyS8I6H4",
+        "roots": {
+          "pr": "SHA-256:KAmHNOUh0N-oonxMDjysoH9bi44_JjlmjrVhHndfxpE",
+          "sr": "SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU",
+          "ar": "SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU",
+          "cr": "SHA-256:-VeBukK45-AuzYIGyKTB5U7BnuWJE-H4PKPyyS8I6H4"
+        }
+      },
+      "sig": "KHGvPXiwHFFcf2O4VwjzmaL20msmOAZymiaOTpF9kXusUCRM6ADC1Qt37eMW32vksDVHaIwTWWQoD0sF2j6sAw"
+    }
   }
 }
 ```
