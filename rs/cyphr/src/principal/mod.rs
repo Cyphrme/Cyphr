@@ -294,6 +294,14 @@ impl PrincipalState {
         &mut self.core
     }
 
+    /// Reveal every Key Tree digest as an embedded principal to follow
+    /// (SPEC 10.7), whatever it was revealed as: the digests no one has told
+    /// from nonces stay harmless, as an unfollowed digest authorizes nothing.
+    pub fn follow_every_kt_digest(&mut self) {
+        let digests = self.kt_digests();
+        self.embedded_mut().reveal_followed(&digests);
+    }
+
     /// The embedded members of this state, mutable: a followed tip's own
     /// members are refreshed in place. The cache of verdicts is dropped.
     pub(crate) fn embedded_mut(&mut self) -> &mut crate::embedded::Members {
@@ -509,18 +517,19 @@ impl PrincipalCore {
             .unwrap_or(Err(Error::UnknownKey))
     }
 
-    /// The embedded principals `tmb` is authorized through at the tips this
-    /// state holds, tagged `ALG:digest`, from the one this principal's Key
+    /// The embedded principals `tmb` signing a commit dated `now` is
+    /// authorized through, judged as a new submission is (at the tips this
+    /// state holds and at `now`), tagged `ALG:digest`, from the one this principal's Key
     /// Tree holds down to the one whose key it is; `None` if it is no key
     /// of an embedded principal here. A storage engine records this path
     /// with a commit so a replay judges each hop as it stood.
     #[must_use]
-    pub fn authorizing_path(&self, tmb: &Thumbprint) -> Option<Vec<String>> {
+    pub fn authorizing_path(&self, tmb: &Thumbprint, now: i64) -> Option<Vec<String>> {
         if self.auth.keys.contains_key(&tmb.to_b64()) || self.ever_revoked(tmb) {
             return None;
         }
         let mut via = Vec::new();
-        self.embedded_walk(tmb, Mode::Tip, &mut via).ok()?;
+        self.embedded_walk(tmb, Mode::Both(now), &mut via).ok()?;
         Some(via.into_iter().map(ToString::to_string).collect())
     }
 
