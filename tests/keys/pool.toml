@@ -20,7 +20,7 @@ alg  = "ES256"
 name = "golden"
 prv  = "bNstg4_H3m3SlROufwRSEgibLrBuRq9114OvdapcpVA"
 pub  = "2nTOaFVm2QLxmUO_SjgyscVHBtvHEfo2rq65MvgNRjORojq39Haq9rXNxvXxwba_Xj0F5vZibJR3isBdOWbo5g"
-tag  = "Zami's Majuscule Key (SPEC §15.1)"
+tag  = "Majuscule Key (SPEC §15.1)"
 
 [[pool.key]]
 alg  = "ES256"

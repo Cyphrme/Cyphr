@@ -299,7 +299,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// the blob store. This is the engine's primary coordination value —
     /// neither trait can serve this alone.
     ///
-    /// `from` is a content-digest resync anchor (Zami #140: "Content
+    /// `from` is a content-digest resync anchor (spec author's #140: "Content
     /// addressed digest for everything… Sequence is metadata"; the anchor root is
     /// PR). It is resolved to the
     /// chain position it was produced at and the response starts

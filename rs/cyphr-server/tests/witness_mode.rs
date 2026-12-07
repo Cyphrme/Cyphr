@@ -1084,7 +1084,7 @@ async fn genuine_entries_and_identity(
     assert_eq!(status, StatusCode::CREATED, "genesis push: {body:?}");
     // `from` omitted entirely (genesis onward) -- the earlier fixture used
     // `from=0` for this under sequence-anchor semantics, which is no longer
-    // a valid anchor (Zami #140: sequence is metadata, not a digest).
+    // a valid anchor (spec author's #140: sequence is metadata, not a digest).
     let (pstatus, patch) = get_json(app.clone(), &format!("/patch?pg={principal}")).await;
     assert_eq!(pstatus, StatusCode::OK, "authority /patch: {patch:?}");
     let entries = patch["payload"]["entries"].clone();
@@ -1108,9 +1108,10 @@ async fn genuine_entries_and_identity(
 /// a witness refuses to ingest a report that fails
 /// `TipReport::parse`, even when it is validly signed by the expected authority.
 ///
-/// This is the load-bearing half of the cross-node equivocation closure: ND
-/// made `check_equivocation` compare TYPED values, but a report that cannot be
-/// typed yields "no claim", observationally identical to the evasion. The
+/// This is the load-bearing half of the cross-node equivocation closure: the
+/// equivocation comparison works on TYPED values (`EquivocationVerdict`), but
+/// a report that cannot be typed yields "no claim", observationally identical
+/// to the evasion. The
 /// closure holds only if a malformed report never becomes a retained/applied
 /// attestation in the first place -- and ingestion is this node's surface.
 ///
@@ -1585,7 +1586,7 @@ async fn stripped_statement_fails_closed_when_configured() {
 //
 // Every positive assertion below sends a TAGGED DIGEST STRING (e.g.
 // `SHA-256:...`) as `from`, so each test's own positive control is what
-// fails for the right reason, not merely a checked-but-vacuous negative. See Zami #140
+// fails for the right reason, not merely a checked-but-vacuous negative. See the spec author's #140
 // ("Content addressed digest for everything... Sequence is metadata") for
 // why the fork test constructs a genuine two-branch equivocation rather than
 // asserting the property abstractly.

@@ -76,9 +76,9 @@ impl FreeSpaceSource for Disk {
     }
 }
 
-/// Missing API: `AppState::new_with_free_space(config, source)`, `new`
-/// with the engine's free-space source replaced (what `new` builds from
-/// the real data-directory filesystem).
+/// `AppState::new_with_free_space(config, source)`: `new` with the
+/// engine's free-space source replaced (what `new` builds from the real
+/// data-directory filesystem).
 fn state_on_disk(dir: &std::path::Path, ceiling: Option<u64>, free: u64) -> Arc<AppState> {
     let mut config = ServerConfig {
         data_dir: dir.join("data"),
@@ -130,9 +130,8 @@ async fn an_explicit_max_stored_bytes_overrides_the_free_space_floor() {
 }
 
 /// Claim: `AppState::new` (the real filesystem) wires the default floor:
-/// 10% free, re-read every 64 writes. Missing API:
-/// `StorageEngine::free_space_floor() -> Option<(f64, u32)>`. Turns red
-/// while the default leaves the engine with no floor, or another figure.
+/// 10% free, re-read every 64 writes. Turns red while the default leaves
+/// the engine with no floor, or another figure.
 #[test]
 fn the_default_server_holds_the_default_floor() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -142,4 +141,24 @@ fn the_default_server_holds_the_default_floor() {
     };
     let state = AppState::new(config).expect("state");
     assert_eq!(state.engine.free_space_floor(), Some((0.10, 64)));
+}
+
+/// Claim: the free-space re-read interval an operator sets under `[limits]`
+/// is the one the engine runs on; it is not the engine's default. Turns red
+/// if the server builds its floor from the default interval, or the key
+/// does not reach the config.
+#[test]
+fn the_configured_recheck_interval_reaches_the_engine() {
+    use figment::Figment;
+    use figment::providers::{Format, Serialized, Toml};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config: ServerConfig = Figment::new()
+        .merge(Serialized::defaults(ServerConfig::default()))
+        .merge(Toml::string("[limits]\nfree_space_recheck_writes = 7\n"))
+        .extract()
+        .expect("config");
+    config.data_dir = dir.path().join("data");
+    let state = AppState::new(config).expect("state");
+    assert_eq!(state.engine.free_space_floor(), Some((0.10, 7)));
 }

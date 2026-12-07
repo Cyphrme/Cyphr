@@ -1,5 +1,5 @@
 //! Offline operator commands over a stopped server's data directory:
-//! `backup`, `restore` ([`snapshot`]), `export`, `verify-all`
+//! `backup`, `restore` ([`snapshot`]), `verify-all`
 //! ([`chains`]), `unpin` ([`pins`]) and `init` ([`init`]).
 //!
 //! Peers are mirrors of principal-signed objects: a restored

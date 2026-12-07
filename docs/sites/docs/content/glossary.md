@@ -152,10 +152,6 @@ values (RFC 4648 base64url, no padding, rejects non-canonical input).
 
 ## Storage
 
-**FileStore** _(implementation)_
-: The default storage backend. Persists commits as JSONL files in a
-directory, keyed by Principal Root.
-
 **Keystore** _(implementation)_
 : Local private key storage. The CLI uses `cyphr-keys.json` by default.
 Keys are stored with their algorithm, thumbprint, and optional tag.

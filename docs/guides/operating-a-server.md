@@ -149,16 +149,17 @@ override them. Pass `--config` explicitly in anything you automate.
 | `log_format`               | `--log-format`                                  | `CYPHR_LOG_FORMAT`               | `pretty` for a terminal, `json` for a log pipeline.                                                                                                                                                                                                        |
 | `session_ttl_secs`         | `--session-ttl-secs`                            | `CYPHR_SESSION_TTL_SECS`         | Lifetime of a login session's bearer token, in seconds. Default 900 (15 minutes), a value outside `1..=3600` is refused at startup. A session is never extended; the user signs in again.                                                                  |
 | `allow_cleartext_upstream` | `--allow-cleartext-upstream`                    | `CYPHR_ALLOW_CLEARTEXT_UPSTREAM` | Lets the server dial a non-loopback upstream (a witness's authority, a gossip peer) over plain `http://`. Off by default, because a tip report or a patch could be rewritten in transit; `https://` and loopback never need it.                            |
+| `accept_data_actions`      | —                                               | —                                | Whether the server accepts data actions (SPEC 16: optional and application-specific). On by default. Off, it takes only the chain and refuses a bundle that carries an action with a named error. **TOML only.**                                           |
 | `[gossip] peers`           | `--gossip-peer` (repeatable or comma-separated) | `CYPHR_GOSSIP_PEERS`             | The peers to pull from, each a base URL or, in TOML, a `{ url, pg }` table. The `pg` is the peer's server principal, so its signed tip reports are checked against that chain; it is **TOML only**. Empty keeps gossip off. A flag replaces the TOML list. |
 | `[gossip] interval_secs`   | `--gossip-interval-secs`                        | `CYPHR_GOSSIP_INTERVAL_SECS`     | Seconds between gossip rounds. Default 60. Every round makes a request per peer, so a short interval costs requests even when nothing changed.                                                                                                             |
 | `[gossip] fetch_on_read`   | `--gossip-fetch-on-read`                        | `CYPHR_GOSSIP_FETCH_ON_READ`     | Whether a read of a principal this server does not hold fetches it from the peers. Unset, the mode decides: on for `witness`, off for `service`.                                                                                                           |
 | `[admission]`              | —                                               | —                                | The gate on new principals. **TOML only.**                                                                                                                                                                                                                 |
 | `[limits]`                 | —                                               | —                                | Rate, body size, commit-count, stored-byte and connection-timeout fences. **TOML only.**                                                                                                                                                                   |
 
-`[admission]` and `[limits]` have no flag and no environment variable, and a
-peer's pinned `pg` is TOML only. If you are
+`accept_data_actions`, `[admission]` and `[limits]` have no flag and no
+environment variable, and a peer's pinned `pg` is TOML only. If you are
 deploying from a unit file or a container spec that only sets environment,
-the admission policy, every limit and peer pinning are unreachable — you need a config
+the data-action switch, the admission policy, every limit and peer pinning are unreachable — you need a config
 file on disk. A full one:
 
 ```toml
@@ -168,6 +169,7 @@ mode = "service"
 log_format = "json"
 signing_key_path = "/etc/cyphr/signing-key.json"
 audience = "login.example.com"
+accept_data_actions = true  # false: the chain only; a bundle carrying an action is refused
 
 [admission]
 policy = "invite"
@@ -180,6 +182,7 @@ max_embed_visits = 256    # visits one embedded-principal resolution may spend; 
 max_embed_located = 16    # embedded principals one gossip round locates and pulls
 count_quota = 1000000
 # max_stored_bytes = 107374182400  # unset: the free-space floor applies
+free_space_recheck_writes = 64  # writes between reads of the disk's free space (default 64)
 header_read_timeout_secs = 10
 request_timeout_secs = 60
 idle_timeout_secs = 120
@@ -419,7 +422,7 @@ command below:
 ERROR cyphr_server: server exited with error error=FjallError: Locked
 ```
 
-Five commands work on the data directory of a **stopped** server:
+Four commands work on the data directory of a **stopped** server:
 
 - `cyphr-server backup <dest>` copies `record/` to a directory that does not
   exist yet. It leaves `index/` behind, since that is derived, and it never
@@ -432,15 +435,13 @@ Five commands work on the data directory of a **stopped** server:
   `record.pre-restore`. Keys the replaced store had recorded as revoked
   stay revoked: their death records are carried into the restored store (see
   "The key death-set" below), and the report names them.
-- `cyphr-server export <out>` writes every stored chain into the directory
-  `<out>`, one file per principal.
 - `cyphr-server verify-all` replays every stored chain from the blob store,
   exits non-zero and names each chain that fails, and rebuilds the index
   from the replay.
 - `cyphr-server unpin <url>` forgets the pin of a gossip peer; see "Peers are
   pinned on first use" below.
 
-`backup`, `export`, `verify-all` and `unpin` refuse a `--data-dir` that holds
+`backup`, `verify-all` and `unpin` refuse a `--data-dir` that holds
 no `record/`, naming the path, and create nothing, so a mistyped path is an
 error, not an empty store. `restore` is the one command that creates `record/`:
 restoring onto a fresh machine is its purpose.
@@ -1002,9 +1003,11 @@ refused at start.
 
 `[limits] max_stored_bytes` bounds what the blob store may hold. Unset, a
 write is refused once it would leave less than 10% of the filesystem under
-`data_dir` free; free space is re-read every 64 writes, so the store can
-overshoot that line by the blobs 64 writes add, plus the index and log growth
-beside them, which the count does not include. Set, the figure replaces that
+`data_dir` free; free space is re-read every `[limits] free_space_recheck_writes`
+writes (64 unless set; zero is refused at start), so the store can overshoot
+that line by the blobs that many writes add, plus the index and log growth
+beside them, which the count does not include. A shorter interval follows the
+disk more closely at the cost of a filesystem query per interval. Set, the figure replaces that
 floor, so size it to the disk under `data_dir`. The engine counts the
 bytes it finds when it scans the store at start and adds each new blob it
 writes. A write past the ceiling is refused with `507` and kind
@@ -1311,7 +1314,7 @@ server.
 - **No online key rotation.** `rotate-key` (see "Rotating the signing key") works on a stopped server; there is no endpoint or signal that rotates a running one.
 - **No access log by default** (see above to turn one on); counters are `GET /metrics`.
 - **No group commit.** Every accepted commit pays its own disk flush (see "Durability"), so a busy server's push rate is bounded by the flush latency of its disk.
-- **No online backup.** `backup`, `restore`, `export` and `verify-all` need the server stopped; a running server holds the store's lock. A consistent backup means stopping the server.
+- **No online backup.** `backup`, `restore` and `verify-all` need the server stopped; a running server holds the store's lock. A consistent backup means stopping the server.
 - **No token revocation and no invite expiry.** A leaked invite token is live until spent; a leaked bearer token is live until it expires, 15 minutes later.
 - **No `Retry-After` on a `429`,** and no indication of which bucket refused, so a well-behaved client cannot back off intelligently.
 - **No admission or limits configuration outside a TOML file.** Environment-only deployments cannot set them.

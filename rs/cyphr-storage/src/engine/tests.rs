@@ -126,7 +126,7 @@ async fn ingest_two_then_get_patch_full() {
 }
 
 /// REWRITE (not a mechanical signature patch): the range is now
-/// digest-bounded (Zami #140), so this anchors on position 0's PR digest and
+/// digest-bounded (spec author's #140), so this anchors on position 0's PR digest and
 /// expects the same tail `Some(1)` used to select directly -- resuming
 /// AFTER position 0, through `to = Some(3)`. `make_meta`'s default `prs`
 /// value is a placeholder string, not a parseable `TaggedDigest`, so only

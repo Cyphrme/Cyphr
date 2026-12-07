@@ -125,7 +125,7 @@ async fn patch_with_range() {
     // Request only commit 0: `from` omitted (genesis has no anchor to
     // resume from) and `to=0` bounds the response to it. The pre-N4 fixture
     // used `from=0` under sequence-anchor semantics; `0` is no longer a
-    // valid digest anchor (Zami #140: sequence is metadata, not a digest).
+    // valid digest anchor (spec author's #140: sequence is metadata, not a digest).
     let (status, envelope) = get_json(app, &format!("/patch?pg={principal_id}&to=0")).await;
     assert_eq!(status, StatusCode::OK);
     let patch = envelope_payload(&envelope);

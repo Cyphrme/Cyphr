@@ -287,7 +287,7 @@ pub async fn resolve_digest_returns_none_for_unknown<I: Indexer + IndexerWrite>(
 /// A commit-level digest variant (PR here, but any of commit_id/pr/sr/ar/cr
 /// share the same code path -- see `index_commit`) must resolve to the
 /// chain position it was produced at, not merely to a blob -- this is the
-/// lookup the content-addressed resync anchor (Zami #140) is built on.
+/// lookup the content-addressed resync anchor (spec author's #140) is built on.
 /// `make_commit`'s default `prs` value is a placeholder string, not a
 /// parseable `TaggedDigest`, so this overrides just that field with a real
 /// digest the test can independently resolve by.

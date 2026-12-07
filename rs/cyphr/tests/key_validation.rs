@@ -2,7 +2,7 @@
 //! key of the algorithm (right length, and for the ECDSA curves a point on
 //! the curve).
 //!
-//! Ed25519 follows ZIP-215 (forge #16), as coz-rs 0.6 does: any 32 bytes
+//! Ed25519 follows ZIP-215 (forge #16), as coz-rs 0.7 does: any 32 bytes
 //! that decode as a point are a key, small-order and non-canonical
 //! encodings included, and verification is cofactored. That is a
 //! property of the algorithm's verification rule, not a hole: a key whose

@@ -1,60 +1,12 @@
-//! `export` and `verify-all`: every stored chain, written out or replayed.
-//!
-//! **Export layout.** One file per principal, `<n>.jsonl`: a header line
-//! `{"principal":"<id>"}`, then the chain as bundle lines (the push wire
-//! shape, [`cyphr_storage::export_commits`]). A file is read back by
-//! submitting each line through the engine's admission path, which
-//! re-verifies every signature, so an export is re-pushed rather than
-//! trusted.
+//! `verify-all`: every stored chain, replayed.
 
 use std::fmt;
-use std::path::Path;
 
 use cyphr::PrincipalGenesis;
 use cyphr_storage::engine::QuarantineReason;
 
 use super::{OpsError, PrincipalWalk, open};
 use crate::config::ServerConfig;
-
-/// Write every stored principal's chain under `out` (created if absent);
-/// returns how many principals were written.
-pub async fn export(config: &ServerConfig, out: &Path) -> Result<usize, OpsError> {
-    // Files of an earlier export left beside the new ones would read as part
-    // of it.
-    if let Ok(mut entries) = std::fs::read_dir(out)
-        && entries.next().is_some()
-    {
-        return Err(OpsError::Refused(format!(
-            "{} is not empty; export into a new or empty directory",
-            out.display()
-        )));
-    }
-    let state = open(config)?;
-    std::fs::create_dir_all(out).map_err(OpsError::io("creating", out))?;
-    let mut written = 0usize;
-    let mut walk = PrincipalWalk::start(&state).await?;
-    while let Some((id, _)) = walk.next().await? {
-        let n = written;
-        let principal = state
-            .engine
-            .at_tip(&id)
-            .await
-            .map_err(OpsError::store("replaying a chain"))?
-            .ok_or_else(|| OpsError::Refused(format!("principal {id} has no stored chain")))?;
-        let mut body = serde_json::json!({ "principal": id }).to_string();
-        for line in cyphr_storage::export_commits(&principal)
-            .map_err(OpsError::store("exporting a chain"))?
-        {
-            body.push('\n');
-            body.push_str(&line.to_json().map_err(OpsError::store("encoding a line"))?);
-        }
-        body.push('\n');
-        let path = out.join(format!("{n}.jsonl"));
-        std::fs::write(&path, body).map_err(OpsError::io("writing", &path))?;
-        written += 1;
-    }
-    Ok(written)
-}
 
 /// A chain (or manifest) the replay could not reproduce.
 #[derive(Debug, PartialEq, Eq)]

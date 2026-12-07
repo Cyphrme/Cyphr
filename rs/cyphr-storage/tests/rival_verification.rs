@@ -4,13 +4,10 @@
 //! but whose `pay.alg` names another algorithm than that key's, is refused
 //! as a canonical commit would be (`cyphr::parsed_coz::verify_signed`).
 //!
-//! Observable at fb0ef78d where the engine's own signer check
-//! (`authenticated_signers`, which verifies the signature under the held
-//! key and reads nothing of `pay.alg`) decides the answer: once a principal
-//! is in Error, a bundle it authenticates is answered `Errored` before the
-//! core's refusal is reached. A healthy principal's forged rival is refused
-//! by the replay anyway (a control below), so the signer check never shows
-//! there.
+//! This holds in Error as when healthy: the engine's own signer check
+//! (`tx_signers`) goes through the core's `bundle_signers` and so
+//! `verify_signed`, which reads `pay.alg`, so a principal in Error does not
+//! answer such a bundle `Errored` before the alg is looked at.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
@@ -59,8 +56,8 @@ async fn in_error() -> (Rig, Engine) {
 
 /// For every algorithm that is not the signer key's, a rival restated under
 /// it and re-signed is refused for what it is, `AlgMismatch`, by a
-/// principal in Error as by a healthy one. Red: in Error the engine's own
-/// check authenticates the signature and answers `Errored`.
+/// principal in Error as by a healthy one. Turns red if the signer check
+/// stops reading `pay.alg` and a principal in Error answers `Errored`.
 #[tokio::test]
 async fn a_rival_whose_pay_alg_is_not_its_keys_is_refused_for_it() {
     let (rig, e) = in_error().await;
@@ -83,8 +80,8 @@ async fn a_rival_whose_pay_alg_is_not_its_keys_is_refused_for_it() {
 }
 
 /// Control: the same forgery against a healthy principal is refused for
-/// what it is. Green at fb0ef78d, because the replay checks the alg; it
-/// pins that the refusal above is the replay's answer, not a new one.
+/// what it is, because the replay checks the alg; it pins that the refusal
+/// above is the replay's answer, not a new one.
 #[tokio::test]
 async fn a_healthy_principal_refuses_the_same_forgery_for_it() {
     let rig = Rig::new(3).await;

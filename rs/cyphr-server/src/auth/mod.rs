@@ -37,9 +37,18 @@ pub(crate) fn json_fault(e: &serde_json::Error) -> String {
 /// Errors loading or using a server signing identity.
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
-    /// I/O error reading the key file.
+    /// I/O error writing or syncing the key file.
     #[error("signing key file: {0}")]
     Io(#[from] std::io::Error),
+
+    /// The key file could not be read; the path says which file, since the
+    /// OS error alone does not.
+    #[error("signing key file {}: {source}", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 
     /// The key file was not valid JSON in the expected shape.
     ///
@@ -79,7 +88,7 @@ impl AuthError {
         match self {
             Self::Malformed(_) => true,
             // `read_to_string` reports bytes that are not UTF-8 as this.
-            Self::Io(e) => e.kind() == std::io::ErrorKind::InvalidData,
+            Self::Read { source, .. } => source.kind() == std::io::ErrorKind::InvalidData,
             _ => false,
         }
     }
@@ -166,7 +175,12 @@ impl ServerIdentity {
         let path = path.as_ref();
         warn_if_readable_by_others(path);
         // The file text holds the private key; it is wiped once parsed.
-        let content = zeroize::Zeroizing::new(std::fs::read_to_string(path)?);
+        let content = zeroize::Zeroizing::new(std::fs::read_to_string(path).map_err(|source| {
+            AuthError::Read {
+                path: path.to_path_buf(),
+                source,
+            }
+        })?);
         let doc: serde_json::Value = serde_json::from_str(&content)?;
         if doc.get("v").is_none() {
             return Err(AuthError::Unversioned);
@@ -583,5 +597,26 @@ mod tests {
             ServerIdentity::load_from_path(&path),
             Err(AuthError::UnknownAlgorithm(_))
         ));
+    }
+
+    /// Backs: the operator who points `signing_key_path` at a file that is
+    /// not there is told which path, not only that a file is missing; and a
+    /// key file that is not UTF-8 still reads as a torn write, which the
+    /// rotation finalizer tells from an unreadable one.
+    #[test]
+    fn an_unreadable_key_file_names_its_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("absent-signing-key.json");
+        let err = ServerIdentity::load_from_path(&missing).expect_err("no such file");
+        assert!(
+            err.to_string().contains(&missing.display().to_string()),
+            "the error names the path: {err}"
+        );
+        assert!(!err.is_torn_write(), "a missing file is not a torn write");
+
+        let binary = dir.path().join("binary-signing-key.json");
+        std::fs::write(&binary, [0xff, 0xfe, 0x00]).expect("write");
+        let err = ServerIdentity::load_from_path(&binary).expect_err("not UTF-8");
+        assert!(err.is_torn_write(), "bytes that are not UTF-8: {err}");
     }
 }

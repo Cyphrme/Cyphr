@@ -6,7 +6,7 @@
 //! 3. TOML config file
 //! 4. Compiled defaults
 
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -61,14 +61,6 @@ pub enum Command {
     Restore {
         /// A directory `backup` wrote.
         from: PathBuf,
-        #[command(flatten)]
-        ops: OpsArgs,
-    },
-
-    /// Write every stored principal chain as bundles, one file each.
-    Export {
-        /// Directory to write into.
-        out: PathBuf,
         #[command(flatten)]
         ops: OpsArgs,
     },
@@ -129,7 +121,7 @@ pub enum KeyAction {
 }
 
 /// Arguments shared by the offline operator commands (`backup`, `restore`,
-/// `export`, `verify-all`).
+/// `verify-all`).
 #[derive(Debug, clap::Args)]
 pub struct OpsArgs {
     /// Data directory of the stopped server.
@@ -427,14 +419,22 @@ pub struct LimitsConfig {
     /// stored; reads, and the revoke of a held key, still work. Unset by
     /// default, and then a write is refused once the store would leave less
     /// than 10% of the data directory's filesystem free (free space is
-    /// re-read every 64 writes, so the store can overshoot that line by the
-    /// blobs admitted in between, up to 128 MiB, plus the index and log growth
-    /// beside them). Set, this figure replaces that floor: size it to the
+    /// re-read every `free_space_recheck_writes` writes, 64 by default, so
+    /// the store can overshoot that line by the blobs admitted in between,
+    /// up to 128 MiB at the default, plus the index and log growth beside
+    /// them). Set, this figure replaces that floor: size it to the
     /// disk the data directory sits on, leaving room for the index
     /// (rebuildable) and the server's other stores. Storage pressure is
     /// relieved by refusing writes, never by pruning history.
     #[serde(default)]
     pub max_stored_bytes: Option<NonZeroU64>,
+
+    /// Writes between two reads of the data directory's free space, for
+    /// the floor that applies while `max_stored_bytes` is unset. A shorter
+    /// interval tracks the disk more closely and costs a filesystem query
+    /// per interval; a longer one lets the store overshoot the floor by
+    /// more blobs. Defaults to 64.
+    pub free_space_recheck_writes: NonZeroU32,
 
     /// Seconds a client may take to send a request's headers before the
     /// connection is dropped.
@@ -519,6 +519,10 @@ impl Default for LimitsConfig {
             max_embed_visits: NonZeroU64::new(256).expect(NONZERO),
             max_embed_located: NonZeroU64::new(16).expect(NONZERO),
             max_stored_bytes: None,
+            free_space_recheck_writes: NonZeroU32::new(
+                cyphr_storage::engine::DEFAULT_RECHECK_EVERY_WRITES,
+            )
+            .expect(NONZERO),
             header_read_timeout_secs: NonZeroU64::new(10).expect(NONZERO),
             request_timeout_secs: NonZeroU64::new(60).expect(NONZERO),
             idle_timeout_secs: NonZeroU64::new(120).expect(NONZERO),
@@ -738,7 +742,6 @@ pub fn resolve_config(cli: &Cli) -> Result<ServerConfig, ConfigError> {
     }
     if let Command::Backup { ref ops, .. }
     | Command::Restore { ref ops, .. }
-    | Command::Export { ref ops, .. }
     | Command::VerifyAll { ref ops } = cli.command
     {
         if let Some(ref data_dir) = ops.data_dir {

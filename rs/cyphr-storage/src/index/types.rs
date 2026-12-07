@@ -207,7 +207,7 @@ pub struct EntityRef {
     pub entity_type: EntityType,
     /// The commit sequence position this digest was produced at, when known.
     ///
-    /// Lets a content digest (e.g. a PR, per Zami #140's content-addressed
+    /// Lets a content digest (e.g. a PR, per the spec author's #140 content-addressed
     /// resync anchor) resolve to a chain position without a second lookup
     /// table -- `None` only for an `EntityRef` written by a backend before
     /// this field existed (`#[serde(default)]` so an already-durable
