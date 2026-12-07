@@ -70,15 +70,13 @@ impl Device {
         // times over has hung (a deadlocked process was seen once at the large
         // size), which must end the run with a name, not stall it for ever.
         let hung = Duration::from_secs(peer_wait * 6 + 60);
-        let out = run_bounded(cmd, hung, &DEBUGGERS)
-            .await
-            .map_err(|e| match e {
-                Bounded::Spawn(e) => ActionError::Failed(format!("spawning cyphr: {e}")),
-                Bounded::Hung(dump) => ActionError::Failed(format!(
-                    "cyphr {args:?} hung for over {hung:?}; {}",
-                    dump.describe()
-                )),
-            })?;
+        let out = run_bounded(cmd, hung).await.map_err(|e| match e {
+            Bounded::Spawn(e) => ActionError::Failed(format!("spawning cyphr: {e}")),
+            Bounded::Hung(dump) => ActionError::Failed(format!(
+                "cyphr {args:?} hung for over {hung:?}; {}",
+                dump.describe()
+            )),
+        })?;
         // A command that reports a verdict (`verify`, `audit`, `push`) exits 1
         // after printing it when the verdict is not clean; an error prints
         // nothing on stdout. So an answer on stdout is the command's whatever
@@ -142,11 +140,7 @@ enum Bounded {
 /// Run `cmd` to completion, but no longer than `hung`. A child still
 /// running at the bound has its threads dumped before it is killed: a
 /// deadlock leaves nothing else to read.
-async fn run_bounded(
-    mut cmd: tokio::process::Command,
-    hung: Duration,
-    debuggers: &[&[&str]],
-) -> Result<Output, Bounded> {
+async fn run_bounded(mut cmd: tokio::process::Command, hung: Duration) -> Result<Output, Bounded> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -167,7 +161,7 @@ async fn run_bounded(
         },
         Err(_) => {
             let dump = match child.id() {
-                Some(pid) => thread_dump(pid, debuggers).await,
+                Some(pid) => thread_dump(pid).await,
                 None => Dump {
                     outcome: Err("the child had already exited".into()),
                 },
@@ -209,18 +203,15 @@ fn allow_tracing(cmd: &mut tokio::process::Command) {
     let _ = cmd;
 }
 
-/// The debuggers a hung child is dumped with: `gdb` when it is on the
-/// path, else through `nix shell nixpkgs#gdb`.
-const DEBUGGERS: [&[&str]; 2] = [&["gdb"], &["nix", "shell", "nixpkgs#gdb", "-c", "gdb"]];
-
-/// Save every thread's backtrace of process `pid` to a file, trying each
-/// of `debuggers` in order. The caller chooses them so a test can avoid
-/// the `nix` attempt, which may download gdb.
-pub async fn thread_dump(pid: u32, debuggers: &[&[&str]]) -> Dump {
+/// Save every thread's backtrace of process `pid` to a file, with `gdb`
+/// when it is on the path, else through `nix shell nixpkgs#gdb`.
+pub async fn thread_dump(pid: u32) -> Dump {
     const GDB_ARGS: [&str; 4] = ["-batch", "-ex", "thread apply all bt", "-p"];
     let pid_s = pid.to_string();
+    let mut attempts: Vec<Vec<&str>> = vec![vec!["gdb"]];
+    attempts.push(vec!["nix", "shell", "nixpkgs#gdb", "-c", "gdb"]);
     let mut why = Vec::new();
-    for argv in debuggers {
+    for argv in attempts {
         let mut cmd = tokio::process::Command::new(argv[0]);
         cmd.args(&argv[1..])
             .args(GDB_ARGS)
@@ -416,55 +407,42 @@ pub(crate) fn protocol_kind(message: &str) -> RefusalKind {
 mod tests {
     use super::*;
 
-    // Claim: a child that outlives its bound has its threads dumped before
-    // it is killed. Positive control: a deliberately hung `sleep` is dumped
-    // (gdb attaches to it, and a thread's backtrace is in the file).
-    // Negative control: a child that finishes in time yields its output and
+    // Claim: a child that finishes inside its bound yields its output and
     // no dump.
-    // Turns red if: the bound kills the child without a dump, or the dump
-    // is attached to the wrong process.
+    // Turns red if the bound kills a child that finishes in time, or its
+    // output is lost.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_hung_child_is_dumped_before_it_is_killed() {
-        let done = run_bounded(
-            {
-                let mut c = tokio::process::Command::new("echo");
-                c.arg("fine");
-                c
-            },
-            Duration::from_secs(30),
-            &[],
-        )
-        .await;
+    async fn a_child_that_finishes_in_time_yields_its_output() {
+        let mut echo = tokio::process::Command::new("echo");
+        echo.arg("fine");
+        let done = run_bounded(echo, Duration::from_secs(30)).await;
         assert_eq!(
             done.ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()),
             Some("fine".to_owned())
         );
+    }
 
+    // Claim: a child that outlives its bound has its threads dumped before
+    // it is killed. A deliberately hung `sleep` is dumped.
+    // Turns red if the bound does not fire, the dump is missing, or it lacks
+    // a thread backtrace in the sleep. Ignored by default because the dump
+    // needs a debugger: `gdb`, or `nix shell nixpkgs#gdb`, which may download
+    // it. Fails, with the reason, on a host that can take no dump.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "large: needs a debugger; dumps a hung child"]
+    async fn a_hung_child_is_dumped_before_it_is_killed() {
         let mut hung = tokio::process::Command::new("sleep");
         hung.arg("600");
-        // Only a `gdb` already on the path: the `nix` fallback may download
-        // it, which makes the run depend on the network.
-        let Err(Bounded::Hung(dump)) =
-            run_bounded(hung, Duration::from_millis(200), &[&["gdb"]]).await
-        else {
+        let Err(Bounded::Hung(dump)) = run_bounded(hung, Duration::from_millis(200)).await else {
             panic!("a child that sleeps for 600s must exceed a 200ms bound");
         };
-        match dump.outcome {
-            Ok(path) => {
-                let text = std::fs::read_to_string(&path).expect("read the dump");
-                assert!(text.contains("Thread 1"), "no thread backtrace in {text}");
-                assert!(
-                    text.contains("nanosleep") || text.contains("clock_nanosleep"),
-                    "{text}"
-                );
-            },
-            // A host with neither gdb nor a reachable nix cannot take it;
-            // the report must then say why.
-            Err(why) => {
-                eprintln!("no dump: {why}");
-                assert!(!why.is_empty());
-            },
-        }
+        let path = dump.outcome.unwrap_or_else(|why| panic!("no dump: {why}"));
+        let text = std::fs::read_to_string(&path).expect("read the dump");
+        assert!(text.contains("Thread 1"), "no thread backtrace in {text}");
+        assert!(
+            text.contains("nanosleep") || text.contains("clock_nanosleep"),
+            "{text}"
+        );
     }
 }
