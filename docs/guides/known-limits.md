@@ -235,13 +235,22 @@ clocks correct.
 
 A principal can embed another and accept its keys (SPEC 10). Embedding is
 transitive: a key of C signs for A through B when A embeds B and B embeds
-C, each hop judged at the tip its holder has of that member, to 16 hops.
-A cycle is cut at the point where it closes (SPEC 10.3), so the way back
-to a principal already on the walk contributes no key. The engine stores
-such commits, replays them against each embedded principal's state as it
-was at admission, and rebuilds the same result from blobs. A new commit
-needs its embedded signer valid at the tip and at the commit's own `now`;
-a replay judges at `now`.
+C, each hop judged at the tip its holder has of that member. There is no
+depth limit; a cycle is cut at the point where it closes (SPEC 10.3), so
+the way back to a principal already on the walk contributes no key. What a
+walk may cost is a service's budget: a member the budget does not reach is
+reported as unresolved (HTTP 503, retry), never as an unknown key, and
+nothing is recorded for it. The engine stores such commits, replays them
+against each embedded principal's state as it was at admission, and
+rebuilds the same result from blobs. A new commit needs its embedded signer
+valid at the tip and at the commit's own `now`; a replay judges at `now`.
+
+A verifier that replays pulled history judges an embedded signer at the
+commit's `now` only. So a key an embedded member has since removed can sign
+a commit backdated into its old window, between A's previous commit and
+the removal, and the verifier accepts it as it cannot tell it from an
+honest early commit. The engine refuses such a new submission (tip and
+`now`). This is the known backdating limit, with the spec author.
 
 Refused as an unknown key, by design and under test
 (`rs/cyphr-storage/tests/embedded_principals.rs`):
