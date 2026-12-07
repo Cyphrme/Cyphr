@@ -70,13 +70,15 @@ impl Device {
         // times over has hung (a deadlocked process was seen once at the large
         // size), which must end the run with a name, not stall it for ever.
         let hung = Duration::from_secs(peer_wait * 6 + 60);
-        let out = run_bounded(cmd, hung).await.map_err(|e| match e {
-            Bounded::Spawn(e) => ActionError::Failed(format!("spawning cyphr: {e}")),
-            Bounded::Hung(dump) => ActionError::Failed(format!(
-                "cyphr {args:?} hung for over {hung:?}; {}",
-                dump.describe()
-            )),
-        })?;
+        let out = run_bounded(cmd, hung, &DEBUGGERS)
+            .await
+            .map_err(|e| match e {
+                Bounded::Spawn(e) => ActionError::Failed(format!("spawning cyphr: {e}")),
+                Bounded::Hung(dump) => ActionError::Failed(format!(
+                    "cyphr {args:?} hung for over {hung:?}; {}",
+                    dump.describe()
+                )),
+            })?;
         // A command that reports a verdict (`verify`, `audit`, `push`) exits 1
         // after printing it when the verdict is not clean; an error prints
         // nothing on stdout. So an answer on stdout is the command's whatever
@@ -140,7 +142,11 @@ enum Bounded {
 /// Run `cmd` to completion, but no longer than `hung`. A child still
 /// running at the bound has its threads dumped before it is killed: a
 /// deadlock leaves nothing else to read.
-async fn run_bounded(mut cmd: tokio::process::Command, hung: Duration) -> Result<Output, Bounded> {
+async fn run_bounded(
+    mut cmd: tokio::process::Command,
+    hung: Duration,
+    debuggers: &[&[&str]],
+) -> Result<Output, Bounded> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -161,7 +167,7 @@ async fn run_bounded(mut cmd: tokio::process::Command, hung: Duration) -> Result
         },
         Err(_) => {
             let dump = match child.id() {
-                Some(pid) => thread_dump(pid).await,
+                Some(pid) => thread_dump(pid, debuggers).await,
                 None => Dump {
                     outcome: Err("the child had already exited".into()),
                 },
@@ -203,15 +209,18 @@ fn allow_tracing(cmd: &mut tokio::process::Command) {
     let _ = cmd;
 }
 
-/// Save every thread's backtrace of process `pid` to a file, with `gdb`
-/// when it is on the path, else through `nix shell nixpkgs#gdb`.
-pub async fn thread_dump(pid: u32) -> Dump {
+/// The debuggers a hung child is dumped with: `gdb` when it is on the
+/// path, else through `nix shell nixpkgs#gdb`.
+const DEBUGGERS: [&[&str]; 2] = [&["gdb"], &["nix", "shell", "nixpkgs#gdb", "-c", "gdb"]];
+
+/// Save every thread's backtrace of process `pid` to a file, trying each
+/// of `debuggers` in order. The caller chooses them so a test can avoid
+/// the `nix` attempt, which may download gdb.
+pub async fn thread_dump(pid: u32, debuggers: &[&[&str]]) -> Dump {
     const GDB_ARGS: [&str; 4] = ["-batch", "-ex", "thread apply all bt", "-p"];
     let pid_s = pid.to_string();
-    let mut attempts: Vec<Vec<&str>> = vec![vec!["gdb"]];
-    attempts.push(vec!["nix", "shell", "nixpkgs#gdb", "-c", "gdb"]);
     let mut why = Vec::new();
-    for argv in attempts {
+    for argv in debuggers {
         let mut cmd = tokio::process::Command::new(argv[0]);
         cmd.args(&argv[1..])
             .args(GDB_ARGS)
@@ -423,6 +432,7 @@ mod tests {
                 c
             },
             Duration::from_secs(30),
+            &[],
         )
         .await;
         assert_eq!(
@@ -433,8 +443,12 @@ mod tests {
 
         let mut hung = tokio::process::Command::new("sleep");
         hung.arg("600");
-        let Err(Bounded::Hung(dump)) = run_bounded(hung, Duration::from_secs(1)).await else {
-            panic!("a child that sleeps for 600s must exceed a 1s bound");
+        // Only a `gdb` already on the path: the `nix` fallback may download
+        // it, which makes the run depend on the network.
+        let Err(Bounded::Hung(dump)) =
+            run_bounded(hung, Duration::from_millis(200), &[&["gdb"]]).await
+        else {
+            panic!("a child that sleeps for 600s must exceed a 200ms bound");
         };
         match dump.outcome {
             Ok(path) => {
