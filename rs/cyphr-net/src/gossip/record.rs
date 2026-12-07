@@ -24,7 +24,7 @@ use crate::embedded::follow_kt;
 use crate::evidence::pg_names;
 use crate::extension::{ExtensionOffer, confirm_extension};
 use crate::patch::{ActionBundle, PatchEntry, Step, replay_order};
-use crate::peer::{EntryRefusal, PeerFailure, decode_entry};
+use crate::peer::{EntryRefusal, PeerFailure, decode_entry, entry_failure};
 
 /// Most patch entries one pull replays from one peer; the same bound
 /// [`PeerLimits`](crate::PeerLimits) defaults to.
@@ -842,19 +842,6 @@ async fn replay_following<T: TipSource>(
     replay_held(principal, &decoded)
         .await
         .map_err(|e| EntryRefusal::Replay(e.source))
-}
-
-pub(super) fn entry_failure(index: usize, refusal: EntryRefusal) -> PeerFailure {
-    match refusal {
-        EntryRefusal::Malformed(what) => PeerFailure::Malformed {
-            commit: index,
-            what,
-        },
-        EntryRefusal::Replay(source) => PeerFailure::Replay {
-            commit: index,
-            source,
-        },
-    }
 }
 
 /// The key a genesis commit opens with, read from the commit a peer

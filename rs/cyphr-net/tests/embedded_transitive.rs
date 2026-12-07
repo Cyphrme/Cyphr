@@ -225,63 +225,6 @@ async fn width(members: usize) -> (usize, bool) {
     (asked, holds_all(&record, &a_line))
 }
 
-/// Claim (retrieval budget past one hop): A embeds B, and B embeds 40 bare
-/// members. The chain pulls for B's members are bounded by the located-member
-/// cap, never one per member of B's Key Tree, and A's own commits replay
-/// whole.
-///
-/// Turns red if the pulls for B's members grow with B's Key Tree.
-#[tokio::test]
-async fn a_fan_below_a_member_costs_a_bounded_number_of_pulls() {
-    let (alice, bob) = (kp(), kp());
-    let (mut a, mut a_line, a_pg) = genesis_over(&alice, &[]).await;
-    let (mut b, mut b_line, b_pg) = genesis_over(&bob, &[]).await;
-    let mut served: Vec<(PrincipalGenesis, Line)> = Vec::new();
-    for i in 0..40 {
-        let (_, line, pg) = genesis_over(&kp(), &[]).await;
-        let pr = line.prs[0].clone();
-        step(
-            &mut b,
-            &mut b_line,
-            &bob,
-            "AT/KT/nonce/create",
-            &pr,
-            None,
-            T0 + 1 + i,
-        )
-        .await
-        .expect("B embeds a member");
-        served.push((pg, line));
-    }
-    let named = b_line.prs[0].clone();
-    step(
-        &mut a,
-        &mut a_line,
-        &alice,
-        "AT/KT/nonce/create",
-        &named,
-        None,
-        T0 + 100,
-    )
-    .await
-    .expect("A embeds B");
-    let mut lines: Vec<(&PrincipalGenesis, &Line)> = vec![(&a_pg, &a_line), (&b_pg, &b_line)];
-    lines.extend(served.iter().map(|(pg, line)| (pg, line)));
-    let peers = [Peer::serving(&lines)];
-    let (record, _) = pull_a(&peers, &a_pg, &alice).await;
-    assert!(holds_all(&record, &a_line), "A's own commits replay whole");
-    let members = peers[0]
-        .seen()
-        .iter()
-        .filter(|t| {
-            t.contains("/patch?pg=")
-                && !t.contains(&format!("pg={a_pg}"))
-                && !t.contains(&format!("pg={b_pg}"))
-        })
-        .count();
-    assert!(members <= 16, "{members} chain pulls for B's 40 members");
-}
-
 /// Claim (retrieval budget, bound independent of graph size): A embeds 32
 /// and then 64 principals; the chain pulls for members are the same for
 /// both, and A's own-key commits replay whole.

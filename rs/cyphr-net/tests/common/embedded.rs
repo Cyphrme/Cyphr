@@ -364,7 +364,7 @@ pub async fn pull_a_located(
     let rigs = rigs(peers, &pins).await;
     let pinned: Vec<_> = rigs.iter().map(Rig::as_peer).collect();
     let mut record = Record::new(a_pg, Anchor::GenesisKey(alice.domain_key(T0))).with_clock(clock);
-    let mut tips = GossipTips::new(&pinned, &pins, clock);
+    let mut tips = GossipTips::new(&pinned, &pins, clock, cyphr_net::DEFAULT_MAX_LOCATED);
     let report = pull_with(&mut record, &pinned, &pins, &mut tips).await;
     (record, report, tips.into_located())
 }
