@@ -149,16 +149,17 @@ override them. Pass `--config` explicitly in anything you automate.
 | `log_format`               | `--log-format`                                  | `CYPHR_LOG_FORMAT`               | `pretty` for a terminal, `json` for a log pipeline.                                                                                                                                                                                                        |
 | `session_ttl_secs`         | `--session-ttl-secs`                            | `CYPHR_SESSION_TTL_SECS`         | Lifetime of a login session's bearer token, in seconds. Default 900 (15 minutes), a value outside `1..=3600` is refused at startup. A session is never extended; the user signs in again.                                                                  |
 | `allow_cleartext_upstream` | `--allow-cleartext-upstream`                    | `CYPHR_ALLOW_CLEARTEXT_UPSTREAM` | Lets the server dial a non-loopback upstream (a witness's authority, a gossip peer) over plain `http://`. Off by default, because a tip report or a patch could be rewritten in transit; `https://` and loopback never need it.                            |
+| `accept_data_actions`      | —                                               | —                                | Whether the server accepts data actions (SPEC 16: optional and application-specific). On by default. Off, it takes only the chain and refuses a bundle that carries an action with a named error. **TOML only.**                                           |
 | `[gossip] peers`           | `--gossip-peer` (repeatable or comma-separated) | `CYPHR_GOSSIP_PEERS`             | The peers to pull from, each a base URL or, in TOML, a `{ url, pg }` table. The `pg` is the peer's server principal, so its signed tip reports are checked against that chain; it is **TOML only**. Empty keeps gossip off. A flag replaces the TOML list. |
 | `[gossip] interval_secs`   | `--gossip-interval-secs`                        | `CYPHR_GOSSIP_INTERVAL_SECS`     | Seconds between gossip rounds. Default 60. Every round makes a request per peer, so a short interval costs requests even when nothing changed.                                                                                                             |
 | `[gossip] fetch_on_read`   | `--gossip-fetch-on-read`                        | `CYPHR_GOSSIP_FETCH_ON_READ`     | Whether a read of a principal this server does not hold fetches it from the peers. Unset, the mode decides: on for `witness`, off for `service`.                                                                                                           |
 | `[admission]`              | —                                               | —                                | The gate on new principals. **TOML only.**                                                                                                                                                                                                                 |
 | `[limits]`                 | —                                               | —                                | Rate, body size, commit-count, stored-byte and connection-timeout fences. **TOML only.**                                                                                                                                                                   |
 
-`[admission]` and `[limits]` have no flag and no environment variable, and a
-peer's pinned `pg` is TOML only. If you are
+`accept_data_actions`, `[admission]` and `[limits]` have no flag and no
+environment variable, and a peer's pinned `pg` is TOML only. If you are
 deploying from a unit file or a container spec that only sets environment,
-the admission policy, every limit and peer pinning are unreachable — you need a config
+the data-action switch, the admission policy, every limit and peer pinning are unreachable — you need a config
 file on disk. A full one:
 
 ```toml
@@ -168,6 +169,7 @@ mode = "service"
 log_format = "json"
 signing_key_path = "/etc/cyphr/signing-key.json"
 audience = "login.example.com"
+accept_data_actions = true  # false: the chain only; a bundle carrying an action is refused
 
 [admission]
 policy = "invite"

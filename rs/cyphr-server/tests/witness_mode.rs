@@ -1108,9 +1108,10 @@ async fn genuine_entries_and_identity(
 /// a witness refuses to ingest a report that fails
 /// `TipReport::parse`, even when it is validly signed by the expected authority.
 ///
-/// This is the load-bearing half of the cross-node equivocation closure: ND
-/// made `check_equivocation` compare TYPED values, but a report that cannot be
-/// typed yields "no claim", observationally identical to the evasion. The
+/// This is the load-bearing half of the cross-node equivocation closure: the
+/// equivocation comparison works on TYPED values (`EquivocationVerdict`), but
+/// a report that cannot be typed yields "no claim", observationally identical
+/// to the evasion. The
 /// closure holds only if a malformed report never becomes a retained/applied
 /// attestation in the first place -- and ingestion is this node's surface.
 ///

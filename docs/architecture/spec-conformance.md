@@ -878,7 +878,7 @@ SPEC 10.5, line 1803. Disposition: `covered`.
   - `rs/cyphr/tests/embedded_principal.rs::a_removed_key_of_b_cannot_newly_authorize_and_old_verdicts_stand`
   - `rs/cyphr/tests/embedded_principal.rs::b_in_error_makes_authorization_through_b_error`
   - `rs/cyphr/tests/golden_fixtures.rs::test_golden_embedding[embedding/embedded_member_followed_past_its_pr]`
-- fails when: a key the embedded principal deleted or revoked (even with a backdated `now`) or a key of an embedded principal in `Error` authorizes on the outer principal.
+- fails when: a key the embedded principal deleted or revoked authorizes a new submission (even with a backdated `now`), or a key of an embedded principal in `Error` authorizes on the outer principal. A verifier replaying pulled history cannot refuse a backdated commit; that is the documented limit in `docs/guides/known-limits.md`, not this claim.
 
 ```claim
 kind: requirement

@@ -281,7 +281,7 @@ Refused as an unknown key, by design and under test
 - an embedding created and used in one bundle: the engine follows the Key
   Tree that exists before the bundle is admitted;
 - an embedded principal with no commits, unless its genesis state is held;
-- a principal that embeds itself (SPEC 10.6);
+- a principal that embeds itself (SPEC 10, the "On cyclic imports" paragraph: embedding stops at the point of cycle);
 - a member named by its PG alone, on every path (the store and the
   network): a PG names no one chain, so only a PR the member held is
   followed.
