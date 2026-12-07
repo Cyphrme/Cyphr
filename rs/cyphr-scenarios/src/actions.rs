@@ -1033,6 +1033,45 @@ impl Client<'_> {
         Ok(tip)
     }
 
+    /// Attempt the resolution of [`Client::resolve_fork`] and expect every
+    /// peer to refuse it as Errored (HTTP 423): the commit is signed by a
+    /// key the kept branch introduced, which speaks for nobody at the fork
+    /// point (SPEC 15.8). A peer that accepts it, or fails any other way,
+    /// is an error. Only that one status counts as the refusal.
+    pub async fn resolve_fork_refused(&self, p: &Principal, keep: &Tip) -> ActionResult<()> {
+        let held = self.local_commit(p).await?;
+        if &held != keep {
+            return Err(ActionError::Failed(format!(
+                "`{}` holds {held:?}, not the branch {keep:?} to keep",
+                self.name
+            )));
+        }
+        self.commit_data(p, "resolve").await?;
+        let peers = self.known(p);
+        if peers.is_empty() {
+            return Err(ActionError::Failed(format!(
+                "`{}` knows no peer to resolve at",
+                self.name
+            )));
+        }
+        for peer in peers {
+            let url = self.url(&peer).await;
+            match self
+                .cyphr(&["push", "--identity", &p.0, "--peer", &url, "--assert-local"])
+                .await
+            {
+                Ok(v) => {
+                    return Err(ActionError::Failed(format!(
+                        "peer `{peer}` took a resolution it must refuse: {v}"
+                    )));
+                },
+                Err(ActionError::Failed(m)) if m.ends_with("answered with status 423") => {},
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve a fork by a resync proof of possession (SPEC 15.8 item 2):
     /// `cyphr resync` signs over this device's own tip and sends it, with
     /// the local line, to every peer it knows. The commit it asserts is

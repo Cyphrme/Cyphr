@@ -217,28 +217,25 @@ async fn a_paired_device_of_a_multikey_principal_trusts_the_remote() {
     h.ok(phone.push(&pr, &["p1"]).await).accepted("redone");
 }
 
-// Found while pinning NETSIM's oracle: a fork whose kept branch ends in a key
-// replacement (`cyphr key replace`, signed by the key it retires) cannot be
-// resolved at the peer that holds the rival branch. Two servers, one
-// principal, partitioned:
-//
+// Two servers, one principal, partitioned:
 //   base (laptop and phone paired, pushed to both)
 //   laptop: one data commit, pushed to p2
-//   phone:  one commit, pushed to p1 (`replace` is the commit when asked)
+//   phone:  one commit, pushed to p1 (`replace` makes it a key replacement,
+//           `cyphr key replace`, signed by the key it retires)
 //   the link heals; both peers serve the fork as evidence (Error)
-//   phone:  one more commit on its branch, signed by its current key,
-//           pushed to p1: SPEC 15.8's resolution by extension
 //
-// With data commits p2 takes the resolution and both peers read Active. With
-// the replacement as the phone's commit p2 refuses the resolution in gossip
-// with "protocol: unknown key": the resolution is signed by the key the rival
-// branch introduced, which p2's canonical state has never held, and p2 stays
-// in Error. ("state root mismatch" lines in its log are the rival answered
-// as a held fork, which is expected.) That is the theft-recovery shape: the
-// owner replaces a key on the branch that rivals the thief's, then resolves.
+// With data commits the phone resolves by extending its own branch (SPEC
+// 15.8 item 1), and both peers follow. With the replacement the phone cannot:
+// its next commit is signed by the key its own branch introduced, and "Keys
+// that were only added in the abandoned branch are not part of KR" (SPEC
+// 15.8), so only a key in the key set at the fork point may select a branch
+// (Rule F). The peer refuses it as Errored (423) and the principal stays in
+// Error. A fork-point key, the laptop's, resolves it, and every peer follows.
+// ("state root mismatch" lines in a peer's log are a rival answered as a held
+// fork, which is expected.)
 //
-// Must hold: the owner resolves a fork on a branch that replaced a key, and
-// every peer follows (SPEC 15.8 item 1).
+// Must hold: a key the kept branch introduced resolves nothing; a fork-point
+// key resolves the fork and every peer agrees on the head.
 async fn gossip_a_fork(replace: bool) {
     let h = Harness::start_gossiping(&["p1", "p2"], 1)
         .await
@@ -263,7 +260,8 @@ async fn gossip_a_fork(replace: bool) {
     h.proxy.partition("alice-laptop", "p1");
     h.proxy.partition("alice-phone", "p2");
     h.ok(laptop.commit_data(&pr, "laptop branch").await);
-    h.ok(laptop.push(&pr, &["p2"]).await)
+    let laptop_tip = h
+        .ok(laptop.push(&pr, &["p2"]).await)
         .accepted("laptop branch");
     if replace {
         h.ok(phone.rotate_key(&pr).await);
@@ -287,7 +285,18 @@ async fn gossip_a_fork(replace: bool) {
     let v = h.ok(observer.verdict(&pr, &both).await);
     assert_eq!(v.standing, Standing::Error, "two unextended branches");
 
-    let resolved = h.ok(phone.resolve_fork(&pr, &kept).await);
+    let resolved = if replace {
+        h.ok(phone.resolve_fork_refused(&pr, &kept).await);
+        let v = h.ok(observer.verdict(&pr, &both).await);
+        assert_eq!(
+            v.standing,
+            Standing::Error,
+            "a key the kept branch introduced resolves nothing"
+        );
+        h.ok(laptop.resolve_fork(&pr, &laptop_tip).await)
+    } else {
+        h.ok(phone.resolve_fork(&pr, &kept).await)
+    };
     h.eventually(
         "both peers to hold the resolution",
         Duration::from_secs(20),
