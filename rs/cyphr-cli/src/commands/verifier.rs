@@ -30,9 +30,10 @@ use cyphr::revoke::Cutoff;
 use cyphr::{Key, PrincipalGenesis, Tip, TipSource};
 use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
 use cyphr_net::{
-    Anchor, BundleError, ExchangeBundle, GossipTips, HttpConnector, HttpOptions, PatchFailure,
-    PeerAddr, PeerFailure, PeerStanding, PinnedPeer, PullReport, Record, branch_bundles,
-    branch_lines, fetch_resyncs, import_bundle, opener_of, peer_patch, pin, pull_with,
+    Anchor, BundleError, DEFAULT_MAX_LOCATED, ExchangeBundle, GossipTips, HttpConnector,
+    HttpOptions, PatchFailure, PeerAddr, PeerFailure, PeerStanding, PinnedPeer, PullReport, Record,
+    branch_bundles, branch_lines, fetch_resyncs, import_bundle, opener_of, peer_patch, pin,
+    pull_with,
 };
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::BlobStore;
@@ -717,7 +718,7 @@ async fn pull_round(
     // The pull notes each verified revoke in the store at this verifier's
     // clock, where the store refuses a dead key's commits at admission and
     // judges forks by them.
-    let mut tips = GossipTips::new(peers, &store, system_clock);
+    let mut tips = GossipTips::new(peers, &store, system_clock, DEFAULT_MAX_LOCATED);
     let report = pull_with(&mut pulled, peers, &store, &mut tips).await;
     let embedded = tips.into_located();
     let branches = branch_bundles(&pulled, &report, peers, &store).await;

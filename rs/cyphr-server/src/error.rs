@@ -235,6 +235,8 @@ impl AppError {
     ///   surface through the protocol layer, not a genuine protocol violation)
     /// - `Protocol` (any other wrapped [`cyphr::Error`]) → 422 Unprocessable Entity (valid JSON,
     ///   invalid protocol)
+    /// - `Protocol(EmbedUnresolved)` → 503 Service Unavailable (an embedded principal was not
+    ///   reached within the follow's budget; retry)
     /// - `InviteSpent` → 409 Conflict (the token was already spent)
     /// - `DataActionsOff` → 501 Not Implemented (the server is set to take only the chain)
     /// - `ActionTooLarge` → 413 Payload Too Large (a data action over the per-action limit)
@@ -257,6 +259,14 @@ impl AppError {
             EngineError::Protocol(cyphr::Error::Storage(_)) => {
                 tracing::error!(error = %err, "internal engine error");
                 Self::internal("internal storage error")
+            },
+            // A signer an embedded principal may hold that this node's budget
+            // did not reach: no verdict on the commit, nothing recorded, so
+            // the caller tries again (503).
+            EngineError::Protocol(cyphr::Error::EmbedUnresolved) => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                message: err.to_string(),
+                kind: None,
             },
             EngineError::BranchLimit { .. } => Self::conflict(err.to_string()),
             // The operator's death-set ceiling: refusal, never pruning (507).
@@ -324,7 +334,7 @@ impl AppError {
             EngineError::DataActionsOff => Some("data_actions_off"),
             EngineError::ActionTooLarge { .. } => Some("action_too_large"),
             EngineError::Errored { .. } => Some("errored"),
-            EngineError::Protocol(cyphr::Error::Storage(_)) => None,
+            EngineError::Protocol(cyphr::Error::Storage(_) | cyphr::Error::EmbedUnresolved) => None,
             EngineError::Protocol(cyphr::Error::StateMismatch) => Some("state_mismatch"),
             EngineError::Protocol(cyphr::Error::CommitMismatch) => Some("commit_mismatch"),
             EngineError::Protocol(cyphr::Error::CozReuse) => Some("coz_reuse"),

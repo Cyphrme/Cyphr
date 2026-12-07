@@ -55,9 +55,9 @@ use cyphr::principal::system_clock;
 use cyphr::state::TaggedDigest;
 use cyphr_net::gossip::PinError;
 use cyphr_net::{
-    Attested, ChainSource, Connector, GossipTips, HttpConnector, PatchEntry, PeerAddr, PeerHeads,
-    PinnedPeer, Record, branch_bundles, fetch_resyncs, opener_of, peer_heads, peer_patch, pin,
-    pull_with, verified_revokes,
+    Attested, ChainSource, Connector, DEFAULT_MAX_LOCATED, GossipTips, HttpConnector, PatchEntry,
+    PeerAddr, PeerHeads, PinnedPeer, Record, branch_bundles, fetch_resyncs, opener_of, peer_heads,
+    peer_patch, pin, pull_with, verified_revokes,
 };
 use cyphr_storage::engine::{PulledOffer, ResyncOffer};
 use cyphr_storage::index::Indexer as _;
@@ -450,8 +450,9 @@ fn patch_entries(stored: &cyphr_storage::engine::PatchResponse) -> Vec<PatchEntr
 /// Store the chains of the embedded principals a round located, each
 /// verified to have held the PR its embedder commits ([`Anchor::HeldPr`]).
 /// A chain the store refuses is logged and left out: the embedder's commit
-/// that needs it then fails closed, as any commit by an unknown key does.
-async fn store_embedded(state: &Arc<AppState>, located: &[Record]) {
+/// that needs it then fails closed, as any commit by an unknown key does. A
+/// store fault ends the round, as it ends the verifier CLI's.
+async fn store_embedded(state: &Arc<AppState>, located: &[Record]) -> Result<(), RoundError> {
     for record in located {
         let bundles = record.bundles_since(0);
         let Some(opener) = bundles.first().and_then(|first| opener_of(first).ok()) else {
@@ -461,19 +462,21 @@ async fn store_embedded(state: &Arc<AppState>, located: &[Record]) {
             .engine
             .store_located(record.principal_id(), opener, bundles)
             .await;
-        for answer in &answers.commits {
-            match &answer.result {
+        for answer in answers.commits {
+            match answer.result {
                 Ok(_) => {
                     info!(member = %record.principal_id(), "gossip: stored an embedded principal's commit")
                 },
+                Err(err) if err.is_store_fault() => return Err(RoundError::Store(err)),
                 Err(err) => refused(
                     record.principal_id(),
-                    err,
+                    &err,
                     "gossip: embedded commit not stored",
                 ),
             }
         }
     }
+    Ok(())
 }
 
 async fn round_principal(
@@ -503,7 +506,7 @@ async fn round_principal(
     // A commit signed through an embedded principal replays against the tip
     // the round pulls of that principal (SPEC 10.7); what it located is
     // stored beside the embedder, as the verifier CLI stores it.
-    let mut tips = GossipTips::new(&dialled, &store, system_clock);
+    let mut tips = GossipTips::new(&dialled, &store, system_clock, DEFAULT_MAX_LOCATED);
     let report = pull_with(&mut record, &dialled, &store, &mut tips).await;
     let located = tips.into_located();
     for outcome in &report.peers {
@@ -533,7 +536,7 @@ async fn round_principal(
         .collect();
     // The engine admits a commit signed by an embedded principal's key only
     // against the tip it holds of that principal, so those go in first.
-    store_embedded(state, &located).await;
+    store_embedded(state, &located).await?;
     let answers = state
         .engine
         .ingest_pulled(
