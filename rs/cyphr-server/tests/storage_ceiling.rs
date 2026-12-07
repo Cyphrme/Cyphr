@@ -143,3 +143,23 @@ fn the_default_server_holds_the_default_floor() {
     let state = AppState::new(config).expect("state");
     assert_eq!(state.engine.free_space_floor(), Some((0.10, 64)));
 }
+
+/// Claim: the free-space re-read interval an operator sets under `[limits]`
+/// is the one the engine runs on; it is not the engine's default. Turns red
+/// if the server builds its floor from the default interval, or the key
+/// does not reach the config.
+#[test]
+fn the_configured_recheck_interval_reaches_the_engine() {
+    use figment::Figment;
+    use figment::providers::{Format, Serialized, Toml};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config: ServerConfig = Figment::new()
+        .merge(Serialized::defaults(ServerConfig::default()))
+        .merge(Toml::string("[limits]\nfree_space_recheck_writes = 7\n"))
+        .extract()
+        .expect("config");
+    config.data_dir = dir.path().join("data");
+    let state = AppState::new(config).expect("state");
+    assert_eq!(state.engine.free_space_floor(), Some((0.10, 7)));
+}

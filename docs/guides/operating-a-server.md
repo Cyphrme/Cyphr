@@ -180,6 +180,7 @@ max_embed_visits = 256    # visits one embedded-principal resolution may spend; 
 max_embed_located = 16    # embedded principals one gossip round locates and pulls
 count_quota = 1000000
 # max_stored_bytes = 107374182400  # unset: the free-space floor applies
+free_space_recheck_writes = 64  # writes between reads of the disk's free space (default 64)
 header_read_timeout_secs = 10
 request_timeout_secs = 60
 idle_timeout_secs = 120
@@ -1000,9 +1001,11 @@ refused at start.
 
 `[limits] max_stored_bytes` bounds what the blob store may hold. Unset, a
 write is refused once it would leave less than 10% of the filesystem under
-`data_dir` free; free space is re-read every 64 writes, so the store can
-overshoot that line by the blobs 64 writes add, plus the index and log growth
-beside them, which the count does not include. Set, the figure replaces that
+`data_dir` free; free space is re-read every `[limits] free_space_recheck_writes`
+writes (64 unless set; zero is refused at start), so the store can overshoot
+that line by the blobs that many writes add, plus the index and log growth
+beside them, which the count does not include. A shorter interval follows the
+disk more closely at the cost of a filesystem query per interval. Set, the figure replaces that
 floor, so size it to the disk under `data_dir`. The engine counts the
 bytes it finds when it scans the store at start and adds each new blob it
 writes. A write past the ceiling is refused with `507` and kind
