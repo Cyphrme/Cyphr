@@ -60,7 +60,6 @@ fn run(scratch: &Path, name: &str, data: &Path) -> Output {
     cmd.arg("--config").arg(config_in(scratch)).arg(name);
     match name {
         "backup" => cmd.arg(scratch.join("bk0")),
-        "export" => cmd.arg(scratch.join("exported")),
         "unpin" => cmd.arg("http://peer.example"),
         "rotate-key" => cmd
             .arg("--signing-key-path")
@@ -122,10 +121,6 @@ fn every_offline_command_refuses_a_directory_without_a_store() {
             assert!(
                 !scratch.path().join("bk0").exists(),
                 "a backup was written: {context}"
-            );
-            assert!(
-                !scratch.path().join("exported").exists(),
-                "an export was written: {context}"
             );
         }
     }

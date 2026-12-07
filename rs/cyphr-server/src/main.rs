@@ -143,15 +143,6 @@ fn main() -> ExitCode {
         Command::Restore { from, .. } => {
             return run_op(ops::snapshot::restore(&config, &from));
         },
-        Command::Export { out, .. } => {
-            return run_op(async {
-                let count = ops::chains::export(&config, &out).await?;
-                Ok(format!(
-                    "exported {count} principal(s) to {}",
-                    out.display()
-                ))
-            });
-        },
         Command::VerifyAll { .. } => {
             return run_verify_all(&config);
         },

@@ -65,14 +65,6 @@ pub enum Command {
         ops: OpsArgs,
     },
 
-    /// Write every stored principal chain as bundles, one file each.
-    Export {
-        /// Directory to write into.
-        out: PathBuf,
-        #[command(flatten)]
-        ops: OpsArgs,
-    },
-
     /// Replay every stored chain from the blob store; exits non-zero and
     /// names each chain that fails. It rebuilds the index and rewrites the
     /// quarantine set from the replay (both derived, never the record).
@@ -129,7 +121,7 @@ pub enum KeyAction {
 }
 
 /// Arguments shared by the offline operator commands (`backup`, `restore`,
-/// `export`, `verify-all`).
+/// `verify-all`).
 #[derive(Debug, clap::Args)]
 pub struct OpsArgs {
     /// Data directory of the stopped server.
@@ -738,7 +730,6 @@ pub fn resolve_config(cli: &Cli) -> Result<ServerConfig, ConfigError> {
     }
     if let Command::Backup { ref ops, .. }
     | Command::Restore { ref ops, .. }
-    | Command::Export { ref ops, .. }
     | Command::VerifyAll { ref ops } = cli.command
     {
         if let Some(ref data_dir) = ops.data_dir {

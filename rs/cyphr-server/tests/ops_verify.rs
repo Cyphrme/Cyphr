@@ -1,4 +1,4 @@
-//! Export and verify-all: an operator proves the store whole.
+//! verify-all: an operator proves the store whole.
 
 use std::process::Output;
 
@@ -9,38 +9,16 @@ fn stdout(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
-/// Claim: export writes every stored principal chain in a form import
-/// reads back to the same tips, and verify-all passes on a whole store.
-/// Red when: a chain is missing from the export, does not re-admit, or
-/// lands on another tip. End to end: real binary and the admission path.
+/// Claim: verify-all passes on a whole store and counts its principals.
+/// Red when: a whole store fails, or a principal goes uncounted. End to end:
+/// real binary and the admission path.
 #[tokio::test]
-async fn export_round_trips_and_a_whole_store_verifies() {
+async fn a_whole_store_verifies() {
     let dir = tempfile::tempdir().expect("tempdir");
     let data = dir.path().join("data");
     let (_, first, second) = golden_chain().await;
     let (_, alice) = alice_chain().await;
     push_all(&data, vec![first, second, alice]).await;
-
-    let out_dir = dir.path().join("out");
-    let out = server(&data, &["export"], &[out_dir.to_str().expect("utf8")]);
-    assert!(out.status.success(), "{:?}", out);
-    assert!(
-        stdout(&out).contains("exported 2 principal(s)"),
-        "{}",
-        stdout(&out)
-    );
-
-    let fresh = dir.path().join("fresh");
-    {
-        let state = common::app_state(config_at(&fresh)).expect("open fresh store");
-        let read = import(&state, &out_dir).await.expect("import");
-        assert_eq!(read.len(), 2);
-    }
-    assert_eq!(
-        tips(&fresh).await,
-        tips(&data).await,
-        "same tips after import"
-    );
 
     let out = server(&data, &["verify-all"], &[]);
     assert!(out.status.success(), "{} {:?}", stdout(&out), out);

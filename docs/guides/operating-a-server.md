@@ -419,7 +419,7 @@ command below:
 ERROR cyphr_server: server exited with error error=FjallError: Locked
 ```
 
-Five commands work on the data directory of a **stopped** server:
+Four commands work on the data directory of a **stopped** server:
 
 - `cyphr-server backup <dest>` copies `record/` to a directory that does not
   exist yet. It leaves `index/` behind, since that is derived, and it never
@@ -432,15 +432,13 @@ Five commands work on the data directory of a **stopped** server:
   `record.pre-restore`. Keys the replaced store had recorded as revoked
   stay revoked: their death records are carried into the restored store (see
   "The key death-set" below), and the report names them.
-- `cyphr-server export <out>` writes every stored chain into the directory
-  `<out>`, one file per principal.
 - `cyphr-server verify-all` replays every stored chain from the blob store,
   exits non-zero and names each chain that fails, and rebuilds the index
   from the replay.
 - `cyphr-server unpin <url>` forgets the pin of a gossip peer; see "Peers are
   pinned on first use" below.
 
-`backup`, `export`, `verify-all` and `unpin` refuse a `--data-dir` that holds
+`backup`, `verify-all` and `unpin` refuse a `--data-dir` that holds
 no `record/`, naming the path, and create nothing, so a mistyped path is an
 error, not an empty store. `restore` is the one command that creates `record/`:
 restoring onto a fresh machine is its purpose.
@@ -1311,7 +1309,7 @@ server.
 - **No online key rotation.** `rotate-key` (see "Rotating the signing key") works on a stopped server; there is no endpoint or signal that rotates a running one.
 - **No access log by default** (see above to turn one on); counters are `GET /metrics`.
 - **No group commit.** Every accepted commit pays its own disk flush (see "Durability"), so a busy server's push rate is bounded by the flush latency of its disk.
-- **No online backup.** `backup`, `restore`, `export` and `verify-all` need the server stopped; a running server holds the store's lock. A consistent backup means stopping the server.
+- **No online backup.** `backup`, `restore` and `verify-all` need the server stopped; a running server holds the store's lock. A consistent backup means stopping the server.
 - **No token revocation and no invite expiry.** A leaked invite token is live until spent; a leaked bearer token is live until it expires, 15 minutes later.
 - **No `Retry-After` on a `429`,** and no indication of which bucket refused, so a well-behaved client cannot back off intelligently.
 - **No admission or limits configuration outside a TOML file.** Environment-only deployments cannot set them.
