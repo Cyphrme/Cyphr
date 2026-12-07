@@ -30,8 +30,8 @@ use cyphr::revoke::Cutoff;
 use cyphr::{Key, PrincipalGenesis, Tip, TipSource};
 use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
 use cyphr_net::{
-    Anchor, BundleError, DEFAULT_MAX_LOCATED, ExchangeBundle, GossipTips, HttpConnector,
-    HttpOptions, PatchFailure, PeerAddr, PeerFailure, PeerStanding, PinnedPeer, PullReport, Record,
+    Anchor, BundleError, ExchangeBundle, FollowLimits, GossipTips, HttpConnector, HttpOptions,
+    PatchFailure, PeerAddr, PeerFailure, PeerStanding, PinnedPeer, PullReport, Record,
     branch_bundles, branch_lines, fetch_resyncs, import_bundle, opener_of, peer_patch, pin,
     pull_with,
 };
@@ -210,6 +210,8 @@ pub struct Inputs<'a> {
     pub choices: Option<&'a std::path::Path>,
     /// `--freshness-secs`.
     pub freshness: Option<u64>,
+    /// `--max-embed-visits` and `--max-embed-located`.
+    pub embed: crate::EmbedFlags,
 }
 
 fn emit(cli: &Cli, value: &Value, table: impl FnOnce()) -> crate::Result<()> {
@@ -229,6 +231,8 @@ struct Round<'a> {
     anchor_value: String,
     anchor_source: &'static str,
     freshness: u64,
+    /// What following the embedded principals may spend.
+    limits: FollowLimits,
 }
 
 /// The key a keystore entry holds, with its thumbprint computed from the
@@ -317,6 +321,7 @@ impl<'a> Round<'a> {
             anchor_value,
             anchor_source,
             freshness,
+            limits: FollowLimits::default(),
         })
     }
 
@@ -718,7 +723,7 @@ async fn pull_round(
     // The pull notes each verified revoke in the store at this verifier's
     // clock, where the store refuses a dead key's commits at admission and
     // judges forks by them.
-    let mut tips = GossipTips::new(peers, &store, system_clock, DEFAULT_MAX_LOCATED);
+    let mut tips = GossipTips::new(peers, &store, system_clock, round.limits);
     let report = pull_with(&mut pulled, peers, &store, &mut tips).await;
     let embedded = tips.into_located();
     let branches = branch_bundles(&pulled, &report, peers, &store).await;
@@ -1193,6 +1198,14 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
         .iter()
         .map(|(peer, connector)| PinnedPeer { peer, connector })
         .collect();
+    let defaults = FollowLimits::default();
+    let limits = FollowLimits {
+        max_located: inputs
+            .embed
+            .max_embed_located
+            .unwrap_or(defaults.max_located),
+        budget: inputs.embed.max_embed_visits.unwrap_or(defaults.budget),
+    };
     let round = match Round::open(
         cli,
         Arc::clone(&store),
@@ -1216,6 +1229,7 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
         },
         other => other?,
     };
+    let round = Round { limits, ..round };
     block_on(pull_round(&round, &peers, &prefailed))?
 }
 

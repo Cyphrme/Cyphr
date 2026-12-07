@@ -176,6 +176,8 @@ tokens_path = "/var/lib/cyphr/invites.txt"
 [limits]
 max_body_bytes = 2097152
 max_action_bytes = 65536  # per-action size cap (64 KiB); 0 is refused at load
+max_embed_visits = 256    # visits one embedded-principal resolution may spend; past it a push is 503
+max_embed_located = 16    # embedded principals one gossip round locates and pulls
 count_quota = 1000000
 # max_stored_bytes = 107374182400  # unset: the free-space floor applies
 header_read_timeout_secs = 10

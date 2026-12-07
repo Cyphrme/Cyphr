@@ -238,6 +238,20 @@ impl Exit {
     }
 }
 
+/// What following the embedded principals of a principal may cost, a
+/// verifier's own policy (SPEC 10: services may limit depth).
+#[derive(clap::Args, Debug, Clone, Copy, Default)]
+pub struct EmbedFlags {
+    /// Visits one resolution of an embedded principal may spend (default
+    /// 256); a member past it is unresolved, never taken as unknown
+    #[arg(long)]
+    pub max_embed_visits: Option<usize>,
+
+    /// Embedded principals one round locates and pulls (default 16)
+    #[arg(long)]
+    pub max_embed_located: Option<usize>,
+}
+
 /// Cyphr identity protocol CLI.
 #[derive(Parser)]
 #[command(name = "cyphr", version, about, long_about = None)]
@@ -505,6 +519,10 @@ pub enum Commands {
         /// View age beyond which the answer reports the view as stale
         #[arg(long)]
         freshness_secs: Option<u64>,
+
+        /// What following embedded principals may cost
+        #[command(flatten)]
+        embed: EmbedFlags,
     },
 
     /// Run `verify` on a timer, printing each round's verdict
@@ -528,6 +546,10 @@ pub enum Commands {
         /// View age beyond which the answer reports the view as stale
         #[arg(long)]
         freshness_secs: Option<u64>,
+
+        /// What following embedded principals may cost
+        #[command(flatten)]
+        embed: EmbedFlags,
 
         /// Seconds between rounds
         #[arg(long, default_value_t = 30)]
@@ -560,6 +582,10 @@ pub enum Commands {
         /// View age beyond which the answer reports the view as stale
         #[arg(long)]
         freshness_secs: Option<u64>,
+
+        /// What following embedded principals may cost
+        #[command(flatten)]
+        embed: EmbedFlags,
     },
 
     /// Forget the pin of a peer, so the next run pins it anew

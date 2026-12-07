@@ -123,6 +123,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             anchor,
             choices,
             freshness_secs,
+            embed,
         } => verifier::verify(
             &cli,
             &Inputs {
@@ -131,6 +132,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
                 anchor: anchor.as_deref(),
                 choices: choices.as_deref(),
                 freshness: *freshness_secs,
+                embed: *embed,
             },
         ),
         Commands::Watch {
@@ -139,6 +141,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             anchor,
             choices,
             freshness_secs,
+            embed,
             interval_secs,
             rounds,
         } => clean(verifier::watch(
@@ -149,6 +152,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
                 anchor: anchor.as_deref(),
                 choices: choices.as_deref(),
                 freshness: *freshness_secs,
+                embed: *embed,
             },
             *interval_secs,
             *rounds,
@@ -159,6 +163,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             anchor,
             choices,
             freshness_secs,
+            embed,
         } => verifier::audit(
             &cli,
             &Inputs {
@@ -167,6 +172,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
                 anchor: anchor.as_deref(),
                 choices: choices.as_deref(),
                 freshness: *freshness_secs,
+                embed: *embed,
             },
         ),
         Commands::Unpin { peer } => clean(verifier::unpin(&cli, peer)),

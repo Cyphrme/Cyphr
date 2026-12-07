@@ -55,7 +55,7 @@ use cyphr::principal::system_clock;
 use cyphr::state::TaggedDigest;
 use cyphr_net::gossip::PinError;
 use cyphr_net::{
-    Attested, ChainSource, Connector, DEFAULT_MAX_LOCATED, GossipTips, HttpConnector, PatchEntry,
+    Attested, ChainSource, Connector, FollowLimits, GossipTips, HttpConnector, PatchEntry,
     PeerAddr, PeerHeads, PinnedPeer, Record, branch_bundles, fetch_resyncs, opener_of, peer_heads,
     peer_patch, pin, pull_with, verified_revokes,
 };
@@ -479,6 +479,16 @@ async fn store_embedded(state: &Arc<AppState>, located: &[Record]) -> Result<(),
     Ok(())
 }
 
+/// What a round may spend following the embedded principals of a principal,
+/// from `[limits]`.
+fn follow_limits(limits: &crate::config::LimitsConfig) -> FollowLimits {
+    let as_usize = |n: std::num::NonZeroU64| usize::try_from(n.get()).unwrap_or(usize::MAX);
+    FollowLimits {
+        max_located: as_usize(limits.max_embed_located),
+        budget: as_usize(limits.max_embed_visits),
+    }
+}
+
 async fn round_principal(
     state: &Arc<AppState>,
     pinned: &[Pinned<'_>],
@@ -506,7 +516,12 @@ async fn round_principal(
     // A commit signed through an embedded principal replays against the tip
     // the round pulls of that principal (SPEC 10.7); what it located is
     // stored beside the embedder, as the verifier CLI stores it.
-    let mut tips = GossipTips::new(&dialled, &store, system_clock, DEFAULT_MAX_LOCATED);
+    let mut tips = GossipTips::new(
+        &dialled,
+        &store,
+        system_clock,
+        follow_limits(&state.config.limits),
+    );
     let report = pull_with(&mut record, &dialled, &store, &mut tips).await;
     let located = tips.into_located();
     for outcome in &report.peers {

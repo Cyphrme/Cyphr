@@ -360,6 +360,16 @@ mod tests {
         assert_eq!(mapped.kind, Some("invite_spent"));
     }
 
+    /// Backs the retry contract: a signer an embedded principal the budget
+    /// did not reach may hold is a 503 with no kind, never the 422 of an
+    /// unknown key.
+    #[test]
+    fn an_unresolved_member_maps_to_service_unavailable() {
+        let mapped = AppError::engine(EngineError::Protocol(cyphr::Error::EmbedUnresolved));
+        assert_eq!(mapped.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(mapped.kind, None);
+    }
+
     /// Backs: a data action over the per-action limit is a 413 of kind
     /// `action_too_large`, not the 500 catch-all.
     #[test]
