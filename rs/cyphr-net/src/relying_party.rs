@@ -374,7 +374,10 @@ impl<S: VerifierStore> RelyingParty<S> {
     /// chain just replayed, before any login is judged: the relying party's
     /// own fields are a cache of it. A store that cannot be read or written
     /// leaves the view as old as it was.
-    pub async fn refresh<C: Connector>(&mut self, peers: &[PinnedPeer<'_, C>]) -> PullReport {
+    pub async fn refresh<C: Connector + Sync>(&mut self, peers: &[PinnedPeer<'_, C>]) -> PullReport
+    where
+        S: Sync,
+    {
         let report = pull(&mut self.record, peers, &self.pins).await;
         let answered = report
             .peers
@@ -401,8 +404,7 @@ impl<S: VerifierStore> RelyingParty<S> {
             // before it is judged, so junk cannot crowd out a proof that
             // decides.
             let (stored, mut offered) = split_stored(stored);
-            let stored_pairs: std::collections::BTreeSet<cyphr::fork::Asserted> =
-                offered.iter().filter_map(identity_of).collect();
+            let in_store = offered.clone();
             offered.extend(self.unplaced.iter().cloned());
             for peer in peers {
                 if let Ok(found) =
@@ -418,20 +420,7 @@ impl<S: VerifierStore> RelyingParty<S> {
             let kept = crate::gossip::reload(&self.record, &stored).await;
             self.unproved = kept.refused > 0;
             for line in kept.lines.into_iter().chain(crate::branch_lines(&report)) {
-                let known = self
-                    .lines
-                    .iter()
-                    .any(|l| l.height == line.height && l.bundles.first() == line.bundles.first());
-                if known {
-                    continue;
-                }
-                if self.lines.len() < BRANCH_COMMIT_LIMIT {
-                    self.lines.push(line);
-                } else {
-                    // A line this relying party cannot keep may be the one a
-                    // proof is signed on.
-                    self.overflowed = true;
-                }
+                self.keep_line(line);
             }
             let reloaded: std::collections::BTreeSet<String> =
                 kept.branches.iter().map(|h| h.id.clone()).collect();
@@ -475,8 +464,24 @@ impl<S: VerifierStore> RelyingParty<S> {
             else {
                 return report;
             };
+            // Only a proof judged now holds its `(root, signer)`: a stored
+            // one that is refuted, or no longer offered, must not keep the
+            // slot of the proof that decides.
+            let kept_pairs: std::collections::BTreeSet<cyphr::fork::Asserted> = judged
+                .proofs
+                .iter()
+                .filter(|(_, pop)| in_store.contains(pop))
+                .map(|(pair, _)| pair.clone())
+                .chain(
+                    judged
+                        .unplaced
+                        .iter()
+                        .filter(|pop| in_store.contains(pop))
+                        .filter_map(identity_of),
+                )
+                .collect();
             let Ok((speaking, unplaced)) = self
-                .keep_proofs_in_store(&pg, judged, stored_pairs, marked)
+                .keep_proofs_in_store(&pg, judged, kept_pairs, marked)
                 .await
             else {
                 return report;
@@ -492,6 +497,30 @@ impl<S: VerifierStore> RelyingParty<S> {
             self.unplaced = undecided(unplaced, &self.asserted, &known);
         }
         report
+    }
+
+    /// Hold `line` as a retained rival branch: the same branch when a line
+    /// already held starts with its bundles, one that line extends when it
+    /// goes further (a rival first seen alone, later with its extension,
+    /// would otherwise leave the extension on no line a proof could be
+    /// checked on), else another branch, within [`BRANCH_COMMIT_LIMIT`].
+    fn keep_line(&mut self, line: crate::BranchLine) {
+        let same_branch = |held: &crate::BranchLine| {
+            held.height == line.height
+                && (held.bundles.starts_with(&line.bundles)
+                    || line.bundles.starts_with(&held.bundles))
+        };
+        if let Some(held) = self.lines.iter_mut().find(|held| same_branch(held)) {
+            if line.bundles.len() > held.bundles.len() {
+                *held = line;
+            }
+        } else if self.lines.len() < BRANCH_COMMIT_LIMIT {
+            self.lines.push(line);
+        } else {
+            // A line this relying party cannot keep may be the one a proof
+            // is signed on.
+            self.overflowed = true;
+        }
     }
 
     /// Keep the proofs that bear on a fork, each by its `(root, signer)`:
@@ -534,11 +563,23 @@ impl<S: VerifierStore> RelyingParty<S> {
                 dropped = true;
             }
         }
-        let mut unplaced = Vec::new();
+        // One unplaced proof per pair is all a holder can act on: it is
+        // judged again once its line is at hand, and a second one for the
+        // same pair would only be judged again with it.
+        let mut unplaced: Vec<serde_json::Value> = Vec::new();
+        let mut seen: std::collections::BTreeSet<cyphr::fork::Asserted> =
+            std::collections::BTreeSet::new();
         for pop in judged.unplaced {
             let Some(pair) = identity_of(&pop) else {
                 continue;
             };
+            if !seen.insert(pair.clone()) {
+                continue;
+            }
+            if unplaced.len() >= PROOFS_KEPT {
+                dropped = true;
+                continue;
+            }
             if self.keep_proof(pg, &pair, &pop, &mut kept).await? {
                 unplaced.push(pop);
             } else {

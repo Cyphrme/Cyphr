@@ -128,6 +128,13 @@ pub enum Error {
     #[error("embedded principal in error: authorization through it refused")]
     EmbeddedErrored,
 
+    /// The signer may be a key of an embedded principal the follow's
+    /// budget did not reach (SPEC §10.7: references trigger tip retrieval).
+    /// Not a verdict on the key: a verifier retries with more budget, and
+    /// nothing records it.
+    #[error("an embedded principal was not reached: try again")]
+    EmbedUnresolved,
+
     /// A transaction's cozies do not all carry one identical `typ`
     /// (SPEC §4.1).
     #[error("transaction cozies do not share one typ")]
@@ -269,6 +276,7 @@ impl Error {
             Self::NotFrozen => "NotFrozen",
             Self::Frozen => "Frozen",
             Self::EmbeddedErrored => "EmbeddedErrored",
+            Self::EmbedUnresolved => "EmbedUnresolved",
             Self::MixedTransactionTyp => "MixedTransactionTyp",
             Self::LoneGroupedTransaction => "LoneGroupedTransaction",
             Self::UnsupportedAlgorithm(..) => "UnsupportedAlgorithm",

@@ -412,6 +412,16 @@ pub struct LimitsConfig {
     /// push carrying a larger one is refused whole. Defaults to 64 KiB.
     pub max_action_bytes: NonZeroU64,
 
+    /// The visits one resolution of an embedded principal may spend, at an
+    /// admission and in a gossip round (SPEC 10: services may limit depth).
+    /// A member past it is unresolved, which a push is answered as a retry
+    /// (`503`), never as an unknown key. Defaults to 256.
+    pub max_embed_visits: NonZeroU64,
+
+    /// The most embedded principals one gossip round locates and pulls, the
+    /// peers' answer to where each is. Defaults to 16.
+    pub max_embed_located: NonZeroU64,
+
     /// The most bytes the blob store may hold, as the engine counts them.
     /// A write that would pass it is refused `507` and nothing of it is
     /// stored; reads, and the revoke of a held key, still work. Unset by
@@ -506,6 +516,8 @@ impl Default for LimitsConfig {
             revoke: writes,
             max_dead_keys: NonZeroU64::new(1_000_000).expect(NONZERO),
             max_action_bytes: NonZeroU64::new(64 * 1024).expect(NONZERO),
+            max_embed_visits: NonZeroU64::new(256).expect(NONZERO),
+            max_embed_located: NonZeroU64::new(16).expect(NONZERO),
             max_stored_bytes: None,
             header_read_timeout_secs: NonZeroU64::new(10).expect(NONZERO),
             request_timeout_secs: NonZeroU64::new(60).expect(NONZERO),

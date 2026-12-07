@@ -407,7 +407,7 @@ fn kp_of(alg: coz::Alg) -> Kp {
 /// the same PG is kept as the member.
 /// End-to-end scenario: yes.
 #[tokio::test]
-async fn a_pg_member_in_another_variant_is_never_located() {
+async fn a_pg_member_in_another_variant_keeps_no_chain() {
     let (alice, dave) = (kp(), kp());
     let bob = kp_of(coz::Alg::Ed25519);
     let carol = kp_of(coz::Alg::ES256);

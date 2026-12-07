@@ -174,6 +174,17 @@ pub struct PeerIntent {
     /// signed by a key of the peer.
     #[serde(default)]
     pub embedded: bool,
+    /// An embedded principal of this peer (`[test.peer.peer]`), generated
+    /// before it and pinned on it, so a key of it signs for the test
+    /// principal through this peer (SPEC 10.3 is transitive). A commit of
+    /// this peer names it `id = "peer:<n>"`.
+    #[serde(default)]
+    pub peer: Option<Box<PeerIntent>>,
+    /// This peer embeds the test principal itself, closing a cycle: a
+    /// commit of it names the test principal's PR after its n-th commit
+    /// `id = "root:<n>"`, and the verifier pins the principal to it.
+    #[serde(default)]
+    pub embeds_root: bool,
 }
 
 /// Override fields for error tests.

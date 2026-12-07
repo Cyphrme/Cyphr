@@ -353,17 +353,30 @@ pub async fn pull_a(peers: &[Peer], a_pg: &PrincipalGenesis, alice: &Kp) -> (Rec
 }
 
 /// [`pull_a`], through a [`GossipTips`] kept so the records it located can
-/// be read: the member's tagged digest with the record its pulls filled.
+/// be read: the records of the members it located, each as its pulls
+/// filled it (empty of a chain when the pulls found none).
 pub async fn pull_a_located(
     peers: &[Peer],
     a_pg: &PrincipalGenesis,
     alice: &Kp,
 ) -> (Record, PullReport, Vec<Record>) {
+    pull_a_within(peers, a_pg, alice, cyphr::DEFAULT_BUDGET).await
+}
+
+/// [`pull_a_located`] with the pull allowed only `budget` visits.
+pub async fn pull_a_within(
+    peers: &[Peer],
+    a_pg: &PrincipalGenesis,
+    alice: &Kp,
+    budget: usize,
+) -> (Record, PullReport, Vec<Record>) {
     let pins = MemPins::default();
     let rigs = rigs(peers, &pins).await;
     let pinned: Vec<_> = rigs.iter().map(Rig::as_peer).collect();
-    let mut record = Record::new(a_pg, Anchor::GenesisKey(alice.domain_key(T0))).with_clock(clock);
-    let mut tips = GossipTips::new(&pinned, &pins, clock);
+    let mut record = Record::new(a_pg, Anchor::GenesisKey(alice.domain_key(T0)))
+        .with_clock(clock)
+        .with_follow_budget(budget);
+    let mut tips = GossipTips::new(&pinned, &pins, clock, cyphr_net::DEFAULT_MAX_LOCATED);
     let report = pull_with(&mut record, &pinned, &pins, &mut tips).await;
     (record, report, tips.into_located())
 }

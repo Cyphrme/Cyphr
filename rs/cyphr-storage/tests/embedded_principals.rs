@@ -738,14 +738,14 @@ async fn embedding_created_and_used_in_one_bundle_is_an_unknown_key() {
         (pay, sig, czd)
     };
     let mut scope = a.state.begin_commit();
-    let (p, s, c) = pay(&alice, "AT/KT/nonce/create", &b_pr, T0 + 1);
+    let (p, s, c) = pay(&alice, "AT/KT/nonce/create", &b_pr, T0 + 20);
     scope.verify_and_apply(&p, &s, c, None).expect("embed");
-    let (p, s, c) = pay(&carol, "key/create", &dave.tmb.to_b64(), T0 + 1);
+    let (p, s, c) = pay(&carol, "key/create", &dave.tmb.to_b64(), T0 + 20);
     scope
-        .verify_and_apply(&p, &s, c, Some(dave.key(T0 + 1)))
+        .verify_and_apply(&p, &s, c, Some(dave.key(T0 + 20)))
         .expect("carol signs in the same commit");
     scope
-        .finalize_with_software(&alice.signer(), T0 + 1, "cyphr.me")
+        .finalize_with_software(&alice.signer(), T0 + 20, "cyphr.me")
         .await
         .expect("finalize");
     let bundle = test_fixtures::bundle::last_commit_bundle(&a.state).expect("bundle");
@@ -792,8 +792,10 @@ async fn embedded_principal_with_no_commits_is_opaque() {
 
 /// Stated limit (SPEC 10.6): a principal embedding its own PR follows
 /// nothing and authorizes nothing. A creates `carol`, embeds its own PR
-/// from that state, then removes carol; a commit by carol built against the
-/// earlier state is refused (`UnknownKey`), not authorized by A's past.
+/// from that state, then removes carol; a commit carol signs by hand is
+/// refused by the engine (`UnknownKey`), not authorized by A's past, and the
+/// builder, which cuts the walk at the point of cycle (SPEC 10.3), refuses
+/// it too.
 /// Turns red if the engine follows A as its own embedded principal.
 #[tokio::test]
 async fn self_embedding_authorizes_nothing() {
@@ -820,7 +822,8 @@ async fn self_embedding_authorizes_nothing() {
     built
         .reveal_embedded(&own_pr, Tracking::Pin(Box::new(Tip::new(&past, T0 + 100))))
         .expect("reveal");
-    let by_carol = commit_on(
+    // The builder cuts the walk at the point of cycle, so it refuses too.
+    let built_by_carol = commit_on(
         &mut built,
         &carol,
         "key/create",
@@ -828,8 +831,51 @@ async fn self_embedding_authorizes_nothing() {
         Some(&dave),
         T0 + 4,
     )
-    .await
-    .expect("built against A's own past");
+    .await;
+    assert!(
+        matches!(built_by_carol, Err(cyphr::Error::UnknownKey)),
+        "{built_by_carol:?}"
+    );
+
+    // An attacker does not use the builder: carol signs the commit by hand.
+    // The key/create is signed by carol (a key A once held, so its signature
+    // verifies); the engine must refuse it at the signer, whatever arrow the
+    // commit/create states.
+    let sign = |typ: &str, body: serde_json::Value| -> Vec<u8> {
+        let alg = carol.kp.alg.name();
+        let mut pay = serde_json::json!({
+            "alg": alg, "now": T0 + 4, "tmb": carol.tmb.to_b64(),
+            "typ": format!("cyphr.me/cyphr/{typ}"),
+        });
+        pay.as_object_mut()
+            .expect("object")
+            .extend(body.as_object().expect("object").clone());
+        pay.as_object_mut().expect("object").sort_keys();
+        let pay = serde_json::to_vec(&pay).expect("pay");
+        let (sig, _) =
+            coz::sign_json(&pay, alg, &carol.kp.prv_bytes, &carol.kp.pub_bytes).expect("sign");
+        let sig =
+            <coz::base64ct::Base64UrlUnpadded as coz::base64ct::Encoding>::encode_string(&sig);
+        format!(
+            r#"{{"pay":{},"sig":"{sig}"}}"#,
+            String::from_utf8(pay).expect("utf8")
+        )
+        .into_bytes()
+    };
+    let by_carol = WireBundle {
+        actions: Vec::new(),
+        txs: vec![
+            vec![sign(
+                "key/create",
+                serde_json::json!({"id": dave.tmb.to_b64()}),
+            )],
+            vec![sign(
+                "commit/create",
+                serde_json::json!({"arrow": a.state.pr_tagged().expect("pr")}),
+            )],
+        ],
+        keys: vec![cyphr::replay::KeyEntry::of(&dave.key(T0 + 4))],
+    };
 
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     a.push_all(&engine).await;
@@ -1306,4 +1352,445 @@ async fn an_unsigned_push_to_an_embedding_principal_replays_nothing_twice() {
         [0, 0],
         "commits replayed by the second and third push: {replayed:?}"
     );
+}
+
+// ---- transitive embedding: A embeds B embeds C (SPEC 10.3) ----
+
+/// C: `eve`'s genesis, then a commit creating `dan`. Returns the PR C held
+/// after its genesis, the form B embeds.
+async fn c_with_dan(eve: &Kp, dan: &Kp) -> (Line, String) {
+    let mut c = Line::new(eve).await;
+    let pr = c.state.pr_tagged().expect("pr");
+    c.commit(eve, "key/create", &dan.tmb.to_b64(), Some(dan), T0 + 10)
+        .await
+        .expect("C creates dan");
+    (c, pr)
+}
+
+/// B: `bob`'s genesis, then a commit embedding C. Returns B's genesis PR,
+/// the form A embeds, and B's state follows C as pinned.
+async fn b_embedding(bob: &Kp, c_pr: &str, c: &Principal) -> (Line, String) {
+    let mut b = Line::new(bob).await;
+    let pr = b.state.pr_tagged().expect("pr");
+    b.commit(bob, "AT/KT/nonce/create", c_pr, None, T0 + 11)
+        .await
+        .expect("B embeds C");
+    b.state
+        .reveal_embedded(c_pr, Tracking::Pin(Box::new(Tip::new(c, T0 + 100))))
+        .expect("reveal C");
+    (b, pr)
+}
+
+/// A stand-in for B that holds `dan` directly: same genesis, hence the
+/// same genesis PR, so A can embed that PR and build a commit by `dan`
+/// locally. Never pushed.
+async fn b_holding(bob: &Kp, dan: &Kp) -> Line {
+    let mut b = Line::new(bob).await;
+    b.commit(bob, "key/create", &dan.tmb.to_b64(), Some(dan), T0 + 11)
+        .await
+        .expect("stand-in holds dan");
+    b
+}
+
+struct Rig {
+    eve: Kp,
+    dan: Kp,
+    c: Line,
+    b: Line,
+    a: Line,
+}
+
+/// A (embeds B), B (embeds C), C (holds `dan`), and A's first commit by
+/// `dan` built locally; nothing pushed.
+async fn rig() -> Rig {
+    let (alice, bob, eve, dan, erin) = (kp(), kp(), kp(), kp(), kp());
+    let (c, c_pr) = c_with_dan(&eve, &dan).await;
+    let (b, b_pr) = b_embedding(&bob, &c_pr, &c.state).await;
+    let stand_in = b_holding(&bob, &dan).await;
+    let mut a = a_embedding(&alice, &b_pr, &stand_in.state).await;
+    a.commit(&dan, "key/create", &erin.tmb.to_b64(), Some(&erin), T0 + 20)
+        .await
+        .expect("dan signs for A against the stand-in");
+    Rig { eve, dan, c, b, a }
+}
+
+fn assert_pushed(pushed: &Result<(), EngineError>, what: &str) {
+    assert!(pushed.is_ok(), "{what}: {pushed:?}");
+}
+
+/// Claim (SPEC 10.3, 10.5, 10.7, I1): a push through C to B to A is
+/// admitted, A loads with it, and a rebuild from blobs alone replays it to
+/// the same roots with nothing quarantined.
+///
+/// Turns red because the engine pins one hop: `dan` is no key of B's held
+/// state, so the push is refused as an unknown key. A rebuild that loses a
+/// hop of the recorded path fails the last assertions.
+#[tokio::test]
+async fn a_push_through_two_hops_is_admitted_and_survives_a_rebuild() {
+    let r = rig().await;
+    let blobs = MemoryBlobStore::new();
+    let engine = StorageEngine::new(blobs.clone(), MemoryIndexer::new());
+    r.c.push_all(&engine).await;
+    r.b.push_all(&engine).await;
+    for bundle in &r.a.bundles[..2] {
+        r.a.push(&engine, bundle).await.expect("A's own commits");
+    }
+    let pushed = r.a.push(&engine, &r.a.bundles[2]).await;
+    assert_pushed(&pushed, "dan signs for A through B and C");
+
+    let before = r.a.roots(&engine).await;
+    let loaded = engine
+        .load_principal(&r.a.id, r.a.genesis.clone())
+        .await
+        .expect("A loads");
+    assert_eq!(
+        loaded.pr_tagged().expect("pr"),
+        r.a.state.pr_tagged().expect("pr"),
+        "the engine's A is the local A"
+    );
+    let restarted = restart(&blobs).await;
+    assert_eq!(r.a.roots(&restarted).await, before, "rebuild equals live");
+}
+
+/// Claim (SPEC 10.7): a member is followed at its current tip at every
+/// depth. `dan` signs for A through B and C, C then deletes `dan`, and a
+/// new commit by `dan` is refused though B's own record of C still holds
+/// him. Control: the first commit by `dan` was admitted.
+///
+/// Turns red at the control: the engine admits no key of C.
+#[tokio::test]
+async fn a_key_c_removed_is_refused_through_b() {
+    let mut r = rig().await;
+    let frank = kp();
+    r.a.commit(
+        &r.dan,
+        "key/create",
+        &frank.tmb.to_b64(),
+        Some(&frank),
+        T0 + 40,
+    )
+    .await
+    .expect("a second commit by dan, built before the removal");
+
+    let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
+    r.c.push_all(&engine).await;
+    r.b.push_all(&engine).await;
+    for bundle in &r.a.bundles[..3] {
+        let pushed = r.a.push(&engine, bundle).await;
+        assert_pushed(&pushed, "control: dan signs while C holds him");
+    }
+    let before = r.a.roots(&engine).await;
+    let removal =
+        r.c.commit(&r.eve, "key/delete", &r.dan.tmb.to_b64(), None, T0 + 30)
+            .await
+            .expect("C removes dan");
+    r.c.push(&engine, &removal).await.expect("C takes it");
+
+    let refused = r.a.push(&engine, &r.a.bundles[3]).await;
+    assert!(
+        matches!(
+            refused,
+            Err(EngineError::Protocol(
+                cyphr::Error::UnknownKey | cyphr::Error::KeyRevoked
+            ))
+        ),
+        "a removed key of C through B: {refused:?}"
+    );
+    assert_eq!(r.a.roots(&engine).await, before, "nothing of it is stored");
+}
+
+/// Claim (SPEC 11.1, 10.5): with C in Error a push through B and C is
+/// refused as `EmbeddedErrored`, and what A already holds still loads.
+/// Control: the first commit by `dan` was admitted.
+///
+/// Turns red at the control, as above.
+#[tokio::test]
+async fn a_forked_c_makes_the_authorization_errored_and_a_still_loads() {
+    let mut r = rig().await;
+    let frank = kp();
+    r.a.commit(
+        &r.dan,
+        "key/create",
+        &frank.tmb.to_b64(),
+        Some(&frank),
+        T0 + 40,
+    )
+    .await
+    .expect("a second commit by dan");
+
+    let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
+    r.c.push_all(&engine).await;
+    r.b.push_all(&engine).await;
+    for bundle in &r.a.bundles[..3] {
+        let pushed = r.a.push(&engine, bundle).await;
+        assert_pushed(&pushed, "control: dan signs while C is whole");
+    }
+    let before = r.a.roots(&engine).await;
+
+    let (x, y) = (kp(), kp());
+    let mut one = r.c.state.fork().await.expect("fork");
+    let first = commit_on(
+        &mut one,
+        &r.eve,
+        "key/create",
+        &x.tmb.to_b64(),
+        Some(&x),
+        T0 + 31,
+    )
+    .await
+    .expect("rival one");
+    let mut two = r.c.state.fork().await.expect("fork");
+    let second = commit_on(
+        &mut two,
+        &r.eve,
+        "key/create",
+        &y.tmb.to_b64(),
+        Some(&y),
+        T0 + 32,
+    )
+    .await
+    .expect("rival two");
+    r.c.push(&engine, &first)
+        .await
+        .expect("one rival extends C");
+    let _ = r.c.push(&engine, &second).await;
+    assert!(in_error(&engine, &r.c.id).await, "C is in Error");
+
+    let refused = r.a.push(&engine, &r.a.bundles[3]).await;
+    assert!(
+        matches!(
+            refused,
+            Err(EngineError::Protocol(cyphr::Error::EmbeddedErrored))
+        ),
+        "a push through an errored C: {refused:?}"
+    );
+    assert_eq!(r.a.roots(&engine).await, before, "A's held history loads");
+}
+
+/// Claim (SPEC 10.3 "stops recursion at the point of cycle"): a
+/// three-cycle A, B, C, A is admitted whole, both commits that close the
+/// loop included; `dan` of C signs for A through it; and the cycle
+/// survives a restart and a rebuild unchanged.
+///
+/// Turns red at `dan`'s push: the engine resolves one hop.
+#[tokio::test]
+async fn a_three_cycle_is_admitted_and_survives_a_rebuild() {
+    let (alice, bob, eve, dan, erin) = (kp(), kp(), kp(), kp(), kp());
+    let mut c = Line::new(&eve).await;
+    let c_pr = c.state.pr_tagged().expect("pr");
+    let (b, b_pr) = b_embedding(&bob, &c_pr, &c.state).await;
+    let stand_in = b_holding(&bob, &dan).await;
+    let mut a = a_embedding(&alice, &b_pr, &stand_in.state).await;
+    let a_pr = a.state.pr_tagged().expect("pr");
+    c.commit(&eve, "key/create", &dan.tmb.to_b64(), Some(&dan), T0 + 12)
+        .await
+        .expect("C creates dan");
+    c.commit(&eve, "AT/KT/nonce/create", &a_pr, None, T0 + 13)
+        .await
+        .expect("C embeds A, closing the loop");
+    a.commit(&dan, "key/create", &erin.tmb.to_b64(), Some(&erin), T0 + 20)
+        .await
+        .expect("dan signs for A against the stand-in");
+
+    let blobs = MemoryBlobStore::new();
+    let engine = StorageEngine::new(blobs.clone(), MemoryIndexer::new());
+    for line in [&c, &b] {
+        for (i, bundle) in line.bundles.iter().enumerate() {
+            let pushed = line.push(&engine, bundle).await;
+            assert_pushed(&pushed, &format!("commit {i} of {}", line.id));
+        }
+    }
+    for bundle in &a.bundles[..2] {
+        a.push(&engine, bundle).await.expect("A's own commits");
+    }
+    let pushed = a.push(&engine, &a.bundles[2]).await;
+    assert_pushed(&pushed, "dan signs for A through the cycle");
+
+    let before = a.roots(&engine).await;
+    let restarted = restart(&blobs).await;
+    assert_eq!(a.roots(&restarted).await, before, "the cycle survives");
+}
+
+/// A line over a two-key genesis, so its PG is no PR it ever held (a
+/// one-key principal's PG is its genesis key's PR).
+async fn line_over(first: &Kp, second: &Kp) -> Line {
+    let key = first.key(T0);
+    let mut state = Principal::implicit(key.clone()).await.expect("genesis");
+    state
+        .commit_genesis(&first.signer(), &[second.key(T0)], T0, "cyphr.me")
+        .await
+        .expect("genesis commit");
+    let g = test_fixtures::bundle::last_commit_bundle(&state).expect("bundle");
+    Line {
+        genesis: Genesis::Disclosed(vec![key, second.key(T0)]),
+        id: test_fixtures::bundle::genesis_id(&g).expect("pg"),
+        state,
+        bundles: vec![g],
+    }
+}
+
+/// Claim (SPEC 10.3, one rule on every path): a member named by its PG
+/// alone follows nothing at admission, as on the network path, because a
+/// PG names no one chain. B holds `carol`; A embeds B by a PR B held and
+/// `carol` signs for A (control), or A embeds B by B's PG and the same
+/// push is refused as an unknown key.
+///
+/// Turns red if the store resolves a PG alias to B's tip.
+#[tokio::test]
+async fn a_member_named_by_its_pg_authorizes_nothing_at_admission() {
+    for by_pg in [false, true] {
+        let (alice, bob, carol, erin) = (kp(), kp(), kp(), kp());
+        let b = line_over(&bob, &carol).await;
+        let named = if by_pg {
+            b.id.to_string()
+        } else {
+            b.state.pr_tagged().expect("pr")
+        };
+        let mut a = a_embedding(&alice, &named, &b.state).await;
+        a.commit(
+            &carol,
+            "key/create",
+            &erin.tmb.to_b64(),
+            Some(&erin),
+            T0 + 20,
+        )
+        .await
+        .expect("carol signs for A against B");
+
+        let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
+        b.push_all(&engine).await;
+        for bundle in &a.bundles[..2] {
+            a.push(&engine, bundle).await.expect("A's own commits");
+        }
+        let pushed = a.push(&engine, &a.bundles[2]).await;
+        if by_pg {
+            assert!(
+                matches!(pushed, Err(EngineError::Protocol(cyphr::Error::UnknownKey))),
+                "a PG-named member: {pushed:?}"
+            );
+        } else {
+            assert_pushed(&pushed, "control: named by a PR B held");
+        }
+    }
+}
+
+/// Backs I1 for a signer two members both hold at different times: A embeds
+/// B1, which adds `k` at T0 + 50, and B2, which has held `k` since genesis;
+/// A's commit by `k` is dated T0 + 40. Admission judges the commit at the
+/// tip and at its own now, which only B2 satisfies, so the commit must
+/// record B2 whichever member sorts first, and reload and rebuild from the
+/// blobs. Keys are drawn until each order of the two members has run.
+///
+/// Turns red if the recorded path is judged by the tip alone: B1 is
+/// recorded, and the replay at T0 + 40 refuses a commit already admitted.
+#[tokio::test]
+async fn an_admitted_commit_records_the_member_that_held_the_key_at_its_now() {
+    let mut ran = [false; 2];
+    for trial in 0..64 {
+        if ran == [true; 2] {
+            break;
+        }
+        let (alice, bob1, bob2, k, erin) = (kp(), kp(), kp(), kp(), kp());
+        let mut b1 = Line::new(&bob1).await;
+        b1.commit(&bob1, "key/create", &k.tmb.to_b64(), Some(&k), T0 + 50)
+            .await
+            .expect("B1 adds k late");
+        let b2 = line_over(&bob2, &k).await;
+        let (b1_pr, b2_pr) = (
+            b1.state.pr_tagged().expect("pr"),
+            b2.state.pr_tagged().expect("pr"),
+        );
+        // A holds its members by digest, so the order is that of the digests.
+        let digest = |pr: &str| {
+            pr.parse::<cyphr::state::TaggedDigest>()
+                .expect("tagged")
+                .as_bytes()
+                .to_vec()
+        };
+        let b1_first = digest(&b1_pr) < digest(&b2_pr);
+        if std::mem::replace(&mut ran[usize::from(b1_first)], true) {
+            continue;
+        }
+        let mut a = a_embedding(&alice, &b1_pr, &b1.state).await;
+        a.commit(&alice, "AT/KT/nonce/create", &b2_pr, None, T0 + 2)
+            .await
+            .expect("A embeds B2");
+        a.state
+            .reveal_embedded(
+                &b2_pr,
+                Tracking::Pin(Box::new(Tip::new(&b2.state, T0 + 100))),
+            )
+            .expect("reveal B2");
+        a.commit(&k, "key/create", &erin.tmb.to_b64(), Some(&erin), T0 + 40)
+            .await
+            .expect("k signs for A through B2 at T0 + 40");
+
+        let blobs = MemoryBlobStore::new();
+        let engine = StorageEngine::new(blobs.clone(), MemoryIndexer::new());
+        b1.push_all(&engine).await;
+        b2.push_all(&engine).await;
+        for (i, bundle) in a.bundles.iter().enumerate() {
+            a.push(&engine, bundle)
+                .await
+                .unwrap_or_else(|e| panic!("trial {trial}: commit {i} of A: {e}"));
+        }
+        let before = a.roots(&engine).await;
+        let restarted = restart(&blobs).await;
+        assert_eq!(
+            a.roots(&restarted).await,
+            before,
+            "trial {trial}: a rebuild reaches what admission reached"
+        );
+    }
+    assert_eq!(ran, [true; 2], "members sorted both ways within 64 draws");
+}
+
+/// Backs I1 for a signer the bundle introduces after it signs: carol signs a
+/// `key/create`, then alice introduces carol, in one commit, while B holds
+/// carol. Admission judges carol's first coz through B, so the commit
+/// records B and a rebuild from the blobs reaches the same roots.
+///
+/// Turns red if a signer the bundle introduces is taken for A's own, so the
+/// commit records no pin and the rebuild refuses it as an unknown key.
+#[tokio::test]
+async fn a_signer_introduced_after_it_signs_is_pinned_through_b() {
+    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (b, b_pr) = b_with_carol(&bob, &carol).await;
+    let mut a = a_embedding(&alice, &b_pr, &b.state).await;
+    let signed = |signer: &Kp, id: &str, now: i64| {
+        let alg = signer.kp.alg.name();
+        let pay = serde_json::to_vec(&serde_json::json!({
+            "alg": alg, "id": id, "now": now,
+            "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create",
+        }))
+        .expect("pay");
+        let (sig, cad) =
+            coz::sign_json(&pay, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+        let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
+        (pay, sig, czd)
+    };
+    let now = T0 + 15;
+    let (p1, s1, c1) = signed(&carol, &dave.tmb.to_b64(), now);
+    let (p2, s2, c2) = signed(&alice, &carol.tmb.to_b64(), now);
+    let mut scope = a.state.begin_commit();
+    scope
+        .verify_and_apply(&p1, &s1, c1, Some(dave.key(now)))
+        .expect("carol signs through B");
+    scope
+        .verify_and_apply(&p2, &s2, c2, Some(carol.key(now)))
+        .expect("alice then introduces carol");
+    scope
+        .finalize_with_software(&alice.signer(), now, "cyphr.me")
+        .await
+        .expect("finalize");
+    let bundle = test_fixtures::bundle::last_commit_bundle(&a.state).expect("bundle");
+
+    let blobs = MemoryBlobStore::new();
+    let engine = StorageEngine::new(blobs.clone(), MemoryIndexer::new());
+    b.push_all(&engine).await;
+    a.push_all(&engine).await;
+    a.push(&engine, &bundle).await.expect("admitted through B");
+    let before = a.roots(&engine).await;
+    let restarted = restart(&blobs).await;
+    assert_eq!(a.roots(&restarted).await, before, "a rebuild agrees");
 }

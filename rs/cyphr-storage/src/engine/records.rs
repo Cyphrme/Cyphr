@@ -19,7 +19,7 @@ use crate::index::{IndexableCommit, Indexer, IndexerWrite};
 /// moved behind [`COMMIT_MANIFEST_PREFIX`] it no longer separates them from
 /// wire blobs; it survives as the shape of a manifest-shaped wire blob,
 /// which a rebuild quarantines.
-pub(super) const COMMIT_MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v1";
+pub(super) const COMMIT_MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v2";
 
 /// Marks a blob as a [`CommitManifest`]: every stored manifest is these
 /// bytes followed by its JSON.
@@ -34,7 +34,7 @@ pub(super) const COMMIT_MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v1"
 /// second backend keyspace because `BlobStore` has out-of-tree
 /// implementors; a backend keyspace is the stronger form if that trait is
 /// ever widened.
-pub const COMMIT_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/commit-manifest/v1\0";
+pub const COMMIT_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/commit-manifest/v2\0";
 
 /// A durable, content-addressed record of one [`ingest_commit`](StorageEngine::ingest_commit)
 /// call's fully-resolved [`IndexableCommit`] — written to the blob store
@@ -65,22 +65,25 @@ pub struct CommitManifest {
     /// this node's own statement of what it authenticated against (SPEC
     /// 10.7, 6.2). A replay judges the commit against that state, never a
     /// later one, so a rebuild reaches what the admission reached (I1).
-    /// Absent in a manifest of a commit no embedded principal signed, so
-    /// every manifest written before the field exists is unchanged and the
-    /// manifest version is not bumped. A store holding embedded-signed
-    /// objects is not readable by an earlier build: it quarantines them as
-    /// unreplayable rather than judging them without their pin.
+    /// Absent in a manifest of a commit no embedded principal signed. A
+    /// manifest of an earlier version is not read: the pin of one hop is
+    /// not the pin of the principals below it, so it is quarantined as
+    /// unsupported rather than judged without them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub embedded: Vec<EmbeddedPin>,
 }
 
 /// An embedded principal B at the state an admitted commit of A was
 /// judged against: `member` is the digest in A's Key Tree (B's PG or a PR
-/// it held), `b` the PR B had at admission, tagged `ALG:digest`.
+/// it held), `b` the PR B had at admission, tagged `ALG:digest`. `via` are
+/// the members of B the signer was authorized through in turn, each at the
+/// state it had at admission, so a key of C is judged by C as it stood and
+/// not by whatever B pinned of C once.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EmbeddedPin {
     pub member: String,
     pub b: String,
+    pub via: Vec<EmbeddedPin>,
 }
 
 /// How a commit's blobs (`IndexableCommit::blob_hashes`, in bundle order)
@@ -129,7 +132,7 @@ impl Shape {
 
 /// Discriminator of a [`CommitManifest`] that records a retained branch
 /// instead of a chain commit.
-pub(super) const BRANCH_MANIFEST_KIND: &str = "cyphr-storage/branch-manifest/v1";
+pub(super) const BRANCH_MANIFEST_KIND: &str = "cyphr-storage/branch-manifest/v2";
 
 /// Marks a blob as a retained-branch manifest: these bytes followed by a
 /// [`CommitManifest`]'s JSON whose `kind` is [`BRANCH_MANIFEST_KIND`].
@@ -140,7 +143,7 @@ pub(super) const BRANCH_MANIFEST_KIND: &str = "cyphr-storage/branch-manifest/v1"
 /// (or flip) a principal's canonical chain whatever order manifest hashes
 /// sort in. Branches are read back into the engine's branch table by the
 /// same scan, never into the [`Indexer`].
-pub const BRANCH_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/branch-manifest/v1\0";
+pub const BRANCH_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/branch-manifest/v2\0";
 
 /// The leading bytes of every blob the engine itself writes (each prefix
 /// above extends it). A wire coz is JSON and never starts with NUL, so a
@@ -326,12 +329,12 @@ pub enum ForkEntry {
 }
 
 /// Discriminator of an [`ActionManifest`].
-pub(super) const ACTION_MANIFEST_KIND: &str = "cyphr-storage/action-manifest/v1";
+pub(super) const ACTION_MANIFEST_KIND: &str = "cyphr-storage/action-manifest/v2";
 
 /// Marks a blob as an [`ActionManifest`]: these bytes followed by its
 /// JSON. A keyspace of its own, separated from wire blobs as
 /// [`COMMIT_MANIFEST_PREFIX`] is, so a rebuild never reads one as a commit.
-pub const ACTION_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/action-manifest/v1\0";
+pub const ACTION_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/action-manifest/v2\0";
 
 /// The durable record of one accepted action-only bundle: its data
 /// actions are recorded in DT, not chained (SPEC 4.8.1), so they form no

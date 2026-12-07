@@ -309,7 +309,7 @@ async fn embedded() -> Embedded {
         .await
         .expect("A embeds B");
     a.reveal_embedded(&b_pr, Tracking::Follow).expect("reveal");
-    a.follow_embedded(&mut Once(Some(Tip::new(&b, T + 50))))
+    a.follow_embedded(&mut Once(Some(Tip::new(&b, T + 50))), cyphr::DEFAULT_BUDGET)
         .await;
     Embedded { a, alice, eve }
 }

@@ -624,3 +624,6 @@ pub(crate) async fn reload(record: &Record, stored: &[Vec<u8>]) -> Kept {
     }
     kept
 }
+
+#[cfg(test)]
+mod tests;

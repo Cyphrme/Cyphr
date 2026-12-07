@@ -113,6 +113,14 @@ pub enum PeerFailure {
         /// What is wrong with it.
         what: &'static str,
     },
+    /// An embedded principal a commit's signer may belong to was not
+    /// reached within the follow's budget. Not a refusal of the peer's chain:
+    /// nothing is judged, and the pull is tried again.
+    #[error("commit {commit} needs an embedded principal the follow did not reach")]
+    Unresolved {
+        /// The commit's position in the patch.
+        commit: usize,
+    },
     /// The core refused a commit on replay from the pinned genesis.
     #[error("commit {commit} fails replay from the pinned genesis: {source}")]
     Replay {
@@ -692,11 +700,14 @@ pub(crate) fn decode_entry(bundle: &WireBundle) -> Result<Bundle, EntryRefusal> 
 }
 
 /// The failure an entry's refusal is, at chain position `index`.
-fn entry_failure(index: usize, refusal: EntryRefusal) -> PeerFailure {
+pub(crate) fn entry_failure(index: usize, refusal: EntryRefusal) -> PeerFailure {
     match refusal {
         EntryRefusal::Malformed(what) => PeerFailure::Malformed {
             commit: index,
             what,
+        },
+        EntryRefusal::Replay(cyphr::Error::EmbedUnresolved) => {
+            PeerFailure::Unresolved { commit: index }
         },
         EntryRefusal::Replay(source) => PeerFailure::Replay {
             commit: index,

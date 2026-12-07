@@ -21,7 +21,7 @@ mod relying_party;
 mod report;
 mod revoke;
 
-pub use embedded::{FollowReport, GossipTips, PeerPull};
+pub use embedded::{DEFAULT_MAX_LOCATED, FollowReport, GossipTips, PeerPull};
 pub use exchange::{BundleActions, BundleChain, BundleError, ExchangeBundle};
 pub use extension::{
     ExtensionFailure, ExtensionOffer, confirm_extension, verify_extension, verify_extension_at,

@@ -67,8 +67,8 @@ use kept::{
     Verified, VerifiedFuture,
 };
 use read::{
-    ActionBundle, ActionHistory, EMBED_DEPTH, HeldCache, HeldRead, HeldTips, NoTips, PinSource,
-    Signed, StoredChain, action_bundle, bundle_czds, replay_first, replay_order, signed_of,
+    ActionBundle, ActionHistory, HeldCache, HeldRead, HeldTips, PinSource, Signed, StoredChain,
+    action_bundle, bundle_czds, replay_first, replay_order, signed_of,
 };
 pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry};
 use rebuild::HealGate;
@@ -299,6 +299,9 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// The most bytes one data action's wire blob may take
     /// ([`Self::with_max_action_bytes`]).
     max_action_bytes: usize,
+    /// The visits one resolution of an embedded principal may spend
+    /// ([`Self::with_embed_budget`]).
+    embed_budget: usize,
     /// How many keys the death table may hold before the revoke of a key no
     /// stored principal holds is refused ([`Self::with_max_dead_keys`]).
     max_dead_keys: Option<u64>,
@@ -372,6 +375,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             ceiling: Ceiling::default(),
             data_actions: true,
             max_action_bytes: DEFAULT_MAX_ACTION_BYTES,
+            embed_budget: cyphr::DEFAULT_BUDGET,
             max_dead_keys: None,
             clock: cyphr::principal::system_clock,
             roots_at: BoundedCache::new(ROOTS_MEMO_CAPACITY),
@@ -408,6 +412,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[must_use]
     pub fn with_max_action_bytes(mut self, max: usize) -> Self {
         self.max_action_bytes = max;
+        self
+    }
+
+    /// The visits one admission may spend following the embedded principals
+    /// a signer may belong to, each member visited costing one; the members
+    /// past it are unresolved and the push is answered as a retry
+    /// ([`cyphr::Error::EmbedUnresolved`]). The default is
+    /// [`cyphr::DEFAULT_BUDGET`].
+    #[must_use]
+    pub fn with_embed_budget(mut self, budget: usize) -> Self {
+        self.embed_budget = budget;
         self
     }
 

@@ -21,10 +21,29 @@ impl<S: eml::Storage> Principal<S> {
         self.state.core_mut().embedded.reveal(id, tracking)
     }
 
+    /// Reveal every Key Tree digest as an embedded principal to follow
+    /// (SPEC 10.7), whatever it was revealed as: the digests no one has
+    /// told from nonces stay harmless, as an unfollowed digest authorizes
+    /// nothing. Lists them with [`kt_digests`](crate::PrincipalState::kt_digests).
+    pub fn follow_every_kt_digest(&mut self) {
+        self.state.follow_every_kt_digest();
+    }
+
     /// Ask `source` for the tip of every followed embedding in KT, and
     /// report how every KT digest stands. Pinned and opaque digests are
     /// not retrieved. The commits already held are not judged again.
-    pub async fn follow_embedded<T: TipSource>(&mut self, source: &mut T) -> Vec<EmbedReport> {
+    ///
+    /// Each tip fetched is refreshed in turn, its own members too, spending
+    /// at most `budget` visits ([`DEFAULT_BUDGET`](crate::DEFAULT_BUDGET) is
+    /// a default): what a resolution may cost is a service's policy. The
+    /// members the budget does not reach authorize nothing and are
+    /// [`Error::EmbedUnresolved`](crate::Error::EmbedUnresolved) to a signer.
+    pub async fn follow_embedded<T: TipSource>(
+        &mut self,
+        source: &mut T,
+        budget: usize,
+    ) -> Vec<EmbedReport> {
+        let root = self.held_prs.iter().next().cloned();
         let kt: Vec<_> = self
             .nonces
             .at_level(NonceLevel::Kt)
@@ -35,6 +54,9 @@ impl<S: eml::Storage> Principal<S> {
                     .map(|t| (bytes.to_vec(), t))
             })
             .collect();
-        self.state.core_mut().embedded.follow(&kt, source).await
+        self.state
+            .embedded_mut()
+            .follow(&kt, root.as_ref(), source, budget)
+            .await
     }
 }

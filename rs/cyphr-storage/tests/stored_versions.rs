@@ -243,7 +243,7 @@ async fn a_manifest_posing_as_a_wire_blob_is_quarantined_not_read() {
         manifest: None,
     };
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
-    let legacy = serde_json::json!({"kind": "cyphr-storage/commit-manifest/v1", "commit": commit});
+    let legacy = serde_json::json!({"kind": "cyphr-storage/commit-manifest/v2", "commit": commit});
     BlobStore::put(engine.blob_store(), &serde_json::to_vec(&legacy).unwrap())
         .await
         .unwrap();

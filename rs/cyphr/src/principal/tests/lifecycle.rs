@@ -132,9 +132,10 @@ async fn frozen_principal_is_default_deny_for_every_coz_kind() {
         let want = expect(&kind);
         let mut p = frozen().await;
         let cz = make_lifecycle_cz(kind, &tmb, 2001);
-        let got = p
-            .state_mut()
-            .apply_verified_internal(VerifiedCoz::from_transaction_unsafe(cz, None));
+        let got = p.state_mut().apply_verified_internal(
+            VerifiedCoz::from_transaction_unsafe(cz, None),
+            crate::principal::Arrival::Submitted,
+        );
         match (want, &got) {
             (Expect::Frozen, Err(Error::Frozen))
             | (Expect::AlreadyFrozen, Err(Error::AlreadyFrozen))
@@ -207,7 +208,9 @@ async fn later_commit_bare_finalizer_on_already_deleted_is_rejected() {
     };
     let commit_vtx = VerifiedCoz::from_transaction_unsafe(commit_coz, None);
 
-    let result = principal.state_mut().apply_verified_internal(commit_vtx);
+    let result = principal
+        .state_mut()
+        .apply_verified_internal(commit_vtx, crate::principal::Arrival::Submitted);
     assert!(
         matches!(result, Err(Error::AlreadyDeleted)),
         "a bare commit/create against a principal deleted in an earlier, separately-finalized \

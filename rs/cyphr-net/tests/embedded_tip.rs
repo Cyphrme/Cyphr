@@ -175,12 +175,13 @@ async fn gossip_follow_reports_pull_ages_and_authorizes_b() {
     up_rig.front.date(clock());
     let peers = [down_rig.as_peer(), up_rig.as_peer()];
     let record = Record::new(&pg, Anchor::GenesisKey(bob.domain_key(T0))).with_clock(clock);
-    let mut tips = GossipTips::new(&peers, &pins, clock).follow(&member, record);
+    let mut tips = GossipTips::new(&peers, &pins, clock, cyphr_net::DEFAULT_MAX_LOCATED)
+        .follow(&member, record);
 
     let mut a = a_embedding(&alice, &[&member]).await;
     a.reveal_embedded(&member, Tracking::Follow)
         .expect("reveal");
-    let report = a.follow_embedded(&mut tips).await;
+    let report = a.follow_embedded(&mut tips, cyphr::DEFAULT_BUDGET).await;
     assert_eq!(
         report[0].status,
         EmbedStatus::Followed {
@@ -249,7 +250,7 @@ async fn pinned_and_opaque_digests_are_never_retrieved() {
     assert!(b.is_key_revoked(&carol.tmb));
 
     let mut source = Counting::default();
-    let mut report = a.follow_embedded(&mut source).await;
+    let mut report = a.follow_embedded(&mut source, cyphr::DEFAULT_BUDGET).await;
     report.sort_by_key(|r| r.member != member);
     assert!(source.0.is_empty(), "nothing retrieved: {:?}", source.0);
     assert_eq!(report[0].status, EmbedStatus::Pinned { opaque: false });

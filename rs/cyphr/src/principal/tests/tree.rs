@@ -30,7 +30,10 @@ fn create_genesis_keys<S: eml::Storage>(
         };
         principal
             .state_mut()
-            .apply_verified_internal(VerifiedCoz::from_transaction_unsafe(cz, Some(key)))
+            .apply_verified_internal(
+                VerifiedCoz::from_transaction_unsafe(cz, Some(key)),
+                crate::principal::Arrival::Submitted,
+            )
             .unwrap();
     }
 }
@@ -88,7 +91,7 @@ async fn establish_pg_works_for_disk_backed_storage() {
     let vtx = VerifiedCoz::from_transaction_unsafe(cz, None);
     disk_principal
         .state_mut()
-        .apply_verified_internal(vtx)
+        .apply_verified_internal(vtx, crate::principal::Arrival::Submitted)
         .unwrap();
     let pg_disk = disk_principal
         .pg()
@@ -103,7 +106,7 @@ async fn establish_pg_works_for_disk_backed_storage() {
     let mem_vtx = VerifiedCoz::from_transaction_unsafe(mem_cz, None);
     mem_principal
         .state_mut()
-        .apply_verified_internal(mem_vtx)
+        .apply_verified_internal(mem_vtx, crate::principal::Arrival::Submitted)
         .unwrap();
     let pg_mem = mem_principal
         .pg()
@@ -123,7 +126,7 @@ async fn establish_pg_works_for_disk_backed_storage() {
     let second_vtx = VerifiedCoz::from_transaction_unsafe(second_cz, None);
     let result = disk_principal
         .state_mut()
-        .apply_verified_internal(second_vtx);
+        .apply_verified_internal(second_vtx, crate::principal::Arrival::Submitted);
     assert!(
         matches!(result, Err(Error::GenesisIncomplete)),
         "a second principal/create must fail — PG is already established"

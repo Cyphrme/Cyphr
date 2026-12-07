@@ -233,20 +233,44 @@ clocks correct.
 
 ## Embedded principals
 
-A principal can embed another and accept its keys (SPEC 10). The engine
-stores such commits, replays them against the embedded principal's state
-as it was at admission, and rebuilds the same result from blobs. Three
-cases are refused as an unknown key, by design and under test
+A principal can embed another and accept its keys (SPEC 10). Embedding is
+transitive: a key of C signs for A through B when A embeds B and B embeds
+C, each hop judged at the tip its holder has of that member. There is no
+depth limit; a cycle is cut at the point where it closes (SPEC 10.3), so
+the way back to a principal already on the walk contributes no key. What a
+walk may cost is a service's budget: a member the budget does not reach is
+reported as unresolved (HTTP 503, retry), never as an unknown key, and
+nothing is recorded for it. The engine stores such commits, replays them
+against each embedded principal's state as it was at admission, and
+rebuilds the same result from blobs. A new commit needs its embedded signer
+valid at the tip and at the commit's own `now`; a replay judges at `now`.
+
+A verifier that replays pulled history judges an embedded signer at the
+commit's `now` only. So a key an embedded member has since removed can sign
+a commit backdated into its old window, between A's previous commit and
+the removal, and the verifier accepts it as it cannot tell it from an
+honest early commit. The engine refuses such a new submission (tip and
+`now`). This is the known backdating limit, with the spec author.
+
+Refused as an unknown key, by design and under test
 (`rs/cyphr-storage/tests/embedded_principals.rs`):
 
 - an embedding created and used in one bundle: the engine follows the Key
   Tree that exists before the bundle is admitted;
 - an embedded principal with no commits, unless its genesis state is held;
-- a principal that embeds itself (SPEC 10.6).
+- a principal that embeds itself (SPEC 10.6);
+- a member named by its PG alone, on every path (the store and the
+  network): a PG names no one chain, so only a PR the member held is
+  followed.
+
+The pull step replays a member's own chain without judging a commit of it
+signed through a member of its own, so such a chain is held only up to
+that commit. It under-grants and fails closed.
 
 A store holding embedded-signed objects is not readable by an earlier
-build, which quarantines them as unreplayable rather than judge them
-without their recorded state. Do not run an older binary on such a store.
+build. Its manifests are version 2; a version 1 manifest is quarantined as
+unsupported rather than judged without the hops below the embedded
+principal. Do not run an older binary on such a store.
 
 ## Storage and rebuild
 

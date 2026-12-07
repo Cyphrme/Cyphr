@@ -34,6 +34,56 @@ struct Chain {
     /// The embedded principal the chain's Key Tree names (SPEC 10.3), whose
     /// own chain is pushed first and whose tip the core path pins.
     peer: Option<Box<Chain>>,
+    /// Whether the chain embeds the principal that embeds it (a cycle).
+    embeds_root: bool,
+}
+
+impl Chain {
+    /// The embedded chains below this one, deepest first.
+    fn below(&self) -> Vec<&Chain> {
+        let mut out = self.peer.as_deref().map_or_else(Vec::new, Chain::below);
+        out.extend(self.peer.as_deref());
+        out
+    }
+
+    /// Whether this chain or one below it embeds the root principal.
+    fn closes_a_cycle(&self) -> bool {
+        self.embeds_root || self.peer.as_deref().is_some_and(Chain::closes_a_cycle)
+    }
+}
+
+/// Replay `chain` after the chains below it, each pinned on it at its tip,
+/// and `root` pinned if it embeds the root principal.
+fn core_peer<'a>(
+    chain: &'a Chain,
+    root: &'a cyphr::PrincipalState,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = cyphr::Principal> + 'a>> {
+    Box::pin(async move {
+        let mut other = principal(&chain.genesis).await;
+        if let Some(below) = &chain.peer {
+            pin_all(&mut other, core_peer(below, root).await.state());
+        }
+        if chain.embeds_root {
+            pin_all(&mut other, root);
+        }
+        for bundle in &chain.bundles {
+            core_replay(&mut other, bundle).await.expect("peer replays");
+        }
+        other
+    })
+}
+
+/// Every PR `below` held, pinned on `above` to `below`'s tip.
+fn pin_all(above: &mut cyphr::Principal, below: &cyphr::PrincipalState) {
+    for commit in below.commits() {
+        let pr = commit.pr().as_multihash().tagged_first().expect("pr");
+        above
+            .reveal_embedded(
+                &pr.to_string(),
+                cyphr::Tracking::Pin(Box::new(cyphr::Tip::new(below, 0))),
+            )
+            .expect("pin peer");
+    }
 }
 
 fn golden_dir() -> PathBuf {
@@ -98,13 +148,14 @@ fn corpus() -> Vec<Chain> {
             let peer = golden["peer"]["embedded"]
                 .as_bool()
                 .filter(|embedded| *embedded)
-                .map(|_| Box::new(peer_chain(&golden)));
+                .map(|_| Box::new(peer_chain(&golden["peer"], &golden["name"])));
             chains.push(Chain {
                 name: path.display().to_string(),
                 genesis,
                 bundles,
                 expected_pr: pr.to_string(),
                 peer,
+                embeds_root: false,
             });
         }
     }
@@ -113,8 +164,7 @@ fn corpus() -> Vec<Chain> {
 
 /// The chain of a vector's embedded peer: its first key is its genesis, and
 /// its lines are pushed as they are.
-fn peer_chain(golden: &serde_json::Value) -> Chain {
-    let peer = &golden["peer"];
+fn peer_chain(peer: &serde_json::Value, name: &serde_json::Value) -> Chain {
     let pool = test_fixtures::Pool::load(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml"),
     )
@@ -126,7 +176,7 @@ fn peer_chain(golden: &serde_json::Value) -> Chain {
         .key()
         .expect("key");
     Chain {
-        name: format!("{} (peer)", golden["name"]),
+        name: format!("{name} (peer)"),
         genesis: Genesis::Implicit(key),
         bundles: peer["commits"]
             .as_array()
@@ -135,7 +185,10 @@ fn peer_chain(golden: &serde_json::Value) -> Chain {
             .map(wire_blobs)
             .collect(),
         expected_pr: String::new(),
-        peer: None,
+        peer: peer["peer"]
+            .is_object()
+            .then(|| Box::new(peer_chain(&peer["peer"], name))),
+        embeds_root: peer["embeds_root"].as_bool().unwrap_or(false),
     }
 }
 
@@ -225,8 +278,8 @@ fn corpus_chains_agree_across_core_ingest_and_rebuild() {
     assert!(chains.len() > 30, "the corpus was found ({})", chains.len());
     assert_eq!(
         chains.iter().filter(|c| c.peer.is_some()).count(),
-        2,
-        "both embedded-member vectors are replayed, none quarantined"
+        5,
+        "every embedded-member vector is replayed, none quarantined"
     );
     // Each chain has its own store, so they are checked on parallel
     // threads: the 256-item arity vectors would otherwise serialize the
@@ -292,7 +345,7 @@ async fn check_kept_chain(chain: &Chain) -> usize {
     )
     .with_kept_shadow(true);
     let mut pushes = Vec::new();
-    if let Some(peer) = &chain.peer {
+    for peer in chain.below() {
         pushes.push((
             peer.genesis.clone(),
             principal_id(peer).await,
@@ -361,23 +414,16 @@ async fn check_kept_chain(chain: &Chain) -> usize {
 async fn check_chain(chain: &Chain) {
     {
         let mut core = principal(&chain.genesis).await;
-        if let Some(peer) = &chain.peer {
-            // As the corpus runner does: every PR the peer held is pinned
-            // to its tip.
-            let mut other = principal(&peer.genesis).await;
-            for bundle in &peer.bundles {
-                core_replay(&mut other, bundle).await.expect("peer replays");
-            }
-            for commit in other.commits() {
-                let pr = commit.pr().as_multihash().tagged_first().expect("pr");
-                core.reveal_embedded(
-                    &pr.to_string(),
-                    cyphr::Tracking::Pin(Box::new(cyphr::Tip::new(&other, 0))),
-                )
-                .expect("pin peer");
-            }
-        }
+        // As the corpus runner does: every PR a peer held is pinned to its
+        // tip, after the principal's genesis commit when a peer embeds it.
+        let after_genesis = chain.peer.as_deref().is_some_and(Chain::closes_a_cycle);
         for (i, bundle) in chain.bundles.iter().enumerate() {
+            if let Some(peer) = chain.peer.as_deref()
+                && i == usize::from(after_genesis)
+            {
+                let root = core.state().clone();
+                pin_all(&mut core, core_peer(peer, &root).await.state());
+            }
             core_replay(&mut core, bundle)
                 .await
                 .unwrap_or_else(|e| panic!("{}: core replays commit {i}: {e}", chain.name));
@@ -419,7 +465,7 @@ async fn check_chain(chain: &Chain) {
             );
             return;
         }
-        if let Some(peer) = &chain.peer {
+        for peer in chain.below() {
             ingest(&engine, peer).await;
         }
         let id = ingest(&engine, chain).await;
@@ -1480,7 +1526,7 @@ async fn forged_actions_are_quarantined_by_the_scratch_rebuild() {
     let forged = alice.unrecorded_action(t + 10, "not this principal's key");
     let blob = engine.blob_store().put(&forged).await.expect("put");
     let manifest = serde_json::json!({
-        "kind": "cyphr-storage/action-manifest/v1",
+        "kind": "cyphr-storage/action-manifest/v2",
         "principal_id": id,
         "after": 1,
         "blob_hashes": [blob],
@@ -1545,7 +1591,7 @@ async fn forge_action_manifest(
         hashes.push(store.put(blob).await.expect("put"));
     }
     let manifest = serde_json::json!({
-        "kind": "cyphr-storage/action-manifest/v1",
+        "kind": "cyphr-storage/action-manifest/v2",
         "principal_id": id,
         "after": after,
         "blob_hashes": hashes,

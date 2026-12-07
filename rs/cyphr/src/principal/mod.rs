@@ -30,6 +30,7 @@ use indexmap::IndexMap;
 
 use crate::action::Action;
 use crate::commit::Commit;
+use crate::embedded::Mode;
 use crate::error::{Error, Result};
 use crate::grown::Grown;
 use crate::key::Key;
@@ -293,6 +294,20 @@ impl PrincipalState {
         &mut self.core
     }
 
+    /// Reveal every Key Tree digest as an embedded principal to follow
+    /// (SPEC 10.7), whatever it was revealed as: the digests no one has told
+    /// from nonces stay harmless, as an unfollowed digest authorizes nothing.
+    pub fn follow_every_kt_digest(&mut self) {
+        let digests = self.kt_digests();
+        self.embedded_mut().reveal_followed(&digests);
+    }
+
+    /// The embedded members of this state, mutable: a followed tip's own
+    /// members are refreshed in place. The cache of verdicts is dropped.
+    pub(crate) fn embedded_mut(&mut self) -> &mut crate::embedded::Members {
+        &mut self.core_mut().embedded
+    }
+
     /// The core, for a change no verdict of [`Self::judge`] on held history
     /// reads: the cache of verdicts stays. `judge` reads the key timeline
     /// (changed only where [`data::Hidden::invalidate_from`] is called),
@@ -457,13 +472,13 @@ impl PrincipalCore {
     /// classified the same way wherever it signs: an active key resolves,
     /// a revoked key (SPEC §6.4, never trusted again) is `KeyRevoked`, a
     /// key of an embedded principal in KT is judged by that principal's tip
-    /// ([`crate::embedded`]), and anything else is `UnknownKey`.
+    /// ([`crate::embedded`]), at any depth, and anything else is `UnknownKey`.
     ///
     /// # Errors
     ///
     /// `KeyRevoked` or `UnknownKey` as above; `EmbeddedErrored` for a key
     /// of an embedded principal in `Error`.
-    pub(crate) fn active_signer(&self, tmb: &Thumbprint) -> Result<&Key> {
+    pub(crate) fn active_signer(&self, tmb: &Thumbprint, mode: Mode) -> Result<&Key> {
         let tmb_b64 = tmb.to_b64();
         if let Some(key) = self.auth.keys.get(&tmb_b64) {
             return Ok(key);
@@ -471,9 +486,51 @@ impl PrincipalCore {
         if self.ever_revoked(tmb) {
             return Err(Error::KeyRevoked);
         }
+        self.embedded_signer(tmb, mode)
+    }
+
+    /// The key of an embedded principal, at any depth, that signs for
+    /// `tmb`, judged per `mode`: the one walk of the members this state
+    /// holds, for a commit's signer and a data action's alike.
+    pub(super) fn embedded_signer(&self, tmb: &Thumbprint, mode: Mode) -> Result<&Key> {
+        self.embedded_walk(tmb, mode, &mut Vec::new())
+    }
+
+    /// [`Self::embedded_signer`], leaving in `via` the members it found the
+    /// key through, from the one this state's Key Tree holds down.
+    fn embedded_walk<'a>(
+        &'a self,
+        tmb: &Thumbprint,
+        mode: Mode,
+        via: &mut Vec<&'a crate::state::TaggedDigest>,
+    ) -> Result<&'a Key> {
+        // The principal itself is on the walk from the start.
+        let mut walk: Vec<&PrincipalRoot> = self.held_prs.iter().next().into_iter().collect();
         self.embedded
-            .signer(tmb, |d| self.nonces.holds(NonceLevel::Kt, d))
+            .signer(
+                tmb,
+                mode,
+                &|d| self.nonces.holds(NonceLevel::Kt, d),
+                &mut walk,
+                via,
+            )
             .unwrap_or(Err(Error::UnknownKey))
+    }
+
+    /// The embedded principals `tmb` signing a commit dated `now` is
+    /// authorized through, judged as a new submission is (at the tips this
+    /// state holds and at `now`), tagged `ALG:digest`, from the one this principal's Key
+    /// Tree holds down to the one whose key it is; `None` if it is no key
+    /// of an embedded principal here. A storage engine records this path
+    /// with a commit so a replay judges each hop as it stood.
+    #[must_use]
+    pub fn authorizing_path(&self, tmb: &Thumbprint, now: i64) -> Option<Vec<String>> {
+        if self.auth.keys.contains_key(&tmb.to_b64()) || self.ever_revoked(tmb) {
+            return None;
+        }
+        let mut via = Vec::new();
+        self.embedded_walk(tmb, Mode::Both(now), &mut via).ok()?;
+        Some(via.into_iter().map(ToString::to_string).collect())
     }
 
     /// The algorithm set the principal's roots hash under: that of its

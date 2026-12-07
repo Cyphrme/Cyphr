@@ -164,7 +164,7 @@ async fn b_signs_for_a_only_as_a_member_and_under_its_own_rules() {
 
     let mut src = Fake::default();
     src.tips.push_back(Tip::new(&b, T + 50));
-    let report = a.follow_embedded(&mut src).await;
+    let report = a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
     assert_eq!(src.asked, vec![b_pr.clone()]);
     assert_eq!(
         report[0].status,
@@ -226,7 +226,7 @@ async fn a_removed_key_of_b_cannot_newly_authorize_and_old_verdicts_stand() {
 
     let mut src = Fake::default();
     src.tips.push_back(Tip::new(&b, T + 5));
-    a.follow_embedded(&mut src).await;
+    a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
     b_adds(&mut a, &carol, &key_a, T + 10)
         .await
         .expect("carol signs for A while B holds it");
@@ -239,7 +239,7 @@ async fn a_removed_key_of_b_cannot_newly_authorize_and_old_verdicts_stand() {
         .expect("B deletes carol");
     src.tips
         .push_back(Tip::new(&b, T + 30).with_revoked([bob.tmb.to_b64().as_str()]));
-    let report = a.follow_embedded(&mut src).await;
+    let report = a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
     assert_eq!(
         report[0].status,
         EmbedStatus::Followed {
@@ -292,7 +292,7 @@ async fn a_revoked_then_deleted_key_of_b_is_refused_as_revoked() {
         .expect("B deletes carol");
     let mut src = Fake::default();
     src.tips.push_back(Tip::new(&b, T + 30));
-    a.follow_embedded(&mut src).await;
+    a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
 
     assert!(matches!(
         b_adds(&mut a, &carol, &pool_key("key_a"), T + 5).await,
@@ -316,7 +316,7 @@ async fn a_key_a_revoked_and_deleted_is_not_rescued_by_b_holding_it() {
     } = world().await;
     let mut src = Fake::default();
     src.tips.push_back(Tip::new(&b, T + 5));
-    a.follow_embedded(&mut src).await;
+    a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
 
     let add = sign(&alice, "key/create", &tmb_id(&carol), T + 10);
     commit(&mut a, &alice, add, Some(key_of(&carol)), T + 10)
@@ -387,7 +387,7 @@ async fn a_data_action_by_bs_key_is_judged_at_its_own_now() {
         .expect("B deletes carol");
     let mut src = Fake::default();
     src.tips.push_back(Tip::new(&b, T + 30));
-    a.follow_embedded(&mut src).await;
+    a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
 
     let (pay, sig, czd) = action_by(&carol, T + 15);
     let before = a
@@ -417,7 +417,7 @@ async fn b_in_error_makes_authorization_through_b_error() {
     } = world().await;
     let mut src = Fake::default();
     src.tips.push_back(Tip::new(&b, T + 5).in_error());
-    a.follow_embedded(&mut src).await;
+    a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
     let before = a.pr().clone();
     assert!(matches!(
         b_adds(&mut a, &carol, &pool_key("key_a"), T + 10).await,
@@ -442,7 +442,7 @@ async fn a_tip_of_another_principal_is_not_taken_for_b() {
 
     let mut src = Fake::default();
     src.tips.push_back(Tip::new(&c, T + 5));
-    let report = a.follow_embedded(&mut src).await;
+    let report = a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
     assert_eq!(report[0].status, EmbedStatus::Unavailable);
     assert!(matches!(
         b_adds(&mut a, &golden, &pool_key("key_a"), T + 10).await,
@@ -462,12 +462,12 @@ async fn a_failed_refresh_drops_the_old_tip() {
     } = world().await;
     let mut src = Fake::default();
     src.tips.push_back(Tip::new(&b, T + 5));
-    a.follow_embedded(&mut src).await;
+    a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
     b_adds(&mut a, &carol, &pool_key("key_a"), T + 10)
         .await
         .expect("carol signs while the tip is held");
 
-    let report = a.follow_embedded(&mut src).await;
+    let report = a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
     assert_eq!(report[0].status, EmbedStatus::Unavailable);
     assert!(matches!(
         b_adds(&mut a, &carol, &pool_key("golden"), T + 11).await,
@@ -491,7 +491,7 @@ async fn a_key_first_added_after_its_embedded_action() {
     } = world().await;
     let mut src = Fake::default();
     src.tips.push_back(Tip::new(&b, T + 5));
-    a.follow_embedded(&mut src).await;
+    a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
     let (pay, sig, czd) = action_by(&carol, T + 15);
     a.verify_and_record_action(&pay, &sig, czd)
         .await
@@ -560,7 +560,7 @@ fn the_view_of_held_actions_equals_a_full_rejudge() {
                         Step::Follow => {
                             let mut src = Fake::default();
                             src.tips.push_back(Tip::new(&b, at));
-                            a.follow_embedded(&mut src).await;
+                            a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
                         },
                         Step::Act(by_carol, offset) => {
                             let who = if by_carol { &carol } else { &alice };
