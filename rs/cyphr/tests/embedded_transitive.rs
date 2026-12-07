@@ -115,7 +115,7 @@ impl TipSource for Tips {
 /// `p` follows its members from the tips given; returns the requests made.
 async fn follow(p: &mut Principal, tips: &[&Tip]) -> usize {
     let mut src = Tips::of(tips);
-    p.follow_embedded(&mut src).await;
+    p.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
     src.asked
 }
 
@@ -569,7 +569,7 @@ async fn a_deep_ladder_grants_and_a_short_budget_is_unresolved() {
     );
 
     let mut src = Tips::of(&tips.iter().collect::<Vec<_>>());
-    a.follow_embedded_within(&mut src, 5).await;
+    a.follow_embedded(&mut src, 5).await;
     assert!(src.asked <= 5, "{} retrievals on a budget of 5", src.asked);
     let unresolved = adds(&mut a, &deep, &fresh(), T + 101).await;
     assert!(
@@ -598,7 +598,7 @@ async fn a_fan_below_a_member_costs_no_more_than_the_budget() {
     embed(&mut a, &alice, &b, Tracking::Follow, T + 200).await;
     tips.push(Tip::new(&b, T + 201));
     let mut src = Tips::of(&tips.iter().collect::<Vec<_>>());
-    a.follow_embedded_within(&mut src, 20).await;
+    a.follow_embedded(&mut src, 20).await;
     assert!(
         src.asked <= 20,
         "{} retrievals on a budget of 20",

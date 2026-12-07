@@ -275,10 +275,16 @@ impl Tip {
 /// Where a verifier gets the tip of an embedded principal: gossip, a store,
 /// or a test fake. The seam keeps the core off the network and off the
 /// clock.
-pub trait TipSource {
+pub trait TipSource: Send {
     /// The tip of the principal `member` names (its PG or a PR it held,
     /// tagged `ALG:digest`), or `None` if the source has none.
-    fn tip(&mut self, member: &str) -> impl Future<Output = Option<Tip>>;
+    fn tip(&mut self, member: &str) -> impl Future<Output = Option<Tip>> + Send;
+
+    /// The visits a follow through this source may spend: a service's policy
+    /// on what resolving an embedded principal may cost.
+    fn budget(&self) -> usize {
+        DEFAULT_BUDGET
+    }
 }
 
 /// A [`TipSource`] that holds no tip: for a replay that follows nothing.
@@ -336,6 +342,15 @@ pub struct EmbedReport {
     pub status: EmbedStatus,
 }
 
+/// What one follow carries down the members: where retrievals go, what is
+/// left to spend, what the source was asked, and the principals on the way.
+struct Walk<'w, T> {
+    source: &'w mut T,
+    budget: usize,
+    asked: BTreeMap<String, Option<Tip>>,
+    path: Vec<PrincipalRoot>,
+}
+
 /// The embeddings a verifier has revealed on one principal, by digest
 /// bytes. Verifier knowledge, never hashed into any root.
 #[derive(Debug, Clone, Default)]
@@ -385,98 +400,25 @@ impl Members {
     }
 
     /// Refresh every followed member in `kt` (A's KT digests) from `source`,
-    /// and report every digest of `kt`. Each fetched tip is refreshed in
-    /// turn, its own members too, never through a principal already on the
-    /// way (`root` is A's genesis PR), each member asked of the source once.
-    /// Every visit costs one of `budget`; a member the budget does not
-    /// reach is dropped, not kept as if it were still the newest, and marked
-    /// cut.
-    ///
-    /// A fetched tip is held in a frame while its members are refreshed and
-    /// handed back to the member that asked once they are, so no path down
-    /// to it is walked again.
+    /// and report every digest of `kt`; see [`Self::refresh`].
     pub(crate) async fn follow<T: TipSource>(
         &mut self,
         kt: &[(Vec<u8>, TaggedDigest)],
         root: Option<&PrincipalRoot>,
         source: &mut T,
-        mut budget: usize,
+        budget: usize,
     ) -> Vec<EmbedReport> {
-        struct Frame {
-            key: Vec<u8>,
-            tip: Tip,
-            todo: Vec<Vec<u8>>,
-        }
-        let mut asked: BTreeMap<String, Option<Tip>> = BTreeMap::new();
-        let mut stack: Vec<Frame> = Vec::new();
-        let mut root_todo: Vec<Vec<u8>> = kt.iter().rev().map(|(b, _)| b.clone()).collect();
-        loop {
-            let next = match stack.last_mut() {
-                Some(frame) => frame.todo.pop(),
-                None => root_todo.pop(),
-            };
-            let members = match stack.last_mut() {
-                Some(frame) => frame.tip.state.embedded_mut(),
-                None => &mut *self,
-            };
-            let Some(digest) = next else {
-                // Nothing left to refresh in the top frame: hand it back.
-                let Some(done) = stack.pop() else { break };
-                let parent = match stack.last_mut() {
-                    Some(frame) => frame.tip.state.embedded_mut(),
-                    None => &mut *self,
-                };
-                if let Some(member) = parent.0.get_mut(&done.key) {
-                    member.view = Some(done.tip);
-                }
-                continue;
-            };
-            let Some(member) = members.0.get_mut(&digest).filter(|m| m.follow) else {
-                continue;
-            };
-            member.view = None;
-            member.cut = budget == 0;
-            if member.cut {
-                continue;
-            }
-            budget -= 1;
-            let id = member.id.clone();
-            let name = id.to_string();
-            let reached = match asked.get(&name) {
-                Some(known) => known.clone(),
-                None => {
-                    // Boxed: a source's retrieval is a whole pull, and kept
-                    // inline it would sit in this future, on the stack of
-                    // every caller.
-                    let tip = Box::pin(source.tip(&name)).await.filter(|t| t.names(&id));
-                    asked.insert(name, tip.clone());
-                    tip
-                },
-            };
-            // A tip that is a principal already on the way closes a cycle.
-            let Some(tip) = reached.filter(|t| {
-                t.origin().is_none_or(|o| {
-                    let on = |p: &PrincipalRoot| p.0.matches(&o.0);
-                    !root.is_some_and(on) && !stack.iter().any(|f| f.tip.origin().is_some_and(on))
-                })
-            }) else {
-                continue;
-            };
-            let todo = tip
-                .state
-                .nonces
-                .at_level(NonceLevel::Kt)
-                .into_iter()
-                .filter(|(d, _)| tip.state.embedded.0.get(*d).is_some_and(|m| m.follow))
-                .map(|(d, _)| d.to_vec())
-                .rev()
-                .collect();
-            stack.push(Frame {
-                key: digest,
-                tip,
-                todo,
-            });
-        }
+        let mut walk = Walk {
+            source,
+            budget,
+            asked: BTreeMap::new(),
+            path: root.cloned().into_iter().collect(),
+        };
+        self.refresh(
+            kt.iter().map(|(bytes, _)| bytes.clone()).collect(),
+            &mut walk,
+        )
+        .await;
         kt.iter()
             .map(|(bytes, tagged)| {
                 let status = match self.0.get(bytes) {
@@ -495,6 +437,73 @@ impl Members {
                 }
             })
             .collect()
+    }
+
+    /// Refresh the followed members among `digests` from the walk's source,
+    /// each fetched tip's own followed members in turn, never through a
+    /// principal already on the walk's path, each member asked of the source
+    /// once. Every visit costs one of the budget; a member the budget does
+    /// not reach is dropped, not kept as if it were still the newest, and
+    /// marked cut. Boxed: it recurses down the members.
+    fn refresh<'a, 'w, T: TipSource>(
+        &'a mut self,
+        digests: Vec<Vec<u8>>,
+        walk: &'a mut Walk<'w, T>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>>
+    where
+        'w: 'a,
+    {
+        Box::pin(async move {
+            for digest in digests {
+                let Some(member) = self.0.get_mut(&digest).filter(|m| m.follow) else {
+                    continue;
+                };
+                member.view = None;
+                member.cut = walk.budget == 0;
+                if member.cut {
+                    continue;
+                }
+                walk.budget -= 1;
+                let id = member.id.clone();
+                let name = id.to_string();
+                let reached = match walk.asked.get(&name) {
+                    Some(known) => known.clone(),
+                    None => {
+                        // Boxed: a source's retrieval is a whole pull, and
+                        // kept inline it would sit in this future, on the
+                        // stack of every caller.
+                        let tip = Box::pin(walk.source.tip(&name))
+                            .await
+                            .filter(|t| t.names(&id));
+                        walk.asked.insert(name, tip.clone());
+                        tip
+                    },
+                };
+                // A tip that is a principal already on the way closes a cycle.
+                let Some(mut tip) = reached.filter(|t| {
+                    t.origin()
+                        .is_none_or(|o| !walk.path.iter().any(|p| p.0.matches(&o.0)))
+                }) else {
+                    continue;
+                };
+                let below: Vec<Vec<u8>> = tip
+                    .state
+                    .nonces
+                    .at_level(NonceLevel::Kt)
+                    .into_iter()
+                    .map(|(d, _)| d.to_vec())
+                    .collect();
+                let origin = tip.origin().cloned();
+                walk.path.extend(origin.clone());
+                tip.state.embedded_mut().refresh(below, walk).await;
+                if origin.is_some() {
+                    walk.path.pop();
+                }
+                if let Some(member) = self.0.get_mut(&digest) {
+                    member.view = Some(tip);
+                }
+            }
+        })
     }
 
     /// The key `tmb` of a member that is in A's KT (`in_kt`) and authorizes

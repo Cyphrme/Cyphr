@@ -33,18 +33,12 @@ impl<S: eml::Storage> Principal<S> {
     /// report how every KT digest stands. Pinned and opaque digests are
     /// not retrieved. The commits already held are not judged again.
     ///
-    /// Each tip fetched is refreshed in turn, its own members too, within
-    /// [`DEFAULT_BUDGET`](crate::DEFAULT_BUDGET) visits; the members the
-    /// budget does not reach authorize nothing and are
+    /// Each tip fetched is refreshed in turn, its own members too, spending
+    /// at most `budget` visits ([`DEFAULT_BUDGET`](crate::DEFAULT_BUDGET) is
+    /// a default): what a resolution may cost is a service's policy. The
+    /// members the budget does not reach authorize nothing and are
     /// [`Error::EmbedUnresolved`](crate::Error::EmbedUnresolved) to a signer.
-    pub async fn follow_embedded<T: TipSource>(&mut self, source: &mut T) -> Vec<EmbedReport> {
-        self.follow_embedded_within(source, crate::DEFAULT_BUDGET)
-            .await
-    }
-
-    /// [`follow_embedded`](Self::follow_embedded) spending at most `budget`
-    /// visits, a service's own policy on what a resolution may cost.
-    pub async fn follow_embedded_within<T: TipSource>(
+    pub async fn follow_embedded<T: TipSource>(
         &mut self,
         source: &mut T,
         budget: usize,
