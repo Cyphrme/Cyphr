@@ -124,7 +124,7 @@ impl Pinned {
 ///
 /// Every one of these is a fault ([`PinError::Store`]) when the store cannot be read or written,
 /// never an empty answer.
-pub trait VerifierStore {
+pub trait VerifierStore: Sync {
     /// The pin at `url`, with its principal's position, if any.
     fn pinned(&self, url: &str) -> impl Future<Output = Result<Option<Pinned>, PinError>> + Send;
 

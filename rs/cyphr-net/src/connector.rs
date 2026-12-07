@@ -146,7 +146,7 @@ impl Request {
 }
 
 /// A carrier that moves one request to the peer and the response back.
-pub trait Connector {
+pub trait Connector: Sync {
     /// The binding established by this carrier's handshake, if any.
     fn channel_binding(&self) -> Option<&ChannelBinding>;
 

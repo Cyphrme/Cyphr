@@ -123,6 +123,21 @@ async fn a_commit_signed_through_two_hops_replays() {
         "the record holds A at its tip"
     );
 
+    // A budget that reaches no member is a retry, not the peer's refusal.
+    let limits = cyphr_net::FollowLimits {
+        budget: 0,
+        ..cyphr_net::FollowLimits::default()
+    };
+    let (_, report, _) = pull_a_within(&peers, &w.a_pg, &w.alice, limits).await;
+    assert!(
+        matches!(
+            &report.peers[0].standing,
+            PeerStanding::Failed(cyphr_net::PeerFailure::Unresolved { commit: 2 })
+        ),
+        "{:?}",
+        report.peers[0].standing
+    );
+
     let unanchored = world(true, 1).await;
     let peers = [unanchored.peer()];
     let (record, report) = pull_a(&peers, &unanchored.a_pg, &unanchored.alice).await;

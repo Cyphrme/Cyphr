@@ -101,7 +101,8 @@ async fn base(alice: &Kp, bob: &Kp, carol: &Kp) -> Principal {
     let pr = b.pr_tagged().expect("B PR");
     commit(&mut a, alice, "AT/KT/nonce/create", &pr, None, T + 1).await;
     a.reveal_embedded(&pr, Tracking::Follow).expect("reveal");
-    a.follow_embedded(&mut One(Some(Tip::new(&b, T + 2)))).await;
+    a.follow_embedded(&mut One(Some(Tip::new(&b, T + 2))), cyphr::DEFAULT_BUDGET)
+        .await;
     a
 }
 

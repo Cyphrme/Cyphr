@@ -14,7 +14,7 @@ use super::revokes::*;
 use super::verdict::*;
 use super::{PinnedPeer, VerifierStore};
 use crate::connector::Connector;
-use crate::embedded::{DEFAULT_MAX_LOCATED, GossipTips};
+use crate::embedded::{FollowLimits, GossipTips};
 use crate::extension::{ExtensionFailure, ExtensionOffer, verify_extension_at};
 use crate::patch::{ActionBundle, PatchEntry, PatchFailure, percent_encode_query_value};
 use crate::peer::PeerFailure;
@@ -37,7 +37,7 @@ pub async fn pull<C: Connector, S: VerifierStore>(
     peers: &[PinnedPeer<'_, C>],
     pins: &S,
 ) -> PullReport {
-    let mut tips = GossipTips::new(peers, pins, record.clock, DEFAULT_MAX_LOCATED);
+    let mut tips = GossipTips::new(peers, pins, record.clock, FollowLimits::default());
     pull_with(record, peers, pins, &mut tips).await
 }
 
