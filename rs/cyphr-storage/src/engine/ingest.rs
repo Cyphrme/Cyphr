@@ -1740,7 +1740,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let mut pins: Vec<EmbeddedPin> = Vec::new();
         for coz in decoded.cozies() {
             let tmb = &coz.header().tmb;
-            let Some(path) = principal.authorizing_path(tmb) else {
+            let Some(path) = principal.authorizing_path(tmb, coz.header().now) else {
                 continue;
             };
             // Each hop at the PR the engine held for it now: what a replay
@@ -1748,7 +1748,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let mut hops = Vec::with_capacity(path.len());
             for member in path {
                 let Some((_, b, _)) = held.get(&member).and_then(Option::as_ref) else {
-                    return Err(EngineError::MalformedBlob(format!(
+                    // The walk asked this call's source for every hop it found a
+                    // key through, so a hop with no held tip is the engine's own
+                    // invariant breached, not a caller's input.
+                    return Err(EngineError::Storage(format!(
                         "embedded principal {member} authorized a signer but its tip is not held"
                     )));
                 };

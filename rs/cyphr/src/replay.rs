@@ -940,7 +940,7 @@ pub fn bundle_signers(
 
 /// Whether a signer of `bundle`'s cozies was authorized through an
 /// embedded principal rather than by one of the principal's own keys: some
-/// coz's `tmb` is no direct key (`is_direct`), is introduced by no coz of
+/// coz's `tmb` is no direct key (`is_direct`), is introduced by no earlier coz of
 /// the bundle, yet an embedded principal `state` follows has held it
 /// ([`PrincipalState::embedded_key_ever_held`]).
 ///
@@ -956,10 +956,17 @@ pub fn via_embedded(
     bundle: &Bundle,
     is_direct: impl Fn(&coz::Thumbprint) -> bool,
 ) -> bool {
-    bundle.cozies().any(|c| {
+    bundle.cozies().enumerate().any(|(i, c)| {
         let tmb = &c.header.tmb;
+        // A key an earlier coz introduces is the bundle's own by the time it
+        // signs; one introduced only after it signs was authorized through
+        // the embedded principal, so it counts.
         !is_direct(tmb)
-            && !bundle.introduced_keys().any(|k| k.tmb() == tmb)
+            && !bundle
+                .cozies()
+                .take(i)
+                .filter_map(|e| bundle.introduced_key(e))
+                .any(|k| k.tmb() == tmb)
             && state.embedded_key_ever_held(tmb).is_some()
     })
 }

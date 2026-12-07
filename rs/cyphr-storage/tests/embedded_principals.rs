@@ -1673,3 +1673,108 @@ async fn a_member_named_by_its_pg_authorizes_nothing_at_admission() {
         }
     }
 }
+
+/// Backs I1 for a signer two members both hold at different times: A embeds
+/// B1, which adds `k` at T0 + 50, and B2, which has held `k` since genesis;
+/// A's commit by `k` is dated T0 + 40. Admission judges the commit at the
+/// tip and at its own now, which only B2 satisfies, so the commit must
+/// record B2 whichever member sorts first, and reload and rebuild from the
+/// blobs. Eight trials so that the members sort both ways.
+///
+/// Turns red if the recorded path is judged by the tip alone: B1 is
+/// recorded, and the replay at T0 + 40 refuses a commit already admitted.
+#[tokio::test]
+async fn an_admitted_commit_records_the_member_that_held_the_key_at_its_now() {
+    for trial in 0..8 {
+        let (alice, bob1, bob2, k, erin) = (kp(), kp(), kp(), kp(), kp());
+        let mut b1 = Line::new(&bob1).await;
+        b1.commit(&bob1, "key/create", &k.tmb.to_b64(), Some(&k), T0 + 50)
+            .await
+            .expect("B1 adds k late");
+        let b2 = line_over(&bob2, &k).await;
+        let (b1_pr, b2_pr) = (
+            b1.state.pr_tagged().expect("pr"),
+            b2.state.pr_tagged().expect("pr"),
+        );
+        let mut a = a_embedding(&alice, &b1_pr, &b1.state).await;
+        a.commit(&alice, "AT/KT/nonce/create", &b2_pr, None, T0 + 2)
+            .await
+            .expect("A embeds B2");
+        a.state
+            .reveal_embedded(
+                &b2_pr,
+                Tracking::Pin(Box::new(Tip::new(&b2.state, T0 + 100))),
+            )
+            .expect("reveal B2");
+        a.commit(&k, "key/create", &erin.tmb.to_b64(), Some(&erin), T0 + 40)
+            .await
+            .expect("k signs for A through B2 at T0 + 40");
+
+        let blobs = MemoryBlobStore::new();
+        let engine = StorageEngine::new(blobs.clone(), MemoryIndexer::new());
+        b1.push_all(&engine).await;
+        b2.push_all(&engine).await;
+        for (i, bundle) in a.bundles.iter().enumerate() {
+            a.push(&engine, bundle)
+                .await
+                .unwrap_or_else(|e| panic!("trial {trial}: commit {i} of A: {e}"));
+        }
+        let before = a.roots(&engine).await;
+        let restarted = restart(&blobs).await;
+        assert_eq!(
+            a.roots(&restarted).await,
+            before,
+            "trial {trial}: a rebuild reaches what admission reached"
+        );
+    }
+}
+
+/// Backs I1 for a signer the bundle introduces after it signs: carol signs a
+/// `key/create`, then alice introduces carol, in one commit, while B holds
+/// carol. Admission judges carol's first coz through B, so the commit
+/// records B and a rebuild from the blobs reaches the same roots.
+///
+/// Turns red if a signer the bundle introduces is taken for A's own, so the
+/// commit records no pin and the rebuild refuses it as an unknown key.
+#[tokio::test]
+async fn a_signer_introduced_after_it_signs_is_pinned_through_b() {
+    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (b, b_pr) = b_with_carol(&bob, &carol).await;
+    let mut a = a_embedding(&alice, &b_pr, &b.state).await;
+    let signed = |signer: &Kp, id: &str, now: i64| {
+        let alg = signer.kp.alg.name();
+        let pay = serde_json::to_vec(&serde_json::json!({
+            "alg": alg, "id": id, "now": now,
+            "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create",
+        }))
+        .expect("pay");
+        let (sig, cad) =
+            coz::sign_json(&pay, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+        let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
+        (pay, sig, czd)
+    };
+    let now = T0 + 15;
+    let (p1, s1, c1) = signed(&carol, &dave.tmb.to_b64(), now);
+    let (p2, s2, c2) = signed(&alice, &carol.tmb.to_b64(), now);
+    let mut scope = a.state.begin_commit();
+    scope
+        .verify_and_apply(&p1, &s1, c1, Some(dave.key(now)))
+        .expect("carol signs through B");
+    scope
+        .verify_and_apply(&p2, &s2, c2, Some(carol.key(now)))
+        .expect("alice then introduces carol");
+    scope
+        .finalize_with_software(&alice.signer(), now, "cyphr.me")
+        .await
+        .expect("finalize");
+    let bundle = test_fixtures::bundle::last_commit_bundle(&a.state).expect("bundle");
+
+    let blobs = MemoryBlobStore::new();
+    let engine = StorageEngine::new(blobs.clone(), MemoryIndexer::new());
+    b.push_all(&engine).await;
+    a.push_all(&engine).await;
+    a.push(&engine, &bundle).await.expect("admitted through B");
+    let before = a.roots(&engine).await;
+    let restarted = restart(&blobs).await;
+    assert_eq!(a.roots(&restarted).await, before, "a rebuild agrees");
+}
