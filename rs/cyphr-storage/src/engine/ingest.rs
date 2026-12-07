@@ -1723,7 +1723,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             cache: held,
             failed: None,
         };
-        principal.follow_embedded(&mut tips).await;
+        principal
+            .follow_embedded(&mut tips, self.embed_budget)
+            .await;
         if let Some(failed) = tips.failed {
             return Err(failed);
         }

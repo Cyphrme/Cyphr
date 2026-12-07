@@ -1679,13 +1679,17 @@ async fn a_member_named_by_its_pg_authorizes_nothing_at_admission() {
 /// A's commit by `k` is dated T0 + 40. Admission judges the commit at the
 /// tip and at its own now, which only B2 satisfies, so the commit must
 /// record B2 whichever member sorts first, and reload and rebuild from the
-/// blobs. Eight trials so that the members sort both ways.
+/// blobs. Keys are drawn until each order of the two members has run.
 ///
 /// Turns red if the recorded path is judged by the tip alone: B1 is
 /// recorded, and the replay at T0 + 40 refuses a commit already admitted.
 #[tokio::test]
 async fn an_admitted_commit_records_the_member_that_held_the_key_at_its_now() {
-    for trial in 0..8 {
+    let mut ran = [false; 2];
+    for trial in 0..64 {
+        if ran == [true; 2] {
+            break;
+        }
         let (alice, bob1, bob2, k, erin) = (kp(), kp(), kp(), kp(), kp());
         let mut b1 = Line::new(&bob1).await;
         b1.commit(&bob1, "key/create", &k.tmb.to_b64(), Some(&k), T0 + 50)
@@ -1696,6 +1700,17 @@ async fn an_admitted_commit_records_the_member_that_held_the_key_at_its_now() {
             b1.state.pr_tagged().expect("pr"),
             b2.state.pr_tagged().expect("pr"),
         );
+        // A holds its members by digest, so the order is that of the digests.
+        let digest = |pr: &str| {
+            pr.parse::<cyphr::state::TaggedDigest>()
+                .expect("tagged")
+                .as_bytes()
+                .to_vec()
+        };
+        let b1_first = digest(&b1_pr) < digest(&b2_pr);
+        if std::mem::replace(&mut ran[usize::from(b1_first)], true) {
+            continue;
+        }
         let mut a = a_embedding(&alice, &b1_pr, &b1.state).await;
         a.commit(&alice, "AT/KT/nonce/create", &b2_pr, None, T0 + 2)
             .await
@@ -1727,6 +1742,7 @@ async fn an_admitted_commit_records_the_member_that_held_the_key_at_its_now() {
             "trial {trial}: a rebuild reaches what admission reached"
         );
     }
+    assert_eq!(ran, [true; 2], "members sorted both ways within 64 draws");
 }
 
 /// Backs I1 for a signer the bundle introduces after it signs: carol signs a
