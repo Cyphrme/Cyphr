@@ -792,8 +792,10 @@ async fn embedded_principal_with_no_commits_is_opaque() {
 
 /// Stated limit (SPEC 10.6): a principal embedding its own PR follows
 /// nothing and authorizes nothing. A creates `carol`, embeds its own PR
-/// from that state, then removes carol; a commit by carol built against the
-/// earlier state is refused (`UnknownKey`), not authorized by A's past.
+/// from that state, then removes carol; a commit carol signs by hand is
+/// refused by the engine (`UnknownKey`), not authorized by A's past, and the
+/// builder, which cuts the walk at the point of cycle (SPEC 10.3), refuses
+/// it too.
 /// Turns red if the engine follows A as its own embedded principal.
 #[tokio::test]
 async fn self_embedding_authorizes_nothing() {
@@ -820,7 +822,8 @@ async fn self_embedding_authorizes_nothing() {
     built
         .reveal_embedded(&own_pr, Tracking::Pin(Box::new(Tip::new(&past, T0 + 100))))
         .expect("reveal");
-    let by_carol = commit_on(
+    // The builder cuts the walk at the point of cycle, so it refuses too.
+    let built_by_carol = commit_on(
         &mut built,
         &carol,
         "key/create",
@@ -828,8 +831,51 @@ async fn self_embedding_authorizes_nothing() {
         Some(&dave),
         T0 + 4,
     )
-    .await
-    .expect("built against A's own past");
+    .await;
+    assert!(
+        matches!(built_by_carol, Err(cyphr::Error::UnknownKey)),
+        "{built_by_carol:?}"
+    );
+
+    // An attacker does not use the builder: carol signs the commit by hand.
+    // The key/create is signed by carol (a key A once held, so its signature
+    // verifies); the engine must refuse it at the signer, whatever arrow the
+    // commit/create states.
+    let sign = |typ: &str, body: serde_json::Value| -> Vec<u8> {
+        let alg = carol.kp.alg.name();
+        let mut pay = serde_json::json!({
+            "alg": alg, "now": T0 + 4, "tmb": carol.tmb.to_b64(),
+            "typ": format!("cyphr.me/cyphr/{typ}"),
+        });
+        pay.as_object_mut()
+            .expect("object")
+            .extend(body.as_object().expect("object").clone());
+        pay.as_object_mut().expect("object").sort_keys();
+        let pay = serde_json::to_vec(&pay).expect("pay");
+        let (sig, _) =
+            coz::sign_json(&pay, alg, &carol.kp.prv_bytes, &carol.kp.pub_bytes).expect("sign");
+        let sig =
+            <coz::base64ct::Base64UrlUnpadded as coz::base64ct::Encoding>::encode_string(&sig);
+        format!(
+            r#"{{"pay":{},"sig":"{sig}"}}"#,
+            String::from_utf8(pay).expect("utf8")
+        )
+        .into_bytes()
+    };
+    let by_carol = WireBundle {
+        actions: Vec::new(),
+        txs: vec![
+            vec![sign(
+                "key/create",
+                serde_json::json!({"id": dave.tmb.to_b64()}),
+            )],
+            vec![sign(
+                "commit/create",
+                serde_json::json!({"arrow": a.state.pr_tagged().expect("pr")}),
+            )],
+        ],
+        keys: vec![cyphr::replay::KeyEntry::of(&dave.key(T0 + 4))],
+    };
 
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     a.push_all(&engine).await;
