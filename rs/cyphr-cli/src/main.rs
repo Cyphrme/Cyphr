@@ -144,7 +144,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             embed,
             interval_secs,
             rounds,
-        } => clean(verifier::watch(
+        } => verifier::watch(
             &cli,
             &Inputs {
                 identity,
@@ -156,7 +156,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             },
             *interval_secs,
             *rounds,
-        )),
+        ),
         Commands::Audit {
             identity,
             peer,

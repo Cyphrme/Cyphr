@@ -1296,31 +1296,43 @@ pub fn verify(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Exit> {
 
 /// `cyphr watch`: `verify` every `interval_secs`, `rounds` times (forever
 /// when `None`). A round that fails is reported and does not end the watch:
-/// a peer that is down is what a watch is for.
+/// a peer that is down is what a watch is for. The exit is `verify`'s, for
+/// the worst round seen: any round that was not clean, or that errored,
+/// makes it unclean.
 pub fn watch(
     cli: &Cli,
     inputs: &Inputs<'_>,
     interval_secs: u64,
     rounds: Option<u64>,
-) -> crate::Result<()> {
+) -> crate::Result<Exit> {
     let mut done = 0u64;
+    let mut worst = Exit::Clean;
     loop {
-        match verify_once(cli, inputs) {
-            Ok(out) => match cli.format {
-                OutputFormat::Json => outln!("{}", serde_json::to_string(&out)?),
-                OutputFormat::Table => print_table(&out),
+        let round = match verify_once(cli, inputs) {
+            Ok(out) => {
+                match cli.format {
+                    OutputFormat::Json => outln!("{}", serde_json::to_string(&out)?),
+                    OutputFormat::Table => print_table(&out),
+                }
+                exit_of(&out)
             },
-            Err(e) => match cli.format {
-                OutputFormat::Json => outln!(
-                    "{}",
-                    json!({"error": {"kind": e.kind(), "message": e.to_string()}})
-                ),
-                OutputFormat::Table => outln!("error: {e}"),
+            Err(e) => {
+                match cli.format {
+                    OutputFormat::Json => outln!(
+                        "{}",
+                        json!({"error": {"kind": e.kind(), "message": e.to_string()}})
+                    ),
+                    OutputFormat::Table => outln!("error: {e}"),
+                }
+                Exit::Unclean
             },
+        };
+        if round == Exit::Unclean {
+            worst = Exit::Unclean;
         }
         done += 1;
         if rounds.is_some_and(|r| done >= r) {
-            return Ok(());
+            return Ok(worst);
         }
         std::thread::sleep(Duration::from_secs(interval_secs));
     }
