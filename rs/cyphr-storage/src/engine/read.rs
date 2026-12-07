@@ -195,14 +195,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> cyphr::Tip
     }
 }
 
-/// How many embedded principals may nest when a pin is replayed. A pin
-/// names a state held before its commit was admitted, so the real depth is
-/// finite; the bound is for a store that forged a cycle.
-pub(super) const EMBED_DEPTH: u8 = {
-    assert!(cyphr::MAX_EMBED_DEPTH <= u8::MAX as usize);
-    cyphr::MAX_EMBED_DEPTH as u8
-};
-
 /// What the index's commit record lacks for a stored chain commit: how its
 /// blobs group into its bundle and the keys it introduced (to serve the
 /// bundle), who signed it when (to judge it against a revocation), and
@@ -797,7 +789,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let stored = self.stored_entries(principal_id, through).await?;
         let source = PinSource::stored();
         for (position, (entry, pins)) in stored.entries.iter().zip(&stored.pins).enumerate() {
-            self.replay_pinned(&mut principal, &source, entry, pins, position, EMBED_DEPTH)
+            self.replay_pinned(&mut principal, &source, entry, pins, position, true)
                 .await?;
         }
         // Held actions are held as they are, with no verdict: whether one
@@ -805,7 +797,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // taken in.
         for held in self.action_history(principal_id).await? {
             if let Err(why) = self
-                .apply_pins(&mut principal, &source, &held.embedded, EMBED_DEPTH)
+                .apply_pins(&mut principal, &source, &held.embedded)
                 .await
             {
                 tracing::warn!(
@@ -942,14 +934,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         entry: &crate::CommitEntry,
         pins: &[EmbeddedPin],
         position: usize,
-        depth: u8,
+        counted: bool,
     ) -> Result<(), EngineError> {
-        self.apply_pins(principal, source, pins, depth).await?;
+        self.apply_pins(principal, source, pins).await?;
         // The single count of replay: every commit of a chain re-applied
         // from stored blobs, on whichever path. Commits re-applied while
-        // following an embedded principal (`depth` below the top) are part
-        // of the commit that embeds it, not counted again.
-        if depth == EMBED_DEPTH {
+        // following an embedded principal are part of the commit that embeds
+        // it (`counted` is false), not counted again.
+        if counted {
             self.counters.bump(Counter::CommitsReplayed);
         }
         crate::import::replay_commit(principal, entry, position).await?;
@@ -959,16 +951,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// Pin each of `pins` on `principal`: replay the embedded principal to
     /// the PR the admission recorded, and hold that as its tip. `b` was held
     /// before the commit was admitted, so a pin depends only on earlier
-    /// admissions; `depth` bounds the walk for a store that says otherwise.
+    /// admissions, so the walk ends; a store that forged a cycle finds a
+    /// line it already holds ([`Self::state_at`]).
     pub(super) async fn apply_pins<T: cyphr::eml::Storage>(
         &self,
         principal: &mut cyphr::Principal<T>,
         source: &PinSource<'_>,
         pins: &[EmbeddedPin],
-        depth: u8,
     ) -> Result<(), EngineError> {
         for pin in pins {
-            let tip = self.pinned_tip(source, pin, depth).await?;
+            let tip = self.pinned_tip(source, pin).await?;
             principal
                 .reveal_embedded(&pin.member, cyphr::Tracking::Pin(Box::new(tip)))
                 .map_err(EngineError::Protocol)?;
@@ -983,21 +975,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &'a self,
         source: &'a PinSource<'a>,
         pin: &'a EmbeddedPin,
-        depth: u8,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<cyphr::Tip, EngineError>> + Send + 'a>,
     > {
         Box::pin(async move {
-            let b = self.state_at(source, &pin.member, &pin.b, depth).await?;
+            let b = self.state_at(source, &pin.member, &pin.b).await?;
             let mut tip = cyphr::Tip::new(&b, 0);
             for below in &pin.via {
-                if depth == 0 {
-                    return Err(EngineError::MalformedBlob(format!(
-                        "embedded principals nest deeper than {EMBED_DEPTH} replaying {}",
-                        below.member
-                    )));
-                }
-                let inner = self.pinned_tip(source, below, depth - 1).await?;
+                let inner = self.pinned_tip(source, below).await?;
                 tip = tip
                     .with_pinned_member(&below.member, inner)
                     .map_err(EngineError::Protocol)?;
@@ -1018,7 +1003,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         source: &'a PinSource<'a>,
         member: &'a str,
         b: &'a str,
-        depth: u8,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<cyphr::PrincipalState, EngineError>>
@@ -1027,12 +1011,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         >,
     > {
         Box::pin(async move {
-            if depth == 0 {
-                return Err(EngineError::MalformedBlob(format!(
-                    "embedded principals nest deeper than {EMBED_DEPTH} replaying {member}"
-                )));
-            }
-            let depth = depth - 1;
             // A chain that pins itself (only a forged store can) finds its
             // own slot held: refused, not waited on.
             let cycle =
@@ -1050,7 +1028,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     *canonical = Some(Self::chain_memo(chain, member).await?);
                 }
                 if let Some(memo) = canonical.as_mut() {
-                    match self.advance(memo, source, b, depth).await {
+                    match self.advance(memo, source, b).await {
                         Ok(Some(state)) => return Ok(state),
                         Ok(None) => {},
                         Err(e) => {
@@ -1072,7 +1050,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     b: b.to_string(),
                 });
             };
-            let found = self.advance(memo, source, b, depth).await;
+            let found = self.advance(memo, source, b).await;
             if found.is_err() {
                 *line = None;
             }
@@ -1090,7 +1068,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         memo: &mut ChainMemo,
         source: &PinSource<'_>,
         b: &str,
-        depth: u8,
     ) -> Result<Option<cyphr::PrincipalState>, EngineError> {
         if let Some(state) = memo.at.get(b) {
             return Ok(Some(state.clone()));
@@ -1102,7 +1079,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             memo.chain.entries.get(memo.next),
             memo.chain.pins.get(memo.next),
         ) {
-            self.replay_pinned(&mut memo.principal, source, entry, pins, memo.next, depth)
+            self.replay_pinned(&mut memo.principal, source, entry, pins, memo.next, false)
                 .await?;
             memo.next += 1;
             let pr = memo.principal.pr_tagged().map_err(EngineError::Protocol)?;

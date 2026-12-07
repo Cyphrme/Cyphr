@@ -978,7 +978,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 };
                 for bundle in history {
                     if let Err(e) = self
-                        .apply_pins(principal, &pass.pins, &bundle.embedded, EMBED_DEPTH)
+                        .apply_pins(principal, &pass.pins, &bundle.embedded)
                         .await
                     {
                         orphaned(bundle, QuarantineReason::Unreplayable(e.to_string()));
@@ -1327,10 +1327,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // The embedded principals the commit was admitted through are
         // replayed from the manifests themselves: the index that would
         // serve them is being rebuilt.
-        if let Err(e) = self
-            .apply_pins(principal, pins, &manifest.embedded, EMBED_DEPTH)
-            .await
-        {
+        if let Err(e) = self.apply_pins(principal, pins, &manifest.embedded).await {
             return Ok(Err(format!("an embedded principal does not replay: {e}")));
         }
         let built =

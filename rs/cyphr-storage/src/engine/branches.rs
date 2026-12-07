@@ -1195,7 +1195,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let source = PinSource::stored();
         for (position, (entry, pins)) in entries.iter().zip(pins).enumerate().skip(from) {
             self.counters.bump(Counter::RetentionReplays);
-            self.replay_pinned(&mut principal, &source, entry, pins, position, EMBED_DEPTH)
+            self.replay_pinned(&mut principal, &source, entry, pins, position, true)
                 .await?;
         }
         let state = std::sync::Arc::new(principal);
@@ -1249,7 +1249,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // The retained commit is replayed against the embedded
             // states it was admitted through.
             if self
-                .apply_pins(&mut principal, &source, &r.embedded, EMBED_DEPTH)
+                .apply_pins(&mut principal, &source, &r.embedded)
                 .await
                 .is_err()
             {
