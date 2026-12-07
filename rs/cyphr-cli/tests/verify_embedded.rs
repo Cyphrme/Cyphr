@@ -185,4 +185,16 @@ async fn verify_honours_a_commit_signed_by_an_embedded_principals_key() {
     let v: Value = ran.json();
     assert_eq!(v["verdict"], "Active", "{v}");
     assert_eq!(v["tip"], tip, "the tip is A's `carol`-signed commit: {v}");
+
+    // The flag reaches the verifier's follow: with no visits to spend, B is
+    // not reached and the commit is unresolved (a retry), not an unknown key.
+    let starved = User::new().run(&[
+        "verify",
+        &format!("--identity={}", alice.pg()),
+        &format!("--peer={}", server.url),
+        "--max-embed-visits=0",
+    ]);
+    let output = format!("{} {}", starved.stdout, starved.stderr);
+    assert!(output.contains("did not reach"), "{output}");
+    assert!(!output.contains("unknown key"), "{output}");
 }

@@ -30,8 +30,8 @@ use cyphr::revoke::Cutoff;
 use cyphr::{Key, PrincipalGenesis, Tip, TipSource};
 use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
 use cyphr_net::{
-    Anchor, BundleError, ExchangeBundle, FollowLimits, GossipTips, HttpConnector, HttpOptions,
-    PatchFailure, PeerAddr, PeerFailure, PeerStanding, PinnedPeer, PullReport, Record,
+    Anchor, BundleError, DEFAULT_MAX_LOCATED, ExchangeBundle, GossipTips, HttpConnector,
+    HttpOptions, PatchFailure, PeerAddr, PeerFailure, PeerStanding, PinnedPeer, PullReport, Record,
     branch_bundles, branch_lines, fetch_resyncs, import_bundle, opener_of, peer_patch, pin,
     pull_with,
 };
@@ -232,7 +232,35 @@ struct Round<'a> {
     anchor_source: &'static str,
     freshness: u64,
     /// What following the embedded principals may spend.
-    limits: FollowLimits,
+    embed: EmbedLimits,
+}
+
+/// What following the embedded principals of a principal may spend: the
+/// members a round locates and the visits one follow takes.
+#[derive(Clone, Copy)]
+struct EmbedLimits {
+    located: usize,
+    visits: usize,
+}
+
+impl Default for EmbedLimits {
+    fn default() -> Self {
+        Self {
+            located: DEFAULT_MAX_LOCATED,
+            visits: cyphr::DEFAULT_BUDGET,
+        }
+    }
+}
+
+impl EmbedLimits {
+    /// The flags, over the defaults.
+    fn of(flags: &crate::EmbedFlags) -> Self {
+        let defaults = Self::default();
+        Self {
+            located: flags.max_embed_located.unwrap_or(defaults.located),
+            visits: flags.max_embed_visits.unwrap_or(defaults.visits),
+        }
+    }
 }
 
 /// The key a keystore entry holds, with its thumbprint computed from the
@@ -306,6 +334,7 @@ impl<'a> Round<'a> {
         identity: &'a PrincipalGenesis,
         anchor_given: Option<&str>,
         freshness: u64,
+        embed: EmbedLimits,
         offered_first: Option<&WireBundle>,
     ) -> crate::Result<Self> {
         let keystore = super::common::open_backend(cli)?;
@@ -321,7 +350,7 @@ impl<'a> Round<'a> {
             anchor_value,
             anchor_source,
             freshness,
-            limits: FollowLimits::default(),
+            embed,
         })
     }
 
@@ -382,6 +411,7 @@ impl<'a> Round<'a> {
             system_clock,
             &entries,
             &actions,
+            self.embed.visits,
             &mut tips,
         )
         .await;
@@ -723,7 +753,7 @@ async fn pull_round(
     // The pull notes each verified revoke in the store at this verifier's
     // clock, where the store refuses a dead key's commits at admission and
     // judges forks by them.
-    let mut tips = GossipTips::new(peers, &store, system_clock, round.limits);
+    let mut tips = GossipTips::new(peers, &store, system_clock, round.embed.located);
     let report = pull_with(&mut pulled, peers, &store, &mut tips).await;
     let embedded = tips.into_located();
     let branches = branch_bundles(&pulled, &report, peers, &store).await;
@@ -1159,7 +1189,8 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
     warn_if_single_peer(&urls);
     let mut options = HttpOptions::new(Duration::from_secs(cli.peer_timeout_secs));
     options.allow_cleartext = cli.allow_cleartext;
-    let store = Arc::new(parse_or_create_store(cli)?);
+    let embed = EmbedLimits::of(&inputs.embed);
+    let store = Arc::new(parse_or_create_store(cli)?.with_embed_budget(embed.visits));
     let verifier = CliStore::new(Arc::clone(&store));
     // Each URL is pinned first, as the principal it answers `/server` as:
     // a peer that cannot be pinned (keyless, unreachable, an identity that
@@ -1198,20 +1229,13 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
         .iter()
         .map(|(peer, connector)| PinnedPeer { peer, connector })
         .collect();
-    let defaults = FollowLimits::default();
-    let limits = FollowLimits {
-        max_located: inputs
-            .embed
-            .max_embed_located
-            .unwrap_or(defaults.max_located),
-        budget: inputs.embed.max_embed_visits.unwrap_or(defaults.budget),
-    };
     let round = match Round::open(
         cli,
         Arc::clone(&store),
         inputs.identity,
         anchor.as_deref(),
         freshness,
+        embed,
         None,
     ) {
         // First contact with no anchor and no history: the genesis commit a
@@ -1224,12 +1248,12 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
                 inputs.identity,
                 None,
                 freshness,
+                embed,
                 first.as_ref(),
             )?
         },
         other => other?,
     };
-    let round = Round { limits, ..round };
     block_on(pull_round(&round, &peers, &prefailed))?
 }
 
@@ -1311,6 +1335,7 @@ pub fn audit(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Exit> {
         inputs.identity,
         None,
         DEFAULT_FRESHNESS_SECS,
+        EmbedLimits::default(),
         None,
     )?;
     let (forks, revoked) = block_on(held_of(&round))??;
@@ -1364,6 +1389,7 @@ pub fn recover(cli: &Cli, identity: &PrincipalGenesis, action: &Recover<'_>) -> 
         identity,
         None,
         DEFAULT_FRESHNESS_SECS,
+        EmbedLimits::default(),
         None,
     )?;
     let (forks, _) = block_on(held_of(&round))??;
@@ -1405,6 +1431,7 @@ pub fn export(cli: &Cli, identity: &PrincipalGenesis, file: &std::path::Path) ->
         identity,
         None,
         DEFAULT_FRESHNESS_SECS,
+        EmbedLimits::default(),
         None,
     )?;
     let (held_forks, held_revoked) = block_on(held_of(&round))??;
@@ -1452,7 +1479,15 @@ pub fn import(
     })?;
     let first = bundle.chains.first().and_then(|c| c.commits.first());
     let store = Arc::new(parse_or_create_store(cli)?);
-    let round = Round::open(cli, store, identity, anchor, DEFAULT_FRESHNESS_SECS, first)?;
+    let round = Round::open(
+        cli,
+        store,
+        identity,
+        anchor,
+        DEFAULT_FRESHNESS_SECS,
+        EmbedLimits::default(),
+        first,
+    )?;
     if bundle.principal_id != *round.identity {
         return Err(Error::InvalidArgument(format!(
             "the bundle is of {}, not {identity}",
