@@ -310,10 +310,13 @@ async fn the_authorizing_path_names_each_hop() {
         ..
     } = chain(|_| Tracking::Follow).await;
     let (b_pr, c_pr) = (b.pr_tagged().expect("B"), c.pr_tagged().expect("C"));
-    assert_eq!(a.authorizing_path(&alice.tmb), None, "A's own key");
-    assert_eq!(a.authorizing_path(&carol.tmb), Some(vec![b_pr.clone()]));
-    assert_eq!(a.authorizing_path(&dan.tmb), Some(vec![b_pr, c_pr]));
-    assert_eq!(a.authorizing_path(&fresh().tmb), None, "a stranger");
+    assert_eq!(a.authorizing_path(&alice.tmb, T + 40), None, "A's own key");
+    assert_eq!(
+        a.authorizing_path(&carol.tmb, T + 40),
+        Some(vec![b_pr.clone()])
+    );
+    assert_eq!(a.authorizing_path(&dan.tmb, T + 40), Some(vec![b_pr, c_pr]));
+    assert_eq!(a.authorizing_path(&fresh().tmb, T + 40), None, "a stranger");
 }
 
 /// Backs the submission rule (SPEC 6.5, 10.7): a new commit is judged at
@@ -527,8 +530,9 @@ async fn a_three_cycle_terminates_and_every_key_signs_once() {
 }
 
 /// A chain of `hops` principals under A, each embedding the next, every
-/// hop followed. Returns A and the key of the deepest principal.
-async fn ladder(hops: usize) -> (Principal, Kp) {
+/// hop followed. Returns A, the key of the deepest principal and the tips a
+/// source holds of every principal below A.
+async fn ladder(hops: usize) -> (Principal, Kp, Vec<Tip>) {
     let keys: Vec<Kp> = (0..=hops).map(|_| fresh()).collect();
     let mut tips: Vec<Tip> = Vec::new();
     let mut below: Option<Principal> = None;
@@ -541,39 +545,46 @@ async fn ladder(hops: usize) -> (Principal, Kp) {
         tips.push(Tip::new(&p, T + 2 + i64::try_from(i).expect("small")));
         below = Some(p);
     }
+    tips.pop();
     let deepest = keys.into_iter().next_back().expect("a key");
-    (below.expect("A"), deepest)
+    (below.expect("A"), deepest, tips)
 }
 
-/// Pins the edge of the depth bound ([`cyphr::MAX_EMBED_DEPTH`]): a key 16
-/// hops below A signs for A, and one 17 hops below does not.
+/// Backs SPEC 10 ("services may limit depth"): there is no depth in the
+/// rule, only the budget a follow is given. A key 40 hops below A signs for
+/// A under the default budget. Followed again with a budget of 5 visits, the
+/// members past it are dropped, not kept at the view they had, and the key
+/// is unresolved (`EmbedUnresolved`), never unknown and never granted.
 ///
-/// Turns red if the bound is off by one in either direction.
+/// Turns red if a hop count refuses the deep key, if a member the budget did
+/// not reach keeps granting through its old view, or if the shortfall is
+/// reported as an unknown key.
 #[tokio::test]
-async fn the_depth_bound_edge_is_sixteen_hops() {
-    assert_eq!(cyphr::MAX_EMBED_DEPTH, 16);
-    let (mut at_edge, deep) = ladder(16).await;
-    let granted = adds(&mut at_edge, &deep, &fresh(), T + 100).await;
+async fn a_deep_ladder_grants_and_a_short_budget_is_unresolved() {
+    let (mut a, deep, tips) = ladder(40).await;
+    let granted = adds(&mut a, &deep, &fresh(), T + 100).await;
     assert!(
         matches!(granted, Ok(())),
-        "a key 16 hops down signs for A: {granted:?}"
+        "a key 40 hops down signs for A: {granted:?}"
     );
 
-    let (mut past, too_deep) = ladder(17).await;
-    let refused = adds(&mut past, &too_deep, &fresh(), T + 100).await;
+    let mut src = Tips::of(&tips.iter().collect::<Vec<_>>());
+    a.follow_embedded_within(&mut src, 5).await;
+    assert!(src.asked <= 5, "{} retrievals on a budget of 5", src.asked);
+    let unresolved = adds(&mut a, &deep, &fresh(), T + 101).await;
     assert!(
-        matches!(refused, Err(Error::UnknownKey)),
-        "a key 17 hops down grants nothing: {refused:?}"
+        matches!(unresolved, Err(Error::EmbedUnresolved)),
+        "a member the budget did not reach: {unresolved:?}"
     );
 }
 
-/// Pins the retrieval budget past one hop: A embeds B, and B embeds 70
-/// bare members. A follow asks the source for B and at most the budget of
-/// B's members, never one per member of B's Key Tree.
+/// Pins the budget past one hop: A embeds B, and B embeds 70 bare members.
+/// A follow given a budget of 20 asks the source at most 20 times, never one
+/// per member of B's Key Tree.
 ///
-/// Turns red if the budget is not charged per retrieval at depth.
+/// Turns red if a visit at depth is not charged.
 #[tokio::test]
-async fn a_fan_below_a_member_costs_a_bounded_number_of_retrievals() {
+async fn a_fan_below_a_member_costs_no_more_than_the_budget() {
     let (alice, bob) = (pool_key("alice"), pool_key("bob"));
     let mut b = principal(&bob, &[]).await;
     let mut tips = Vec::new();
@@ -586,8 +597,13 @@ async fn a_fan_below_a_member_costs_a_bounded_number_of_retrievals() {
     let mut a = principal(&alice, &[]).await;
     embed(&mut a, &alice, &b, Tracking::Follow, T + 200).await;
     tips.push(Tip::new(&b, T + 201));
-    let asked = follow(&mut a, &tips.iter().collect::<Vec<_>>()).await;
-    assert!(asked <= 64, "{asked} retrievals for a fan of 70");
+    let mut src = Tips::of(&tips.iter().collect::<Vec<_>>());
+    a.follow_embedded_within(&mut src, 20).await;
+    assert!(
+        src.asked <= 20,
+        "{} retrievals on a budget of 20",
+        src.asked
+    );
 }
 
 /// Backs the history rule (SPEC 6.5, 10.7): a commit an embedded principal's
