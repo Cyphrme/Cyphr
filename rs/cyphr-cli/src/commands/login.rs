@@ -120,7 +120,8 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
                 outln!("  token: {}", out["token"].as_str().unwrap_or_default());
             },
             None => {
-                outln!("Signed a login for audience {}", req.audience);
+                // On stderr so stdout is the login alone and pipes into a request.
+                eprintln!("Signed a login for audience {}", req.audience);
                 outln!("{}", serde_json::to_string_pretty(&out["login"])?);
             },
         },
