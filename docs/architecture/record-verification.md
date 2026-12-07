@@ -804,6 +804,7 @@ paths have no row; its source gives the reason for each.
 | `NotFrozen`              | `rv-lifecycle-transitions` |
 | `Frozen`                 | `rv-lifecycle-gate`        |
 | `EmbeddedErrored`        | `rv-key-active-gate`       |
+| `EmbedUnresolved`        | `rv-key-active-gate`       |
 | `MixedTransactionTyp`    | `rv-intra-commit-shape`    |
 | `LoneGroupedTransaction` | `rv-intra-commit-shape`    |
 | `UnsupportedAlgorithm`   | `rv-alg-support`           |
