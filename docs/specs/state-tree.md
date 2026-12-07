@@ -222,7 +222,7 @@ entirely, not represented as empty.)
 > SR formula (`MR(AR, DR?, ...)`) use `?` notation indicating absent components
 > are excluded from the Merkle root computation (not included as zero-length or
 > sentinel values). The boundary conditions for "first introduction" of DT/RT
-> (Level 4, Level 5) still need confirmation from Zami.
+> (Level 4, Level 5) still need confirmation from the spec author.
 
 **[no-circular-state]**: The state computation dependency graph MUST be acyclic.
 KR → AR → SR (excludes CR), TR (from transaction cozies) → CR (EMLR of TRs),
