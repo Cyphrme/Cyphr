@@ -173,17 +173,17 @@ done
 ```json
 {
   "blob_hashes": [
-    "BLAKE3:Flfd8SYeBOoMx_WgHYZl6HajCNFRwq1W9-ii9YH-H5k",
-    "BLAKE3:ZGe_DWGDX1Ptmd0Pq7P1-vSq0AXUqjhCL74Rb0FptVw",
-    "BLAKE3:DPNAR-d_w0BjZZqIy4a0mWl3z54opT1OvNWlHuBoWiw"
+    "BLAKE3:Ef3Ahy9NZumQKP8EPI-WSsPO72twGQKZlDqhfPRkhOs",
+    "BLAKE3:4BMMv4wFl5cLhKW9zObFRA2PMioSpjd7-jqVVSWRkeY",
+    "BLAKE3:B69q_A23u3OE9UPJIwJUbDzV9t_z7kB21778ksAxvTg"
   ],
-  "commit_id": "SHA-256:cfPK8sq0HFMdIDVYPH9OU-QdrKT_Ne06n1iJ4eZT5c0",
+  "commit_id": "SHA-256:-VeBukK45-AuzYIGyKTB5U7BnuWJE-H4PKPyyS8I6H4",
   "sequence": 0,
   "roots": {
-    "pr": "SHA-256:zOoLoSaNpNs9z3gkHfp4IyTcdgKxN0PFmqo7hdcJ594",
-    "sr": "SHA-256:VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY",
-    "ar": "SHA-256:VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY",
-    "cr": "SHA-256:cfPK8sq0HFMdIDVYPH9OU-QdrKT_Ne06n1iJ4eZT5c0"
+    "pr": "SHA-256:KAmHNOUh0N-oonxMDjysoH9bi44_JjlmjrVhHndfxpE",
+    "sr": "SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU",
+    "ar": "SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU",
+    "cr": "SHA-256:-VeBukK45-AuzYIGyKTB5U7BnuWJE-H4PKPyyS8I6H4"
   }
 }
 ```
@@ -234,12 +234,12 @@ curl -s -X POST http://127.0.0.1:3999/auth/challenge
     "challenge": {
       "pay": {
         "alg": "Ed25519",
-        "nonce": "WQDI4u1f1dTCoF9H2jelvnIgH_iAoCcDUWisshduUf4",
-        "now": 1795557793,
-        "tmb": "_2aqSvjoCfZPVzhUUrTlVi3vg2PQVVCrSlC6ypYyppmPzhaZsEqfXl_kMCOWRBiv1v-T6nhzihGO1Sbh7y9JSw",
+        "nonce": "3tCcD0iFTAqeoUSvCneItEwUXkDq5cLxKCKF8suMFo8",
+        "now": 1796671221,
+        "tmb": "jDDG_MWdxJNJ8TRZKIo13yjcT1LpyEycJRsDfrdCiTI9l2CtAjCxJ7hQvNBf2YB0q6JstmWrt6bdkosTfxvzgw",
         "typ": "localhost:3999/user/login/challenge/create"
       },
-      "sig": "ejp4fhDwKEmaagZkUohI0MI_3rv6_35U-o546DoeB-fBuRrcpG1p9oV2BlUFQcNSYtg8EXWG400fcJ_iVO6nDg"
+      "sig": "of7gEiSpwVI8S8MywaAKHlv0fMjeaDEdFpcLtYDrlB_4rsEuTFHgOvgg95EteZNewH06XjNHkFWUsl1NyLeqDQ"
     }
   },
   "statement": {
@@ -259,9 +259,9 @@ server accepts it if `now` is within 60 seconds of its own clock. It saves a
 round trip and it is weaker: the server keeps no record of timestamp logins,
 so **the same signed payload is accepted again, by anyone who captures it,
 for the whole window**. A relying party built on `cyphr_net::RelyingParty`
-remembers the logins it has accepted, but only in memory: a second relying
-party for the same audience, or a restart inside the window, accepts the same
-login once more. Use challenge-response for sign-in; consider a timestamp
+keeps no record of timestamp logins either: it protects one by its time
+window alone, so a second login of the same payload inside the window is
+accepted. Use challenge-response for sign-in; consider a timestamp
 login only for a client re-authenticating its own background traffic over a
 channel you already trust.
 
@@ -276,22 +276,22 @@ beside the payload, outside the signature.
 {
   "pay": {
     "alg": "ES256",
-    "challenge": "WQDI4u1f1dTCoF9H2jelvnIgH_iAoCcDUWisshduUf4",
-    "now": 1795557793,
-    "pg": "VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY",
-    "tmb": "VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY",
+    "challenge": "3tCcD0iFTAqeoUSvCneItEwUXkDq5cLxKCKF8suMFo8",
+    "now": 1796671221,
+    "pg": "SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU",
+    "tmb": "xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU",
     "typ": "localhost:3999/user/login/request/create"
   },
-  "sig": "AlqYhVCWitTBIyv0-MvfYsFHhe8cSueuKX1V69IcbHUdGGhdHcPFgkVg7aDQHkUvncUIWMRvo2ywX2Z7m_40Ew",
+  "sig": "0Se5JdASMsN_Y1DncwjWLr-k4c_x0YCpM0KqnvGTFqUlHnxOffsH3gplNXGhvHDcW9mxXJAL88KbkhZY-XNjkw",
   "challenge": {
     "pay": {
       "alg": "Ed25519",
-      "nonce": "WQDI4u1f1dTCoF9H2jelvnIgH_iAoCcDUWisshduUf4",
-      "now": 1795557793,
-      "tmb": "_2aqSvjoCfZPVzhUUrTlVi3vg2PQVVCrSlC6ypYyppmPzhaZsEqfXl_kMCOWRBiv1v-T6nhzihGO1Sbh7y9JSw",
+      "nonce": "3tCcD0iFTAqeoUSvCneItEwUXkDq5cLxKCKF8suMFo8",
+      "now": 1796671221,
+      "tmb": "jDDG_MWdxJNJ8TRZKIo13yjcT1LpyEycJRsDfrdCiTI9l2CtAjCxJ7hQvNBf2YB0q6JstmWrt6bdkosTfxvzgw",
       "typ": "localhost:3999/user/login/challenge/create"
     },
-    "sig": "ejp4fhDwKEmaagZkUohI0MI_3rv6_35U-o546DoeB-fBuRrcpG1p9oV2BlUFQcNSYtg8EXWG400fcJ_iVO6nDg"
+    "sig": "of7gEiSpwVI8S8MywaAKHlv0fMjeaDEdFpcLtYDrlB_4rsEuTFHgOvgg95EteZNewH06XjNHkFWUsl1NyLeqDQ"
   }
 }
 ```
@@ -370,14 +370,14 @@ rather than over the payload itself. There is no low-S concern.
 ```sh
 curl -s -X POST http://127.0.0.1:3999/auth/login \
   -H 'content-type: application/json' \
-  -d '{"pay":{"alg":"ES256","challenge":"WQDI4u1f1dTCoF9H2jelvnIgH_iAoCcDUWisshduUf4","now":1795557793,"pg":"VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY","tmb":"VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY","typ":"localhost:3999/user/login/request/create"},"sig":"AlqYhVCWitTBIyv0-MvfYsFHhe8cSueuKX1V69IcbHUdGGhdHcPFgkVg7aDQHkUvncUIWMRvo2ywX2Z7m_40Ew","challenge":{"pay":{"alg":"Ed25519","nonce":"WQDI4u1f1dTCoF9H2jelvnIgH_iAoCcDUWisshduUf4","now":1795557793,"tmb":"_2aqSvjoCfZPVzhUUrTlVi3vg2PQVVCrSlC6ypYyppmPzhaZsEqfXl_kMCOWRBiv1v-T6nhzihGO1Sbh7y9JSw","typ":"localhost:3999/user/login/challenge/create"},"sig":"ejp4fhDwKEmaagZkUohI0MI_3rv6_35U-o546DoeB-fBuRrcpG1p9oV2BlUFQcNSYtg8EXWG400fcJ_iVO6nDg"}}'
+  -d '{"pay":{"alg":"ES256","challenge":"3tCcD0iFTAqeoUSvCneItEwUXkDq5cLxKCKF8suMFo8","now":1796671221,"pg":"SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU","tmb":"xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU","typ":"localhost:3999/user/login/request/create"},"sig":"0Se5JdASMsN_Y1DncwjWLr-k4c_x0YCpM0KqnvGTFqUlHnxOffsH3gplNXGhvHDcW9mxXJAL88KbkhZY-XNjkw","challenge":{"pay":{"alg":"Ed25519","nonce":"3tCcD0iFTAqeoUSvCneItEwUXkDq5cLxKCKF8suMFo8","now":1796671221,"tmb":"jDDG_MWdxJNJ8TRZKIo13yjcT1LpyEycJRsDfrdCiTI9l2CtAjCxJ7hQvNBf2YB0q6JstmWrt6bdkosTfxvzgw","typ":"localhost:3999/user/login/challenge/create"},"sig":"of7gEiSpwVI8S8MywaAKHlv0fMjeaDEdFpcLtYDrlB_4rsEuTFHgOvgg95EteZNewH06XjNHkFWUsl1NyLeqDQ"}}'
 ```
 
 ```json
 {
   "v": 1,
   "payload": {
-    "token": "{\"pay\":{\"alg\":\"Ed25519\",\"now\":1795557793,\"tmb\":\"_2aqSvjoCfZPVzhUUrTlVi3vg2PQVVCrSlC6ypYyppmPzhaZsEqfXl_kMCOWRBiv1v-T6nhzihGO1Sbh7y9JSw\",\"typ\":\"cyphr.me/user/login/bearer/create\",\"pg\":\"VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY\",\"exp\":1795558693,\"perms\":[],\"ltmb\":\"SHA-256:VKO_PMPN-uxX4KQ_QBo4HCSz8LJcSH4oL-SjENm8tqY\"},\"sig\":\"F_nDBRg7HIbFcyAv8kh4VHGaS6sHQje5D_lkbHayrp6MUy5CEX0jCRmI_G-IGpFN_dEBrQ7D6TLHVhv-6WqDBg\"}"
+    "token": "{\"pay\":{\"alg\":\"Ed25519\",\"now\":1796671226,\"tmb\":\"jDDG_MWdxJNJ8TRZKIo13yjcT1LpyEycJRsDfrdCiTI9l2CtAjCxJ7hQvNBf2YB0q6JstmWrt6bdkosTfxvzgw\",\"typ\":\"cyphr.me/user/login/bearer/create\",\"pg\":\"SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU\",\"aud\":\"localhost:3999\",\"exp\":1796672126,\"perms\":[],\"ltmb\":\"SHA-256:xKBEluFWDgvYne_SHmBzAzizaHCQDFzmQysJ4Lg7vZU\"},\"sig\":\"DE83Iyd9ndRu0NI5_6YDGXuoAG7_FxtKICp3z1ZGLZEuVR5p4Tp4Wd4tkRHWTb4ye89vvcrvThBG7WXs2qrYCA\"}"
   },
   "statement": {
     "kind": "unsigned"
@@ -426,14 +426,6 @@ and a login to that app opens a session in yours. A token with no `aud` was
 minted for no one, so refuse it as well. The server applies the same rule to
 its own routes, with one audience per server: it answers `401` with `bearer
 token was minted for another audience`, or `missing required claim `aud``.
-
-Check `aud` for the same reason. One Cyphr server can sit behind more than one
-relying app, and a token minted for another app carries that app's name in
-`aud` and a genuine signature. Accepting it lets a person who logged in to one
-app act as themselves in another. A token with no `aud` was not minted for
-anyone; refuse it too. The server applies the same rule to its own routes and
-answers `401 bearer token was minted for another audience` for a token of
-another audience.
 
 There is no revocation list your app can consult: a valid signature says
 nothing about whether the key that opened the session is still active. The
@@ -500,14 +492,21 @@ replayed itself; the server is only a peer it pulls from.
   principal's genesis key or genesis commit id, never the `pg` alone: one key
   set under different openers derives one `pg`, so a `pg` cannot tell which
   principal you meant.
-- **Pull from peers you choose.** `refresh` runs the same pull step a
+- **Give it a store.** `RelyingParty::new` takes ownership of a
+  `VerifierStore`, which keeps what must outlive the process: the fork
+  evidence the relying party proved and the login challenges it has spent. A
+  spent challenge stays spent across a restart, and a store that cannot say
+  whether a challenge was spent refuses the login. Reach it with `store()`
+  when you pin peers through the same one.
+- **Pull from peers you choose.** `refresh` (async) runs the same pull step a
   verifying client runs, over any `Connector` (`HttpConnector`, or the Noise
   transport) and the peers you give it. No peer's statement about the current
   key is believed; only what replays and verifies is kept.
 - **Sign in against the replayed record.** `challenge()` issues a challenge
-  your service signs, `sign_in` verifies the user's login against the replayed
-  key set and returns a `Session`, and `check_session` re-decides a session
-  token on every use.
+  your service signs, `sign_in` (async) verifies the user's login against the
+  replayed key set and returns a `Session`, and `check_session` re-decides a
+  session token on every use. `sign_in_on` does the same for a native client
+  and binds the session to the channel its carrier reports.
 - **Currency is yours to bound.** `RpConfig::pull_age_bound` is the longest the
   view may go without a successful pull. Past it the relying party refuses to
   sign anyone in and ends its sessions, and says why (`Refusal::Stale`). A
