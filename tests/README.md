@@ -433,10 +433,10 @@ cargo run -p fixture-gen -- \
 | mutations               | 22      |
 | numbered_keys           | 4       |
 | state_computation       | 9       |
-| structural_constraints  | 2       |
+| structural_constraints  | 4       |
 | transaction_grouping    | 4       |
 | witness                 | 2       |
-| **Total**               | **104** |
+| **Total**               | **106** |
 
 ---
 

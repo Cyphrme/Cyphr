@@ -14,6 +14,42 @@ empty_commit = true
 [test.expected]
 error = "[commit-one-or-more]"
 
+# SPEC 4.3: a commit is finalized by a closing commit/create. A commit whose
+# one mutation transaction is valid but never closed is refused as such.
+[[test]]
+name      = "err_unclosed_commit"
+principal = ["golden"]
+
+[[test.commit]]
+tx = [
+  [
+    { now = 1700000000, signer = "golden", target = "key_a", typ = "cyphr.me/cyphr/key/create" },
+  ],
+]
+
+[test.expected]
+error = "MissingCommit"
+
+# SPEC 4.3: the commit transaction is last, one commit/create alone. Here
+# the closing transaction holds two, each otherwise valid.
+[[test]]
+name      = "err_commit_create_not_last"
+principal = ["golden"]
+
+[[test.commit]]
+tx = [
+  [
+    { now = 1700000000, signer = "golden", target = "key_a", typ = "cyphr.me/cyphr/key/create" },
+  ],
+  [
+    { arrow = "SHA-256:GX18yag2JnVI-w51geLW-RyoggGMxjmIsBJhuzNfaBI", now = 1700000000, signer = "golden", typ = "cyphr.me/cyphr/commit/create" },
+    { arrow = "SHA-256:GX18yag2JnVI-w51geLW-RyoggGMxjmIsBJhuzNfaBI", now = 1700000000, signer = "golden", typ = "cyphr.me/cyphr/commit/create" },
+  ],
+]
+
+[test.expected]
+error = "CommitNotLast"
+
 # [no-empty-mr]: A Multihash Root MUST NOT be computed from an empty set
 [[test]]
 name      = "err_empty_genesis"
