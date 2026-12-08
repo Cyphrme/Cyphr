@@ -280,9 +280,8 @@ mod tests {
     use axum::http::HeaderValue;
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
-    use crate::auth::ServerIdentity;
-
     use super::*;
+    use crate::auth::ServerIdentity;
 
     /// A fresh, randomly generated signing identity for unit tests --
     /// mirrors `auth::token`'s own test helper.
@@ -377,16 +376,9 @@ mod tests {
             .expect("keyed")
             .issue_test_token(&pr(), vec![], 1_000, 300)
             .expect("issue token");
-        let err = check_push_admission(
-            &signing,
-            Some(&token),
-            &state.engine,
-            &pr(),
-            1_100,
-            None,
-        )
-        .await
-        .expect_err("a token is refused when no audience is configured");
+        let err = check_push_admission(&signing, Some(&token), &state.engine, &pr(), 1_100, None)
+            .await
+            .expect_err("a token is refused when no audience is configured");
         assert!(
             err.to_string().contains("no configured audience"),
             "the refusal names the missing audience: {err}"

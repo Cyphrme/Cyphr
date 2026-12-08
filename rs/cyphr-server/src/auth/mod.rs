@@ -473,6 +473,54 @@ mod base64url_bytes {
     }
 }
 
+/// The audience this server accepts in a login and signs into a token: the
+/// authority a login's `typ` names (SPEC 7.3), which it verifies is its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Audience(String);
+
+impl Audience {
+    /// The audience named `name`.
+    #[must_use]
+    pub fn new(name: String) -> Self {
+        Self(name)
+    }
+
+    /// The audience as written in a `typ` and a token's `aud`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What the server signs with. A principal exists only with the key it was
+/// established from, and an audience only with a key to sign tokens with, so
+/// no state holds either without it.
+pub enum Signing {
+    /// No signing key (`config.signing_key_path` unset): no token is
+    /// issued or accepted.
+    Keyless,
+    /// A signing key.
+    Keyed {
+        /// The key.
+        identity: Arc<ServerIdentity>,
+        /// The audience logins must name; without one no login can succeed.
+        audience: Option<Audience>,
+        /// The principal established from the key, once it is.
+        principal: Option<Arc<principal::ServerPrincipal>>,
+    },
+}
+
+impl Signing {
+    /// The signing identity, when keyed.
+    #[must_use]
+    pub fn identity(&self) -> Option<&Arc<ServerIdentity>> {
+        match self {
+            Self::Keyless => None,
+            Self::Keyed { identity, .. } => Some(identity),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,53 +654,5 @@ mod tests {
         std::fs::write(&binary, [0xff, 0xfe, 0x00]).expect("write");
         let err = ServerIdentity::load_from_path(&binary).expect_err("not UTF-8");
         assert!(err.is_torn_write(), "bytes that are not UTF-8: {err}");
-    }
-}
-
-/// The audience this server accepts in a login and signs into a token: the
-/// authority a login's `typ` names (SPEC 7.3), which it verifies is its own.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Audience(String);
-
-impl Audience {
-    /// The audience named `name`.
-    #[must_use]
-    pub fn new(name: String) -> Self {
-        Self(name)
-    }
-
-    /// The audience as written in a `typ` and a token's `aud`.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// What the server signs with. A principal exists only with the key it was
-/// established from, and an audience only with a key to sign tokens with, so
-/// no state holds either without it.
-pub enum Signing {
-    /// No signing key (`config.signing_key_path` unset): no token is
-    /// issued or accepted.
-    Keyless,
-    /// A signing key.
-    Keyed {
-        /// The key.
-        identity: Arc<ServerIdentity>,
-        /// The audience logins must name; without one no login can succeed.
-        audience: Option<Audience>,
-        /// The principal established from the key, once it is.
-        principal: Option<Arc<principal::ServerPrincipal>>,
-    },
-}
-
-impl Signing {
-    /// The signing identity, when keyed.
-    #[must_use]
-    pub fn identity(&self) -> Option<&Arc<ServerIdentity>> {
-        match self {
-            Self::Keyless => None,
-            Self::Keyed { identity, .. } => Some(identity),
-        }
     }
 }

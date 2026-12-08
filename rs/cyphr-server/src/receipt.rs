@@ -17,15 +17,14 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use cyphr::PrincipalGenesis;
 use cyphr::signer::SignerError;
 use cyphr::state::TaggedDigest;
+use cyphr::{CozDraft, PayEncoding, PrincipalGenesis};
 // The canonical report parse lives in the network library; this re-export
 // keeps `receipt::TipReport` one type, not two.
 pub use cyphr_net::{
     COMMIT_RECEIPT_TYP, HELD_REPORT_TYP, SERVER_REPORT_TYP, TIP_REPORT_TYP, TipReport,
 };
-use cyphr::{CozDraft, PayEncoding};
 use serde_json::Value;
 
 use crate::auth::ServerIdentity;

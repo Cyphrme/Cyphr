@@ -428,7 +428,8 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
         .verify_token(&token_after, AUDIENCE, now_secs())
         .expect("token issued after the index rebuild must verify");
     assert_eq!(
-        claims_after.pg(), claims_before.pg(),
+        claims_after.pg(),
+        claims_before.pg(),
         "login must authenticate the same principal before and after the index rebuild"
     );
 }

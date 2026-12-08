@@ -338,7 +338,12 @@ fn sign_resync(
             .signer(&tmb)
             .map_err(Error::from)
             .and_then(|signer| {
-                super::data::sign(&signer, &typ, now, super::data::members([("id", json!(tip))]))
+                super::data::sign(
+                    &signer,
+                    &typ,
+                    now,
+                    super::data::members([("id", json!(tip))]),
+                )
             });
         match attempt {
             Ok(proof) => return Ok((tmb, proof, tip)),
@@ -405,9 +410,7 @@ pub fn resync(
             .iter()
             .map(|c| c.bundle.wire().clone())
             .collect();
-        let answer = peer
-            .post_resync(identity, &proof.to_wire(), &line)
-            .await?;
+        let answer = peer.post_resync(identity, &proof.to_wire(), &line).await?;
         Ok::<_, Error>((answer, line.len()))
     })??;
 

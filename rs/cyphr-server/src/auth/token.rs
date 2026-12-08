@@ -345,7 +345,7 @@ impl ServerIdentity {
         }
         let signed = CozDraft::new(BEARER_TOKEN_TYP, login.now(), fields, PayEncoding::AsBuilt)
             .sign_now(self.signer())?;
-        Ok(String::from_utf8(signed.to_wire()).map_err(|_| cyphr::Error::MalformedPayload)?)
+        String::from_utf8(signed.to_wire()).map_err(|_| cyphr::Error::MalformedPayload)
     }
 
     /// A login-shaped token under a fixed login key, for unit tests that
@@ -362,9 +362,8 @@ impl ServerIdentity {
         let login_pub = coz::Alg::Ed25519.derive_public_key(&[7u8; 32])?;
         let tmb = coz::Alg::Ed25519.compute_thumbprint(&login_pub)?;
         let tmb = TaggedDigest::new(cyphr::state::HashAlg::Sha512, tmb.as_bytes().to_vec()).ok()?;
-        let login =
-            AuthorizedLogin::for_tests(pg.clone(), TEST_AUDIENCE, tmb, Binding::Key, now);
-        let perms = Permissions::new(perms.into_iter().map(|p| Permission::new(p).ok()).flatten());
+        let login = AuthorizedLogin::for_tests(pg.clone(), TEST_AUDIENCE, tmb, Binding::Key, now);
+        let perms = Permissions::new(perms.into_iter().filter_map(|p| Permission::new(p).ok()));
         self.issue_login_token(&login, &perms, SessionTtl::new(ttl_secs).ok()?)
             .ok()
     }
@@ -472,10 +471,7 @@ impl ReadClaims {
 
 /// Extract the claims from a verified payload's fields.
 fn claims_from_pay(pay: &coz::Pay) -> Result<ReadClaims, TokenError> {
-    let issuer = pay
-        .tmb
-        .clone()
-        .ok_or(TokenError::MissingClaim("tmb"))?;
+    let issuer = pay.tmb.clone().ok_or(TokenError::MissingClaim("tmb"))?;
 
     let pg = pay
         .extra
@@ -634,7 +630,10 @@ mod tests {
         let mut pay = coz.pay.as_object().expect("pay is an object").clone();
         edit(&mut pay);
         let typ = pay.shift_remove("typ").expect("typ");
-        let now = pay.shift_remove("now").and_then(|n| n.as_i64()).expect("now");
+        let now = pay
+            .shift_remove("now")
+            .and_then(|n| n.as_i64())
+            .expect("now");
         pay.shift_remove("alg");
         pay.shift_remove("tmb");
         let signed = CozDraft::new(
@@ -782,13 +781,8 @@ mod tests {
         let login_tmb = TaggedDigest::new(HashAlg::Sha512, login_tmb.as_bytes().to_vec())
             .expect("a SHA-512 thumbprint");
 
-        let login = AuthorizedLogin::for_tests(
-            pr(),
-            AUDIENCE,
-            login_tmb.clone(),
-            Binding::Key,
-            1_000,
-        );
+        let login =
+            AuthorizedLogin::for_tests(pr(), AUDIENCE, login_tmb.clone(), Binding::Key, 1_000);
         let perms = Permissions::new([Permission::new("read").expect("a permission")]);
         let token = identity
             .issue_login_token(&login, &perms, SessionTtl::new(300).expect("a ttl"))
@@ -797,7 +791,11 @@ mod tests {
             .verify_token(&token, AUDIENCE, 1_100)
             .expect("verifies");
         assert_eq!(claims.login_tmb(), &login_tmb);
-        assert_eq!(claims.expires(), 1_300, "exp is the login's now plus the ttl");
+        assert_eq!(
+            claims.expires(),
+            1_300,
+            "exp is the login's now plus the ttl"
+        );
 
         let unbound = resigned(&identity, &token, |pay| {
             pay.shift_remove(LOGIN_KEY_FIELD);

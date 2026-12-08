@@ -34,11 +34,10 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use cyphr::PrincipalGenesis;
+use cyphr::state::TaggedDigest;
 use cyphr_net::login::{self, LoginRequest, ParsedRequest, VerifiedRequest};
 use cyphr_storage::engine::EngineError;
 use serde::Serialize;
-
-use cyphr::state::TaggedDigest;
 
 use super::token::{Binding, Permission, Permissions};
 use super::{ServerIdentity, Signing, server_now};
@@ -502,11 +501,7 @@ pub async fn login(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let token = identity
-        .issue_login_token(
-            &authorized,
-            &Permissions::new(perms),
-            state.session_ttl(),
-        )
+        .issue_login_token(&authorized, &Permissions::new(perms), state.session_ttl())
         .map_err(|e| AppError::internal(format!("failed to issue bearer token: {e}")))?;
 
     Ok(Json(Envelope::unsigned(LoginResponse { token })))

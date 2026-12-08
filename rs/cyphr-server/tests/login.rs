@@ -1385,7 +1385,13 @@ async fn login_role_is_not_interchangeable_with_other_statements() {
         state.identity().unwrap(),
         &pid.parse().expect("labelled PG"),
         AUDIENCE,
-        &pool.get("golden").unwrap().key().unwrap().tmb_tagged().unwrap(),
+        &pool
+            .get("golden")
+            .unwrap()
+            .key()
+            .unwrap()
+            .tmb_tagged()
+            .unwrap(),
         &["read"],
         now_secs(),
         300,

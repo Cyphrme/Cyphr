@@ -286,9 +286,15 @@ async fn push_with_mismatched_token_pr_rejected() {
     let token = common::issue_token(
         state.identity().unwrap(),
         &cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![0x44; 32])
-                .expect("32-byte digest"),
+            .expect("32-byte digest"),
         AUDIENCE,
-        &pool.get("golden").unwrap().key().unwrap().tmb_tagged().unwrap(),
+        &pool
+            .get("golden")
+            .unwrap()
+            .key()
+            .unwrap()
+            .tmb_tagged()
+            .unwrap(),
         &["write"],
         real_now(),
         300,
@@ -317,7 +323,13 @@ async fn push_with_matching_token_pr_succeeds() {
         state.identity().unwrap(),
         principal_id,
         AUDIENCE,
-        &pool.get("golden").unwrap().key().unwrap().tmb_tagged().unwrap(),
+        &pool
+            .get("golden")
+            .unwrap()
+            .key()
+            .unwrap()
+            .tmb_tagged()
+            .unwrap(),
         &["read", "write"],
         real_now(),
         300,
@@ -756,7 +768,15 @@ async fn token_key_absent_or_missing_is_refused_at_push() {
     let stranger =
         cyphr::state::TaggedDigest::new(cyphr::HashAlg::Sha512, stranger.as_bytes().to_vec())
             .expect("a SHA-512 thumbprint");
-    let absent = common::issue_token(identity, &pid, AUDIENCE, &stranger, &["write"], real_now(), 300);
+    let absent = common::issue_token(
+        identity,
+        &pid,
+        AUDIENCE,
+        &stranger,
+        &["write"],
+        real_now(),
+        300,
+    );
     // What no login mints: a genuine server-signed bearer token naming no
     // login key (built by hand; issuance has no such path).
     let unbound = {

@@ -293,7 +293,9 @@ impl AppState {
     ) -> Result<(), Keyless> {
         match &mut self.signing {
             auth::Signing::Keyless => Err(Keyless),
-            auth::Signing::Keyed { principal: slot, .. } => {
+            auth::Signing::Keyed {
+                principal: slot, ..
+            } => {
                 *slot = Some(principal);
                 Ok(())
             },

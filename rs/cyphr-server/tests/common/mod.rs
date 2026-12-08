@@ -635,14 +635,13 @@ pub fn issue_token(
 ) -> String {
     use cyphr_server::auth::login::AuthorizedLogin;
     use cyphr_server::auth::token::{Binding, Permission, Permissions, SessionTtl};
-    let login = AuthorizedLogin::for_tests(
-        pg.clone(),
-        audience,
-        login_tmb.clone(),
-        Binding::Key,
-        now,
+    let login =
+        AuthorizedLogin::for_tests(pg.clone(), audience, login_tmb.clone(), Binding::Key, now);
+    let perms = Permissions::new(
+        perms
+            .iter()
+            .map(|p| Permission::new(*p).expect("a permission")),
     );
-    let perms = Permissions::new(perms.iter().map(|p| Permission::new(*p).expect("a permission")));
     identity
         .issue_login_token(&login, &perms, SessionTtl::new(ttl_secs).expect("a ttl"))
         .expect("issue token")

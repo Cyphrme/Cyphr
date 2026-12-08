@@ -153,7 +153,10 @@ fn forged_value(
     };
     // The signer owns these; the rest is the token as issued, in its order.
     let typ = pay.shift_remove("typ").expect("typ");
-    let now = pay.shift_remove("now").and_then(|n| n.as_i64()).expect("now");
+    let now = pay
+        .shift_remove("now")
+        .and_then(|n| n.as_i64())
+        .expect("now");
     pay.shift_remove("alg");
     pay.shift_remove("tmb");
     let signed = cyphr::CozDraft::new(
