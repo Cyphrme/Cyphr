@@ -15,6 +15,7 @@ use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::Indexer;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::golden_key_json;
 
 fn load_golden(category: &str, name: &str) -> serde_json::Value {
@@ -73,7 +74,7 @@ async fn freeze_create_commit_survives_reload() {
     for commit in commits {
         let bundle = build_bundle(commit);
         engine
-            .submit_commit(principal_id, Some(genesis.clone()), &bundle)
+            .push_wire(principal_id, Some(genesis.clone()), &bundle)
             .await
             .expect("submit_commit failed: freeze/create must be applied as a transaction");
     }
@@ -129,7 +130,7 @@ async fn rebuild_index_from_manifests_survives_index_deletion() {
     for commit in commits {
         let bundle = build_bundle(commit);
         engine
-            .submit_commit(principal_id, Some(genesis.clone()), &bundle)
+            .push_wire(principal_id, Some(genesis.clone()), &bundle)
             .await
             .expect("submit_commit failed");
     }

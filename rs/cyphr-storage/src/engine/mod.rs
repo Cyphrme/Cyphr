@@ -47,7 +47,7 @@ pub use ceiling::{
 use cyphr::PrincipalGenesis;
 pub use cyphr::fork::{Assessment, Consensus, Contest, ForkPoint};
 use cyphr::fork::{Held, assessed_from, assessment};
-use cyphr::replay::{CommitWire, WireBundle};
+use cyphr::replay::{CommitBundle, CommitWire, WireBundle};
 use cyphr::revoke::Cutoff;
 use cyphr::state::{StateDigest, TaggedDigest};
 pub use death::HeldRevoke;
@@ -58,8 +58,8 @@ pub use ingest::{
     ResyncOffer,
 };
 use ingest::{
-    Durability, LockKey, PrincipalLocks, StagedBuild, canonical_bundle, disclosed_genesis,
-    no_disclosed_genesis, record_key,
+    Durability, LockKey, PrincipalLocks, StagedBuild, disclosed_genesis, no_disclosed_genesis,
+    record_key,
 };
 pub use kept::AtTip;
 use kept::{
@@ -238,8 +238,9 @@ const _: () = {
     fn submit_commit_is_send<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage>(
         engine: &StorageEngine<B, I, S>,
         id: &PrincipalGenesis,
+        commit: &CommitBundle,
     ) {
-        assert_send(&engine.submit_commit(id, None, &WireBundle::default()));
+        assert_send(&engine.submit_commit(id, None, commit));
     }
 };
 

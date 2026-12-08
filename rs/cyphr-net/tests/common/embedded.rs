@@ -100,7 +100,7 @@ pub async fn step(
     }))
     .expect("pay");
     let alg = signer.alg.as_str();
-    let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;

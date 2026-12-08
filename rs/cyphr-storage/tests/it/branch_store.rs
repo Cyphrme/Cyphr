@@ -18,6 +18,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::{BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 use crate::common::EngineJson as _;
@@ -37,7 +38,7 @@ async fn apply(
     now: i64,
 ) {
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -168,7 +169,7 @@ impl Fork {
         e: &Engine,
         bundle: &WireBundle,
     ) -> Result<(), cyphr_storage::engine::EngineError> {
-        e.submit_commit(&self.id, Some(self.genesis.clone()), bundle)
+        e.push_wire(&self.id, Some(self.genesis.clone()), bundle)
             .await
             .map(|_| ())
     }
@@ -350,7 +351,7 @@ async fn after_revocation(r: &Revoked) -> WireBundle {
     coz_v["pay"]["alg"] = serde_json::json!(r.f.golden.alg);
     let pay = serde_json::to_vec(&coz_v["pay"]).expect("pay");
     let (sig, _) =
-        coz::sign_json(&pay, &r.f.golden.alg, &r.f.golden.prv, &r.f.golden.pubb).expect("sign");
+        coz::sign_json(&pay, &r.f.golden.alg, r.f.golden.prv(), &r.f.golden.pubb).expect("sign");
     coz_v["sig"] = serde_json::Value::String(Base64UrlUnpadded::encode_string(&sig));
     let obj = coz_v.as_object_mut().expect("coz object");
     obj.remove("cad");
@@ -465,7 +466,7 @@ fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
     serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -1021,7 +1022,7 @@ mod retained {
         let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
         let submit = |b: WireBundle| {
             let (e, id, genesis) = (&e, id.clone(), genesis.clone());
-            async move { e.submit_commit(&id, Some(genesis), &b).await.map(|_| ()) }
+            async move { e.push_wire(&id, Some(genesis), &b).await.map(|_| ()) }
         };
         // The genesis commit, then one commit per signer.
         for i in 0..=SIGNERS {
@@ -1154,7 +1155,7 @@ mod retained {
             let b = b.clone();
             let e = &e;
             let (id, g) = (f.id.clone(), f.genesis.clone());
-            async move { e.submit_commit(&id, Some(g), &b).await.map(|_| ()) }
+            async move { e.push_wire(&id, Some(g), &b).await.map(|_| ()) }
         };
         go(&f.first).await.expect("commit 0");
         go(&f.rivals[0]).await.expect("canonical");
@@ -1375,7 +1376,7 @@ async fn a_v1_revoke_record_is_quarantined_and_reported() {
 
 /// The served tip's commit id after `bundle`, or why it was refused.
 async fn pushed_tip(e: &Engine, f: &Fork, bundle: &WireBundle) -> Result<String, String> {
-    e.submit_commit(&f.id, Some(f.genesis.clone()), bundle)
+    e.push_wire(&f.id, Some(f.genesis.clone()), bundle)
         .await
         .map(|r| r.tip.expect("tip").commit_id)
         .map_err(|e| format!("{e:?}"))
@@ -1517,7 +1518,7 @@ async fn action_by(p: &mut cyphr::Principal, k: &Kp, now: i64) -> Vec<u8> {
         "alg": k.alg, "now": now, "tmb": k.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&bytes, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     p.verify_and_record_action(&bytes, &sig, czd)
         .await

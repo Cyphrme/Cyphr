@@ -47,7 +47,9 @@ fn pay_bytes(pay: &serde_json::Value) -> Vec<u8> {
 
 fn sign_bytes(k: &Kp, pay: &serde_json::Value) -> Vec<u8> {
     let v = pay_bytes(pay);
-    coz::sign_json(&v, &k.alg, &k.prv, &k.pubb).expect("sign").0
+    coz::sign_json(&v, &k.alg, k.prv(), &k.pubb)
+        .expect("sign")
+        .0
 }
 
 /// A `key/create` of `target` that `by` signs, as a stored coz.
@@ -106,7 +108,7 @@ impl Step {
         let sign = |k: &Kp, mut pay: serde_json::Value| {
             pay.as_object_mut().expect("pay object").sort_keys();
             let v = serde_json::to_vec(&pay).expect("serialize pay");
-            let (sig, cad) = coz::sign_json(&v, &k.alg, &k.prv, &k.pubb).expect("sign");
+            let (sig, cad) = coz::sign_json(&v, &k.alg, k.prv(), &k.pubb).expect("sign");
             let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
             (v, sig, czd)
         };

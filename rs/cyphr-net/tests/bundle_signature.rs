@@ -120,7 +120,7 @@ async fn a_bundle_signed_by_a_stranger_is_refused() {
         pay.insert("tmb".to_owned(), stranger.tmb.to_b64().into());
         pay.sort_keys();
         let pay = serde_json::to_vec(&c["pay"]).expect("pay json");
-        let (sig, _) = coz::sign_json(&pay, stranger.alg.as_str(), &stranger.prv, &stranger.pubb)
+        let (sig, _) = coz::sign_json(&pay, stranger.alg.as_str(), stranger.prv(), &stranger.pubb)
             .expect("sign");
         c["sig"] = Base64UrlUnpadded::encode_string(&sig).into();
     });

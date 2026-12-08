@@ -22,6 +22,7 @@ use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::auth::ServerIdentity;
 use cyphr_server::build_router;
+use test_fixtures::PushWire as _;
 
 mod common;
 
@@ -386,7 +387,7 @@ async fn offline_verification_replays_chain_and_verifies_commit_receipt() {
         let blobs: cyphr::replay::WireBundle =
             serde_json::from_value(entry.clone()).expect("entry bundle");
         local_engine
-            .submit_commit(
+            .push_wire(
                 &pinned_pg,
                 Some(cyphr_storage::Genesis::Disclosed(vec![genesis_key.clone()])),
                 &blobs,

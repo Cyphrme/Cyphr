@@ -49,6 +49,7 @@ use cyphr::commit_root::CommitTrees;
 use cyphr::eml;
 use cyphr_blob_fjall::storage_fjall::FjallStorage;
 use cyphr_storage::blob::BlobStore;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::golden_key_json;
 
 fn load_golden(category: &str, name: &str) -> serde_json::Value {
@@ -358,7 +359,7 @@ fn principal_replay_survives_disk_drop_and_reload() {
             for commit in commits {
                 let bundle = build_bundle(commit);
                 engine
-                    .submit_commit(principal_id, Some(genesis.clone()), &bundle)
+                    .push_wire(principal_id, Some(genesis.clone()), &bundle)
                     .await
                     .expect("submit_commit failed");
             }

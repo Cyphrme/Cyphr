@@ -28,7 +28,7 @@ async fn a_genuine_commit_at_a_false_size_by_a_prefix_step_is_refused() {
             "tmb": b64(tmb.as_bytes()), "typ": "cyphr.me/cyphr/key/create"});
         pay.as_object_mut().unwrap().sort_keys();
         let v = serde_json::to_vec(&pay).unwrap();
-        let (sig, cad) = coz::sign_json(&v, k.alg.as_str(), &k.prv, &k.pubb).unwrap();
+        let (sig, cad) = coz::sign_json(&v, k.alg.as_str(), k.prv(), &k.pubb).unwrap();
         let czd = coz::czd_for_alg(&cad, &sig, k.alg.as_str()).unwrap();
         let mut scope = p.begin_commit();
         scope.verify_and_apply(&v, &sig, czd, Some(nkey)).unwrap();

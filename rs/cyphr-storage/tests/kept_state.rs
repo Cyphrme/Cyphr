@@ -23,6 +23,7 @@ use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
 use proptest::prelude::*;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_300_000;
@@ -53,7 +54,7 @@ async fn try_apply_closed_by(
     now: i64,
 ) -> bool {
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     if scope.verify_and_apply(&pay, &sig, czd, sidecar).is_err() {
@@ -89,7 +90,7 @@ fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
     serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -177,7 +178,7 @@ impl World {
     }
 
     async fn submit(&self, e: &Engine, bundle: &WireBundle) -> Result<(), String> {
-        e.submit_commit(&self.id, Some(self.genesis.clone()), bundle)
+        e.push_wire(&self.id, Some(self.genesis.clone()), bundle)
             .await
             .map(|_| ())
             .map_err(|err| err.to_string())
@@ -691,7 +692,7 @@ async fn a_strangers_key_buys_no_read_of_a_victims_history() {
             2,
             "the canonical head and the retained rival"
         );
-        e.submit_commit(&own_id, None, &own)
+        e.push_wire(&own_id, None, &own)
             .await
             .expect("the stranger's own principal");
         let before = (e.chain_rows_read(), e.retention_replays());
@@ -747,7 +748,7 @@ async fn an_engine_over_in_memory_logs_keeps_nothing() {
         w.adopt(next);
         bundle
     }] {
-        e.submit_commit(&w.id, Some(w.genesis.clone()), &bundle)
+        e.push_wire(&w.id, Some(w.genesis.clone()), &bundle)
             .await
             .expect("write");
     }
@@ -761,7 +762,7 @@ fn action_blob(k: &Kp, now: i64) -> Vec<u8> {
         "alg": k.alg, "now": now, "tmb": k.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig),
     }))

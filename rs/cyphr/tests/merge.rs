@@ -85,7 +85,7 @@ impl Peer {
         let (sig, cad) = coz::sign_json(
             &bytes,
             &self.signer.alg,
-            &self.signer.prv,
+            self.signer.prv(),
             &self.signer.pubb,
         )
         .expect("sign");

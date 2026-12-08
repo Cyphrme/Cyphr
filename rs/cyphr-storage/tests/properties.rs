@@ -7,6 +7,7 @@ use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
 use cyphr_storage::{CommitEntry, Genesis};
 use proptest::prelude::*;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::{block_on, golden_key};
 
 const POOL_KEYS: &[&str] = &[
@@ -265,7 +266,7 @@ async fn run_engine_recovery_test<B, I>(
         for commit in &merged_commits {
             let bundle = commit.bundle();
             engine
-                .submit_commit(&principal_id, Some(genesis.clone()), &bundle)
+                .push_wire(&principal_id, Some(genesis.clone()), &bundle)
                 .await
                 .expect("submit_commit failed");
         }
@@ -292,7 +293,7 @@ async fn run_engine_recovery_test<B, I>(
         let bundle = last_commit.bundle();
 
         let _ = engine
-            .submit_commit(&principal_id, Some(genesis.clone()), &bundle)
+            .push_wire(&principal_id, Some(genesis.clone()), &bundle)
             .await;
 
         let tip_after_dup = engine

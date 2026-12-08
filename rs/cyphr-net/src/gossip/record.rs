@@ -11,7 +11,7 @@ use coz::Thumbprint;
 use cyphr::eml::MemoryStorage;
 use cyphr::fork::{Held as HeldCommit, Judged, SignerAt};
 use cyphr::principal::{Clock, system_clock};
-use cyphr::replay::{Bundle, WireBundle, replay_held};
+use cyphr::replay::{Bundle, BundleRef, Decoded, WireBundle, replay_held};
 use cyphr::revoke::Cutoff;
 use cyphr::state::TaggedDigest;
 use cyphr::{Commit, Key, NoTips, Principal, PrincipalGenesis, StateDigest as _, TipSource};
@@ -72,6 +72,13 @@ pub struct Record {
     pub(super) replayed: AtomicU64,
 }
 
+/// One bundle the record replayed, in replay order: a commit (by its place
+/// among the held entries, so it is stored once) or data actions.
+pub(super) enum Logged {
+    Commit(usize),
+    Actions(cyphr::replay::ActionBundle),
+}
+
 pub(super) struct Held {
     pub(super) principal: Principal<MemoryStorage>,
     /// How many commits were verified before this record opened (its
@@ -84,7 +91,7 @@ pub(super) struct Held {
     /// Every bundle replayed since the record opened, commits and
     /// action-only bundles, in replay order: what a holder that keeps the
     /// chain must store to catch up.
-    pub(super) log: Vec<WireBundle>,
+    pub(super) log: Vec<Logged>,
 }
 
 /// Where the chain a resumed [`Record`] does not hold is stored. The
@@ -310,11 +317,23 @@ impl Record {
     /// that agree with what it held, so the first `mark` bundles are
     /// unchanged.
     #[must_use]
-    pub fn bundles_since(&self, mark: usize) -> &[WireBundle] {
-        self.held
-            .as_ref()
-            .and_then(|h| h.log.get(mark..))
+    pub fn bundles_since(&self, mark: usize) -> Vec<BundleRef<'_>> {
+        let Some(held) = &self.held else {
+            return Vec::new();
+        };
+        held.log
+            .get(mark..)
             .unwrap_or(&[])
+            .iter()
+            .filter_map(|logged| match logged {
+                Logged::Commit(at) => held
+                    .entries
+                    .get(*at)
+                    .and_then(|e| e.bundle.as_ref().ok())
+                    .map(|c| BundleRef::Commit(c.decoded())),
+                Logged::Actions(actions) => Some(BundleRef::Actions(actions)),
+            })
+            .collect()
     }
 
     /// Whether `tmb` may sign for the principal at `now`: the chain's own
@@ -704,17 +723,12 @@ impl Held {
                         .bundle
                         .as_ref()
                         .map_err(|defect| defect_failure(index, *defect))?;
-                    replay_following(
-                        &mut self.principal,
-                        &Bundle::Commit(commit.decoded().clone()),
-                        budget,
-                        tips,
-                    )
-                    .await
-                    .map_err(|refusal| entry_failure(index, refusal))?;
+                    replay_following(&mut self.principal, commit.decoded(), budget, tips)
+                        .await
+                        .map_err(|refusal| entry_failure(index, refusal))?;
                     tally.fetch_add(1, Ordering::Relaxed);
                     self.entries.push(entry.clone());
-                    self.log.push(commit.wire().clone());
+                    self.log.push(Logged::Commit(self.entries.len() - 1));
                 },
                 Step::Actions(bundle) => {
                     let index = self.principal.commit_count();
@@ -733,7 +747,9 @@ impl Held {
                     replay_following(&mut self.principal, &decoded, budget, tips)
                         .await
                         .map_err(|refusal| entry_failure(index, refusal))?;
-                    self.log.push(only);
+                    if let Bundle::Actions(actions) = decoded {
+                        self.log.push(Logged::Actions(actions));
+                    }
                 },
             }
         }
@@ -876,12 +892,14 @@ impl Held {
 /// (SPEC 10.5). With every signer an own key there is nothing to retrieve.
 async fn replay_following<T: TipSource>(
     principal: &mut Principal<MemoryStorage>,
-    decoded: &Bundle,
+    decoded: &impl Decoded,
     budget: usize,
     tips: &mut T,
 ) -> Result<cyphr::replay::BundleId, EntryRefusal> {
     if decoded
+        .kind()
         .cozies()
+        .into_iter()
         .any(|coz| principal.state().get_key(&coz.header().tmb).is_none())
     {
         follow_kt(principal, tips, budget).await;
@@ -900,7 +918,7 @@ pub(super) fn opener_key(entries: &[PatchEntry]) -> Result<Key, PeerFailure> {
         .first()
         .and_then(|e| e.bundle.as_ref().ok())
         .ok_or_else(|| malformed("no genesis commit"))?;
-    opener_of(bundle.wire()).map_err(malformed)
+    opener_of(bundle.decoded()).map_err(malformed)
 }
 
 /// The key a genesis commit opens with, as the commit itself discloses it.
@@ -910,10 +928,7 @@ pub(super) fn opener_key(entries: &[PatchEntry]) -> Result<Key, PeerFailure> {
 /// # Errors
 ///
 /// What is wrong with the commit as a genesis commit.
-pub fn opener_of(genesis: &WireBundle) -> Result<Key, &'static str> {
-    let bundle = genesis
-        .decode()
-        .map_err(|_| "the genesis commit does not decode")?;
+pub fn opener_of(bundle: &cyphr::replay::CommitBundle) -> Result<Key, &'static str> {
     let opener = bundle
         .cozies()
         .next()

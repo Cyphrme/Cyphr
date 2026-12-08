@@ -29,7 +29,7 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
                          "tmb": b64(&by.tmb), "typ": format!("{AUTHORITY}/cyphr/key/{typ}")});
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let sidecar = (typ != "delete").then(|| id.key());
     let mut scope = p.begin_commit();
@@ -51,7 +51,7 @@ async fn data_commit(p: &mut Principal, by: &Kp, now: i64) {
                          "typ": format!("{AUTHORITY}/comment/create")});
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     p.verify_and_record_action(&v, &sig, czd)
         .await
@@ -67,7 +67,7 @@ async fn data_commit(p: &mut Principal, by: &Kp, now: i64) {
                          "typ": format!("{AUTHORITY}/{}", cyphr::parsed_coz::typ::DS_CREATE)});
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     scope
         .verify_and_apply(&v, &sig, czd, None)

@@ -11,6 +11,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_400_000;
@@ -83,9 +84,7 @@ async fn a_commit_of_unsorted_pays_is_stored_served_and_replayed_unchanged() {
 
     let e = Engine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     for (what, bundle) in [("genesis", &c.g), ("commit", &c.commit)] {
-        let pushed = e
-            .submit_commit(&c.id, Some(c.genesis.clone()), bundle)
-            .await;
+        let pushed = e.push_wire(&c.id, Some(c.genesis.clone()), bundle).await;
         assert!(pushed.is_ok(), "the {what} was refused: {:?}", pushed.err());
     }
 

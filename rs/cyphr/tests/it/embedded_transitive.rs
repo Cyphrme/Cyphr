@@ -23,7 +23,7 @@ fn sign(k: &Kp, typ: &str, id: &str, now: i64) -> Signed {
         "tmb": tmb_id(k), "typ": format!("cyphr.me/cyphr/{typ}")});
     pay.as_object_mut().expect("object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&v, &k.alg, k.prv(), &k.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (v, sig, czd)
 }

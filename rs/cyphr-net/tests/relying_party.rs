@@ -1081,7 +1081,7 @@ async fn commit_key(
         "typ": format!("cyphr.me/cyphr/key/{typ}"),
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, by.alg.as_str(), &by.prv, &by.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, by.alg.as_str(), by.prv(), &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, by.alg.as_str()).expect("czd");
     let mut scope = p.begin_commit();
     scope

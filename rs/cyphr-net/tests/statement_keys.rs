@@ -26,7 +26,7 @@ fn statement(signer: &Kp, with_key: bool) -> Vec<u8> {
     )
     .expect("pay");
     let (sig, _) =
-        coz::sign_json(&pay, signer.alg.as_str(), &signer.prv, &signer.pubb).expect("sign");
+        coz::sign_json(&pay, signer.alg.as_str(), signer.prv(), &signer.pubb).expect("sign");
     let key = with_key.then_some((signer.alg.as_str(), signer.pubb.as_slice(), &signer.tmb));
     assemble_statement(&pay, &sig, key).expect("assemble")
 }

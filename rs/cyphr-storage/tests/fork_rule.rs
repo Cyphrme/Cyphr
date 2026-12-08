@@ -18,6 +18,7 @@ use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::{Consensus, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
 use proptest::prelude::*;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_400_000;
@@ -31,7 +32,7 @@ async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i64) {
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
     });
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -120,7 +121,7 @@ impl World {
     }
 
     async fn push(&self, e: &Engine, n: usize) -> Result<(), String> {
-        e.submit_commit(&self.id, Some(self.genesis.clone()), &self.bundle(n))
+        e.push_wire(&self.id, Some(self.genesis.clone()), &self.bundle(n))
             .await
             .map(|_| ())
             .map_err(|why| format!("{why:?}"))
@@ -381,7 +382,7 @@ async fn two_genesis_commits_are_a_contest_like_any_other() {
     let e = engine();
     let push = |p: &cyphr::Principal| {
         let (e, id, genesis, b) = (&e, id.clone(), genesis.clone(), bundle(p));
-        async move { e.submit_commit(&id, Some(genesis), &b).await.map(|_| ()) }
+        async move { e.push_wire(&id, Some(genesis), &b).await.map(|_| ()) }
     };
     push(&a).await.expect("the first genesis");
     let _ = push(&b).await;

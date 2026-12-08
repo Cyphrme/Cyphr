@@ -17,6 +17,7 @@ use std::sync::Arc;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
+use cyphr_storage::engine::EngineError;
 use cyphr_storage::{Genesis, KeyEntry};
 use serde_json::json;
 
@@ -177,11 +178,12 @@ impl ServerPrincipal {
         }
         let genesis_key = genesis_key_from_identity(&identity)?;
         let (pg, bundle) = build_genesis(&identity, &genesis_key).await?;
+        let commit = bundle.decode_commit().map_err(EngineError::from)?;
         engine
             .submit_commit(
                 &pg,
                 Some(Genesis::Disclosed(vec![genesis_key.clone()])),
-                &bundle,
+                &commit,
             )
             .await?;
         Ok(Self {
@@ -426,11 +428,12 @@ impl ServerPrincipal {
             return Ok(());
         }
 
+        let commit = bundle.decode_commit().map_err(EngineError::from)?;
         engine
             .submit_commit(
                 &self.pg,
                 Some(Genesis::Disclosed(vec![self.genesis_key.clone()])),
-                &bundle,
+                &commit,
             )
             .await?;
         if stop == RotationStep::Committed {

@@ -15,6 +15,7 @@ use cyphr::{PrincipalGenesis, StateDigest};
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
 use cyphr_storage::{Genesis, KeyEntry};
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 fn raw_blob(pay: &[u8], sig: &[u8]) -> Vec<u8> {
@@ -106,7 +107,7 @@ async fn a_mixed_algorithm_genesis_is_claimed_by_any_of_its_variants() {
     // canonical id and read back by either variant.
     let engine = new_engine();
     let stored = engine
-        .submit_commit(&second, Some(Genesis::Disclosed(keys.clone())), &bundle)
+        .push_wire(&second, Some(Genesis::Disclosed(keys.clone())), &bundle)
         .await
         .expect("a claim by the SHA-512 variant of the genesis names it");
 
@@ -123,7 +124,7 @@ async fn a_mixed_algorithm_genesis_is_claimed_by_any_of_its_variants() {
     // A digest that is no variant of the genesis still names nothing.
     let other = PrincipalGenesis::from_digest(HashAlg::Sha512, vec![9u8; 64]).expect("width");
     let refused = new_engine()
-        .submit_commit(&other, Some(Genesis::Disclosed(keys)), &bundle)
+        .push_wire(&other, Some(Genesis::Disclosed(keys)), &bundle)
         .await
         .expect_err("a digest that is no variant of the genesis names nothing");
     assert!(

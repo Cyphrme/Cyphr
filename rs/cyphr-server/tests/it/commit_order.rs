@@ -24,6 +24,7 @@ use cyphr_index_fjall::FjallIndexer;
 use cyphr_server::config::ServerConfig;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, BlobStoreError};
 use cyphr_storage::engine::{COMMIT_MANIFEST_PREFIX, LogFactory, StorageEngine};
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 const GENESIS_NOW: i64 = 1_700_000_000;
@@ -285,11 +286,11 @@ async fn manifest_failure_leaves_no_eml_leaf_or_index_entry() {
     {
         let s = stack(&config);
         s.engine
-            .submit_commit(&id, None, &genesis)
+            .push_wire(&id, None, &genesis)
             .await
             .expect("genesis push");
         s.fail_manifests.store(true, Ordering::SeqCst);
-        let refused = s.engine.submit_commit(&id, None, &second).await;
+        let refused = s.engine.push_wire(&id, None, &second).await;
         assert!(
             refused.is_err(),
             "a push whose manifest failed must be refused"
@@ -333,11 +334,11 @@ async fn eml_failure_after_manifest_is_repaired_by_the_next_load() {
     {
         let s = stack(&config);
         s.engine
-            .submit_commit(&id, None, &genesis)
+            .push_wire(&id, None, &genesis)
             .await
             .expect("genesis push");
         s.fail_eml.store(true, Ordering::SeqCst);
-        let accepted = s.engine.submit_commit(&id, None, &second).await;
+        let accepted = s.engine.push_wire(&id, None, &second).await;
         let accepted = accepted.expect("the commit is recorded once its manifest is stored");
         assert!(accepted.manifest_hash.is_some(), "the manifest is stored");
 
@@ -393,7 +394,7 @@ async fn proof_read_after_an_eml_failure_repairs_the_log() {
     for bundle in [&genesis, &second] {
         healthy
             .engine
-            .submit_commit(&id, None, bundle)
+            .push_wire(&id, None, bundle)
             .await
             .expect("healthy push");
     }
@@ -405,12 +406,12 @@ async fn proof_read_after_an_eml_failure_repairs_the_log() {
         ..Default::default()
     });
     s.engine
-        .submit_commit(&id, None, &genesis)
+        .push_wire(&id, None, &genesis)
         .await
         .expect("genesis push");
     s.fail_eml.store(true, Ordering::SeqCst);
     s.engine
-        .submit_commit(&id, None, &second)
+        .push_wire(&id, None, &second)
         .await
         .expect("the commit is recorded once its manifest is stored");
     assert_eq!(eml_leaves(&s.db, &id).await, 1, "the EML is behind");

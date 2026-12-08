@@ -30,6 +30,7 @@ use cyphr_storage::index::{
     MemoryIndexer, PrincipalSummary, TipState,
 };
 use proptest::prelude::*;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 const T0: i64 = 1_700_000_000;
@@ -439,7 +440,7 @@ async fn create_on(state: &mut Principal, signer: &Kp, new: &Kp, now: i64) -> Wi
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create",
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     let mut scope = state.begin_commit();
     scope
@@ -552,7 +553,7 @@ impl Rig {
         let failures = self.blobs.persist_failures.load(Ordering::SeqCst);
         let ok = self
             .e
-            .submit_commit(&line.id, Some(line.genesis.clone()), bundle)
+            .push_wire(&line.id, Some(line.genesis.clone()), bundle)
             .await
             .is_ok();
         let wrote: Vec<Ev> = self.events.lock().expect("log")[before..].to_vec();
@@ -734,7 +735,7 @@ fn action_blob(signer: &Kp, n: usize, m: u8, now: i64) -> Vec<u8> {
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/comment/create",
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, alg, signer.prv(), &signer.pubb).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig),
     }))
@@ -749,7 +750,7 @@ fn revoke_evidence() -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, alg, k.prv(), &k.pubb).expect("sign");
     serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -822,8 +823,8 @@ fn a_sync_queued_behind_a_failed_one_is_refused() {
         let (a, b) = (Line::new().await, Line::new().await);
         blobs.fail_next_persist.store(true, Ordering::SeqCst);
         let (ra, rb) = tokio::join!(
-            e.submit_commit(&a.id, Some(a.genesis.clone()), &a.chain[0]),
-            e.submit_commit(&b.id, Some(b.genesis.clone()), &b.chain[0]),
+            e.push_wire(&a.id, Some(a.genesis.clone()), &a.chain[0]),
+            e.push_wire(&b.id, Some(b.genesis.clone()), &b.chain[0]),
         );
         assert!(
             ra.is_err() && rb.is_err(),

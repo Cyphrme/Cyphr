@@ -19,6 +19,7 @@ use cyphr_storage::index::{
     BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
     IndexerWrite, MemoryIndexer, PrincipalSummary, ResyncRow, TipState,
 };
+use test_fixtures::PushWire as _;
 
 use crate::common::*;
 
@@ -311,14 +312,14 @@ async fn submit_rival(fault_at: usize) -> Result<(), EngineError> {
     };
     let e = StorageEngine::new(MemoryBlobStore::new(), indexer);
     for s in &rig.states[..3] {
-        e.submit_commit(&rig.id, Some(rig.genesis.clone()), &last(s))
+        e.push_wire(&rig.id, Some(rig.genesis.clone()), &last(s))
             .await
             .expect("canonical");
     }
     let rival = rig.line(1, 1, NOW + 100).await;
     e.indexer().reads_reset();
     cell.store(fault_at, Ordering::SeqCst);
-    e.submit_commit(&rig.id, Some(rig.genesis.clone()), &last(&rival[0]))
+    e.push_wire(&rig.id, Some(rig.genesis.clone()), &last(&rival[0]))
         .await
         .map(|_| ())
 }

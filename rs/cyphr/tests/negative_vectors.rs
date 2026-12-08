@@ -28,7 +28,7 @@ type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
 
 fn sign_with_cad(s: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Cad) {
     let bytes = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&bytes, &s.alg, &s.prv, &s.pubb).expect("sign_json");
+    let (sig, cad) = coz::sign_json(&bytes, &s.alg, s.prv(), &s.pubb).expect("sign_json");
     (bytes, sig, cad)
 }
 

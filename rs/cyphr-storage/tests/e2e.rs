@@ -67,7 +67,14 @@ fn compare_commits(exported: &[CommitEntry], expected: &[CommitEntry]) -> Result
                     actions.push(serde_json::from_str(coz.get()).map_err(|e| e.to_string())?);
                 }
             } else {
-                commits.push(serde_json::to_value(line).map_err(|e| e.to_string())?);
+                let mut value = serde_json::to_value(line).map_err(|e| e.to_string())?;
+                // A key's `tag` is an unsigned label of the keystore, not
+                // protocol data: a commit has none once decoded, so the
+                // round trip compares the commits without it.
+                for key in value["keys"].as_array_mut().into_iter().flatten() {
+                    key.as_object_mut().map(|k| k.remove("tag"));
+                }
+                commits.push(value);
             }
         }
         Ok((commits, actions))

@@ -18,6 +18,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_storage::blob::BlobStore;
 use cyphr_storage::engine::{HeldPosition, RecordKind, decode_record, encode_record};
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::{pop_over, wall_clock};
 
 use crate::common::*;
@@ -28,7 +29,7 @@ fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, &k.alg, k.prv(), &k.pubb).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay json"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -41,7 +42,7 @@ fn action_blob(k: &Kp, now: i64) -> Vec<u8> {
         "alg": k.alg, "now": now, "tmb": k.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig),
     }))
@@ -54,7 +55,7 @@ async fn one_of_each() -> BTreeMap<usize, Vec<u8>> {
     let rig = Rig::new(3).await;
     let e = rig.fed(2).await;
     // An action manifest.
-    e.submit_commit(
+    e.push_wire(
         &rig.id,
         Some(rig.genesis.clone()),
         &WireBundle::actions(vec![action_blob(&rig.golden, NOW + 5)]),

@@ -16,6 +16,7 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_storage::engine::EngineError;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::{pop_over, wall_clock};
 
 use crate::common::*;
@@ -27,7 +28,7 @@ async fn delete_key(p: &mut cyphr::Principal, signer: &Kp, gone: &Kp, now: i64) 
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/delete"
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -46,7 +47,7 @@ async fn revoke_in_chain(p: &mut cyphr::Principal, k: &Kp, finalizer: &Kp, now: 
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &k.alg, k.prv(), &k.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -64,7 +65,7 @@ fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, &k.alg, k.prv(), &k.pubb).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay json"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -78,7 +79,7 @@ fn action_blob(k: &Kp, now: i64) -> Vec<u8> {
         "alg": k.alg, "now": now, "tmb": k.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig),
     }))
@@ -91,7 +92,7 @@ async fn offer_action(
     k: &Kp,
     now: i64,
 ) -> Result<cyphr_storage::engine::IngestResult, EngineError> {
-    e.submit_commit(
+    e.push_wire(
         &rig.id,
         Some(rig.genesis.clone()),
         &WireBundle::actions(vec![action_blob(k, now)]),
@@ -295,7 +296,7 @@ async fn a_rebuild_keeps_what_was_held_and_keeps_the_key_dead() {
     let e = rig.fed(1).await;
     let k = &rig.keys[0];
     let held = WireBundle::actions(vec![action_blob(k, NOW + 5)]);
-    e.submit_commit(&rig.id, Some(rig.genesis.clone()), &held)
+    e.push_wire(&rig.id, Some(rig.genesis.clone()), &held)
         .await
         .expect("held before the revoke arrives");
     let mut legit = rig.states[1].fork().await.expect("fork");
@@ -310,7 +311,7 @@ async fn a_rebuild_keeps_what_was_held_and_keeps_the_key_dead() {
     assert_eq!(patch.entries.len(), 3, "every commit is still held");
     let again = WireBundle::actions(vec![action_blob(k, wall_clock() + 10)]);
     let r = e
-        .submit_commit(&rig.id, Some(rig.genesis.clone()), &again)
+        .push_wire(&rig.id, Some(rig.genesis.clone()), &again)
         .await;
     assert!(
         matches!(r, Err(EngineError::Protocol(cyphr::Error::KeyRevoked))),

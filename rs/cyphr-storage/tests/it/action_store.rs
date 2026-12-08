@@ -10,6 +10,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_storage::engine::EngineError;
 use proptest::prelude::*;
+use test_fixtures::PushWire as _;
 
 use crate::common::*;
 
@@ -25,7 +26,7 @@ fn action_of_len(k: &Kp, now: i64, len: usize) -> Vec<u8> {
             "typ": "cyphr.me/app/post/create",
         });
         let bytes = serde_json::to_vec(&pay).expect("pay");
-        let (sig, _) = coz::sign_json(&bytes, &k.alg, &k.prv, &k.pubb).expect("sign");
+        let (sig, _) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
         serde_json::to_vec(&serde_json::json!({
             "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig),
         }))
@@ -66,7 +67,7 @@ proptest! {
             let e = rig.fed(0).await;
             let blob = action_of_len(&rig.golden, NOW + 10, len);
             prop_assert!(blob.len() <= CAP);
-            e.submit_commit(
+            e.push_wire(
                 &rig.id,
                 Some(rig.genesis.clone()),
                 &WireBundle::actions(vec![blob.clone()]),
@@ -88,7 +89,7 @@ async fn an_action_over_the_cap_is_refused() {
     let blob = action_of_len(&rig.golden, NOW + 10, CAP + 1);
     assert_eq!(blob.len(), CAP + 1, "the harness builds the exact size");
     let answer = e
-        .submit_commit(
+        .push_wire(
             &rig.id,
             Some(rig.genesis.clone()),
             &WireBundle::actions(vec![blob]),
@@ -109,7 +110,7 @@ async fn an_action_that_passes_the_ceiling_is_refused() {
     e.set_storage_ceiling(Some(e.stored_bytes() + 1_000));
     let before = e.stored_bytes();
     let answer = e
-        .submit_commit(
+        .push_wire(
             &rig.id,
             Some(rig.genesis.clone()),
             &WireBundle::actions(vec![blob.clone()]),
@@ -121,7 +122,7 @@ async fn an_action_that_passes_the_ceiling_is_refused() {
     );
     assert_eq!(e.stored_bytes(), before);
     e.set_storage_ceiling(None);
-    e.submit_commit(
+    e.push_wire(
         &rig.id,
         Some(rig.genesis.clone()),
         &WireBundle::actions(vec![blob]),

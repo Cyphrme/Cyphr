@@ -353,7 +353,7 @@ impl Chain<'_> {
         // Signed in canonical (sorted) order, the form replay verifies.
         object.sort_keys();
         let pay = serde_json::to_vec(&pay).expect("pay json");
-        let (sig, cad) = coz::sign_json(&pay, g.alg.as_str(), &g.prv, &g.pubb).expect("sign");
+        let (sig, cad) = coz::sign_json(&pay, g.alg.as_str(), g.prv(), &g.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, g.alg.as_str()).expect("czd");
         let mut scope = self.principal.begin_commit();
         scope
@@ -763,7 +763,7 @@ async fn lifecycle_commit(peer: &mut Chain<'_>, typ: &str, now: i64) -> Vec<Stri
         "typ": format!("cyphr.me/cyphr/{typ}"),
     }))
     .expect("pay json");
-    let (sig, cad) = coz::sign_json(&pay, g.alg.as_str(), &g.prv, &g.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, g.alg.as_str(), g.prv(), &g.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, g.alg.as_str()).expect("czd");
     let mut scope = peer.principal.begin_commit();
     scope

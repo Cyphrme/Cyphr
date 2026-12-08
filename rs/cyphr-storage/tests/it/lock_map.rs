@@ -8,6 +8,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::{StorageEngine, genesis_principal_id};
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::wall_clock;
 
 use crate::common::*;
@@ -19,7 +20,7 @@ fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, &k.alg, k.prv(), &k.pubb).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay json"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -47,7 +48,7 @@ async fn the_lock_map_is_empty_when_nothing_is_in_flight() {
         for _ in 0..n {
             let k = Kp::generate();
             let (id, genesis, bundle) = principal(&k).await;
-            e.submit_commit(&id, Some(genesis), &bundle)
+            e.push_wire(&id, Some(genesis), &bundle)
                 .await
                 .expect("genesis");
             e.record_revoke_json(&naked_revoke(&k, NOW), wall_clock())

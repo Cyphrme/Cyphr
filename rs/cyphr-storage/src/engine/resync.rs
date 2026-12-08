@@ -120,7 +120,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal_id: &PrincipalGenesis,
         resync: &Resync,
         envelope: &[u8],
-        line: &[WireBundle],
+        line: &[CommitBundle],
     ) -> Result<ResyncReceipt, EngineError> {
         self.writable()?;
         self.ensure_healed().await?;
@@ -154,10 +154,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if self.is_asserted(principal_id, &resync.id, &signer).await? {
             return Ok(receipt(false, false));
         }
-        let line = line
-            .iter()
-            .map(canonical_bundle)
-            .collect::<Result<Vec<_>, _>>()?;
+        // The peer's line in its one stored form.
+        let line = line.iter().map(CommitBundle::to_wire).collect::<Vec<_>>();
         let stored = self.stored_entries(principal_id, None).await?;
         let rivals = self.retained(principal_id).await?;
         let call = ResyncCall {

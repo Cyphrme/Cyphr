@@ -75,7 +75,7 @@ impl Peer {
             pay.as_object().expect("pay object").iter().collect();
         let bytes = serde_json::to_vec(&sorted).expect("pay json");
         let (sig, cad) =
-            coz::sign_json(&bytes, &self.kp.alg, &self.kp.prv, &self.kp.pubb).expect("sign");
+            coz::sign_json(&bytes, &self.kp.alg, self.kp.prv(), &self.kp.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &self.kp.alg).expect("czd");
         (bytes, sig, czd)
     }

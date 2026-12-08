@@ -13,6 +13,7 @@
 use cyphr::replay::WireBundle;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::EngineError;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::wall_clock;
 
 use crate::common::*;
@@ -24,7 +25,7 @@ async fn revoke_in_chain(p: &mut cyphr::Principal, k: &Kp, finalizer: &Kp, now: 
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &k.alg, k.prv(), &k.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -50,10 +51,7 @@ async fn new_principal_of(k: &Kp, now: i64) -> (cyphr::PrincipalGenesis, Genesis
 
 async fn offer(e: &Engine, k: &Kp, now: i64) -> (cyphr::PrincipalGenesis, Result<(), EngineError>) {
     let (id, genesis, bundle) = new_principal_of(k, now).await;
-    let r = e
-        .submit_commit(&id, Some(genesis), &bundle)
-        .await
-        .map(|_| ());
+    let r = e.push_wire(&id, Some(genesis), &bundle).await.map(|_| ());
     (id, r)
 }
 

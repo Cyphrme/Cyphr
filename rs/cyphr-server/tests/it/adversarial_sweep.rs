@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_server::config::{ServerConfig, ServerMode};
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::wall_clock;
 
 /// `statement` (`{pay, sig}`) re-signed by the authority's own key with its
@@ -103,7 +104,7 @@ async fn witness_refuses_an_hour_old_tip_report() {
     {
         witness
             .engine
-            .submit_commit(&pg, None, entry.bundle.wire())
+            .push_wire(&pg, None, entry.bundle.wire())
             .await
             .expect("server principal chain");
     }

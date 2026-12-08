@@ -19,7 +19,7 @@ const T: i64 = 1_700_000_000;
 fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&v, &k.alg, k.prv(), &k.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (v, sig, czd)
 }
@@ -161,10 +161,10 @@ fn carries(text: &str, prv: &[u8]) -> bool {
 #[test]
 fn the_scanner_finds_a_private_key_where_one_is_carried() {
     let k = Kp::generate_alg(coz::Alg::Ed25519);
-    let [b, h] = needles(&k.prv);
-    assert!(carries(&format!(r#"{{"prv":"{b}"}}"#), &k.prv));
-    assert!(carries(&format!("tag {h} tag"), &k.prv));
-    assert!(!carries(r#"{"tag":"x"}"#, &k.prv));
+    let [b, h] = needles(k.prv());
+    assert!(carries(&format!(r#"{{"prv":"{b}"}}"#), k.prv()));
+    assert!(carries(&format!("tag {h} tag"), k.prv()));
+    assert!(!carries(r#"{"tag":"x"}"#, k.prv()));
 }
 
 proptest! {
@@ -204,7 +204,7 @@ proptest! {
             prop_assert!(!wire.is_empty() && p.commits().count() == 3);
             for text in wire.iter().chain([&entry]) {
                 for owner in &ks {
-                    prop_assert!(!carries(text, &owner.prv), "a wire form carries a private key");
+                    prop_assert!(!carries(text, owner.prv()), "a wire form carries a private key");
                 }
             }
         }

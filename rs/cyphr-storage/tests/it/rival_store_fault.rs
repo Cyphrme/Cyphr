@@ -27,6 +27,7 @@ use cyphr_storage::index::{
     BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
     IndexerWrite, MemoryIndexer, PrincipalSummary, ResyncRow, TipState,
 };
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 const T0: i64 = 1_700_000_000;
@@ -319,7 +320,7 @@ async fn commit_on(
         "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     let mut scope = state.begin_commit();
     scope
@@ -364,7 +365,7 @@ impl Line {
 
     async fn push(&self, engine: &Engine, bundle: &WireBundle) -> Result<(), EngineError> {
         engine
-            .submit_commit(&self.id, Some(self.genesis.clone()), bundle)
+            .push_wire(&self.id, Some(self.genesis.clone()), bundle)
             .await
             .map(|_| ())
     }

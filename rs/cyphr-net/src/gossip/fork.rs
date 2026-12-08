@@ -215,11 +215,7 @@ pub(super) fn rival_commit(
         cyphr::fork::key_before(state, fork, tmb)
             || below.iter().any(|b| b.introduced.contains(&tmb.to_b64()))
     };
-    held.via_embedded = cyphr::replay::via_embedded(
-        state,
-        &cyphr::replay::Bundle::Commit(bundle.decoded().clone()),
-        direct,
-    );
+    held.via_embedded = cyphr::replay::via_embedded(state, bundle.decoded(), direct);
     held
 }
 

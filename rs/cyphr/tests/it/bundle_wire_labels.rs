@@ -102,7 +102,7 @@ fn coz_of(typ: &str, now: i64) -> Vec<u8> {
     }
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay bytes");
-    let (sig, _) = coz::sign_json(&v, kp.alg.as_str(), &kp.prv, &kp.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&v, kp.alg.as_str(), kp.prv(), &kp.pubb).expect("sign");
     serde_json::to_vec(&json!({"pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig)}))
         .expect("blob")
 }

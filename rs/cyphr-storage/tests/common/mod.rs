@@ -10,6 +10,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::{Consensus, EngineError, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::PushWire as _;
 pub use test_fixtures::kit::Kp;
 
 pub const NOW: i64 = 1_700_500_000;
@@ -61,7 +62,11 @@ where
         let resync = cyphr::resync::parse_resync(pop)
             .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
         let bytes = serde_json::to_vec(pop).expect("a proof serializes");
-        self.submit_resync(principal_id, &resync, &bytes, line)
+        let line = line
+            .iter()
+            .map(|b| b.decode_commit().map_err(EngineError::from))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.submit_resync(principal_id, &resync, &bytes, &line)
             .await
     }
 }
@@ -75,7 +80,7 @@ pub async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i6
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
     });
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -179,7 +184,7 @@ impl Rig {
     }
 
     pub async fn submit(&self, e: &Engine, b: &WireBundle) -> Result<(), EngineError> {
-        e.submit_commit(&self.id, Some(self.genesis.clone()), b)
+        e.push_wire(&self.id, Some(self.genesis.clone()), b)
             .await
             .map(|_| ())
     }
@@ -190,7 +195,7 @@ impl Rig {
         parent: &WireBundle,
         bundle: &WireBundle,
     ) -> Result<(), EngineError> {
-        e.submit_pair(&self.id, Some(self.genesis.clone()), parent, bundle)
+        e.push_pair_wire(&self.id, Some(self.genesis.clone()), parent, bundle)
             .await
             .map(|_| ())
     }

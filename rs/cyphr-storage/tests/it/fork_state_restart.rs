@@ -15,6 +15,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::engine::StorageEngine;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::pop_over;
 
 use crate::common::*;
@@ -34,7 +35,7 @@ fn revoke_of(k: &Kp, rvk: i64) -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &k.alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, &k.alg, k.prv(), &k.pubb).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -47,7 +48,7 @@ async fn submit(
     e: &Durable,
     b: &cyphr::replay::WireBundle,
 ) -> Result<(), cyphr_storage::engine::EngineError> {
-    e.submit_commit(&rig.id, Some(rig.genesis.clone()), b)
+    e.push_wire(&rig.id, Some(rig.genesis.clone()), b)
         .await
         .map(|_| ())
 }

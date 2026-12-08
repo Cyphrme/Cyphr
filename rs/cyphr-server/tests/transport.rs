@@ -38,6 +38,7 @@ use cyphr_net::{
 use cyphr_server::transport::{AuthenticatedPeer, ServeError, serve_noise, serve_noise_with};
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::{Kp, b64};
 use test_fixtures::spawn::SpawnTied;
 use tower::ServiceExt;
@@ -358,7 +359,7 @@ async fn initiator_claiming_a_chain_key_without_its_signature_is_refused() {
     // Deliberately malformed: the thief signs under the golden key's thumbprint.
     let forged = SoftwareSigner::new(
         thief.alg.as_str(),
-        &thief.prv,
+        thief.prv(),
         &thief.pubb,
         &golden.tmb.clone(),
     );
@@ -407,7 +408,7 @@ async fn initiator_key_revoked_in_the_chain_is_refused() {
     let blobs = self_revoke_commit_blobs(principal, "key_a", 1_700_000_100).await;
     state
         .engine
-        .submit_commit(&own_principal, None, &common::bundle_of(&blobs))
+        .push_wire(&own_principal, None, &common::bundle_of(&blobs))
         .await
         .expect("submit the revoke commit");
 
@@ -705,7 +706,7 @@ async fn initiate_with(addr: SocketAddr, claim: Claim<'_>) -> Result<(), Transpo
     channel.recv_one().await?;
     let alg = claim.signer.alg.as_str();
     let pay = statement_pay(alg, claim.tmb, claim.pg, Role::Initiator, &h, 1_700_000_000)?;
-    let (sig, _) = coz::sign_json(&pay, alg, &claim.signer.prv, &claim.signer.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, alg, claim.signer.prv(), &claim.signer.pubb).expect("sign");
     channel
         .send_one(&assemble_statement(&pay, &sig, claim.sidecar)?)
         .await?;
@@ -933,7 +934,7 @@ fn naked_revoke_body(kp: &Kp, tmb: &coz::Thumbprint, disclosed: &Kp) -> String {
     let (sig, _) = coz::sign_json(
         &serde_json::to_vec(&pay).expect("pay"),
         kp.alg.as_str(),
-        &kp.prv,
+        kp.prv(),
         &kp.pubb,
     )
     .expect("sign");
@@ -1184,7 +1185,7 @@ where
         1_700_000_000,
     )
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, alg, &kp.prv, &kp.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, alg, kp.prv(), &kp.pubb).expect("sign");
     let sidecar = Some((alg, kp.pubb.as_slice(), &tmb));
     channel
         .send_one(&assemble_statement(&pay, &sig, sidecar).expect("statement"))

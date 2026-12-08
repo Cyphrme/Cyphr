@@ -845,9 +845,15 @@ pub async fn resync(
         .map_err(|e| AppError::bad_request(e.to_string()))?;
     let envelope = serde_json::to_vec(&request.coz)
         .map_err(|_| AppError::internal("resync proof does not serialize"))?;
+    // The edge decodes the line once, each bundle as a commit.
+    let line = request
+        .line
+        .iter()
+        .map(|b| b.decode_commit().map_err(|e| AppError::engine(e.into())))
+        .collect::<Result<Vec<_>, _>>()?;
     let receipt = state
         .engine
-        .submit_resync(&request.principal_id, &proof, &envelope, &request.line)
+        .submit_resync(&request.principal_id, &proof, &envelope, &line)
         .await
         .map_err(AppError::engine)?;
     Ok((
@@ -1240,38 +1246,60 @@ pub async fn push(
     // Key death (SPEC §6.4) is refused by the engine at admission
     // (`EngineError::DeadKey`), for this route and every other that submits.
 
-    // Genesis auto-detection: the engine resolves genesis from stored
-    // state (existing principal) or from the submitted blobs (new principal).
-    let result = match &request.parent {
+    // The edge decodes the wire bundle once, and what the engine takes is
+    // the decoded kind: a commit, or data actions. A bundle that is neither
+    // (a rider, no coz, a key no coz introduces, a stated cad or czd that is
+    // not the coz's) is refused here with the engine's own answer to it.
+    let refuse = |e: cyphr::replay::BundleWireError| AppError::engine(e.into());
+    let bundle = request.bundle.decode().map_err(refuse)?;
+    let parent = match &request.parent {
         Some(parent) if parent.is_empty() => {
             return Err(AppError::bad_request("empty parent bundle"));
         },
+        Some(parent) => Some(parent.decode_commit().map_err(refuse)?),
+        None => None,
+    };
+
+    // Genesis auto-detection: the engine resolves genesis from stored
+    // state (existing principal) or from the submitted blobs (new principal).
+    let result = match (&bundle, &parent) {
+        (cyphr::replay::Bundle::Actions(_), Some(_)) => {
+            return Err(AppError::bad_request(
+                "a pair offers commits: its bundle holds data actions",
+            ));
+        },
+        (cyphr::replay::Bundle::Actions(actions), None) => {
+            state
+                .engine
+                .submit_actions(&request.principal_id, None, actions)
+                .await
+        },
         // A genesis has no parent; the pair path would admit a principal
         // without spending its invite.
-        Some(_) if invite.is_some() => {
+        (cyphr::replay::Bundle::Commit(_), Some(_)) if invite.is_some() => {
             return Err(AppError::bad_request(
                 "a genesis admitted by an invite has no parent bundle",
             ));
         },
-        Some(parent) => {
+        (cyphr::replay::Bundle::Commit(commit), Some(parent)) => {
             state
                 .engine
-                .submit_pair(&request.principal_id, None, parent, &request.bundle)
+                .submit_pair(&request.principal_id, None, parent, commit)
                 .await
         },
         // An invite admission accepted travels with the write that creates
         // the principal, which spends it.
-        None => match invite {
+        (cyphr::replay::Bundle::Commit(commit), None) => match invite {
             Some(axum::Extension(crate::admission::InviteToken(hash))) => {
                 state
                     .engine
-                    .submit_invited_commit(&request.principal_id, None, &request.bundle, &hash)
+                    .submit_invited_commit(&request.principal_id, None, commit, &hash)
                     .await
             },
             None => {
                 state
                     .engine
-                    .submit_commit(&request.principal_id, None, &request.bundle)
+                    .submit_commit(&request.principal_id, None, commit)
                     .await
             },
         },
@@ -1609,7 +1637,11 @@ mod commit_count_underflow_tests {
 
         let ingest = state
             .engine
-            .submit_commit(&principal_id, None, &bundle)
+            .submit_commit(
+                &principal_id,
+                None,
+                &bundle.decode_commit().expect("a commit"),
+            )
             .await
             .expect("genesis push succeeds");
         PushedGenesis {
@@ -1681,7 +1713,11 @@ mod commit_count_underflow_tests {
         let bundle = test_fixtures::bundle::last_commit_bundle(&principal).expect("bundle");
         state
             .engine
-            .submit_commit(&principal_id, None, &bundle)
+            .submit_commit(
+                &principal_id,
+                None,
+                &bundle.decode_commit().expect("a commit"),
+            )
             .await
             .expect("second push succeeds");
     }

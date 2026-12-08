@@ -23,6 +23,7 @@ mod common;
 
 use common::{Chain, Disk, bad_signature};
 use cyphr::state::TaggedDigest;
+use test_fixtures::PushWire as _;
 use tokio::sync::OnceCell;
 
 /// What one operation cost: commits replayed, index rows and blobs read.
@@ -56,12 +57,12 @@ async fn observe(n: usize) -> Obs {
     let mut chain = Chain::new("golden", "key_a", "key_b").await;
     let g = Some(chain.genesis.clone());
     let id = chain.id.clone();
-    e.submit_commit(&id, g.clone(), &chain.first())
+    e.push_wire(&id, g.clone(), &chain.first())
         .await
         .expect("genesis");
     while chain.commits < n {
         let b = chain.next().await;
-        e.submit_commit(&id, g.clone(), &b).await.expect("history");
+        e.push_wire(&id, g.clone(), &b).await.expect("history");
     }
 
     macro_rules! counted {
@@ -81,7 +82,7 @@ async fn observe(n: usize) -> Obs {
     }
 
     let w = chain.next().await;
-    let write = counted!(async { e.submit_commit(&id, g.clone(), &w).await.expect("write") });
+    let write = counted!(async { e.push_wire(&id, g.clone(), &w).await.expect("write") });
     let tip = counted!(e.get_tip(&id));
     let tip_id = e.get_tip(&id).await.expect("tip").expect("some").commit_id;
     let anchor: TaggedDigest = tip_id.parse().expect("commit id digest");
@@ -93,7 +94,7 @@ async fn observe(n: usize) -> Obs {
     let next = chain.next().await;
     let bad = bad_signature(&next);
     let bad_signature = counted!(async {
-        e.submit_commit(&id, g.clone(), &bad)
+        e.push_wire(&id, g.clone(), &bad)
             .await
             .expect_err("bad signature refused")
     });
@@ -101,19 +102,17 @@ async fn observe(n: usize) -> Obs {
     let _ = other.next().await;
     let stranger = other.next().await;
     let unknown_key = counted!(async {
-        e.submit_commit(&id, g.clone(), &stranger)
+        e.push_wire(&id, g.clone(), &stranger)
             .await
             .expect_err("a stranger's commit refused")
     });
-    e.submit_commit(&id, g.clone(), &next).await.expect("next");
+    e.push_wire(&id, g.clone(), &next).await.expect("next");
 
     e = d.engine();
     let restart_n = chain.commits as u64;
     let (w1, w2) = (chain.next().await, chain.next().await);
-    let restart_first =
-        counted!(async { e.submit_commit(&id, g.clone(), &w1).await.expect("write") });
-    let restart_second =
-        counted!(async { e.submit_commit(&id, g.clone(), &w2).await.expect("write") });
+    let restart_first = counted!(async { e.push_wire(&id, g.clone(), &w1).await.expect("write") });
+    let restart_second = counted!(async { e.push_wire(&id, g.clone(), &w2).await.expect("write") });
     Obs {
         write,
         tip,
@@ -147,17 +146,17 @@ async fn rival_observe(n: usize) -> RivalObs {
     let mut chain = Chain::new("golden", "key_a", "key_b").await;
     let g = Some(chain.genesis.clone());
     let id = chain.id.clone();
-    e.submit_commit(&id, g.clone(), &chain.first())
+    e.push_wire(&id, g.clone(), &chain.first())
         .await
         .expect("genesis");
     while chain.commits < n {
         let b = chain.next().await;
-        e.submit_commit(&id, g.clone(), &b).await.expect("history");
+        e.push_wire(&id, g.clone(), &b).await.expect("history");
     }
     let mut rival = Chain::new("golden", "key_a", "key_b").await;
     rival.diverge("diana_es384");
     let at_one = rival.next().await;
-    e.submit_commit(&id, g.clone(), &at_one)
+    e.push_wire(&id, g.clone(), &at_one)
         .await
         .expect_err("a rival at position 1 is retained, not served");
 
@@ -180,13 +179,13 @@ async fn rival_observe(n: usize) -> RivalObs {
     let _ = other.next().await;
     let stranger_bundle = other.next().await;
     let stranger = counted!(async {
-        e.submit_commit(&id, g.clone(), &stranger_bundle)
+        e.push_wire(&id, g.clone(), &stranger_bundle)
             .await
             .expect_err("a stranger's commit refused")
     });
     let error_state = counted!(e.error_state(&id));
     let next = chain.next().await;
-    let write = counted!(async { e.submit_commit(&id, g.clone(), &next).await.expect("write") });
+    let write = counted!(async { e.push_wire(&id, g.clone(), &next).await.expect("write") });
     RivalObs {
         n: chain.commits as u64,
         stranger,
@@ -211,11 +210,11 @@ async fn kept_fork_reads_are_bounded_and_only_for_rivals() {
         let mut chain = Chain::new(signer, added, "diana_es384").await;
         let g = Some(chain.genesis.clone());
         let id = chain.id.clone();
-        e.submit_commit(&id, g.clone(), &chain.first())
+        e.push_wire(&id, g.clone(), &chain.first())
             .await
             .expect("genesis");
         let b = chain.next().await;
-        e.submit_commit(&id, g, &b).await.expect("history");
+        e.push_wire(&id, g, &b).await.expect("history");
         ids.push((id, signer, added, chain));
     }
     for (id, ..) in &ids {
@@ -227,7 +226,7 @@ async fn kept_fork_reads_are_bounded_and_only_for_rivals() {
         let mut rival = Chain::new(signer, added, "diana_es384").await;
         rival.diverge("eve_ed25519");
         let at_one = rival.next().await;
-        e.submit_commit(id, Some(chain.genesis.clone()), &at_one)
+        e.push_wire(id, Some(chain.genesis.clone()), &at_one)
             .await
             .expect_err("a rival at position 1 is retained");
     }
@@ -337,7 +336,7 @@ async fn detach_reads(n: usize) -> u64 {
                              "typ": format!("cyphr.me/cyphr/key/{typ}")});
         pay.as_object_mut().expect("object").sort_keys();
         let v = serde_json::to_vec(&pay).expect("pay");
-        let (sig, cad) = coz::sign_json(&v, &owner.alg, &owner.prv, &owner.pubb).expect("sign");
+        let (sig, cad) = coz::sign_json(&v, &owner.alg, owner.prv(), &owner.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &owner.alg).expect("czd");
         let mut scope = p.begin_commit();
         scope

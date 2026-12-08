@@ -16,6 +16,7 @@ use std::time::Instant;
 use common::{Chain, Ctr, Disk, Engine, bad_signature, median};
 use cyphr::replay::WireBundle;
 use cyphr::state::TaggedDigest;
+use test_fixtures::PushWire as _;
 
 /// One operation's measured cost.
 #[derive(Default, Clone, Copy)]
@@ -90,12 +91,12 @@ async fn run(n: usize) {
     let e = d.engine();
     let mut chain = Chain::new("golden", "key_a", "key_b").await;
     let t = Instant::now();
-    e.submit_commit(&chain.id, Some(chain.genesis.clone()), &chain.first())
+    e.push_wire(&chain.id, Some(chain.genesis.clone()), &chain.first())
         .await
         .expect("genesis");
     while chain.commits < n {
         let b = chain.next().await;
-        e.submit_commit(&chain.id, Some(chain.genesis.clone()), &b)
+        e.push_wire(&chain.id, Some(chain.genesis.clone()), &b)
             .await
             .expect("history commit");
     }
@@ -113,7 +114,7 @@ async fn run(n: usize) {
         let b = it.next().expect("bundle");
         let (e, id, g) = (&e, &id, g.clone());
         async move {
-            e.submit_commit(id, g, &b).await.expect("write");
+            e.push_wire(id, g, &b).await.expect("write");
         }
     })
     .await;
@@ -138,7 +139,7 @@ async fn run(n: usize) {
     let next = chain.next().await;
     let bad = bad_signature(&next);
     let c = measure(&e, &d, 3, || async {
-        e.submit_commit(&id, g.clone(), &bad)
+        e.push_wire(&id, g.clone(), &bad)
             .await
             .expect_err("bad signature refused");
     })
@@ -154,7 +155,7 @@ async fn run(n: usize) {
     let _ = other.next().await;
     let stranger = other.next().await;
     let c = measure(&e, &d, 3, || async {
-        e.submit_commit(&id, g.clone(), &stranger)
+        e.push_wire(&id, g.clone(), &stranger)
             .await
             .expect_err("stranger's commit refused");
     })
@@ -163,7 +164,7 @@ async fn run(n: usize) {
 
     // The accepted commit after the refusals still extends the kept state.
     let c = measure(&e, &d, 1, || async {
-        e.submit_commit(&id, g.clone(), &next).await.expect("write");
+        e.push_wire(&id, g.clone(), &next).await.expect("write");
     })
     .await;
     row(n, "write after refusals (kept)", "replayed 0", c);
@@ -174,12 +175,12 @@ async fn run(n: usize) {
     let w1 = chain.next().await;
     let w2 = chain.next().await;
     let c = measure(&e, &d, 1, || async {
-        e.submit_commit(&id, g.clone(), &w1).await.expect("write");
+        e.push_wire(&id, g.clone(), &w1).await.expect("write");
     })
     .await;
     row(n, "restart: 1st write", "replayed O(n) once", c);
     let c = measure(&e, &d, 1, || async {
-        e.submit_commit(&id, g.clone(), &w2).await.expect("write");
+        e.push_wire(&id, g.clone(), &w2).await.expect("write");
     })
     .await;
     row(n, "restart: 2nd write", "replayed 0", c);

@@ -19,6 +19,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::{Kp, b64, golden_key_json};
 use tower::ServiceExt;
 
@@ -281,7 +282,7 @@ async fn bootstrap_lifecycle(state: &AppState, fixture_name: &str) -> cyphr::Pri
     for commit in fixture["commits"].as_array().unwrap() {
         state
             .engine
-            .submit_commit(
+            .push_wire(
                 &principal_id,
                 Some(make_genesis(genesis_keys)),
                 &build_bundle(commit),
@@ -372,7 +373,7 @@ async fn bootstrap_active_then_revoke(
     let blobs = sign_key_revoke_commit(principal, pool, revoked_key, 1_700_000_100).await;
     state
         .engine
-        .submit_commit(principal_id, None, &blobs)
+        .push_wire(principal_id, None, &blobs)
         .await
         .expect("submit the revoke commit");
     principal_id.to_string()

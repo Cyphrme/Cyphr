@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
-use cyphr::replay::WireBundle;
+use cyphr::replay::{CommitWire, WireBundle};
 use cyphr::state::TaggedDigest;
 use cyphr_net::TipAnswer;
 use serde_json::{Value, json};
@@ -74,7 +74,7 @@ fn describe(tip: &TipAnswer) -> String {
 
 /// The commit ids of `theirs`, in the algorithm the local ids use. A bundle
 /// that does not decode is named `?`, since this only describes a refusal.
-fn remote_ids(theirs: &[WireBundle], local: &[RawCommit]) -> Vec<String> {
+fn remote_ids(theirs: &[CommitWire], local: &[RawCommit]) -> Vec<String> {
     let alg = local
         .first()
         .and_then(|c| c.commit_id.parse::<TaggedDigest>().ok())
@@ -82,7 +82,7 @@ fn remote_ids(theirs: &[WireBundle], local: &[RawCommit]) -> Vec<String> {
     theirs
         .iter()
         .map(|b| {
-            alg.and_then(|alg| b.decode().ok()?.commit_id(alg))
+            alg.and_then(|alg| b.decoded().commit_id(alg))
                 .map_or_else(|| "?".to_owned(), |c| c.to_string())
         })
         .collect()
@@ -90,7 +90,7 @@ fn remote_ids(theirs: &[WireBundle], local: &[RawCommit]) -> Vec<String> {
 
 /// Where the local history and the peer's part, and what each holds after
 /// it, for the warning a divergence is refused with.
-fn divergence_report(local: &[RawCommit], theirs: &[WireBundle], parts: usize) -> String {
+fn divergence_report(local: &[RawCommit], theirs: &[CommitWire], parts: usize) -> String {
     let after = |ids: Vec<String>| ids[parts.min(ids.len())..].join(", ");
     let parting = match parts {
         0 => "before the first commit".to_owned(),
@@ -155,13 +155,11 @@ pub fn push(
                     // which sends them whatever their number.
                     let held = describe(&tip);
                     let theirs = peer.chain(identity, &verifier).await?.commits;
-                    let same = |a: &WireBundle, b: &RawCommit| {
+                    let same = |a: &CommitWire, b: &RawCommit| {
                         b.commit_id
                             .parse::<TaggedDigest>()
                             .ok()
-                            .and_then(|id| {
-                                a.decode().ok()?.commit_id(id.alg()).map(|c| c.to_string())
-                            })
+                            .and_then(|id| a.decoded().commit_id(id.alg()).map(|c| c.to_string()))
                             .is_some_and(|c| c == b.commit_id)
                     };
                     let parts = theirs
@@ -205,11 +203,15 @@ pub fn push(
         let mut sent_actions = 0usize;
         // The commit a fork's previous answer left unplaced: a root the
         // peer's caps refused alone is offered again with its extension.
-        let mut parent: Option<&WireBundle> = None;
+        let mut parent: Option<&CommitWire> = None;
         for (i, commit) in local.iter().enumerate().skip(start) {
             let offered_pair = parent.is_some();
             match peer
-                .push_commit_with_parent(identity, &commit.bundle, parent.take())
+                .push_commit_with_parent(
+                    identity,
+                    commit.bundle.wire(),
+                    parent.take().map(CommitWire::wire),
+                )
                 .await
             {
                 Ok(()) => {},
@@ -384,13 +386,11 @@ pub fn resync(
                 Some(i) => i + 1,
                 None => {
                     let theirs = peer.chain(identity, &verifier).await?.commits;
-                    let same = |a: &WireBundle, b: &RawCommit| {
+                    let same = |a: &CommitWire, b: &RawCommit| {
                         b.commit_id
                             .parse::<TaggedDigest>()
                             .ok()
-                            .and_then(|id| {
-                                a.decode().ok()?.commit_id(id.alg()).map(|c| c.to_string())
-                            })
+                            .and_then(|id| a.decoded().commit_id(id.alg()).map(|c| c.to_string()))
                             .is_some_and(|c| c == b.commit_id)
                     };
                     theirs
@@ -401,7 +401,10 @@ pub fn resync(
                 },
             },
         };
-        let line: Vec<WireBundle> = local[start..].iter().map(|c| c.bundle.clone()).collect();
+        let line: Vec<WireBundle> = local[start..]
+            .iter()
+            .map(|c| c.bundle.wire().clone())
+            .collect();
         let answer = peer.post_resync(identity, &proof.wire(), &line).await?;
         Ok::<_, Error>((answer, line.len()))
     })??;
@@ -435,16 +438,6 @@ pub fn fetch(
     let (history, local, diverged) = block_on(async {
         let history = peer.chain(identity, &verifier).await?;
         let local = raw_chain(&store, principal_id).await?;
-        // A bundle that does not decode is a bad answer, not a rival branch.
-        for bundle in &history.commits {
-            if let Err(why) = bundle.decode() {
-                return Err(PeerError::Malformed {
-                    peer: peer.url().to_owned(),
-                    reason: why.to_string(),
-                }
-                .into());
-            }
-        }
         let diverged = first_divergence(&local, &history.commits);
         Ok::<_, Error>((history, local, diverged))
     })??;
@@ -527,7 +520,15 @@ fn trust_peer_line(
     let fetched = theirs.len() - common;
     let receipt = block_on(async {
         let receipt = store
-            .submit_resync(identity, &parsed, &envelope, &theirs[common..])
+            .submit_resync(
+                identity,
+                &parsed,
+                &envelope,
+                &theirs[common..]
+                    .iter()
+                    .map(|c| c.decoded().clone())
+                    .collect::<Vec<_>>(),
+            )
             .await?;
         submit_history(store, identity, Some(genesis), &[], &actions, 0).await?;
         Ok::<_, Error>(receipt)
@@ -546,46 +547,18 @@ fn trust_peer_line(
 /// memory, so its Principal Root is known before anything is stored.
 async fn replay_line(
     genesis: &cyphr_storage::Genesis,
-    line: &[WireBundle],
+    line: &[CommitWire],
 ) -> crate::Result<super::common::CliPrincipal> {
     let key = genesis
         .key()
         .ok_or(cyphr_storage::LoadError::NoGenesisKeys)?;
     let mut principal = cyphr::Principal::implicit(key.clone()).await?;
     for bundle in line {
-        let decoded = bundle
-            .decode()
-            .map_err(|e| Error::InvalidArgument(format!("the peer's line does not decode: {e}")))?;
-        cyphr::replay::replay_held(&mut principal, &decoded)
+        cyphr::replay::replay_held(&mut principal, bundle.decoded())
             .await
             .map_err(|e| e.source)?;
     }
     Ok(principal)
-}
-
-/// What a signature binds in one coz blob: its `pay` with members sorted at
-/// every depth (the form `canonical_coz` stores) and its `sig`. Everything
-/// else a blob carries (extra top-level members, a key sidecar's `tag` and
-/// `now`) is unsigned and dropped at ingest, so it is no part of the
-/// commit's identity. A blob without both parts is its own identity.
-fn signed_identity(blob: &[u8]) -> Vec<u8> {
-    fn sorted(v: Value) -> Value {
-        match v {
-            Value::Object(m) => {
-                let mut members: Vec<_> = m.into_iter().map(|(k, v)| (k, sorted(v))).collect();
-                members.sort_by(|a, b| a.0.cmp(&b.0));
-                Value::Object(members.into_iter().collect())
-            },
-            Value::Array(a) => Value::Array(a.into_iter().map(sorted).collect()),
-            other => other,
-        }
-    }
-    let signed = serde_json::from_slice::<Value>(blob).ok().and_then(|v| {
-        let pay = v.get("pay")?.clone();
-        let sig = v.get("sig")?.clone();
-        serde_json::to_vec(&json!([sorted(pay), sig])).ok()
-    });
-    signed.unwrap_or_else(|| blob.to_vec())
 }
 
 /// Whether two commits are the same signed commit, whatever their encoding:
@@ -593,18 +566,19 @@ fn signed_identity(blob: &[u8]) -> Vec<u8> {
 /// input of TR, SPEC 3.7.5). The data actions a bundle carries inline are
 /// recorded data, not part of the commit, so a holder that kept them apart
 /// still holds the same commit.
-fn same_commit(a: &WireBundle, b: &WireBundle) -> bool {
-    let shape = |w: &WireBundle| w.txs.iter().map(Vec::len).collect::<Vec<_>>();
-    shape(a) == shape(b)
-        && a.txs
+fn same_commit(a: &CommitWire, b: &CommitWire) -> bool {
+    let signed = |c: &CommitWire| {
+        c.decoded()
+            .txs()
             .iter()
-            .flatten()
-            .zip(b.txs.iter().flatten())
-            .all(|(x, y)| signed_identity(x) == signed_identity(y))
+            .map(|tx| tx.iter().map(|z| z.czd().clone()).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+    signed(a) == signed(b)
 }
 
 /// Index of the first commit at which `a` and `b` both hold one and differ.
-fn first_divergence(a: &[RawCommit], b: &[WireBundle]) -> Option<usize> {
+fn first_divergence(a: &[RawCommit], b: &[CommitWire]) -> Option<usize> {
     a.iter()
         .zip(b)
         .position(|(x, y)| !same_commit(&x.bundle, y))
@@ -622,11 +596,33 @@ mod tests {
             .expect("digest")
     }
 
+    /// A commit that decodes as one (no signature is checked here).
+    fn placeholder() -> CommitWire {
+        let coz = |typ: &str, extra: Value| {
+            let mut pay = json!({"alg": "ES256", "now": 1, "tmb": "dGh1bWJwcmludA", "typ": typ});
+            pay.as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().cloned().unwrap_or_default());
+            serde_json::to_vec(&json!({"pay": pay, "sig": "c2ln"})).expect("coz")
+        };
+        let bundle = WireBundle {
+            txs: vec![
+                vec![coz("cyphr.me/cyphr/key/create", json!({}))],
+                vec![coz(
+                    "cyphr.me/cyphr/commit/create",
+                    json!({"arrow": format!("SHA-256:{}", "A".repeat(43))}),
+                )],
+            ],
+            ..WireBundle::default()
+        };
+        CommitWire::try_from(bundle).expect("a commit")
+    }
+
     fn local(ids: &[u8]) -> Vec<RawCommit> {
         ids.iter()
             .map(|b| RawCommit {
                 commit_id: digest(*b).to_string(),
-                bundle: WireBundle::default(),
+                bundle: placeholder(),
             })
             .collect()
     }

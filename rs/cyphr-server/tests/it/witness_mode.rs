@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 /// Well-formed digests that no state derives: what the corrupted index
@@ -810,7 +811,7 @@ async fn seed_server_chain(witness: &AppState, authority: &AppState) {
     for entry in &chain.entries {
         witness
             .engine
-            .submit_commit(&pg, None, entry.bundle.wire())
+            .push_wire(&pg, None, entry.bundle.wire())
             .await
             .expect("the witness takes the server principal's chain");
     }

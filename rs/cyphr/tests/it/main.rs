@@ -85,3 +85,4 @@ mod state_trees_pinned_roots;
 mod state_trees_refused_commit;
 mod stitch;
 mod typ_boundary;
+mod wire_labels;

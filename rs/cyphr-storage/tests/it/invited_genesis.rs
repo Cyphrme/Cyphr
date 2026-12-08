@@ -12,6 +12,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, BlobStoreError, MemoryBlobStore};
 use cyphr_storage::engine::{EngineError, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::PushWire as _;
 
 use crate::common::*;
 
@@ -38,7 +39,7 @@ fn engine() -> Engine {
 async fn an_admitted_genesis_has_its_token_spent() {
     let (id, g, bundle) = principal().await;
     let e = engine();
-    e.submit_invited_commit(&id, Some(g), &bundle, &TOKEN)
+    e.push_invited_wire(&id, Some(g), &bundle, &TOKEN)
         .await
         .expect("admitted");
     assert!(e.get_tip(&id).await.expect("tip").is_some());
@@ -53,7 +54,7 @@ async fn a_refused_genesis_burns_nothing() {
     let rig = Rig::new(2).await;
     let e = engine();
     let refused = e
-        .submit_invited_commit(
+        .push_invited_wire(
             &rig.id,
             Some(rig.genesis.clone()),
             &last(&rig.states[1]),
@@ -63,7 +64,7 @@ async fn a_refused_genesis_burns_nothing() {
     assert!(refused.is_err(), "a second commit is no genesis");
     assert!(!e.is_invite_spent(&TOKEN).await.expect("read"), "burned");
     let (id, g, bundle) = principal().await;
-    e.submit_invited_commit(&id, Some(g), &bundle, &TOKEN)
+    e.push_invited_wire(&id, Some(g), &bundle, &TOKEN)
         .await
         .expect("the token still admits");
 }
@@ -74,7 +75,7 @@ async fn a_spent_token_refuses_a_genesis_and_stores_nothing() {
     let (id, g, bundle) = principal().await;
     let e = engine();
     e.spend_invite(&TOKEN).await.expect("spent");
-    let refused = e.submit_invited_commit(&id, Some(g), &bundle, &TOKEN).await;
+    let refused = e.push_invited_wire(&id, Some(g), &bundle, &TOKEN).await;
     assert!(
         matches!(refused, Err(EngineError::InviteSpent)),
         "{refused:?}"
@@ -89,8 +90,8 @@ async fn two_concurrent_geneses_with_one_token_admit_one() {
     let (b, gb, bb) = principal().await;
     let e = engine();
     let (x, y) = tokio::join!(
-        e.submit_invited_commit(&a, Some(ga), &ba, &TOKEN),
-        e.submit_invited_commit(&b, Some(gb), &bb, &TOKEN),
+        e.push_invited_wire(&a, Some(ga), &ba, &TOKEN),
+        e.push_invited_wire(&b, Some(gb), &bb, &TOKEN),
     );
     assert_eq!(
         u8::from(x.is_ok()) + u8::from(y.is_ok()),
@@ -150,7 +151,7 @@ async fn a_fault_at_any_write_never_leaves_a_principal_with_an_unspent_token() {
             },
             MemoryIndexer::new(),
         );
-        let _ = e.submit_invited_commit(&id, Some(g), &bundle, &TOKEN).await;
+        let _ = e.push_invited_wire(&id, Some(g), &bundle, &TOKEN).await;
         e.rebuild_index_from_scratch().await.expect("rebuild");
         let admitted = e.get_tip(&id).await.expect("tip").is_some();
         let spent = e.is_invite_spent(&TOKEN).await.expect("read");

@@ -169,3 +169,21 @@ impl EngineError {
         )
     }
 }
+
+impl From<cyphr::replay::BundleWireError> for EngineError {
+    /// The one answer to a wire bundle the core refuses to decode: the
+    /// core's own protocol refusal where it names one (an unsupported
+    /// algorithm, a key that is not its `tmb`, a shape that is no commit),
+    /// else a malformed blob naming the coz or the keys at fault.
+    fn from(e: cyphr::replay::BundleWireError) -> Self {
+        use cyphr::replay::WireError;
+        match e.error {
+            WireError::Key(p) | WireError::Protocol(p) => Self::Protocol(p),
+            WireError::Shape(shape) => Self::Protocol(shape.into()),
+            other => match e.coz {
+                Some(i) => Self::MalformedBlob(format!("blob {i}: {other}")),
+                None => Self::MalformedBlob(format!("keys: {other}")),
+            },
+        }
+    }
+}

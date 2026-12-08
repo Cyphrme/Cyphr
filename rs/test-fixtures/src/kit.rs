@@ -38,8 +38,10 @@ pub struct Kp {
     pub alg: String,
     /// Raw public key.
     pub pubb: Vec<u8>,
-    /// Raw private key; empty for a public-only pool key.
-    pub prv: Vec<u8>,
+    /// Raw private key; empty for a public-only pool key. Read through
+    /// [`Kp::prv`], which names a public-only key instead of signing with
+    /// nothing.
+    prv: Vec<u8>,
     /// Thumbprint of `alg` and `pubb`.
     pub tmb: coz::Thumbprint,
 }
@@ -109,6 +111,24 @@ impl Kp {
         Self::from_pair(&alg.generate_keypair())
     }
 
+    /// The key of `alg` whose private half is `prv`: its public half and
+    /// thumbprint derived.
+    ///
+    /// # Panics
+    ///
+    /// If `prv` is no private key of `alg`.
+    #[must_use]
+    pub fn from_private(alg: coz::Alg, prv: Vec<u8>) -> Self {
+        let pubb = alg.derive_public_key(&prv).expect("derive");
+        let tmb = alg.compute_thumbprint(&pubb).expect("thumbprint");
+        Self {
+            alg: alg.name().to_string(),
+            pubb,
+            prv,
+            tmb,
+        }
+    }
+
     fn from_pair(kp: &coz::KeyPair) -> Self {
         Self {
             alg: kp.alg.name().to_string(),
@@ -141,6 +161,19 @@ impl Kp {
     #[must_use]
     pub fn signer(&self) -> SoftwareSigner {
         SoftwareSigner::new(&self.alg, self.prv(), &self.pubb, &self.tmb)
+    }
+
+    /// Sign `pay_json` as this key does: the signature and the pay's `cad`,
+    /// as [`coz::sign_json`] gives them. For tests that sign a pay of their
+    /// own making.
+    ///
+    /// # Panics
+    ///
+    /// If the key is public-only, or the pay is not a signable JSON object.
+    #[must_use]
+    pub fn sign_bytes(&self, pay_json: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let (sig, cad) = coz::sign_json(pay_json, &self.alg, self.prv(), &self.pubb).expect("sign");
+        (sig, cad.as_ref().to_vec())
     }
 
     /// The raw private half.

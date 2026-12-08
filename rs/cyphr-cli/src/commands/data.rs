@@ -135,7 +135,12 @@ fn action(
         let genesis = local_genesis(&keystore, identity)?;
         let blob = serde_json::to_vec(&signed.wire())?;
         let bundle = cyphr::replay::WireBundle::actions(vec![blob]);
-        block_on(store.submit_commit(&principal_id, genesis, &bundle))??;
+        block_on(super::common::submit_wire(
+            &store,
+            &principal_id,
+            genesis,
+            &bundle,
+        ))??;
     }
 
     let out = json!({"identity": identity, "czd": czd, "recorded": !sign_only,

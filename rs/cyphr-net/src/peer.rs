@@ -35,7 +35,9 @@ use std::collections::BTreeMap;
 use cyphr::eml::MemoryStorage;
 use cyphr::parsed_coz::CozHeader;
 use cyphr::principal::{Clock, system_clock};
-use cyphr::replay::{Bundle, BundleId, CommitWire, WireBundle, WireError, replay_held};
+use cyphr::replay::{
+    ActionBundle, Bundle, BundleId, CommitBundle, CommitWire, WireBundle, WireError, replay_held,
+};
 use cyphr::revoke::{Cutoff, NakedRevoke, RevokeFailure, verify_naked_revoke};
 use cyphr::state::TaggedDigest;
 use cyphr::{Key, Principal, PrincipalGenesis};
@@ -500,18 +502,20 @@ impl PeerChain {
         // taken, and the coz digests the offered bundles carry bind their
         // signed content, so a prefix with the same digests is the same
         // history. The replay continues from the held tip, not genesis.
-        let mut decoded = Vec::with_capacity(patch.entries.len());
+        let mut offered_commits: Vec<(usize, &CommitBundle)> =
+            Vec::with_capacity(patch.entries.len());
+        let mut offered_actions: Vec<(usize, ActionBundle)> = Vec::new();
         // A server serves data actions as action-only bundles beside the
         // commits, never among them; each is judged at its own `now` once
         // the commits are in.
         for step in replay_order(0, &patch.entries, &patch.actions) {
-            decoded.push(match step {
+            match step {
                 Step::Commit(index, entry) => {
                     let commit = entry
                         .bundle
                         .as_ref()
                         .map_err(|defect| defect_failure(index, *defect))?;
-                    (index, true, Bundle::Commit(commit.decoded().clone()))
+                    offered_commits.push((index, commit.decoded()));
                 },
                 Step::Actions(a) => {
                     let index = patch.entries.len();
@@ -519,37 +523,48 @@ impl PeerChain {
                         .blobs
                         .clone()
                         .map_err(|defect| PeerFailure::Entry { index, defect })?;
-                    let bundle = decode_entry(&WireBundle::actions(blobs))
-                        .map_err(|refusal| entry_failure(index, refusal))?;
-                    (index, false, bundle)
+                    match decode_entry(&WireBundle::actions(blobs))
+                        .map_err(|refusal| entry_failure(index, refusal))?
+                    {
+                        Bundle::Actions(actions) => offered_actions.push((index, actions)),
+                        Bundle::Commit(_) => {
+                            return Err(PeerFailure::Malformed {
+                                commit: index,
+                                what: "an action bundle holds a transaction",
+                            });
+                        },
+                    }
                 },
-            });
+            }
         }
         // Commits and action-only bundles are two sequences: an action holds
         // no chain position, so a peer that grows after an action was held
         // must not have the action compared against its next commit.
         let (held_commits, held_actions): (Vec<&BundleId>, Vec<&BundleId>) =
             self.bundles.iter().partition(|h| h.tr.is_some());
-        let (offered_commits, offered_actions): (Vec<_>, Vec<_>) =
-            decoded.iter().partition(|(_, is_commit, _)| *is_commit);
-        for (held, offered) in [
-            (&held_commits, &offered_commits),
-            (&held_actions, &offered_actions),
-        ] {
-            if let Some((index, ..)) = held
-                .iter()
-                .zip(offered)
-                .find(|(h, (_, _, o))| !o.cozies().map(|c| c.czd()).eq(h.czds.iter()))
-                .map(|(_, o)| o)
-            {
-                return Err(PeerFailure::Fork { index: *index });
-            }
+        let same =
+            |held: &BundleId, offered: Vec<&coz::Czd>| !offered.into_iter().eq(held.czds.iter());
+        if let Some((index, _)) = held_commits
+            .iter()
+            .zip(&offered_commits)
+            .find(|(h, (_, o))| same(h, o.cozies().map(|c| c.czd()).collect()))
+            .map(|(_, o)| o)
+        {
+            return Err(PeerFailure::Fork { index: *index });
+        }
+        if let Some((index, _)) = held_actions
+            .iter()
+            .zip(&offered_actions)
+            .find(|(h, (_, o))| same(h, o.actions().iter().map(|c| c.czd()).collect()))
+            .map(|(_, o)| o)
+        {
+            return Err(PeerFailure::Fork { index: *index });
         }
         if offered_commits.len() < held_commits.len() || offered_actions.len() < held_actions.len()
         {
             return Err(PeerFailure::Behind {
                 held: self.bundles.len(),
-                offered: decoded.len(),
+                offered: offered_commits.len() + offered_actions.len(),
             });
         }
         let mut candidate = self
@@ -559,15 +574,21 @@ impl PeerChain {
             .map_err(|source| PeerFailure::Replay { commit: 0, source })?;
         candidate.set_clock(self.clock);
         let mut offered = self.bundles.clone();
-        let new = offered_commits
-            .into_iter()
-            .skip(held_commits.len())
-            .chain(offered_actions.into_iter().skip(held_actions.len()));
-        for (index, _, bundle) in new {
+        let refuse = |index: usize, e: cyphr::replay::ReplayError| {
+            entry_failure(index, EntryRefusal::Replay(e.source))
+        };
+        for (index, commit) in offered_commits.into_iter().skip(held_commits.len()) {
             offered.push(
-                replay_held(&mut candidate, bundle)
+                replay_held(&mut candidate, commit)
                     .await
-                    .map_err(|e| entry_failure(*index, EntryRefusal::Replay(e.source)))?,
+                    .map_err(|e| refuse(index, e))?,
+            );
+        }
+        for (index, actions) in offered_actions.into_iter().skip(held_actions.len()) {
+            offered.push(
+                replay_held(&mut candidate, &actions)
+                    .await
+                    .map_err(|e| refuse(index, e))?,
             );
         }
 
@@ -736,7 +757,7 @@ pub(crate) async fn replay_entry(
     principal: &mut Principal<MemoryStorage>,
     commit: &CommitWire,
 ) -> Result<BundleId, EntryRefusal> {
-    replay_held(principal, &Bundle::Commit(commit.decoded().clone()))
+    replay_held(principal, commit.decoded())
         .await
         .map_err(|e| EntryRefusal::Replay(e.source))
 }

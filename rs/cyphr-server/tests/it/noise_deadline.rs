@@ -93,7 +93,7 @@ async fn authenticated(addr: std::net::SocketAddr) -> Channel<tokio::net::TcpStr
     channel.recv_one().await.expect("the server's statement");
     let alg = kp.alg.as_str();
     let pay = statement_pay(alg, &tmb, &pg, Role::Initiator, &h, 1_700_000_000).expect("pay");
-    let (sig, _) = coz::sign_json(&pay, alg, &kp.prv, &kp.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, alg, kp.prv(), &kp.pubb).expect("sign");
     channel
         .send_one(&assemble_statement(&pay, &sig, Some((alg, &kp.pubb, &tmb))).expect("statement"))
         .await
