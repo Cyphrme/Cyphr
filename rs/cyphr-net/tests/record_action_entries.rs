@@ -11,8 +11,8 @@ mod embedded;
 #[path = "common/gossip.rs"]
 mod gossip;
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use common::*;
+use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::fork::{Consensus, Held, assessment};
 use embedded::*;
 
@@ -75,7 +75,11 @@ async fn an_action_only_entry_does_not_shift_a_commits_bundle() {
 
     let plain = pulled(&line, &pg, &alice).await;
     assert_eq!(plain.len(), 3);
-    let intro = |held: &[Held]| held.iter().map(|h| h.introduced.clone()).collect::<Vec<_>>();
+    let intro = |held: &[Held]| {
+        held.iter()
+            .map(|h| h.introduced.clone())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
         intro(&plain)[1..],
         [vec![bob.tmb.to_b64()], vec![dave.tmb.to_b64()]],
