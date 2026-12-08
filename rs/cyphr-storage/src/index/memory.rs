@@ -761,12 +761,19 @@ impl IndexerWrite for MemoryIndexer {
         &self,
         principal_id: &PrincipalGenesis,
         manifest: &Blake3Hash,
+        entries: &[(String, EntityRef)],
         _token: &DeriveToken,
     ) -> Result<(), IndexerError> {
         let mut state = self
             .state
             .write()
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        for (digest, holder) in entries {
+            merge_holder(
+                state.digest_index.entry(digest.clone()).or_default(),
+                holder.clone(),
+            );
+        }
         state
             .actions
             .entry(principal_id.clone())

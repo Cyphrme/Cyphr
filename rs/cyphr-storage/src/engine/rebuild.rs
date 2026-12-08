@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use super::branches::row_of;
+use super::ingest::action_index_entries;
 use super::*;
 
 /// Set once the engine has healed its index ([`StorageEngine::ensure_healed`]):
@@ -987,7 +988,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     match cyphr::replay::replay_held(principal, &bundle.bundle).await {
                         Ok(_) => {
                             index
-                                .keep_action(&principal_id, &bundle.manifest, &token)
+                                .keep_action(
+                                    &principal_id,
+                                    &bundle.manifest,
+                                    &action_index_entries(
+                                        &principal_id,
+                                        &bundle.blobs,
+                                        &bundle.bundle,
+                                    ),
+                                    &token,
+                                )
                                 .await?;
                         },
                         Err(e) => orphaned(bundle, QuarantineReason::Unreplayable(e.to_string())),
@@ -996,7 +1006,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             } else if index.get_tip(&principal_id).await?.is_some() {
                 for bundle in history {
                     index
-                        .keep_action(&principal_id, &bundle.manifest, &token)
+                        .keep_action(
+                            &principal_id,
+                            &bundle.manifest,
+                            &action_index_entries(&principal_id, &bundle.blobs, &bundle.bundle),
+                            &token,
+                        )
                         .await?;
                 }
             } else {

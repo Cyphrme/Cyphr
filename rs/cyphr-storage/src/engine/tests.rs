@@ -88,6 +88,19 @@ fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
     }
 }
 
+/// A coz that decodes as a transaction (its signature is never checked
+/// here), so a stored placeholder commit reads back as a commit.
+fn placeholder_coz(now: i64) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "pay": {
+            "alg": "ES256", "now": now, "tmb": "dGh1bWJwcmludA",
+            "typ": "cyphr.me/cyphr/key/create",
+        },
+        "sig": "c2ln",
+    }))
+    .expect("coz json")
+}
+
 /// Backs the sync patch (user-visible: a peer pulls a principal's whole
 /// chain): `get_patch` returns every commit's blobs in sequence order.
 /// Unit: raw `ingest_commit` with placeholder blobs isolates the patch
@@ -96,8 +109,8 @@ fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
 async fn ingest_two_then_get_patch_full() {
     let engine = test_engine();
 
-    let blob_0 = b"{\"pay\":{\"now\":1000},\"typ\":\"cyphr/key/create\"}";
-    let blob_1 = b"{\"pay\":{\"now\":2000},\"typ\":\"cyphr/key/create\"}";
+    let blob_0 = placeholder_coz(1000);
+    let blob_1 = placeholder_coz(2000);
 
     engine
         .ingest_metadata(&singles(&[blob_0.as_slice()]), make_meta("alice", 0, 1000))
@@ -140,13 +153,13 @@ async fn get_patch_with_range() {
         .expect("parse anchor digest");
 
     for seq in 0..5u64 {
-        let blob = format!("{{\"pay\":{{\"now\":{}}}}}", 1000 + seq);
+        let blob = placeholder_coz(1000 + seq as i64);
         let mut meta = make_meta("alice", seq, 1000 + seq as i64);
         if seq == 0 {
             meta.prs = vec![anchor.clone()];
         }
         engine
-            .ingest_metadata(&singles(&[blob.as_bytes()]), meta)
+            .ingest_metadata(&singles(&[blob.as_slice()]), meta)
             .await
             .expect("ingest");
     }

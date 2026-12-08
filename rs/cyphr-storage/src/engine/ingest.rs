@@ -1877,8 +1877,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // the actions are recorded: durable before they are listed or the
         // answer is built.
         self.persist_record().await?;
+        let decoded = decode_bundle(&WireBundle::actions(blobs.to_vec()))?;
         self.indexer
-            .keep_action(principal_id, &hash, &DeriveToken::new())
+            .keep_action(
+                principal_id,
+                &hash,
+                &action_index_entries(principal_id, &blob_hashes, &decoded),
+                &DeriveToken::new(),
+            )
             .await?;
         Ok(blob_hashes)
     }
@@ -2137,6 +2143,37 @@ pub(super) fn is_genesis_bundle(bundle: &WireBundle) -> bool {
             )
         })
     })
+}
+
+/// The digests an action bundle's actions resolve under, held by
+/// `principal_id`: the index entries of [`Indexer`]'s `keep_action`, built by
+/// the one rule a commit's cozies are (`blobs` are the actions' blob hashes,
+/// in bundle order).
+pub(super) fn action_index_entries(
+    principal_id: &PrincipalGenesis,
+    blobs: &[Blake3Hash],
+    bundle: &cyphr::replay::Bundle,
+) -> Vec<(String, crate::index::EntityRef)> {
+    use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    let cozies: Vec<IndexableCoz> = bundle
+        .action_cozies()
+        .iter()
+        .zip(blobs)
+        .map(|(coz, blob)| IndexableCoz {
+            blob_hash: *blob,
+            czd: format!(
+                "{}:{}",
+                coz.hash_alg(),
+                Base64UrlUnpadded::encode_string(coz.czd().as_bytes())
+            ),
+            typ: coz.header().typ.clone(),
+            tmb: coz.header().tmb.to_b64(),
+            alg: coz.alg().to_string(),
+            now: coz.header().now,
+            payload: None,
+        })
+        .collect();
+    crate::index::action_entries(principal_id, &cozies)
 }
 
 /// A canonical bundle decoded for the core.

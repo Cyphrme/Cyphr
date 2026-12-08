@@ -899,10 +899,11 @@ impl IndexerWrite for TipFailsAfterStore {
         &self,
         id: &cyphr::PrincipalGenesis,
         manifest: &cyphr_storage::blob::Blake3Hash,
+        entries: &[(String, cyphr_storage::index::EntityRef)],
         token: &cyphr_storage::index::DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
     {
-        self.inner.keep_action(id, manifest, token)
+        self.inner.keep_action(id, manifest, entries, token)
     }
 
     fn keep_fork_record(
