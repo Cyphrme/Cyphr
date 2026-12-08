@@ -201,7 +201,7 @@ async fn one_round_takes_a_peers_resolution() {
     let mut laptop = shared.fork().await.expect("fork");
     let a = key_commit(&mut laptop, "key_a", T + 1).await;
     let mut phone = shared.fork().await.expect("fork");
-    let (action, mut b) = data_commit(&mut phone, "phone", T + 2).await;
+    let (action, b) = data_commit(&mut phone, "phone", T + 2).await;
     let mut resolved = phone.fork().await.expect("fork");
     let c = key_commit(&mut resolved, "carol", T + 4).await;
 
@@ -224,9 +224,15 @@ async fn one_round_takes_a_peers_resolution() {
     // A rival is refused as the tip (409, or 422 when its `now` is older
     // than the tip's) and kept as a branch: the Error below shows it.
     assert!(push(&app1, &id, &a).await.is_client_error(), "A kept");
-    // P2: A canonical, B retained with its action inline.
+    // P2: A canonical, B retained, its action pushed alone first as on P1.
     assert_eq!(push(&app2, &id, &a).await, StatusCode::CREATED, "A on P2");
-    b.actions = vec![action];
+    let (s, body) = post_json(
+        app2.clone(),
+        "/push",
+        common::push_blobs(&id, std::slice::from_ref(&action)),
+    )
+    .await;
+    assert!(s.is_success(), "B's action on P2: {s} {body:?}");
     assert!(push(&app2, &id, &b).await.is_client_error(), "B kept");
     for p in [&p1, &p2] {
         assert!(p.engine.is_errored(&id).await.expect("verdict"), "a fork");

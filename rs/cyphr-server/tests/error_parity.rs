@@ -56,8 +56,21 @@ async fn refusals(
         Base64UrlUnpadded::decode_vec(&golden.pub_key).expect("pub"),
     )
     .expect("genesis key");
+    // The whole commit, closed, so the one defect is the coz's.
+    let txs = body["txs"]
+        .as_array()
+        .expect("txs")
+        .iter()
+        .map(|tx| {
+            tx.as_array()
+                .expect("tx")
+                .iter()
+                .map(|c| serde_json::value::to_raw_value(c).expect("coz"))
+                .collect()
+        })
+        .collect();
     let entry = CommitEntry {
-        txs: vec![vec![serde_json::value::to_raw_value(&coz).expect("coz")]],
+        txs,
         commit_id: "SHA-256:c".into(),
         pr: "SHA-256:p".into(),
         ..CommitEntry::default()

@@ -441,8 +441,12 @@ async fn rival_with_data() {
     );
 
     let mut rival = f.shared.fork().await.expect("fork");
-    let (action, mut commit) = data_commit(&mut rival, &pool, "rival", NOW + 20).await;
-    commit.actions = vec![action];
+    let (action, commit) = data_commit(&mut rival, &pool, "rival", NOW + 20).await;
+    // A commit has no actions member (SPEC 4.6.2): the rival's action is
+    // held as a bundle of its own, ahead of the commit.
+    let (status, body) =
+        post_json(app.clone(), "/push", common::push_blobs(&f.id, &[action])).await;
+    assert!(status.is_success(), "the rival's action: {body:?}");
     let (status, body) = post_json(app.clone(), "/push", common::push_body(&f.id, &commit)).await;
     assert_eq!(
         status,
@@ -2019,8 +2023,11 @@ async fn owner_delete_promotes_over_thief_data_chain() {
     assert_eq!(status, StatusCode::CREATED, "thief commit: {body:?}");
 
     let mut owner = shared.fork().await.expect("fork");
-    let (action, mut commit) = data_commit_by(&mut owner, &g, "owner", NOW + 3).await;
-    commit.actions = vec![action];
+    let (action, commit) = data_commit_by(&mut owner, &g, "owner", NOW + 3).await;
+    // A commit has no actions member (SPEC 4.6.2): the rival's action is
+    // held as a bundle of its own, ahead of the commit.
+    let (status, body) = post_json(app.clone(), "/push", common::push_blobs(&id, &[action])).await;
+    assert!(status.is_success(), "the rival's action: {body:?}");
     let (status, body) = post_json(app.clone(), "/push", common::push_body(&id, &commit)).await;
     assert!(status.is_client_error(), "owner's rival: {body:?}");
     assert_eq!(
@@ -2088,8 +2095,11 @@ async fn fresh_client_replays_after_thief_data_promotion() {
     let (status, body) = post_json(app.clone(), "/push", common::push_body(&id, &commit)).await;
     assert_eq!(status, StatusCode::CREATED, "thief commit: {body:?}");
     let mut owner = shared.fork().await.expect("fork");
-    let (action, mut commit) = data_commit_by(&mut owner, &g, "owner", NOW + 3).await;
-    commit.actions = vec![action];
+    let (action, commit) = data_commit_by(&mut owner, &g, "owner", NOW + 3).await;
+    // A commit has no actions member (SPEC 4.6.2): the rival's action is
+    // held as a bundle of its own, ahead of the commit.
+    let (status, body) = post_json(app.clone(), "/push", common::push_blobs(&id, &[action])).await;
+    assert!(status.is_success(), "the rival's action: {body:?}");
     let (status, body) = post_json(app.clone(), "/push", common::push_body(&id, &commit)).await;
     assert!(status.is_client_error(), "owner's rival: {body:?}");
     revoke_eve(&state, NOW + 100).await;
