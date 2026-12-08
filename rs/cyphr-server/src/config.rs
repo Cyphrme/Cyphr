@@ -591,12 +591,6 @@ impl ServerConfig {
                  nothing to witness",
             );
         }
-        if self.audience.is_some() && self.signing_key_path.is_none() {
-            warnings.push(
-                "an audience is set but there is no signing key: the server accepts no logins \
-                 without one (set `signing_key_path`)",
-            );
-        }
         warnings
     }
 
@@ -797,8 +791,12 @@ pub fn resolve_config(cli: &Cli) -> Result<ServerConfig, ConfigError> {
     }
     // A session lifetime out of range is refused, not quietly bent to the
     // nearest one the operator did not ask for.
-    if !(1..=MAX_SESSION_TTL_SECS).contains(&config.session_ttl_secs) {
-        return Err(ConfigError::SessionTtl(config.session_ttl_secs));
+    crate::auth::token::SessionTtl::new(config.session_ttl_secs)
+        .map_err(|e| ConfigError::SessionTtl(e.0))?;
+    // An audience names who a login is for; without a key there is no token
+    // to issue it in, so the server could not do the job the setting asks.
+    if config.audience.is_some() && config.signing_key_path.is_none() {
+        return Err(ConfigError::AudienceWithoutKey);
     }
     for url in &config.gossip.peers {
         cyphr_net::HttpConnector::check_url(url, config.allow_cleartext_upstream).map_err(
@@ -862,6 +860,14 @@ pub enum ConfigError {
     /// The session lifetime is outside `1..=`[`MAX_SESSION_TTL_SECS`].
     #[error("session_ttl_secs {0} is outside 1..={MAX_SESSION_TTL_SECS}")]
     SessionTtl(i64),
+
+    /// An audience is set but there is no signing key: the server accepts no
+    /// logins without one.
+    #[error(
+        "an audience is set but there is no signing key: the server accepts no logins without one \
+         (set `signing_key_path`)"
+    )]
+    AudienceWithoutKey,
 }
 
 #[cfg(test)]
@@ -911,6 +917,8 @@ mod tests {
             "--config",
             &empty_config(&dir),
             "serve",
+            "--signing-key-path",
+            "/etc/cyphr/signing-key.json",
             "--audience",
             "cyphr.me",
         ]);

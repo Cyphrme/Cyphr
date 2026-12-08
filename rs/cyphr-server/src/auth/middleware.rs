@@ -17,8 +17,8 @@ use axum::http::HeaderMap;
 use cyphr::PrincipalGenesis;
 use cyphr_storage::engine::EngineError;
 
-use super::token::Claims;
-use super::{ServerIdentity, server_now};
+use super::token::{Binding, Permission, SessionClaims};
+use super::{Signing, server_now};
 use crate::AppState;
 use crate::error::AppError;
 
@@ -39,11 +39,6 @@ pub enum SessionError {
     /// Reading the principal from storage failed.
     #[error("loading the session's principal: {0}")]
     Storage(EngineError),
-
-    /// The token carries no [`LOGIN_KEY_FIELD`](super::token::LOGIN_KEY_FIELD): it was not minted
-    /// by a login, so no key vouches for it. Fails closed.
-    #[error("bearer token names no login key")]
-    NoLoginKey,
 
     /// The login key is not in the principal's chain (never was, or was
     /// deleted from it).
@@ -85,11 +80,13 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 
 /// Refuse a channel-bound token presented anywhere but the channel that
 /// issued it. `channel` is the handshake hash of the Noise session the
-/// request arrived on, `None` over plain HTTP. A token with no channel
-/// claim is key-bound and passes here.
-pub fn check_channel(claims: &Claims, channel: Option<&[u8]>) -> Result<(), SessionError> {
-    match claims.channel.as_deref() {
-        Some(bound) if channel != Some(bound) => Err(SessionError::ChannelMismatch),
+/// request arrived on, `None` over plain HTTP. A key-bound token passes
+/// here.
+pub fn check_channel(claims: &SessionClaims, channel: Option<&[u8]>) -> Result<(), SessionError> {
+    match claims.binding() {
+        Binding::Channel(bound) if channel != Some(bound.as_slice()) => {
+            Err(SessionError::ChannelMismatch)
+        },
         _ => Ok(()),
     }
 }
@@ -102,22 +99,21 @@ pub fn check_channel(claims: &Claims, channel: Option<&[u8]>) -> Result<(), Sess
 /// (`StorageEngine::at_tip`), serialized with its writes, so the answer is
 /// as current as the server's own view -- not a claim about other views of
 /// the principal -- and costs no replay while the engine keeps its state.
-pub async fn check_session_key(engine: &Engine, claims: &Claims) -> Result<(), SessionError> {
+pub async fn check_session_key(
+    engine: &Engine,
+    claims: &SessionClaims,
+) -> Result<(), SessionError> {
     let load_error = |e: EngineError| match e {
         EngineError::NotFound(_) => SessionError::UnknownPrincipal,
         other => SessionError::Storage(other),
     };
     let principal = engine
-        .at_tip(&claims.pg)
+        .at_tip(claims.pg())
         .await
         .map_err(load_error)?
         .ok_or(SessionError::UnknownPrincipal)?;
 
-    let login_tmb = claims
-        .login_tmb
-        .as_ref()
-        .map(|d| coz::Thumbprint::from_bytes(d.as_bytes().to_vec()))
-        .ok_or(SessionError::NoLoginKey)?;
+    let login_tmb = coz::Thumbprint::from_bytes(claims.login_tmb().as_bytes().to_vec());
 
     if principal.get_key(&login_tmb).is_none() {
         return Err(SessionError::KeyNotActive);
@@ -148,19 +144,27 @@ pub async fn authenticate(
     state: &AppState,
     token: &str,
     channel: Option<&[u8]>,
-) -> Result<Claims, AppError> {
-    let identity = state.identity().map(|i| &**i).ok_or_else(|| {
-        AppError::not_implemented(
-            "this server runs without a signing identity; it issues and accepts no bearer tokens",
-        )
-    })?;
-    let audience = state.config.audience.as_deref().ok_or_else(|| {
-        AppError::not_implemented(
-            "this server has no configured audience; it issues and accepts no bearer tokens",
-        )
-    })?;
+) -> Result<SessionClaims, AppError> {
+    let (identity, audience) = match state.signing() {
+        Signing::Keyless => {
+            return Err(AppError::not_implemented(
+                "this server runs without a signing identity; it issues and accepts no bearer \
+                 tokens",
+            ));
+        },
+        Signing::Keyed { audience: None, .. } => {
+            return Err(AppError::not_implemented(
+                "this server has no configured audience; it issues and accepts no bearer tokens",
+            ));
+        },
+        Signing::Keyed {
+            identity,
+            audience: Some(audience),
+            ..
+        } => (identity, audience),
+    };
     let claims = identity
-        .verify_token(token, audience, server_now())
+        .verify_token(token, audience.as_str(), server_now())
         .map_err(|e| AppError::unauthorized(format!("bearer token rejected: {e}")))?;
     check_channel(&claims, channel)?;
     check_session_key(&state.engine, &claims).await?;
@@ -182,44 +186,65 @@ pub async fn require(
     state: &AppState,
     headers: &HeaderMap,
     channel: Option<&[u8]>,
-    perm: &str,
-) -> Result<Claims, AppError> {
+    perm: &Permission,
+) -> Result<SessionClaims, AppError> {
     let token = bearer_token(headers)
         .ok_or_else(|| AppError::unauthorized("this route requires a bearer token"))?;
     let claims = authenticate(state, token, channel).await?;
-    if !claims.perms.iter().any(|p| p == perm) {
+    if !claims.permissions().contains(perm) {
         return Err(AppError::forbidden(format!(
-            "bearer token does not carry the `{perm}` permission"
+            "bearer token does not carry the `{}` permission",
+            perm.as_str()
         )));
     }
     Ok(claims)
 }
 
-/// `/push`'s admission knob (ARCHITECT RULING R7): a bearer token is
-/// never required -- the pushed commit bundle's own signatures are the
-/// real authorization -- but if one IS presented it must verify, its
-/// `pg` claim must name the same principal as `target_principal` (compared
-/// in canonical form, so either id spelling matches), and the key that
-/// logged in must still be active in that principal (#162).
+/// How `/push` admitted a request, by the optional token (ARCHITECT RULING
+/// R7): a bearer token is never required -- the pushed commit bundle's own
+/// signatures are the real authorization.
+#[derive(Debug)]
+pub enum Admission {
+    /// The server holds no signing key, so no token it issued can exist and
+    /// none is checked.
+    Keyless,
+    /// No token was presented.
+    Anonymous,
+    /// A token verified, names the pushed principal, and its login key is
+    /// still active in that principal's chain.
+    Session(SessionClaims),
+    /// A token verified and names the pushed principal, which has no stored
+    /// chain yet: its genesis, which no session can precede, so the bundle's
+    /// own signatures stand alone.
+    Genesis,
+}
+
+/// `/push`'s admission knob (ARCHITECT RULING R7): if a token IS presented
+/// it must verify, its `pg` claim must name the same principal as
+/// `target_principal` (compared in canonical form, so either id spelling
+/// matches), and the key that logged in must still be active in that
+/// principal (#162).
 ///
-/// If the server holds no signing identity at all, no token this server
-/// ever issued could exist, so the check is skipped entirely (mirrors
-/// the no-token case) rather than rejecting on a config detail unrelated
-/// to the pushed payload's own validity.
+/// If the server holds no signing key at all, no token this server ever
+/// issued could exist, so the check is skipped entirely rather than
+/// rejecting on a config detail unrelated to the pushed payload's own
+/// validity.
 pub async fn check_push_admission(
+    signing: &Signing,
     token: Option<&str>,
-    identity: Option<&ServerIdentity>,
-    audience: Option<&str>,
     engine: &Engine,
     target_principal: &PrincipalGenesis,
     now: i64,
     channel: Option<&[u8]>,
-) -> Result<(), AppError> {
-    let Some(identity) = identity else {
-        return Ok(());
+) -> Result<Admission, AppError> {
+    let Signing::Keyed {
+        identity, audience, ..
+    } = signing
+    else {
+        return Ok(Admission::Keyless);
     };
     let Some(token) = token else {
-        return Ok(());
+        return Ok(Admission::Anonymous);
     };
     // A server with no audience mints no token, so a presented one is
     // refused rather than checked against nothing.
@@ -228,38 +253,34 @@ pub async fn check_push_admission(
             "bearer token rejected: this server has no configured audience",
         ));
     };
-    let claims = match identity.verify_token(token, audience, now) {
-        Ok(claims) => claims,
-        Err(e) => {
-            return Err(AppError::unauthorized(format!(
-                "bearer token rejected: {e}"
-            )));
-        },
-    };
+    let claims = identity
+        .verify_token(token, audience.as_str(), now)
+        .map_err(|e| AppError::unauthorized(format!("bearer token rejected: {e}")))?;
     // The token subject is the canonical id; compare like with like,
     // whichever address the push named the principal by.
     let canonical = engine
         .canonical_principal_id(target_principal)
         .await
         .map_err(AppError::engine)?;
-    if claims.pg != canonical {
+    if *claims.pg() != canonical {
         return Err(AppError::unauthorized(
             "bearer token does not authorize this principal",
         ));
     }
     check_channel(&claims, channel)?;
     match check_session_key(engine, &claims).await {
-        // A push naming a principal with no stored chain is its genesis:
-        // no session can exist yet, and the optional knob (R7) leaves the
-        // bundle's own signatures as the authorization.
-        Ok(()) | Err(SessionError::UnknownPrincipal) => Ok(()),
+        Ok(()) => Ok(Admission::Session(claims)),
+        Err(SessionError::UnknownPrincipal) => Ok(Admission::Genesis),
         Err(e) => Err(e.into()),
     }
 }
+
 #[cfg(test)]
 mod tests {
     use axum::http::HeaderValue;
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
+
+    use crate::auth::ServerIdentity;
 
     use super::*;
 
@@ -281,6 +302,14 @@ mod tests {
         // the loaded identity holds its key material in memory afterward.
         drop(dir);
         identity
+    }
+
+    fn keyed(audience: Option<&str>) -> Signing {
+        Signing::Keyed {
+            identity: std::sync::Arc::new(test_identity()),
+            audience: audience.map(|a| crate::auth::Audience::new(a.to_owned())),
+            principal: None,
+        }
     }
 
     fn headers_with_bearer(token: &str) -> HeaderMap {
@@ -319,14 +348,13 @@ mod tests {
     /// Unit: the e2e suite presents only well-formed tokens.
     #[tokio::test]
     async fn check_push_admission_rejects_invalid_token() {
-        let identity = test_identity();
+        let signing = keyed(Some("cyphr.me"));
         let (state, _dir) = test_engine();
         let headers = headers_with_bearer("garbage");
         assert!(
             check_push_admission(
+                &signing,
                 bearer_token(&headers),
-                Some(&identity),
-                Some("cyphr.me"),
                 &state.engine,
                 &pr(),
                 1_100,
@@ -342,15 +370,16 @@ mod tests {
     /// Unit: the e2e suites always configure an audience.
     #[tokio::test]
     async fn check_push_admission_refuses_a_token_without_an_audience() {
-        let identity = test_identity();
+        let signing = keyed(None);
         let (state, _dir) = test_engine();
-        let token = identity
+        let token = signing
+            .identity()
+            .expect("keyed")
             .issue_test_token(&pr(), vec![], 1_000, 300)
             .expect("issue token");
         let err = check_push_admission(
+            &signing,
             Some(&token),
-            Some(&identity),
-            None,
             &state.engine,
             &pr(),
             1_100,

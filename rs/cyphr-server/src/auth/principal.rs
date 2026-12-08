@@ -370,9 +370,6 @@ impl ServerPrincipal {
             .ok_or_else(|| ServerPrincipalError::ChainMissing(self.pg.clone()))?;
         let now = super::dated_after(tip.last_updated);
 
-        let signer_tmb = identity_thumbprint(&current)?;
-        let signer_tmb_b64 = Base64UrlUnpadded::encode_string(signer_tmb.as_bytes());
-
         let new_tmb = new_keypair
             .alg
             .compute_thumbprint(&new_keypair.pub_bytes)
@@ -384,17 +381,19 @@ impl ServerPrincipal {
         )?
         .with_first_seen(now);
 
-        let pay = cyphr::replay::canonical_pay(&mut json!({
-            "alg": alg,
-            "id": new_tmb_b64,
-            "now": now,
-            "tmb": signer_tmb_b64,
-            "typ": format!("{CHAIN_AUTHORITY}/{}", cyphr::parsed_coz::typ::KEY_REPLACE),
-        }))?;
-        let (sig, czd) = sign_pay(&current, &pay)?;
-
+        let mut fields = serde_json::Map::new();
+        fields.insert("id".to_string(), json!(new_tmb_b64));
+        let replace = cyphr::CozDraft::new(
+            &format!("{CHAIN_AUTHORITY}/{}", cyphr::parsed_coz::typ::KEY_REPLACE),
+            now,
+            fields,
+            cyphr::PayEncoding::Canonical,
+        );
         let mut scope = principal.begin_commit();
-        scope.verify_and_apply(&pay, &sig, czd, Some(new_key))?;
+        let kr = scope
+            .sign_apply(&replace, current.signer(), Some(new_key))
+            .await
+            .map_err(|e| signing_failure(e, alg))?;
         // The replace retires the current key, which signs nothing after it
         // (SPEC 6.3): the key it introduced closes the commit.
         let commit = scope
@@ -410,9 +409,8 @@ impl ServerPrincipal {
             )
             .await?;
         let cc_blob = serde_json::to_vec(commit.commit_tx().0[0].raw())?;
-        let kr_blob = raw_blob(&pay, &sig)?;
         let bundle = WireBundle {
-            txs: vec![vec![kr_blob], vec![cc_blob]],
+            txs: vec![vec![kr.to_wire()], vec![cc_blob]],
             keys: vec![KeyEntry {
                 alg: new_keypair.alg.name().to_string(),
                 pub_key: Base64UrlUnpadded::encode_string(&new_keypair.pub_bytes),
@@ -488,19 +486,13 @@ async fn active_holders(
     Ok((candidates, active))
 }
 
-/// Sign a canonical pay with `identity`, returning the signature and its
-/// coz digest.
-fn sign_pay(
-    identity: &ServerIdentity,
-    pay: &[u8],
-) -> Result<(Vec<u8>, coz::Czd), ServerPrincipalError> {
-    let alg = identity.alg().name();
-    let (sig, _) = identity
-        .sign(pay)
-        .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
-    let czd = cyphr::parsed_coz::compute_czd(pay, &sig, alg)
-        .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
-    Ok((sig, czd))
+/// A failed signature of the server's own coz: a backend that cannot sign
+/// is [`ServerPrincipalError::Signing`], any other refusal is the chain's.
+fn signing_failure(err: cyphr::Error, alg: &str) -> ServerPrincipalError {
+    match err {
+        cyphr::Error::Signer(_) => ServerPrincipalError::Signing(alg.to_string()),
+        other => ServerPrincipalError::Chain(other),
+    }
 }
 
 /// The thumbprint of the server's current signing key.
@@ -533,64 +525,36 @@ async fn build_genesis(
     identity: &ServerIdentity,
     genesis_key: &cyphr::Key,
 ) -> Result<(PrincipalGenesis, WireBundle), ServerPrincipalError> {
-    let alg = identity.alg().name();
-    let tmb_b64 = Base64UrlUnpadded::encode_string(genesis_key.tmb().as_bytes());
-
     let mut client = cyphr::Principal::implicit(genesis_key.clone()).await?;
-    let signer = identity.signer();
     // A key is unknown before the commit that adds it, so the commit is dated
     // at the wall clock and its txs one second back: the key then answers for
     // every statement a peer verifies. The PG does not depend on timestamps.
     let commit_now = super::dated_after(0);
-    let now = commit_now - 1;
-    let mut scope = client.begin_commit();
-    let creates = scope
-        .create_genesis_keys(signer, &[], now, CHAIN_AUTHORITY)
-        .await?;
-    // The PG is the state the genesis key's own `key/create` reaches —
-    // independent of timestamps, so it is the same every time this key
-    // bootstraps.
-    let pg = scope.genesis_id().await?;
-    let pc_pay = cyphr::replay::canonical_pay(&mut json!({
-        "alg": alg,
-        "id": pg,
-        "now": now,
-        "tmb": tmb_b64,
-        "typ": format!("{CHAIN_AUTHORITY}/{}", cyphr::parsed_coz::typ::PRINCIPAL_CREATE),
-    }))?;
-    let (pc_sig, _) = identity
-        .sign(&pc_pay)
-        .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
-    let pc_czd = cyphr::parsed_coz::compute_czd(&pc_pay, &pc_sig, alg)
-        .ok_or_else(|| ServerPrincipalError::Signing(alg.to_string()))?;
-
-    scope.verify_and_apply(&pc_pay, &pc_sig, pc_czd, None)?;
-    let commit = scope
-        .finalize_with_software(signer, commit_now, CHAIN_AUTHORITY)
-        .await?;
-
-    let mut txs = creates
-        .iter()
-        .map(|coz| serde_json::to_vec(coz).map(|b| vec![b]))
-        .collect::<Result<Vec<_>, _>>()?;
-    txs.push(vec![raw_blob(&pc_pay, &pc_sig)?]);
-    txs.push(vec![serde_json::to_vec(commit.commit_tx().0[0].raw())?]);
+    let cozies = client
+        .commit_genesis(
+            identity.signer(),
+            &[],
+            cyphr::GenesisDates {
+                txs: commit_now - 1,
+                commit: commit_now,
+            },
+            CHAIN_AUTHORITY,
+        )
+        .await
+        .map_err(|e| signing_failure(e, identity.alg().name()))?;
+    // The PG is the state the genesis key's own `key/create` reaches, so it
+    // is the same every time this key bootstraps.
+    let pg = client
+        .pg()
+        .cloned()
+        .ok_or(ServerPrincipalError::Chain(cyphr::Error::GenesisIncomplete))?;
     let bundle = WireBundle {
-        txs,
+        txs: cozies
+            .iter()
+            .map(|coz| vec![coz.get().as_bytes().to_vec()])
+            .collect(),
         keys: vec![KeyEntry::of(genesis_key)],
         ..WireBundle::default()
     };
     Ok((pg, bundle))
-}
-
-/// Assemble a wire coz blob (`{pay, sig}`) as `submit_commit` parses it.
-fn raw_blob(pay_bytes: &[u8], sig: &[u8]) -> Result<Vec<u8>, serde_json::Error> {
-    let pay: serde_json::Value = serde_json::from_slice(pay_bytes)?;
-    let mut obj = serde_json::Map::new();
-    obj.insert("pay".to_string(), pay);
-    obj.insert(
-        "sig".to_string(),
-        json!(Base64UrlUnpadded::encode_string(sig)),
-    );
-    serde_json::to_vec(&serde_json::Value::Object(obj))
 }

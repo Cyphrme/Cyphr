@@ -98,26 +98,24 @@ fn server_signed(state: &AppState, pg: &str, aud: Option<&str>) -> String {
         .tmb_tagged()
         .expect("golden tmb");
 
-    let mut pay = coz::Pay::new();
-    pay.alg = Some(identity.alg().name().to_string());
-    pay.now = Some(wall_clock());
-    pay.tmb = identity.alg().compute_thumbprint(identity.pub_key());
-    pay.typ = Some(cyphr_net::login::BEARER_TYP.to_string());
-    pay.extra.insert("pg".into(), pg.into());
-    pay.extra.insert("exp".into(), (wall_clock() + 300).into());
-    pay.extra.insert("perms".into(), serde_json::json!([]));
-    pay.extra.insert("ltmb".into(), golden.to_string().into());
+    let mut fields = serde_json::Map::new();
+    fields.insert("pg".into(), pg.into());
+    fields.insert("exp".into(), (wall_clock() + 300).into());
+    fields.insert("perms".into(), serde_json::json!([]));
+    fields.insert("ltmb".into(), golden.to_string().into());
     if let Some(aud) = aud {
-        pay.extra.insert("aud".into(), aud.into());
+        fields.insert("aud".into(), aud.into());
     }
 
-    let pay_json = serde_json::to_vec(&pay).expect("pay serializes");
-    let (sig, _cad) = identity.sign(&pay_json).expect("server signs");
-    serde_json::to_string(&coz::CozJson {
-        pay: serde_json::to_value(&pay).expect("pay value"),
-        sig,
-    })
-    .expect("token serializes")
+    let signed = cyphr::CozDraft::new(
+        cyphr_net::login::BEARER_TYP,
+        wall_clock(),
+        fields,
+        cyphr::PayEncoding::AsBuilt,
+    )
+    .sign_now(identity.signer())
+    .expect("server signs");
+    String::from_utf8(signed.to_wire()).expect("token is text")
 }
 
 async fn session(state: &Arc<AppState>, token: String) -> (StatusCode, serde_json::Value) {

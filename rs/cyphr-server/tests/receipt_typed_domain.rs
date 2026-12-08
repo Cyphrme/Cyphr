@@ -35,6 +35,8 @@
 //!   empty digest -- `routes.rs`'s handlers perform the empty-string-to-`None` conversion at
 //!   construction.
 
+mod common;
+
 use cyphr::state::TaggedDigest;
 use cyphr::{HashAlg, PrincipalGenesis};
 use cyphr_server::auth::ServerIdentity;
@@ -187,8 +189,7 @@ fn resign_with_field(
         None => coz.pay[field] = value,
     }
     let pay_bytes = serde_json::to_vec(&coz.pay).expect("serialize restamped pay");
-    let (sig, _cad) = identity.sign(&pay_bytes).expect("re-sign restamped pay");
-    coz.sig = sig;
+    coz.sig = common::sign_raw(identity, &pay_bytes);
     coz
 }
 
@@ -203,8 +204,7 @@ fn resign_without_root(
         .expect("roots is an object")
         .remove(field);
     let pay_bytes = serde_json::to_vec(&coz.pay).expect("serialize restamped pay");
-    let (sig, _cad) = identity.sign(&pay_bytes).expect("re-sign restamped pay");
-    coz.sig = sig;
+    coz.sig = common::sign_raw(identity, &pay_bytes);
     coz
 }
 

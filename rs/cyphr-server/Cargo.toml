@@ -16,6 +16,10 @@ version                = "0.1.0"
 name = "cyphr-server"
 path = "src/main.rs"
 
+[features]
+# Constructors that skip a gate, for tests that mint sessions of chosen claims.
+test-utils = []
+
 [dependencies]
 axum.workspace = true
 blake3.workspace = true
@@ -63,6 +67,7 @@ cyphr-storage = { path = "../cyphr-storage", version = "0.1.0", features = [
   "conformance-tests",
   "test-utils",
 ] }
+cyphr-server = { path = ".", features = ["test-utils"] }
 http-body-util = "0.1"
 proptest = { workspace = true }
 serde_json = { workspace = true }

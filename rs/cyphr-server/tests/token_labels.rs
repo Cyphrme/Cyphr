@@ -146,22 +146,25 @@ fn forged_value(
     value: Option<serde_json::Value>,
 ) -> String {
     let coz: coz::CozJson = serde_json::from_str(token).expect("token is a coz");
-    let mut pay: coz::Pay = serde_json::from_value(coz.pay).expect("token pay");
+    let mut pay = coz.pay.as_object().expect("pay is an object").clone();
     match value {
-        Some(v) => pay.extra.insert(field.to_string(), v),
-        None => pay.extra.swap_remove(field),
+        Some(v) => pay.insert(field.to_string(), v),
+        None => pay.shift_remove(field),
     };
-    let pay_json = serde_json::to_vec(&pay).expect("pay serializes");
-    let (sig, _cad) = state
-        .identity()
-        .expect("keyed server")
-        .sign(&pay_json)
-        .expect("server signs");
-    serde_json::to_string(&coz::CozJson {
-        pay: serde_json::to_value(&pay).expect("pay value"),
-        sig,
-    })
-    .expect("token serializes")
+    // The signer owns these; the rest is the token as issued, in its order.
+    let typ = pay.shift_remove("typ").expect("typ");
+    let now = pay.shift_remove("now").and_then(|n| n.as_i64()).expect("now");
+    pay.shift_remove("alg");
+    pay.shift_remove("tmb");
+    let signed = cyphr::CozDraft::new(
+        typ.as_str().expect("typ is text"),
+        now,
+        pay,
+        cyphr::PayEncoding::AsBuilt,
+    )
+    .sign_now(state.identity().expect("keyed server").signer())
+    .expect("server signs");
+    String::from_utf8(signed.to_wire()).expect("token is text")
 }
 
 fn claim(token: &str, field: &str) -> String {

@@ -1048,9 +1048,7 @@ async fn patch_truncated_entries_rejected() {
 /// isolating the parse gate from the signature gate.
 fn sign_report(identity: &ServerIdentity, pay: serde_json::Value) -> coz::CozJson {
     let pay_bytes = serde_json::to_vec(&pay).expect("serialize report pay");
-    let (sig, _cad) = identity
-        .sign(&pay_bytes)
-        .expect("authority signs report pay");
+    let sig = crate::common::sign_raw(identity, &pay_bytes);
     coz::CozJson { pay, sig }
 }
 

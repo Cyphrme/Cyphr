@@ -1229,11 +1229,10 @@ pub async fn push(
     }
 
     crate::auth::middleware::check_push_admission(
+        state.signing(),
         // A header wins over the body's token (the Noise transport has no
         // headers).
         crate::auth::middleware::bearer_token(&headers).or(request.token.as_deref()),
-        state.identity().map(|i| &**i),
-        state.config.audience.as_deref(),
         &state.engine,
         &request.principal_id,
         crate::auth::server_now(),
@@ -1668,22 +1667,23 @@ mod commit_count_underflow_tests {
             .alg
             .compute_thumbprint(&golden_kp.pub_bytes)
             .expect("thumbprint");
-        let pay = serde_json::to_vec(&serde_json::json!({
-            "alg": golden_kp.alg.name(),
-            "id": Base64UrlUnpadded::encode_string(new_tmb.as_bytes()),
-            "now": now,
-            "tmb": Base64UrlUnpadded::encode_string(golden_tmb.as_bytes()),
-            "typ": "cyphr.me/cyphr/key/create",
-        }))
-        .expect("pay json");
-        let (sig, cad) = coz::sign_json(
-            &pay,
+        let mut fields = serde_json::Map::new();
+        fields.insert(
+            "id".into(),
+            Base64UrlUnpadded::encode_string(new_tmb.as_bytes()).into(),
+        );
+        let draft = cyphr::CozDraft::new(
+            "cyphr.me/cyphr/key/create",
+            now,
+            fields,
+            cyphr::PayEncoding::Canonical,
+        );
+        let golden = cyphr::signer::SoftwareSigner::new(
             golden_kp.alg.name(),
             &golden_kp.prv_bytes,
             &golden_kp.pub_bytes,
-        )
-        .expect("sign");
-        let czd = coz::czd_for_alg(&cad, &sig, golden_kp.alg.name()).expect("czd");
+            &golden_tmb,
+        );
         let new_key = cyphr::Key::new(
             new_kp.alg.name().to_string(),
             new_tmb.clone(),
@@ -1693,19 +1693,11 @@ mod commit_count_underflow_tests {
         .with_first_seen(now);
         let mut scope = principal.begin_commit();
         scope
-            .verify_and_apply(&pay, &sig, czd, Some(new_key))
-            .expect("key/create verifies");
+            .sign_apply(&draft, &golden, Some(new_key))
+            .await
+            .expect("key/create signs and verifies");
         scope
-            .finalize_with_software(
-                &cyphr::signer::SoftwareSigner::new(
-                    golden_kp.alg.name(),
-                    &golden_kp.prv_bytes,
-                    &golden_kp.pub_bytes,
-                    &golden_tmb,
-                ),
-                now,
-                "cyphr.me",
-            )
+            .finalize_with_software(&golden, now, "cyphr.me")
             .await
             .expect("second commit finalizes");
         let bundle = test_fixtures::bundle::last_commit_bundle(&principal).expect("bundle");

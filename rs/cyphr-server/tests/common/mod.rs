@@ -594,3 +594,66 @@ pub fn labelled_pool_key(name: &str) -> String {
         .expect("a labelled thumbprint")
         .to_string()
 }
+
+/// `pay` (an `AsBuilt` coz pay, as issued) signed again by `identity`: what
+/// a message the server signed itself looks like, whatever its claims. The
+/// signer supplies `alg` and `tmb`; every other member is kept, in order.
+#[allow(dead_code)]
+pub fn resigned_by_server(
+    identity: &cyphr_server::auth::ServerIdentity,
+    pay: &serde_json::Value,
+) -> cyphr::replay::StoredCoz {
+    let mut fields = pay.as_object().expect("pay is an object").clone();
+    let typ = fields.shift_remove("typ").expect("typ");
+    let now = fields
+        .shift_remove("now")
+        .and_then(|n| n.as_i64())
+        .expect("now");
+    fields.shift_remove("alg");
+    fields.shift_remove("tmb");
+    cyphr::CozDraft::new(
+        typ.as_str().expect("typ is text"),
+        now,
+        fields,
+        cyphr::PayEncoding::AsBuilt,
+    )
+    .sign_now(identity.signer())
+    .expect("the server signs")
+}
+
+/// A key-bound token of `identity` for `pg` and `login_tmb`, as a login
+/// that passed every gate would earn it.
+#[allow(dead_code)]
+pub fn issue_token(
+    identity: &cyphr_server::auth::ServerIdentity,
+    pg: &cyphr::PrincipalGenesis,
+    audience: &str,
+    login_tmb: &cyphr::state::TaggedDigest,
+    perms: &[&str],
+    now: i64,
+    ttl_secs: i64,
+) -> String {
+    use cyphr_server::auth::login::AuthorizedLogin;
+    use cyphr_server::auth::token::{Binding, Permission, Permissions, SessionTtl};
+    let login = AuthorizedLogin::for_tests(
+        pg.clone(),
+        audience,
+        login_tmb.clone(),
+        Binding::Key,
+        now,
+    );
+    let perms = Permissions::new(perms.iter().map(|p| Permission::new(*p).expect("a permission")));
+    identity
+        .issue_login_token(&login, &perms, SessionTtl::new(ttl_secs).expect("a ttl"))
+        .expect("issue token")
+}
+
+/// The signature of `identity` over `pay` exactly as written: for tests that
+/// sign a pay the draft API refuses on purpose (member order, spacing, a
+/// pay that is no coz of this server's making).
+#[allow(dead_code)]
+pub fn sign_raw(identity: &cyphr_server::auth::ServerIdentity, pay: &[u8]) -> Vec<u8> {
+    let alg = identity.alg().name();
+    let cad = coz::canonical_hash_for_alg(pay, alg, None).expect("a payload coz can hash");
+    identity.signer().sign_now(&cad).expect("the server signs")
+}

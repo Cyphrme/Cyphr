@@ -52,8 +52,8 @@ fn boot_and_read_log(dir: &Path, extra: &[&str]) -> String {
     std::fs::read_to_string(log_path).expect("read log")
 }
 
-/// Claim: witness mode with no upstream, an audience with no signing key and
-/// a signing key other users can read each start with a warning; a server
+/// Claim: witness mode with no upstream and a signing key other users can
+/// read each start with a warning; a server
 /// with none of them logs none. Turns red if any is silent, or if the
 /// warnings fire on a sound configuration.
 /// End-to-end scenario: yes (the real binary and its log).
@@ -63,9 +63,6 @@ fn a_server_that_cannot_do_its_job_warns_at_start() {
 
     let witness = boot_and_read_log(&dir.path().join("a"), &["--mode", "witness"]);
     assert!(witness.contains("no upstream"), "{witness}");
-
-    let audience = boot_and_read_log(&dir.path().join("b"), &["--audience", "cyphr.me"]);
-    assert!(audience.contains("no signing key"), "{audience}");
 
     let keydir = dir.path().join("c");
     std::fs::create_dir_all(&keydir).expect("dir");

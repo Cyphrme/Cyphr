@@ -3209,9 +3209,8 @@ async fn sync_over_cap(mode: Cap) -> Result<(), cyphr_server::gossip::FetchFault
                     head["commit_id"] = f_id.clone();
                 }
             }
-            let pay = serde_json::to_vec(&statement["pay"]).expect("pay");
-            let (sig, _) = signer.sign(&pay).expect("the authority signs");
-            statement["sig"] = Base64UrlUnpadded::encode_string(&sig).into();
+            let resigned = common::resigned_by_server(&signer, &statement["pay"]);
+            statement["sig"] = Base64UrlUnpadded::encode_string(resigned.sig()).into();
             for b in body["payload"]["branches"]
                 .as_array_mut()
                 .expect("branches")
