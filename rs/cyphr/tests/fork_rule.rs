@@ -117,6 +117,16 @@ fn reference(held: &[Held]) -> Verdict {
     }
 }
 
+impl Verdict {
+    /// The fork point of an Error verdict, `None` for Active.
+    fn pre_and_height(&self) -> Option<(u64, Option<String>)> {
+        match self {
+            Verdict::Error { height, pre, .. } => Some((*height, pre.clone())),
+            Verdict::Active { .. } => None,
+        }
+    }
+}
+
 fn read(held: &[Held]) -> Verdict {
     let a = assessment(held, &[]);
     match a.consensus {
@@ -284,6 +294,46 @@ proptest! {
         prop_assert_eq!(a.consensus, b.consensus);
         prop_assert_eq!(a.heads, b.heads);
         prop_assert_eq!(a.fork_point, b.fork_point);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// Rule F (SPEC 15.8): a commit with a signer that the child itself
+    /// introduced never extends that child, whoever else signed it; one
+    /// signed by none of them does. Catches an extension counted for a
+    /// child through its own key (a fork "won" by a key the child added),
+    /// and, by the second half, a rule that refuses every extension.
+    #[test]
+    fn a_child_is_not_extended_by_its_own_new_key(
+        common in 1usize..4,
+        introduced in 1usize..4,
+        tainted in 0usize..3,
+        others in proptest::collection::vec(0usize..3, 0..3),
+    ) {
+        let (mut held, l, _) = fork(common, 1, 1);
+        let tie = read(&held);
+        prop_assert!(matches!(tie, Verdict::Error { .. }), "premise: an unextended tie");
+        let new: Vec<String> = (0..introduced).map(|i| format!("new{i}")).collect();
+        held.iter_mut().find(|h| h.id == format!("c{l}")).expect("child").introduced = new.clone();
+
+        // Signed by one of the child's new keys, and any others.
+        let ext = extend(&mut held, l, 5000);
+        let mut signed: Vec<String> = others.iter().map(|o| format!("old{o}")).collect();
+        signed.push(new[tainted % introduced].clone());
+        held.iter_mut().find(|h| h.id == format!("c{ext}")).expect("ext").signed = signed;
+        prop_assert_eq!(read(&held).pre_and_height(), tie.pre_and_height());
+
+        // The same commit signed by keys the child did not introduce does.
+        let clean: Vec<String> = others.iter().map(|o| format!("old{o}")).collect();
+        held.iter_mut().find(|h| h.id == format!("c{ext}")).expect("ext").signed =
+            if clean.is_empty() { vec!["old0".to_owned()] } else { clean };
+        prop_assert_eq!(read(&held), Verdict::Active { head: format!("c{ext}") });
     }
 }
 
