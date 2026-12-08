@@ -3,6 +3,7 @@
 use coz::Thumbprint;
 use cyphr::fork::Held as HeldCommit;
 use cyphr::replay::CommitWire;
+use cyphr::revoke::RevokeFailure;
 use serde_json::Value;
 
 use super::Attested;
@@ -11,7 +12,6 @@ use super::heads::*;
 use crate::evidence::EvidenceFailure;
 use crate::patch::PatchFailure;
 use crate::peer::PeerFailure;
-use cyphr::revoke::RevokeFailure;
 
 /// Where one peer stands against the verifier's record.
 #[derive(Debug)]

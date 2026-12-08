@@ -219,7 +219,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> Result<(), EngineError> {
         let json: serde_json::Value = serde_json::from_slice(envelope)
             .map_err(|e| EngineError::InvalidInput(format!("the envelope is not JSON: {e}")))?;
-        let revoke = cyphr::revoke::verify_naked_revoke(&json).map_err(|e| EngineError::InvalidInput(e.to_string()))?;
+        let revoke = cyphr::revoke::verify_naked_revoke(&json)
+            .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
         if revoke.tmb != *tmb {
             return Err(EngineError::InvalidInput(format!(
                 "the envelope revokes {}, not {}",
