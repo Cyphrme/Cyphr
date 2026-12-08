@@ -1539,16 +1539,17 @@ async fn action_by(p: &mut cyphr::Principal, k: &Kp, now: i64) -> Vec<u8> {
 }
 
 /// Backs SPEC 6.4 ("further use of the revoked key must be rejected") for a
-/// data action while a rival is in play: `key_a` is revoked with a cutoff
-/// of NOW+5, then its data action dated NOW+10 arrives, as a bundle of its
+/// data action on a linear chain: `key_a` is revoked with a cutoff of
+/// NOW+5, then its data action dated NOW+10 arrives, as a bundle of its
 /// own (a commit has no actions member, SPEC 4.6.2). It is refused as the
 /// core refuses an action by a revoked key (`KeyRevoked`) and nothing is
-/// held; the rival commit pushed separately is a rival like any other,
-/// refused as the tip and retained as a branch, with no action of the dead
-/// key beside it; a rebuild agrees. Turns red if the dead-key gate admits
-/// the action (the refusal changes or the action is held).
+/// held. A rival commit pushed only afterwards is refused as the tip and
+/// does not bring the refused action back; a rebuild agrees. (The sibling
+/// test below covers a rival retained before the action arrives.) Turns
+/// red if the dead-key gate admits the action (the refusal changes or the
+/// action is held).
 #[tokio::test]
-async fn a_dead_keys_action_is_refused_beside_a_rival_and_not_kept() {
+async fn a_dead_keys_action_is_refused_on_a_linear_chain_and_a_later_rival_does_not_revive_it() {
     let f = Fork::new(0).await;
     let pool = test_fixtures::Pool::load_default();
     let key_a = Kp::of(&pool, "key_a");
