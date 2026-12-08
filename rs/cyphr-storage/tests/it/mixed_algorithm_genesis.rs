@@ -132,3 +132,47 @@ async fn a_mixed_algorithm_genesis_is_claimed_by_any_of_its_variants() {
         "{refused:?}"
     );
 }
+
+/// Claim (SPEC 12.1 equivalence is for roots; a coz is named by its own
+/// czd): a commit coz signed by a key outside the principal's primary hash
+/// family resolves, before and after an index rebuild, by the czd its
+/// signer computed (its native hash family), held by the principal.
+///
+/// Turns red if: the index stores the coz under its czd converted into the
+/// primary family, so the czd the signer made names nothing.
+#[tokio::test]
+async fn a_coz_of_a_non_primary_key_resolves_by_its_native_czd() {
+    use cyphr_storage::index::Indexer as _;
+    let m = crate::common::Mixed::new().await;
+    let mut p = m.base.fork().await.expect("fork");
+    crate::common::create_key(
+        &mut p,
+        &m.eve,
+        &test_fixtures::kit::Kp::generate(),
+        1_700_500_100,
+    )
+    .await;
+    let e = m.engine(&[&m.base, &p]).await;
+
+    let commit = p.commits().last().expect("commit");
+    let coz = &commit.commit_tx().0[0];
+    let native = cyphr::state::TaggedDigest::new(coz.hash_alg(), coz.czd().as_bytes().to_vec())
+        .expect("a native czd");
+    assert_ne!(
+        coz.hash_alg(),
+        HashAlg::Sha256,
+        "premise: eve's family is not the primary one"
+    );
+
+    let holds = async |e: &crate::common::Engine| {
+        e.indexer()
+            .resolve_digest_holders(&native)
+            .await
+            .expect("holders")
+            .iter()
+            .any(|h| h.principal_id.as_ref() == Some(&m.id))
+    };
+    assert!(holds(&e).await, "resolves at ingest");
+    e.rebuild_index_from_scratch().await.expect("rebuild");
+    assert!(holds(&e).await, "resolves after a rebuild");
+}
