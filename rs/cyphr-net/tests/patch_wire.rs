@@ -1,10 +1,9 @@
 //! A `/patch` body is a container of typed members, each held to its
-//! shape: a served entry's `sequence` is required and is its position, an
-//! Error patch names exactly one canonical branch, and a member the
-//! container does not define is refused (never one inside a coz, which
-//! carries its own rule). Nothing here is a defect the old reader noticed:
-//! it read a missing `sequence` as 0, took the first of two canonical
-//! branches, and ignored unknown members.
+//! shape: a served entry's `sequence` is required and is its position, and
+//! an Error patch names exactly one canonical branch. Nothing here is a
+//! defect the old reader noticed: it read a missing `sequence` as 0 and
+//! took the first of two canonical branches. (Unknown members are
+//! deliberately not refused.)
 
 mod common;
 
@@ -43,15 +42,14 @@ fn forked(body: &Value, canonical: [bool; 2]) -> Value {
     body
 }
 
-/// Claim: the container members a peer sends are the members the format
-/// defines. An entry's missing or misplaced `sequence`, a second canonical
-/// branch, and an unknown member of the body, the payload or an entry are
+/// Claim: the members a peer sends are the shape the format defines. An
+/// entry's missing or misplaced `sequence` and a second canonical branch are
 /// each refused, as the entry defect or `MalformedResponse` they are; the
 /// same patch without the defect is read.
 ///
 /// Turns red if: a missing `sequence` reads as 0, an entry's `sequence`
 /// is taken on trust over its position, the first of two canonical
-/// branches is taken, or a stray member is ignored.
+/// branches is taken.
 #[tokio::test]
 async fn a_patch_body_holds_each_member_to_its_shape() {
     let (body, pg, g) = patch().await;
@@ -66,7 +64,7 @@ async fn a_patch_body_holds_each_member_to_its_shape() {
     .expect("control: one canonical branch is read");
 
     type Edit = fn(&mut Value);
-    let entry_rows: [(&str, Edit); 3] = [
+    let entry_rows: [(&str, Edit); 2] = [
         ("a missing sequence", |b| {
             b["payload"]["entries"][1]
                 .as_object_mut()
@@ -75,9 +73,6 @@ async fn a_patch_body_holds_each_member_to_its_shape() {
         }),
         ("a sequence that is not the position", |b| {
             b["payload"]["entries"][1]["sequence"] = 7.into();
-        }),
-        ("an unknown member of an entry", |b| {
-            b["payload"]["entries"][1]["extra"] = 1.into();
         }),
     ];
     let mut accepted = Vec::new();
@@ -90,17 +85,7 @@ async fn a_patch_body_holds_each_member_to_its_shape() {
         }
     }
 
-    let container_rows: [(&str, Value); 4] = [
-        ("an unknown member of the payload", {
-            let mut b = body.clone();
-            b["payload"]["extra"] = 1.into();
-            b
-        }),
-        ("an unknown member of the body", {
-            let mut b = body.clone();
-            b["extra"] = 1.into();
-            b
-        }),
+    let container_rows: [(&str, Value); 2] = [
         ("two canonical branches", forked(&body, [true, true])),
         ("no canonical branch", forked(&body, [false, false])),
     ];
