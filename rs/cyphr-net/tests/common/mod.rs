@@ -104,11 +104,34 @@ impl<'a> Chain<'a> {
             .expect("labelled genesis id")
     }
 
-    /// A `/patch` body carrying the genesis commit, then `entries`.
+    /// A `/patch` body carrying the genesis commit, then `entries`. A data
+    /// action among an entry's blobs is served as the server serves it, in
+    /// the patch's own `actions` member, since a commit entry has none.
     pub fn patch(&self, entries: &[Vec<String>]) -> Vec<u8> {
+        let is_action = |blob: &String| {
+            Base64UrlUnpadded::decode_vec(blob)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .and_then(|c| c["pay"]["typ"].as_str().map(str::to_owned))
+                .is_some_and(|t| !cyphr::parsed_coz::typ::is_transaction(&t))
+        };
         let mut all = vec![self.genesis_commit.clone()];
-        all.extend_from_slice(entries);
-        patch_body(&all)
+        let mut actions = Vec::new();
+        for entry in entries {
+            let (acts, txs): (Vec<_>, Vec<_>) = entry.iter().cloned().partition(is_action);
+            actions.extend(acts);
+            // An entry of actions alone is no commit entry: it is served
+            // among the patch's actions only.
+            if !txs.is_empty() {
+                all.push(txs);
+            }
+        }
+        let mut body: serde_json::Value = serde_json::from_slice(&patch_body(&all)).expect("json");
+        body["payload"]["actions"] = actions
+            .iter()
+            .map(|a| serde_json::json!({ "blobs": [blob_object(a)] }))
+            .collect();
+        serde_json::to_vec(&body).expect("patch json")
     }
 
     pub async fn commit(&mut self, introduce: &Kp, now: i64) -> Vec<String> {

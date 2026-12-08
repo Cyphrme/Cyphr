@@ -385,11 +385,7 @@ impl<'a> Round<'a> {
                     .enumerate()
                     .map(|(i, e)| PatchEntry {
                         sequence: i as u64,
-                        bundle: e
-                            .bundle
-                            .clone()
-                            .try_into()
-                            .map_err(|_| cyphr_net::EntryDefect::BadBlobEncoding),
+                        bundle: Ok(e.bundle.clone()),
                     })
                     .collect()
             })

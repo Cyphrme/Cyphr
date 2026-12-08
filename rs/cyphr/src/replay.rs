@@ -341,9 +341,14 @@ pub fn canonical_pay(pay: &mut Value) -> Result<Vec<u8>, Error> {
 /// "sig": "..."[, "czd": "..."]}`) written as the bytes held, `keys` and
 /// `actions` omitted when empty. A coz of any other JSON type is refused on
 /// decode: there is one wire form of a coz.
+///
+/// The wire form is untyped and can state `actions` beside `txs`; decoding
+/// ([`decode`](Self::decode), [`CommitWire`]) refuses that, so a bundle
+/// that is read is a commit or data actions, never both.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WireBundle {
-    /// Data actions recorded before the transactions.
+    /// Data actions: the whole of an action-only bundle, and none of a
+    /// commit's.
     pub actions: Vec<Vec<u8>>,
     /// The commit's transactions, each its cozies in signed order, the
     /// commit transaction last.

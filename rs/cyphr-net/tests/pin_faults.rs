@@ -139,7 +139,11 @@ async fn a_chain_that_does_not_replay_is_refused_by_name() {
             assert!(
                 matches!(
                     &**source,
-                    PeerFailure::Malformed { .. } | PeerFailure::Replay { .. }
+                    // A coz that is no coz is refused when the entry is
+                    // decoded, a commit the core rejects when replayed.
+                    PeerFailure::Entry { .. }
+                        | PeerFailure::Malformed { .. }
+                        | PeerFailure::Replay { .. }
                 ),
                 "{source:?}"
             );

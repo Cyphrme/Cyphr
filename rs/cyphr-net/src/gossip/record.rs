@@ -934,8 +934,7 @@ pub(super) fn commit_id_of(commit: &Commit) -> Option<String> {
 }
 
 /// What names a commit for comparing two chains: its TR and the PR it
-/// leads to. The actions a commit carries inline are recorded data, and a
-/// peer that holds them as bundles of their own holds the same commit.
+/// leads to; data actions are bundles of their own and name no commit.
 #[derive(PartialEq, Eq)]
 pub(super) struct Link {
     pub(super) tr: cyphr::TransactionRoot,
