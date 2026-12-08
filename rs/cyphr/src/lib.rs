@@ -68,10 +68,10 @@ mod restructure_props;
 // Re-exports
 pub use action::Action;
 pub use commit::{Commit, CommitScope, GenesisDates, PendingCommit, PreparedCommit, StagedCommit};
-pub use draft::{CozDraft, PayEncoding, PreparedCoz};
 pub use commit_root::{
     CommitRoot, CommitTrees, ForkStorage, MaltHasher, verify_consistency, verify_inclusion,
 };
+pub use draft::{CozDraft, PayEncoding, PreparedCoz};
 pub use embedded::{DEFAULT_BUDGET, EmbedReport, EmbedStatus, NoTips, Tip, TipSource, Tracking};
 // The full `eml` crate, re-exported so a durable-storage caller (e.g.
 // `cyphr-storage`'s `StorageEngine<B, I, S>`) can name `eml::Storage` and

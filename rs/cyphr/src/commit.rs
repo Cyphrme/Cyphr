@@ -938,12 +938,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         key: Option<crate::key::Key>,
     ) -> crate::error::Result<crate::replay::StoredCoz> {
         let stored = draft.sign(signer).await?;
-        self.verify_and_apply(
-            stored.pay_json(),
-            stored.sig(),
-            stored.czd().clone(),
-            key,
-        )?;
+        self.verify_and_apply(stored.pay_json(), stored.sig(), stored.czd().clone(), key)?;
         Ok(stored)
     }
 
@@ -977,7 +972,10 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         let mut cozies = Vec::with_capacity(others.len() + 1);
         for key in std::iter::once(genesis).chain(others.iter().cloned()) {
             let mut fields = serde_json::Map::new();
-            fields.insert("id".to_string(), serde_json::Value::from(key.tmb().to_b64()));
+            fields.insert(
+                "id".to_string(),
+                serde_json::Value::from(key.tmb().to_b64()),
+            );
             let draft = crate::draft::CozDraft::new(
                 &typ,
                 now,

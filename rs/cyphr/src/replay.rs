@@ -368,22 +368,6 @@ pub fn canonicalize(value: &mut Value) {
     }
 }
 
-/// The bytes a signing pay is hashed and signed in: `pay` put in canonical
-/// form (see [`canonicalize`], which it leaves in place for the caller) and
-/// serialized compactly. Every signer builds its pay as a JSON object and
-/// signs these bytes, so what a verifier re-derives is what was signed.
-///
-/// # Errors
-///
-/// - [`Error::MalformedPayload`]: `pay` is not a JSON object
-pub fn canonical_pay(pay: &mut Value) -> Result<Vec<u8>, Error> {
-    if !pay.is_object() {
-        return Err(Error::MalformedPayload);
-    }
-    canonicalize(pay);
-    serde_json::to_vec(pay).map_err(|_| Error::MalformedPayload)
-}
-
 /// A bundle in its SPEC 4.6.2 wire form, the cozies still raw JSON bytes:
 /// what a push sends, a patch entry serves and the storage engine keeps.
 ///

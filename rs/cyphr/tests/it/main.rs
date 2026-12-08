@@ -15,7 +15,6 @@ mod bundle_commit_id;
 mod bundle_coz_objects;
 mod bundle_signers;
 mod bundle_wire_labels;
-mod canonical_pay;
 mod canonicalize_public;
 mod certificate_labelled_czd;
 mod commit_atomicity;

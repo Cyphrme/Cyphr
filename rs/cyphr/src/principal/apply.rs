@@ -86,11 +86,7 @@ impl<S: eml::Storage> Principal<S> {
         let mut cozies = scope
             .create_genesis_keys(signer, others, dates.txs, authority)
             .await?;
-        cozies.push(
-            scope
-                .create_principal(signer, dates.txs, authority)
-                .await?,
-        );
+        cozies.push(scope.create_principal(signer, dates.txs, authority).await?);
         let commit = scope
             .finalize_with_signer(signer, dates.commit, authority)
             .await?;

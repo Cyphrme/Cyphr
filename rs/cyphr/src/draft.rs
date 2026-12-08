@@ -53,8 +53,8 @@ impl CozDraft {
     ///
     /// # Errors
     ///
-    /// - [`Error::MalformedPayload`]: the draft names `alg`, `tmb`, `typ` or
-    ///   `now` among its members, or its members do not serialize
+    /// - [`Error::MalformedPayload`]: the draft names `alg`, `tmb`, `typ` or `now` among its
+    ///   members, or its members do not serialize
     /// - [`Error::UnsupportedAlgorithm`]: no `cad` exists under `alg`
     pub fn prepare(&self, alg: &str, tmb: &coz::Thumbprint) -> Result<PreparedCoz> {
         if self.fields.keys().any(|k| OWNED.contains(&k.as_str())) {
@@ -91,9 +91,8 @@ impl CozDraft {
     /// # Errors
     ///
     /// - [`Error::Signer`]: the backend failed
-    /// - [`Error::InvalidSignature`]: the signature does not verify under
-    ///   the signer's key (the signer owns low-S canonicality, see
-    ///   [`crate::signer`])
+    /// - [`Error::InvalidSignature`]: the signature does not verify under the signer's key (the
+    ///   signer owns low-S canonicality, see [`crate::signer`])
     /// - as [`prepare`](Self::prepare)
     pub async fn sign<S: Signer + ?Sized>(&self, signer: &S) -> Result<StoredCoz> {
         let prepared = self.prepare(signer.alg(), signer.tmb())?;
