@@ -145,16 +145,14 @@ impl AppState {
                 .with_max_dead_keys(Some(config.limits.max_dead_keys.get())),
         );
 
-        let (audience, session_ttl) = config::signing_and_ttl(&config)?;
-        let signing = match (&config.signing_key_path, audience) {
-            (Some(path), audience) => auth::Signing::Keyed {
-                identity: Arc::new(auth::ServerIdentity::load_from_path(path)?),
+        let (plan, session_ttl) = config::signing_and_ttl(&config)?;
+        let signing = match plan {
+            config::SigningPlan::Keyless => auth::Signing::Keyless,
+            config::SigningPlan::Keyed { key_path, audience } => auth::Signing::Keyed {
+                identity: Arc::new(auth::ServerIdentity::load_from_path(key_path)?),
                 audience,
                 principal: None,
             },
-            (None, None) => auth::Signing::Keyless,
-            // `signing_and_ttl` refused an audience without a key above.
-            (None, Some(_)) => return Err(config::ConfigError::AudienceWithoutKey.into()),
         };
 
         let http_client = reqwest::Client::builder()

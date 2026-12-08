@@ -647,20 +647,34 @@ pub const MAX_SESSION_TTL_SECS: i64 = 60 * 60;
 /// [`ConfigError::SessionTtl`] or [`ConfigError::AudienceWithoutKey`].
 pub fn signing_and_ttl(
     config: &ServerConfig,
-) -> Result<
-    (
-        Option<crate::auth::Audience>,
-        crate::auth::token::SessionTtl,
-    ),
-    ConfigError,
-> {
+) -> Result<(SigningPlan, crate::auth::token::SessionTtl), ConfigError> {
     let ttl = crate::auth::token::SessionTtl::new(config.session_ttl_secs)
         .map_err(|e| ConfigError::SessionTtl(e.0))?;
     let audience = config.audience.clone().map(crate::auth::Audience::new);
-    if audience.is_some() && config.signing_key_path.is_none() {
-        return Err(ConfigError::AudienceWithoutKey);
-    }
-    Ok((audience, ttl))
+    let plan = match (&config.signing_key_path, audience) {
+        (Some(key_path), audience) => SigningPlan::Keyed {
+            key_path: key_path.clone(),
+            audience,
+        },
+        (None, None) => SigningPlan::Keyless,
+        (None, Some(_)) => return Err(ConfigError::AudienceWithoutKey),
+    };
+    Ok((plan, ttl))
+}
+
+/// What a config says the server signs with: no key, or a key and the
+/// audience it signs tokens for. An audience without a key is not a plan.
+#[derive(Debug)]
+pub enum SigningPlan {
+    /// No signing key.
+    Keyless,
+    /// A signing key at `key_path`.
+    Keyed {
+        /// Where the key is read from.
+        key_path: PathBuf,
+        /// The audience logins must name; without one no login succeeds.
+        audience: Option<crate::auth::Audience>,
+    },
 }
 
 fn default_session_ttl_secs() -> i64 {
