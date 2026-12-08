@@ -7,6 +7,7 @@
 //! - **Intent**: Test intent definitions (`*.toml`)
 //! - **Golden**: Generated test output (`*.json`)
 //! - **Bundle**: Conformant wire bundles (a genesis commit) for engine tests
+//! - **Kit**: the key wrapper, clock and pool path the integration tests share
 //!
 //! ## Architecture
 //!
@@ -27,6 +28,7 @@ pub mod bundle;
 pub mod error;
 pub mod golden;
 pub mod intent;
+pub mod kit;
 pub mod pool;
 pub mod sign;
 pub mod spawn;
