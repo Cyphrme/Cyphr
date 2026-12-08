@@ -197,4 +197,18 @@ async fn verify_honours_a_commit_signed_by_an_embedded_principals_key() {
     let output = format!("{} {}", starved.stdout, starved.stderr);
     assert!(output.contains("did not reach"), "{output}");
     assert!(!output.contains("unknown key"), "{output}");
+
+    // `--max-embed-located` reaches the located-member cap: a member past
+    // it has no tip and authorizes nothing (cyphr-net's
+    // `DEFAULT_MAX_LOCATED`), so with none to locate the same commit is an
+    // unknown key where the default verified it.
+    let unlocated = User::new().run(&[
+        "verify",
+        &format!("--identity={}", alice.pg()),
+        &format!("--peer={}", server.url),
+        "--max-embed-located=0",
+    ]);
+    assert!(!unlocated.ok, "verify exited {:?}", unlocated.code);
+    let output = format!("{} {}", unlocated.stdout, unlocated.stderr);
+    assert!(output.contains("unknown key"), "{output}");
 }

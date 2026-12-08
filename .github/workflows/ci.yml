@@ -73,6 +73,10 @@ jobs:
       # shipped binaries builds them as a release does, without it.
       - name: Check the shipped binaries without dev features
         run: cargo check -p cyphr-server -p cyphr-cli
+      # `cyphr-net`'s I/O-free verify core claims to build with neither
+      # transport feature (its Cargo.toml `[features]`).
+      - name: Check cyphr-net without its transports
+        run: cargo check -p cyphr-net --no-default-features
 
   fuzz:
     runs-on: ubuntu-latest
@@ -133,14 +137,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rs
+      # Emptied first so a golden file no intent produces any more is
+      # deleted by the regeneration instead of surviving it unchanged.
       - name: Regenerate golden fixtures from intents
         working-directory: rs
         run: |
+          rm -r ../tests/golden
           cargo run -p fixture-gen -- \
             --pool ../tests/keys/pool.toml \
             generate -r ../tests/intents/ ../tests/golden/
+      # `git diff` alone ignores untracked files: a fixture an intent now
+      # produces but nobody committed would pass. Status shows modified,
+      # deleted (orphaned) and untracked files alike.
       - name: Fail if tests/golden drifted from tests/intents
-        run: git diff --exit-code -- tests/golden
+        run: |
+          drift=$(git status --porcelain -- tests/golden)
+          if [ -n "$drift" ]; then
+            echo "tests/golden is not what tests/intents generate:" >&2
+            echo "$drift" >&2
+            exit 1
+          fi
 
   # Checks the minimum Rust version the workspace declares in
   # `rust-version`, read from Cargo.toml so the two cannot drift.
