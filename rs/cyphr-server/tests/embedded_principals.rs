@@ -3,8 +3,11 @@
 //! principal: accepted when it is held and the key is active there, an
 //! unknown key when the principal is not held.
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use cyphr_server::build_router;
+use cyphr_server::config::ServerConfig;
 
 mod common;
 
@@ -153,4 +156,81 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body:?}");
     let message = envelope_payload(&body)["error"].as_str().expect("error");
     assert!(message.contains("unknown key"), "{message}");
+}
+
+/// The depth-two vector: A embeds B, B embeds C, and A's last commit is
+/// signed by a key of C. Returns A's id, C's then B's commit lines (the
+/// order a client pushes them), and A's commits.
+fn depth_two() -> (
+    serde_json::Value,
+    cyphr::PrincipalGenesis,
+    Vec<(cyphr::PrincipalGenesis, Vec<serde_json::Value>)>,
+) {
+    let fixture = load_golden("embedding", "embedded_depth_two_grant");
+    let id = fixture_principal_id(&fixture);
+    let (b_id, b_lines) = peer_of(&fixture);
+    let (c_id, c_lines) = peer_of(&fixture["peer"]);
+    (fixture, id, vec![(c_id, c_lines), (b_id, b_lines)])
+}
+
+/// Claim (`[limits] max_embed_visits`, SPEC 10.7): the server follows an
+/// embedded principal at most `max_embed_visits` members deep at admission.
+/// With the limit at 1 a push signed by a key of C through B is 503
+/// (`EmbedUnresolved`, retryable) and A's chain is as it was; the same
+/// pushes under the default limit are 201.
+///
+/// Turns red if the configured limit does not reach the engine (the push is
+/// then admitted at limit 1).
+/// End to end: yes (HTTP pushes of real signed chains).
+#[tokio::test]
+async fn max_embed_visits_bounds_admission_through_members() {
+    let (fixture, id, members) = depth_two();
+    let commits = fixture["commits"].as_array().expect("commits");
+
+    let mut outcomes = Vec::new();
+    for visits in [1u64, ServerConfig::default().limits.max_embed_visits.get()] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = ServerConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        };
+        config.limits.max_embed_visits = std::num::NonZeroU64::new(visits).expect("nonzero");
+        let state = Arc::new(common::app_state(config).expect("open AppState"));
+        let app = build_router(state);
+        for (member, lines) in &members {
+            for line in lines {
+                let (status, body) = post_json(
+                    app.clone(),
+                    "/push",
+                    push_body(member, &build_bundle(line)),
+                )
+                .await;
+                assert_eq!(status, StatusCode::CREATED, "member: {body:?}");
+            }
+        }
+        for commit in &commits[..2] {
+            let (status, body) =
+                post_json(app.clone(), "/push", push_body(&id, &build_bundle(commit))).await;
+            assert_eq!(status, StatusCode::CREATED, "A's own commits: {body:?}");
+        }
+        let before = tip(&app, &id).await;
+        let (status, body) = post_json(
+            app.clone(),
+            "/push",
+            push_body(&id, &build_bundle(&commits[2])),
+        )
+        .await;
+        let after = tip(&app, &id).await;
+        outcomes.push((status, before == after, body));
+    }
+
+    let (status, unchanged, body) = &outcomes[0];
+    assert_eq!(
+        *status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "limit 1 does not reach C: {body:?}"
+    );
+    assert!(unchanged, "nothing of the refused commit is stored");
+    let (status, _, body) = &outcomes[1];
+    assert_eq!(*status, StatusCode::CREATED, "default limit: {body:?}");
 }
