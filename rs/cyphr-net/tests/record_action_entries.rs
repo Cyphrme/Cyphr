@@ -131,3 +131,51 @@ async fn an_action_only_entry_cannot_make_a_post_fork_key_extend() {
     assert_eq!(verdict(false).await, Consensus::Error, "control");
     assert_eq!(verdict(true).await, Consensus::Error);
 }
+
+/// A line whose extending commit (position 2) carries `bob`'s signed data
+/// action beside alice's transactions, when `riding`.
+async fn settled_by(keys: &(Kp, Kp, Kp), riding: bool) -> (Vec<String>, bool, Option<String>) {
+    let (alice, bob, dave) = keys;
+    let (mut line, pg) = chain(alice, &[(alice, bob), (alice, dave)]).await;
+    if riding {
+        line.entries[2].insert(0, action_blob(bob, T0 + 15));
+    }
+    let mut held = pulled(&line, &pg, alice).await;
+    assert_eq!(held.len(), 3, "genesis, c1, the extension");
+    let signed = held[2].signed.clone();
+    held.push(Held {
+        sequence: 1,
+        id: "rival".to_owned(),
+        pre: held[1].pre.clone(),
+        pr: "rival-pr".to_owned(),
+        signed: vec![alice.tmb.to_b64()],
+        introduced: Vec::new(),
+        via_embedded: false,
+    });
+    let fork = assessment(&held, &[]).forks.remove(0);
+    assert_eq!(fork.sequence, 1);
+    (signed, fork.kept.is_some(), fork.by)
+}
+
+/// Claim: the key that settled a fork is a signer of the extending
+/// commit's transactions, never the signer of a data action riding its
+/// bundle. Control: the plain commit names alice. Turns red if the record
+/// reads a riding action's signer as a signer of the commit.
+#[tokio::test]
+async fn a_riding_action_does_not_name_the_settling_key() {
+    let keys = (kp(), kp(), kp());
+    let (plain_signed, plain_kept, plain_by) = settled_by(&keys, false).await;
+    assert_eq!(
+        plain_signed.len(),
+        2,
+        "control: key/create and commit/create"
+    );
+    assert!(
+        plain_kept && plain_by.is_some(),
+        "control: the extension settles"
+    );
+    let (signed, kept, by) = settled_by(&keys, true).await;
+    assert_eq!(signed, plain_signed, "the action's signer is not a signer");
+    assert!(kept, "the honest extension still settles the fork");
+    assert_eq!(by, plain_by, "the settling key is the transaction signer");
+}
