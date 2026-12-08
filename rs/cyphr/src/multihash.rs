@@ -115,12 +115,6 @@ impl MultihashDigest {
         &self.variants
     }
 
-    /// Consume self and return the inner variants map.
-    #[must_use]
-    pub fn into_variants(self) -> BTreeMap<HashAlg, Box<[u8]>> {
-        self.variants
-    }
-
     /// Get the digest for a specific algorithm, or a clear error if this
     /// multihash has no variant for it.
     ///

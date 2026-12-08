@@ -51,7 +51,7 @@ use cyphr::replay::{CommitWire, WireBundle};
 use cyphr::revoke::Cutoff;
 use cyphr::state::{StateDigest, TaggedDigest};
 pub use death::HeldRevoke;
-use death::{self_revoked_keys, thumbprint_of, verify_revoke};
+use death::{self_revoked_keys, thumbprint_of};
 pub use error::EngineError;
 pub use ingest::{
     BundleAnswer, CommittedTip, DEFAULT_MAX_ACTION_BYTES, IngestResult, PulledAnswers, PulledOffer,
