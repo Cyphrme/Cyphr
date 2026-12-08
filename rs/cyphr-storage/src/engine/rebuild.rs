@@ -418,7 +418,7 @@ impl Scan {
     ) -> Result<(), EngineError> {
         let record = decode_as::<RevokeRecord>(RecordKind::Revoke, data);
         let verified = match &record {
-            Ok(r) => verify_revoke(&r.evidence)
+            Ok(r) => cyphr::revoke::verify_naked_revoke(&r.evidence)
                 .map(|revoke| (revoke.tmb, r.wrt))
                 .map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),

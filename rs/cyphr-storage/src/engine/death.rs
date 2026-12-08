@@ -24,14 +24,6 @@ pub struct HeldRevoke {
     pub envelope: Vec<u8>,
 }
 
-/// Verify a naked revoke's `{pay, sig, keys}` envelope by the one core
-/// rule ([`cyphr::revoke::verify_naked_revoke`]).
-pub(super) fn verify_revoke(
-    evidence: &serde_json::Value,
-) -> Result<NakedRevoke, cyphr::revoke::RevokeFailure> {
-    cyphr::revoke::verify_naked_revoke(evidence)
-}
-
 /// The cutoffs one admission has read, so a bundle of many cozies by one key
 /// reads the death table once for it.
 #[derive(Default)]
@@ -227,7 +219,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> Result<(), EngineError> {
         let json: serde_json::Value = serde_json::from_slice(envelope)
             .map_err(|e| EngineError::InvalidInput(format!("the envelope is not JSON: {e}")))?;
-        let revoke = verify_revoke(&json).map_err(|e| EngineError::InvalidInput(e.to_string()))?;
+        let revoke = cyphr::revoke::verify_naked_revoke(&json).map_err(|e| EngineError::InvalidInput(e.to_string()))?;
         if revoke.tmb != *tmb {
             return Err(EngineError::InvalidInput(format!(
                 "the envelope revokes {}, not {}",
@@ -345,7 +337,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         })?;
         let record: RevokeRecord = decode_as(RecordKind::Revoke, &data)
             .map_err(|e| EngineError::MalformedBlob(format!("revoke record {hash}: {e}")))?;
-        let revoke = verify_revoke(&record.evidence).map_err(|why| {
+        let revoke = cyphr::revoke::verify_naked_revoke(&record.evidence).map_err(|why| {
             EngineError::MalformedBlob(format!("revoke record {hash} does not verify: {why}"))
         })?;
         let envelope = serde_json::to_vec(&record.evidence)

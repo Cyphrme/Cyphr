@@ -66,10 +66,6 @@ fn root_of(digests: &[TaggedDigest]) -> Result<PrincipalRoot, EngineError> {
     Ok(PrincipalRoot(MultihashDigest::new(variants)?))
 }
 
-fn evidence_text(bytes: &[u8]) -> String {
-    Base64UrlUnpadded::encode_string(bytes)
-}
-
 impl PinRecord {
     /// The URL and the row that names `blob` as this record.
     pub(super) fn row(self, record: Blake3Hash) -> (String, PinRow) {
@@ -276,7 +272,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     height: to.height,
                     tip: to_tip,
                     latest_now: to.latest_now,
-                    evidence: evidence_text(evidence),
+                    evidence: Base64UrlUnpadded::encode_string(evidence),
                 },
             )?;
             self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
@@ -302,7 +298,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     url: url.to_owned(),
                     seq,
                     pg: Some(to.pg.clone()),
-                    evidence: evidence_text(evidence),
+                    evidence: Base64UrlUnpadded::encode_string(evidence),
                 },
             )?;
             self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
