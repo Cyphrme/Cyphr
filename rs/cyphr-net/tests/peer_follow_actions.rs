@@ -1,8 +1,9 @@
 //! `PeerChain::follow` over a chain whose data actions ride beside its
-//! commits. A server serves a data action either as an action-only entry
-//! among the commits or in the patch's `actions` member; an honest peer
-//! that later grows its chain must keep following, and a genuinely rival
-//! or rewritten history must still be a `Fork`.
+//! commits. A server serves a data action in the patch's `actions` member
+//! and never as an entry among the commits (a commit is `txs`, `txs_meta`
+//! and `keys`, SPEC 4.6.2); an entry with no transaction is refused. An
+//! honest peer that later grows its chain must keep following, and a
+//! genuinely rival or rewritten history must still be a `Fork`.
 
 mod common;
 
@@ -62,7 +63,8 @@ fn payload_form(h: &History, commits: &[Vec<String>]) -> Vec<u8> {
     serde_json::to_vec(&body).expect("json")
 }
 
-/// A patch body with each action as an action-only entry, in making order.
+/// A patch body with each action as an action-only entry, in making order:
+/// the form a server never serves.
 fn entry_form(h: &History) -> Vec<u8> {
     let (mut commits, mut actions) = (h.commits.iter(), h.actions.iter());
     let mut all = vec![h.genesis.clone()];
@@ -150,28 +152,34 @@ proptest! {
         })?;
     }
 
-    /// Serving the same actions as action-only entries among the commits
-    /// (the other wire form) follows to the writer's own tip as well: the
-    /// two forms agree on the outcome and the held height.
+    /// Serving an action as an action-only entry among the commits is
+    /// refused, while the same history in the `actions` member follows to
+    /// the writer's own tip.
     ///
-    /// Turns red if one wire form follows and the other does not.
+    /// Turns red if an entry with no transaction is taken for a commit.
     #[test]
-    fn both_wire_forms_reach_the_same_tip(order in orders()) {
+    fn an_action_only_entry_is_refused_not_followed(order in orders()) {
         runtime().block_on(async {
             let g = kp();
             let h = history(&g, &order).await;
             let k = h.commits.len();
-            let mut tips = Vec::new();
-            for body in [payload_form(&h, &h.commits), entry_form(&h)] {
-                let pipe = Pipe::new(body);
-                let mut held = PeerChain::pin(&h.peer_pg, g.domain_key(T)).await;
-                let followed = held.follow(&pipe).await;
-                prop_assert!(followed.is_ok(), "follow of {:?}: {:?}", order, followed);
-                let tip = held.held_tip().expect("tip");
-                prop_assert_eq!(&tip.pr, &h.pr);
-                tips.push(tip.commits);
+            let mut held = PeerChain::pin(&h.peer_pg, g.domain_key(T)).await;
+            let followed = held.follow(&Pipe::new(payload_form(&h, &h.commits))).await;
+            prop_assert!(followed.is_ok(), "actions member of {:?}: {:?}", order, followed);
+            prop_assert_eq!(held.held_tip().expect("tip").commits, k + 1);
+
+            let mut entered = PeerChain::pin(&h.peer_pg, g.domain_key(T)).await;
+            let refused = entered.follow(&Pipe::new(entry_form(&h))).await;
+            if h.actions.is_empty() {
+                prop_assert!(refused.is_ok(), "no action, no entry to refuse: {:?}", refused);
+            } else {
+                prop_assert!(
+                    refused.is_err(),
+                    "an action-only entry in {:?} was followed: {:?}",
+                    order,
+                    refused
+                );
             }
-            prop_assert_eq!(tips, vec![k + 1, k + 1]);
             Ok::<(), TestCaseError>(())
         })?;
     }
