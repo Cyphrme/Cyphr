@@ -357,7 +357,7 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
         .verify_token(&token_before, AUDIENCE, now_secs())
         .expect("token issued before deletion must verify");
     // The token's subject is the principal's labelled canonical id.
-    assert_eq!(claims_before.pg, principal_id);
+    assert_eq!(*claims_before.pg(), principal_id);
 
     // Drop every handle onto the physical databases before touching
     // index/ on disk.
@@ -428,7 +428,8 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
         .verify_token(&token_after, AUDIENCE, now_secs())
         .expect("token issued after the index rebuild must verify");
     assert_eq!(
-        claims_after.pg, claims_before.pg,
+        claims_after.pg(),
+        claims_before.pg(),
         "login must authenticate the same principal before and after the index rebuild"
     );
 }

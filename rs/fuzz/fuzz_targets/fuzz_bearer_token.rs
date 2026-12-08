@@ -53,7 +53,8 @@ fuzz_target!(|data: &[u8]| {
         }
     } else if let Ok(pay) = serde_json::from_slice::<serde_json::Value>(rest)
         && let Ok(pay_json) = serde_json::to_vec(&pay)
-        && let Some((sig, _cad)) = id.sign(&pay_json)
+        && let Some(cad) = coz::canonical_hash_for_alg(&pay_json, id.alg().name(), None)
+        && let Ok(sig) = id.signer().sign_now(&cad)
         && let Ok(token) = serde_json::to_string(&CozJson { pay, sig })
     {
         // Genuine signature over a fuzzer-chosen payload: exercises the

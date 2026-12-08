@@ -29,7 +29,7 @@ use cyphr::PrincipalGenesis;
 use cyphr_net::Method;
 use cyphr_net::transport::{
     BindStatement, Channel, MAX_MESSAGE, Role, TransportError, assemble_statement, decode_request,
-    encode_ack, encode_response, statement_cad, statement_pay,
+    encode_ack, encode_response, statement_draft,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -372,22 +372,23 @@ async fn responder_statement(state: &AppState, h: &[u8]) -> Result<Vec<u8>, Sess
     let tmb = coz::compute_thumbprint_for_alg(alg, pub_key)
         .ok_or_else(|| sign_err("no thumbprint for the signing key"))?;
     let now = crate::auth::server_now();
-    let pay = statement_pay(alg, &tmb, principal.pg(), Role::Responder, h, now)?;
-    let cad = statement_cad(alg, &pay)?;
+    let prepared = statement_draft(principal.pg(), Role::Responder, h, now)
+        .prepare(alg, &tmb)
+        .map_err(|e| sign_err(&e.to_string()))?;
     let sig = signer
-        .sign(&cad)
+        .sign(prepared.cad())
         .await
         .map_err(|e| SessionError::Sign(e.to_string()))?;
     // A backend that signs badly would hand every client a refusal; catch
     // it here, where the cause is named.
-    let verifies = crate::receipt::signer_key(signer.as_ref())
-        .is_some_and(|key| cyphr::parsed_coz::verify_signed(&pay, &sig, &key).is_ok());
-    if !verifies {
-        return Err(sign_err(
-            "the signature does not verify under the signing key",
-        ));
-    }
-    Ok(assemble_statement(&pay, &sig, None)?)
+    let statement = prepared
+        .finish_verified(sig, pub_key)
+        .map_err(|_| sign_err("the signature does not verify under the signing key"))?;
+    Ok(assemble_statement(
+        statement.pay_json(),
+        statement.sig(),
+        None,
+    )?)
 }
 
 /// Judge the initiator's statement: bound to this session and role, and

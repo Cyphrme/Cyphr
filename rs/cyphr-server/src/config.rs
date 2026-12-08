@@ -591,12 +591,6 @@ impl ServerConfig {
                  nothing to witness",
             );
         }
-        if self.audience.is_some() && self.signing_key_path.is_none() {
-            warnings.push(
-                "an audience is set but there is no signing key: the server accepts no logins \
-                 without one (set `signing_key_path`)",
-            );
-        }
         warnings
     }
 
@@ -640,6 +634,48 @@ pub const RECORD_DIR_NAME: &str = "record";
 
 /// The longest a login session may live: an hour.
 pub const MAX_SESSION_TTL_SECS: i64 = 60 * 60;
+
+/// The audience a server accepts logins for and how long its sessions
+/// live, checked as one rule where a config is loaded and where state is
+/// built: a session lifetime out of range is refused, not quietly bent to
+/// the nearest one the operator did not ask for, and an audience without a
+/// signing key is refused, because the server could not issue the token that
+/// names it.
+///
+/// # Errors
+///
+/// [`ConfigError::SessionTtl`] or [`ConfigError::AudienceWithoutKey`].
+pub fn signing_and_ttl(
+    config: &ServerConfig,
+) -> Result<(SigningPlan, crate::auth::token::SessionTtl), ConfigError> {
+    let ttl = crate::auth::token::SessionTtl::new(config.session_ttl_secs)
+        .map_err(|e| ConfigError::SessionTtl(e.0))?;
+    let audience = config.audience.clone().map(crate::auth::Audience::new);
+    let plan = match (&config.signing_key_path, audience) {
+        (Some(key_path), audience) => SigningPlan::Keyed {
+            key_path: key_path.clone(),
+            audience,
+        },
+        (None, None) => SigningPlan::Keyless,
+        (None, Some(_)) => return Err(ConfigError::AudienceWithoutKey),
+    };
+    Ok((plan, ttl))
+}
+
+/// What a config says the server signs with: no key, or a key and the
+/// audience it signs tokens for. An audience without a key is not a plan.
+#[derive(Debug)]
+pub enum SigningPlan {
+    /// No signing key.
+    Keyless,
+    /// A signing key at `key_path`.
+    Keyed {
+        /// Where the key is read from.
+        key_path: PathBuf,
+        /// The audience logins must name; without one no login succeeds.
+        audience: Option<crate::auth::Audience>,
+    },
+}
 
 fn default_session_ttl_secs() -> i64 {
     cyphr_net::login::DEFAULT_SESSION_TTL_SECS
@@ -797,9 +833,7 @@ pub fn resolve_config(cli: &Cli) -> Result<ServerConfig, ConfigError> {
     }
     // A session lifetime out of range is refused, not quietly bent to the
     // nearest one the operator did not ask for.
-    if !(1..=MAX_SESSION_TTL_SECS).contains(&config.session_ttl_secs) {
-        return Err(ConfigError::SessionTtl(config.session_ttl_secs));
-    }
+    signing_and_ttl(&config)?;
     for url in &config.gossip.peers {
         cyphr_net::HttpConnector::check_url(url, config.allow_cleartext_upstream).map_err(
             |source| match source {
@@ -862,6 +896,14 @@ pub enum ConfigError {
     /// The session lifetime is outside `1..=`[`MAX_SESSION_TTL_SECS`].
     #[error("session_ttl_secs {0} is outside 1..={MAX_SESSION_TTL_SECS}")]
     SessionTtl(i64),
+
+    /// An audience is set but there is no signing key: the server accepts no
+    /// logins without one.
+    #[error(
+        "an audience is set but there is no signing key: the server accepts no logins without one \
+         (set `signing_key_path`)"
+    )]
+    AudienceWithoutKey,
 }
 
 #[cfg(test)]
@@ -911,6 +953,8 @@ mod tests {
             "--config",
             &empty_config(&dir),
             "serve",
+            "--signing-key-path",
+            "/etc/cyphr/signing-key.json",
             "--audience",
             "cyphr.me",
         ]);

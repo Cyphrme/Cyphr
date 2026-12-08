@@ -72,7 +72,9 @@ pub struct AppState {
     /// [`AppState::identity`], [`AppState::principal`] and
     /// [`AppState::attestor`]; a principal without its key cannot be
     /// represented.
-    signing: Signing,
+    signing: auth::Signing,
+    /// How long a session lives, validated at construction.
+    session_ttl: auth::token::SessionTtl,
 
     /// Overrides the backend every receipt and tip attestation
     /// signs through; `None` signs with `identity`. A field, not
@@ -93,20 +95,6 @@ pub struct AppState {
 
     /// Storage write probe behind `GET /healthz`.
     pub health: metrics::HealthProbe,
-}
-
-/// What the server signs with. A principal exists only with the key it was
-/// established from, so there is no state holding one without the other.
-enum Signing {
-    /// No signing key (`config.signing_key_path` unset).
-    Keyless,
-    /// A signing key; its principal is not established yet.
-    Keyed(Arc<auth::ServerIdentity>),
-    /// A signing key and the principal established from it.
-    Attestor {
-        identity: Arc<auth::ServerIdentity>,
-        principal: Arc<auth::principal::ServerPrincipal>,
-    },
 }
 
 /// [`AppState::establish`] was asked for a principal on a server with no
@@ -157,9 +145,14 @@ impl AppState {
                 .with_max_dead_keys(Some(config.limits.max_dead_keys.get())),
         );
 
-        let identity = match &config.signing_key_path {
-            Some(path) => Some(Arc::new(auth::ServerIdentity::load_from_path(path)?)),
-            None => None,
+        let (plan, session_ttl) = config::signing_and_ttl(&config)?;
+        let signing = match plan {
+            config::SigningPlan::Keyless => auth::Signing::Keyless,
+            config::SigningPlan::Keyed { key_path, audience } => auth::Signing::Keyed {
+                identity: Arc::new(auth::ServerIdentity::load_from_path(key_path)?),
+                audience,
+                principal: None,
+            },
         };
 
         let http_client = reqwest::Client::builder()
@@ -175,7 +168,8 @@ impl AppState {
         Ok(Self {
             config,
             engine,
-            signing: identity.map_or(Signing::Keyless, Signing::Keyed),
+            signing,
+            session_ttl,
             receipt_signer: None,
             login_policy: Arc::new(auth::policy::NoPermissions),
             http_client,
@@ -240,7 +234,12 @@ impl AppState {
             .clone()
             .ok_or("server has no signing key path to rewrite")?;
         let fresh = Arc::new(auth::ServerIdentity::load_from_path(&key_path)?);
-        if let Signing::Attestor { identity, .. } = &mut self.signing {
+        if let auth::Signing::Keyed {
+            identity,
+            principal: Some(_),
+            ..
+        } = &mut self.signing
+        {
             *identity = fresh;
         }
         Ok(())
@@ -251,10 +250,17 @@ impl AppState {
     /// signing key; callers that require one must handle that case rather
     /// than assume presence.
     pub fn identity(&self) -> Option<&Arc<auth::ServerIdentity>> {
-        match &self.signing {
-            Signing::Keyless => None,
-            Signing::Keyed(identity) | Signing::Attestor { identity, .. } => Some(identity),
-        }
+        self.signing.identity()
+    }
+
+    /// What the server signs with and the audience it signs tokens for.
+    pub fn signing(&self) -> &auth::Signing {
+        &self.signing
+    }
+
+    /// How long a session lives.
+    pub fn session_ttl(&self) -> auth::token::SessionTtl {
+        self.session_ttl
     }
 
     /// The server's own Cyphr principal, once [`AppState::establish`] has
@@ -264,8 +270,11 @@ impl AppState {
     /// path).
     pub fn principal(&self) -> Option<&Arc<auth::principal::ServerPrincipal>> {
         match &self.signing {
-            Signing::Attestor { principal, .. } => Some(principal),
-            Signing::Keyless | Signing::Keyed(_) => None,
+            auth::Signing::Keyed {
+                principal: Some(principal),
+                ..
+            } => Some(principal),
+            auth::Signing::Keyless | auth::Signing::Keyed { .. } => None,
         }
     }
 
@@ -280,12 +289,15 @@ impl AppState {
         &mut self,
         principal: Arc<auth::principal::ServerPrincipal>,
     ) -> Result<(), Keyless> {
-        let identity = self.identity().cloned().ok_or(Keyless)?;
-        self.signing = Signing::Attestor {
-            identity,
-            principal,
-        };
-        Ok(())
+        match &mut self.signing {
+            auth::Signing::Keyless => Err(Keyless),
+            auth::Signing::Keyed {
+                principal: slot, ..
+            } => {
+                *slot = Some(principal);
+                Ok(())
+            },
+        }
     }
 
     /// This server's attestor capability -- the principal and signing
@@ -300,11 +312,12 @@ impl AppState {
         &Arc<auth::ServerIdentity>,
     )> {
         match &self.signing {
-            Signing::Attestor {
+            auth::Signing::Keyed {
                 identity,
-                principal,
+                principal: Some(principal),
+                ..
             } => Some((principal, identity)),
-            Signing::Keyless | Signing::Keyed(_) => None,
+            auth::Signing::Keyless | auth::Signing::Keyed { .. } => None,
         }
     }
 

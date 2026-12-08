@@ -594,3 +594,55 @@ pub fn labelled_pool_key(name: &str) -> String {
         .expect("a labelled thumbprint")
         .to_string()
 }
+
+/// The signature over `pay` exactly as written by the server key kept in
+/// `key_dir/signing-key.json` (what `write_signing_key` writes): for tests
+/// that sign a pay no honest signer produces, through the one unchecked
+/// signer.
+#[allow(dead_code)]
+pub fn sign_raw(key_dir: &Path, pay: &[u8]) -> Vec<u8> {
+    let file: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(key_dir.join("signing-key.json")).expect("read signing key"),
+    )
+    .expect("key file json");
+    let prv = Base64UrlUnpadded::decode_vec(file["prv_key"].as_str().expect("prv_key"))
+        .expect("prv_key base64url");
+    let alg = file["alg"].as_str().expect("alg");
+    test_fixtures::sign_unchecked(alg, &prv, pay)
+        .expect("the server key signs")
+        .0
+}
+
+/// `pay` (a server-signed coz pay, as issued, edited by the caller) signed
+/// again by the server key in `key_dir`: what a message the server signed
+/// itself looks like, whatever its claims.
+#[allow(dead_code)]
+pub fn resigned_by_server(key_dir: &Path, pay: &serde_json::Value) -> Vec<u8> {
+    sign_raw(key_dir, &serde_json::to_vec(pay).expect("pay json"))
+}
+
+/// A key-bound token of `identity` for `pg` and `login_tmb`, as a login
+/// that passed every gate would earn it.
+#[allow(dead_code)]
+pub fn issue_token(
+    identity: &cyphr_server::auth::ServerIdentity,
+    pg: &cyphr::PrincipalGenesis,
+    audience: &str,
+    login_tmb: &cyphr::state::TaggedDigest,
+    perms: &[&str],
+    now: i64,
+    ttl_secs: i64,
+) -> String {
+    use cyphr_server::auth::login::AuthorizedLogin;
+    use cyphr_server::auth::token::{Binding, Permission, Permissions, SessionTtl};
+    let login =
+        AuthorizedLogin::for_tests(pg.clone(), audience, login_tmb.clone(), Binding::Key, now);
+    let perms = Permissions::new(
+        perms
+            .iter()
+            .map(|p| Permission::new(*p).expect("a permission")),
+    );
+    identity
+        .issue_login_token(&login, &perms, SessionTtl::new(ttl_secs).expect("a ttl"))
+        .expect("issue token")
+}

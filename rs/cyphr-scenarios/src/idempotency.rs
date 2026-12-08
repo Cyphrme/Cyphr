@@ -97,21 +97,17 @@ async fn commit(
     target: &PoolSigner,
     introduces: bool,
 ) -> Result<WireBundle, String> {
-    let pay = serde_json::to_vec(&json!({
-        "alg": by.alg, "id": target.tmb.to_b64(), "now": T,
-        "tmb": by.tmb.to_b64(), "typ": typ,
-    }))
-    .map_err(|e| e.to_string())?;
-    let (sig, cad) = coz::sign_json(&pay, &by.alg, &by.prv, &by.pubb).ok_or("sign failed")?;
-    let czd = coz::czd_for_alg(&cad, &sig, &by.alg).ok_or("czd failed")?;
+    let mut fields = serde_json::Map::new();
+    fields.insert("id".into(), target.tmb.to_b64().into());
+    let draft = cyphr::CozDraft::new(typ, T, fields, cyphr::PayEncoding::Canonical);
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(
-            &pay,
-            &sig,
-            czd,
+        .sign_apply(
+            &draft,
+            &SoftwareSigner::new(&by.alg, &by.prv, &by.pubb, &by.tmb),
             introduces.then(|| key_of(target)).transpose()?,
         )
+        .await
         .map_err(|e| e.to_string())?;
     // A replace retires its signer, so the key it introduces closes the commit.
     let closer = if typ.ends_with("/replace") {

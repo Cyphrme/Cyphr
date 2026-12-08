@@ -34,11 +34,13 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use cyphr::PrincipalGenesis;
+use cyphr::state::TaggedDigest;
 use cyphr_net::login::{self, LoginRequest, ParsedRequest, VerifiedRequest};
 use cyphr_storage::engine::EngineError;
 use serde::Serialize;
 
-use super::{ServerIdentity, server_now};
+use super::token::{Binding, Permission, Permissions};
+use super::{ServerIdentity, Signing, server_now};
 use crate::AppState;
 use crate::envelope::Envelope;
 use crate::error::AppError;
@@ -125,6 +127,73 @@ pub enum LoginError {
     /// it must be signed by the session's own principal and key.
     #[error("login does not match the channel it arrived on: {0}")]
     ChannelMismatch(&'static str),
+}
+
+/// A login that has passed every gate: the signature, the key and
+/// lifecycle checks, the channel rule, the naked-revoke death-set and the
+/// replay defense (a challenge spent, or the timestamp window). It is built
+/// only at the end of [`login`], after the challenge is spent, and is what
+/// [`ServerIdentity::issue_login_token`] takes, so no token can be minted
+/// for a login that skipped one.
+#[derive(Debug)]
+pub struct AuthorizedLogin {
+    pg: PrincipalGenesis,
+    audience: String,
+    login_tmb: TaggedDigest,
+    binding: Binding,
+    now: i64,
+}
+
+impl AuthorizedLogin {
+    /// The principal the login is for, in its canonical id.
+    #[must_use]
+    pub fn pg(&self) -> &PrincipalGenesis {
+        &self.pg
+    }
+
+    /// The audience the login named, which is the server's own.
+    #[must_use]
+    pub fn audience(&self) -> &str {
+        &self.audience
+    }
+
+    /// The labelled thumbprint of the key that logged in.
+    #[must_use]
+    pub fn login_tmb(&self) -> &TaggedDigest {
+        &self.login_tmb
+    }
+
+    /// What the session is bound to.
+    #[must_use]
+    pub fn binding(&self) -> &Binding {
+        &self.binding
+    }
+
+    /// The server's reading of its clock that judged the login.
+    #[must_use]
+    pub fn now(&self) -> i64 {
+        self.now
+    }
+
+    /// A login that passed no gate, for tests that mint tokens of chosen
+    /// claims.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn for_tests(
+        pg: PrincipalGenesis,
+        audience: &str,
+        login_tmb: TaggedDigest,
+        binding: Binding,
+        now: i64,
+    ) -> Self {
+        Self {
+            pg,
+            audience: audience.to_owned(),
+            login_tmb,
+            binding,
+            now,
+        }
+    }
 }
 
 /// Parse a login request against `server_audience`: the contract's
@@ -253,16 +322,15 @@ fn audienceless_rejection() -> AppError {
 /// Both `challenge` and `login` gate on this one function, so the server
 /// never issues a nonce that a login cannot redeem.
 fn login_capability(state: &AppState) -> Result<(&ServerIdentity, &str), AppError> {
-    let identity = state
-        .identity()
-        .map(|i| &**i)
-        .ok_or_else(keyless_identity_rejection)?;
-    let audience = state
-        .config
-        .audience
-        .as_deref()
-        .ok_or_else(audienceless_rejection)?;
-    Ok((identity, audience))
+    match state.signing() {
+        Signing::Keyless => Err(keyless_identity_rejection()),
+        Signing::Keyed { audience: None, .. } => Err(audienceless_rejection()),
+        Signing::Keyed {
+            identity,
+            audience: Some(audience),
+            ..
+        } => Ok((identity, audience.as_str())),
+    }
 }
 
 /// Map a principal-load failure: an unknown principal is an
@@ -357,8 +425,8 @@ pub async fn login(
     // way) and, over Noise, come from the principal and key that
     // authenticated the session: otherwise a signed login could be carried
     // to the server on someone else's channel and earn a token bound to it.
-    let channel = match (peer.as_ref(), parsed.channel()) {
-        (None, None) => None,
+    let binding = match (peer.as_ref(), parsed.channel()) {
+        (None, None) => Binding::Key,
         (Some(p), Some(h)) => {
             if *h != p.0.handshake_hash {
                 return Err(LoginError::ChannelMismatch("`h` is not this session's hash").into());
@@ -369,7 +437,7 @@ pub async fn login(
                 )
                 .into());
             }
-            Some(h)
+            Binding::Channel(h.to_vec())
         },
         (Some(_), None) => {
             return Err(LoginError::ChannelMismatch("a login over Noise must sign `h`").into());
@@ -393,44 +461,54 @@ pub async fn login(
     }
 
     // Replay defense: the two flows diverge only here.
-    if parsed.nonce().is_some() || parsed.challenge().is_some() {
-        // Verified first, spent last: a login that fails any earlier gate
-        // never burns the challenge, and a spent one is durable before the
-        // token is issued.
-        let (nonce, _) =
-            login::challenge_to_spend(identity, &parsed, now).map_err(LoginError::from)?;
-        if !state
-            .engine
-            .spend_challenge(&nonce)
-            .await
-            .map_err(AppError::engine)?
-        {
-            return Err(LoginError::ChallengeInvalid.into());
-        }
-    } else if !parsed.in_window(now) {
-        return Err(LoginError::TimestampOutOfWindow.into());
+    match parsed.freshness().map_err(LoginError::from)? {
+        login::Freshness::Challenge { nonce, challenge } => {
+            // Verified first, spent last: a login that fails any earlier gate
+            // never burns the challenge, and a spent one is durable before the
+            // token is issued.
+            let (nonce, _) =
+                login::challenge_to_spend(identity, parsed.audience(), nonce, challenge, now)
+                    .map_err(LoginError::from)?;
+            if !state
+                .engine
+                .spend_challenge(&nonce)
+                .await
+                .map_err(AppError::engine)?
+            {
+                return Err(LoginError::ChallengeInvalid.into());
+            }
+        },
+        login::Freshness::Window => {
+            if !parsed.in_window(now) {
+                return Err(LoginError::TimestampOutOfWindow.into());
+            }
+        },
     }
 
     // The subject is the principal's canonical id, whichever address
     // the client named it by (its key or its PG): a relying party keys
     // accounts on this, and two addresses of one identity must not yield
     // two accounts.
-    let subject = canonical_id;
-    let perms = state.login_policy.perms(&subject, parsed.tmb());
+    let authorized = AuthorizedLogin {
+        pg: canonical_id,
+        audience: parsed.audience().to_owned(),
+        login_tmb,
+        binding,
+        now,
+    };
+    let perms = state
+        .login_policy
+        .perms(authorized.pg(), parsed.tmb())
+        .into_iter()
+        .map(|name| {
+            Permission::new(name).map_err(|e| {
+                AppError::internal(format!("the login policy granted a bad permission: {e}"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let token = identity
-        .issue_login_token(
-            &subject,
-            parsed.audience(),
-            &login_tmb,
-            perms,
-            now,
-            state.config.session_ttl_secs,
-            // Bound to the channel the login committed to; over HTTP (a
-            // browser edge) there is none, and the session is bound to the
-            // key alone. `channel` is the session's own hash, checked above.
-            channel,
-        )
-        .ok_or_else(|| AppError::internal("failed to issue bearer token"))?;
+        .issue_login_token(&authorized, &Permissions::new(perms), state.session_ttl())
+        .map_err(|e| AppError::internal(format!("failed to issue bearer token: {e}")))?;
 
     Ok(Json(Envelope::unsigned(LoginResponse { token })))
 }
@@ -471,20 +549,14 @@ pub async fn session(
         peer.as_ref().map(|p| p.0.handshake_hash.as_slice()),
     )
     .await?;
-    let tmb = claims
-        .login_tmb
-        .as_ref()
-        .map(ToString::to_string)
-        .ok_or_else(|| AppError::unauthorized("bearer token names no login key"))?;
-    let binding = if claims.channel.is_some() {
-        "noise-handshake-hash"
-    } else {
-        "key"
+    let binding = match claims.binding() {
+        Binding::Channel(_) => "noise-handshake-hash",
+        Binding::Key => "key",
     };
     Ok(Json(Envelope::unsigned(SessionResponse {
-        pg: claims.pg,
-        tmb,
+        pg: claims.pg().clone(),
+        tmb: claims.login_tmb().to_string(),
         binding,
-        exp: claims.exp,
+        exp: claims.expires(),
     })))
 }

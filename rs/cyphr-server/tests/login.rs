@@ -412,7 +412,7 @@ async fn login_timestamp_flow_issues_valid_token() {
         .verify_token(token, AUDIENCE, now_secs())
         .expect("issued token must verify as a genuine bearer token");
     assert_eq!(
-        claims.pg.to_string(),
+        claims.pg().to_string(),
         pid,
         "token must bind the logged-in principal"
     );
@@ -478,7 +478,8 @@ async fn save_note(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
 ) -> Result<&'static str, cyphr_server::error::AppError> {
-    cyphr_server::auth::middleware::require(&state, &headers, None, "notes:write").await?;
+    let perm = cyphr_server::auth::token::Permission::new("notes:write").expect("a permission");
+    cyphr_server::auth::middleware::require(&state, &headers, None, &perm).await?;
     Ok("saved")
 }
 
@@ -1107,7 +1108,7 @@ async fn token_subject_is_one_whatever_flow_logged_in() {
             .unwrap()
             .verify_token(token, AUDIENCE, now_secs())
             .expect("issued token verifies");
-        subjects.push(claims.pg);
+        subjects.push(claims.pg().clone());
     }
     assert_eq!(
         subjects[0], subjects[1],
@@ -1380,26 +1381,21 @@ async fn login_role_is_not_interchangeable_with_other_statements() {
         !status.is_success() && json["payload"]["token"].is_null(),
         "a key/revoke statement must not be accepted as a login: {status} {json:?}"
     );
-    let token = state
-        .identity()
-        .as_ref()
-        .unwrap()
-        .issue_login_token(
-            &pid.parse().expect("labelled PG"),
-            AUDIENCE,
-            &pool
-                .get("golden")
-                .unwrap()
-                .key()
-                .unwrap()
-                .tmb_tagged()
-                .unwrap(),
-            vec!["read".into()],
-            now_secs(),
-            300,
-            None,
-        )
-        .expect("issue token");
+    let token = common::issue_token(
+        state.identity().unwrap(),
+        &pid.parse().expect("labelled PG"),
+        AUDIENCE,
+        &pool
+            .get("golden")
+            .unwrap()
+            .key()
+            .unwrap()
+            .tmb_tagged()
+            .unwrap(),
+        &["read"],
+        now_secs(),
+        300,
+    );
     let (status, json) = post_json(build_router(state.clone()), "/auth/login", token).await;
     assert!(
         !status.is_success() && json["payload"]["token"].is_null(),
@@ -1488,7 +1484,7 @@ async fn login_claims_the_labelled_id_and_the_subject_is_that_id() {
             .unwrap()
             .verify_token(token, AUDIENCE, now_secs())
             .expect("issued token verifies");
-        let subject = claims.pg.to_string();
+        let subject = claims.pg().to_string();
         let parsed: cyphr::PrincipalGenesis = subject
             .parse()
             .unwrap_or_else(|e| panic!("{genesis}: subject {subject:?} is not a labelled id: {e}"));

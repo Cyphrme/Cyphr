@@ -29,8 +29,8 @@ use std::collections::BTreeMap;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use coz::{CozJson, Thumbprint};
-use cyphr::PrincipalGenesis;
-use cyphr::signer::Signer;
+use cyphr::signer::{Signer, SoftwareSigner};
+use cyphr::{CozDraft, PayEncoding, PrincipalGenesis};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -275,6 +275,37 @@ impl std::ops::Deref for VerifiedRequest {
     }
 }
 
+/// How a login proves it is not a replay (SPEC 17.2): by answering a
+/// challenge the service signed, or by its `now` alone, held to a window.
+#[derive(Debug, Clone, Copy)]
+pub enum Freshness<'a> {
+    /// The request names the challenge's nonce and returns the challenge.
+    Challenge {
+        /// The nonce the request signed.
+        nonce: &'a str,
+        /// The challenge returned.
+        challenge: &'a CozJson,
+    },
+    /// Neither: the timestamp window decides.
+    Window,
+}
+
+impl VerifiedRequest {
+    /// The replay defense this request asks for.
+    ///
+    /// # Errors
+    ///
+    /// [`VerifyError::ChallengeInvalid`] for a request that names a nonce
+    /// but returns no challenge, or returns one but names no nonce.
+    pub fn freshness(&self) -> Result<Freshness<'_>, VerifyError> {
+        match (self.0.nonce(), self.0.challenge()) {
+            (None, None) => Ok(Freshness::Window),
+            (Some(nonce), Some(challenge)) => Ok(Freshness::Challenge { nonce, challenge }),
+            _ => Err(VerifyError::ChallengeInvalid),
+        }
+    }
+}
+
 fn str_claim<'a>(pay: &'a Value, name: &'static str) -> Result<&'a str, VerifyError> {
     pay.get(name)
         .and_then(Value::as_str)
@@ -351,34 +382,28 @@ pub async fn sign_request<S: Signer>(
     challenge: Option<&CozJson>,
     channel: Option<&[u8]>,
 ) -> Result<LoginRequest, SignError> {
-    let mut pay = Map::new();
-    pay.insert("alg".into(), signer.alg().into());
-    pay.insert("now".into(), now.into());
-    pay.insert(field::PG.into(), pg.to_string().into());
-    pay.insert("tmb".into(), signer.tmb().to_b64().into());
-    pay.insert(
-        "typ".into(),
-        format!("{audience}{REQUEST_TYP_SUFFIX}").into(),
-    );
+    let mut fields = Map::new();
+    fields.insert(field::PG.into(), pg.to_string().into());
     if let Some(challenge) = challenge {
         let nonce = challenge_nonce(challenge).map_err(|_| SignError::ChallengeHasNoNonce)?;
-        pay.insert(field::CHALLENGE.into(), nonce.into());
+        fields.insert(field::CHALLENGE.into(), nonce.into());
     }
     if let Some(h) = channel {
-        pay.insert(field::CHANNEL.into(), label_handshake_hash(h).into());
+        fields.insert(field::CHANNEL.into(), label_handshake_hash(h).into());
     }
-    let mut pay = Value::Object(pay);
-    let pay_bytes = cyphr::replay::canonical_pay(&mut pay)
-        .map_err(|e| SignError::Canonicalize(e.to_string()))?;
-    let cad = cyphr::parsed_coz::compute_cad(&pay_bytes, signer.alg()).ok_or_else(|| {
-        SignError::Canonicalize(format!("no canonical hash for {}", signer.alg()))
-    })?;
-    let sig = signer
-        .sign(&cad)
+    let typ = format!("{audience}{REQUEST_TYP_SUFFIX}");
+    let signed = CozDraft::new(&typ, now, fields, PayEncoding::Canonical)
+        .sign(signer)
         .await
-        .map_err(|e| SignError::Signer(e.to_string()))?;
+        .map_err(|e| match e {
+            cyphr::Error::Signer(e) => SignError::Signer(e.to_string()),
+            other => SignError::Canonicalize(other.to_string()),
+        })?;
     Ok(LoginRequest {
-        coz: CozJson { pay, sig },
+        coz: CozJson {
+            pay: signed.pay().clone(),
+            sig: signed.sig().to_vec(),
+        },
         challenge: challenge.cloned(),
     })
 }
@@ -394,20 +419,22 @@ pub trait Issuer: Send + Sync + std::fmt::Debug {
     fn alg(&self) -> &str;
     /// Public key bytes, as `coz::verify_json` takes them.
     fn pub_key(&self) -> &[u8];
-    /// Sign `pay_bytes` as `coz::sign_json` does.
+    /// Sign the `cad` of a pay, returning the low-S signature (the signer
+    /// owns canonicality, as for [`Signer`]).
     ///
     /// # Errors
     ///
     /// [`IssuerError`] naming why the key could not sign.
-    fn sign(&self, pay_bytes: &[u8]) -> Result<Vec<u8>, IssuerError>;
+    fn sign(&self, cad: &coz::Cad) -> Result<Vec<u8>, IssuerError>;
 }
 
 /// An [`Issuer`] over raw key bytes the caller supplies. The private bytes
 /// are wiped when it drops.
 pub struct SoftwareIssuer {
     alg: String,
-    prv: zeroize::Zeroizing<Vec<u8>>,
     pub_key: Vec<u8>,
+    /// `None` for a key with no thumbprint, which cannot sign a challenge.
+    signer: Option<SoftwareSigner>,
 }
 
 impl SoftwareIssuer {
@@ -415,10 +442,12 @@ impl SoftwareIssuer {
     /// challenge is signed.
     #[must_use]
     pub fn new(alg: &str, prv: &[u8], pub_key: &[u8]) -> Self {
+        let signer = coz::compute_thumbprint_for_alg(alg, pub_key)
+            .map(|tmb| SoftwareSigner::new(alg, prv, pub_key, &tmb));
         Self {
             alg: alg.to_owned(),
-            prv: zeroize::Zeroizing::new(prv.to_vec()),
             pub_key: pub_key.to_vec(),
+            signer,
         }
     }
 }
@@ -442,10 +471,12 @@ impl Issuer for SoftwareIssuer {
         &self.pub_key
     }
 
-    fn sign(&self, pay_bytes: &[u8]) -> Result<Vec<u8>, IssuerError> {
-        coz::sign_json(pay_bytes, &self.alg, &self.prv, &self.pub_key)
-            .map(|(sig, _)| sig)
-            .ok_or_else(|| IssuerError(format!("{} rejected the key material", self.alg)))
+    fn sign(&self, cad: &coz::Cad) -> Result<Vec<u8>, IssuerError> {
+        self.signer
+            .as_ref()
+            .ok_or_else(|| IssuerError(format!("{} key has no thumbprint", self.alg)))?
+            .sign_now(cad)
+            .map_err(|e| IssuerError(e.to_string()))
     }
 }
 
@@ -464,23 +495,23 @@ pub fn issue_challenge(
         .ok_or_else(|| IssuerError("the key has no thumbprint".into()))?;
     let mut nonce = [0u8; CHALLENGE_BYTES];
     rand::rngs::OsRng.fill_bytes(&mut nonce);
-    let mut pay = Map::new();
-    pay.insert("alg".into(), issuer.alg().into());
-    pay.insert("now".into(), now.into());
-    pay.insert(
+    let mut fields = Map::new();
+    fields.insert(
         field::NONCE.into(),
         Base64UrlUnpadded::encode_string(&nonce).into(),
     );
-    pay.insert("tmb".into(), tmb.to_b64().into());
-    pay.insert(
-        "typ".into(),
-        format!("{audience}{CHALLENGE_TYP_SUFFIX}").into(),
-    );
-    let mut pay = Value::Object(pay);
-    let pay_bytes = cyphr::replay::canonical_pay(&mut pay)
+    let typ = format!("{audience}{CHALLENGE_TYP_SUFFIX}");
+    let prepared = CozDraft::new(&typ, now, fields, PayEncoding::Canonical)
+        .prepare(issuer.alg(), &tmb)
         .map_err(|e| SignError::Canonicalize(e.to_string()))?;
-    let sig = issuer.sign(&pay_bytes)?;
-    Ok(CozJson { pay, sig })
+    let sig = issuer.sign(prepared.cad())?;
+    let signed = prepared
+        .finish(sig)
+        .map_err(|e| IssuerError(e.to_string()))?;
+    Ok(CozJson {
+        pay: signed.pay().clone(),
+        sig: signed.sig().to_vec(),
+    })
 }
 
 /// Check that `challenge` is one `issuer` signed for `audience`, still
@@ -538,12 +569,15 @@ pub fn redeem_challenge(
     spent: &mut SpentChallenges,
     now: i64,
 ) -> Result<(), VerifyError> {
-    let (nonce, expires) = challenge_to_spend(issuer, request, now)?;
+    let Freshness::Challenge { nonce, challenge } = request.freshness()? else {
+        return Err(VerifyError::ChallengeInvalid);
+    };
+    let (nonce, expires) = challenge_to_spend(issuer, request.audience(), nonce, challenge, now)?;
     spent.spend(&nonce, expires, now)
 }
 
-/// The nonce and expiry of the challenge `request` returns, once it is the
-/// issuer's own ([`verify_challenge`]) and carries the nonce the request
+/// The nonce and expiry of `challenge`, once it is the issuer's own for
+/// `audience` ([`verify_challenge`]) and carries the `nonce` the request
 /// signed: everything [`redeem_challenge`] checks short of the spend, for a
 /// party that keeps its spent set somewhere durable.
 ///
@@ -552,15 +586,16 @@ pub fn redeem_challenge(
 /// [`VerifyError::ChallengeInvalid`] when either check fails.
 pub fn challenge_to_spend(
     issuer: &dyn Issuer,
-    request: &VerifiedRequest,
+    audience: &str,
+    nonce: &str,
+    challenge: &CozJson,
     now: i64,
 ) -> Result<(String, i64), VerifyError> {
-    let challenge = request.challenge().ok_or(VerifyError::ChallengeInvalid)?;
-    let (nonce, expires) = verify_challenge(issuer, request.audience(), challenge, now)?;
-    if request.nonce() != Some(nonce.as_str()) {
+    let (challenge_nonce, expires) = verify_challenge(issuer, audience, challenge, now)?;
+    if nonce != challenge_nonce {
         return Err(VerifyError::ChallengeInvalid);
     }
-    Ok((nonce, expires))
+    Ok((challenge_nonce, expires))
 }
 
 /// Nonces already redeemed, each kept until its challenge can no longer

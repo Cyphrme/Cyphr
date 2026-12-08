@@ -392,21 +392,19 @@ async fn token_after_rotation_is_signed_by_the_new_key() {
 
     // Issue a token through the same handle login and token verification use.
     let now = 1_800_000_000i64;
-    let token = state
-        .identity()
-        .as_ref()
-        .expect("identity present after rotation")
-        .issue_login_token(
-            &PrincipalGenesis::from_digest(HashAlg::Sha256, vec![3; 32]).expect("id"),
-            "cyphr.me",
-            &cyphr::state::TaggedDigest::new(HashAlg::Sha512, tmb_of(&new_kp).as_bytes().to_vec())
-                .expect("a SHA-512 thumbprint"),
-            vec!["read".to_string()],
-            now,
-            900,
-            None,
-        )
-        .expect("issue token");
+    let token = common::issue_token(
+        state
+            .identity()
+            .as_ref()
+            .expect("identity present after rotation"),
+        &PrincipalGenesis::from_digest(HashAlg::Sha256, vec![3; 32]).expect("id"),
+        "cyphr.me",
+        &cyphr::state::TaggedDigest::new(HashAlg::Sha512, tmb_of(&new_kp).as_bytes().to_vec())
+            .expect("a SHA-512 thumbprint"),
+        &["read"],
+        now,
+        900,
+    );
 
     // The token carries the issuing key's thumbprint; after rotation it must
     // be the new key's, proving the token was signed by the rotated-in key.
@@ -418,7 +416,8 @@ async fn token_after_rotation_is_signed_by_the_new_key() {
         .expect("the current identity verifies its own token");
     let new_tmb_b64 = Base64UrlUnpadded::encode_string(tmb_of(&new_kp).as_bytes());
     assert_eq!(
-        claims.tmb, new_tmb_b64,
+        claims.issuer().to_b64(),
+        new_tmb_b64,
         "a token issued after rotation must be signed by the rotated-in key"
     );
 }

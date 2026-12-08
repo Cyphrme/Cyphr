@@ -17,6 +17,7 @@ pub mod principal;
 pub mod token;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use cyphr::signer::SoftwareSigner;
 use serde::{Deserialize, Serialize};
@@ -229,20 +230,9 @@ impl ServerIdentity {
     }
 
     /// This identity as a [`cyphr::signer::Signer`], for the server's own
-    /// chain cozies (see [`principal`]) and receipts. The one signing path:
-    /// [`Self::sign`] goes through it too.
+    /// chain cozies (see [`principal`]), receipts and bearer tokens.
     pub fn signer(&self) -> &SoftwareSigner {
         &self.signer
-    }
-
-    /// Sign a Coz `pay` payload with this identity's key.
-    ///
-    /// Returns `None` if coz rejects the payload or key (e.g. a key whose
-    /// bytes coz can no longer parse for this algorithm).
-    pub fn sign(&self, pay_json: &[u8]) -> Option<(Vec<u8>, coz::Cad)> {
-        let cad = cyphr::parsed_coz::compute_cad(pay_json, self.alg.name())?;
-        let sig = self.signer.sign_now(&cad).ok()?;
-        Some((sig, cad))
     }
 
     /// Verify a signature over `pay_json` under this identity's key, by the
@@ -272,12 +262,10 @@ impl cyphr_net::login::Issuer for ServerIdentity {
         &self.pub_bytes
     }
 
-    fn sign(&self, pay_bytes: &[u8]) -> Result<Vec<u8>, cyphr_net::login::IssuerError> {
-        ServerIdentity::sign(self, pay_bytes)
-            .map(|(sig, _)| sig)
-            .ok_or_else(|| {
-                cyphr_net::login::IssuerError("coz rejected the server's signing key".into())
-            })
+    fn sign(&self, cad: &coz::Cad) -> Result<Vec<u8>, cyphr_net::login::IssuerError> {
+        self.signer
+            .sign_now(cad)
+            .map_err(|e| cyphr_net::login::IssuerError(e.to_string()))
     }
 }
 
@@ -482,6 +470,54 @@ mod base64url_bytes {
     {
         let s = String::deserialize(deserializer)?;
         Base64UrlUnpadded::decode_vec(&s).map_err(de::Error::custom)
+    }
+}
+
+/// The audience this server accepts in a login and signs into a token: the
+/// authority a login's `typ` names (SPEC 7.3), which it verifies is its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Audience(String);
+
+impl Audience {
+    /// The audience named `name`.
+    #[must_use]
+    pub fn new(name: String) -> Self {
+        Self(name)
+    }
+
+    /// The audience as written in a `typ` and a token's `aud`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What the server signs with. A principal exists only with the key it was
+/// established from, and an audience only with a key to sign tokens with, so
+/// no state holds either without it.
+pub enum Signing {
+    /// No signing key (`config.signing_key_path` unset): no token is
+    /// issued or accepted.
+    Keyless,
+    /// A signing key.
+    Keyed {
+        /// The key.
+        identity: Arc<ServerIdentity>,
+        /// The audience logins must name; without one no login can succeed.
+        audience: Option<Audience>,
+        /// The principal established from the key, once it is.
+        principal: Option<Arc<principal::ServerPrincipal>>,
+    },
+}
+
+impl Signing {
+    /// The signing identity, when keyed.
+    #[must_use]
+    pub fn identity(&self) -> Option<&Arc<ServerIdentity>> {
+        match self {
+            Self::Keyless => None,
+            Self::Keyed { identity, .. } => Some(identity),
+        }
     }
 }
 

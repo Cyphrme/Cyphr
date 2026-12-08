@@ -3143,6 +3143,7 @@ async fn sync_over_cap(mode: Cap) -> Result<(), cyphr_server::gossip::FetchFault
     .await;
 
     let (astate, identity, adir) = common::attestor_server().await;
+    let key_dir = adir.path().to_path_buf();
     let app = cyphr_server::build_app_router(astate.clone()).expect("authority router");
     let mut instance = common::multi::Instance {
         name: "authority".to_string(),
@@ -3188,7 +3189,6 @@ async fn sync_over_cap(mode: Cap) -> Result<(), cyphr_server::gossip::FetchFault
     // An on-path party rewrites the branches of every patch answer; the
     // authority's signed held report is left as it signed it.
     let e_id = commit_id_at(&e, t.n + 2);
-    let signer = identity.clone();
     let mutate = std::sync::Arc::new(move |body: &mut serde_json::Value| {
         if mode != Cap::Forge && mode != Cap::OnlyLast && mode != Cap::Hostile {
             return;
@@ -3209,8 +3209,7 @@ async fn sync_over_cap(mode: Cap) -> Result<(), cyphr_server::gossip::FetchFault
                     head["commit_id"] = f_id.clone();
                 }
             }
-            let pay = serde_json::to_vec(&statement["pay"]).expect("pay");
-            let (sig, _) = signer.sign(&pay).expect("the authority signs");
+            let sig = common::resigned_by_server(&key_dir, &statement["pay"]);
             statement["sig"] = Base64UrlUnpadded::encode_string(&sig).into();
             for b in body["payload"]["branches"]
                 .as_array_mut()

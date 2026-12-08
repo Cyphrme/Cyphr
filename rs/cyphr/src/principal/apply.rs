@@ -78,15 +78,18 @@ impl<S: eml::Storage> Principal<S> {
         &mut self,
         signer: &K,
         others: &[Key],
-        now: i64,
+        dates: impl Into<crate::commit::GenesisDates>,
         authority: &str,
     ) -> Result<Vec<crate::replay::RawCoz>> {
+        let dates = dates.into();
         let mut scope = self.begin_commit();
         let mut cozies = scope
-            .create_genesis_keys(signer, others, now, authority)
+            .create_genesis_keys(signer, others, dates.txs, authority)
             .await?;
-        cozies.push(scope.create_principal(signer, now, authority).await?);
-        let commit = scope.finalize_with_signer(signer, now, authority).await?;
+        cozies.push(scope.create_principal(signer, dates.txs, authority).await?);
+        let commit = scope
+            .finalize_with_signer(signer, dates.commit, authority)
+            .await?;
         let closing = commit.commit_tx().0.first().ok_or(Error::MissingCommit)?;
         cozies.push(closing.raw().wire().to_owned());
         Ok(cozies)

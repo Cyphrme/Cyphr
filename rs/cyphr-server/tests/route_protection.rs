@@ -283,27 +283,22 @@ async fn push_with_mismatched_token_pr_rejected() {
     let body = build_genesis_push_body(&pool, principal_id, 1_700_000_000).await;
 
     let state = state_with_identity();
-    let token = state
-        .identity()
-        .as_ref()
-        .unwrap()
-        .issue_login_token(
-            &cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![0x44; 32])
-                .expect("32-byte digest"),
-            AUDIENCE,
-            &pool
-                .get("golden")
-                .unwrap()
-                .key()
-                .unwrap()
-                .tmb_tagged()
-                .unwrap(),
-            vec!["write".to_string()],
-            real_now(),
-            300,
-            None,
-        )
-        .expect("issue token");
+    let token = common::issue_token(
+        state.identity().unwrap(),
+        &cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![0x44; 32])
+            .expect("32-byte digest"),
+        AUDIENCE,
+        &pool
+            .get("golden")
+            .unwrap()
+            .key()
+            .unwrap()
+            .tmb_tagged()
+            .unwrap(),
+        &["write"],
+        real_now(),
+        300,
+    );
 
     let app = build_router(state);
     let (status, json) = send(push_request(body, Some(&token)), app).await;
@@ -324,27 +319,21 @@ async fn push_with_matching_token_pr_succeeds() {
     let body = build_genesis_push_body(&pool, principal_id, 1_700_000_000).await;
 
     let state = state_with_identity();
-    let token = state
-        .identity()
-        .as_ref()
-        .unwrap()
-        .issue_login_token(
-            // A token's subject is the canonical labelled id.
-            principal_id,
-            AUDIENCE,
-            &pool
-                .get("golden")
-                .unwrap()
-                .key()
-                .unwrap()
-                .tmb_tagged()
-                .unwrap(),
-            vec!["read".to_string(), "write".to_string()],
-            real_now(),
-            300,
-            None,
-        )
-        .expect("issue token");
+    let token = common::issue_token(
+        state.identity().unwrap(),
+        principal_id,
+        AUDIENCE,
+        &pool
+            .get("golden")
+            .unwrap()
+            .key()
+            .unwrap()
+            .tmb_tagged()
+            .unwrap(),
+        &["read", "write"],
+        real_now(),
+        300,
+    );
 
     let app = build_router(state);
     let (status, json) = send(push_request(body, Some(&token)), app).await;
@@ -736,24 +725,19 @@ async fn bearer_refuses_server_signed_non_token() {
     let state = state_with_login();
     let identity = state.identity().unwrap();
 
-    let mut pay = coz::Pay::new();
-    pay.alg = Some(identity.alg().name().to_string());
-    pay.now = Some(real_now());
-    pay.tmb = Some(Kp::of(&pool, "golden").tmb);
-    pay.typ = Some("cyphr-server/auth/not-a-token".to_string());
-    pay.extra
-        .insert("pg".to_string(), serde_json::Value::String(pid.to_string()));
-    pay.extra
-        .insert("exp".to_string(), serde_json::Value::from(real_now() + 300));
-    pay.extra
-        .insert("perms".to_string(), serde_json::json!(["write"]));
-    let pay_json = serde_json::to_vec(&pay).unwrap();
-    let (sig, _cad) = identity.sign(&pay_json).expect("server signs");
-    let forged = serde_json::to_string(&coz::CozJson {
-        pay: serde_json::to_value(&pay).unwrap(),
-        sig,
-    })
-    .unwrap();
+    let mut fields = serde_json::Map::new();
+    fields.insert("pg".into(), pid.to_string().into());
+    fields.insert("exp".into(), (real_now() + 300).into());
+    fields.insert("perms".into(), serde_json::json!(["write"]));
+    let signed = cyphr::CozDraft::new(
+        "cyphr-server/auth/not-a-token",
+        real_now(),
+        fields,
+        cyphr::PayEncoding::AsBuilt,
+    )
+    .sign_now(identity.signer())
+    .expect("server signs");
+    let forged = String::from_utf8(signed.to_wire()).unwrap();
 
     let body = build_genesis_push_body(&pool, &pid, 1_700_000_000).await;
     let (status, json) = send(push_request(body, Some(&forged)), build_router(state)).await;
@@ -784,33 +768,32 @@ async fn token_key_absent_or_missing_is_refused_at_push() {
     let stranger =
         cyphr::state::TaggedDigest::new(cyphr::HashAlg::Sha512, stranger.as_bytes().to_vec())
             .expect("a SHA-512 thumbprint");
-    let perms = || vec!["write".to_string()];
-
-    let absent = identity
-        .issue_login_token(&pid, AUDIENCE, &stranger, perms(), real_now(), 300, None)
-        .expect("issue token");
+    let absent = common::issue_token(
+        identity,
+        &pid,
+        AUDIENCE,
+        &stranger,
+        &["write"],
+        real_now(),
+        300,
+    );
     // What no login mints: a genuine server-signed bearer token naming no
     // login key (built by hand; issuance has no such path).
     let unbound = {
-        let mut pay = coz::Pay::new();
-        pay.alg = Some(identity.alg().name().to_string());
-        pay.now = Some(real_now());
-        pay.tmb = identity.alg().compute_thumbprint(identity.pub_key());
-        pay.typ = Some(cyphr_server::auth::token::BEARER_TOKEN_TYP.to_string());
-        pay.extra
-            .insert("pg".to_string(), serde_json::Value::String(pid.to_string()));
-        pay.extra
-            .insert("aud".to_string(), serde_json::Value::from(AUDIENCE));
-        pay.extra
-            .insert("exp".to_string(), serde_json::Value::from(real_now() + 300));
-        pay.extra
-            .insert("perms".to_string(), serde_json::json!(perms()));
-        let (sig, _cad) = identity.sign(&serde_json::to_vec(&pay).unwrap()).unwrap();
-        serde_json::to_string(&coz::CozJson {
-            pay: serde_json::to_value(&pay).unwrap(),
-            sig,
-        })
-        .unwrap()
+        let mut fields = serde_json::Map::new();
+        fields.insert("pg".into(), pid.to_string().into());
+        fields.insert("aud".into(), AUDIENCE.into());
+        fields.insert("exp".into(), (real_now() + 300).into());
+        fields.insert("perms".into(), serde_json::json!(["write"]));
+        let signed = cyphr::CozDraft::new(
+            cyphr_server::auth::token::BEARER_TOKEN_TYP,
+            real_now(),
+            fields,
+            cyphr::PayEncoding::AsBuilt,
+        )
+        .sign_now(identity.signer())
+        .expect("server signs");
+        String::from_utf8(signed.to_wire()).unwrap()
     };
 
     for (label, token, reason) in [

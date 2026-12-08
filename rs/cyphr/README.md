@@ -55,37 +55,36 @@ Add a key later with a signed `key/create` coz:
 ```rust
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use coz::Alg;
-use cyphr::signer::{Signer, SoftwareSigner};
-use cyphr::{Key, Principal};
+use cyphr::signer::SoftwareSigner;
+use cyphr::{CozDraft, Key, PayEncoding, Principal};
 
-// `principal` and `signer` are the genesis key's, as above, and `prv` and
-// `pub_key` its raw key bytes.
+// `principal` and `signer` are the genesis key's, as above.
 async fn add_key(
     principal: &mut Principal,
     signer: &SoftwareSigner,
-    prv: &[u8],
-    pub_key: &[u8],
     now: i64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let third = Alg::ES256.generate_keypair();
     let third_key = Key::from_pub_key("ES256", third.pub_bytes.clone())?;
 
-    // A `key/create` coz: the genesis key signs the new key's thumbprint.
-    let pay = serde_json::json!({
-        "alg": "ES256",
-        "id": Base64UrlUnpadded::encode_string(third.thumbprint.as_bytes()),
-        "now": now + 1,
-        "tmb": Base64UrlUnpadded::encode_string(signer.tmb().as_bytes()),
-        "typ": "cyphr.me/cyphr/key/create",
-    });
-    let pay_json = serde_json::to_vec(&pay)?;
-    let (sig, cad) = coz::sign_json(&pay_json, "ES256", prv, pub_key).ok_or("signing failed")?;
-    let czd = coz::czd_for_alg(&cad, &sig, "ES256").ok_or("czd failed")?;
+    // A `key/create` draft: the genesis key signs the new key's thumbprint.
+    // The signer supplies `alg` and `tmb`; the draft names neither.
+    let mut fields = serde_json::Map::new();
+    fields.insert(
+        "id".into(),
+        Base64UrlUnpadded::encode_string(third.thumbprint.as_bytes()).into(),
+    );
+    let draft = CozDraft::new(
+        "cyphr.me/cyphr/key/create",
+        now + 1,
+        fields,
+        PayEncoding::Canonical,
+    );
 
-    // Verify the coz against the principal's state and apply it inside one
-    // commit; the commit itself is signed too.
+    // Sign it, verify it against the principal's state and apply it inside
+    // one commit; the commit itself is signed too.
     let mut scope = principal.begin_commit();
-    scope.verify_and_apply(&pay_json, &sig, czd, Some(third_key))?;
+    scope.sign_apply(&draft, signer, Some(third_key)).await?;
     scope.finalize_with_software(signer, now + 1, "cyphr.me").await?;
     Ok(())
 }
@@ -93,7 +92,8 @@ async fn add_key(
 
 Keys come from the [`coz`](https://docs.rs/coz-rs) crate; `SoftwareSigner`
 signs with raw key bytes, and the `Signer` trait lets a backend that cannot
-export its key sign instead.
+export its key sign instead. A `CozDraft` is the one way a coz is signed, so
+no pay is assembled by hand.
 
 ## Documentation
 

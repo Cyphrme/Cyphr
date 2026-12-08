@@ -17,9 +17,9 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use cyphr::PrincipalGenesis;
 use cyphr::signer::SignerError;
 use cyphr::state::TaggedDigest;
+use cyphr::{CozDraft, PayEncoding, PrincipalGenesis};
 // The canonical report parse lives in the network library; this re-export
 // keeps `receipt::TipReport` one type, not two.
 pub use cyphr_net::{
@@ -320,16 +320,10 @@ fn validate(commit_id: &str, roots: &Roots) -> Result<(), ReceiptError> {
     Ok(())
 }
 
-/// The key `signer` signs under, as the core reads one: what the core's one
-/// signature rule verifies against.
-pub(crate) fn signer_key(signer: &dyn ReceiptSigner) -> Option<cyphr::Key> {
-    let tmb = coz::compute_thumbprint_for_alg(signer.alg(), signer.pub_key())?;
-    cyphr::Key::new(signer.alg().to_string(), tmb, signer.pub_key().to_vec()).ok()
-}
-
-/// The one signing path: stamp `alg`/`now`/`tmb`/`typ`, add the kind's
-/// claims, sign the payload's `cad` through `signer`, and refuse a
-/// signature that does not verify under the signer's own key.
+/// The one signing path: the kind's claims after `alg`/`now`/`tmb`/`typ`
+/// (the order the pinned receipt vectors fix, so `AsBuilt`), signed through
+/// `signer`, and refused when the signature does not verify under the
+/// signer's own key.
 async fn sign_statement<const N: usize>(
     signer: &dyn ReceiptSigner,
     now: i64,
@@ -340,31 +334,24 @@ async fn sign_statement<const N: usize>(
     let tmb = coz::compute_thumbprint_for_alg(alg, pub_key).ok_or(ReceiptError::Key(
         "no thumbprint for this algorithm and key",
     ))?;
-
-    let mut pay = coz::Pay::new();
-    pay.alg = Some(alg.to_string());
-    pay.now = Some(now);
-    pay.tmb = Some(tmb);
-    pay.typ = Some(typ.to_string());
-    for (name, value) in claims {
-        pay.extra.insert(name.to_string(), value);
-    }
-
-    // Not `canonical_pay`: a receipt signs `coz::Pay`'s own member order,
-    // which the pinned receipt vectors fix; sorting changes the signed bytes.
-    let pay_json = serde_json::to_vec(&pay).map_err(|e| ReceiptError::Compose(e.to_string()))?;
-    let cad = cyphr::parsed_coz::compute_cad(&pay_json, alg)
-        .ok_or(ReceiptError::Key("algorithm cannot hash a payload"))?;
-    let sig = signer.sign(&cad).await?;
-    let key = signer_key(signer).ok_or(ReceiptError::Key(
-        "no thumbprint for this algorithm and key",
-    ))?;
-    if cyphr::parsed_coz::verify_signed(&pay_json, &sig, &key).is_err() {
-        return Err(SignerError::Backend(
-            "signature does not verify under the signer's key".into(),
-        )
-        .into());
-    }
-    let pay = serde_json::to_value(&pay).map_err(|e| ReceiptError::Compose(e.to_string()))?;
-    Ok(coz::CozJson { pay, sig })
+    let fields = claims
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value))
+        .collect();
+    let prepared = CozDraft::new(typ, now, fields, PayEncoding::AsBuilt)
+        .prepare(alg, &tmb)
+        .map_err(|e| match e {
+            cyphr::Error::UnsupportedAlgorithm(_) => {
+                ReceiptError::Key("algorithm cannot hash a payload")
+            },
+            other => ReceiptError::Compose(other.to_string()),
+        })?;
+    let sig = signer.sign(prepared.cad()).await?;
+    let signed = prepared.finish_verified(sig, pub_key).map_err(|_| {
+        SignerError::Backend("signature does not verify under the signer's key".into())
+    })?;
+    Ok(coz::CozJson {
+        pay: signed.pay().clone(),
+        sig: signed.sig().to_vec(),
+    })
 }

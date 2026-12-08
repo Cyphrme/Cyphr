@@ -66,23 +66,17 @@ fn fixed_identity() -> (tempfile::TempDir, ServerIdentity) {
 
 /// Build a fixed server-signed coz for the signed vector.
 fn signed_coz(identity: &ServerIdentity) -> coz::CozJson {
-    let tmb = identity
-        .alg()
-        .compute_thumbprint(identity.pub_key())
-        .expect("thumbprint");
-
-    let mut pay = coz::Pay::new();
-    pay.alg = Some(identity.alg().name().to_string());
-    pay.now = Some(1_700_000_000);
-    pay.tmb = Some(tmb);
-    pay.typ = Some("cyphr-server/statement".to_string());
-
-    let pay_json = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, _cad) = identity.sign(&pay_json).expect("sign");
-    let pay_value = serde_json::to_value(&pay).expect("pay to value");
+    let signed = cyphr::CozDraft::new(
+        "cyphr-server/statement",
+        1_700_000_000,
+        serde_json::Map::new(),
+        cyphr::PayEncoding::AsBuilt,
+    )
+    .sign_now(identity.signer())
+    .expect("sign");
     coz::CozJson {
-        pay: pay_value,
-        sig,
+        pay: signed.pay().clone(),
+        sig: signed.sig().to_vec(),
     }
 }
 

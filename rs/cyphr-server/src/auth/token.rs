@@ -48,11 +48,14 @@
 //! name it; an app reading a token checks the same claim against its own
 //! name.
 
-use cyphr::PrincipalGenesis;
+use std::collections::BTreeSet;
+
 use cyphr::state::TaggedDigest;
-use serde_json::Value;
+use cyphr::{CozDraft, PayEncoding, PrincipalGenesis};
+use serde_json::{Map, Value};
 
 use super::ServerIdentity;
+use super::login::AuthorizedLogin;
 
 /// The audience unit tests mint and verify tokens for.
 #[cfg(test)]
@@ -73,8 +76,8 @@ pub const BEARER_TOKEN_TYP: &str = cyphr_net::login::BEARER_TYP;
 /// The signed claim naming the thumbprint (`<ALG>:<b64ut>`, in the key's
 /// own hash family) of the principal key that logged in. The server signs it, so a holder cannot
 /// rebind a session to a different key; route protection re-checks that key
-/// against the principal chain on every request (#162). Absent on a
-/// token not minted by a login, which route protection refuses.
+/// against the principal chain on every request (#162). A token without it
+/// was not minted by a login and is refused ([`TokenError::Unbound`]).
 pub const LOGIN_KEY_FIELD: &str = "ltmb";
 
 /// The signed claim naming the audience (the relying app) the token was
@@ -87,25 +90,162 @@ pub const AUDIENCE_FIELD: &str = "aud";
 /// transport; route protection refuses such a token on any other channel.
 pub const CHANNEL_FIELD: &str = "cb";
 
-/// Claims extracted from a verified bearer token.
+/// A permission a service's policy grants and a route requires: an opaque,
+/// non-empty name without whitespace or control characters. The names are
+/// the integrating service's own (SPEC 17.4 names none).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Permission(String);
+
+/// A permission name that is empty or holds whitespace or a control
+/// character.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("a permission is a non-empty name without whitespace or control characters")]
+pub struct InvalidPermission;
+
+impl Permission {
+    /// The permission named `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidPermission`] for an empty name or one holding whitespace or
+    /// a control character.
+    pub fn new(name: impl Into<String>) -> Result<Self, InvalidPermission> {
+        let name = name.into();
+        if name.is_empty() || name.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(InvalidPermission);
+        }
+        Ok(Self(name))
+    }
+
+    /// The name, as signed into a token.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The permissions a session carries: a set, so a permission is named once.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Permissions(BTreeSet<Permission>);
+
+impl Permissions {
+    /// The set of `perms`.
+    #[must_use]
+    pub fn new(perms: impl IntoIterator<Item = Permission>) -> Self {
+        Self(perms.into_iter().collect())
+    }
+
+    /// Whether `perm` is granted.
+    #[must_use]
+    pub fn contains(&self, perm: &Permission) -> bool {
+        self.0.contains(perm)
+    }
+
+    /// The permissions, in name order.
+    pub fn iter(&self) -> impl Iterator<Item = &Permission> {
+        self.0.iter()
+    }
+}
+
+/// How long a session lives: whole seconds in `1..=`
+/// [`MAX_SESSION_TTL_SECS`](crate::config::MAX_SESSION_TTL_SECS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionTtl(i64);
+
+/// A session lifetime outside the allowed range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("session_ttl_secs {0} is outside 1..=3600")]
+pub struct SessionTtlOutOfRange(pub i64);
+
+impl SessionTtl {
+    /// A lifetime of `secs`.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionTtlOutOfRange`] outside `1..=3600`.
+    pub fn new(secs: i64) -> Result<Self, SessionTtlOutOfRange> {
+        if (1..=crate::config::MAX_SESSION_TTL_SECS).contains(&secs) {
+            Ok(Self(secs))
+        } else {
+            Err(SessionTtlOutOfRange(secs))
+        }
+    }
+
+    /// The lifetime in seconds.
+    #[must_use]
+    pub fn secs(self) -> i64 {
+        self.0
+    }
+}
+
+/// What a session is bound to besides its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Claims {
-    /// The principal's genesis identifier.
-    pub pg: PrincipalGenesis,
+pub enum Binding {
+    /// The key alone (a browser edge login over HTTP).
+    Key,
+    /// The Noise session that issued it: the handshake hash it was signed
+    /// over, so the token is good only on that channel.
+    Channel(Vec<u8>),
+}
+
+/// The claims of a verified bearer token: a session, whole. Built only by
+/// [`ServerIdentity::verify_token`], so every session in hand names its
+/// login key and its binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionClaims {
+    pg: PrincipalGenesis,
+    audience: String,
+    perms: Permissions,
+    expires: i64,
+    issuer: coz::Thumbprint,
+    login_tmb: TaggedDigest,
+    binding: Binding,
+}
+
+impl SessionClaims {
+    /// The principal's canonical genesis identifier.
+    #[must_use]
+    pub fn pg(&self) -> &PrincipalGenesis {
+        &self.pg
+    }
+
     /// The audience the token was minted for ([`AUDIENCE_FIELD`]).
-    pub audience: String,
-    /// Permissions the token authorizes.
-    pub perms: Vec<String>,
+    #[must_use]
+    pub fn audience(&self) -> &str {
+        &self.audience
+    }
+
+    /// The permissions the token authorizes.
+    #[must_use]
+    pub fn permissions(&self) -> &Permissions {
+        &self.perms
+    }
+
     /// Unix expiry timestamp.
-    pub exp: i64,
-    /// The issuing key's thumbprint (b64ut), SPEC.md 17.4 / ruling R8.
-    pub tmb: String,
+    #[must_use]
+    pub fn expires(&self) -> i64 {
+        self.expires
+    }
+
+    /// The thumbprint of the server key that signed the token (SPEC.md
+    /// 17.4 / ruling R8).
+    #[must_use]
+    pub fn issuer(&self) -> &coz::Thumbprint {
+        &self.issuer
+    }
+
     /// The thumbprint of the principal key that logged in
-    /// ([`LOGIN_KEY_FIELD`]); `None` for a token not minted by a login.
-    pub login_tmb: Option<TaggedDigest>,
-    /// The handshake hash of the Noise session that issued the token
-    /// ([`CHANNEL_FIELD`]); `None` for a key-bound (browser edge) token.
-    pub channel: Option<Vec<u8>>,
+    /// ([`LOGIN_KEY_FIELD`]).
+    #[must_use]
+    pub fn login_tmb(&self) -> &TaggedDigest {
+        &self.login_tmb
+    }
+
+    /// What the session is bound to ([`CHANNEL_FIELD`]).
+    #[must_use]
+    pub fn binding(&self) -> &Binding {
+        &self.binding
+    }
 }
 
 /// Errors verifying a bearer token.
@@ -145,38 +285,67 @@ pub enum TokenError {
     /// The token's `exp` claim is at or before the reference time.
     #[error("bearer token has expired")]
     Expired,
+
+    /// The token names no [`LOGIN_KEY_FIELD`]: no login minted it, so no
+    /// key vouches for it.
+    #[error("bearer token names no login key")]
+    Unbound,
+
+    /// A permission is named twice in `perms`.
+    #[error("bearer token names a permission twice")]
+    RepeatedPermission,
+
+    /// A name in `perms` is not a permission.
+    #[error("bearer token claim `perms` holds an invalid permission")]
+    InvalidPermission,
 }
 
 impl ServerIdentity {
-    /// Issue the bearer token a successful login mints: `pg`, naming
-    /// `audience`, authorizing `perms`, expiring `ttl_secs` after `now`, plus the thumbprint of the
-    /// key that logged in. That thumbprint is signed into the token so
-    /// route protection can end the session when the key leaves the chain
-    /// or dies (#162).
+    /// Issue the bearer token `login` earns: its principal `pg`, naming its
+    /// audience, authorizing `perms`, expiring `ttl` after the login's own
+    /// `now`, plus the thumbprint of the key that logged in. That
+    /// thumbprint is signed into the token so route protection can end the
+    /// session when the key leaves the chain or dies (#162).
     ///
     /// The token is always stamped with [`BEARER_TOKEN_TYP`]; the caller
     /// cannot mint a token under any other `typ`, which is the issuance
     /// half of the `typ` binding (verification checks the same constant).
     ///
-    /// `channel` is the handshake hash of the Noise session the login
-    /// arrived on, or `None` for a login with no channel (a browser edge),
-    /// whose token is bound to the key alone.
+    /// # Errors
     ///
-    /// Returns `None` if coz rejects the payload or this identity's key
-    /// (mirrors [`ServerIdentity::sign`]).
-    // As `issue`: one argument per signed claim.
-    #[allow(clippy::too_many_arguments)]
+    /// The core's refusal if this identity's key cannot sign the payload.
     pub fn issue_login_token(
         &self,
-        pg: &PrincipalGenesis,
-        audience: &str,
-        login_tmb: &TaggedDigest,
-        perms: Vec<String>,
-        now: i64,
-        ttl_secs: i64,
-        channel: Option<&[u8]>,
-    ) -> Option<String> {
-        self.issue(pg, audience, Some(login_tmb), perms, now, ttl_secs, channel)
+        login: &AuthorizedLogin,
+        perms: &Permissions,
+        ttl: SessionTtl,
+    ) -> Result<String, cyphr::Error> {
+        // The order is the signed order (`AsBuilt`), which the pinned token
+        // vectors fix.
+        let mut fields = Map::new();
+        fields.insert("pg".to_string(), Value::from(login.pg().to_string()));
+        fields.insert(AUDIENCE_FIELD.to_string(), Value::from(login.audience()));
+        fields.insert(
+            "exp".to_string(),
+            Value::from(login.now().saturating_add(ttl.secs())),
+        );
+        fields.insert(
+            "perms".to_string(),
+            Value::from(perms.iter().map(Permission::as_str).collect::<Vec<_>>()),
+        );
+        fields.insert(
+            LOGIN_KEY_FIELD.to_string(),
+            Value::from(login.login_tmb().to_string()),
+        );
+        if let Binding::Channel(hash) = login.binding() {
+            fields.insert(
+                CHANNEL_FIELD.to_string(),
+                Value::from(cyphr_net::login::label_handshake_hash(hash)),
+            );
+        }
+        let signed = CozDraft::new(BEARER_TOKEN_TYP, login.now(), fields, PayEncoding::AsBuilt)
+            .sign_now(self.signer())?;
+        String::from_utf8(signed.to_wire()).map_err(|_| cyphr::Error::MalformedPayload)
     }
 
     /// A login-shaped token under a fixed login key, for unit tests that
@@ -193,74 +362,10 @@ impl ServerIdentity {
         let login_pub = coz::Alg::Ed25519.derive_public_key(&[7u8; 32])?;
         let tmb = coz::Alg::Ed25519.compute_thumbprint(&login_pub)?;
         let tmb = TaggedDigest::new(cyphr::state::HashAlg::Sha512, tmb.as_bytes().to_vec()).ok()?;
-        self.issue_login_token(pg, TEST_AUDIENCE, &tmb, perms, now, ttl_secs, None)
-    }
-
-    /// A validly signed token that names no login key -- what no login
-    /// mints -- to exercise route protection's fail-closed arm.
-    #[cfg(test)]
-    pub(crate) fn issue_unbound_token(
-        &self,
-        pg: &PrincipalGenesis,
-        perms: Vec<String>,
-        now: i64,
-        ttl_secs: i64,
-    ) -> Option<String> {
-        self.issue(pg, TEST_AUDIENCE, None, perms, now, ttl_secs, None)
-    }
-
-    // Each argument is a distinct signed claim of the token; a parameter
-    // struct would only rename them.
-    #[allow(clippy::too_many_arguments)]
-    fn issue(
-        &self,
-        pg: &PrincipalGenesis,
-        audience: &str,
-        login_tmb: Option<&TaggedDigest>,
-        perms: Vec<String>,
-        now: i64,
-        ttl_secs: i64,
-        channel: Option<&[u8]>,
-    ) -> Option<String> {
-        let tmb = self.alg().compute_thumbprint(self.pub_key())?;
-
-        let mut pay = coz::Pay::new();
-        pay.alg = Some(self.alg().name().to_string());
-        pay.now = Some(now);
-        pay.tmb = Some(tmb);
-        pay.typ = Some(BEARER_TOKEN_TYP.to_string());
-        pay.extra
-            .insert("pg".to_string(), Value::String(pg.to_string()));
-        pay.extra.insert(
-            AUDIENCE_FIELD.to_string(),
-            Value::String(audience.to_string()),
-        );
-        pay.extra
-            .insert("exp".to_string(), Value::from(now + ttl_secs));
-        pay.extra.insert("perms".to_string(), Value::from(perms));
-        if let Some(login_tmb) = login_tmb {
-            pay.extra.insert(
-                LOGIN_KEY_FIELD.to_string(),
-                Value::String(login_tmb.to_string()),
-            );
-        }
-
-        if let Some(channel) = channel {
-            pay.extra.insert(
-                CHANNEL_FIELD.to_string(),
-                Value::String(cyphr_net::login::label_handshake_hash(channel)),
-            );
-        }
-
-        let pay_json = serde_json::to_vec(&pay).ok()?;
-        let (sig, _cad) = self.sign(&pay_json)?;
-        let pay_value = serde_json::to_value(&pay).ok()?;
-
-        serde_json::to_string(&coz::CozJson {
-            pay: pay_value,
-            sig,
-        })
-        .ok()
+        let login = AuthorizedLogin::for_tests(pg.clone(), TEST_AUDIENCE, tmb, Binding::Key, now);
+        let perms = Permissions::new(perms.into_iter().filter_map(|p| Permission::new(p).ok()));
+        self.issue_login_token(&login, &perms, SessionTtl::new(ttl_secs).ok()?)
+            .ok()
     }
 
     /// Verify a bearer token issued by this identity.
@@ -271,13 +376,14 @@ impl ServerIdentity {
     /// message whose `typ` is not [`BEARER_TOKEN_TYP`] (so a different
     /// message the server signed cannot pose as a token), a token that
     /// names no audience or one other than `audience` (the one place the
-    /// comparison is made), and a token whose `exp` is at or before `now`.
+    /// comparison is made), a token whose `exp` is at or before `now`, and
+    /// one that names no login key.
     pub fn verify_token(
         &self,
         token: &str,
         audience: &str,
         now: i64,
-    ) -> Result<Claims, TokenError> {
+    ) -> Result<SessionClaims, TokenError> {
         // A repeated member is its own defect, not "invalid JSON": coz's
         // reader refuses it too, but only as a parse error.
         if matches!(
@@ -310,11 +416,11 @@ impl ServerIdentity {
             return Err(TokenError::AudienceMismatch);
         }
 
-        if claims.exp <= now {
+        if claims.expires <= now {
             return Err(TokenError::Expired);
         }
 
-        Ok(claims)
+        claims.into_session()
     }
 }
 
@@ -337,13 +443,35 @@ fn received_pay(token: &str) -> Result<Box<serde_json::value::RawValue>, TokenEr
         .ok_or(TokenError::MissingClaim("pay"))
 }
 
-/// Extract [`Claims`] from a verified payload's fields.
-fn claims_from_pay(pay: &coz::Pay) -> Result<Claims, TokenError> {
-    let tmb = pay
-        .tmb
-        .as_ref()
-        .ok_or(TokenError::MissingClaim("tmb"))?
-        .to_b64();
+/// A verified payload's claims, before the login key is required: what the
+/// audience and expiry checks read.
+struct ReadClaims {
+    pg: PrincipalGenesis,
+    audience: String,
+    perms: Permissions,
+    expires: i64,
+    issuer: coz::Thumbprint,
+    login_tmb: Option<TaggedDigest>,
+    binding: Binding,
+}
+
+impl ReadClaims {
+    fn into_session(self) -> Result<SessionClaims, TokenError> {
+        Ok(SessionClaims {
+            pg: self.pg,
+            audience: self.audience,
+            perms: self.perms,
+            expires: self.expires,
+            issuer: self.issuer,
+            login_tmb: self.login_tmb.ok_or(TokenError::Unbound)?,
+            binding: self.binding,
+        })
+    }
+}
+
+/// Extract the claims from a verified payload's fields.
+fn claims_from_pay(pay: &coz::Pay) -> Result<ReadClaims, TokenError> {
+    let issuer = pay.tmb.clone().ok_or(TokenError::MissingClaim("tmb"))?;
 
     let pg = pay
         .extra
@@ -360,13 +488,13 @@ fn claims_from_pay(pay: &coz::Pay) -> Result<Claims, TokenError> {
         .ok_or(TokenError::MissingClaim(AUDIENCE_FIELD))?
         .to_string();
 
-    let exp = pay
+    let expires = pay
         .extra
         .get("exp")
         .and_then(Value::as_i64)
         .ok_or(TokenError::MissingClaim("exp"))?;
 
-    let perms = pay
+    let named = pay
         .extra
         .get("perms")
         .and_then(Value::as_array)
@@ -375,6 +503,13 @@ fn claims_from_pay(pay: &coz::Pay) -> Result<Claims, TokenError> {
         .map(|v| v.as_str().map(str::to_string))
         .collect::<Option<Vec<_>>>()
         .ok_or(TokenError::MissingClaim("perms"))?;
+    let mut perms = BTreeSet::new();
+    for name in named {
+        let perm = Permission::new(name).map_err(|_| TokenError::InvalidPermission)?;
+        if !perms.insert(perm) {
+            return Err(TokenError::RepeatedPermission);
+        }
+    }
 
     let login_tmb = pay
         .extra
@@ -386,24 +521,23 @@ fn claims_from_pay(pay: &coz::Pay) -> Result<Claims, TokenError> {
         })
         .transpose()?;
 
-    let channel = pay
-        .extra
-        .get(CHANNEL_FIELD)
-        .map(|v| {
+    let binding = match pay.extra.get(CHANNEL_FIELD) {
+        None => Binding::Key,
+        Some(v) => Binding::Channel(
             v.as_str()
                 .and_then(cyphr_net::login::parse_handshake_hash)
-                .ok_or(TokenError::MissingClaim(CHANNEL_FIELD))
-        })
-        .transpose()?;
+                .ok_or(TokenError::MissingClaim(CHANNEL_FIELD))?,
+        ),
+    };
 
-    Ok(Claims {
+    Ok(ReadClaims {
         pg,
         audience,
-        perms,
-        exp,
-        tmb,
+        perms: Permissions(perms),
+        expires,
+        issuer,
         login_tmb,
-        channel,
+        binding,
     })
 }
 
@@ -492,13 +626,25 @@ mod tests {
         token: &str,
         edit: impl FnOnce(&mut serde_json::Map<String, Value>),
     ) -> String {
-        let mut coz: coz::CozJson = serde_json::from_str(token).expect("token is a coz");
-        edit(coz.pay.as_object_mut().expect("pay is an object"));
-        let (sig, _cad) = identity
-            .sign(&serde_json::to_vec(&coz.pay).expect("pay serializes"))
-            .expect("server signs");
-        coz.sig = sig;
-        serde_json::to_string(&coz).expect("token serializes")
+        let coz: coz::CozJson = serde_json::from_str(token).expect("token is a coz");
+        let mut pay = coz.pay.as_object().expect("pay is an object").clone();
+        edit(&mut pay);
+        let typ = pay.shift_remove("typ").expect("typ");
+        let now = pay
+            .shift_remove("now")
+            .and_then(|n| n.as_i64())
+            .expect("now");
+        pay.shift_remove("alg");
+        pay.shift_remove("tmb");
+        let signed = CozDraft::new(
+            typ.as_str().expect("typ is text"),
+            now,
+            pay,
+            PayEncoding::AsBuilt,
+        )
+        .sign_now(identity.signer())
+        .expect("server signs");
+        String::from_utf8(signed.to_wire()).expect("token is text")
     }
 
     /// Backs: a token names the app it was minted for; the typed refusals
@@ -622,7 +768,8 @@ mod tests {
     }
 
     /// Backs: the login key rides in the signed token (#162). The claim
-    /// round-trips, a plain token carries none, and rewriting it breaks the
+    /// round-trips, a token without one is refused as unbound, `exp` is the
+    /// login's `now` plus the ttl, and rewriting the claim breaks the
     /// signature, so a holder cannot rebind a session to another key.
     #[test]
     fn login_token_signs_in_the_login_key() {
@@ -634,32 +781,29 @@ mod tests {
         let login_tmb = TaggedDigest::new(HashAlg::Sha512, login_tmb.as_bytes().to_vec())
             .expect("a SHA-512 thumbprint");
 
+        let login =
+            AuthorizedLogin::for_tests(pr(), AUDIENCE, login_tmb.clone(), Binding::Key, 1_000);
+        let perms = Permissions::new([Permission::new("read").expect("a permission")]);
         let token = identity
-            .issue_login_token(
-                &pr(),
-                AUDIENCE,
-                &login_tmb,
-                vec!["read".to_string()],
-                1_000,
-                300,
-                None,
-            )
+            .issue_login_token(&login, &perms, SessionTtl::new(300).expect("a ttl"))
             .expect("issue login token");
         let claims = identity
             .verify_token(&token, AUDIENCE, 1_100)
             .expect("verifies");
-        assert_eq!(claims.login_tmb, Some(login_tmb.clone()));
-
-        let plain = identity
-            .issue_unbound_token(&pr(), vec!["read".to_string()], 1_000, 300)
-            .expect("issue plain token");
+        assert_eq!(claims.login_tmb(), &login_tmb);
         assert_eq!(
-            identity
-                .verify_token(&plain, AUDIENCE, 1_100)
-                .unwrap()
-                .login_tmb,
-            None
+            claims.expires(),
+            1_300,
+            "exp is the login's now plus the ttl"
         );
+
+        let unbound = resigned(&identity, &token, |pay| {
+            pay.shift_remove(LOGIN_KEY_FIELD);
+        });
+        assert!(matches!(
+            identity.verify_token(&unbound, AUDIENCE, 1_100),
+            Err(TokenError::Unbound)
+        ));
 
         let rebound = token.replace(
             &login_tmb.to_string(),

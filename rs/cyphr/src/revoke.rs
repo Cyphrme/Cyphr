@@ -258,11 +258,8 @@ impl ParsedRevoke {
                 // `verify_signed` returns no other variant; fail closed.
                 _ => RevokeFailure::BadSignature,
             })?;
-        let mut evidence = b"{\"pay\":".to_vec();
-        evidence.extend_from_slice(&self.pay_json);
-        evidence.extend_from_slice(b",\"sig\":\"");
-        evidence.extend_from_slice(Base64UrlUnpadded::encode_string(&self.sig).as_bytes());
-        evidence.extend_from_slice(b"\",\"keys\":[");
+        let mut evidence = crate::replay::open_coz_wire(&self.pay_json, &self.sig);
+        evidence.extend_from_slice(b",\"keys\":[");
         evidence.extend_from_slice(
             serde_json::json!({
                 "alg": self.key.alg(),

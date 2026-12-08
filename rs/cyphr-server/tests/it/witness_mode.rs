@@ -1046,11 +1046,9 @@ async fn patch_truncated_entries_rejected() {
 /// exactly as `coz::verify_json` re-canonicalizes it, so a validly-signed but
 /// SEMANTICALLY malformed report (e.g. a non-canonical `pr`) still verifies --
 /// isolating the parse gate from the signature gate.
-fn sign_report(identity: &ServerIdentity, pay: serde_json::Value) -> coz::CozJson {
+fn sign_report(key_dir: &std::path::Path, pay: serde_json::Value) -> coz::CozJson {
     let pay_bytes = serde_json::to_vec(&pay).expect("serialize report pay");
-    let (sig, _cad) = identity
-        .sign(&pay_bytes)
-        .expect("authority signs report pay");
+    let sig = crate::common::sign_raw(key_dir, &pay_bytes);
     coz::CozJson { pay, sig }
 }
 
@@ -1155,7 +1153,7 @@ async fn witness_rejects_malformed_report_at_ingestion() {
             "cr": "",
         },
     });
-    let report = sign_report(&identity, malformed_pay);
+    let report = sign_report(auth_dir.path(), malformed_pay);
 
     // PIN that the violating shape is exactly what the invariant demands: the
     // report carries a VALID signature by the expected authority AND is

@@ -523,22 +523,6 @@ pub fn labelled_czd(alg: cyphr::HashAlg, czd: &coz::Czd) -> crate::Result<String
     Ok(cyphr::state::TaggedDigest::new(alg, czd.as_bytes().to_vec())?.to_string())
 }
 
-/// Sign the pay `pay_bytes` as it stands through `signer`, as
-/// `coz::sign_json` does with raw key bytes: the signature over the pay's
-/// canonical hash, and the czd of the signed coz.
-pub fn sign_pay(
-    signer: &impl cyphr::signer::Signer,
-    pay_bytes: &[u8],
-) -> crate::Result<(Vec<u8>, coz::Czd)> {
-    let alg = signer.alg();
-    let cad = cyphr::parsed_coz::compute_cad(pay_bytes, alg)
-        .ok_or_else(|| Error::Signing(format!("cannot canonicalize pay for {alg}")))?;
-    let sig = block_on(signer.sign(&cad))?.map_err(|e| Error::Signing(e.to_string()))?;
-    let czd = cyphr::parsed_coz::compute_czd(pay_bytes, &sig, alg)
-        .ok_or_else(|| Error::Signing("the czd cannot be computed".into()))?;
-    Ok((sig, czd))
-}
-
 /// Whether the action `blob` is signed by a key `principal_id` ever held:
 /// a refusal for an inactive signer is then a verdict its history flipped,
 /// ignored (SPEC 6.2); a stranger key's is not.

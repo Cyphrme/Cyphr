@@ -899,6 +899,50 @@ async fn revoked_key_refused_at_login_sibling_survives() {
     );
 }
 
+/// A login that names a challenge's nonce but returns no challenge (or the
+/// reverse) is refused as a bad challenge, and only after the naked-revoke
+/// gate: a revoked key with such a login is still reported as revoked.
+///
+/// Turns red if the freshness check moves ahead of the death-set gate, or a
+/// half-stated challenge is read as a timestamp login. End to end: yes.
+#[tokio::test]
+async fn a_half_stated_challenge_is_refused_after_the_revoke_gate() {
+    let (state, _dir) = fresh_keyed_state();
+    let pool = test_fixtures::Pool::load_default();
+    let pid = bootstrap_golden_key_a(&state, &pool).await;
+
+    // Signed with no nonce, but returning a challenge (unsigned member).
+    let challenge_only = |name: &str| {
+        let mut body: serde_json::Value =
+            serde_json::from_str(&login_body(&pool, name, &pid.to_string(), now_secs()))
+                .expect("login json");
+        body["challenge"] = serde_json::json!({"pay": {"nonce": "n"}, "sig": ""});
+        body.to_string()
+    };
+    let message = |body: String| {
+        let state = state.clone();
+        async move {
+            let (status, json) = common::post_json(build_router(state), "/auth/login", body).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{json:?}");
+            json.to_string()
+        }
+    };
+    assert!(
+        message(challenge_only("key_a")).await.contains("challenge"),
+        "control: a live key's half-stated challenge is a bad challenge"
+    );
+
+    let coz = self_revoke_coz(&pool, "key_a", serde_json::json!(RVK));
+    let (rstatus, _) = post_revoke(&state, coz).await;
+    assert!(rstatus.is_success());
+    assert!(
+        message(challenge_only("key_a"))
+            .await
+            .contains("naked-revoked"),
+        "the revoke gate answers before the freshness check"
+    );
+}
+
 // ========================================================================
 // 7 -- Global death across capabilities: the dead key is refused at PUSH too
 // ========================================================================

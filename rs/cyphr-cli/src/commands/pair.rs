@@ -12,13 +12,11 @@
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
-use cyphr::signer::Signer;
-use indexmap::IndexMap;
 use serde_json::Value;
 
 use super::common::{
     current_timestamp, generate_key, labelled_key, labelled_tmb, load_principal_from_engine,
-    parse_or_create_store, save_principal_to_engine, sign_pay,
+    parse_or_create_store, save_principal_to_engine,
 };
 use super::key::apply_key_create;
 use crate::keystore::KeyBackend;
@@ -51,18 +49,17 @@ pub fn request(
     let signer = keystore.signer(&tmb)?;
     let public = keystore.public(&tmb)?;
 
-    let mut pay_map: IndexMap<String, Value> = IndexMap::new();
-    pay_map.insert("alg".into(), Value::String(signer.alg().to_string()));
-    pay_map.insert("now".into(), Value::Number(current_timestamp().into()));
-    pay_map.insert("pg".into(), Value::String(identity.to_string()));
-    pay_map.insert("tmb".into(), Value::String(tmb.clone()));
-    pay_map.insert("typ".into(), Value::String(pairing_typ(&cli.authority)));
-    let mut pay = serde_json::to_value(&pay_map)?;
-    let pay_bytes = cyphr::replay::canonical_pay(&mut pay)?;
-    let (sig, _czd) = sign_pay(&signer, &pay_bytes)?;
+    let mut fields = serde_json::Map::new();
+    fields.insert("pg".into(), Value::String(identity.to_string()));
+    let request = super::data::sign(
+        &signer,
+        &pairing_typ(&cli.authority),
+        current_timestamp(),
+        fields,
+    )?;
     let envelope = serde_json::json!({
-        "pay": pay,
-        "sig": Base64UrlUnpadded::encode_string(&sig),
+        "pay": request.pay(),
+        "sig": Base64UrlUnpadded::encode_string(request.sig()),
         "keys": [{
             "alg": public.alg,
             "pub": Base64UrlUnpadded::encode_string(&public.pub_key),

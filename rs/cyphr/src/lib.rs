@@ -22,6 +22,7 @@ pub mod action;
 pub mod commit;
 /// Commit Root logic.
 pub mod commit_root;
+pub mod draft;
 /// Embedded principals at default weight (SPEC §10.3, §10.5, §10.7).
 pub mod embedded;
 pub mod error;
@@ -66,10 +67,11 @@ mod restructure_props;
 
 // Re-exports
 pub use action::Action;
-pub use commit::{Commit, CommitScope, PendingCommit, PreparedCommit, PreparedCoz, StagedCommit};
+pub use commit::{Commit, CommitScope, GenesisDates, PendingCommit, PreparedCommit, StagedCommit};
 pub use commit_root::{
     CommitRoot, CommitTrees, ForkStorage, MaltHasher, verify_consistency, verify_inclusion,
 };
+pub use draft::{CozDraft, PayEncoding, PreparedCoz};
 pub use embedded::{DEFAULT_BUDGET, EmbedReport, EmbedStatus, NoTips, Tip, TipSource, Tracking};
 // The full `eml` crate, re-exported so a durable-storage caller (e.g.
 // `cyphr-storage`'s `StorageEngine<B, I, S>`) can name `eml::Storage` and
