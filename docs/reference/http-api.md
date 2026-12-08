@@ -160,7 +160,12 @@ principal lookups) map its failures through one function,
 | branch limit reached (principal Active; in Error the refusal is `423`) | `409`  | `branch_limit`                                   |
 | storage ceiling (`max_stored_bytes`) reached                           | `507`  | `storage_full`                                   |
 | free-space floor reached (no ceiling set)                              | `507`  | `free_space_floor`                               |
+| invite token already spent                                             | `409`  | `invite_spent`                                   |
+| a data action over the per-action size limit                           | `413`  | `action_too_large`                               |
+| data actions refused (the server takes only the chain)                 | `501`  | `data_actions_off`                               |
 | a signing key was revoked                                              | `401`  | none                                             |
+| an embedded principal's signer not reached within the budget (retry)   | `503`  | none                                             |
+| the death set is at its ceiling (a naked revoke of an unheld key)      | `507`  | none                                             |
 | principal is in Error: only a fork resolution is admitted              | `423`  | `errored`                                        |
 | any other protocol refusal                                             | `422`  | `coz_reuse`, `genesis_incomplete`, or `protocol` |
 | protocol storage failure; blob store, index, load or storage failure   | `500`  | none                                             |
@@ -682,12 +687,14 @@ on an attestor; a receipt that cannot be signed degrades the answer to
 | `401`  | A presented token fails verification, names another principal, is bound to another channel, or its login key is revoked or inactive; or the bundle is signed by a revoked key.                                                                                         |
 | `402`  | The principal's durable commit count has reached the per-principal quota (default 1,000,000).                                                                                                                                                                          |
 | `403`  | The invite admission policy refuses a new principal's genesis (payload `{"error":"admission required","policy":"invite"}`); or witness mode.                                                                                                                           |
-| `409`  | State or commit mismatch (a stale `pre`, or a fork: a commit that verifies at its `pre` but takes a position the chain holds; the rival is retained as evidence); branch limit; ambiguous.                                                                             |
-| `413`  | The body exceeds the cap (also while buffering for admission or quota).                                                                                                                                                                                                |
+| `409`  | State or commit mismatch (a stale `pre`, or a fork: a commit that verifies at its `pre` but takes a position the chain holds; the rival is retained as evidence); branch limit; ambiguous; an invite token already spent (`kind` `invite_spent`).                      |
+| `413`  | The body exceeds the cap (`kind` `too_large`; also while buffering for admission or quota), or a data action exceeds the per-action limit (`kind` `action_too_large`).                                                                                                 |
 | `422`  | Any other protocol refusal, for example `genesis_incomplete` for an action-only push before any genesis.                                                                                                                                                               |
 | `423`  | The principal is in Error: only a fork resolution is admitted (`kind` `errored`).                                                                                                                                                                                      |
 | `500`  | A storage failure, including a failed sync of the record: that push is answered `500` and not indexed, and if the sync failed, every later write is refused the same way until restart.                                                                                |
-| `503`  | The admission spent-set store is unavailable.                                                                                                                                                                                                                          |
+| `501`  | The server is set to take only the chain and the bundle carries data actions (`kind` `data_actions_off`).                                                                                                                                                              |
+| `503`  | The admission spent-set store is unavailable; or an embedded principal's signer was not reached within the follow's budget (no `kind`; retry).                                                                                                                         |
+| `507`  | The stored-byte ceiling (`kind` `storage_full`) or the free-space floor (`kind` `free_space_floor`) is reached.                                                                                                                                                        |
 
 Examples: `push_new_principal_happy_path` (`rs/cyphr-server/tests/e2e.rs`),
 a genesis push returning `201`; `attestor_push_response_carries_signed_commit_receipt`

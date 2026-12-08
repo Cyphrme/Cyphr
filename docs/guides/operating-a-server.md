@@ -1153,9 +1153,11 @@ a `422`:
 
 (`statement.kind` is the signature slot, not the refusal kind.) The kinds
 are `not_found`, `ambiguous`, `invalid_input`, `malformed_blob`,
-`malformed_body`, `too_large`, `branch_limit`, `errored`,
-`state_mismatch`, `commit_mismatch`, `coz_reuse`,
-`genesis_incomplete` and `protocol` (any other protocol refusal). A server
+`malformed_body`, `malformed_query`, `too_large`, `branch_limit`,
+`storage_full`, `free_space_floor`, `invite_spent`, `data_actions_off`,
+`action_too_large`, `errored`, `state_mismatch`, `commit_mismatch`,
+`coz_reuse`, `genesis_incomplete` and `protocol` (any other protocol
+refusal). A server
 fault carries no `kind`, and neither do refusals built by the fences and
 auth layers. The set may grow, so treat an unknown kind as the generic
 refusal its status code says.
