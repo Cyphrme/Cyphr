@@ -141,6 +141,11 @@ fn reshaped(blob: &[u8], extras: &[(&str, String)], turn: usize, spaced: bool) -
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
     /// Claim: a commit has one stored form whatever unsigned material travels
     /// with it. The key entries' `tag` and `now`, a coz's extra members (a
     /// `key` sidecar, a correct `cad` or `czd`, an application member) and

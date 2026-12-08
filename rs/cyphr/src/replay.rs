@@ -278,11 +278,12 @@ impl StoredCoz {
         Ok(coz)
     }
 
-    /// The coz's one stored form: `{"pay": <the pay as received>, "sig":
-    /// "<base64url>"}`, and nothing else. The signature covers the pay as
-    /// written, so it is never re-ordered; `cad`, `czd` and any other member
-    /// are dropped, since any consumer recomputes them, and the signature is
-    /// written as one canonical encoding. One signed coz has one blob.
+    /// The coz's one stored form: `{"pay": <the pay in Coz's canonical
+    /// form>, "sig": "<base64url>"}`, and nothing else. The signature's `cad`
+    /// covers that form, so it is the bytes that verify; members stay in the
+    /// order received. `cad`, `czd` and any other member are dropped, since
+    /// any consumer recomputes them, and the signature is written as one
+    /// canonical encoding. One signed coz has one blob.
     #[must_use]
     pub fn to_wire(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.pay_json.len() + self.sig.len() * 2 + 24);
@@ -300,7 +301,8 @@ impl StoredCoz {
         &self.pay
     }
 
-    /// The pay bytes as received, which the signature covers.
+    /// The pay bytes in Coz's canonical form (whitespace omitted, members in
+    /// the order received), which the signature's `cad` covers.
     #[must_use]
     pub fn pay_json(&self) -> &[u8] {
         &self.pay_json
