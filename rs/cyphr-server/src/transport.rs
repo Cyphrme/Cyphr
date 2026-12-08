@@ -382,7 +382,7 @@ async fn responder_statement(state: &AppState, h: &[u8]) -> Result<Vec<u8>, Sess
     // A backend that signs badly would hand every client a refusal; catch
     // it here, where the cause is named.
     let statement = prepared
-        .finish(sig, pub_key)
+        .finish_verified(sig, pub_key)
         .map_err(|_| sign_err("the signature does not verify under the signing key"))?;
     Ok(assemble_statement(
         statement.pay_json(),

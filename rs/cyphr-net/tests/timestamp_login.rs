@@ -70,6 +70,18 @@ async fn timestamp_login(by: &Kp, audience: &str, now: i64) -> LoginRequest {
         .expect("login signs")
 }
 
+/// A timestamp login whose `now` is out of any range the draft API signs
+/// (a pay coz itself refuses), signed anyway: what a hostile client puts in
+/// front of the verifier.
+async fn timestamp_login_at_any_now(by: &Kp, audience: &str, now: i64) -> LoginRequest {
+    let mut request = timestamp_login(by, audience, clock()).await;
+    request.coz.pay["now"] = now.into();
+    let pay = serde_json::to_vec(&request.coz.pay).expect("pay");
+    let (sig, _) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &pay).expect("signs");
+    request.coz.sig = sig;
+    request
+}
+
 /// Claim: a timestamp login signs in exactly when its `now` is within the
 /// window of the relying party's clock, in either direction, and the edge
 /// is inclusive (`TIMESTAMP_WINDOW_SECS`). A login for another audience or
@@ -95,7 +107,7 @@ async fn a_timestamp_login_signs_in_exactly_within_the_window() {
         );
     }
     for far in [i64::MIN, i64::MAX] {
-        let request = timestamp_login(&g, AUDIENCE, far).await;
+        let request = timestamp_login_at_any_now(&g, AUDIENCE, far).await;
         assert!(rp.sign_in(&request).await.is_err(), "now = {far}");
     }
 

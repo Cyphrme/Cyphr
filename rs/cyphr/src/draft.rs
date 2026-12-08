@@ -97,7 +97,7 @@ impl CozDraft {
     pub async fn sign<S: Signer + ?Sized>(&self, signer: &S) -> Result<StoredCoz> {
         let prepared = self.prepare(signer.alg(), signer.tmb())?;
         let sig = signer.sign(prepared.cad()).await?;
-        prepared.finish(sig, signer.pub_key())
+        prepared.finish(sig)
     }
 
     /// [`sign`](Self::sign) for an in-memory signer, which never suspends,
@@ -109,7 +109,7 @@ impl CozDraft {
     pub fn sign_now(&self, signer: &SoftwareSigner) -> Result<StoredCoz> {
         let prepared = self.prepare(signer.alg(), signer.tmb())?;
         let sig = signer.sign_now(prepared.cad())?;
-        prepared.finish(sig, signer.pub_key())
+        prepared.finish(sig)
     }
 }
 
@@ -144,18 +144,31 @@ impl PreparedCoz {
         &self.pay_json
     }
 
-    /// The signed coz, after checking `sig` verifies under `pub_key`.
+    /// The signed coz for `sig`, unchecked.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidSignature`] when it does not.
-    pub fn finish(self, sig: Vec<u8>, pub_key: &[u8]) -> Result<StoredCoz> {
-        if coz::verify_json(&self.pay_json, &sig, &self.alg, pub_key) != Some(true) {
-            return Err(Error::InvalidSignature);
-        }
+    /// The core's refusal of the pay (an `alg` outside its table).
+    pub fn finish(self, sig: Vec<u8>) -> Result<StoredCoz> {
         StoredCoz::new(&self.pay_json, sig).map_err(|e| match e {
             crate::replay::WireError::Protocol(e) | crate::replay::WireError::Header(e) => e,
             _ => Error::MalformedPayload,
         })
+    }
+
+    /// The signed coz, after checking `sig` verifies under `pub_key`: for a
+    /// caller that hands the coz to a peer with no verifier of its own in
+    /// between, so a backend that signs badly is caught where the cause is
+    /// named.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidSignature`] when it does not verify; otherwise as
+    /// [`finish`](Self::finish).
+    pub fn finish_verified(self, sig: Vec<u8>, pub_key: &[u8]) -> Result<StoredCoz> {
+        if coz::verify_json(&self.pay_json, &sig, &self.alg, pub_key) != Some(true) {
+            return Err(Error::InvalidSignature);
+        }
+        self.finish(sig)
     }
 }

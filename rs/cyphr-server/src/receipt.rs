@@ -347,7 +347,7 @@ async fn sign_statement<const N: usize>(
             other => ReceiptError::Compose(other.to_string()),
         })?;
     let sig = signer.sign(prepared.cad()).await?;
-    let signed = prepared.finish(sig, pub_key).map_err(|_| {
+    let signed = prepared.finish_verified(sig, pub_key).map_err(|_| {
         SignerError::Backend("signature does not verify under the signer's key".into())
     })?;
     Ok(coz::CozJson {

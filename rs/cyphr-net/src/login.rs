@@ -475,7 +475,7 @@ pub fn issue_challenge(
         .map_err(|e| SignError::Canonicalize(e.to_string()))?;
     let sig = issuer.sign(prepared.cad())?;
     let signed = prepared
-        .finish(sig, issuer.pub_key())
+        .finish(sig)
         .map_err(|e| IssuerError(e.to_string()))?;
     Ok(CozJson {
         pay: signed.pay().clone(),
