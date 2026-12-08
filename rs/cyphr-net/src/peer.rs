@@ -48,7 +48,7 @@ use crate::patch::{
     verify_authenticated_envelope,
 };
 use crate::report::TipReport;
-use crate::revoke::{NakedRevoke, RevokeFailure, verify_naked_revoke};
+use cyphr::revoke::{NakedRevoke, RevokeFailure, verify_naked_revoke};
 
 /// The wire version of the response envelope a tip arrives in.
 const ENVELOPE_VERSION: u64 = 1;

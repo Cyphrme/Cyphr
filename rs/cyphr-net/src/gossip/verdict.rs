@@ -11,7 +11,7 @@ use super::heads::*;
 use crate::evidence::EvidenceFailure;
 use crate::patch::PatchFailure;
 use crate::peer::PeerFailure;
-use crate::revoke::RevokeFailure;
+use cyphr::revoke::RevokeFailure;
 
 /// Where one peer stands against the verifier's record.
 #[derive(Debug)]

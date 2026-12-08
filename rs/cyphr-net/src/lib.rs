@@ -19,7 +19,6 @@ mod patch;
 mod peer;
 mod relying_party;
 mod report;
-mod revoke;
 
 pub use embedded::{DEFAULT_MAX_LOCATED, FollowReport, GossipTips, PeerPull};
 pub use exchange::{BundleActions, BundleChain, BundleError, ExchangeBundle};
@@ -36,7 +35,7 @@ pub use gossip::{
 pub use relying_party::{
     Refusal, RelyingParty, RpConfig, Session, SessionBinding, Trust, UnmetCurrency,
 };
-pub use revoke::{NakedRevoke, RevokeFailure, verify_naked_revoke};
+pub use cyphr::revoke::{NakedRevoke, RevokeFailure, verify_naked_revoke};
 
 #[cfg(feature = "http")]
 mod http;
