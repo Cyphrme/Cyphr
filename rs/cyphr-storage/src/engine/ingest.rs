@@ -140,125 +140,6 @@ pub(crate) enum Built<'p, T: cyphr::eml::Storage> {
     Actions(cyphr::replay::StagedBundle<'p, T>),
 }
 
-/// The members of a stored wire coz: exactly what the signature and the
-/// protocol need (`pay` and `sig`; key material travels in the bundle's
-/// `keys`, SPEC 4.6.2). Coz allows
-/// applications to add members, so extras are tolerated on the wire but
-/// never stored; `cad`/`czd` are recalculatable, so a present value is
-/// recomputed and a mismatch refused (and the value dropped, as any
-/// consumer can recompute it). The pay is kept as the bytes received: the
-/// signature covers them as written, so they are never re-ordered.
-///
-/// One signed coz therefore has one blob address, and a stored wire blob
-/// cannot be shaped like anything else the engine stores.
-pub(super) fn canonical_coz(blob: &[u8], i: usize) -> Result<Vec<u8>, EngineError> {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    use serde_json::value::RawValue;
-
-    let bad = |why: String| EngineError::MalformedBlob(format!("blob {i}: {why}"));
-    let members: std::collections::HashMap<String, &RawValue> =
-        serde_json::from_slice(blob).map_err(|e| bad(e.to_string()))?;
-    // A map keeps the last of a repeated member; Coz refuses it.
-    if let Err(e) = cyphr::parsed_coz::parse_pay(blob) {
-        return Err(bad(e.to_string()));
-    }
-    let pay = members
-        .get("pay")
-        .ok_or_else(|| bad("missing 'pay'".into()))?
-        .get();
-    let sig = members
-        .get("sig")
-        .and_then(|s| serde_json::from_str::<String>(s.get()).ok())
-        .ok_or_else(|| bad("missing 'sig'".into()))?;
-
-    let present = |name: &str| -> Result<Option<String>, EngineError> {
-        members
-            .get(name)
-            .map(|v| {
-                serde_json::from_str::<String>(v.get())
-                    .map_err(|_| bad(format!("'{name}' is not a string")))
-            })
-            .transpose()
-    };
-    let (cad, czd) = (present("cad")?, present("czd")?);
-    if cad.is_some() || czd.is_some() {
-        let alg = serde_json::from_str::<serde_json::Value>(pay)
-            .map_err(|e| bad(e.to_string()))?
-            .get("alg")
-            .and_then(|a| a.as_str().map(str::to_owned))
-            .ok_or_else(|| bad("missing 'alg' in pay".into()))?;
-        let sig_bytes =
-            Base64UrlUnpadded::decode_vec(&sig).map_err(|_| bad("invalid sig base64".into()))?;
-        if let Some(claimed) = cad {
-            let recomputed = cyphr::parsed_coz::compute_cad(pay.as_bytes(), &alg)
-                .ok_or_else(|| bad("cad computation failed".into()))?;
-            if claimed != recomputed.to_b64() {
-                return Err(bad("'cad' does not match the pay".into()));
-            }
-        }
-        if let Some(claimed) = czd {
-            let czd = cyphr::parsed_coz::compute_czd(pay.as_bytes(), &sig_bytes, &alg)
-                .ok_or_else(|| bad("czd computation failed".into()))?;
-            if claimed != czd.to_b64() {
-                return Err(bad("'czd' does not match the pay and sig".into()));
-            }
-        }
-    }
-
-    let sig = serde_json::to_string(&sig).map_err(|e| bad(format!("serialize: {e}")))?;
-    Ok(format!(r#"{{"pay":{pay},"sig":{sig}}}"#).into_bytes())
-}
-
-/// A pushed bundle in the form the engine verifies and stores: each coz
-/// canonical ([`canonical_coz`]), and of `keys` exactly one entry per key a
-/// coz of `txs` introduces, holding `alg`, `pub` and `tmb` once the core has
-/// checked `tmb` is the thumbprint of `pub`. `tag` and `now` are unsigned
-/// labels, and the protocol sets a key's first-seen time from the signed
-/// `pay.now` when it applies the introducing coz; an entry no coz names is
-/// not stored, so a commit has one stored form whatever unsigned material
-/// travelled with it.
-pub(super) fn canonical_bundle(bundle: &WireBundle) -> Result<WireBundle, EngineError> {
-    let mut canonical = bundle.try_map(|i, blob| canonical_coz(blob, i))?;
-    // The keys the canonical cozies name by `id`, unresolved: a `keys` entry
-    // that is malformed is refused by the core with its own typed error
-    // when the commit is verified, not dropped here.
-    let mut named: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for blob in canonical.txs.iter().flatten() {
-        let coz = cyphr::replay::StoredCoz::from_wire(blob).map_err(|e| match e {
-            // The core's own refusal, as `decode_bundle` gives it: an
-            // `alg` outside the table is `UnknownAlg`, not a malformed blob.
-            cyphr::replay::WireError::Key(p) | cyphr::replay::WireError::Protocol(p) => {
-                EngineError::Protocol(p)
-            },
-            other => EngineError::MalformedBlob(format!("a stored coz: {other}")),
-        })?;
-        if let Some(id) = coz.introduces() {
-            named.insert(id.to_owned());
-        }
-    }
-    let mut keys: Vec<KeyEntry> = Vec::new();
-    for entry in &bundle.keys {
-        if !named.contains(&entry.tmb) || keys.iter().any(|k| k.tmb == entry.tmb) {
-            continue;
-        }
-        crate::import::key_entry_to_key(entry).map_err(|e| match e {
-            // e.g. `TmbMismatch`: a client-facing protocol refusal, not a
-            // malformed bundle.
-            crate::import::LoadError::Protocol(p) => EngineError::Protocol(p),
-            other => {
-                EngineError::MalformedBlob(format!("key {} is not a valid key: {other}", entry.tmb))
-            },
-        })?;
-        keys.push(KeyEntry {
-            tag: None,
-            now: None,
-            ..entry.clone()
-        });
-    }
-    canonical.keys = keys;
-    Ok(canonical)
-}
-
 /// A peer's resync proofs for one principal and the chain they were served
 /// beside: what [`StorageEngine::ingest_pulled`] offers the fork rule
 /// (SPEC 15.8 item 2).
@@ -280,10 +161,13 @@ pub struct PulledOffer<'a> {
     /// it from storage or the bundle.
     pub genesis: Option<&'a crate::Genesis>,
     /// The commits the pull verified past this engine's tip, in order.
-    pub commits: &'a [WireBundle],
+    pub commits: &'a [CommitBundle],
+    /// The data-action bundles the pull verified, applied after the
+    /// commits (they hold no chain position).
+    pub actions: &'a [cyphr::replay::ActionBundle],
     /// Commits of other branches the peers served: refused as a tip, kept
     /// as evidence of the fork (I2) when they verify.
-    pub branches: &'a [WireBundle],
+    pub branches: &'a [CommitBundle],
     /// Resync proofs, each with the chain it was served beside.
     pub resyncs: &'a [ResyncOffer<'a>],
 }
@@ -306,6 +190,8 @@ pub struct BundleAnswer {
 #[derive(Debug, Default)]
 pub struct PulledAnswers {
     pub commits: Vec<BundleAnswer>,
+    /// The answers to the data-action bundles, after the commits.
+    pub actions: Vec<BundleAnswer>,
     pub branches: Vec<BundleAnswer>,
     pub resyncs: Vec<Result<crate::engine::ResyncReceipt, EngineError>>,
 }
@@ -455,13 +341,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         id: &PrincipalGenesis,
         opener: cyphr::Key,
-        chain: &[WireBundle],
+        chain: &[CommitBundle],
     ) -> PulledAnswers {
         self.ingest_pulled(
             id,
             &PulledOffer {
                 genesis: Some(&crate::Genesis::Implicit(opener)),
                 commits: chain,
+                actions: &[],
                 branches: &[],
                 resyncs: &[],
             },
@@ -493,6 +380,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             answers.commits.push(BundleAnswer {
                 paired: false,
                 result: self.submit_commit(principal_id, genesis(), bundle).await,
+            });
+        }
+        for bundle in offer.actions {
+            answers.actions.push(BundleAnswer {
+                paired: false,
+                result: self.submit_actions(principal_id, genesis(), bundle).await,
             });
         }
         for (i, bundle) in offer.branches.iter().enumerate() {
@@ -938,18 +831,40 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// Any protocol violation (bad signature, broken chain, unknown signer,
     /// etc.) causes the entire submit to fail with no side effects — blobs
     #[tracing::instrument(
-        skip(self, genesis, bundle),
-        fields(blob_count = bundle.cozies().count())
+        skip(self, genesis, commit),
+        fields(blob_count = commit.cozies().count())
     )]
     pub async fn submit_commit(
         &self,
         principal_id: &PrincipalGenesis,
         genesis: Option<crate::Genesis>,
-        bundle: &WireBundle,
+        commit: &CommitBundle,
     ) -> Result<IngestResult, EngineError> {
         // Type-erased: the write path's future is deep enough that proving
         // it `Send` at a caller that spawns a push overflows the compiler's
         // limit, so it is proved once, here.
+        let bundle = commit.to_wire();
+        let write: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<IngestResult, EngineError>> + Send + '_>,
+        > = Box::pin(self.submit_commit_with(principal_id, genesis, bundle, None, None));
+        write.await
+    }
+
+    /// Submit data actions (SPEC 4.8.1), a bundle of their own: held in DT
+    /// for `principal_id`, chained to nothing. As [`Self::submit_commit`]
+    /// otherwise: the principal must hold a commit, the actions' signers
+    /// must be live, and the whole submit fails with no side effects.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::submit_commit`].
+    pub async fn submit_actions(
+        &self,
+        principal_id: &PrincipalGenesis,
+        genesis: Option<crate::Genesis>,
+        actions: &cyphr::replay::ActionBundle,
+    ) -> Result<IngestResult, EngineError> {
+        let bundle = actions.to_wire();
         let write: std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<IngestResult, EngineError>> + Send + '_>,
         > = Box::pin(self.submit_commit_with(principal_id, genesis, bundle, None, None));
@@ -975,9 +890,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         genesis: Option<crate::Genesis>,
-        bundle: &WireBundle,
+        commit: &CommitBundle,
         token_hash: &[u8; 32],
     ) -> Result<IngestResult, EngineError> {
+        let bundle = commit.to_wire();
         let write: std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<IngestResult, EngineError>> + Send + '_>,
         > = Box::pin(self.submit_commit_with(
@@ -991,13 +907,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// Offer a rival line root `parent` together with its one extension
-    /// `bundle` (rule X): the two are kept both or neither. A root
+    /// `commit` (rule X): the two are kept both or neither. A root
     /// whose caps refuse it alone changes no verdict, so a holder whose
     /// quota is full could never place the extension that makes the fork
     /// two extended branches; the pair is judged as one offer, and kept
     /// when the caps allow it or when it moves the principal's standing or
     /// fork point. A root the engine already holds, or admits by itself,
-    /// leaves `bundle` an ordinary submission.
+    /// leaves `commit` an ordinary submission.
     ///
     /// # Errors
     ///
@@ -1009,11 +925,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         genesis: Option<crate::Genesis>,
-        parent: &WireBundle,
-        bundle: &WireBundle,
+        parent: &CommitBundle,
+        commit: &CommitBundle,
     ) -> Result<IngestResult, EngineError> {
         match self
-            .submit_commit_with(principal_id, genesis.clone(), bundle, Some(parent), None)
+            .submit_commit_with(
+                principal_id,
+                genesis.clone(),
+                commit.to_wire(),
+                Some(parent.to_wire()),
+                None,
+            )
             .await
         {
             // The extension is no rival of any chain held: its root is
@@ -1035,7 +957,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     ) => {},
                     Err(other) => return Err(other),
                 }
-                self.submit_commit(principal_id, genesis, bundle).await
+                self.submit_commit(principal_id, genesis, commit).await
             },
             other => other,
         }
@@ -1045,22 +967,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         genesis: Option<crate::Genesis>,
-        bundle: &WireBundle,
-        pair: Option<&WireBundle>,
+        bundle: WireBundle,
+        parent: Option<WireBundle>,
         invite: Option<&[u8; 32]>,
     ) -> Result<IngestResult, EngineError> {
         self.writable()?;
         self.ensure_healed().await?;
 
-        if bundle.is_empty() {
-            return Err(EngineError::InvalidInput("empty commit bundle".into()));
-        }
-
-        // Everything below, storage included, sees only the canonical
-        // bundle, never the caller's bytes.
-        let canonical = canonical_bundle(bundle)?;
-        let bundle = &canonical;
-        let parent = pair.map(canonical_bundle).transpose()?;
+        // Everything below, storage included, sees only the canonical form
+        // the typed bundles write ([`CommitBundle::to_wire`]), never the
+        // caller's bytes.
+        let bundle = &bundle;
         self.refuse_unaccepted_actions(bundle)?;
         self.refuse_oversize_actions(bundle)?;
 
@@ -2181,17 +2098,7 @@ pub(super) fn action_index_entries(
 
 /// A canonical bundle decoded for the core.
 pub(super) fn decode_bundle(bundle: &WireBundle) -> Result<cyphr::replay::Bundle, EngineError> {
-    use cyphr::replay::WireError;
-    bundle.decode().map_err(|e| match e.error {
-        // e.g. `TmbMismatch`: a client-facing protocol refusal, not an
-        // infrastructure failure.
-        WireError::Key(p) | WireError::Protocol(p) => EngineError::Protocol(p),
-        WireError::Shape(shape) => EngineError::Protocol(shape.into()),
-        other => match e.coz {
-            Some(i) => EngineError::MalformedBlob(format!("blob {i}: {other}")),
-            None => EngineError::MalformedBlob(format!("keys: {other}")),
-        },
-    })
+    Ok(bundle.decode()?)
 }
 
 /// Record the authorizing path `hops` (each a member and the PR it stood

@@ -534,7 +534,7 @@ async fn submit<B: BlobStore>(
     claim: &PrincipalGenesis,
     blobs: &WireBundle,
 ) -> Result<IngestResult, EngineError> {
-    engine.submit_commit(claim, None, blobs).await
+    super::submit_wire(engine, claim, None, blobs).await
 }
 
 /// Claim: a principal with no nonce is stored under its genesis PR (its PG:

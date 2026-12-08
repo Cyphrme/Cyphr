@@ -154,10 +154,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if self.is_asserted(principal_id, &resync.id, &signer).await? {
             return Ok(receipt(false, false));
         }
+        // The peer's line in its one stored form, each commit decoded as a
+        // commit by the core.
         let line = line
             .iter()
-            .map(canonical_bundle)
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|b| Ok(b.decode_commit()?.to_wire()))
+            .collect::<Result<Vec<_>, EngineError>>()?;
         let stored = self.stored_entries(principal_id, None).await?;
         let rivals = self.retained(principal_id).await?;
         let call = ResyncCall {

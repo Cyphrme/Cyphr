@@ -1243,7 +1243,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// sequence-0 manifests claim one id only the first is checked. The
     /// guarantee that a forged manifest cannot re-point a principal comes
     /// from the manifest keyspace plus the single writer
-    /// ([`COMMIT_MANIFEST_PREFIX`], [`canonical_coz`]), not from this
+    /// ([`COMMIT_MANIFEST_PREFIX`], [`cyphr::replay::StoredCoz::to_wire`]), not from this
     /// check.
     pub(super) async fn unbound_principals(
         &self,

@@ -11,6 +11,24 @@ pub(super) fn singles<B: AsRef<[u8]>>(blobs: &[B]) -> WireBundle {
     }
 }
 
+/// A wire bundle submitted as the kind it decodes to, as a push route does.
+pub(super) async fn submit_wire<B: BlobStore, I: Indexer + IndexerWrite>(
+    engine: &StorageEngine<B, I>,
+    id: &PrincipalGenesis,
+    genesis: Option<crate::Genesis>,
+    bundle: &WireBundle,
+) -> Result<IngestResult, EngineError> {
+    if bundle.is_empty() {
+        return Err(EngineError::InvalidInput("empty commit bundle".into()));
+    }
+    match bundle.decode()? {
+        cyphr::replay::Bundle::Commit(commit) => engine.submit_commit(id, genesis, &commit).await,
+        cyphr::replay::Bundle::Actions(actions) => {
+            engine.submit_actions(id, genesis, &actions).await
+        },
+    }
+}
+
 /// Build a test engine with memory backends.
 fn test_engine() -> StorageEngine<MemoryBlobStore, MemoryIndexer> {
     StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new())
@@ -294,9 +312,13 @@ async fn submit_commit_empty_rejected() {
     let genesis = make_genesis(genesis_keys);
 
     let principal_id = genesis_principal_id(&genesis).unwrap();
-    let result = engine
-        .submit_commit(&principal_id, Some(genesis), &WireBundle::default())
-        .await;
+    let result = submit_wire(
+        &engine,
+        &principal_id,
+        Some(genesis),
+        &WireBundle::default(),
+    )
+    .await;
     assert!(result.is_err(), "empty blob list should be rejected");
 }
 
@@ -336,8 +358,7 @@ async fn rebuild_from_scratch_drops_entries_no_manifest_backs() {
     )
     .await
     .unwrap();
-    engine
-        .submit_commit(&alice, None, &blobs)
+    submit_wire(&engine, &alice, None, &blobs)
         .await
         .expect("genesis commit");
 
@@ -419,9 +440,7 @@ async fn submit_commit_refuses_id_not_derived_from_genesis() {
     let bundle = build_bundle(&commits[0]);
     let engine = test_engine();
 
-    let refused = engine
-        .submit_commit(&wrong, Some(genesis.clone()), &bundle)
-        .await;
+    let refused = submit_wire(&engine, &wrong, Some(genesis.clone()), &bundle).await;
     assert!(
         matches!(refused, Err(EngineError::InvalidInput(_))),
         "an id not derived from the genesis must be refused as InvalidInput, got {refused:?}"
@@ -436,8 +455,7 @@ async fn submit_commit_refuses_id_not_derived_from_genesis() {
     );
 
     // Same commit, derived id: succeeds, so the refusal was about the id.
-    engine
-        .submit_commit(&derived, Some(genesis), &bundle)
+    submit_wire(&engine, &derived, Some(genesis), &bundle)
         .await
         .expect("the same commit under the genesis-derived id must be accepted");
     assert!(engine.get_tip(&derived).await.unwrap().is_some());
@@ -756,166 +774,6 @@ async fn rebuild_reports_a_second_record_of_the_canonical_commit_as_conflict() {
     );
 }
 
-fn pool_for_keys() -> test_fixtures::Pool {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).unwrap()
-}
-
-/// A signed-looking coz of `typ` by pool key `signer` naming pool key `who`
-/// by its `id`, with `sidecar` as an unsigned `key` member on the coz
-/// (absent when `None`). `canonical_bundle` never checks the signature, so
-/// a placeholder is enough.
-fn coz_naming(typ: &str, signer: &str, who: &str, sidecar: Option<serde_json::Value>) -> Vec<u8> {
-    let pool = pool_for_keys();
-    let s = pool.get(signer).unwrap();
-    let mut coz = serde_json::json!({
-        "pay": {"alg": s.alg, "id": pool.get(who).unwrap().compute_tmb_b64().unwrap(),
-                "now": 1, "tmb": s.compute_tmb_b64().unwrap(), "typ": typ},
-        "sig": "AAAA",
-    });
-    if let Some(k) = sidecar {
-        coz["key"] = k;
-    }
-    serde_json::to_vec(&coz).unwrap()
-}
-
-fn key_json_of(who: &str) -> serde_json::Value {
-    let pool = pool_for_keys();
-    let k = pool.get(who).unwrap();
-    serde_json::json!({"alg": k.alg, "pub": k.pub_key, "tmb": k.compute_tmb_b64().unwrap()})
-}
-
-/// A one-transaction bundle of `coz` whose `keys` are `keys` (JSON, read
-/// through the wire's own parse, so unsigned members a sender adds to an
-/// entry are exercised).
-fn bundle_with_keys(coz: Vec<u8>, keys: &[serde_json::Value]) -> WireBundle {
-    let mut bundle: WireBundle =
-        serde_json::from_value(serde_json::json!({ "keys": keys })).expect("keys parse");
-    bundle.txs = vec![vec![coz]];
-    bundle
-}
-
-/// Claim: of a pushed bundle's `keys` (SPEC 4.6.2), canonicalization keeps
-/// exactly the entries a key-introducing coz names, judged by the protocol
-/// predicate (the typ's authority-qualified suffix), never by substring,
-/// and no coz keeps a `key` member of its own. A `commit/create` introduces
-/// no key (a genesis is read only from its commit's `key/create`s, SPEC
-/// 5.1), and an application typ that merely contains `/commit/create` is an
-/// ordinary coz: neither keeps the entry its `id` names, and two bundles
-/// differing only in that entry, or in a `key` member on the coz, store as
-/// the same bundle. A unit test: the engine's action classifier is
-/// substring-based, so such a typ cannot be pushed end to end. Turns red if
-/// an entry is kept for either, or a coz keeps a `key` member.
-#[test]
-fn canonical_key_is_kept_only_on_a_key_introducing_coz() {
-    let kept = |typ: &str, who: &str| {
-        let pushed = bundle_with_keys(
-            coz_naming(typ, "alice", who, Some(key_json_of(who))),
-            &[key_json_of(who)],
-        );
-        let canonical = canonical_bundle(&pushed).expect("canonical");
-        let coz: serde_json::Value = serde_json::from_slice(&canonical.txs[0][0]).unwrap();
-        assert!(coz.get("key").is_none(), "{typ}: a coz kept a key member");
-        !canonical.keys.is_empty()
-    };
-    assert!(
-        !kept("cyphr.me/cyphr/commit/create", "bob"),
-        "a commit/create introduces no key, so keeps none"
-    );
-    assert!(
-        kept("cyphr.me/cyphr/key/create", "golden"),
-        "a key-introducing coz keeps the key it names"
-    );
-    assert!(
-        !kept("example.com/repo/commit/create", "bob"),
-        "an application typ is not a carrier"
-    );
-    let app = |who: &str| {
-        canonical_bundle(&bundle_with_keys(
-            coz_naming(
-                "example.com/repo/commit/create",
-                "alice",
-                "bob",
-                Some(key_json_of(who)),
-            ),
-            &[key_json_of(who)],
-        ))
-        .unwrap()
-    };
-    assert_eq!(
-        app("alice"),
-        app("golden"),
-        "two copies differing only in key material must be one bundle",
-    );
-}
-
-/// No regression file: tests must not write to the tree. 16 cases: the
-/// input space is a few unsigned-member shapes, and each case signs several
-/// bundles (256 cases cost ~160 s in a debug build).
-fn no_regression_file() -> proptest::prelude::ProptestConfig {
-    proptest::prelude::ProptestConfig {
-        cases: 16,
-        failure_persistence: None,
-        ..proptest::prelude::ProptestConfig::default()
-    }
-}
-
-proptest::proptest! {
-    #![proptest_config(no_regression_file())]
-    /// Property: whatever unsigned members a replayer or relayer attaches to
-    /// a bundle's `keys` entry (a `tag`, a `now`, any extra member, any
-    /// member order), `canonical_bundle` returns the same bundle, for every
-    /// coz kind that introduces the key (key/create, key/replace). For kinds
-    /// that introduce none (an action, key/delete, commit/create), the
-    /// output equals the output with no key at all. One czd, one blob, one
-    /// stored key. Turns red if any unsigned entry member, or a key for a
-    /// kind that introduces none, survives.
-    #[test]
-    fn canonical_coz_is_independent_of_the_unsigned_sidecar(
-        tag in proptest::option::of("[ -~]{0,12}"),
-        now in proptest::option::of(proptest::prelude::any::<i64>()),
-        extra in proptest::option::of("[a-z]{1,8}"),
-        reversed in proptest::prelude::any::<bool>(),
-    ) {
-        let vary = |base: serde_json::Value| {
-            let mut m = serde_json::Map::new();
-            let mut entries: Vec<(String, serde_json::Value)> =
-                base.as_object().unwrap().clone().into_iter().collect();
-            if let Some(t) = &tag { entries.push(("tag".into(), t.clone().into())); }
-            if let Some(n) = now { entries.push(("now".into(), n.into())); }
-            if let Some(x) = &extra { entries.push((format!("x-{x}"), x.clone().into())); }
-            if reversed { entries.reverse(); }
-            for (k, v) in entries { m.insert(k, v); }
-            serde_json::Value::Object(m)
-        };
-        // Kinds that keep the key: the key is the introduced one.
-        for (typ, signer, shown) in [
-            ("cyphr.me/cyphr/key/create", "alice", "golden"),
-            ("cyphr.me/cyphr/key/replace", "alice", "golden"),
-        ] {
-            let coz = || coz_naming(typ, signer, shown, None);
-            let plain =
-                canonical_bundle(&bundle_with_keys(coz(), &[key_json_of(shown)])).unwrap();
-            let varied =
-                canonical_bundle(&bundle_with_keys(coz(), &[vary(key_json_of(shown))])).unwrap();
-            proptest::prop_assert_eq!(&plain, &varied, "{} key entry changed the bundle", typ);
-            proptest::prop_assert_eq!(plain.keys.len(), 1);
-        }
-        // Kinds that keep no key.
-        for (typ, signer) in [
-            ("cyphr.me/action", "alice"),
-            ("cyphr.me/cyphr/key/delete", "alice"),
-            ("cyphr.me/cyphr/commit/create", "alice"),
-        ] {
-            let coz = || coz_naming(typ, signer, "bob", None);
-            let none = canonical_bundle(&bundle_with_keys(coz(), &[])).unwrap();
-            let foreign =
-                canonical_bundle(&bundle_with_keys(coz(), &[vary(key_json_of("bob"))])).unwrap();
-            proptest::prop_assert_eq!(&none, &foreign, "{} kept a foreign key", typ);
-        }
-    }
-}
 mod pgk;
 
 mod fork_state_from_the_fork_down {

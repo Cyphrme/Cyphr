@@ -25,7 +25,7 @@ pub(super) const COMMIT_MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v2"
 /// bytes followed by its JSON.
 ///
 /// This is the manifest keyspace inside the shared blob store. A wire blob
-/// can never carry it: [`canonical_coz`] re-serializes every submitted coz
+/// can never carry it: [`cyphr::replay::StoredCoz::to_wire`] re-serializes every submitted coz
 /// itself, so a stored wire blob is always a JSON object and begins with
 /// `{`, while the leading NUL here is not valid at the start of any JSON
 /// document. Separation therefore rests on the engine's own serializer,
