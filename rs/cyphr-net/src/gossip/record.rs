@@ -24,7 +24,7 @@ use crate::embedded::follow_kt;
 use crate::evidence::pg_names;
 use crate::extension::{ExtensionOffer, confirm_extension};
 use crate::patch::{ActionBundle, PatchEntry, Step, replay_order};
-use crate::peer::{EntryRefusal, PeerFailure, decode_entry, entry_failure};
+use crate::peer::{EntryRefusal, PeerFailure, decode_entry, defect_failure, entry_failure};
 
 /// Most patch entries one pull replays from one peer; the same bound
 /// [`PeerLimits`](crate::PeerLimits) defaults to.
@@ -700,10 +700,10 @@ impl Held {
         for step in replay_order(self.principal.commit_count(), entries, actions) {
             match step {
                 Step::Commit(index, entry) => {
-                    let commit = entry.bundle.as_ref().map_err(|defect| PeerFailure::Entry {
-                        index,
-                        defect: *defect,
-                    })?;
+                    let commit = entry
+                        .bundle
+                        .as_ref()
+                        .map_err(|defect| defect_failure(index, *defect))?;
                     replay_following(
                         &mut self.principal,
                         &Bundle::Commit(commit.decoded().clone()),

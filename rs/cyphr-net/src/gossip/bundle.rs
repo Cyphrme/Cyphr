@@ -30,7 +30,7 @@ pub async fn import_bundle(
             .enumerate()
             .map(|(sequence, b)| PatchEntry {
                 sequence: sequence as u64,
-                bundle: CommitWire::try_from(b.clone()).map_err(|_| EntryDefect::BadBlobEncoding),
+                bundle: CommitWire::try_from(b.clone()).map_err(|e| EntryDefect::of_wire(&e)),
             })
             .collect();
         let actions: Vec<ActionBundle> = chain

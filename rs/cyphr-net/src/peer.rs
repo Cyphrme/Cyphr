@@ -508,10 +508,10 @@ impl PeerChain {
         for step in replay_order(0, &patch.entries, &patch.actions) {
             decoded.push(match step {
                 Step::Commit(index, entry) => {
-                    let commit = entry.bundle.as_ref().map_err(|defect| PeerFailure::Entry {
-                        index,
-                        defect: *defect,
-                    })?;
+                    let commit = entry
+                        .bundle
+                        .as_ref()
+                        .map_err(|defect| defect_failure(index, *defect))?;
                     (index, true, Bundle::Commit(commit.decoded().clone()))
                 },
                 Step::Actions(a) => {
@@ -701,6 +701,18 @@ pub(crate) fn decode_entry(bundle: &WireBundle) -> Result<Bundle, EntryRefusal> 
         WireError::Rider => EntryRefusal::Malformed("a commit carries data actions"),
         _ => EntryRefusal::Malformed("malformed coz"),
     })
+}
+
+/// The failure a defective commit entry is, at chain position `index`: a
+/// shape refusal is the core's own error, as its replay gave it.
+pub(crate) fn defect_failure(index: usize, defect: EntryDefect) -> PeerFailure {
+    match defect.shape_error() {
+        Some(source) => PeerFailure::Replay {
+            commit: index,
+            source,
+        },
+        None => PeerFailure::Entry { index, defect },
+    }
 }
 
 /// The failure an entry's refusal is, at chain position `index`.
