@@ -341,7 +341,7 @@ impl<'a> Round<'a> {
     ) -> crate::Result<Self> {
         let keystore = super::common::open_backend(cli)?;
         let local = block_on(raw_chain(&store, identity))??;
-        let first = local.first().map(|c| &c.bundle).or(offered_first);
+        let first = local.first().map(|c| c.bundle.wire()).or(offered_first);
         let (anchor, anchor_value, anchor_source) =
             choose_anchor(&keystore, identity, anchor_given, first)?;
         Ok(Self {
@@ -712,7 +712,7 @@ struct Gathered {
     held_before: usize,
     report: PullReport,
     branches: Vec<CommitBundle>,
-    resyncs: Vec<(Vec<Value>, Vec<WireBundle>)>,
+    resyncs: Vec<(Vec<Value>, Vec<CommitBundle>)>,
     /// The embedded principals the pull located, each with its record.
     embedded: Vec<Record>,
 }
@@ -783,7 +783,7 @@ async fn pull_round(
     // one: the peers' are fetched and offered to the store with the peer's
     // chain as its principal signed it, which verifies each, and the
     // verdict below reads them.
-    let mut resyncs: Vec<(Vec<Value>, Vec<WireBundle>)> = Vec::new();
+    let mut resyncs: Vec<(Vec<Value>, Vec<CommitBundle>)> = Vec::new();
     for peer in peers {
         let Ok(pops) = fetch_resyncs(peer.connector, round.identity).await else {
             continue;
@@ -794,10 +794,10 @@ async fn pull_round(
         let Ok(patch) = peer_patch(peer, round.identity, None, &store, system_clock).await else {
             continue;
         };
-        let chain: Vec<WireBundle> = patch
+        let chain: Vec<CommitBundle> = patch
             .entries
             .into_iter()
-            .map_while(|e| e.bundle.ok().map(CommitWire::into_wire))
+            .map_while(|e| e.bundle.ok().map(|b| b.decoded().clone()))
             .collect();
         resyncs.push((pops, chain));
     }

@@ -658,7 +658,7 @@ async fn peer_resync_offer(
     state: &AppState,
     peer: &PinnedPeer<'_, HttpConnector>,
     principal_id: &PrincipalGenesis,
-) -> Option<(Vec<serde_json::Value>, Vec<cyphr::replay::WireBundle>)> {
+) -> Option<(Vec<serde_json::Value>, Vec<cyphr::replay::CommitBundle>)> {
     let pops = fresh_resyncs(state, &peer.peer.url, peer.connector, principal_id).await;
     if pops.is_empty() {
         return None;
@@ -671,10 +671,10 @@ async fn peer_resync_offer(
             return None;
         },
     };
-    let chain: Vec<cyphr::replay::WireBundle> = patch
+    let chain: Vec<cyphr::replay::CommitBundle> = patch
         .entries
         .iter()
-        .map_while(|e| e.bundle.as_ref().ok().map(|b| b.wire().clone()))
+        .map_while(|e| e.bundle.as_ref().ok().map(|b| b.decoded().clone()))
         .collect();
     Some((pops, chain))
 }
@@ -803,10 +803,10 @@ async fn apply_fetched(
     // Resync proofs: a fork the peer resolved by proof, which no commit
     // shows, resolves here before the tip is compared.
     let pops = fresh_resyncs(state, &peer.peer.url, peer.connector, principal_id).await;
-    let chain: Vec<cyphr::replay::WireBundle> = patch
+    let chain: Vec<cyphr::replay::CommitBundle> = patch
         .entries
         .iter()
-        .filter_map(|e| e.bundle.as_ref().ok().map(|b| b.wire().clone()))
+        .filter_map(|e| e.bundle.as_ref().ok().map(|b| b.decoded().clone()))
         .collect();
     let resyncs = [ResyncOffer {
         pops: &pops,

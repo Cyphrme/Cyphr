@@ -5,7 +5,7 @@
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use coz::Thumbprint;
-use cyphr::replay::WireBundle;
+use cyphr::replay::{CommitWire, WireBundle};
 use cyphr::{Key, PrincipalGenesis};
 use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
@@ -450,7 +450,7 @@ pub struct RawCommit {
     /// The commit id (tagged digest).
     pub commit_id: String,
     /// The commit's bundle, grouped by transaction.
-    pub bundle: WireBundle,
+    pub bundle: cyphr::replay::CommitWire,
 }
 
 /// A principal's stored history as raw wire bundles, oldest first. Empty
@@ -469,7 +469,7 @@ pub async fn raw_chain(
         .into_iter()
         .map(|entry| RawCommit {
             commit_id: entry.commit.commit_id,
-            bundle: entry.bundle.into_wire(),
+            bundle: entry.bundle,
         })
         .collect())
 }
@@ -584,13 +584,15 @@ pub async fn submit_history(
     engine: &CliStorageEngine,
     principal_id: &PrincipalGenesis,
     genesis: Option<Genesis>,
-    commits: &[WireBundle],
+    commits: &[CommitWire],
     actions: &[Vec<Vec<u8>>],
     from: usize,
 ) -> crate::Result<usize> {
     let mut applied = 0;
     for bundle in commits.iter().skip(from) {
-        submit_wire(engine, principal_id, genesis.clone(), bundle).await?;
+        engine
+            .submit_commit(principal_id, genesis.clone(), bundle.decoded())
+            .await?;
         applied += 1;
     }
     for blob in actions.iter().flatten() {

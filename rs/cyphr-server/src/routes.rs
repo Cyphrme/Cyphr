@@ -845,9 +845,15 @@ pub async fn resync(
         .map_err(|e| AppError::bad_request(e.to_string()))?;
     let envelope = serde_json::to_vec(&request.coz)
         .map_err(|_| AppError::internal("resync proof does not serialize"))?;
+    // The edge decodes the line once, each bundle as a commit.
+    let line = request
+        .line
+        .iter()
+        .map(|b| b.decode_commit().map_err(|e| AppError::engine(e.into())))
+        .collect::<Result<Vec<_>, _>>()?;
     let receipt = state
         .engine
-        .submit_resync(&request.principal_id, &proof, &envelope, &request.line)
+        .submit_resync(&request.principal_id, &proof, &envelope, &line)
         .await
         .map_err(AppError::engine)?;
     Ok((

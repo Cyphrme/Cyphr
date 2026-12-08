@@ -339,7 +339,10 @@ async fn offer_resync(fault: bool) -> (cyphr_storage::engine::PulledAnswers, Arc
             .await;
     }
     let pop = pop_over(&rig.golden, &l[1].pr_tagged().expect("pr"), NOW + 400);
-    let chain: Vec<_> = l.iter().map(last).collect();
+    let chain: Vec<_> = l
+        .iter()
+        .map(|p| last(p).decode_commit().expect("a commit"))
+        .collect();
     let offer = ResyncOffer {
         pops: std::slice::from_ref(&pop),
         chain: &chain,

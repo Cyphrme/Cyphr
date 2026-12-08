@@ -144,7 +144,7 @@ impl PeerError {
 #[derive(Debug, Default)]
 pub struct PeerHistory {
     /// One bundle per commit, oldest first.
-    pub commits: Vec<WireBundle>,
+    pub commits: Vec<cyphr::replay::CommitWire>,
     /// The blobs of each action-only bundle, as served.
     pub actions: Vec<Vec<Vec<u8>>>,
 }
@@ -288,7 +288,6 @@ impl Peer {
             .into_iter()
             .map(|e| {
                 e.bundle
-                    .map(cyphr::replay::CommitWire::into_wire)
                     .map_err(|defect| self.malformed(format!("entry {}: {defect:?}", e.sequence)))
             })
             .collect::<Result<_, _>>()?;

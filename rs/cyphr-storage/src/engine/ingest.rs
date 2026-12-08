@@ -149,7 +149,7 @@ pub struct ResyncOffer<'a> {
     pub pops: &'a [serde_json::Value],
     /// The peer's chain, from which the line up to each asserted tip is
     /// taken, starting at the first commit this engine does not hold.
-    pub chain: &'a [WireBundle],
+    pub chain: &'a [CommitBundle],
 }
 
 /// What one pull handed over for one principal, in the order the engine

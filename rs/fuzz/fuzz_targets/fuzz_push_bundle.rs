@@ -158,7 +158,10 @@ fuzz_target!(|data: &[u8]| {
             cyphr::PrincipalGenesis::from_digest(cyphr::state::HashAlg::Sha256, vec![0; 32])
                 .expect("a 32-byte digest is a SHA-256 width");
         let principal_id = match engine
-            .resolve_genesis(&fallback, std::slice::from_ref(&bundle))
+            .resolve_genesis(
+                &fallback,
+                &bundle.decode_commit().map(|c| vec![c]).unwrap_or_default(),
+            )
             .await
         {
             Ok(genesis) => genesis_principal_id(&genesis).unwrap_or(fallback),

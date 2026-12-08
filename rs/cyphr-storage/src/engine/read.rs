@@ -1311,7 +1311,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub async fn held_prefix(
         &self,
         principal_id: &PrincipalGenesis,
-        chain: &[WireBundle],
+        chain: &[CommitBundle],
     ) -> Result<usize, EngineError> {
         let Some(tip) = self.get_tip(principal_id).await? else {
             return Ok(0);
@@ -1320,7 +1320,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(0);
         };
         for (i, bundle) in chain.iter().enumerate() {
-            let Some(id) = bundle.decode().ok().and_then(|d| d.commit_id(alg)) else {
+            let Some(id) = bundle.commit_id(alg) else {
                 return Ok(i);
             };
             if !self.holds_commit(principal_id, &id.to_string()).await? {
@@ -1358,7 +1358,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub async fn resolve_genesis(
         &self,
         principal_id: &PrincipalGenesis,
-        submitted: &[WireBundle],
+        submitted: &[CommitBundle],
     ) -> Result<crate::Genesis, EngineError> {
         self.ensure_healed().await?;
 
@@ -1367,7 +1367,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             self.genesis_of_stored(&stored_id).await
         } else {
             // New principal — the caller's own first bundle is its first commit.
-            Self::genesis_from_bundle(submitted.first())
+            Self::genesis_from_bundle(submitted.first().map(CommitBundle::to_wire).as_ref())
         }
     }
 
