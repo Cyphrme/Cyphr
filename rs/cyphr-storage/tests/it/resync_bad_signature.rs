@@ -1,6 +1,6 @@
 //! A resync PoP whose signature does not verify under its claimed held
 //! key is refused wherever its tip lies, and stores nothing. Pin for the
-//! `cyphr::resync::verify_resync` call in `submit_resync`: with it removed
+//! `cyphr::resync::ParsedResync::verify` call in `submit_resync`: with it removed
 //! a held key's damaged PoP is accepted, because the early check verifies
 //! only a key the principal never held.
 

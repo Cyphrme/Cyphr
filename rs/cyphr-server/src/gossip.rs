@@ -632,7 +632,7 @@ pub(crate) async fn fresh_resyncs<C: Connector>(
     };
     // A proof is identified by its root and signer: another signer's proof
     // on a held root is a new proof.
-    let held: BTreeSet<(String, String)> = state
+    let held: BTreeSet<cyphr::fork::Asserted> = state
         .engine
         .resyncs(principal_id)
         .await
@@ -643,8 +643,12 @@ pub(crate) async fn fresh_resyncs<C: Connector>(
     served
         .into_iter()
         .filter(|coz| {
-            cyphr::resync::parse_resync(coz.get().as_bytes())
-                .is_ok_and(|proof| !held.contains(&(proof.id().to_string(), proof.tmb().to_b64())))
+            cyphr::resync::parse_resync(coz.get().as_bytes()).is_ok_and(|proof| {
+                !held.contains(&cyphr::fork::Asserted {
+                    pr: proof.id().clone(),
+                    signer: proof.tmb().clone(),
+                })
+            })
         })
         .collect()
 }

@@ -473,7 +473,10 @@ pub(super) async fn compare_chain<T: TipSource>(
             branches.extend(theirs.commits_from(at));
             let finding = ForkFinding {
                 height: at,
-                pre: mine.commits_from(at).first().and_then(|c| c.pre.clone()),
+                pre: mine
+                    .commits_from(at)
+                    .first()
+                    .and_then(|c| c.pre().map(ToString::to_string)),
                 commits: [ours, rival],
                 rival: bundle,
             };

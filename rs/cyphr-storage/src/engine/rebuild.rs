@@ -326,7 +326,7 @@ impl Scan {
                         .keep_resync(
                             &r.principal_id,
                             &ResyncRow {
-                                pr,
+                                pr: pr.clone(),
                                 signer: signer.clone(),
                                 record: hash,
                             },
@@ -337,7 +337,7 @@ impl Scan {
                         .asserted
                         .entry(r.principal_id)
                         .or_default()
-                        .push((r.tip, signer.to_b64()));
+                        .push(cyphr::fork::Asserted { pr, signer });
                 },
                 (Err(e), _) => self.verdict.quarantine(
                     hash,

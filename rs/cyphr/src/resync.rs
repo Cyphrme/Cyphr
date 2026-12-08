@@ -97,7 +97,10 @@ impl VerifiedResync {
     /// the signer.
     #[must_use]
     pub fn asserted(&self) -> crate::fork::Asserted {
-        (self.id.to_string(), self.tmb.to_b64())
+        crate::fork::Asserted {
+            pr: self.id.clone(),
+            signer: self.tmb.clone(),
+        }
     }
 }
 

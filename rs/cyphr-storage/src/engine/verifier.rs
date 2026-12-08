@@ -392,10 +392,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let pg = self.canonical_principal_id(pg).await?;
         let lock = self.named_lock(LockKey::Resync(pg.to_string(), proof.id().to_string()));
         let _one_record = lock.lock().await;
-        if self
-            .is_asserted(&pg, &proof.id().to_string(), &proof.tmb().to_b64())
-            .await?
-        {
+        if self.is_asserted(&pg, proof.id(), proof.tmb()).await? {
             return Ok(());
         }
         let bytes = super::resync::encode_resync_record(&pg, proof)?;

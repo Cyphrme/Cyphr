@@ -9,8 +9,22 @@
 //! The reference below is rule E written the plain way, over a generated
 //! tree of held commits; `cyphr::fork::assessment` must agree with it.
 
-use cyphr::fork::{Consensus, Held, assessment};
+use cyphr::fork::{Authorship, Consensus, Held, Parent, Via, assessment};
+use cyphr::state::TaggedDigest;
 use proptest::prelude::*;
+use test_fixtures::fork::{digest, held, reauthored, tmb};
+
+/// The spelling of the id a label stands for.
+fn name(label: &str) -> String {
+    digest(label).to_string()
+}
+
+/// Spellings in the order the fork rule lists them.
+fn listed(labels: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = labels.iter().map(|l| name(l)).collect();
+    out.sort();
+    out
+}
 
 /// A tree of held commits: nodes `0..roots` are genesis commits (position
 /// 0, no `pre`); node `roots + i`'s parent is `parents[i]`, always an
@@ -35,15 +49,15 @@ impl Tree {
 }
 
 fn held_of(i: usize, sequence: u64, parent: Option<usize>) -> Held {
-    Held {
+    held(
         sequence,
-        id: format!("c{i}"),
-        pre: parent.map(|p| format!("p{p}")),
-        pr: format!("p{i}"),
-        signed: vec![format!("k{i}")],
-        introduced: vec![],
-        via_embedded: false,
-    }
+        &format!("c{i}"),
+        parent.map(|p| format!("p{p}")).as_deref(),
+        &format!("p{i}"),
+        vec![tmb(&format!("k{i}"))],
+        vec![],
+        Via::Direct,
+    )
 }
 
 /// An arbitrary tree of one or two genesis commits and up to `max` more.
@@ -76,17 +90,17 @@ enum Verdict {
 /// are the genesis commits; the heads in Error are the leaves at or above
 /// the children of the contest the walk cannot pass.
 fn reference(held: &[Held]) -> Verdict {
-    let kids = |pr: Option<&str>| -> Vec<&Held> {
-        held.iter().filter(|c| c.pre.as_deref() == pr).collect()
+    let kids = |pr: Option<&TaggedDigest>| -> Vec<&Held> {
+        held.iter().filter(|c| c.pre() == pr).collect()
     };
-    let extended = |c: &Held| held.iter().any(|d| d.pre.as_deref() == Some(c.pr.as_str()));
+    let extended = |c: &Held| held.iter().any(|d| d.pre() == Some(c.pr()));
     let mut at: Option<&Held> = None;
     loop {
-        let children = kids(at.map(|a| a.pr.as_str()));
+        let children = kids(at.map(Held::pr));
         match children.len() {
             0 => {
                 return Verdict::Active {
-                    head: at.expect("a commit is held").id.clone(),
+                    head: at.expect("a commit is held").id().to_string(),
                 };
             },
             1 => at = Some(children[0]),
@@ -98,17 +112,17 @@ fn reference(held: &[Held]) -> Verdict {
                     let mut leaves = Vec::new();
                     let mut frontier = children.clone();
                     while let Some(c) = frontier.pop() {
-                        let below = kids(Some(c.pr.as_str()));
+                        let below = kids(Some(c.pr()));
                         if below.is_empty() {
-                            leaves.push(c.id.clone());
+                            leaves.push(c.id().to_string());
                         }
                         frontier.extend(below);
                     }
                     leaves.sort();
                     leaves.dedup();
                     return Verdict::Error {
-                        height: at.map_or(0, |a| a.sequence + 1),
-                        pre: at.map(|a| a.pr.clone()),
+                        height: at.map_or(0, |a| a.position() + 1),
+                        pre: at.map(|a| a.pr().to_string()),
                         heads: leaves,
                     };
                 }
@@ -153,12 +167,12 @@ fn is_error(held: &[Held]) -> bool {
 
 /// Add a commit numbered `i` over the held commit whose PR is `p{parent}`.
 fn push(v: &mut Vec<Held>, i: usize, parent: usize) {
-    let pre = format!("p{parent}");
+    let pre = digest(&format!("p{parent}"));
     let sequence = v
         .iter()
-        .find(|h| h.pr == pre)
+        .find(|h| *h.pr() == pre)
         .expect("parent held")
-        .sequence
+        .position()
         + 1;
     v.push(held_of(i, sequence, Some(parent)));
 }
@@ -209,8 +223,7 @@ proptest! {
     ) {
         let (held, l, r) = fork(common, left, right);
         prop_assert!(is_error(&held), "heights {left} vs {right}");
-        let mut tips = vec![format!("c{l}"), format!("c{r}")];
-        tips.sort();
+        let tips = listed(&[format!("c{l}"), format!("c{r}")]);
         prop_assert_eq!(assessment(&held, &[]).heads, tips, "both branch tips are heads");
     }
 
@@ -226,10 +239,10 @@ proptest! {
         let got = read(&v);
         match (left, right) {
             (0, 0) => prop_assert_eq!(got, Verdict::Error {
-                height: 0, pre: None, heads: vec!["c0".to_owned(), "c1".to_owned()],
+                height: 0, pre: None, heads: listed(&["c0".to_owned(), "c1".to_owned()]),
             }),
-            (_, 0) => prop_assert_eq!(got, Verdict::Active { head: format!("c{l}") }),
-            (0, _) => prop_assert_eq!(got, Verdict::Active { head: format!("c{r}") }),
+            (_, 0) => prop_assert_eq!(got, Verdict::Active { head: name(&format!("c{l}")) }),
+            (0, _) => prop_assert_eq!(got, Verdict::Active { head: name(&format!("c{r}")) }),
             _ => prop_assert!(matches!(got, Verdict::Error { height: 0, pre: None, .. }), "{got:?}"),
         }
     }
@@ -260,7 +273,7 @@ proptest! {
     #[test]
     fn one_extended_selects_and_the_other_extended_reopens(left in 2usize..6) {
         let (mut held, _, _) = fork(2, left, 1);
-        prop_assert_eq!(read(&held), Verdict::Active { head: format!("c{}", 1000 + left - 1) });
+        prop_assert_eq!(read(&held), Verdict::Active { head: name(&format!("c{}", 1000 + left - 1)) });
         extend(&mut held, 2000, 5000);
         prop_assert!(is_error(&held), "re-opened");
     }
@@ -272,7 +285,7 @@ proptest! {
         let (mut held, l, r) = fork(common, 1, 1);
         prop_assert!(is_error(&held));
         let new = extend(&mut held, if pick_left { l } else { r }, 5000);
-        prop_assert_eq!(read(&held), Verdict::Active { head: format!("c{new}") });
+        prop_assert_eq!(read(&held), Verdict::Active { head: name(&format!("c{new}")) });
     }
 
     /// Catches order dependence: the verdict is invariant under
@@ -319,22 +332,46 @@ proptest! {
         let (mut held, l, _) = fork(common, 1, 1);
         let tie = read(&held);
         prop_assert!(matches!(tie, Verdict::Error { .. }), "premise: an unextended tie");
-        let new: Vec<String> = (0..introduced).map(|i| format!("new{i}")).collect();
-        held.iter_mut().find(|h| h.id == format!("c{l}")).expect("child").introduced = new.clone();
+        let new: Vec<_> = (0..introduced).map(|i| tmb(&format!("new{i}"))).collect();
+        // The child, authored as one that introduced `new`; the extension,
+        // authored by `signers`.
+        let author = |held: &mut Vec<Held>, id: &str, signers: Vec<_>, introduced: Vec<_>| {
+            let at = held.iter().position(|h| *h.id() == digest(id)).expect("held");
+            held[at] = reauthored(&held[at], signers, introduced, Via::Direct);
+        };
+        let child = format!("c{l}");
+        author(&mut held, &child, vec![tmb("k")], new.clone());
 
         // Signed by one of the child's new keys, and any others.
         let ext = extend(&mut held, l, 5000);
-        let mut signed: Vec<String> = others.iter().map(|o| format!("old{o}")).collect();
+        let ext_id = format!("c{ext}");
+        let mut signed: Vec<_> = others.iter().map(|o| tmb(&format!("old{o}"))).collect();
         signed.push(new[tainted % introduced].clone());
-        held.iter_mut().find(|h| h.id == format!("c{ext}")).expect("ext").signed = signed;
+        author(&mut held, &ext_id, signed, vec![]);
         prop_assert_eq!(read(&held).pre_and_height(), tie.pre_and_height());
 
         // The same commit signed by keys the child did not introduce does.
-        let clean: Vec<String> = others.iter().map(|o| format!("old{o}")).collect();
-        held.iter_mut().find(|h| h.id == format!("c{ext}")).expect("ext").signed =
-            if clean.is_empty() { vec!["old0".to_owned()] } else { clean };
-        prop_assert_eq!(read(&held), Verdict::Active { head: format!("c{ext}") });
+        let clean: Vec<_> = others.iter().map(|o| tmb(&format!("old{o}"))).collect();
+        author(&mut held, &ext_id, if clean.is_empty() { vec![tmb("old0")] } else { clean }, vec![]);
+        prop_assert_eq!(read(&held), Verdict::Active { head: name(&ext_id) });
     }
+}
+
+fn held_with_pr(position: u64, id: &str, pre: Option<&str>, pr: &str) -> Held {
+    held(position, id, pre, pr, vec![tmb("k")], vec![], Via::Direct)
+}
+
+/// A commit over digests the test names by their spelling.
+fn commit_of(position: u64, id: &str, pre: Option<&str>, pr: &str) -> Held {
+    let digest = |s: &str| s.parse::<TaggedDigest>().expect("a labelled digest");
+    Held::new(
+        position,
+        digest(id),
+        pre.map_or(Parent::Genesis, |p| Parent::After(digest(p))),
+        digest(pr),
+        Authorship::from_parts(vec![tmb("k")], vec![], Via::Direct).expect("a signer"),
+    )
+    .expect("a commit")
 }
 
 /// Ids order by their canonical `ALG:b64ut` string, not by the digest
@@ -345,30 +382,32 @@ proptest! {
 /// reads. Catches an ordering by decoded bytes.
 #[test]
 fn ids_order_by_their_canonical_string_and_the_fork_point_serializes_unchanged() {
-    let (low, high) = ("SHA-256:0xx", "SHA-256:Axx");
+    let zeros = "A".repeat(42);
+    let (low, high) = (format!("SHA-256:0{zeros}"), format!("SHA-256:A{zeros}"));
+    let (shared, other) = (format!("SHA-256:B{zeros}"), format!("SHA-256:C{zeros}"));
 
     // Two held commits at position 0 sharing a PR: the smaller id is the
     // parent a child over that PR names.
-    let mut a = held_of(0, 0, None);
-    let mut b = held_of(1, 0, None);
-    (a.id, b.id) = (high.to_owned(), low.to_owned());
-    a.pr = "shared".to_owned();
-    b.pr = "shared".to_owned();
-    let mut child = held_of(2, 1, Some(0));
-    child.pre = Some("shared".to_owned());
-    let held = [a, b, child];
+    let held = [
+        commit_of(0, &high, None, &shared),
+        commit_of(0, &low, None, &shared),
+        commit_of(1, &other, Some(&shared), &other),
+    ];
     assert_eq!(
-        cyphr::fork::parent_of(&held, &held[2]).map(|h| h.id.as_str()),
-        Some(low)
+        cyphr::fork::parent_of(&held, &held[2]).map(|h| h.id().to_string()),
+        Some(low.clone())
     );
 
     // Two siblings over one `pre`: the contest and the heads list them by
     // string, and the fork point reads as it always has.
-    let mut x = held_of(0, 0, None);
-    let mut y = held_of(1, 0, None);
-    (x.id, y.id) = (high.to_owned(), low.to_owned());
-    let a = assessment(&[x, y], &[]);
-    assert_eq!(a.heads, [low, high]);
+    let a = assessment(
+        &[
+            commit_of(0, &high, None, &shared),
+            commit_of(0, &low, None, &other),
+        ],
+        &[],
+    );
+    assert_eq!(a.heads, [low.clone(), high.clone()]);
     assert_eq!(a.forks[0].commits, [low, high]);
     assert_eq!(
         serde_json::to_value(a.fork_point.expect("a tie is Error")).expect("serializes"),
@@ -382,13 +421,11 @@ fn ids_order_by_their_canonical_string_and_the_fork_point_serializes_unchanged()
 /// no extra rule. Catches a rule that reads the shared PR as one chain.
 #[test]
 fn a_shared_genesis_pr_is_both_extended() {
-    let mut a = held_of(0, 0, None);
-    let mut b = held_of(1, 0, None);
-    a.pr = "shared".to_owned();
-    b.pr = "shared".to_owned();
-    let mut c = held_of(2, 1, None);
-    c.pre = Some("shared".to_owned());
-    let held = [a, b, c];
+    let held = [
+        held_with_pr(0, "c0", None, "shared"),
+        held_with_pr(0, "c1", None, "shared"),
+        held_with_pr(1, "c2", Some("shared"), "p2"),
+    ];
     assert!(is_error(&held), "{:?}", assessment(&held, &[]));
     assert_eq!(
         assessment(&held, &[]).fork_point.map(|f| (f.height, f.pre)),

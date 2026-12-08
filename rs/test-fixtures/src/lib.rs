@@ -26,6 +26,7 @@
 pub mod built;
 pub mod bundle;
 pub mod error;
+pub mod fork;
 pub mod golden;
 pub mod intent;
 pub mod kit;

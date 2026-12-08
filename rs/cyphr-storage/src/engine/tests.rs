@@ -777,20 +777,22 @@ async fn rebuild_reports_a_second_record_of_the_canonical_commit_as_conflict() {
 mod pgk;
 
 mod fork_state_from_the_fork_down {
+    use cyphr::fork::{Authorship, Parent, Via};
     use proptest::prelude::*;
+    use test_fixtures::fork::{digest, tmb};
 
     use super::super::{Held, assessed_from, assessment};
 
-    fn commit(id: String, sequence: u64, pre: Option<String>) -> Held {
-        Held {
+    /// The commit `id` at `sequence` over `parent`; its PR is `pr-{id}`.
+    fn commit(id: String, sequence: u64, parent: Parent) -> Held {
+        Held::new(
             sequence,
-            pr: format!("pr-{id}"),
-            id,
-            introduced: Vec::new(),
-            via_embedded: false,
-            pre,
-            signed: vec!["signer".to_owned()],
-        }
+            digest(&id),
+            parent,
+            digest(&format!("pr-{id}")),
+            Authorship::from_parts(vec![tmb("signer")], vec![], Via::Direct).expect("a signer"),
+        )
+        .expect("a commit")
     }
 
     proptest! {
@@ -812,27 +814,29 @@ mod fork_state_from_the_fork_down {
         ) {
             let mut canonical = Vec::new();
             for sequence in 0..len {
-                let pre = sequence.checked_sub(1).map(|below| format!("pr-c{below}"));
-                canonical.push(commit(format!("c{sequence}"), sequence, pre));
+                let parent = sequence
+                    .checked_sub(1)
+                    .map_or(Parent::Genesis, |below| Parent::After(digest(&format!("pr-c{below}"))));
+                canonical.push(commit(format!("c{sequence}"), sequence, parent));
             }
             let mut retained: Vec<Held> = Vec::new();
             for (n, (pick, kind)) in rivals.into_iter().enumerate() {
                 let id = format!("r{n}");
                 retained.push(match kind {
-                    0 => commit(id, 0, None),
-                    1 => commit(id, pick as u64 % (len + 1), Some("pr-unheld".to_owned())),
+                    0 => commit(id, 0, Parent::Genesis),
+                    1 => commit(id, 1 + pick as u64 % len, Parent::After(digest("pr-unheld"))),
                     _ => {
                         let all: Vec<&Held> = canonical.iter().chain(&retained).collect();
                         let parent = all[pick % all.len()];
-                        commit(id, parent.sequence + 1, Some(parent.pr.clone()))
+                        commit(id, parent.position() + 1, Parent::After(parent.pr().clone()))
                     },
                 });
             }
-            let from = assessed_from(retained.iter().map(|r| r.sequence).min(), len - 1);
+            let from = assessed_from(retained.iter().map(Held::position).min(), len - 1);
             let whole: Vec<Held> = canonical.iter().chain(&retained).cloned().collect();
             let read: Vec<Held> = canonical
                 .iter()
-                .filter(|c| c.sequence >= from)
+                .filter(|c| c.position() >= from)
                 .chain(&retained)
                 .cloned()
                 .collect();

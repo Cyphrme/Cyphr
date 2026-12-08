@@ -1610,7 +1610,7 @@ pub fn via_embedded(
 /// verified cozies rather than from a bundle: what a holder with no bundle
 /// (a resumed record) asks.
 #[must_use]
-pub fn commit_via_embedded(
+pub(crate) fn commit_via_embedded(
     state: &PrincipalState,
     commit: &crate::commit::Commit,
     is_direct: impl Fn(&coz::Thumbprint) -> bool,

@@ -110,9 +110,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // principal's write lock is taken, so a refusal costs what the
         // sender's PoP costs and not what its line does.
         self.refuse_resync_early(principal_id, resync).await?;
-        let signer = resync.tmb().to_b64();
-        let tip_id = resync.id().to_string();
-        if self.is_asserted(principal_id, &tip_id, &signer).await? {
+        if self
+            .is_asserted(principal_id, resync.id(), resync.tmb())
+            .await?
+        {
             return Ok(receipt(false, false));
         }
 
@@ -122,7 +123,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // Held across the line work below: this signer's PoP for this tip
         // that landed while this one waited for the lock leaves nothing to
         // do.
-        if self.is_asserted(principal_id, &tip_id, &signer).await? {
+        if self
+            .is_asserted(principal_id, resync.id(), resync.tmb())
+            .await?
+        {
             return Ok(receipt(false, false));
         }
         // The peer's line in its one stored form.
@@ -320,7 +324,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let proof = match judge_pop(pop.clone(), &with_line, |_, _| SignerAt::Key(key.clone())) {
             Judged::Speaks(proof) => {
                 asserted.push(proof.asserted());
-                proof
+                *proof
             },
             Judged::Refuted => {
                 return Err(EngineError::Protocol(cyphr::Error::InvalidSignature));
@@ -451,7 +455,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .resyncs(principal_id)
             .await?
             .into_iter()
-            .map(|row| (row.pr.to_string(), row.signer.to_b64()))
+            .map(|row| cyphr::fork::Asserted {
+                pr: row.pr,
+                signer: row.signer,
+            })
             .collect())
     }
 
@@ -460,14 +467,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub(super) async fn is_asserted(
         &self,
         principal_id: &PrincipalGenesis,
-        pr: &str,
-        signer: &str,
+        pr: &TaggedDigest,
+        signer: &coz::Thumbprint,
     ) -> Result<bool, EngineError> {
         Ok(self
             .asserted(principal_id)
             .await?
             .iter()
-            .any(|(held, by)| held == pr && by == signer))
+            .any(|held| held.pr == *pr && held.signer == *signer))
     }
 
     /// The resync PoPs held for `principal_id`, one per asserted tip and signer, as

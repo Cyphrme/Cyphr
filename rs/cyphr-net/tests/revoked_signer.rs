@@ -31,7 +31,7 @@ fn roots(judged: &cyphr_net::Asserted) -> Vec<String> {
     judged
         .proofs
         .iter()
-        .map(|proof| proof.asserted().0)
+        .map(|proof| proof.asserted().pr.to_string())
         .collect()
 }
 

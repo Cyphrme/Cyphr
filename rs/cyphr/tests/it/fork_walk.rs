@@ -8,20 +8,13 @@
 //!   differ; `None` when one is a prefix of the other, equal slices included. Metamorphic:
 //!   symmetric, and unchanged by a common suffix.
 
-use cyphr::fork::{Held, first_divergence, parent_of};
+use cyphr::fork::{Held, Via, first_divergence, parent_of};
 use cyphr::state::{HashAlg, TaggedDigest};
 use proptest::prelude::*;
+use test_fixtures::fork::{digest, tmb};
 
 fn held(id: &str, sequence: u64, pre: Option<&str>, pr: &str) -> Held {
-    Held {
-        sequence,
-        id: id.to_string(),
-        pre: pre.map(str::to_string),
-        pr: pr.to_string(),
-        signed: vec![],
-        introduced: vec![],
-        via_embedded: false,
-    }
+    test_fixtures::fork::held(sequence, id, pre, pr, vec![tmb("k")], vec![], Via::Direct)
 }
 
 /// A chain of `n` commits, `c0` genesis, each over the previous, plus a
@@ -53,10 +46,10 @@ proptest! {
         let len = all.len();
         all.rotate_left(rot % len);
         for child in &all {
-            let want = all.iter().filter(|p| child.extends(p)).map(|p| p.id.as_str()).min();
-            prop_assert_eq!(parent_of(&all, child).map(|p| p.id.as_str()), want);
+            let want = all.iter().filter(|p| child.extends(p)).map(|p| p.id().to_string()).min();
+            prop_assert_eq!(parent_of(&all, child).map(|p| p.id().to_string()), want);
         }
-        let genesis = all.iter().find(|h| h.sequence == 0).expect("genesis");
+        let genesis = all.iter().find(|h| h.position() == 0).expect("genesis");
         prop_assert!(parent_of(&all, genesis).is_none());
     }
 
@@ -67,8 +60,8 @@ proptest! {
         reversed.reverse();
         for child in &all {
             prop_assert_eq!(
-                parent_of(&all, child).map(|p| &p.id),
-                parent_of(&reversed, child).map(|p| &p.id)
+                parent_of(&all, child).map(Held::id),
+                parent_of(&reversed, child).map(Held::id)
             );
         }
     }
@@ -79,16 +72,16 @@ proptest! {
 #[test]
 fn a_tie_goes_to_the_smallest_id() {
     let child = held("k", 5, Some("p"), "next");
-    let (a, b) = (held("a", 4, None, "p"), held("b", 4, None, "p"));
+    let (a, b) = (held("a", 4, Some("q"), "p"), held("b", 4, Some("q"), "p"));
     for held in [vec![a.clone(), b.clone()], vec![b, a]] {
-        assert_eq!(parent_of(&held, &child).map(|p| p.id.as_str()), Some("a"));
+        assert_eq!(parent_of(&held, &child).map(Held::id), Some(&digest("a")));
     }
 }
 
 #[test]
 fn a_child_whose_parent_is_not_held_has_none() {
     let child = held("k", 5, Some("missing"), "next");
-    assert!(parent_of(&[held("a", 4, None, "p")], &child).is_none());
+    assert!(parent_of(&[held("a", 4, Some("q"), "p")], &child).is_none());
 }
 
 fn ids(v: &[u8]) -> Vec<TaggedDigest> {

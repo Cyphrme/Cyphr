@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use coz::Thumbprint;
 use cyphr::eml::MemoryStorage;
-use cyphr::fork::{Held as HeldCommit, Judged, SignerAt};
+use cyphr::fork::{Authorship, Held as HeldCommit, Judged, Parent, SignerAt};
 use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{Bundle, BundleRef, Decoded, WireBundle, replay_held};
 use cyphr::revoke::Cutoff;
@@ -462,16 +462,15 @@ impl Record {
             principal
                 .commit_at(index)
                 .and_then(|c| c.pr().as_multihash().tagged_first().ok())
-                .map(|d| d.to_string())
         };
         // Where each root sits: on the chain, or on a replayed line (each
         // replayed once, over the chain below its fork), so a proof is
         // placed by lookup and a flood of them costs a lookup each.
-        let on_chain: HashMap<String, usize> = (0..held.principal.commit_count())
+        let on_chain: HashMap<TaggedDigest, usize> = (0..held.principal.commit_count())
             .filter_map(|i| Some((pr_at(&held.principal, i)?, i)))
             .collect();
         let mut replayed: Vec<Vec<PatchEntry>> = Vec::new();
-        let mut on_line: HashMap<String, (usize, usize)> = HashMap::new();
+        let mut on_line: HashMap<TaggedDigest, (usize, usize)> = HashMap::new();
         for line in lines {
             let Some(below) = held.entries.get(..line.height) else {
                 continue;
@@ -491,7 +490,7 @@ impl Record {
             }
         }
         // The state a line root is read in: the entries up to it, replayed.
-        let mut states: HashMap<String, Option<Held>> = HashMap::new();
+        let mut states: HashMap<TaggedDigest, Option<Held>> = HashMap::new();
         // Pairs already judged to speak or to be silent in this call: both
         // follow from the pair alone, so a repeat is not judged again.
         let mut settled: std::collections::HashSet<cyphr::fork::Asserted> = Default::default();
@@ -499,8 +498,11 @@ impl Record {
             let Ok(resync) = cyphr::resync::parse_resync(pop.get().as_bytes()) else {
                 continue;
             };
-            let root = resync.id().to_string();
-            let pair = (root.clone(), resync.tmb().to_b64());
+            let root = resync.id().clone();
+            let pair = cyphr::fork::Asserted {
+                pr: root.clone(),
+                signer: resync.tmb().clone(),
+            };
             if settled.contains(&pair) {
                 continue;
             }
@@ -510,7 +512,8 @@ impl Record {
             // the signer wrote on it, and one accepted earlier stands.
             let before = accepted.contains(&pair);
             if !before
-                && (self.dead.contains_key(&pair.1) || store.cutoff(resync.tmb()).await?.is_some())
+                && (self.dead.contains_key(&pair.signer.to_b64())
+                    || store.cutoff(resync.tmb()).await?.is_some())
             {
                 continue;
             }
@@ -537,7 +540,7 @@ impl Record {
                         .map_or(SignerAt::NotAKey, |key| SignerAt::Key(key.clone())),
                     None => SignerAt::Unplaced,
                 }
-            } else if known.iter().any(|h| h.pr == root) {
+            } else if known.iter().any(|h| *h.pr() == root) {
                 SignerAt::Unplaced
             } else {
                 SignerAt::NotHeld
@@ -553,7 +556,7 @@ impl Record {
                         accepted.push(pair.clone());
                     }
                     settled.insert(proof.asserted());
-                    out.proofs.push(proof);
+                    out.proofs.push(*proof);
                 },
                 Judged::Silent => {
                     settled.insert(pair);
@@ -762,44 +765,35 @@ impl Held {
             self.principal
                 .commit_at(index)
                 .and_then(|c| c.pr().as_multihash().tagged_first().ok())
-                .map(|d| d.to_string())
         };
+        let state = self.principal.state();
         let mut out = Vec::new();
-        let mut below: Option<String> = None;
+        let mut below: Option<TaggedDigest> = None;
         for index in from.saturating_sub(1)..self.principal.commit_count() {
             let pr = pr_of(index);
             if index >= from
-                && let (Some(id), Some(pr)) = (self.commit_id_at(index), pr.clone())
+                && let (Some(id), Some(pr), Some(commit)) = (
+                    self.commit_id_at(index)
+                        .and_then(|id| id.parse::<TaggedDigest>().ok()),
+                    pr.clone(),
+                    // Read from the commit the core holds, whatever the
+                    // bundle it came in: a resumed record has no bundle
+                    // below its state, and nothing a peer attaches to a
+                    // bundle is part of the commit.
+                    self.principal.commit_at(index),
+                )
             {
-                // Read from the commit the core holds, whatever the bundle
-                // it came in: a resumed record has no bundle below its
-                // state, and nothing a peer attaches to a bundle is part
-                // of the commit.
-                let commit = self.principal.commit_at(index);
-                let signed = commit.map_or_else(Vec::new, |c| {
-                    c.iter_all_cozies().map(|z| z.signer().to_b64()).collect()
-                });
-                let introduced = commit.map_or_else(Vec::new, |c| {
-                    c.iter_all_cozies()
-                        .filter_map(|z| z.new_key())
-                        .map(|k| k.tmb().to_b64())
-                        .collect()
-                });
-                let via_embedded = commit.is_some_and(|c| {
-                    let state = self.principal.state();
-                    let direct =
-                        |tmb: &coz::Thumbprint| cyphr::fork::key_before(state, index as u64, tmb);
-                    cyphr::replay::commit_via_embedded(state, c, direct)
-                });
-                out.push(HeldCommit {
-                    sequence: index as u64,
-                    id,
-                    pre: if index == 0 { None } else { below.clone() },
-                    pr,
-                    signed,
-                    introduced,
-                    via_embedded,
-                });
+                let parent = match (index, &below) {
+                    (0, _) | (_, None) => Parent::Genesis,
+                    (_, Some(pre)) => Parent::After(pre.clone()),
+                };
+                if let Ok(held) =
+                    Authorship::of_commit(commit, state, index as u64).and_then(|authorship| {
+                        HeldCommit::new(index as u64, id, parent, pr, authorship)
+                    })
+                {
+                    out.push(held);
+                }
             }
             below = pr;
         }

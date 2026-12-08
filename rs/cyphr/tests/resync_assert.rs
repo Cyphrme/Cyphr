@@ -7,30 +7,47 @@
 //! The reference below is that rule written the plain way over generated
 //! trees; `cyphr::fork::assessment` taking the asserted set must agree.
 
-use cyphr::fork::{Assessment, Consensus, Held, assessment};
+use cyphr::fork::{Asserted, Assessment, Consensus, Held, Via, assessment};
+use cyphr::state::TaggedDigest;
 use proptest::prelude::*;
+use test_fixtures::fork::{digest, held, tmb};
+
+/// The spelling of the id a label stands for.
+fn name(label: &str) -> String {
+    digest(label).to_string()
+}
+
+/// Spellings in the order the fork rule lists them.
+fn listed(labels: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = labels.iter().map(|l| name(l)).collect();
+    out.sort();
+    out
+}
 
 /// `assessment(held, asserted)` over the PRs of held commits that carry a
 /// valid held PoP.
 fn assess(held: &[Held], asserted: &[String]) -> Assessment {
     // Nothing here introduces a key, so every signer speaks.
-    let proofs: Vec<(String, String)> = asserted
+    let proofs: Vec<Asserted> = asserted
         .iter()
-        .map(|pr| (pr.clone(), "owner".to_owned()))
+        .map(|pr| Asserted {
+            pr: digest(pr),
+            signer: tmb("owner"),
+        })
         .collect();
     assessment(held, &proofs)
 }
 
 fn held_of(i: usize, sequence: u64, parent: Option<usize>) -> Held {
-    Held {
+    held(
         sequence,
-        id: format!("c{i}"),
-        pre: parent.map(|p| format!("p{p}")),
-        pr: format!("p{i}"),
-        signed: vec![format!("k{i}")],
-        introduced: vec![],
-        via_embedded: false,
-    }
+        &format!("c{i}"),
+        parent.map(|p| format!("p{p}")).as_deref(),
+        &format!("p{i}"),
+        vec![tmb(&format!("k{i}"))],
+        vec![],
+        Via::Direct,
+    )
 }
 
 /// Node `n >= roots` has an earlier node as parent.
@@ -98,31 +115,32 @@ fn reference(held: &[Held], asserted: &[String]) -> Verdict {
     let mut seen = std::collections::HashSet::new();
     let held: Vec<Held> = held
         .iter()
-        .filter(|h| seen.insert(h.id.clone()))
+        .filter(|h| seen.insert(h.id().clone()))
         .cloned()
         .collect();
     let held = held.as_slice();
-    let kids = |pr: Option<&str>| -> Vec<&Held> {
-        held.iter().filter(|c| c.pre.as_deref() == pr).collect()
+    let asserted: Vec<TaggedDigest> = asserted.iter().map(|l| digest(l)).collect();
+    let kids = |pr: Option<&TaggedDigest>| -> Vec<&Held> {
+        held.iter().filter(|c| c.pre() == pr).collect()
     };
-    let extended = |c: &Held| held.iter().any(|d| d.pre.as_deref() == Some(c.pr.as_str()));
+    let extended = |c: &Held| held.iter().any(|d| d.pre() == Some(c.pr()));
     let asserts_below = |c: &Held| {
         let mut frontier = vec![c];
         while let Some(n) = frontier.pop() {
-            if asserted.contains(&n.pr) {
+            if asserted.contains(n.pr()) {
                 return true;
             }
-            frontier.extend(kids(Some(n.pr.as_str())));
+            frontier.extend(kids(Some(n.pr())));
         }
         false
     };
     let mut at: Option<&Held> = None;
     loop {
-        let children = kids(at.map(|a| a.pr.as_str()));
+        let children = kids(at.map(Held::pr));
         match children.len() {
             0 => {
                 return Verdict::Active {
-                    head: at.expect("a commit is held").id.clone(),
+                    head: at.expect("a commit is held").id().to_string(),
                 };
             },
             1 => at = Some(children[0]),
@@ -138,17 +156,17 @@ fn reference(held: &[Held], asserted: &[String]) -> Verdict {
                         let mut leaves = Vec::new();
                         let mut frontier = children.clone();
                         while let Some(c) = frontier.pop() {
-                            let below = kids(Some(c.pr.as_str()));
+                            let below = kids(Some(c.pr()));
                             if below.is_empty() {
-                                leaves.push(c.id.clone());
+                                leaves.push(c.id().to_string());
                             }
                             frontier.extend(below);
                         }
                         leaves.sort();
                         leaves.dedup();
                         return Verdict::Error {
-                            height: at.map_or(0, |a| a.sequence + 1),
-                            pre: at.map(|a| a.pr.clone()),
+                            height: at.map_or(0, |a| a.position() + 1),
+                            pre: at.map(|a| a.pr().to_string()),
                             heads: leaves,
                         };
                     },
@@ -179,12 +197,12 @@ fn read(held: &[Held], asserted: &[String]) -> Verdict {
 }
 
 fn push(v: &mut Vec<Held>, i: usize, parent: usize) {
-    let pre = format!("p{parent}");
+    let pre = digest(&format!("p{parent}"));
     let sequence = v
         .iter()
-        .find(|h| h.pr == pre)
+        .find(|h| *h.pr() == pre)
         .expect("parent held")
-        .sequence
+        .position()
         + 1;
     v.push(held_of(i, sequence, Some(parent)));
 }
@@ -210,12 +228,10 @@ fn fork(common: usize, left: usize, right: usize) -> (Vec<Held>, usize, usize) {
 /// Error at the contest after `common` chain commits, the heads the two
 /// branch tips `l` and `r`.
 fn error_at(common: usize, l: usize, r: usize) -> Verdict {
-    let mut heads = vec![format!("c{l}"), format!("c{r}")];
-    heads.sort();
     Verdict::Error {
         height: common as u64,
-        pre: Some(pr(common - 1)),
-        heads,
+        pre: Some(name(&pr(common - 1))),
+        heads: listed(&[format!("c{l}"), format!("c{r}")]),
     }
 }
 
@@ -264,14 +280,14 @@ proptest! {
         let (own, base, other) = if pick_left { (1000, l, r) } else { (2000, r, l) };
         let asserted = vec![pr(own + at % if pick_left { left } else { right })];
         let tip = if pick_left { l } else { r };
-        prop_assert_eq!(read(&held, &asserted), Verdict::Active { head: format!("c{tip}") });
+        prop_assert_eq!(read(&held, &asserted), Verdict::Active { head: name(&format!("c{tip}")) });
         let mut cur = other;
         for k in 0..more {
             push(&mut held, 5000 + k, cur);
             cur = 5000 + k;
             prop_assert_eq!(
                 read(&held, &asserted),
-                Verdict::Active { head: format!("c{base}") },
+                Verdict::Active { head: name(&format!("c{base}")) },
                 "after {} commits under the other branch", k + 1
             );
         }

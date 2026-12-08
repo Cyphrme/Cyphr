@@ -426,7 +426,7 @@ impl<S: VerifierStore> RelyingParty<S> {
                 self.keep_line(line);
             }
             let reloaded: std::collections::BTreeSet<String> =
-                kept.branches.iter().map(|h| h.id.clone()).collect();
+                kept.branches.iter().map(|h| h.id().to_string()).collect();
             let found: Vec<cyphr::fork::Held> = kept
                 .branches
                 .into_iter()
@@ -441,7 +441,7 @@ impl<S: VerifierStore> RelyingParty<S> {
             if report
                 .branches
                 .iter()
-                .any(|h| !items.iter().any(|(id, _)| *id == h.id))
+                .any(|h| !items.iter().any(|(id, _)| *id == h.id().to_string()))
             {
                 let later =
                     crate::gossip::branch_bundles(&self.record, &report, peers, &self.pins).await;
@@ -550,21 +550,26 @@ impl<S: VerifierStore> RelyingParty<S> {
         ),
         crate::gossip::PinError,
     > {
-        let Some(lowest) = self.branches.values().map(|h| h.sequence).min() else {
+        let Some(lowest) = self.branches.values().map(|h| h.position()).min() else {
             return Ok((Vec::new(), Vec::new()));
         };
         let from = usize::try_from(lowest).unwrap_or(usize::MAX);
-        let bearing: std::collections::BTreeSet<String> = self
+        let bearing: std::collections::BTreeSet<cyphr::state::TaggedDigest> = self
             .branches
             .values()
-            .map(|h| h.pr.clone())
-            .chain(self.record.commits_from(from).into_iter().map(|c| c.pr))
+            .map(|h| h.pr().clone())
+            .chain(
+                self.record
+                    .commits_from(from)
+                    .into_iter()
+                    .map(|c| c.pr().clone()),
+            )
             .collect();
         let mut dropped = false;
         let mut speaking = Vec::new();
         for proof in judged.proofs {
             let pair = proof.asserted();
-            if !bearing.contains(&pair.0) {
+            if !bearing.contains(&pair.pr) {
                 continue;
             }
             if self
@@ -674,7 +679,7 @@ impl<S: VerifierStore> RelyingParty<S> {
             .branches
             .values()
             .chain(found)
-            .map(|h| h.sequence)
+            .map(cyphr::fork::Held::position)
             .min();
         let Some(last) = self
             .record
@@ -695,30 +700,30 @@ impl<S: VerifierStore> RelyingParty<S> {
     /// `chain` is the record's commits from the window's start.
     fn keep_branches(&mut self, found: &[cyphr::fork::Held], chain: &[cyphr::fork::Held]) {
         for held in found {
-            if self.branches.contains_key(&held.id) {
+            if self.branches.contains_key(&held.id().to_string()) {
                 continue;
             }
             if !self.has_slot(held) {
                 let passed = self.passed(chain, Some(held));
                 self.branches.retain(|id, _| !passed.contains(id));
                 if !self.has_slot(held) {
-                    if !passed.contains(&held.id) {
+                    if !passed.contains(&held.id().to_string()) {
                         self.overflowed = true;
                     }
                     continue;
                 }
             }
-            self.branches.insert(held.id.clone(), held.clone());
+            self.branches.insert(held.id().to_string(), held.clone());
         }
     }
 
     fn has_slot(&self, held: &cyphr::fork::Held) -> bool {
-        let signer = held.signed.last();
+        let signer = held.authorship().signers().last();
         self.branches.len() < BRANCH_COMMIT_LIMIT
             && self
                 .branches
                 .values()
-                .filter(|h| h.signed.last() == signer)
+                .filter(|h| h.authorship().signers().last() == signer)
                 .count()
                 < BRANCH_COMMITS_PER_KEY
     }
@@ -748,8 +753,8 @@ impl<S: VerifierStore> RelyingParty<S> {
         self.branches
             .values()
             .chain(extra)
-            .filter(|h| abandoned.contains(h.id.as_str()))
-            .map(|h| h.id.clone())
+            .filter(|h| abandoned.contains(h.id().to_string().as_str()))
+            .map(|h| h.id().to_string())
             .collect()
     }
 
@@ -968,7 +973,7 @@ impl<S: VerifierStore> RelyingParty<S> {
     /// the chain from one position below the lowest rival, which holds the
     /// same fork state as the whole chain.
     fn fork_refusal(&self) -> Option<Refusal> {
-        let Some(lowest) = self.branches.values().map(|h| h.sequence).min() else {
+        let Some(lowest) = self.branches.values().map(|h| h.position()).min() else {
             return (self.overflowed || self.unproved).then_some(Refusal::Forked);
         };
         let last = (self.record.tip()?.commits as u64).saturating_sub(1);
@@ -994,7 +999,14 @@ impl<S: VerifierStore> RelyingParty<S> {
             .forks
             .iter()
             .filter_map(|c| Some((c.sequence, c.kept.as_ref()?)))
-            .any(|(at, kept)| chain.iter().find(|c| c.sequence == at).map(|c| &c.id) != Some(kept))
+            .any(|(at, kept)| {
+                chain
+                    .iter()
+                    .find(|c| c.position() == at)
+                    .map(|c| c.id().to_string())
+                    .as_ref()
+                    != Some(kept)
+            })
             .then_some(Refusal::LostBranch)
     }
 
@@ -1059,7 +1071,10 @@ fn split_stored(stored: Vec<Vec<u8>>) -> (Vec<Vec<u8>>, Vec<Box<serde_json::valu
 /// The `(root, signer)` a served proof is identified by.
 fn identity_of(pop: &serde_json::value::RawValue) -> Option<cyphr::fork::Asserted> {
     let proof = cyphr::resync::parse_resync(pop.get().as_bytes()).ok()?;
-    Some((proof.id().to_string(), proof.tmb().to_b64()))
+    Some(cyphr::fork::Asserted {
+        pr: proof.id().clone(),
+        signer: proof.tmb().clone(),
+    })
 }
 
 /// The unplaced proofs that still decide something: one is settled once a
@@ -1074,10 +1089,10 @@ fn undecided(
     unplaced
         .into_iter()
         .filter(|pop| {
-            identity_of(pop).is_none_or(|(root, _)| {
+            identity_of(pop).is_none_or(|identity| {
                 !asserted
                     .iter()
-                    .any(|(pr, by)| *pr == root && cyphr::fork::pop_speaks(held, pr, by))
+                    .any(|a| a.pr == identity.pr && cyphr::fork::pop_speaks(held, a))
             })
         })
         .collect()
@@ -1099,6 +1114,9 @@ fn answered_urls(report: &PullReport) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use cyphr::fork::Via;
+    use test_fixtures::fork::{self, digest, tmb};
+
     use super::*;
     use crate::gossip::PinError;
 
@@ -1208,15 +1226,20 @@ mod tests {
     }
 
     fn held(n: usize, signer: &str) -> cyphr::fork::Held {
-        cyphr::fork::Held {
-            sequence: 2,
-            id: format!("commit-{n}"),
-            pre: Some("pre".to_owned()),
-            pr: format!("pr-{n}"),
-            signed: vec![signer.to_owned()],
-            introduced: vec![],
-            via_embedded: false,
-        }
+        fork::held(
+            2,
+            &format!("commit-{n}"),
+            Some("pre"),
+            &format!("pr-{n}"),
+            vec![tmb(signer)],
+            vec![],
+            Via::Direct,
+        )
+    }
+
+    /// The key a kept commit is stored under.
+    fn kept_id(label: &str) -> String {
+        digest(label).to_string()
     }
 
     /// A key holder can sign endless rivals at one position. The relying
@@ -1233,7 +1256,10 @@ mod tests {
             .collect();
         rp.keep_branches(&flood, &[]);
         assert_eq!(rp.branches.len(), BRANCH_COMMIT_LIMIT);
-        assert!(rp.branches.contains_key("commit-0"), "the first is kept");
+        assert!(
+            rp.branches.contains_key(&kept_id("commit-0")),
+            "the first is kept"
+        );
         assert_eq!(rp.refusal_over(Vec::new()), Some(Refusal::Forked));
         rp.keep_branches(&flood[..1], &[]);
         assert_eq!(
@@ -1254,7 +1280,7 @@ mod tests {
         rp.keep_branches(&flood, &[]);
         assert_eq!(rp.branches.len(), BRANCH_COMMITS_PER_KEY);
         rp.keep_branches(&[held(99, "owner")], &[]);
-        assert!(rp.branches.contains_key("commit-99"));
+        assert!(rp.branches.contains_key(&kept_id("commit-99")));
     }
 
     /// A tie at the tip is a live fork whatever else is kept. One key's
@@ -1267,24 +1293,28 @@ mod tests {
     #[test]
     fn a_full_budget_does_not_hide_a_live_fork() {
         let top = BRANCH_COMMIT_LIMIT as u64 + 2;
-        let at = |i: u64| cyphr::fork::Held {
-            sequence: i,
-            id: format!("c{i}"),
-            pre: i.checked_sub(1).map(|j| format!("p{j}")),
-            pr: format!("p{i}"),
-            signed: vec!["owner".to_owned()],
-            introduced: vec![],
-            via_embedded: false,
+        let at = |i: u64| {
+            fork::held(
+                i,
+                &format!("c{i}"),
+                i.checked_sub(1).map(|j| format!("p{j}")).as_deref(),
+                &format!("p{i}"),
+                vec![tmb("owner")],
+                vec![],
+                Via::Direct,
+            )
         };
         let chain: Vec<_> = (0..=top).map(at).collect();
-        let old_rival = |i: u64| cyphr::fork::Held {
-            sequence: i,
-            id: format!("a{i}"),
-            pre: i.checked_sub(1).map(|j| format!("p{j}")),
-            pr: format!("q{i}"),
-            signed: vec![format!("thief-{i}")],
-            introduced: vec![],
-            via_embedded: false,
+        let old_rival = |i: u64| {
+            fork::held(
+                i,
+                &format!("a{i}"),
+                i.checked_sub(1).map(|j| format!("p{j}")).as_deref(),
+                &format!("q{i}"),
+                vec![tmb(&format!("thief-{i}"))],
+                vec![],
+                Via::Direct,
+            )
         };
         let mut rp = relying_party();
         let old: Vec<_> = (1..=BRANCH_COMMIT_LIMIT as u64).map(old_rival).collect();
@@ -1292,15 +1322,15 @@ mod tests {
         assert_eq!(rp.refusal_over(chain.clone()), None, "resolved long ago");
 
         rp.keep_branches(
-            &[cyphr::fork::Held {
-                sequence: top,
-                id: "b".to_owned(),
-                pre: Some(format!("p{}", top - 1)),
-                pr: "qb".to_owned(),
-                signed: vec!["second".to_owned()],
-                introduced: vec![],
-                via_embedded: false,
-            }],
+            &[fork::held(
+                top,
+                "b",
+                Some(&format!("p{}", top - 1)),
+                "qb",
+                vec![tmb("second")],
+                vec![],
+                Via::Direct,
+            )],
             &chain,
         );
         assert!(!rp.overflowed, "the resolved rivals made room");
@@ -1313,26 +1343,24 @@ mod tests {
     /// any kept proof on the root settles it, as `unverified` once did.
     #[test]
     fn a_silent_signer_does_not_settle_an_unplaced_proof() {
-        let root = |i: u8| {
-            cyphr::state::TaggedDigest::new(cyphr::HashAlg::Sha256, vec![i; 32])
-                .expect("a SHA-256 digest")
-                .to_string()
-        };
-        let commit = |i: u8, sequence, pre: Option<&str>, introduced: &[&str]| cyphr::fork::Held {
-            sequence,
-            id: format!("c{i}"),
-            pre: pre.map(str::to_owned),
-            pr: root(i),
-            signed: vec![format!("k{i}")],
-            introduced: introduced.iter().map(|k| (*k).to_owned()).collect(),
-            via_embedded: false,
+        let root = |i: u8| digest(&format!("p{i}")).to_string();
+        let commit = |i: u8, sequence, pre: Option<u8>, introduced: &[&str]| {
+            fork::held(
+                sequence,
+                &format!("c{i}"),
+                pre.map(|p| format!("p{p}")).as_deref(),
+                &format!("p{i}"),
+                vec![tmb(&format!("k{i}"))],
+                introduced.iter().map(|k| tmb(k)).collect(),
+                Via::Direct,
+            )
         };
         // Two rivals over p0; the first introduced `late`, a key the
         // fork point does not hold.
         let held = [
             commit(0, 0, None, &[]),
-            commit(1, 1, Some(&root(0)), &["late"]),
-            commit(2, 1, Some(&root(0)), &[]),
+            commit(1, 1, Some(0), &["late"]),
+            commit(2, 1, Some(0), &[]),
         ];
         let unplaced = vec![
             serde_json::value::to_raw_value(&serde_json::json!({
@@ -1344,11 +1372,18 @@ mod tests {
             }))
             .expect("a raw proof"),
         ];
-        let silent: std::collections::BTreeSet<_> = [(root(1), "late".to_owned())].into();
+        let asserted = |signer: &str| -> std::collections::BTreeSet<_> {
+            [cyphr::fork::Asserted {
+                pr: digest("p1"),
+                signer: tmb(signer),
+            }]
+            .into()
+        };
+        let silent = asserted("late");
         let open = undecided(unplaced.clone(), &silent, &held);
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].get(), unplaced[0].get());
-        let speaks: std::collections::BTreeSet<_> = [(root(1), "genesis".to_owned())].into();
+        let speaks = asserted("genesis");
         assert!(undecided(unplaced, &speaks, &held).is_empty());
     }
 }

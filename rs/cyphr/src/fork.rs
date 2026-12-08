@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use coz::Thumbprint;
+
 use crate::state::TaggedDigest;
 
 /// A principal's consensus state (SPEC 15.5), as far as forks decide it.
@@ -74,16 +76,16 @@ pub struct Contest {
 /// The keys `commit` adds to the key set of the fork point beneath it.
 /// A genesis commit has no such point: the keys it introduces are the
 /// principal's own, so two genesis commits contest as any others do.
-fn added_after_fork(commit: &Held) -> &[String] {
-    if commit.sequence == 0 {
+fn added_after_fork(commit: &Held) -> &[Thumbprint] {
+    if commit.position == 0 {
         &[]
     } else {
-        &commit.introduced
+        &commit.authorship.introduced
     }
 }
 
 /// Whether a proof of possession by `signer` for the commit with Principal
-/// Root `asserted_pr` can select a branch at any contest it passes: no held
+/// Root `asserted.pr` can select a branch at any contest it passes: no held
 /// commit on the asserted line, from the lowest contest's child up to the
 /// asserted commit, introduces `signer` (Rule F). A line that passes no
 /// contest, or names no held commit, has nothing to select, and speaks.
@@ -93,20 +95,21 @@ fn added_after_fork(commit: &Held) -> &[String] {
 /// before it is kept: further held commits only add contests, so it never
 /// speaks later.
 #[must_use]
-pub fn pop_speaks(held: &[Held], asserted_pr: &str, signer: &str) -> bool {
-    let mut count: HashMap<(u64, Option<&str>), HashSet<&str>> = HashMap::new();
+pub fn pop_speaks(held: &[Held], asserted: &Asserted) -> bool {
+    let mut count: HashMap<(u64, Option<&TaggedDigest>), HashSet<&TaggedDigest>> = HashMap::new();
     for h in held {
-        count.entry(h.slot()).or_default().insert(h.id.as_str());
+        count.entry(h.slot()).or_default().insert(&h.id);
     }
-    let by_pr: HashMap<(u64, &str), &Held> = held.iter().map(|h| (h.pr_slot(), h)).collect();
-    held.iter().filter(|h| h.pr == asserted_pr).all(|asserted| {
-        let mut line: HashSet<&str> = HashSet::new();
+    let by_pr: HashMap<(u64, &TaggedDigest), &Held> =
+        held.iter().map(|h| (h.pr_slot(), h)).collect();
+    held.iter().filter(|h| h.pr == asserted.pr).all(|at| {
+        let mut line: Vec<&Thumbprint> = Vec::new();
         let mut at_lowest_contest = true;
-        let mut cur = Some(asserted);
+        let mut cur = Some(at);
         while let Some(c) = cur {
-            line.extend(added_after_fork(c).iter().map(String::as_str));
+            line.extend(added_after_fork(c));
             if count.get(&c.slot()).is_some_and(|ids| ids.len() > 1) {
-                at_lowest_contest = !line.contains(signer);
+                at_lowest_contest = !line.contains(&&asserted.signer);
             }
             cur = c.parent_slot().and_then(|slot| by_pr.get(&slot).copied());
         }
@@ -134,7 +137,7 @@ pub enum SignerAt {
 pub enum Judged {
     /// Verified, and it can select a branch ([`pop_speaks`]): keep it,
     /// identified by its `(root, signer)`.
-    Speaks(crate::resync::VerifiedResync),
+    Speaks(Box<crate::resync::VerifiedResync>),
     /// Verified, or naming nothing held, and it can select nothing. It
     /// never speaks later, since more held commits only add contests: drop
     /// it.
@@ -173,11 +176,157 @@ pub fn judge_pop(
     let Ok(verified) = pop.verify(&key) else {
         return Judged::Refuted;
     };
-    let (root, signer) = verified.asserted();
-    if pop_speaks(held, &root, &signer) {
-        Judged::Speaks(verified)
+    if pop_speaks(held, &verified.asserted()) {
+        Judged::Speaks(Box::new(verified))
     } else {
         Judged::Silent
+    }
+}
+
+/// Why a fork-rule input was refused: a value no commit can have.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ForkInputError {
+    /// A commit has at least one signer: the closing `commit/create` is
+    /// signed.
+    #[error("a commit has no signer")]
+    NoSigners,
+    /// Only position 0 has no parent commit.
+    #[error("a commit at position {position} has no parent")]
+    GenesisAbovePositionZero {
+        /// The commit's position.
+        position: u64,
+    },
+    /// Position 0 has no parent commit.
+    #[error("a commit at position 0 has a parent")]
+    ParentAtPositionZero,
+}
+
+/// The commit a commit sits on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Parent {
+    /// No commit: position 0.
+    Genesis,
+    /// The Principal Root the commit was verified against.
+    After(TaggedDigest),
+}
+
+/// How the signers of a commit were authorized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Via {
+    /// By the principal's own keys.
+    Direct,
+    /// Through an embedded principal. Such a commit never extends a branch
+    /// at a fork: an embedded principal's key is no key of the fork point,
+    /// and which member signed is not read here (fail closed).
+    Embedded,
+}
+
+/// Who signed a commit and how: what the fork rule reads of a commit's
+/// cozies. Built from the commit itself ([`Self::of_bundle`],
+/// [`Self::of_commit`]); [`Self::from_parts`] reads what a holder stored of
+/// one and refuses what no commit has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Authorship {
+    signers: Vec<Thumbprint>,
+    introduced: Vec<Thumbprint>,
+    via: Via,
+}
+
+impl Authorship {
+    /// An authorship read back from a holder's stored fields.
+    ///
+    /// # Errors
+    ///
+    /// [`ForkInputError::NoSigners`] for no signers.
+    pub fn from_parts(
+        signers: Vec<Thumbprint>,
+        introduced: Vec<Thumbprint>,
+        via: Via,
+    ) -> Result<Self, ForkInputError> {
+        if signers.is_empty() {
+            return Err(ForkInputError::NoSigners);
+        }
+        Ok(Self {
+            signers,
+            introduced,
+            via,
+        })
+    }
+
+    /// The authorship of the commit `bundle` forms, judged against
+    /// `pre_state`, the state the commit was verified against. `direct`
+    /// answers whether a key is one of the principal's own in that state
+    /// ([`crate::replay::via_embedded`] is the one rule of `via`).
+    ///
+    /// # Errors
+    ///
+    /// [`ForkInputError::NoSigners`] for a bundle with no coz.
+    pub fn of_bundle(
+        bundle: &crate::replay::CommitBundle,
+        pre_state: &crate::PrincipalState,
+        direct: impl Fn(&Thumbprint) -> bool,
+    ) -> Result<Self, ForkInputError> {
+        let signers = bundle.cozies().map(|c| c.header().tmb.clone()).collect();
+        let introduced = bundle.introduced_keys().map(|k| k.tmb().clone()).collect();
+        let via = if crate::replay::via_embedded(pre_state, bundle, direct) {
+            Via::Embedded
+        } else {
+            Via::Direct
+        };
+        Self::from_parts(signers, introduced, via)
+    }
+
+    /// The authorship of a commit a principal holds, read from its verified
+    /// cozies rather than a bundle: what a holder with no bundle (a resumed
+    /// record) asks. `position` is the commit's, the one `direct` is read
+    /// at ([`key_before`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ForkInputError::NoSigners`] for a commit with no coz.
+    pub fn of_commit(
+        commit: &crate::commit::Commit,
+        pre_state: &crate::PrincipalState,
+        position: u64,
+    ) -> Result<Self, ForkInputError> {
+        let signers = commit
+            .iter_all_cozies()
+            .map(|c| c.signer().clone())
+            .collect();
+        let introduced = commit
+            .iter_all_cozies()
+            .filter_map(|c| c.new_key())
+            .map(|k| k.tmb().clone())
+            .collect();
+        let direct = |tmb: &Thumbprint| key_before(pre_state, position, tmb);
+        let via = if crate::replay::commit_via_embedded(pre_state, commit, direct) {
+            Via::Embedded
+        } else {
+            Via::Direct
+        };
+        Self::from_parts(signers, introduced, via)
+    }
+
+    /// The thumbprints that signed the commit's cozies, in coz order: who
+    /// settled a fork ([`Contest::by`]). Never empty.
+    #[must_use]
+    pub fn signers(&self) -> &[Thumbprint] {
+        &self.signers
+    }
+
+    /// The keys the commit's own transactions introduce: what
+    /// [`assessment`] reads to tell a key active at a fork point from one
+    /// added after it (Rule F).
+    #[must_use]
+    pub fn introduced(&self) -> &[Thumbprint] {
+        &self.introduced
+    }
+
+    /// How the signers were authorized.
+    #[must_use]
+    pub fn via(&self) -> Via {
+        self.via
     }
 }
 
@@ -186,58 +335,139 @@ pub fn judge_pop(
 /// stored.
 #[derive(Debug, Clone)]
 pub struct Held {
-    /// The commit's position.
-    pub sequence: u64,
-    /// The commit id.
-    pub id: String,
-    /// The Principal Root the commit was verified against; `None` at
-    /// sequence 0.
-    pub pre: Option<String>,
-    /// The commit's own Principal Root.
-    pub pr: String,
-    /// The thumbprints that signed the commit's cozies, in coz order: who
-    /// settled a fork ([`Contest::by`]).
-    pub signed: Vec<String>,
-    /// The thumbprints of the keys the commit's own transactions
-    /// introduce, in the same base64url form: what [`assessment`] reads to
-    /// tell a key active at a fork point from one added after it (Rule F).
-    pub introduced: Vec<String>,
-    /// Whether a signer of the commit was authorized through an embedded
-    /// principal. Such a commit never extends a branch at a fork: an
-    /// embedded principal's key is no key of the fork point, and which
-    /// member signed is not read here (fail closed).
-    pub via_embedded: bool,
+    position: u64,
+    id: TaggedDigest,
+    parent: Parent,
+    pr: TaggedDigest,
+    authorship: Authorship,
 }
 
 /// A held `resync/create` proof of possession as [`assessment`] reads it:
-/// the Principal Root it names and the thumbprint that signed it.
-pub type Asserted = (String, String);
+/// the Principal Root it names and the key that signed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asserted {
+    /// The Principal Root of the held commit the proof names.
+    pub pr: TaggedDigest,
+    /// The key that signed the proof.
+    pub signer: Thumbprint,
+}
+
+impl std::hash::Hash for Asserted {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.pr.hash(state);
+        self.signer.as_bytes().hash(state);
+    }
+}
+
+/// Proofs order by the strings they print as, the order they are listed in.
+impl Ord for Asserted {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.pr
+            .cmp(&other.pr)
+            .then_with(|| self.signer.to_b64().cmp(&other.signer.to_b64()))
+    }
+}
+
+impl PartialOrd for Asserted {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 impl Held {
+    /// A commit at `position` with commit id `id` and Principal Root `pr`.
+    ///
+    /// # Errors
+    ///
+    /// [`ForkInputError::GenesisAbovePositionZero`] for a commit above
+    /// position 0 with no parent, [`ForkInputError::ParentAtPositionZero`]
+    /// for one at position 0 with a parent.
+    pub fn new(
+        position: u64,
+        id: TaggedDigest,
+        parent: Parent,
+        pr: TaggedDigest,
+        authorship: Authorship,
+    ) -> Result<Self, ForkInputError> {
+        match (&parent, position) {
+            (Parent::Genesis, 0) | (Parent::After(_), 1..) => Ok(Self {
+                position,
+                id,
+                parent,
+                pr,
+                authorship,
+            }),
+            (Parent::Genesis, position) => {
+                Err(ForkInputError::GenesisAbovePositionZero { position })
+            },
+            (Parent::After(_), 0) => Err(ForkInputError::ParentAtPositionZero),
+        }
+    }
+
+    /// The commit's position.
+    #[must_use]
+    pub fn position(&self) -> u64 {
+        self.position
+    }
+
+    /// The commit id.
+    #[must_use]
+    pub fn id(&self) -> &TaggedDigest {
+        &self.id
+    }
+
+    /// The commit this one sits on.
+    #[must_use]
+    pub fn parent(&self) -> &Parent {
+        &self.parent
+    }
+
+    /// The commit's own Principal Root.
+    #[must_use]
+    pub fn pr(&self) -> &TaggedDigest {
+        &self.pr
+    }
+
+    /// Who signed the commit and how.
+    #[must_use]
+    pub fn authorship(&self) -> &Authorship {
+        &self.authorship
+    }
+
+    /// The Principal Root this commit was verified against: `None` at
+    /// position 0.
+    #[must_use]
+    pub fn pre(&self) -> Option<&TaggedDigest> {
+        match &self.parent {
+            Parent::Genesis => None,
+            Parent::After(pre) => Some(pre),
+        }
+    }
+
     /// The `(position, pre)` slot this commit occupies: commits sharing
     /// one are rivals (SPEC 15.7.1).
-    fn slot(&self) -> (u64, Option<&str>) {
-        (self.sequence, self.pre.as_deref())
+    fn slot(&self) -> (u64, Option<&TaggedDigest>) {
+        (self.position, self.pre())
     }
 
     /// The `(position, Principal Root)` of the commit this one sits on,
     /// `None` for a commit with no `pre` or at position 0. Every parent
     /// lookup in this module derives from it.
-    fn parent_slot(&self) -> Option<(u64, &str)> {
-        Some((self.sequence.checked_sub(1)?, self.pre.as_deref()?))
+    fn parent_slot(&self) -> Option<(u64, &TaggedDigest)> {
+        Some((self.position.checked_sub(1)?, self.pre()?))
     }
 
     /// The `(position, pre)` slot of this commit's children, `None` at the
     /// last representable position. It is [`Self::parent_slot`] read from
     /// the other side.
-    fn child_slot(&self) -> Option<(u64, Option<&str>)> {
-        Some((self.sequence.checked_add(1)?, Some(self.pr.as_str())))
+    fn child_slot(&self) -> Option<(u64, Option<&TaggedDigest>)> {
+        Some((self.position.checked_add(1)?, Some(&self.pr)))
     }
 
     /// The `(position, Principal Root)` this commit is looked up by as
     /// somebody's parent.
-    fn pr_slot(&self) -> (u64, &str) {
-        (self.sequence, self.pr.as_str())
+    fn pr_slot(&self) -> (u64, &TaggedDigest) {
+        (self.position, &self.pr)
     }
 
     /// Whether this commit directly extends `parent`: it sits one position
@@ -250,8 +480,8 @@ impl Held {
 }
 
 /// The held commit `child` extends. Where several qualify, the one with
-/// the smallest `id`, so the answer does not depend on the order of
-/// `held` (as [`assessment`]'s does not).
+/// the smallest id by its canonical string form, so the answer does not
+/// depend on the order of `held` (as [`assessment`]'s does not).
 #[must_use]
 pub fn parent_of<'a>(held: &'a [Held], child: &Held) -> Option<&'a Held> {
     held.iter()
@@ -338,15 +568,12 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
     use std::collections::BTreeMap;
 
     // The distinct held commits over each (position, pre).
-    type Over<'a> = (u64, Option<&'a str>);
-    let mut over: BTreeMap<Over<'_>, BTreeMap<&str, &Held>> = BTreeMap::new();
+    type Over<'a> = (u64, Option<&'a TaggedDigest>);
+    let mut over: BTreeMap<Over<'_>, BTreeMap<&TaggedDigest, &Held>> = BTreeMap::new();
     for h in held {
-        over.entry(h.slot())
-            .or_default()
-            .entry(h.id.as_str())
-            .or_insert(h);
+        over.entry(h.slot()).or_default().entry(&h.id).or_insert(h);
     }
-    let children_in = |slot: Option<(u64, Option<&str>)>| -> Vec<&Held> {
+    let children_in = |slot: Option<(u64, Option<&TaggedDigest>)>| -> Vec<&Held> {
         slot.and_then(|slot| over.get(&slot))
             .map(|c| c.values().copied().collect())
             .unwrap_or_default()
@@ -355,26 +582,29 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
     // Rule F: a child is extended by a commit none of whose signers the
     // child itself introduced.
     let extended = |c: &Held| {
-        children_of(c)
-            .iter()
-            .any(|d| !d.via_embedded && d.signed.iter().all(|k| !added_after_fork(c).contains(k)))
+        children_of(c).iter().any(|d| {
+            d.authorship.via != Via::Embedded
+                && d.authorship
+                    .signers
+                    .iter()
+                    .all(|k| !added_after_fork(c).contains(k))
+        })
     };
 
     // The held commits whose subtree holds a proof of possession that
     // speaks ([`pop_speaks`]): each asserted commit and its held
     // ancestors. Asserted PRs naming nothing held select nothing.
-    let by_pr: HashMap<(u64, &str), &Held> = held.iter().map(|h| (h.pr_slot(), h)).collect();
-    let mut asserts: HashSet<&str> = HashSet::new();
+    let by_pr: HashMap<(u64, &TaggedDigest), &Held> =
+        held.iter().map(|h| (h.pr_slot(), h)).collect();
+    let mut asserts: HashSet<&TaggedDigest> = HashSet::new();
     for h in held {
-        let speaks = asserted
-            .iter()
-            .any(|(pr, signer)| *pr == h.pr && pop_speaks(held, pr, signer));
+        let speaks = asserted.iter().any(|a| a.pr == h.pr && pop_speaks(held, a));
         if !speaks {
             continue;
         }
         let mut cur = Some(h);
         while let Some(c) = cur {
-            if !asserts.insert(c.id.as_str()) {
+            if !asserts.insert(&c.id) {
                 break;
             }
             cur = c.parent_slot().and_then(|slot| by_pr.get(&slot).copied());
@@ -385,16 +615,16 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
     // precedes, at the lowest position that has one. A whole record has
     // only genesis commits there; the engine's window starts at one
     // canonical commit.
-    let held_prs: HashSet<(u64, &str)> = held.iter().map(Held::pr_slot).collect();
+    let held_prs: HashSet<(u64, &TaggedDigest)> = held.iter().map(Held::pr_slot).collect();
     let root_at = held
         .iter()
         .filter(|h| h.parent_slot().is_none_or(|slot| !held_prs.contains(&slot)))
-        .min_by_key(|h| h.sequence);
+        .min_by_key(|h| h.position);
     let mut at: Option<&Held> = None;
     let mut children: Vec<&Held> = root_at
         .map(|r| children_in(Some(r.slot())))
         .unwrap_or_default();
-    let mut walked: HashSet<&str> = HashSet::new();
+    let mut walked: HashSet<&TaggedDigest> = HashSet::new();
     let mut stopped: Option<(u64, Option<String>, Vec<&Held>)> = None;
     while !children.is_empty() {
         let next = match children.as_slice() {
@@ -406,7 +636,7 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
                 // A PoP decides the contest: one asserted child is
                 // followed whatever is extended elsewhere, more than one
                 // is Error for good, none leaves the choice to rule E.
-                match pick(&|c| asserts.contains(c.id.as_str()))[..] {
+                match pick(&|c| asserts.contains(&c.id))[..] {
                     [only] => Some(only),
                     [] => match pick(&|c| extended(c))[..] {
                         [only] => Some(only),
@@ -418,21 +648,25 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
         };
         let Some(next) = next else {
             let first = children[0];
-            stopped = Some((first.sequence, first.pre.clone(), children));
+            stopped = Some((
+                first.position,
+                first.pre().map(ToString::to_string),
+                children,
+            ));
             break;
         };
-        walked.insert(next.id.as_str());
+        walked.insert(&next.id);
         at = Some(next);
         children = children_of(next);
     }
 
     // The held leaves at or above `start`, each once.
-    let leaves_above = |start: Vec<&Held>| -> BTreeSet<String> {
-        let mut leaves: BTreeSet<String> = BTreeSet::new();
-        let mut seen: HashSet<&str> = HashSet::new();
+    let leaves_above = |start: Vec<&Held>| -> BTreeSet<TaggedDigest> {
+        let mut leaves: BTreeSet<TaggedDigest> = BTreeSet::new();
+        let mut seen: HashSet<&TaggedDigest> = HashSet::new();
         let mut frontier = start;
         while let Some(c) = frontier.pop() {
-            if !seen.insert(c.id.as_str()) {
+            if !seen.insert(&c.id) {
                 continue;
             }
             let below = children_of(c);
@@ -448,10 +682,7 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
         .iter()
         .filter(|(_, c)| c.len() > 1)
         .map(|(&(sequence, pre), commits)| {
-            let kept = commits
-                .values()
-                .copied()
-                .find(|h| walked.contains(h.id.as_str()));
+            let kept = commits.values().copied().find(|h| walked.contains(&h.id));
             let abandoned = kept
                 .map(|k| {
                     commits
@@ -459,16 +690,19 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
                         .filter(|h| h.id != k.id)
                         .map(|h| {
                             let tips = leaves_above(vec![*h]);
-                            (h.id.clone(), tips.into_iter().collect())
+                            (
+                                h.id.to_string(),
+                                tips.iter().map(ToString::to_string).collect(),
+                            )
                         })
                         .collect()
                 })
                 .unwrap_or_default();
             Contest {
                 sequence,
-                pre: pre.map(str::to_owned),
-                commits: commits.keys().map(|id| (*id).to_owned()).collect(),
-                kept: kept.map(|k| k.id.clone()),
+                pre: pre.map(ToString::to_string),
+                commits: commits.keys().map(|id| id.to_string()).collect(),
+                kept: kept.map(|k| k.id.to_string()),
                 by: kept.and_then(|k| settled_by_extension(held, k, &walked)),
                 abandoned,
             }
@@ -478,14 +712,17 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
     let Some((height, pre, rivals)) = stopped else {
         return Assessment {
             consensus: Consensus::Active,
-            heads: at.map(|h| h.id.clone()).into_iter().collect(),
+            heads: at.map(|h| h.id.to_string()).into_iter().collect(),
             forks,
             fork_point: None,
         };
     };
     Assessment {
         consensus: Consensus::Error,
-        heads: leaves_above(rivals).into_iter().collect(),
+        heads: leaves_above(rivals)
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         forks,
         fork_point: Some(ForkPoint { height, pre }),
     }
@@ -493,10 +730,14 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
 
 /// The key that settled a fork by extending `kept`: the first signer of
 /// the walked commit whose `pre` is `kept`'s PR.
-fn settled_by_extension(held: &[Held], kept: &Held, walked: &HashSet<&str>) -> Option<String> {
+fn settled_by_extension(
+    held: &[Held],
+    kept: &Held,
+    walked: &HashSet<&TaggedDigest>,
+) -> Option<String> {
     held.iter()
-        .find(|c| walked.contains(c.id.as_str()) && c.extends(kept))
-        .and_then(|c| c.signed.first().cloned())
+        .find(|c| walked.contains(&c.id) && c.extends(kept))
+        .and_then(|c| c.authorship.signers.first().map(Thumbprint::to_b64))
 }
 
 /// The lowest position [`assessment`] must read to answer as it does over

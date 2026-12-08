@@ -5,10 +5,11 @@
 //! `(root, signer)`: judging drops only what could never have spoken.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::fork::{Held, Judged, SignerAt, assessment, judge_pop};
+use cyphr::fork::{Asserted, Held, Judged, SignerAt, Via, assessment, judge_pop};
 use cyphr::state::TaggedDigest;
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use test_fixtures::fork::{digest, tmb};
 use test_fixtures::kit::Kp;
 
 const SIGNERS: usize = 3;
@@ -17,9 +18,7 @@ const OUTSIDER: usize = 2;
 
 /// The Principal Root of commit `n`: a labelled digest, as a proof names.
 fn root(n: usize) -> String {
-    TaggedDigest::new(cyphr::HashAlg::Sha256, vec![n as u8; 32])
-        .expect("a SHA-256 digest")
-        .to_string()
+    digest(&format!("p{n}")).to_string()
 }
 
 fn signers() -> Vec<Kp> {
@@ -56,18 +55,18 @@ fn held(parents: &[usize], introduces: &[u8], signers: &[Kp]) -> Vec<Held> {
 }
 
 fn commit(i: usize, sequence: u64, parent: Option<usize>, bits: u8, signers: &[Kp]) -> Held {
-    Held {
+    test_fixtures::fork::held(
         sequence,
-        id: format!("c{i}"),
-        pre: parent.map(root),
-        pr: root(i),
-        signed: vec![format!("k{i}")],
-        introduced: (0..SIGNERS)
+        &format!("c{i}"),
+        parent.map(|p| format!("p{p}")).as_deref(),
+        &format!("p{i}"),
+        vec![tmb(&format!("k{i}"))],
+        (0..SIGNERS)
             .filter(|s| bits & (1 << s) != 0)
-            .map(|s| signers[s].key().tmb().to_b64())
+            .map(|s| signers[s].key().tmb().clone())
             .collect(),
-        via_embedded: false,
-    }
+        Via::Direct,
+    )
 }
 
 fn key_at<'a>(
@@ -75,7 +74,7 @@ fn key_at<'a>(
     signers: &'a [Kp],
 ) -> impl Fn(&TaggedDigest, &coz::Thumbprint) -> SignerAt + 'a {
     move |at, tmb| {
-        if !held.iter().any(|h| h.pr == at.to_string()) {
+        if !held.iter().any(|h| h.pr() == at) {
             return SignerAt::NotHeld;
         }
         match signers.iter().position(|k| k.key().tmb() == tmb) {
@@ -132,7 +131,10 @@ proptest! {
         let genuine: Vec<_> = offers
             .iter()
             .filter(|&&(root, by, forged)| !forged && by != OUTSIDER && root < held.len())
-            .map(|&(at, by, _)| (root(at), signers[by].key().tmb().to_b64()))
+            .map(|&(at, by, _)| Asserted {
+                pr: digest(&format!("p{at}")),
+                signer: signers[by].key().tmb().clone(),
+            })
             .collect();
         let oracle = assessment(&held, &genuine);
 

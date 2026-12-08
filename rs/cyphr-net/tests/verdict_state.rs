@@ -37,7 +37,7 @@ fn roots(judged: &cyphr_net::Asserted) -> Vec<String> {
     judged
         .proofs
         .iter()
-        .map(|proof| proof.asserted().0)
+        .map(|proof| proof.asserted().pr.to_string())
         .collect()
 }
 
@@ -248,7 +248,10 @@ async fn an_accepted_proof_survives_a_restart() {
     let before = MemPins::default();
     let first = record_over(&chain, &g, &blobs).await;
     let earlier = proof(&k1, &pr_one, T0 + 150);
-    let kept = vec![(pr_one.clone(), k1.tmb.to_b64())];
+    let kept = vec![cyphr::fork::Asserted {
+        pr: pr_one.parse().expect("a labelled root"),
+        signer: k1.tmb.clone(),
+    }];
     let asserted = first
         .asserted(std::slice::from_ref(&earlier), &[], &[], &before)
         .await

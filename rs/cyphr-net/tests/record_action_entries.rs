@@ -14,9 +14,22 @@ mod gossip;
 
 use common::*;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::fork::{Consensus, Held, assessment};
+use cyphr::fork::{Authorship, Consensus, Held, Parent, Via, assessment};
 use cyphr_net::{EntryDefect, PeerFailure, PeerStanding};
 use embedded::*;
+use test_fixtures::fork::digest;
+
+/// A commit signed by `alice` alone, named by labels ([`digest`]).
+fn by_alice(position: u64, id: &str, parent: Parent, pr: &str, alice: &Kp) -> Held {
+    Held::new(
+        position,
+        digest(id),
+        parent,
+        digest(pr),
+        Authorship::from_parts(vec![alice.tmb.clone()], vec![], Via::Direct).expect("a signer"),
+    )
+    .expect("a commit")
+}
 
 /// A data action signed by `by`, as the wire blob an entry carries.
 fn action_blob(by: &Kp, now: i64) -> String {
@@ -95,12 +108,12 @@ async fn an_action_only_entry_does_not_shift_a_commits_bundle() {
     assert_eq!(plain.len(), 3);
     let intro = |held: &[Held]| {
         held.iter()
-            .map(|h| h.introduced.clone())
+            .map(|h| h.authorship().introduced().to_vec())
             .collect::<Vec<_>>()
     };
     assert_eq!(
         intro(&plain)[1..],
-        [vec![bob.tmb.to_b64()], vec![dave.tmb.to_b64()]],
+        [vec![bob.tmb.clone()], vec![dave.tmb.clone()]],
         "control: the plain chain reads each commit's own keys"
     );
 
@@ -116,16 +129,13 @@ async fn an_action_only_entry_does_not_shift_a_commits_bundle() {
 async fn verdict(line: &Line, pg: &cyphr::PrincipalGenesis, alice: &Kp) -> Consensus {
     let mut held = pulled(line, pg, alice).await.expect("the chain pulls");
     assert_eq!(held.len(), 3, "genesis, c', d'");
-    let rival = Held {
-        sequence: 1,
-        id: "rival".to_owned(),
-        pre: held[1].pre.clone(),
-        pr: "rival-pr".to_owned(),
-        signed: vec![alice.tmb.to_b64()],
-        introduced: Vec::new(),
-        via_embedded: false,
-    };
-    held.push(rival);
+    held.push(by_alice(
+        1,
+        "rival",
+        held[1].parent().clone(),
+        "rival-pr",
+        alice,
+    ));
     assessment(&held, &[]).consensus
 }
 
@@ -151,7 +161,7 @@ async fn an_action_only_entry_cannot_make_a_post_fork_key_extend() {
 async fn settled_by(
     keys: &(Kp, Kp, Kp),
     riding: bool,
-) -> Result<(Vec<String>, bool, Option<String>), PeerFailure> {
+) -> Result<(Vec<coz::Thumbprint>, bool, Option<String>), PeerFailure> {
     let (alice, bob, dave) = keys;
     let (mut line, pg) = chain(alice, &[(alice, bob), (alice, dave)]).await;
     if riding {
@@ -159,16 +169,14 @@ async fn settled_by(
     }
     let mut held = pulled(&line, &pg, alice).await?;
     assert_eq!(held.len(), 3, "genesis, c1, the extension");
-    let signed = held[2].signed.clone();
-    held.push(Held {
-        sequence: 1,
-        id: "rival".to_owned(),
-        pre: held[1].pre.clone(),
-        pr: "rival-pr".to_owned(),
-        signed: vec![alice.tmb.to_b64()],
-        introduced: Vec::new(),
-        via_embedded: false,
-    });
+    let signed = held[2].authorship().signers().to_vec();
+    held.push(by_alice(
+        1,
+        "rival",
+        held[1].parent().clone(),
+        "rival-pr",
+        alice,
+    ));
     let fork = assessment(&held, &[]).forks.remove(0);
     assert_eq!(fork.sequence, 1);
     Ok((signed, fork.kept.is_some(), fork.by))
@@ -208,17 +216,14 @@ async fn two_extended(riding: bool) -> Result<Consensus, PeerFailure> {
     }
     let mut held = pulled(&line, &pg, &alice).await?;
     assert_eq!(held.len(), 3, "genesis, c, d");
-    let child = |sequence, id: &str, pre: Option<String>, pr: &str| Held {
-        sequence,
-        id: id.to_owned(),
-        pre,
-        pr: pr.to_owned(),
-        signed: vec![alice.tmb.to_b64()],
-        introduced: Vec::new(),
-        via_embedded: false,
-    };
-    held.push(child(1, "e", held[1].pre.clone(), "e-pr"));
-    held.push(child(2, "f", Some("e-pr".to_owned()), "f-pr"));
+    held.push(by_alice(1, "e", held[1].parent().clone(), "e-pr", &alice));
+    held.push(by_alice(
+        2,
+        "f",
+        Parent::After(digest("e-pr")),
+        "f-pr",
+        &alice,
+    ));
     Ok(assessment(&held, &[]).consensus)
 }
 
@@ -258,17 +263,14 @@ impl cyphr_net::ChainSource for Stored {
 /// The verdict over `commits` (the record's own chain from genesis) and a
 /// rival branch r, f over genesis: r is signed by alice and extended by f.
 fn verdict_over(mut commits: Vec<Held>, alice: &Kp) -> Consensus {
-    let held = |sequence, id: &str, pre: Option<String>, pr: &str| Held {
-        sequence,
-        id: id.to_owned(),
-        pre,
-        pr: pr.to_owned(),
-        signed: vec![alice.tmb.to_b64()],
-        introduced: Vec::new(),
-        via_embedded: false,
-    };
-    commits.push(held(1, "r", commits[1].pre.clone(), "r-pr"));
-    commits.push(held(2, "f", Some("r-pr".to_owned()), "f-pr"));
+    commits.push(by_alice(1, "r", commits[1].parent().clone(), "r-pr", alice));
+    commits.push(by_alice(
+        2,
+        "f",
+        Parent::After(digest("r-pr")),
+        "f-pr",
+        alice,
+    ));
     assessment(&commits, &[]).consensus
 }
 

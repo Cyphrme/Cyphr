@@ -34,6 +34,7 @@ mod embedded_transitive;
 mod error_name;
 mod exact_pay_bytes;
 mod fork_extends;
+mod fork_inputs;
 mod fork_rule_f;
 mod fork_walk;
 mod genesis_keys;

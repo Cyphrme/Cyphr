@@ -17,7 +17,7 @@ use cyphr::replay::WireBundle;
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::{BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::StorageEngine;
-use cyphr_storage::index::MemoryIndexer;
+use cyphr_storage::index::{Indexer as _, MemoryIndexer};
 use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
@@ -826,10 +826,19 @@ mod retained {
         };
 
         let ingested = branches(&e, &f.id).await;
+        // The rows the fork rule reads the commit's signers, introduced
+        // keys and embedded mark from: written at ingest from the commit,
+        // and rewritten by a rebuild from its manifest, they are one row.
+        let rows = e.indexer().branches(&f.id).await.expect("rows");
         for round in ["as ingested", "after rebuild"] {
             if round == "after rebuild" {
                 e.rebuild_index_from_scratch().await.expect("rebuild");
                 assert_eq!(branches(&e, &f.id).await, ingested, "{round}");
+                assert_eq!(
+                    e.indexer().branches(&f.id).await.expect("rows"),
+                    rows,
+                    "{round}: the branch row, signers and introduced keys included"
+                );
             }
             let found = branch_manifests(&e).await;
             assert_eq!(found.len(), 1, "{round}: one durable branch manifest");
