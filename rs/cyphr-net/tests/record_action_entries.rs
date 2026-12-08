@@ -179,3 +179,46 @@ async fn a_riding_action_does_not_name_the_settling_key() {
     assert!(kept, "the honest extension still settles the fork");
     assert_eq!(by, plain_by, "the settling key is the transaction signer");
 }
+
+/// Two fork children over genesis, both extended; the honest child c
+/// introduces `bob` and its extension d may carry a rider signed by `bob`.
+/// The attacker's child e and its extension f are held beside the record's
+/// chain. `None` when the pull refuses the riding entry.
+async fn two_extended(riding: bool) -> Option<Consensus> {
+    let (alice, bob, dave) = (kp(), kp(), kp());
+    let (mut line, pg) = chain(&alice, &[(&alice, &bob), (&alice, &dave)]).await;
+    if riding {
+        line.entries[2].insert(0, action_blob(&bob, T0 + 15));
+    }
+    let mut held = pulled(&line, &pg, &alice).await;
+    if held.len() != 3 {
+        return None;
+    }
+    let child = |sequence, id: &str, pre: Option<String>, pr: &str| Held {
+        sequence,
+        id: id.to_owned(),
+        pre,
+        pr: pr.to_owned(),
+        signed: vec![alice.tmb.to_b64()],
+        introduced: Vec::new(),
+        via_embedded: false,
+    };
+    held.push(child(1, "e", held[1].pre.clone(), "e-pr"));
+    held.push(child(2, "f", Some("e-pr".to_owned()), "f-pr"));
+    Some(assessment(&held, &[]).consensus)
+}
+
+/// Claim: both fork children extended is Error, and a rider on the honest
+/// extension changes nothing: it is refused with the entry, or it leaves
+/// the verdict Error. Control: the plain served line reads Error. Turns red
+/// if the rider's signer disqualifies the honest extension and the
+/// attacker's child is kept (Active).
+#[tokio::test]
+async fn a_rider_cannot_make_the_attackers_child_the_kept_one() {
+    assert_eq!(two_extended(false).await, Some(Consensus::Error), "control");
+    let riding = two_extended(true).await;
+    assert!(
+        matches!(riding, None | Some(Consensus::Error)),
+        "an admitted rider left the fork {riding:?}"
+    );
+}
