@@ -164,6 +164,16 @@ fuzz_target!(|data: &[u8]| {
             Ok(genesis) => genesis_principal_id(&genesis).unwrap_or(fallback),
             Err(_) => fallback,
         };
-        let _ = engine.submit_commit(&principal_id, None, &bundle).await;
+        // The edge: a bundle that does not decode is refused there; what
+        // decodes goes to the engine as the kind it is.
+        match bundle.decode() {
+            Ok(cyphr::replay::Bundle::Commit(commit)) => {
+                let _ = engine.submit_commit(&principal_id, None, &commit).await;
+            },
+            Ok(cyphr::replay::Bundle::Actions(actions)) => {
+                let _ = engine.submit_actions(&principal_id, None, &actions).await;
+            },
+            Err(_) => {},
+        }
     });
 });

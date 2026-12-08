@@ -24,7 +24,7 @@ use std::time::Duration;
 use coz::Thumbprint;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::system_clock;
-use cyphr::replay::{CommitWire, WireBundle};
+use cyphr::replay::{ActionBundle, Bundle, CommitBundle, CommitWire, WireBundle};
 use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
 use cyphr::{Key, PrincipalGenesis, Tip, TipSource};
@@ -288,7 +288,9 @@ fn choose_anchor(
     given: Option<&str>,
     first: Option<&WireBundle>,
 ) -> crate::Result<(Anchor, String, &'static str)> {
-    let opener = first.and_then(|b| opener_of(b).ok());
+    let opener = first
+        .and_then(|b| b.decode_commit().ok())
+        .and_then(|b| opener_of(&b).ok());
     if let Some(value) = given {
         let typed = crate::labelled_digest(value).map_err(Error::AnchorRule)?;
         let bare = Base64UrlUnpadded::encode_string(typed.as_bytes());
@@ -436,15 +438,18 @@ impl<'a> Round<'a> {
     async fn keep(
         &self,
         record: &Record,
-        commits: &[WireBundle],
-        branches: &[WireBundle],
+        commits: &[Bundle],
+        branches: &[CommitBundle],
         resyncs: &[ResyncOffer<'_>],
     ) -> crate::Result<()> {
         let genesis = match (&self.anchor, record.bundles_since(0).first()) {
             (_, None) => None,
             (Anchor::GenesisKey(key), Some(_)) => Some(Genesis::Implicit(key.clone())),
             (Anchor::GenesisCommit(_) | Anchor::HeldPr(_), Some(first)) => Some(Genesis::Implicit(
-                opener_of(first).map_err(|e| Error::InvalidArgument(e.to_owned()))?,
+                first
+                    .as_commit()
+                    .ok_or_else(|| Error::InvalidArgument("the first bundle is no commit".into()))
+                    .and_then(|c| opener_of(c).map_err(|e| Error::InvalidArgument(e.to_owned())))?,
             )),
         };
         self.offer(self.identity, genesis, commits, branches, resyncs)
@@ -457,14 +462,18 @@ impl<'a> Round<'a> {
     /// principal's key only against the tip it holds of that principal.
     async fn keep_embedded(&self, located: &[Record]) -> crate::Result<()> {
         for record in located {
-            let bundles = record.bundles_since(0);
-            let Some(first) = bundles.first() else {
+            let commits: Vec<CommitBundle> = record
+                .bundles_since(0)
+                .iter()
+                .filter_map(|b| b.as_commit().cloned())
+                .collect();
+            let Some(first) = commits.first() else {
                 continue;
             };
             let opener = opener_of(first).map_err(|e| Error::InvalidArgument(e.to_owned()))?;
             let answers = self
                 .store
-                .store_located(record.principal_id(), opener, bundles)
+                .store_located(record.principal_id(), opener, &commits)
                 .await;
             store_fault(answers)?;
         }
@@ -475,18 +484,28 @@ impl<'a> Round<'a> {
         &self,
         identity: &PrincipalGenesis,
         genesis: Option<Genesis>,
-        commits: &[WireBundle],
-        branches: &[WireBundle],
+        commits: &[Bundle],
+        branches: &[CommitBundle],
         resyncs: &[ResyncOffer<'_>],
     ) -> crate::Result<()> {
         let held = genesis.is_some();
+        let (chain, data): (Vec<_>, Vec<_>) = commits.iter().partition(|b| b.as_commit().is_some());
+        let chain: Vec<CommitBundle> = chain
+            .into_iter()
+            .filter_map(|b| b.as_commit().cloned())
+            .collect();
+        let data: Vec<ActionBundle> = data
+            .into_iter()
+            .filter_map(|b| b.as_actions().cloned())
+            .collect();
         let answers = self
             .store
             .ingest_pulled(
                 identity,
                 &PulledOffer {
                     genesis: genesis.as_ref(),
-                    commits: if held { commits } else { &[] },
+                    commits: if held { &chain } else { &[] },
+                    actions: if held { &data } else { &[] },
                     branches: if held { branches } else { &[] },
                     resyncs,
                 },
@@ -503,6 +522,7 @@ fn store_fault(answers: cyphr_storage::engine::PulledAnswers) -> crate::Result<(
     let faults = answers
         .commits
         .into_iter()
+        .chain(answers.actions)
         .chain(answers.branches)
         .filter_map(|a| a.result.err())
         .chain(answers.resyncs.into_iter().filter_map(Result::err));
@@ -692,7 +712,7 @@ struct Gathered {
     mark: usize,
     held_before: usize,
     report: PullReport,
-    branches: Vec<WireBundle>,
+    branches: Vec<CommitBundle>,
     resyncs: Vec<(Vec<Value>, Vec<WireBundle>)>,
     /// The embedded principals the pull located, each with its record.
     embedded: Vec<Record>,
@@ -758,7 +778,7 @@ async fn pull_round(
     let branches = branch_bundles(&pulled, &report, peers, &store)
         .await
         .into_iter()
-        .map(CommitWire::into_wire)
+        .map(|w| w.decoded().clone())
         .collect();
     // Resync proofs (SPEC 15.8 item 2) move no head, so a pull never shows
     // one: the peers' are fetched and offered to the store with the peer's
@@ -813,7 +833,7 @@ async fn import_round(round: &Round<'_>, bundle: &ExchangeBundle) -> crate::Resu
     let branches = branch_lines(&report)
         .into_iter()
         .flat_map(|line| line.bundles)
-        .map(CommitWire::into_wire)
+        .map(|w| w.decoded().clone())
         .collect();
     let names = vec![cyphr_net::BUNDLE_PEER.to_owned()];
     settle(

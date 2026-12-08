@@ -411,10 +411,7 @@ pub fn save_principal_to_engine<S: cyphr::eml::Storage>(
                 },
             };
 
-            match engine
-                .submit_commit(&principal_id, Some(genesis), &bundle)
-                .await
-            {
+            match submit_wire(engine, &principal_id, Some(genesis), &bundle).await {
                 Ok(_) => {},
                 Err(e) => return Err(e.into()),
             }
@@ -558,6 +555,26 @@ async fn signed_by_held_key(
     Ok(principal.held_key(&coz.header().tmb))
 }
 
+/// One wire bundle to the engine, as the server's push route sends it: the
+/// edge decodes it once, and the engine takes the decoded kind, a commit or
+/// data actions.
+///
+/// # Errors
+///
+/// The engine's answer to a bundle that does not decode, or to the write.
+pub async fn submit_wire(
+    engine: &CliStorageEngine,
+    principal_id: &PrincipalGenesis,
+    genesis: Option<Genesis>,
+    bundle: &WireBundle,
+) -> Result<cyphr_storage::engine::IngestResult, cyphr_storage::engine::EngineError> {
+    use cyphr::replay::Bundle;
+    match bundle.decode()? {
+        Bundle::Commit(commit) => engine.submit_commit(principal_id, genesis, &commit).await,
+        Bundle::Actions(actions) => engine.submit_actions(principal_id, genesis, &actions).await,
+    }
+}
+
 /// Submit a peer's or a store's history to `engine`: the commits from the
 /// one at `from` on, then every action (actions hold no chain position,
 /// SPEC 4.8.1), one at a time. One the engine already holds is a no-op
@@ -573,17 +590,12 @@ pub async fn submit_history(
 ) -> crate::Result<usize> {
     let mut applied = 0;
     for bundle in commits.iter().skip(from) {
-        engine
-            .submit_commit(principal_id, genesis.clone(), bundle)
-            .await?;
+        submit_wire(engine, principal_id, genesis.clone(), bundle).await?;
         applied += 1;
     }
     for blob in actions.iter().flatten() {
         let one = WireBundle::actions(vec![blob.clone()]);
-        match engine
-            .submit_commit(principal_id, genesis.clone(), &one)
-            .await
-        {
+        match submit_wire(engine, principal_id, genesis.clone(), &one).await {
             Ok(_) => {},
             Err(cyphr_storage::engine::EngineError::Protocol(e))
                 if e.is_inactive_signer()

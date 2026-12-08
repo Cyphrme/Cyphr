@@ -454,13 +454,17 @@ fn patch_entries(stored: &cyphr_storage::engine::PatchResponse) -> Vec<PatchEntr
 /// store fault ends the round, as it ends the verifier CLI's.
 async fn store_embedded(state: &Arc<AppState>, located: &[Record]) -> Result<(), RoundError> {
     for record in located {
-        let bundles = record.bundles_since(0);
-        let Some(opener) = bundles.first().and_then(|first| opener_of(first).ok()) else {
+        let commits: Vec<cyphr::replay::CommitBundle> = record
+            .bundles_since(0)
+            .iter()
+            .filter_map(|b| b.as_commit().cloned())
+            .collect();
+        let Some(opener) = commits.first().and_then(|first| opener_of(first).ok()) else {
             continue;
         };
         let answers = state
             .engine
-            .store_located(record.principal_id(), opener, bundles)
+            .store_located(record.principal_id(), opener, &commits)
             .await;
         for answer in answers.commits {
             match answer.result {
@@ -550,14 +554,25 @@ async fn round_principal(
     // The engine admits a commit signed by an embedded principal's key only
     // against the tip it holds of that principal, so those go in first.
     store_embedded(state, &located).await?;
+    let since = record.bundles_since(mark);
     let answers = state
         .engine
         .ingest_pulled(
             principal_id,
             &PulledOffer {
                 genesis: None,
-                commits: record.bundles_since(mark),
-                branches: &offered.iter().map(|b| b.wire().clone()).collect::<Vec<_>>(),
+                commits: &since
+                    .iter()
+                    .filter_map(|b| b.as_commit().cloned())
+                    .collect::<Vec<_>>(),
+                actions: &since
+                    .iter()
+                    .filter_map(|b| b.as_actions().cloned())
+                    .collect::<Vec<_>>(),
+                branches: &offered
+                    .iter()
+                    .map(|b| b.decoded().clone())
+                    .collect::<Vec<_>>(),
                 resyncs: &resyncs,
             },
         )
@@ -568,6 +583,12 @@ async fn round_principal(
             // The principal may have advanced here since the round began
             // (a client's push): the engine refuses what it already holds.
             Err(err) => refused(principal_id, err, "gossip: commit not stored"),
+        }
+    }
+    for answer in &answers.actions {
+        match &answer.result {
+            Ok(_) => info!(principal = %principal_id, "gossip: stored verified actions"),
+            Err(err) => refused(principal_id, err, "gossip: actions not stored"),
         }
     }
     for answer in &answers.branches {
@@ -728,12 +749,12 @@ async fn apply_fetched(
             .find(|b| b.canonical)
             .map_or(0, |b| b.entries.len()),
     );
-    let commits: Vec<cyphr::replay::WireBundle> = patch
+    let commits: Vec<cyphr::replay::CommitBundle> = patch
         .entries
         .iter()
         .take(common_len)
         .filter_map(|e| match &e.bundle {
-            Ok(bundle) => Some(bundle.wire().clone()),
+            Ok(bundle) => Some(bundle.decoded().clone()),
             Err(defect) => {
                 warn!(principal = %principal_id, sequence = e.sequence, ?defect, "patch entry undecodable; skipping");
                 None
@@ -743,7 +764,7 @@ async fn apply_fetched(
     // Each branch's entries as positions among the branch bundles offered
     // below: a head the caps refuse is bound to the bytes of its branch's
     // last entry and to the answers to those entries.
-    let mut branches: Vec<cyphr::replay::WireBundle> = Vec::new();
+    let mut branches: Vec<cyphr::replay::CommitBundle> = Vec::new();
     let mut branch_at: Vec<(String, Vec<usize>)> = Vec::new();
     for branch in patch.fork.iter().flat_map(|f| &f.branches) {
         let mut positions = Vec::new();
@@ -751,7 +772,7 @@ async fn apply_fetched(
             match &entry.bundle {
                 Ok(bundle) => {
                     positions.push(branches.len());
-                    branches.push(bundle.wire().clone());
+                    branches.push(bundle.decoded().clone());
                 },
                 Err(defect) => {
                     warn!(principal = %principal_id, ?defect, "branch entry undecodable; skipping");
@@ -768,8 +789,7 @@ async fn apply_fetched(
     for named in commits
         .iter()
         .chain(&branches)
-        .filter_map(|b| b.decode().ok())
-        .flat_map(|b| b.named_keys())
+        .flat_map(cyphr::replay::CommitBundle::named_keys)
     {
         if !keys.contains(&named) {
             keys.push(named);
@@ -799,6 +819,7 @@ async fn apply_fetched(
             &PulledOffer {
                 genesis: None,
                 commits: &commits,
+                actions: &[],
                 branches: &branches,
                 resyncs: if pops.is_empty() { &[] } else { &resyncs },
             },
@@ -837,13 +858,7 @@ async fn apply_fetched(
                 }
                 let line: Option<Vec<cyphr::state::TaggedDigest>> = positions
                     .iter()
-                    .map(|&at| {
-                        branches
-                            .get(at)?
-                            .decode()
-                            .ok()?
-                            .commit_id(head.commit_id.alg())
-                    })
+                    .map(|&at| branches.get(at)?.commit_id(head.commit_id.alg()))
                     .collect();
                 let Some(line) = line else { continue };
                 let refused_by_cap: Vec<bool> = positions
