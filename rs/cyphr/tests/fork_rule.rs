@@ -337,6 +337,45 @@ proptest! {
     }
 }
 
+/// Ids order by their canonical `ALG:b64ut` string, not by the digest
+/// value they decode to: `0` sorts before `A` as text, after it as a
+/// base64url digit. Pins the `parent_of` tie-break, the order of a
+/// contest's commits and of the heads, and the served `ForkPoint` JSON,
+/// so typing the ids cannot reorder what a response or a gossip peer
+/// reads. Catches an ordering by decoded bytes.
+#[test]
+fn ids_order_by_their_canonical_string_and_the_fork_point_serializes_unchanged() {
+    let (low, high) = ("SHA-256:0xx", "SHA-256:Axx");
+
+    // Two held commits at position 0 sharing a PR: the smaller id is the
+    // parent a child over that PR names.
+    let mut a = held_of(0, 0, None);
+    let mut b = held_of(1, 0, None);
+    (a.id, b.id) = (high.to_owned(), low.to_owned());
+    a.pr = "shared".to_owned();
+    b.pr = "shared".to_owned();
+    let mut child = held_of(2, 1, Some(0));
+    child.pre = Some("shared".to_owned());
+    let held = [a, b, child];
+    assert_eq!(
+        cyphr::fork::parent_of(&held, &held[2]).map(|h| h.id.as_str()),
+        Some(low)
+    );
+
+    // Two siblings over one `pre`: the contest and the heads list them by
+    // string, and the fork point reads as it always has.
+    let mut x = held_of(0, 0, None);
+    let mut y = held_of(1, 0, None);
+    (x.id, y.id) = (high.to_owned(), low.to_owned());
+    let a = assessment(&[x, y], &[]);
+    assert_eq!(a.heads, [low, high]);
+    assert_eq!(a.forks[0].commits, [low, high]);
+    assert_eq!(
+        serde_json::to_value(a.fork_point.expect("a tie is Error")).expect("serializes"),
+        serde_json::json!({"height": 0, "pre": null}),
+    );
+}
+
 /// If two genesis commits could share a Principal Root (a hash collision;
 /// honest signing never produces one, see the storage tests), a commit at
 /// position 1 names the PR of both, so both count as extended: Error, with
