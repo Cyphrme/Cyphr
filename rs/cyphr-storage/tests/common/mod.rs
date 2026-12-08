@@ -211,7 +211,7 @@ impl Rig {
         let a = e.assess(&self.id).await.expect("assess");
         (
             a.consensus == Consensus::Error,
-            a.fork_point.map(|f| (f.height, f.pre)),
+            a.fork_point.map(|f| (f.height, f.pre.map(|p| p.to_string()))),
         )
     }
 }

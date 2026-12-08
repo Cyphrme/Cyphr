@@ -189,7 +189,7 @@ fn read(held: &[Held], asserted: &[String]) -> Verdict {
             let fp = a.fork_point.expect("Error has a fork point");
             Verdict::Error {
                 height: fp.height,
-                pre: fp.pre,
+                pre: fp.pre.map(|p| p.to_string()),
                 heads: a.heads,
             }
         },

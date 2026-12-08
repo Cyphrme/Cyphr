@@ -747,9 +747,9 @@ async fn apply_fetched(
         patch
             .fork
             .iter()
-            .flat_map(|f| &f.branches)
-            .find(|b| b.canonical)
-            .map_or(0, |b| b.entries.len()),
+            .map(|f| f.canonical().entries.len())
+            .next()
+            .unwrap_or(0),
     );
     let commits: Vec<cyphr::replay::CommitBundle> = patch
         .entries
@@ -768,7 +768,7 @@ async fn apply_fetched(
     // last entry and to the answers to those entries.
     let mut branches: Vec<cyphr::replay::CommitBundle> = Vec::new();
     let mut branch_at: Vec<(String, Vec<usize>)> = Vec::new();
-    for branch in patch.fork.iter().flat_map(|f| &f.branches) {
+    for branch in patch.fork.iter().flat_map(|f| f.branches()) {
         let mut positions = Vec::new();
         for entry in &branch.entries {
             match &entry.bundle {
@@ -781,7 +781,7 @@ async fn apply_fetched(
                 },
             }
         }
-        branch_at.push((branch.head.clone(), positions));
+        branch_at.push((branch.head.to_string(), positions));
     }
 
     // The peer's verified revokes of the keys these commits name go to the

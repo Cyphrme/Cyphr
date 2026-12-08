@@ -189,8 +189,8 @@ fn error_patch_reads_as_the_canonical_chain_and_keeps_every_branch() {
         "common chain, then the canonical branch"
     );
     let fork = patch.fork.expect("an Error patch carries its fork");
-    assert_eq!(fork.fork_point.height, 2);
-    assert_eq!(fork.branches.len(), 2, "every branch is kept");
+    assert_eq!(fork.fork_point().height, 2);
+    assert_eq!(fork.branches().len(), 2, "every branch is kept");
 
     assert!(
         patch.held.is_none(),

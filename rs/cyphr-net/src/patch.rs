@@ -26,7 +26,8 @@ use serde_json::Value;
 use crate::connector::{
     BindingError, BindingPolicy, ChannelBinding, ConnectError, Connector, Request,
 };
-use crate::report::{HeldReport, ReportedForkPoint, TipReport};
+use crate::report::{HeldReport, TipReport};
+use crate::wire::{Branch, ForkPatch};
 
 /// The response envelope wire version this client reads
 /// (`docs/specs/http-envelope.md`).
@@ -83,6 +84,11 @@ pub enum EntryDefect {
     Rider,
     /// The entry's transactions are no commit (SPEC 4.1, 4.3, 4.6.2).
     Shape(cyphr::replay::ShapeError),
+    /// The entry states no `sequence`.
+    NoSequence,
+    /// The entry's `sequence` is not its position: one past the entry
+    /// before it, or the fork point's height plus its place in a branch.
+    SequenceMismatch,
 }
 
 impl EntryDefect {
@@ -102,7 +108,7 @@ impl EntryDefect {
 /// the caller can count it as rejected without it blocking later entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchEntry {
-    /// The entry's declared sequence (`0` when absent). Advisory only.
+    /// The entry's declared sequence, its chain position.
     pub sequence: u64,
     /// The decoded commit, or why it cannot be applied.
     pub bundle: Result<CommitWire, EntryDefect>,
@@ -154,7 +160,7 @@ pub struct VerifiedPatch {
     pub entries: Vec<PatchEntry>,
     /// The fork point and each branch, present exactly when the peer
     /// reports Error.
-    pub fork: Option<ForkPatch>,
+    pub fork: Option<ForkPatch<PatchEntry>>,
     /// The action-only bundles, in wire order; empty from a peer that
     /// serves none.
     pub actions: Vec<ActionBundle>,
@@ -167,33 +173,6 @@ pub struct VerifiedPatch {
     pub held: Option<HeldReport>,
     /// The carrier's channel binding, passed through for the caller.
     pub binding: Option<ChannelBinding>,
-}
-
-/// Whether a patch body is an Error peer's (it names its branches).
-fn entries_fork_marker(body: &Value) -> bool {
-    body.get("payload")
-        .is_some_and(|p| p.get("branches").is_some())
-}
-
-/// An Error peer's patch beyond the common chain (SPEC 15.7.1).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForkPatch {
-    /// Where the branches part.
-    pub fork_point: ReportedForkPoint,
-    /// Each branch, from the fork point to its head.
-    pub branches: Vec<BranchPatch>,
-}
-
-/// One branch of a [`ForkPatch`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BranchPatch {
-    /// The branch's head commit id, as the peer states it.
-    pub head: String,
-    /// Whether the peer marks this the chain its index serves, the one
-    /// `/evidence` items are stated against.
-    pub canonical: bool,
-    /// The branch's commits, lowest first.
-    pub entries: Vec<PatchEntry>,
 }
 
 /// Why a patch response was refused.
@@ -368,7 +347,7 @@ pub fn verify_patch_body(
     principal_id: &PrincipalGenesis,
     expected: Option<&PeerKey>,
 ) -> Result<VerifiedPatch, PatchFailure> {
-    let body: Value = serde_json::from_slice(body)
+    let mut body: Value = serde_json::from_slice(body)
         .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))?;
 
     // Version first, before any payload is interpreted: a future envelope
@@ -383,15 +362,18 @@ pub fn verify_patch_body(
         });
     }
 
-    let entries = body
-        .get("payload")
+    let payload = body.get("payload");
+    if !payload
         .and_then(|p| p.get("entries"))
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            PatchFailure::MalformedResponse("payload.entries missing or not an array".to_string())
-        })?;
+        .is_some_and(Value::is_array)
+    {
+        return Err(PatchFailure::MalformedResponse(
+            "payload.entries missing or not an array".to_string(),
+        ));
+    }
 
-    let in_error = entries_fork_marker(&body);
+    // An Error peer names its branches.
+    let in_error = payload.is_some_and(|p| p.get("branches").is_some());
     let (report, held) = match expected {
         None => (None, None),
         Some(key) if in_error => (None, Some(verify_held_envelope(&body, key, principal_id)?)),
@@ -401,24 +383,49 @@ pub fn verify_patch_body(
         ),
     };
 
-    let mut entries: Vec<PatchEntry> = entries.iter().map(decode_entry).collect();
-    let fork = decode_fork(body.get("payload"))?;
+    // The envelope is settled; the payload is read by value, once.
+    let payload = PatchIn::deserialize(body["payload"].take())
+        .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))?;
+    // The common chain starts wherever the request's anchor put it; each
+    // branch starts at the fork point.
+    let mut entries = decode_entries(payload.entries, None);
+    let fork = match (payload.fork_point, payload.branches) {
+        (None, None) => None,
+        (Some(point), Some(branches)) => {
+            let branches = branches
+                .into_iter()
+                .map(|b| Branch {
+                    head: b.head,
+                    canonical: b.canonical,
+                    entries: decode_entries(b.entries, Some(point.height)),
+                })
+                .collect();
+            Some(
+                ForkPatch::new(point, branches)
+                    .map_err(|e| PatchFailure::MalformedResponse(e.to_string()))?,
+            )
+        },
+        (Some(_), None) => {
+            return Err(PatchFailure::MalformedResponse(
+                "fork_point without branches".into(),
+            ));
+        },
+        (None, Some(_)) => {
+            return Err(PatchFailure::MalformedResponse(
+                "fork_point: missing".into(),
+            ));
+        },
+    };
     if let Some(fork) = &fork {
-        let canonical = fork.branches.iter().find(|b| b.canonical).ok_or_else(|| {
-            PatchFailure::MalformedResponse("an Error patch marks no canonical branch".into())
-        })?;
-        entries.extend(canonical.entries.iter().cloned());
+        entries.extend(fork.canonical().entries.iter().cloned());
     }
 
     Ok(VerifiedPatch {
         entries,
         fork,
-        actions: body
-            .get("payload")
-            .and_then(|p| p.get("actions"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+        actions: payload
+            .actions
+            .iter()
             .map(|a| ActionBundle {
                 blobs: decode_blobs(a),
             })
@@ -429,47 +436,50 @@ pub fn verify_patch_body(
     })
 }
 
-/// The `fork_point` and `branches` of an Error patch; `None` when the
-/// payload names neither (an Active peer).
-fn decode_fork(payload: Option<&Value>) -> Result<Option<ForkPatch>, PatchFailure> {
-    let Some(payload) = payload.filter(|p| p.get("branches").is_some()) else {
-        return Ok(None);
-    };
-    let malformed = |what: String| PatchFailure::MalformedResponse(what);
-    let (fork_point, _) = crate::report::parse_fork_point(payload)
-        .map_err(|e| malformed(format!("fork_point: {e}")))?;
-    let branches = payload["branches"]
-        .as_array()
-        .filter(|b| !b.is_empty())
-        .ok_or_else(|| malformed("branches is not a non-empty array".into()))?
-        .iter()
-        .map(|b| {
-            Ok(BranchPatch {
-                head: b["head"]
-                    .as_str()
-                    .ok_or_else(|| malformed("a branch has no head".into()))?
-                    .to_owned(),
-                canonical: b["canonical"].as_bool().unwrap_or(false),
-                entries: b["entries"]
-                    .as_array()
-                    .ok_or_else(|| malformed("a branch has no entries".into()))?
-                    .iter()
-                    .map(decode_entry)
-                    .collect(),
-            })
-        })
-        .collect::<Result<Vec<_>, PatchFailure>>()?;
-    Ok(Some(ForkPatch {
-        fork_point,
-        branches,
-    }))
+/// The members of a patch payload a client reads. Entries and actions are
+/// kept as received: each is decoded on its own, so a defective one is
+/// reported by position and does not hide the rest.
+#[derive(Deserialize)]
+struct PatchIn {
+    entries: Vec<Value>,
+    #[serde(default)]
+    actions: Vec<Value>,
+    #[serde(default)]
+    fork_point: Option<cyphr::fork::ForkPoint>,
+    #[serde(default)]
+    branches: Option<Vec<Branch<Value>>>,
 }
 
-fn decode_entry(entry: &Value) -> PatchEntry {
-    let sequence = entry.get("sequence").and_then(Value::as_u64).unwrap_or(0);
+/// Each of `entries`, decoded, as a run of commits that follows one by one
+/// from `base`, or from its own first entry's stated sequence when the
+/// anchor of the request decides where it starts.
+fn decode_entries(entries: Vec<Value>, base: Option<u64>) -> Vec<PatchEntry> {
+    let base = base.unwrap_or_else(|| {
+        entries
+            .first()
+            .and_then(|e| e.get("sequence"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    });
+    entries
+        .iter()
+        .zip(base..)
+        .map(|(entry, position)| decode_entry(entry, position))
+        .collect()
+}
+
+/// One entry: its `sequence` (required, and its `position`), then its
+/// bundle.
+fn decode_entry(entry: &Value, position: u64) -> PatchEntry {
+    let stated = entry.get("sequence").and_then(Value::as_u64);
+    let bundle = match stated {
+        None => Err(EntryDefect::NoSequence),
+        Some(sequence) if sequence != position => Err(EntryDefect::SequenceMismatch),
+        Some(_) => decode_bundle(entry),
+    };
     PatchEntry {
-        sequence,
-        bundle: decode_bundle(entry),
+        sequence: stated.unwrap_or(position),
+        bundle,
     }
 }
 

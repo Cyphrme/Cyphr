@@ -255,9 +255,6 @@ pub async fn held_report(
             .map(drop)
             .map_err(|source| ReceiptError::Field { field, source })
     };
-    if let Some(pre) = &fork_point.pre {
-        digest("fork_point.pre", pre)?;
-    }
     for head in heads {
         digest("heads.commit_id", &head.commit_id)?;
     }
