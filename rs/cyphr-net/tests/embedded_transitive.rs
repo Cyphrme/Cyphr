@@ -14,8 +14,9 @@ mod gossip;
 
 use common::*;
 use cyphr::{PrincipalGenesis, Tracking};
-use cyphr_net::PeerStanding;
+use cyphr_net::{Anchor, GossipTips, PeerStanding, Record, pull_with};
 use embedded::*;
+use gossip::{MemPins, Rig};
 
 /// A (`alice`) whose commit by `dan` of C goes through B (`bob`, with C
 /// embedded by `named`: C's PR or its PG).
@@ -204,6 +205,11 @@ async fn a_member_is_pulled_once_however_many_commits_pass_through_it() {
 /// peer serves them all. Returns the number of requests that named a member
 /// chain and whether the record kept A whole.
 async fn width(members: usize) -> (usize, bool) {
+    width_capped(members, cyphr_net::DEFAULT_MAX_LOCATED).await
+}
+
+/// [`width`] with the round allowed to locate only `max_located` members.
+async fn width_capped(members: usize, max_located: usize) -> (usize, bool) {
     let alice = kp();
     let (mut a, mut a_line, a_pg) = genesis_over(&alice, &[]).await;
     let mut served: Vec<(PrincipalGenesis, Line)> = Vec::new();
@@ -227,7 +233,12 @@ async fn width(members: usize) -> (usize, bool) {
     let mut lines: Vec<(&PrincipalGenesis, &Line)> = vec![(&a_pg, &a_line)];
     lines.extend(served.iter().map(|(pg, line)| (pg, line)));
     let peers = [Peer::serving(&lines)];
-    let (record, _) = pull_a(&peers, &a_pg, &alice).await;
+    let pins = MemPins::default();
+    let rigs = rigs(&peers, &pins).await;
+    let pinned: Vec<_> = rigs.iter().map(Rig::as_peer).collect();
+    let mut record = Record::new(&a_pg, Anchor::GenesisKey(alice.domain_key(T0))).with_clock(clock);
+    let mut tips = GossipTips::new(&pinned, &pins, clock, max_located);
+    pull_with(&mut record, &pinned, &pins, &mut tips).await;
     let asked = peers[0]
         .seen()
         .iter()
@@ -248,4 +259,24 @@ async fn member_pulls_do_not_grow_with_the_graph() {
     let (wide, wide_whole) = width(64).await;
     assert!(narrow_whole && wide_whole, "A's own commits replay whole");
     assert_eq!(narrow, wide, "member chain pulls at 32 and 64 members");
+}
+
+/// Claim (retrieval budget, the located-member cap is exact): with a cap
+/// of `N`, a round locates and pulls exactly `N` members when A names `N`
+/// or more, and the `N+1`th is not located. Control: a graph of `N`
+/// members is pulled whole.
+///
+/// Turns red if the cap is off by even one (`>` for `>=`) or loose by a
+/// few: the pulls for `N+1` or `N+6` members then exceed `N`.
+#[tokio::test]
+async fn the_located_cap_admits_exactly_n_members() {
+    const N: usize = 3;
+    let (at_cap, whole) = width_capped(N, N).await;
+    assert!(whole, "A's own commits replay whole");
+    assert_eq!(at_cap, N, "N members under a cap of N are all located");
+    for members in [N + 1, N + 6] {
+        let (asked, whole) = width_capped(members, N).await;
+        assert!(whole, "A's own commits replay whole at {members} members");
+        assert_eq!(asked, N, "member chain pulls for {members} members");
+    }
 }
