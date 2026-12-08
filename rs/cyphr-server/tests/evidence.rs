@@ -230,6 +230,13 @@ async fn fork_evidence_is_served_and_verified_offline() {
     let items = evidence_items(&app, &pr.id).await;
     assert_eq!(items.len(), 1, "{items:?}");
     let item = &items[0];
+    // The served item is the one typed evidence item: the server states
+    // when it first stored each side, and the item writes back as the same
+    // JSON.
+    let typed: cyphr_net::evidence::EvidenceItem =
+        serde_json::from_value(item.clone()).expect("a served item is an evidence item");
+    assert!(typed.seen.is_some(), "{item}");
+    assert_eq!(&serde_json::to_value(&typed).expect("item"), item);
     let held = fetch_entries(&app, &pr.id).await;
     let genesis = async || pr.genesis().await;
 

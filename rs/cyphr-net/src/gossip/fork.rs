@@ -15,7 +15,7 @@ use super::record::*;
 use super::verdict::*;
 use super::{PinnedPeer, VerifierStore};
 use crate::connector::{Connector, Request};
-use crate::evidence::{EvidenceFailure, verify_fork_items};
+use crate::evidence::{EvidenceFailure, EvidenceItem, verify_fork_items};
 use crate::extension::{ExtensionFailure, ExtensionOffer, verify_extension_at};
 use crate::patch::{PatchEntry, percent_encode_query_value};
 
@@ -296,19 +296,13 @@ pub(super) async fn locate_fork<C: Connector>(
     let prefix = &context[..height.min(context.len())];
     let ours = context.get(height).and_then(|e| e.bundle.clone().ok())?;
     let proved = |rival: &CommitWire| {
-        serde_json::json!({
-            "kind": "principal-fork",
-            "pg": record.id,
-            "height": height,
-            "pre": pre,
-            "a": ours,
-            "b": rival,
-        })
+        let pre = pre.as_deref().map(str::parse).transpose().ok()?;
+        EvidenceItem::fork(record.id.clone(), height as u64, pre, ours.clone(), rival.clone())
     };
     // The prefix is replayed once, by the first attempt; a second reuses it.
     let mut state = None;
-    let proof = crate::evidence::verify_principal_fork_reusing(
-        &proved(&rival),
+    let proof = crate::evidence::verify_item_reusing(
+        &proved(&rival)?,
         &record.id,
         &base,
         prefix,
@@ -465,10 +459,9 @@ pub(crate) fn fork_items(
         })
     };
     let item = |height: usize, pre: &Option<String>, a: &CommitWire, b: &CommitWire| {
-        serde_json::to_vec(&serde_json::json!({
-            "kind": "principal-fork", "pg": record.id, "height": height, "pre": pre, "a": a, "b": b,
-        }))
-        .ok()
+        let pre = pre.as_deref().map(str::parse).transpose().ok()?;
+        let item = EvidenceItem::fork(record.id.clone(), height as u64, pre, a.clone(), b.clone())?;
+        serde_json::to_vec(&item).ok()
     };
     let mut items = Vec::new();
     for fork in &report.forks {

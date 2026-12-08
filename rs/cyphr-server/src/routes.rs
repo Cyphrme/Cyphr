@@ -10,6 +10,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use cyphr::PrincipalGenesis;
+use cyphr_net::evidence::EvidenceItem;
 use cyphr_storage::index::types::TipState;
 use serde::{Deserialize, Serialize};
 
@@ -236,7 +237,7 @@ pub struct BranchesResponse {
 /// Response for `GET /evidence`.
 #[derive(Debug, Serialize)]
 pub struct EvidenceResponse {
-    pub items: Vec<serde_json::Value>,
+    pub items: Vec<cyphr_net::evidence::EvidenceItem>,
 }
 
 /// A single commit entry in a patch response: its metadata and its bundle
@@ -764,22 +765,23 @@ pub async fn evidence(
         .fork_evidence(&query.pg)
         .await
         .map_err(AppError::engine)?;
-    let pg = principal;
     let items = forks
-        .iter()
+        .into_iter()
         .map(|f| {
-            serde_json::json!({
-                "kind": "principal-fork",
-                "pg": pg,
-                "height": f.sequence,
-                "pre": f.pre,
-                "a": f.canonical,
-                "b": f.rival,
-                "a_seen": f.canonical_seen,
-                "b_seen": f.rival_seen,
-            })
+            let pre = f
+                .pre
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(|e| AppError::internal(format!("a stored fork's pre is no digest: {e}")))?;
+            EvidenceItem::fork(principal.clone(), f.sequence, pre, f.canonical, f.rival)
+                .map(|mut item| {
+                    item.seen = Some([f.canonical_seen, f.rival_seen]);
+                    item
+                })
+                .ok_or_else(|| AppError::internal("a stored fork's pre disagrees with its height"))
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(Envelope::unsigned(EvidenceResponse { items })))
 }
 
