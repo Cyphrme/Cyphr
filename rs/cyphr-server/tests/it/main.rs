@@ -63,4 +63,5 @@ mod tip_by_pr;
 mod token_exact_bytes;
 mod upstream_cleartext;
 mod version_check;
+mod wire_kinds;
 mod witness_mode;
