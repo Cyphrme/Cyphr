@@ -24,7 +24,7 @@ use std::time::Duration;
 use coz::Thumbprint;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::system_clock;
-use cyphr::replay::{ActionBundle, Bundle, CommitBundle, CommitWire, WireBundle};
+use cyphr::replay::{ActionBundle, BundleRef, CommitBundle, CommitWire, WireBundle};
 use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
 use cyphr::{Key, PrincipalGenesis, Tip, TipSource};
@@ -438,7 +438,7 @@ impl<'a> Round<'a> {
     async fn keep(
         &self,
         record: &Record,
-        commits: &[Bundle],
+        commits: &[BundleRef<'_>],
         branches: &[CommitBundle],
         resyncs: &[ResyncOffer<'_>],
     ) -> crate::Result<()> {
@@ -484,18 +484,17 @@ impl<'a> Round<'a> {
         &self,
         identity: &PrincipalGenesis,
         genesis: Option<Genesis>,
-        commits: &[Bundle],
+        commits: &[BundleRef<'_>],
         branches: &[CommitBundle],
         resyncs: &[ResyncOffer<'_>],
     ) -> crate::Result<()> {
         let held = genesis.is_some();
-        let (chain, data): (Vec<_>, Vec<_>) = commits.iter().partition(|b| b.as_commit().is_some());
-        let chain: Vec<CommitBundle> = chain
-            .into_iter()
+        let chain: Vec<CommitBundle> = commits
+            .iter()
             .filter_map(|b| b.as_commit().cloned())
             .collect();
-        let data: Vec<ActionBundle> = data
-            .into_iter()
+        let data: Vec<ActionBundle> = commits
+            .iter()
             .filter_map(|b| b.as_actions().cloned())
             .collect();
         let answers = self

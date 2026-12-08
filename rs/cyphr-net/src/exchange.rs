@@ -91,8 +91,8 @@ impl ExchangeBundle {
         let mut own = BundleChain::default();
         for bundle in record.bundles_since(0) {
             match bundle {
-                cyphr::replay::Bundle::Commit(commit) => own.commits.push(commit.to_wire()),
-                cyphr::replay::Bundle::Actions(actions) => own.actions.push(BundleActions {
+                cyphr::replay::BundleRef::Commit(commit) => own.commits.push(commit.to_wire()),
+                cyphr::replay::BundleRef::Actions(actions) => own.actions.push(BundleActions {
                     blobs: actions.to_wire().actions,
                 }),
             }
