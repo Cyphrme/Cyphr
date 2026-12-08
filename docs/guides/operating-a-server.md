@@ -811,14 +811,14 @@ says nothing about a separate list of entries. When the tips differ, the
 witness asks the peer for its branches and evidence, and keeps what verifies
 as proof of a fork.
 
-**What a wrong peer looks like from the outside.** Point a witness at a
-URL that answers as a different principal than the one pinned for it and
-reads simply fail to find anything: the answer is the same `404` a principal
-that genuinely does not exist gets, and the real reason is a log line naming
-the peer and why it was refused (see "Peers are pinned on first use"). A
-witness with a refused peer therefore looks like an empty one. If you run
-witnesses, watch for that line explicitly; nothing on the wire will tell
-you.
+**What a refused peer looks like from the outside.** When a peer answers as
+a different principal than the one pinned for it, or cannot be pinned, the
+witness drops it for that round and logs an `ERROR` line, `gossip: peer
+refused for the round`, naming the peer and why. A read of a principal the
+witness does not hold then fetches nothing, and the answer is the same `404`
+a principal that genuinely does not exist gets. A witness whose peers are all
+refused therefore looks like an empty one. If you run witnesses, watch for
+that line explicitly; nothing on the wire will tell you.
 
 **One thing the tip check does not close: replay of a genuine response.** It authenticates the pairing of local state and signed report,
 not the report's freshness. A response the peer genuinely signed at a
