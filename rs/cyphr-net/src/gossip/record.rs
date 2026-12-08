@@ -704,11 +704,17 @@ impl Held {
                         index,
                         defect: *defect,
                     })?;
-                    replay_following(&mut self.principal, bundle, budget, tips)
+                    let id = replay_following(&mut self.principal, bundle, budget, tips)
                         .await
                         .map_err(|refusal| entry_failure(index, refusal))?;
                     tally.fetch_add(1, Ordering::Relaxed);
-                    self.entries.push(entry.clone());
+                    // Only a bundle that formed a commit is that commit's
+                    // entry: `entries` is read by commit position, so an
+                    // action-only entry served among the commits must not
+                    // take a slot and shift every later commit's bundle.
+                    if id.tr.is_some() {
+                        self.entries.push(entry.clone());
+                    }
                     self.log.push(bundle.clone());
                 },
                 Step::Actions(bundle) => {
