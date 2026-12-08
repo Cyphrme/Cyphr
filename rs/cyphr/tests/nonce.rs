@@ -22,7 +22,6 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use coz::sha2::{Digest, Sha256};
-use cyphr::signer::SoftwareSigner;
 use cyphr::state::HashAlg;
 use cyphr::{AuthRoot, Key, KeyRoot, Principal, StateDigest, StateRoot, compute_pr};
 use proptest::prelude::*;
@@ -35,19 +34,21 @@ const T: i64 = 1_700_000_000;
 // Harness
 // ============================================================================
 
+/// A pool key the oracles below treat as ES256: they hard-code SHA-256.
+fn es256_key(name: &str) -> Kp {
+    let k = Kp::pool(name);
+    assert_eq!(k.alg, "ES256", "premise: {name} is ES256 (SHA-256)");
+    k
+}
+
 /// `p` with its genesis committed (SPEC 5.1: a commit chain begins with the
 /// genesis key's `key/create` of itself, the `principal/create` and the
 /// `commit/create`), signed by its genesis key `k`, which creates
 /// each of `others` after itself.
 async fn genesis_of(mut p: Principal, k: &Kp, others: &[Key]) -> Principal {
-    p.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb),
-        others,
-        1,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    p.commit_genesis(&k.signer(), others, 1, "cyphr.me")
+        .await
+        .expect("genesis commit");
     p
 }
 
@@ -74,11 +75,7 @@ async fn commit_one(
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
     scope
-        .finalize_with_software(
-            &SoftwareSigner::new(&signer.alg, &signer.prv, &signer.pubb, &signer.tmb),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .map(|_| ())
 }
@@ -138,7 +135,7 @@ fn key_create(signer: &Kp, id: &Kp, now: i64) -> Signed {
 /// commit, so it has a Commit Root and no data: the minimal shape where
 /// `PR = H(SR || CR)` and `SR == AR == KR`.
 async fn base() -> (Principal, Kp, Kp) {
-    let (g, a) = (Kp::pool("golden"), Kp::pool("key_a"));
+    let (g, a) = (es256_key("golden"), es256_key("key_a"));
     let mut p = genesis_of(
         Principal::implicit(g.key()).await.expect("genesis"),
         &g,
@@ -586,7 +583,7 @@ fn parts_now(parts: &Signed) -> i64 {
 #[tokio::test]
 async fn nonce_is_opaque_even_when_it_looks_like_a_thumbprint() {
     let (mut p, g, _) = base().await;
-    let stranger = Kp::pool("alice");
+    let stranger = es256_key("alice");
     let before = roots(&p);
     let r = commit_one(
         &mut p,
@@ -601,7 +598,7 @@ async fn nonce_is_opaque_even_when_it_looks_like_a_thumbprint() {
     assert!(!p.is_key_active(&stranger.tmb), "the nonce activated a key");
     assert_ne!(roots(&p).kr, before.kr, "control: the nonce still moves KR");
 
-    let third = Kp::pool("bob");
+    let third = es256_key("bob");
     let r = commit_one(
         &mut p,
         &stranger,
