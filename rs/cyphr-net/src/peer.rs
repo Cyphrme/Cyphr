@@ -689,7 +689,9 @@ pub(crate) enum EntryRefusal {
 /// refusal of its pay header.
 pub(crate) fn decode_entry(bundle: &WireBundle) -> Result<Bundle, EntryRefusal> {
     bundle.decode().map_err(|e| match e.error {
-        WireError::Header(source) | WireError::Protocol(source) => EntryRefusal::Replay(source),
+        WireError::Header(source) | WireError::Protocol(source) | WireError::Shape(source) => {
+            EntryRefusal::Replay(source)
+        },
         WireError::NotJson => EntryRefusal::Malformed("blob is not JSON"),
         WireError::MissingPay => EntryRefusal::Malformed("no pay"),
         WireError::BadSig => EntryRefusal::Malformed("sig is not base64url"),

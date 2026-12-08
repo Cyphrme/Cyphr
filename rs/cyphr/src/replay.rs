@@ -78,6 +78,12 @@ pub enum WireError {
     /// A transaction of no coz (SPEC 4.1: one or more).
     #[error("a transaction holds no coz")]
     EmptyTransaction,
+    /// The transactions are no commit: the [`Error`] the shape rules name
+    /// (`EmptyCommit`, `MixedTransactionTyp`, `CommitNotLast`,
+    /// `MissingCommit`), or `MalformedPayload` for an `arrow` on a coz that
+    /// is no `commit/create` (SPEC 4.3).
+    #[error("not shaped like a commit: {0}")]
+    Shape(Error),
     /// A bundle of no coz: neither a commit nor data actions.
     #[error("the bundle holds no coz")]
     EmptyBundle,
@@ -676,6 +682,16 @@ pub(crate) fn one_typ(tx: &[ShapeCoz<'_>]) -> Result<(), Error> {
 }
 
 impl<'a> ShapeCoz<'a> {
+    /// The shape of a stored coz: its closer is the `commit/create` by
+    /// `typ`, whatever else it carries (an `arrow` on any other coz is
+    /// [`arrow_rules`]' refusal, made before the shape is judged).
+    pub(crate) fn of_stored(c: &'a StoredCoz) -> Self {
+        Self {
+            typ: Some(c.header().typ.as_str()),
+            arrow: typ::has_suffix(&c.header().typ, typ::COMMIT_CREATE),
+        }
+    }
+
     pub(crate) fn of_verified(vt: &'a crate::parsed_coz::VerifiedCoz) -> Self {
         Self {
             typ: vt.raw().pay().get("typ").and_then(Value::as_str),
@@ -691,6 +707,32 @@ pub(crate) fn check_transactions(txs: &[crate::transaction::Transaction]) -> Res
         .map(|tx| tx.0.iter().map(ShapeCoz::of_verified).collect())
         .collect();
     check_shape(&shapes)
+}
+
+/// SPEC 4.3: `arrow` belongs to `commit/create` alone, and a `commit/create`
+/// carries a well-formed one. The stateless coz rules `ParsedCoz` applies,
+/// made before any shape is judged so a coz that is itself malformed is
+/// refused as `MalformedPayload`, as its replay refused it: a coz of any
+/// other `typ` carrying `arrow` would read as a finalizer without being one.
+fn arrow_rules(txs: &[Vec<StoredCoz>]) -> Result<(), Error> {
+    for c in txs.iter().flatten() {
+        let arrow = c.pay().get("arrow");
+        if typ::has_suffix(&c.header().typ, typ::COMMIT_CREATE) {
+            let well_formed = arrow
+                .and_then(Value::as_str)
+                .and_then(|a| a.parse::<crate::state::TaggedDigest>().ok())
+                .is_some_and(|t| {
+                    crate::multihash::MultihashDigest::from_single(t.alg(), t.as_bytes().to_vec())
+                        .is_ok()
+                });
+            if !well_formed {
+                return Err(Error::MalformedPayload);
+            }
+        } else if arrow.is_some() {
+            return Err(Error::MalformedPayload);
+        }
+    }
+    Ok(())
 }
 
 /// The bundle is shaped like a commit (SPEC 4.1, 4.3, 4.6.2): at least one
@@ -718,16 +760,10 @@ pub fn commit_shape(bundle: &WireBundle) -> Result<(), Error> {
                 .collect()
         })
         .collect::<Result<_, _>>()?;
+    arrow_rules(&parsed)?;
     let shapes: Vec<Vec<ShapeCoz<'_>>> = parsed
         .iter()
-        .map(|tx| {
-            tx.iter()
-                .map(|c| ShapeCoz {
-                    typ: Some(c.header().typ.as_str()),
-                    arrow: c.pay().get("arrow").is_some(),
-                })
-                .collect()
-        })
+        .map(|tx| tx.iter().map(ShapeCoz::of_stored).collect())
         .collect();
     check_shape(&shapes)
 }
@@ -765,6 +801,8 @@ pub enum Bundle {
 pub struct CommitBundle {
     txs: Vec<Vec<StoredCoz>>,
     keys: Vec<Key>,
+    /// The closing `commit/create`'s signer, read once the shape holds.
+    signer: coz::Thumbprint,
 }
 
 /// Decoded data actions (SPEC 4.8.1): at least one, none a transaction.
@@ -846,7 +884,7 @@ impl Bundle {
     /// As [`CommitBundle::commit_signer`]; `None` for data actions.
     #[must_use]
     pub fn commit_signer(&self) -> Option<&coz::Thumbprint> {
-        self.as_commit()?.commit_signer()
+        self.as_commit().map(CommitBundle::commit_signer)
     }
 
     /// As [`CommitBundle::named_keys`]; for data actions, each signer.
@@ -926,9 +964,10 @@ impl CommitBundle {
     ///
     /// [`WireError::EmptyBundle`] for no transaction;
     /// [`WireError::EmptyTransaction`] for a transaction of no coz;
-    /// [`WireError::Misplaced`] for a data action in `txs`. The shape rules
-    /// ([`check_shape`]) are the replay's: the corpus pins their refusal
-    /// there.
+    /// [`WireError::Misplaced`] for a data action in `txs`;
+    /// [`WireError::Shape`] for transactions that are no commit (SPEC 4.1,
+    /// 4.3, 4.6.2), with the same `Error` the replay of the bundle named
+    /// before the shape was typed.
     pub fn new(txs: Vec<Vec<StoredCoz>>, keys: Vec<Key>) -> Result<Self, BundleWireError> {
         if txs.is_empty() {
             return Err(BundleWireError {
@@ -952,7 +991,24 @@ impl CommitBundle {
             }
             i += tx.len();
         }
-        Ok(Self { txs, keys })
+        let shape = |error| BundleWireError {
+            coz: None,
+            error: WireError::Shape(error),
+        };
+        arrow_rules(&txs).map_err(shape)?;
+        let shapes: Vec<Vec<ShapeCoz<'_>>> = txs
+            .iter()
+            .map(|tx| tx.iter().map(ShapeCoz::of_stored).collect())
+            .collect();
+        check_shape(&shapes).map_err(shape)?;
+        // `check_shape` holds a closing transaction of exactly one coz, so
+        // this is the commit's own `commit/create`.
+        let signer = txs
+            .last()
+            .and_then(|tx| tx.last())
+            .map(|c| c.header().tmb.clone())
+            .ok_or_else(|| shape(Error::MissingCommit))?;
+        Ok(Self { txs, keys, signer })
     }
 
     /// The commit id the bundle's transactions name in `alg`: its
@@ -995,15 +1051,11 @@ impl CommitBundle {
         self.txs.iter().flatten()
     }
 
-    /// The signer of the commit: the closing `commit/create`'s
-    /// ([`commit_signer`]); `None` for a bundle with no `commit/create`
-    /// (the shape rules refuse it at replay).
+    /// The signer of the commit: the closing `commit/create`'s, which the
+    /// shape rules guarantee the bundle has.
     #[must_use]
-    pub fn commit_signer(&self) -> Option<&coz::Thumbprint> {
-        commit_signer(
-            self.cozies()
-                .map(|c| (c.header.typ.as_str(), &c.header.tmb)),
-        )
+    pub fn commit_signer(&self) -> &coz::Thumbprint {
+        &self.signer
     }
 
     /// Every key the bundle names, once each, in order of first mention:

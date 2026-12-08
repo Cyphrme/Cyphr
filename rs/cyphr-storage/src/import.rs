@@ -250,7 +250,8 @@ fn stored_bundle(
 fn wire_error(e: cyphr::replay::WireError, commit: usize, coz: Option<usize>) -> LoadError {
     use cyphr::replay::WireError;
     match e {
-        WireError::Key(p) | WireError::Protocol(p) => LoadError::Protocol(p),
+        WireError::Key(p) | WireError::Protocol(p) | WireError::Shape(p) => LoadError::Protocol(p),
+        WireError::EmptyBundle => LoadError::Protocol(cyphr::Error::EmptyCommit),
         other => LoadError::MalformedBlob {
             commit,
             coz,

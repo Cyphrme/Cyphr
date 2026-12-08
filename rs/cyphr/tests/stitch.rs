@@ -1520,10 +1520,23 @@ async fn a_commit_transaction_of_several_cozies_is_refused_at_admission() {
         }
         let mut bundle = honest.clone();
         *bundle.txs.last_mut().expect("tx") = vec![blob(&a, first), blob(&a, last)];
-        let mut y = genesis(&a).await;
-        let r = cyphr::replay::replay_bundle(&mut y, &bundle.decode().expect("decodes")).await;
-        let e = r.expect_err(shape);
-        assert_eq!(format!("{:?}", e.source), format!("{want:?}"), "{shape}");
+        // A bundle that is no commit is refused when decoded, with the
+        // error its replay named before; one that decodes is refused by the
+        // replay.
+        let refusal = match bundle.decode() {
+            Err(e) => match e.error {
+                cyphr::replay::WireError::Shape(shape_error) => shape_error,
+                other => panic!("{shape}: refused as {other}"),
+            },
+            Ok(decoded) => {
+                let mut y = genesis(&a).await;
+                cyphr::replay::replay_bundle(&mut y, &decoded)
+                    .await
+                    .expect_err(shape)
+                    .source
+            },
+        };
+        assert_eq!(format!("{refusal:?}"), format!("{want:?}"), "{shape}");
     }
 }
 

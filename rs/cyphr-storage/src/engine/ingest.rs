@@ -2182,7 +2182,9 @@ pub(super) fn decode_bundle(bundle: &WireBundle) -> Result<cyphr::replay::Bundle
     bundle.decode().map_err(|e| match e.error {
         // e.g. `TmbMismatch`: a client-facing protocol refusal, not an
         // infrastructure failure.
-        WireError::Key(p) | WireError::Protocol(p) => EngineError::Protocol(p),
+        WireError::Key(p) | WireError::Protocol(p) | WireError::Shape(p) => {
+            EngineError::Protocol(p)
+        },
         other => match e.coz {
             Some(i) => EngineError::MalformedBlob(format!("blob {i}: {other}")),
             None => EngineError::MalformedBlob(format!("keys: {other}")),
