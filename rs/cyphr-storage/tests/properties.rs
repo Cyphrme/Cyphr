@@ -1,7 +1,5 @@
 //! Property-based tests for the cyphr-storage library.
 
-use std::path::PathBuf;
-
 use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::blob::MemoryBlobStore;
@@ -9,6 +7,7 @@ use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
 use cyphr_storage::{CommitEntry, Genesis};
 use proptest::prelude::*;
+use test_fixtures::kit::{block_on, golden_key};
 
 const POOL_KEYS: &[&str] = &[
     "golden",
@@ -66,29 +65,6 @@ fn test_case_strategy() -> impl Strategy<Value = (usize, Vec<Step>)> {
         any::<usize>(),
         prop::collection::vec(step_strategy(), 1..10),
     )
-}
-
-fn load_pool() -> test_fixtures::Pool {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("parent of cyphr-storage")
-        .parent()
-        .expect("parent of rs")
-        .join("tests")
-        .join("keys")
-        .join("pool.toml");
-    test_fixtures::Pool::load(&path).expect("failed to load pool.toml")
-}
-
-fn golden_key_to_domain(gk: &test_fixtures::GoldenKey) -> cyphr::Key {
-    use coz::Thumbprint;
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-
-    let pub_bytes = Base64UrlUnpadded::decode_vec(&gk.pub_key).expect("invalid pub base64");
-    let tmb_bytes = Base64UrlUnpadded::decode_vec(&gk.tmb).expect("invalid tmb base64");
-
-    cyphr::Key::new(gk.alg.clone(), Thumbprint::from_bytes(tmb_bytes), pub_bytes)
-        .expect("key binds its tmb")
 }
 
 fn build_intent(genesis_key_idx: usize, steps: Vec<Step>) -> test_fixtures::intent::TestIntent {
@@ -255,9 +231,9 @@ async fn history(
         return None;
     }
     let genesis = if genesis_keys.len() == 1 {
-        Genesis::Implicit(golden_key_to_domain(&genesis_keys[0]))
+        Genesis::Implicit(golden_key(&genesis_keys[0]))
     } else {
-        Genesis::Disclosed(genesis_keys.iter().map(golden_key_to_domain).collect())
+        Genesis::Disclosed(genesis_keys.iter().map(golden_key).collect())
     };
     let principal_id = cyphr_storage::engine::genesis_principal_id(&genesis).ok()?;
     Some(History {
@@ -380,7 +356,7 @@ proptest! {
     #[test]
     fn test_memory_engine_rebuild_recovery((genesis_key_idx, steps) in test_case_strategy()) {
         block_on(async move {
-        let pool = load_pool();
+        let pool = test_fixtures::Pool::load_default();
         let intent = build_intent(genesis_key_idx, steps);
         let blob_store = MemoryBlobStore::new();
         let indexer = MemoryIndexer::new();
@@ -395,7 +371,7 @@ proptest! {
     #[test]
     fn test_persistent_engine_rebuild_recovery((genesis_key_idx, steps) in test_case_strategy()) {
         block_on(async move {
-        let pool = load_pool();
+        let pool = test_fixtures::Pool::load_default();
         let intent = build_intent(genesis_key_idx, steps);
         let temp_dir_blob = tempfile::tempdir().unwrap();
         let temp_dir_index = tempfile::tempdir().unwrap();
@@ -406,13 +382,4 @@ proptest! {
             Ok::<(), TestCaseError>(())
         })?;
     }
-}
-
-/// Drive one proptest case's async body: `proptest!` bodies are
-/// synchronous, so each case runs on its own current-thread runtime.
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("tokio runtime")
-        .block_on(f)
 }

@@ -27,6 +27,7 @@ use cyphr_storage::index::{
     BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
     IndexerWrite, MemoryIndexer, PrincipalSummary, ResyncRow, TipState,
 };
+use test_fixtures::kit::Kp;
 
 const T0: i64 = 1_700_000_000;
 
@@ -302,41 +303,6 @@ impl IndexerWrite for TipFaultAt {
 
 type Engine = StorageEngine<MemoryBlobStore, TipFaultAt>;
 
-struct Kp {
-    kp: coz::KeyPair,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp
-        .alg
-        .compute_thumbprint(&kp.pub_bytes)
-        .expect("ed25519 thumbprint");
-    Kp { kp, tmb }
-}
-
-impl Kp {
-    fn signer(&self) -> cyphr::signer::SoftwareSigner {
-        cyphr::signer::SoftwareSigner::new(
-            self.kp.alg.name(),
-            &self.kp.prv_bytes,
-            &self.kp.pub_bytes,
-            &self.tmb,
-        )
-    }
-
-    fn key(&self, first_seen: i64) -> cyphr::Key {
-        cyphr::Key::new(
-            self.kp.alg.name().to_string(),
-            self.tmb.clone(),
-            self.kp.pub_bytes.clone(),
-        )
-        .expect("key binds its tmb")
-        .with_first_seen(first_seen)
-    }
-}
-
 /// `signer` signs `typ` naming `id` (introducing `new`) and finalizes a
 /// commit on `state`; the commit is returned, not yet pushed.
 async fn commit_on(
@@ -347,18 +313,17 @@ async fn commit_on(
     new: Option<&Kp>,
     now: i64,
 ) -> WireBundle {
-    let alg = signer.kp.alg.name();
+    let alg = &signer.alg;
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": alg, "id": id, "now": now,
         "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
     }))
     .expect("pay");
-    let (sig, cad) =
-        coz::sign_json(&pay, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     let mut scope = state.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, new.map(|k| k.key(now)))
+        .verify_and_apply(&pay, &sig, czd, new.map(|k| k.key().with_first_seen(now)))
         .expect("applies");
     scope
         .finalize_with_software(&signer.signer(), now, "cyphr.me")
@@ -377,7 +342,7 @@ struct Line {
 
 impl Line {
     async fn new(first: &Kp) -> Self {
-        let key = first.key(T0);
+        let key = first.key().with_first_seen(T0);
         let mut state = Principal::implicit(key.clone()).await.expect("genesis");
         state
             .commit_genesis(&first.signer(), &[], T0, "cyphr.me")
@@ -422,7 +387,13 @@ struct World {
 /// rival to that commit signed by `carol` too, and an engine holding both
 /// principals; the fault is armed only after the honest chains are in.
 async fn world() -> World {
-    let (alice, bob, carol, dave, erin) = (kp(), kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave, erin) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let mut b = Line::new(&bob).await;
     let b_pr = b.state.pr_tagged().expect("pr");
     b.commit(

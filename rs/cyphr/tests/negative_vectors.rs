@@ -22,9 +22,7 @@ struct Signer {
 }
 
 fn signer(name: &str) -> Signer {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    let pool = Pool::load(&path).expect("pool.toml loads");
+    let pool = Pool::load_default();
     let pk = pool
         .get(name)
         .unwrap_or_else(|| panic!("pool key {name} missing"));

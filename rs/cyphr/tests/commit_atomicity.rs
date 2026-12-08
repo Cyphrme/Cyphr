@@ -164,12 +164,7 @@ impl Storage for Recording {
 // ============================================================================
 
 fn pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("pool")
+    test_fixtures::Pool::load_default()
 }
 
 /// Sign `pay` (sorted, the form the signature covers) with pool key `k`.
@@ -573,29 +568,11 @@ async fn a_dropped_commit_leaves_no_staging_behind() {
 
 mod algorithm_set {
     use cyphr::commit_root::{CommitTrees, commit_root_from_trees};
-    use cyphr::signer::SoftwareSigner;
-    use cyphr::{HashAlg, Key, Principal};
+    use cyphr::{HashAlg, Principal};
     use serde_json::json;
+    use test_fixtures::kit::Kp;
 
     use super::*;
-
-    struct Kp {
-        alg: String,
-        pubb: Vec<u8>,
-        prv: Vec<u8>,
-        tmb: coz::Thumbprint,
-    }
-
-    fn kp(alg: coz::Alg) -> Kp {
-        let k = alg.generate_keypair();
-        let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-        Kp {
-            alg: k.alg.name().to_string(),
-            pubb: k.pub_bytes,
-            prv: k.prv_bytes,
-            tmb,
-        }
-    }
 
     struct Keys {
         owner: Kp,
@@ -606,19 +583,11 @@ mod algorithm_set {
 
     fn keys() -> Keys {
         Keys {
-            owner: kp(coz::Alg::Ed25519),
-            es256: kp(coz::Alg::ES256),
-            es256_again: kp(coz::Alg::ES256),
-            spare: std::array::from_fn(|_| kp(coz::Alg::Ed25519)),
+            owner: Kp::generate_alg(coz::Alg::Ed25519),
+            es256: Kp::generate_alg(coz::Alg::ES256),
+            es256_again: Kp::generate_alg(coz::Alg::ES256),
+            spare: std::array::from_fn(|_| Kp::generate_alg(coz::Alg::Ed25519)),
         }
-    }
-
-    fn key_of(k: &Kp) -> Key {
-        Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-    }
-
-    fn signer(k: &Kp) -> SoftwareSigner {
-        SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
     }
 
     /// One commit by `by`: `typ` (`create`/`delete`) of `id`.
@@ -636,21 +605,19 @@ mod algorithm_set {
         let v = serde_json::to_vec(&pay).expect("serialize pay");
         let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
-        let sidecar = (typ == "create").then(|| key_of(id));
+        let sidecar = (typ == "create").then(|| id.key());
         let mut scope = p.begin_commit();
         scope.verify_and_apply(&v, &sig, czd, sidecar)?;
         scope
-            .finalize_with_software(&signer(by), now + 1, AUTHORITY)
+            .finalize_with_software(&by.signer(), now + 1, AUTHORITY)
             .await
             .map(|_| ())
     }
 
     async fn principal(k: &Keys) -> (Principal<Recording>, Arc<Probe>) {
         let (storage, probe) = recording();
-        let mut p = Principal::open(key_of(&k.owner), storage)
-            .await
-            .expect("open");
-        p.commit_genesis(&signer(&k.owner), &[], T, AUTHORITY)
+        let mut p = Principal::open(k.owner.key(), storage).await.expect("open");
+        p.commit_genesis(&k.owner.signer(), &[], T, AUTHORITY)
             .await
             .expect("genesis commits");
         (p, probe)

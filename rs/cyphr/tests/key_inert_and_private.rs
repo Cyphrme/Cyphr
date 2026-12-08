@@ -8,20 +8,13 @@
 //!   its tag and `now`, are not scanned.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr::Principal;
 use cyphr::replay::{KeyEntry, WireBundle};
-use cyphr::signer::SoftwareSigner;
-use cyphr::{Key, Principal};
 use proptest::prelude::*;
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
 
 fn kp(alg: coz::Alg) -> Kp {
     let k = alg.generate_keypair();
@@ -32,20 +25,6 @@ fn kp(alg: coz::Alg) -> Kp {
         prv: k.prv_bytes,
         tmb,
     }
-}
-
-fn key_of(k: &Kp, tag: Option<&String>) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone())
-        .expect("key binds its tmb")
-        .with_tag(tag.cloned())
-}
-
-fn software(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
-fn b64(t: &coz::Thumbprint) -> String {
-    Base64UrlUnpadded::encode_string(t.as_bytes())
 }
 
 fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
@@ -60,12 +39,12 @@ fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
 /// and `ks[1]`, a commit creating `ks[2]`, and a commit in which `ks[1]`
 /// revokes itself, closed by `ks[0]`, so every kind of key state is reached.
 async fn principal(ks: &[Kp; 3], tags: &[Option<String>; 3]) -> Principal {
-    let mut p = Principal::implicit(key_of(&ks[0], tags[0].as_ref()))
+    let mut p = Principal::implicit(ks[0].key().with_tag(tags[0].as_ref().cloned()))
         .await
         .expect("implicit");
     p.commit_genesis(
-        &software(&ks[0]),
-        &[key_of(&ks[1], tags[1].as_ref())],
+        &ks[0].signer(),
+        &[ks[1].key().with_tag(tags[1].as_ref().cloned())],
         1,
         "cyphr.me",
     )
@@ -74,21 +53,26 @@ async fn principal(ks: &[Kp; 3], tags: &[Option<String>; 3]) -> Principal {
 
     let (pay, sig, czd) = sign(
         &ks[0],
-        json!({"alg": ks[0].alg, "id": b64(&ks[2].tmb), "now": T,
-               "tmb": b64(&ks[0].tmb), "typ": "cyphr.me/cyphr/key/create"}),
+        json!({"alg": ks[0].alg, "id": ks[2].tmb.to_b64(), "now": T,
+               "tmb": ks[0].tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"}),
     );
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_of(&ks[2], tags[2].as_ref())))
+        .verify_and_apply(
+            &pay,
+            &sig,
+            czd,
+            Some(ks[2].key().with_tag(tags[2].as_ref().cloned())),
+        )
         .expect("key/create");
     scope
-        .finalize_with_software(&software(&ks[0]), T + 1, "cyphr.me")
+        .finalize_with_software(&ks[0].signer(), T + 1, "cyphr.me")
         .await
         .expect("finalize");
 
     let (pay, sig, czd) = sign(
         &ks[1],
-        json!({"alg": ks[1].alg, "now": T + 100, "rvk": T + 100, "tmb": b64(&ks[1].tmb),
+        json!({"alg": ks[1].alg, "now": T + 100, "rvk": T + 100, "tmb": ks[1].tmb.to_b64(),
                "typ": "cyphr.me/cyphr/key/revoke"}),
     );
     let mut scope = p.begin_commit();
@@ -96,7 +80,7 @@ async fn principal(ks: &[Kp; 3], tags: &[Option<String>; 3]) -> Principal {
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("key/revoke");
     scope
-        .finalize_with_software(&software(&ks[0]), T + 101, "cyphr.me")
+        .finalize_with_software(&ks[0].signer(), T + 101, "cyphr.me")
         .await
         .expect("finalize");
     p
@@ -226,7 +210,7 @@ proptest! {
             (p, wire)
         });
         for (k, tag) in ks.iter().zip(&tags) {
-            let key = key_of(k, tag.as_ref()).with_first_seen(T);
+            let key = k.key().with_tag(tag.as_ref().cloned()).with_first_seen(T);
             let entry = serde_json::to_string(&KeyEntry::of(&key)).expect("key entry");
             prop_assert!(!wire.is_empty() && p.commits().count() == 3);
             for text in wire.iter().chain([&entry]) {

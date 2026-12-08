@@ -20,46 +20,11 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::{BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_100_000;
 
 type Engine = StorageEngine<MemoryBlobStore, MemoryIndexer>;
-
-struct Kp {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn load_pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("rs dir")
-        .parent()
-        .expect("repo root")
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("pool.toml")
-}
-
-fn kp(pool: &test_fixtures::Pool, name: &str) -> Kp {
-    let pk = pool.get(name).expect("pool key");
-    Kp {
-        alg: pk.alg.clone(),
-        // Keys that are only ever created (never sign) may be public-only.
-        prv: pk
-            .prv
-            .as_ref()
-            .map(|p| Base64UrlUnpadded::decode_vec(p).expect("prv b64"))
-            .unwrap_or_default(),
-        pubb: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
 
 /// Apply `pay` signed by `signer` (optionally introducing `sidecar`) and
 /// finalize the commit with `finalizer`.
@@ -108,14 +73,10 @@ async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i64) {
         signer,
         signer,
         create_pay(signer, new, now),
-        Some(key_of(new)),
+        Some(new.key()),
         now,
     )
     .await;
-}
-
-fn signer_of(k: &Kp) -> cyphr::signer::SoftwareSigner {
-    cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
 }
 
 /// The wire bundle of commit `i` of `p` (SPEC 4.6.2): its keys travel in
@@ -128,11 +89,11 @@ fn blobs(p: &cyphr::Principal, i: usize) -> WireBundle {
 /// The principal with genesis keys `keys` (the first signs), after its
 /// genesis commit at `now` (SPEC 5.1).
 async fn genesis_of(keys: &[&Kp], now: i64) -> cyphr::Principal {
-    let mut p = cyphr::Principal::implicit(key_of(keys[0]))
+    let mut p = cyphr::Principal::implicit(keys[0].key())
         .await
         .expect("genesis");
-    let others: Vec<cyphr::Key> = keys[1..].iter().map(|k| key_of(k)).collect();
-    p.commit_genesis(&signer_of(keys[0]), &others, now, "cyphr.me")
+    let others: Vec<cyphr::Key> = keys[1..].iter().map(|k| k.key()).collect();
+    p.commit_genesis(&keys[0].signer(), &others, now, "cyphr.me")
         .await
         .expect("genesis commit");
     p
@@ -163,13 +124,13 @@ impl Fork {
     /// [`Self::new`] with the pool keys `extra` in the genesis too: more
     /// keys of the fork point, each of which speaks at the fork.
     async fn over(rivals: usize, extra: &[&str]) -> Self {
-        let pool = load_pool();
-        let golden = kp(&pool, "golden");
-        let key_a = kp(&pool, "key_a");
+        let pool = test_fixtures::Pool::load_default();
+        let golden = Kp::of(&pool, "golden");
+        let key_a = Kp::of(&pool, "key_a");
         let mut keys = vec![&golden, &key_a];
-        let extra: Vec<Kp> = extra.iter().map(|name| kp(&pool, name)).collect();
+        let extra: Vec<Kp> = extra.iter().map(|name| Kp::of(&pool, name)).collect();
         keys.extend(&extra);
-        let genesis = Genesis::Disclosed(keys.iter().map(|k| key_of(k)).collect());
+        let genesis = Genesis::Disclosed(keys.iter().map(|k| k.key()).collect());
         let base = genesis_of(&keys, NOW).await;
         let pre = base.pr_tagged().expect("pr after commit 0");
         let first = blobs(&base, 0);
@@ -191,9 +152,9 @@ impl Fork {
 
     /// The principal after the rival commit `salt` at position 1.
     async fn rival_state(&self, salt: i64) -> cyphr::Principal {
-        let pool = load_pool();
+        let pool = test_fixtures::Pool::load_default();
         let mut p = self.base.fork().await.expect("fork");
-        let new = kp(&pool, if salt % 2 == 0 { "key_b" } else { "alice" });
+        let new = Kp::of(&pool, if salt % 2 == 0 { "key_b" } else { "alice" });
         create_key(&mut p, &self.golden, &new, NOW + 1 + salt).await;
         p
     }
@@ -207,7 +168,7 @@ impl Fork {
     /// A second, divergent genesis commit of the same principal (the same
     /// genesis keys, so the same PG, at another time).
     async fn second_genesis(&self) -> WireBundle {
-        let key_a = kp(&load_pool(), "key_a");
+        let key_a = Kp::of(&test_fixtures::Pool::load_default(), "key_a");
         blobs(&genesis_of(&[&self.golden, &key_a], NOW + 7).await, 0)
     }
 
@@ -358,8 +319,8 @@ struct Revoked {
 
 async fn revoked() -> Revoked {
     let f = Fork::new(0).await;
-    let pool = load_pool();
-    let key_a = kp(&pool, "key_a");
+    let pool = test_fixtures::Pool::load_default();
+    let key_a = Kp::of(&pool, "key_a");
     let mut canonical = f.base.fork().await.expect("fork");
     apply(
         &mut canonical,
@@ -372,7 +333,7 @@ async fn revoked() -> Revoked {
     )
     .await;
     let mut rival = f.base.fork().await.expect("fork");
-    create_key(&mut rival, &f.golden, &kp(&pool, "key_b"), NOW + 11).await;
+    create_key(&mut rival, &f.golden, &Kp::of(&pool, "key_b"), NOW + 11).await;
     let theft = blobs(&rival, 1);
     Revoked {
         f,
@@ -389,9 +350,9 @@ async fn revoked() -> Revoked {
 /// root after a revoked-key transaction cannot be computed), so the
 /// closing coz is not self-consistent with the swapped transaction.
 async fn after_revocation(r: &Revoked) -> WireBundle {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let mut q = r.canonical.fork().await.expect("fork");
-    create_key(&mut q, &r.key_a, &kp(&pool, "bob"), NOW + 12).await;
+    create_key(&mut q, &r.key_a, &Kp::of(&pool, "bob"), NOW + 12).await;
     let mut bundle = blobs(&q, 2);
     let mut coz_v: serde_json::Value = serde_json::from_slice(&bundle.txs[0][0]).expect("tx coz");
     coz_v["pay"]["tmb"] = serde_json::json!(r.f.golden.tmb.to_b64());
@@ -424,15 +385,15 @@ async fn an_in_chain_revoke_stops_the_key_on_every_branch() {
     r.f.submit(&e, &blobs(&r.canonical, 1))
         .await
         .expect("the revocation");
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let after = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_secs() as i64
         + 10;
     let mut rival = r.f.base.fork().await.expect("fork");
-    create_key(&mut rival, &r.f.golden, &kp(&pool, "key_b"), after).await;
-    create_key(&mut rival, &r.f.golden, &kp(&pool, "bob"), after + 1).await;
+    create_key(&mut rival, &r.f.golden, &Kp::of(&pool, "key_b"), after).await;
+    create_key(&mut rival, &r.f.golden, &Kp::of(&pool, "bob"), after + 1).await;
     for position in [1, 2] {
         let refused = r.f.submit(&e, &blobs(&rival, position)).await;
         assert!(
@@ -460,11 +421,11 @@ async fn promotion_swaps_retained_commits_one_for_one() {
     let f = Fork::new(3).await;
     let (e, outcomes) = f.engine_with(&[0, 1, 2]).await;
     assert!(outcomes[0].is_ok(), "rival 0 is the canonical commit");
-    let pool = load_pool();
-    let key_a = kp(&pool, "key_a");
+    let pool = test_fixtures::Pool::load_default();
+    let key_a = Kp::of(&pool, "key_a");
     let mut r = f.base.fork().await.expect("fork");
-    create_key(&mut r, &key_a, &kp(&pool, "bob"), NOW + 20).await;
-    create_key(&mut r, &key_a, &kp(&pool, "carol"), NOW + 21).await;
+    create_key(&mut r, &key_a, &Kp::of(&pool, "bob"), NOW + 20).await;
+    create_key(&mut r, &key_a, &Kp::of(&pool, "carol"), NOW + 21).await;
     assert!(f.submit(&e, &blobs(&r, 1)).await.is_err(), "R is a rival");
     let held = e.list_branches(&f.id).await.expect("branches").len();
     f.submit(&e, &blobs(&r, 2))
@@ -489,11 +450,11 @@ async fn promotion_swaps_retained_commits_one_for_one() {
 async fn rebuild_keeps_a_displaced_commit_past_the_quota() {
     let f = Fork::new(3).await;
     let (e, _) = f.engine_with(&[0, 1, 2]).await;
-    let pool = load_pool();
-    let key_a = kp(&pool, "key_a");
+    let pool = test_fixtures::Pool::load_default();
+    let key_a = Kp::of(&pool, "key_a");
     let mut r = f.base.fork().await.expect("fork");
-    create_key(&mut r, &key_a, &kp(&pool, "bob"), NOW + 20).await;
-    create_key(&mut r, &key_a, &kp(&pool, "carol"), NOW + 21).await;
+    create_key(&mut r, &key_a, &Kp::of(&pool, "bob"), NOW + 20).await;
+    create_key(&mut r, &key_a, &Kp::of(&pool, "carol"), NOW + 21).await;
     assert!(f.submit(&e, &blobs(&r, 1)).await.is_err(), "R is a rival");
     f.submit(&e, &blobs(&r, 2)).await.expect("B promotes R");
     let live = answers(&e, &f).await;
@@ -532,15 +493,15 @@ fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
 #[tokio::test]
 async fn a_dead_keys_commit_after_its_death_is_refused() {
     let f = Fork::new(0).await;
-    let pool = load_pool();
-    let key_a = kp(&pool, "key_a");
+    let pool = test_fixtures::Pool::load_default();
+    let key_a = Kp::of(&pool, "key_a");
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     f.submit(&e, &f.first).await.expect("commit 0");
     e.record_revoke_json(&naked_revoke(&key_a, (1 << 53) - 1), NOW + 5)
         .await
         .expect("the thief's far-future revoke is accepted");
     let mut p = f.base.fork().await.expect("fork");
-    create_key(&mut p, &key_a, &kp(&pool, "bob"), NOW + 6).await;
+    create_key(&mut p, &key_a, &Kp::of(&pool, "bob"), NOW + 6).await;
     assert!(
         f.submit(&e, &blobs(&p, 1)).await.is_err(),
         "key_a's commit dated after the receipt of its revoke was admitted"
@@ -556,16 +517,16 @@ async fn a_dead_keys_commit_after_its_death_is_refused() {
 #[tokio::test]
 async fn a_revoke_cuts_off_at_its_receipt_time() {
     let f = Fork::new(0).await;
-    let pool = load_pool();
-    let key_a = kp(&pool, "key_a");
+    let pool = test_fixtures::Pool::load_default();
+    let key_a = Kp::of(&pool, "key_a");
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     f.submit(&e, &f.first).await.expect("commit 0");
     e.record_revoke_json(&naked_revoke(&key_a, 1), NOW + 5)
         .await
         .expect("a backdated revoke is accepted");
     let mut p = f.base.fork().await.expect("fork");
-    create_key(&mut p, &key_a, &kp(&pool, "bob"), NOW + 4).await;
-    create_key(&mut p, &key_a, &kp(&pool, "carol"), NOW + 5).await;
+    create_key(&mut p, &key_a, &Kp::of(&pool, "bob"), NOW + 4).await;
+    create_key(&mut p, &key_a, &Kp::of(&pool, "carol"), NOW + 5).await;
     f.submit(&e, &blobs(&p, 1))
         .await
         .expect("dated before the receipt: history");
@@ -619,9 +580,9 @@ async fn revoked_key_bundle_is_refused_and_stores_nothing() {
     let tip_before = e.get_tip(&r.f.id).await.expect("tip").expect("stored");
 
     // Control: the same commit signed by the active key_a is accepted.
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let mut ok = r.canonical.fork().await.expect("fork");
-    create_key(&mut ok, &r.key_a, &kp(&pool, "bob"), NOW + 12).await;
+    create_key(&mut ok, &r.key_a, &Kp::of(&pool, "bob"), NOW + 12).await;
     let ok_blobs = blobs(&ok, 2);
     let control = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     r.f.submit(&control, &r.f.first)
@@ -763,21 +724,27 @@ mod retained {
     /// plus an authenticated rival at position 1, and the rival's blobs.
     async fn long_chain(n: usize) -> (Fork, Engine, WireBundle, Vec<cyphr::Principal>) {
         let f = Fork::new(0).await;
-        let pool = load_pool();
+        let pool = test_fixtures::Pool::load_default();
         let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
         f.submit(&e, &f.first).await.expect("commit 0");
         let mut p = f.base.fork().await.expect("fork");
         let mut states = vec![p.fork().await.expect("fork")];
         let names = ["key_b", "alice", "bob", "diana_es384", "eve_ed25519"];
         for (i, name) in names.iter().take(n - 1).enumerate() {
-            create_key(&mut p, &f.golden, &kp(&pool, name), NOW + 100 + i as i64).await;
+            create_key(
+                &mut p,
+                &f.golden,
+                &Kp::of(&pool, name),
+                NOW + 100 + i as i64,
+            )
+            .await;
             f.submit(&e, &blobs(&p, i + 1))
                 .await
                 .expect("canonical commit");
             states.push(p.fork().await.expect("fork"));
         }
         let mut r = f.base.fork().await.expect("fork");
-        create_key(&mut r, &f.golden, &kp(&pool, "eve_ed25519"), NOW + 900).await;
+        create_key(&mut r, &f.golden, &Kp::of(&pool, "eve_ed25519"), NOW + 900).await;
         let rival = blobs(&r, 1);
         (f, e, rival, states)
     }
@@ -796,9 +763,9 @@ mod retained {
         let listed = branches(&e, &f.id).await;
 
         // Unknown signer: carol never held a key of this principal.
-        let pool = load_pool();
-        let carol = kp(&pool, "carol");
-        let stranger = genesis_of(&[&carol, &kp(&pool, "bob")], NOW + 5).await;
+        let pool = test_fixtures::Pool::load_default();
+        let carol = Kp::of(&pool, "carol");
+        let stranger = genesis_of(&[&carol, &Kp::of(&pool, "bob")], NOW + 5).await;
         let before = e.retention_replays();
         assert!(f.submit(&e, &blobs(&stranger, 0)).await.is_err());
         assert_eq!(e.retention_replays(), before, "unknown signer was replayed");
@@ -828,9 +795,9 @@ mod retained {
         // Only positions where the signer was active are tried: alice
         // joined at commit 2, so a rival at the tip's position (4, after
         // commits 0..=3) is tried at positions 3 and 4 and no earlier.
-        let alice = kp(&pool, "alice");
+        let alice = Kp::of(&pool, "alice");
         let mut late = states[3].fork().await.expect("fork");
-        create_key(&mut late, &alice, &kp(&pool, "carol"), NOW + 950).await;
+        create_key(&mut late, &alice, &Kp::of(&pool, "carol"), NOW + 950).await;
         let trials = e.retention_trials();
         assert!(f.submit(&e, &blobs(&late, 4)).await.is_err());
         assert_eq!(
@@ -889,24 +856,12 @@ mod retained {
         }
     }
 
-    /// A signing key that is not in the pool.
-    fn fresh_kp() -> Kp {
-        let g = coz::Alg::Ed25519.generate_keypair();
-        let tmb = g.alg.compute_thumbprint(&g.pub_bytes).expect("tmb");
-        Kp {
-            alg: g.alg.name().to_owned(),
-            prv: g.prv_bytes.clone(),
-            pubb: g.pub_bytes.clone(),
-            tmb,
-        }
-    }
-
     impl Fork {
         /// A valid commit at position 1, signed by `signer` (a key active
         /// at the fork's `pre`); `salt` makes it distinct.
         async fn rival_by(&self, signer: &Kp, salt: i64) -> WireBundle {
             let mut p = self.base.fork().await.expect("fork");
-            create_key(&mut p, signer, &fresh_kp(), NOW + 1 + salt).await;
+            create_key(&mut p, signer, &Kp::generate(), NOW + 1 + salt).await;
             blobs(&p, 1)
         }
     }
@@ -973,7 +928,7 @@ mod retained {
             f.add_rival(n).await;
             let _ = f.submit(&e, f.rivals.last().expect("rival")).await;
         }
-        let key_a = kp(&load_pool(), "key_a");
+        let key_a = Kp::of(&test_fixtures::Pool::load_default(), "key_a");
         let other = f.rival_by(&key_a, 50).await;
         f.submit(&e, &other).await.expect_err("refused as the tip");
         let listed = e.list_branches(&f.id).await.expect("list_branches");
@@ -989,7 +944,7 @@ mod retained {
     async fn extended_canonical(f: &Fork, e: &Engine) {
         let mut p = f.rival_state(0).await;
         f.submit(e, &blobs(&p, 1)).await.expect("canonical rival");
-        create_key(&mut p, &f.golden, &fresh_kp(), NOW + 500).await;
+        create_key(&mut p, &f.golden, &Kp::generate(), NOW + 500).await;
         f.submit(e, &blobs(&p, 2)).await.expect("its extension");
     }
 
@@ -1011,7 +966,7 @@ mod retained {
                 f.submit(&e, &first).await,
                 Err(EngineError::Protocol(_))
             ));
-            create_key(&mut p, &f.golden, &fresh_kp(), NOW + 600 + line).await;
+            create_key(&mut p, &f.golden, &Kp::generate(), NOW + 600 + line).await;
             let next = blobs(&p, 2);
             assert!(
                 f.submit(&e, &next).await.is_err(),
@@ -1034,20 +989,20 @@ mod retained {
     #[tokio::test]
     async fn a_line_past_the_depth_cap_is_refused_as_errored() {
         let f = Fork::over(0, &["carol"]).await;
-        let pool = load_pool();
-        let (key_a, carol) = (kp(&pool, "key_a"), kp(&pool, "carol"));
+        let pool = test_fixtures::Pool::load_default();
+        let (key_a, carol) = (Kp::of(&pool, "key_a"), Kp::of(&pool, "carol"));
         let (e, _) = f.engine_with(&[]).await;
         extended_canonical(&f, &e).await;
         // Each commit of the line has its own signer, so no per-signer
         // quota explains a refusal: only the line's depth can.
         let mut p = f.base.fork().await.expect("fork");
-        create_key(&mut p, &f.golden, &fresh_kp(), NOW + 10).await;
+        create_key(&mut p, &f.golden, &Kp::generate(), NOW + 10).await;
         let _ = f.submit(&e, &blobs(&p, 1)).await;
-        create_key(&mut p, &key_a, &fresh_kp(), NOW + 700).await;
+        create_key(&mut p, &key_a, &Kp::generate(), NOW + 700).await;
         let _ = f.submit(&e, &blobs(&p, 2)).await;
         assert!(e.is_errored(&f.id).await.expect("assess"));
         let before = branches(&e, &f.id).await;
-        create_key(&mut p, &carol, &fresh_kp(), NOW + 701).await;
+        create_key(&mut p, &carol, &Kp::generate(), NOW + 701).await;
         match f.submit(&e, &blobs(&p, 3)).await {
             Err(EngineError::Errored { .. }) => {},
             other => panic!("expected Errored past the depth, got {other:?}"),
@@ -1064,10 +1019,10 @@ mod retained {
     #[tokio::test]
     async fn the_total_ceiling_holds_across_keys() {
         const SIGNERS: usize = 9;
-        let golden = kp(&load_pool(), "golden");
-        let signers: Vec<Kp> = (0..SIGNERS).map(|_| fresh_kp()).collect();
+        let golden = Kp::of(&test_fixtures::Pool::load_default(), "golden");
+        let signers: Vec<Kp> = (0..SIGNERS).map(|_| Kp::generate()).collect();
         let mut base = genesis_of(&[&golden], NOW).await;
-        let genesis = Genesis::Implicit(key_of(&golden));
+        let genesis = Genesis::Implicit(golden.key());
         let id = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
         for (i, k) in signers.iter().enumerate() {
             create_key(&mut base, &golden, k, NOW + 1 + i as i64).await;
@@ -1083,7 +1038,7 @@ mod retained {
         }
         let rival = async |signer: &Kp, salt: i64| {
             let mut p = base.fork().await.expect("fork");
-            create_key(&mut p, signer, &fresh_kp(), NOW + 1000 + salt).await;
+            create_key(&mut p, signer, &Kp::generate(), NOW + 1000 + salt).await;
             blobs(&p, SIGNERS + 1)
         };
         // Signer 0's first rival takes the position; signers 1..=8 then fill
@@ -1337,8 +1292,8 @@ proptest::proptest! {
         let rt = tokio::runtime::Runtime::new().expect("runtime");
         rt.block_on(async {
             let f = Fork::new(0).await;
-            let pool = load_pool();
-            let key_a = kp(&pool, "key_a");
+            let pool = test_fixtures::Pool::load_default();
+            let key_a = Kp::of(&pool, "key_a");
             let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
             f.submit(&e, &f.first).await.expect("commit 0");
             let wrt = NOW + wrt_offset;
@@ -1352,7 +1307,7 @@ proptest::proptest! {
                 now += gap;
                 let signer = if *by_a { &key_a } else { &f.golden };
                 let mut next = p.fork().await.expect("fork");
-                create_key(&mut next, signer, &kp(&pool, new_keys[i]), now).await;
+                create_key(&mut next, signer, &Kp::of(&pool, new_keys[i]), now).await;
                 if f.submit(&e, &blobs(&next, i + 1)).await.is_ok() {
                     p = next;
                 } else {
@@ -1373,7 +1328,7 @@ proptest::proptest! {
             );
             assert_eq!(rebuilt, live, "rebuild equals live");
             let mut dead = p.fork().await.expect("fork");
-            create_key(&mut dead, &key_a, &kp(&pool, "diana_es384"), wrt.max(now + 1)).await;
+            create_key(&mut dead, &key_a, &Kp::of(&pool, "diana_es384"), wrt.max(now + 1)).await;
             let at = p.commits().count();
             assert!(
                 f.submit(&e, &blobs(&dead, at)).await.is_err(),
@@ -1392,8 +1347,8 @@ proptest::proptest! {
 #[tokio::test]
 async fn a_v1_revoke_record_is_quarantined_and_reported() {
     let f = Fork::new(0).await;
-    let pool = load_pool();
-    let key_a = kp(&pool, "key_a");
+    let pool = test_fixtures::Pool::load_default();
+    let key_a = Kp::of(&pool, "key_a");
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     f.submit(&e, &f.first).await.expect("commit 0");
     let mut v1 = b"\0cyphr-storage/revoke-record/v1\0".to_vec();
@@ -1413,7 +1368,7 @@ async fn a_v1_revoke_record_is_quarantined_and_reported() {
         "{quarantined:?}"
     );
     let mut p = f.base.fork().await.expect("fork");
-    create_key(&mut p, &key_a, &kp(&pool, "bob"), NOW + 6).await;
+    create_key(&mut p, &key_a, &Kp::of(&pool, "bob"), NOW + 6).await;
     f.submit(&e, &blobs(&p, 1))
         .await
         .expect("no cutoff is guessed: key_a is not dead");
@@ -1466,11 +1421,11 @@ async fn held_chain(e: &Engine, f: &Fork) -> String {
 /// The thief's `key_a` line X1..X`n` over G, dated NOW+300 on, each pushed
 /// and admitted while no revoke of `key_a` is held.
 async fn thief_line(e: &Engine, f: &Fork, n: usize) -> cyphr::Principal {
-    let pool = load_pool();
-    let key_a = kp(&pool, "key_a");
+    let pool = test_fixtures::Pool::load_default();
+    let key_a = Kp::of(&pool, "key_a");
     let mut x = f.base.fork().await.expect("fork");
     for (i, name) in ["bob", "carol", "alice"].iter().take(n).enumerate() {
-        create_key(&mut x, &key_a, &kp(&pool, name), NOW + 300 + i as i64).await;
+        create_key(&mut x, &key_a, &Kp::of(&pool, name), NOW + 300 + i as i64).await;
         pushed_tip(e, f, &blobs(&x, i + 1))
             .await
             .expect("admitted: no revoke is held yet");
@@ -1487,12 +1442,12 @@ async fn thief_line(e: &Engine, f: &Fork, n: usize) -> cyphr::Principal {
 #[tokio::test]
 async fn a_revoke_changes_no_answer_about_held_commits() {
     let f = Fork::new(0).await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     pushed_tip(&e, &f, &f.first).await.expect("G");
     thief_line(&e, &f, 3).await;
     let before = answers(&e, &f).await;
-    e.record_revoke_json(&naked_revoke(&kp(&pool, "key_a"), 1), NOW + 100)
+    e.record_revoke_json(&naked_revoke(&Kp::of(&pool, "key_a"), 1), NOW + 100)
         .await
         .expect("revoke");
     assert_eq!(answers(&e, &f).await, before, "the revoke landing");
@@ -1508,8 +1463,8 @@ async fn a_revoke_changes_no_answer_about_held_commits() {
 #[tokio::test]
 async fn a_dead_keys_commit_arriving_after_its_revoke_is_refused() {
     let f = Fork::new(0).await;
-    let pool = load_pool();
-    let key_a = kp(&pool, "key_a");
+    let pool = test_fixtures::Pool::load_default();
+    let key_a = Kp::of(&pool, "key_a");
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     pushed_tip(&e, &f, &f.first).await.expect("G");
     let mut x = thief_line(&e, &f, 3).await;
@@ -1517,7 +1472,7 @@ async fn a_dead_keys_commit_arriving_after_its_revoke_is_refused() {
         .await
         .expect("revoke");
     let before = answers(&e, &f).await;
-    create_key(&mut x, &key_a, &kp(&pool, "key_b"), NOW + 303).await;
+    create_key(&mut x, &key_a, &Kp::of(&pool, "key_b"), NOW + 303).await;
     let refused = pushed_tip(&e, &f, &blobs(&x, 4)).await;
     assert!(
         refused.as_ref().is_err_and(|why| why.contains("DeadKey")),
@@ -1539,17 +1494,17 @@ async fn a_dead_keys_commit_arriving_after_its_revoke_is_refused() {
 #[tokio::test]
 async fn the_owner_cannot_out_extend_a_revoked_keys_extended_line() {
     let f = Fork::new(0).await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     pushed_tip(&e, &f, &f.first).await.expect("G");
     thief_line(&e, &f, 2).await;
-    e.record_revoke_json(&naked_revoke(&kp(&pool, "key_a"), 1), NOW + 100)
+    e.record_revoke_json(&naked_revoke(&Kp::of(&pool, "key_a"), 1), NOW + 100)
         .await
         .expect("revoke");
     let mut r = f.base.fork().await.expect("fork");
     let mut pushed = Vec::new();
     for (i, n) in ["key_b", "diana_es384", "eve_ed25519"].iter().enumerate() {
-        create_key(&mut r, &f.golden, &kp(&pool, n), NOW + 600 + i as i64).await;
+        create_key(&mut r, &f.golden, &Kp::of(&pool, n), NOW + 600 + i as i64).await;
         pushed.push(pushed_tip(&e, &f, &blobs(&r, i + 1)).await);
     }
     assert!(
@@ -1595,12 +1550,12 @@ async fn action_by(p: &mut cyphr::Principal, k: &Kp, now: i64) -> Vec<u8> {
 #[tokio::test]
 async fn a_dead_keys_action_is_refused_beside_a_rival_and_not_kept() {
     let f = Fork::new(0).await;
-    let pool = load_pool();
-    let key_a = kp(&pool, "key_a");
+    let pool = test_fixtures::Pool::load_default();
+    let key_a = Kp::of(&pool, "key_a");
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     pushed_tip(&e, &f, &f.first).await.expect("G");
     let mut c = f.base.fork().await.expect("fork");
-    create_key(&mut c, &f.golden, &kp(&pool, "bob"), NOW + 1).await;
+    create_key(&mut c, &f.golden, &Kp::of(&pool, "bob"), NOW + 1).await;
     pushed_tip(&e, &f, &blobs(&c, 1)).await.expect("C1");
     e.record_revoke_json(&naked_revoke(&key_a, 1), NOW + 5)
         .await
@@ -1609,7 +1564,7 @@ async fn a_dead_keys_action_is_refused_beside_a_rival_and_not_kept() {
 
     let mut r = f.base.fork().await.expect("fork");
     let dead = action_by(&mut r, &key_a, NOW + 10).await;
-    create_key(&mut r, &f.golden, &kp(&pool, "carol"), NOW + 11).await;
+    create_key(&mut r, &f.golden, &Kp::of(&pool, "carol"), NOW + 11).await;
     let refused = pushed_tip(&e, &f, &WireBundle::actions(vec![dead])).await;
     assert_eq!(
         refused,
@@ -1644,15 +1599,15 @@ async fn a_dead_keys_action_is_refused_beside_a_rival_and_not_kept() {
 #[tokio::test]
 async fn a_dead_keys_action_is_refused_beside_a_retained_line_and_not_kept() {
     let f = Fork::new(0).await;
-    let pool = load_pool();
-    let key_a = kp(&pool, "key_a");
+    let pool = test_fixtures::Pool::load_default();
+    let key_a = Kp::of(&pool, "key_a");
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     pushed_tip(&e, &f, &f.first).await.expect("G");
     let mut c = f.base.fork().await.expect("fork");
-    create_key(&mut c, &f.golden, &kp(&pool, "bob"), NOW + 1).await;
+    create_key(&mut c, &f.golden, &Kp::of(&pool, "bob"), NOW + 1).await;
     pushed_tip(&e, &f, &blobs(&c, 1)).await.expect("C1");
     let mut r = f.base.fork().await.expect("fork");
-    create_key(&mut r, &f.golden, &kp(&pool, "carol"), NOW + 2).await;
+    create_key(&mut r, &f.golden, &Kp::of(&pool, "carol"), NOW + 2).await;
     assert!(
         pushed_tip(&e, &f, &blobs(&r, 1)).await.is_err(),
         "R1 is a rival"
@@ -1688,7 +1643,7 @@ async fn a_dead_keys_action_is_refused_beside_a_retained_line_and_not_kept() {
 #[tokio::test]
 async fn a_repeat_of_a_held_action_is_a_no_op_after_its_signer_is_revoked() {
     let f = Fork::new(0).await;
-    let key_a = kp(&load_pool(), "key_a");
+    let key_a = Kp::of(&test_fixtures::Pool::load_default(), "key_a");
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     pushed_tip(&e, &f, &f.first).await.expect("G");
     let mut a = f.base.fork().await.expect("fork");
@@ -1721,8 +1676,8 @@ async fn a_repeat_of_a_held_action_is_a_no_op_after_its_signer_is_revoked() {
 #[tokio::test]
 async fn a_revoke_and_the_commit_adding_its_key_converge_in_either_order() {
     let f = Fork::new(0).await;
-    let pool = load_pool();
-    let bob = kp(&pool, "bob");
+    let pool = test_fixtures::Pool::load_default();
+    let bob = Kp::of(&pool, "bob");
     let mut c = f.base.fork().await.expect("fork");
     create_key(&mut c, &f.golden, &bob, NOW + 10).await;
     let commit = blobs(&c, 1);
@@ -1765,7 +1720,7 @@ async fn a_revoke_and_the_commit_adding_its_key_converge_in_either_order() {
 #[tokio::test]
 async fn a_revoke_does_not_change_the_answer_to_a_repeat_of_a_held_commit() {
     let f = Fork::new(0).await;
-    let key_a = kp(&load_pool(), "key_a");
+    let key_a = Kp::of(&test_fixtures::Pool::load_default(), "key_a");
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     pushed_tip(&e, &f, &f.first).await.expect("G");
     let x = thief_line(&e, &f, 1).await;
@@ -1803,13 +1758,17 @@ async fn a_revoke_does_not_change_the_answer_to_a_repeat_of_a_held_commit() {
 #[tokio::test]
 async fn a_resolution_signed_by_a_key_the_rival_introduced_selects_nothing() {
     let f = Fork::new(0).await;
-    let pool = load_pool();
-    let (key_a, alice, carol) = (kp(&pool, "key_a"), kp(&pool, "alice"), kp(&pool, "carol"));
+    let pool = test_fixtures::Pool::load_default();
+    let (key_a, alice, carol) = (
+        Kp::of(&pool, "key_a"),
+        Kp::of(&pool, "alice"),
+        Kp::of(&pool, "carol"),
+    );
     let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     pushed_tip(&e, &f, &f.first).await.expect("G");
 
     let mut c = f.base.fork().await.expect("fork");
-    create_key(&mut c, &f.golden, &kp(&pool, "bob"), NOW + 10).await;
+    create_key(&mut c, &f.golden, &Kp::of(&pool, "bob"), NOW + 10).await;
     pushed_tip(&e, &f, &blobs(&c, 1)).await.expect("C1");
 
     let mut r = f.base.fork().await.expect("fork");
@@ -1818,15 +1777,7 @@ async fn a_resolution_signed_by_a_key_the_rival_introduced_selects_nothing() {
         "tmb": key_a.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/replace"
     });
     // The replace retires key_a, so alice, whom it introduces, closes it.
-    apply(
-        &mut r,
-        &key_a,
-        &alice,
-        replace,
-        Some(key_of(&alice)),
-        NOW + 20,
-    )
-    .await;
+    apply(&mut r, &key_a, &alice, replace, Some(alice.key()), NOW + 20).await;
     pushed_tip(&e, &f, &blobs(&r, 1))
         .await
         .expect_err("R1 is a rival");

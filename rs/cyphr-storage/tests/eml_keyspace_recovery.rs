@@ -20,13 +20,13 @@
 //! operation -- this is the crash/corruption case the reconstruction
 //! property exists to survive, not a client-facing feature.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_blob_fjall::storage_fjall::FjallStorage;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::{LogFactory, StorageEngine};
+use test_fixtures::kit::golden_key_json;
 
 fn load_golden(category: &str, name: &str) -> serde_json::Value {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -40,20 +40,6 @@ fn load_golden(category: &str, name: &str) -> serde_json::Value {
     let content =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {path:?}: {e}"));
     serde_json::from_str(&content).unwrap_or_else(|e| panic!("failed to parse {path:?}: {e}"))
-}
-
-fn golden_key_to_domain(gk: &serde_json::Value) -> cyphr::Key {
-    let alg = gk["alg"].as_str().unwrap();
-    let pub_b64 = gk["pub"].as_str().unwrap();
-    let tmb_b64 = gk["tmb"].as_str().unwrap();
-    let pub_bytes = Base64UrlUnpadded::decode_vec(pub_b64).unwrap();
-    let tmb_bytes = Base64UrlUnpadded::decode_vec(tmb_b64).unwrap();
-    cyphr::Key::new(
-        alg.to_string(),
-        coz::Thumbprint::from_bytes(tmb_bytes),
-        pub_bytes,
-    )
-    .expect("key binds its tmb")
 }
 
 /// A golden fixture's commit line as the wire bundle a client would push
@@ -154,8 +140,8 @@ async fn replay_reconstructs_eml_after_keyspace_deletion() {
     let fixture_a = load_golden("mutations", "transaction_sequence_replay");
     let fixture_b = load_golden("edge_cases", "transaction_replay_order");
 
-    let genesis_key_a = golden_key_to_domain(&fixture_a["genesis_keys"][0]);
-    let genesis_key_b = golden_key_to_domain(&fixture_b["genesis_keys"][0]);
+    let genesis_key_a = golden_key_json(&fixture_a["genesis_keys"][0]);
+    let genesis_key_b = golden_key_json(&fixture_b["genesis_keys"][0]);
     assert_ne!(
         genesis_key_a.tmb(),
         genesis_key_b.tmb(),

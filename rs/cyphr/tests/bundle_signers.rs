@@ -24,20 +24,13 @@
 use std::collections::BTreeSet;
 
 use cyphr::replay::{Bundle, StoredCoz, WireBundle, bundle_signers, replay_bundle, stage_bundle};
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Key, Principal};
 use proptest::prelude::*;
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 const KEYS: usize = 4;
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
 
 fn kp(alg: coz::Alg) -> Kp {
     let k = alg.generate_keypair();
@@ -54,19 +47,6 @@ fn keys(n: usize) -> Vec<Kp> {
     (0..n).map(|_| kp(coz::Alg::Ed25519)).collect()
 }
 
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn software(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
-fn b64(t: &coz::Thumbprint) -> String {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    Base64UrlUnpadded::encode_string(t.as_bytes())
-}
-
 /// The pay as signed and stored: members sorted, compact.
 fn pay_bytes(pay: &serde_json::Value) -> Vec<u8> {
     let mut pay = pay.clone();
@@ -81,8 +61,8 @@ fn sign_bytes(k: &Kp, pay: &serde_json::Value) -> Vec<u8> {
 
 /// A `key/create` of `target` that `by` signs, as a stored coz.
 fn create(by: &Kp, target: &Kp, now: i64) -> StoredCoz {
-    let pay = json!({"alg": by.alg, "id": b64(&target.tmb), "now": now,
-                     "tmb": b64(&by.tmb), "typ": "cyphr.me/cyphr/key/create"});
+    let pay = json!({"alg": by.alg, "id": target.tmb.to_b64(), "now": now,
+                     "tmb": by.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"});
     StoredCoz::new(&pay_bytes(&pay), sign_bytes(by, &pay)).expect("stored coz")
 }
 
@@ -92,14 +72,14 @@ fn create(by: &Kp, target: &Kp, now: i64) -> StoredCoz {
 fn closing(by: &Kp, now: i64) -> StoredCoz {
     let arrow = format!("SHA-256:{}", "A".repeat(43));
     let pay = json!({"alg": by.alg, "arrow": arrow, "now": now,
-                     "tmb": b64(&by.tmb), "typ": "cyphr.me/cyphr/commit/create"});
+                     "tmb": by.tmb.to_b64(), "typ": "cyphr.me/cyphr/commit/create"});
     StoredCoz::new(&pay_bytes(&pay), sign_bytes(by, &pay)).expect("stored coz")
 }
 
 /// A principal over `ks[0]` and `ks[1]`.
 async fn genesis(ks: &[Kp]) -> Principal {
-    let mut p = Principal::implicit(key_of(&ks[0])).await.expect("implicit");
-    p.commit_genesis(&software(&ks[0]), &[key_of(&ks[1])], 1, "cyphr.me")
+    let mut p = Principal::implicit(ks[0].key()).await.expect("implicit");
+    p.commit_genesis(&ks[0].signer(), &[ks[1].key()], 1, "cyphr.me")
         .await
         .expect("genesis commit");
     p
@@ -142,24 +122,19 @@ impl Step {
         let id = |by: usize, t: usize, typ: &str| {
             sign(
                 &ks[by],
-                json!({"alg": ks[by].alg, "id": b64(&ks[t].tmb), "now": now,
-                       "tmb": b64(&ks[by].tmb), "typ": typ}),
+                json!({"alg": ks[by].alg, "id": ks[t].tmb.to_b64(), "now": now,
+                       "tmb": ks[by].tmb.to_b64(), "typ": typ}),
             )
         };
         match self {
-            Step::Create { by, t } => {
-                (id(by, t, "cyphr.me/cyphr/key/create"), Some(key_of(&ks[t])))
-            },
-            Step::Replace { by, t } => (
-                id(by, t, "cyphr.me/cyphr/key/replace"),
-                Some(key_of(&ks[t])),
-            ),
+            Step::Create { by, t } => (id(by, t, "cyphr.me/cyphr/key/create"), Some(ks[t].key())),
+            Step::Replace { by, t } => (id(by, t, "cyphr.me/cyphr/key/replace"), Some(ks[t].key())),
             Step::Delete { by, t } => (id(by, t, "cyphr.me/cyphr/key/delete"), None),
             Step::Revoke { by } => (
                 sign(
                     &ks[by],
                     json!({"alg": ks[by].alg, "now": now, "rvk": now,
-                           "tmb": b64(&ks[by].tmb), "typ": "cyphr.me/cyphr/key/revoke"}),
+                           "tmb": ks[by].tmb.to_b64(), "typ": "cyphr.me/cyphr/key/revoke"}),
                 ),
                 None,
             ),
@@ -242,7 +217,7 @@ async fn history(ks: &[Kp], steps: &[Step]) -> (Principal, Vec<Bundle>) {
             continue;
         }
         if scope
-            .finalize_with_software(&software(&ks[fin]), now + 1, "cyphr.me")
+            .finalize_with_software(&ks[fin].signer(), now + 1, "cyphr.me")
             .await
             .is_ok()
         {
@@ -287,13 +262,13 @@ proptest! {
         let ks = keys(KEYS);
         let none = runtime().block_on(async {
             let tip = genesis(&ks).await;
-            let pay = json!({"alg": restated, "id": b64(&ks[2].tmb), "now": T + 10,
-                             "tmb": b64(&ks[0].tmb), "typ": "cyphr.me/cyphr/key/create"});
+            let pay = json!({"alg": restated, "id": ks[2].tmb.to_b64(), "now": T + 10,
+                             "tmb": ks[0].tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"});
             let c = StoredCoz::new(&pay_bytes(&pay), sign_bytes(&ks[0], &pay)).expect("stored coz");
             let b = Bundle::new(
                 vec![],
                 vec![vec![c], vec![closing(&ks[0], T + 11)]],
-                vec![key_of(&ks[2])],
+                vec![ks[2].key()],
             )
             .expect("bundle");
             refused(&bundle_signers(tip.state(), &b, &[])) == Some(0)
@@ -314,7 +289,7 @@ async fn the_same_coz_with_its_true_alg_has_signers() {
             vec![create(&ks[0], &ks[2], T + 10)],
             vec![closing(&ks[0], T + 11)],
         ],
-        vec![key_of(&ks[2])],
+        vec![ks[2].key()],
     )
     .expect("bundle");
     assert_eq!(
@@ -335,7 +310,7 @@ async fn a_stranger_has_no_signers() {
                 vec![create(&stranger, &ks[2], T + 10)],
                 vec![closing(&stranger, T + 11)],
             ],
-            vec![key_of(&ks[2])],
+            vec![ks[2].key()],
         )
         .expect("bundle");
         assert_eq!(
@@ -360,14 +335,14 @@ fn refused(r: &Result<Vec<coz::Thumbprint>, cyphr::replay::ReplayError>) -> Opti
 async fn a_held_tmb_with_another_keys_signature_has_no_signers() {
     let ks = keys(KEYS);
     let tip = genesis(&ks[..2]).await;
-    let pay = json!({"alg": ks[0].alg, "id": b64(&ks[2].tmb), "now": T + 10,
-                     "tmb": b64(&ks[0].tmb), "typ": "cyphr.me/cyphr/key/create"});
+    let pay = json!({"alg": ks[0].alg, "id": ks[2].tmb.to_b64(), "now": T + 10,
+                     "tmb": ks[0].tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"});
     let bundle = |signed_by: &Kp| {
         let c = StoredCoz::new(&pay_bytes(&pay), sign_bytes(signed_by, &pay)).expect("stored coz");
         Bundle::new(
             vec![],
             vec![vec![c], vec![closing(&ks[0], T + 11)]],
-            vec![key_of(&ks[2])],
+            vec![ks[2].key()],
         )
         .expect("bundle")
     };
@@ -386,7 +361,7 @@ async fn a_held_tmb_with_another_keys_signature_has_no_signers() {
 }
 
 fn set(v: Option<Vec<coz::Thumbprint>>) -> Option<BTreeSet<String>> {
-    v.map(|v| v.iter().map(b64).collect())
+    v.map(|v| v.iter().map(coz::Thumbprint::to_b64).collect())
 }
 
 /// `ks[0]` introduces `ks[2]` (new to the state), and `ks[2]` introduces
@@ -395,7 +370,7 @@ fn set(v: Option<Vec<coz::Thumbprint>>) -> Option<BTreeSet<String>> {
 async fn a_key_the_bundle_introduces_signs_later_cozies() {
     let ks = keys(KEYS);
     let tip = genesis(&ks[..2]).await;
-    let keys_in = vec![key_of(&ks[2]), key_of(&ks[3])];
+    let keys_in = vec![ks[2].key(), ks[3].key()];
     let b = Bundle::new(
         vec![],
         vec![
@@ -408,7 +383,7 @@ async fn a_key_the_bundle_introduces_signs_later_cozies() {
     .expect("bundle");
     assert_eq!(
         set(bundle_signers(tip.state(), &b, &[]).ok()),
-        Some([b64(&ks[0].tmb), b64(&ks[2].tmb)].into())
+        Some([ks[0].tmb.to_b64(), ks[2].tmb.to_b64()].into())
     );
 
     // Control: the key signs before the coz that introduces it.
@@ -438,17 +413,17 @@ async fn a_rival_key_in_also_authenticates() {
             vec![create(rival, &ks[2], T + 10)],
             vec![closing(rival, T + 11)],
         ],
-        vec![key_of(&ks[2])],
+        vec![ks[2].key()],
     )
     .expect("bundle");
     assert_eq!(refused(&bundle_signers(tip.state(), &b, &[])), Some(0));
     assert_eq!(
-        bundle_signers(tip.state(), &b, &[key_of(rival)]).ok(),
+        bundle_signers(tip.state(), &b, &[rival.key()]).ok(),
         Some(vec![rival.tmb.clone()])
     );
     // A key of `also` that did not sign changes nothing.
     assert_eq!(
-        refused(&bundle_signers(tip.state(), &b, &[key_of(&ks[2])])),
+        refused(&bundle_signers(tip.state(), &b, &[ks[2].key()])),
         Some(0)
     );
 }

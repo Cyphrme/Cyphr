@@ -17,6 +17,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::signer::SoftwareSigner;
 use cyphr::{Key, Principal};
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 
@@ -24,33 +25,10 @@ const T: i64 = 1_700_000_000;
 /// for the wrong reason (a digest-width error) rather than as untrusted.
 const CZD_LEN: usize = 64;
 
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let k = coz::Alg::Ed25519.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
 /// The pool's ES256 `golden` key (SPEC 15.1 principal), for non-Ed25519
 /// coverage.
 fn golden_es256() -> Kp {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("tests/keys/pool.toml");
-    let pool = test_fixtures::Pool::load(&path).expect("pool");
+    let pool = test_fixtures::Pool::load_default();
     let pk = pool.get("golden").expect("golden in pool");
     let d = |s: &str| Base64UrlUnpadded::decode_vec(s).expect("b64");
     assert_eq!(pk.alg, "ES256", "premise: golden is ES256");
@@ -110,10 +88,6 @@ async fn genesis_of(mut p: Principal, k: &Kp, others: &[Key]) -> Principal {
     p
 }
 
-fn b64(t: &coz::Thumbprint) -> String {
-    Base64UrlUnpadded::encode_string(t.as_bytes())
-}
-
 /// Sign `pay` (keys sorted) with `k`; returns (pay bytes, sig, true czd).
 fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     pay.as_object_mut().expect("pay object").sort_keys();
@@ -126,7 +100,7 @@ fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
 fn key_create(signer: &Kp, id: &coz::Thumbprint, now: i64) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     sign(
         signer,
-        json!({"alg": signer.alg, "id": b64(id), "now": now, "tmb": b64(&signer.tmb),
+        json!({"alg": signer.alg, "id": id.to_b64(), "now": now, "tmb": signer.tmb.to_b64(),
                "typ": "cyphr.me/cyphr/key/create"}),
     )
 }
@@ -134,7 +108,7 @@ fn key_create(signer: &Kp, id: &coz::Thumbprint, now: i64) -> (Vec<u8>, Vec<u8>,
 fn key_replace(signer: &Kp, id: &coz::Thumbprint, now: i64) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     sign(
         signer,
-        json!({"alg": signer.alg, "id": b64(id), "now": now, "tmb": b64(&signer.tmb),
+        json!({"alg": signer.alg, "id": id.to_b64(), "now": now, "tmb": signer.tmb.to_b64(),
                "typ": "cyphr.me/cyphr/key/replace"}),
     )
 }
@@ -142,7 +116,7 @@ fn key_replace(signer: &Kp, id: &coz::Thumbprint, now: i64) -> (Vec<u8>, Vec<u8>
 fn key_delete(signer: &Kp, id: &coz::Thumbprint, now: i64) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     sign(
         signer,
-        json!({"alg": signer.alg, "id": b64(id), "now": now, "tmb": b64(&signer.tmb),
+        json!({"alg": signer.alg, "id": id.to_b64(), "now": now, "tmb": signer.tmb.to_b64(),
                "typ": "cyphr.me/cyphr/key/delete"}),
     )
 }
@@ -150,7 +124,7 @@ fn key_delete(signer: &Kp, id: &coz::Thumbprint, now: i64) -> (Vec<u8>, Vec<u8>,
 fn self_revoke(k: &Kp, now: i64) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     sign(
         k,
-        json!({"alg": k.alg, "now": now, "rvk": now, "tmb": b64(&k.tmb),
+        json!({"alg": k.alg, "now": now, "rvk": now, "tmb": k.tmb.to_b64(),
                "typ": "cyphr.me/cyphr/key/revoke"}),
     )
 }
@@ -165,7 +139,7 @@ fn action(
 ) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     sign(
         signer,
-        json!({"alg": alg_field, "now": now, "tmb": b64(claimed_tmb),
+        json!({"alg": alg_field, "now": now, "tmb": claimed_tmb.to_b64(),
                "typ": "cyphr.me/data/x"}),
     )
 }
@@ -214,8 +188,8 @@ async fn commit_one_closed_by(
 /// victim's thumbprint.
 #[test]
 fn implicit_genesis_rejects_unbound_key() {
-    let victim = kp();
-    let attacker = kp();
+    let victim = Kp::generate();
+    let attacker = Kp::generate();
     // The binding lives in `Key`'s constructor, so implicit genesis never
     // sees an unbound key: the forged key cannot be built at all.
     assert_forgery_refused(&attacker, &victim);
@@ -225,9 +199,9 @@ fn implicit_genesis_rejects_unbound_key() {
 /// is rejected: `key.tmb == H(key.pub)` is checked, not only `id == key.tmb`.
 #[tokio::test]
 async fn key_create_rejects_victim_tmb_with_attacker_pub() {
-    let g = kp();
-    let victim = kp();
-    let attacker = kp();
+    let g = Kp::generate();
+    let victim = Kp::generate();
+    let attacker = Kp::generate();
     let mut p = genesis_of(
         Principal::implicit(honest(&g))
             .await
@@ -268,9 +242,9 @@ async fn key_create_rejects_victim_tmb_with_attacker_pub() {
 /// Backs: same binding for `key/replace`.
 #[tokio::test]
 async fn key_replace_rejects_victim_tmb_with_attacker_pub() {
-    let g = kp();
-    let victim = kp();
-    let attacker = kp();
+    let g = Kp::generate();
+    let victim = Kp::generate();
+    let attacker = Kp::generate();
     let mut p = genesis_of(
         Principal::implicit(honest(&g))
             .await
@@ -302,8 +276,8 @@ async fn key_replace_rejects_victim_tmb_with_attacker_pub() {
 /// binding rejections above could be satisfied by rejecting everything.
 #[tokio::test]
 async fn control_honest_key_create_activates_signer() {
-    let g = kp();
-    let k2 = kp();
+    let g = Kp::generate();
+    let k2 = Kp::generate();
     let mut p = genesis_of(
         Principal::implicit(honest(&g)).await.expect("genesis"),
         &g,
@@ -358,8 +332,8 @@ async fn principal_with_revoked_k2(g: &Kp, k2: &Kp) -> Principal {
 /// of a revoked tmb is rejected.
 #[tokio::test]
 async fn revoked_key_cannot_be_readded_by_key_create() {
-    let g = kp();
-    let k2 = kp();
+    let g = Kp::generate();
+    let k2 = Kp::generate();
     let mut p = principal_with_revoked_k2(&g, &k2).await;
     let before = snapshot(&p);
 
@@ -381,8 +355,8 @@ async fn revoked_key_cannot_be_readded_by_key_create() {
 /// Backs SPEC 6.4 for `key/replace`: replacing onto a revoked tmb is rejected.
 #[tokio::test]
 async fn revoked_key_cannot_be_readded_by_key_replace() {
-    let g = kp();
-    let k2 = kp();
+    let g = Kp::generate();
+    let k2 = Kp::generate();
     let mut p = principal_with_revoked_k2(&g, &k2).await;
     let before = snapshot(&p);
 
@@ -405,8 +379,8 @@ async fn revoked_key_cannot_be_readded_by_key_replace() {
 /// able to sign afterwards.
 #[tokio::test]
 async fn revoked_key_cannot_sign_after_readd_attempt() {
-    let g = kp();
-    let k2 = kp();
+    let g = Kp::generate();
+    let k2 = Kp::generate();
     let mut p = principal_with_revoked_k2(&g, &k2).await;
 
     let _ = commit_one(
@@ -435,8 +409,8 @@ async fn revoked_key_cannot_sign_after_readd_attempt() {
 /// passing so the revoked-key rule does not over-reject).
 #[tokio::test]
 async fn control_deleted_key_may_be_readded() {
-    let g = kp();
-    let k2 = kp();
+    let g = Kp::generate();
+    let k2 = Kp::generate();
     let mut p = genesis_of(
         Principal::implicit(honest(&g)).await.expect("genesis"),
         &g,
@@ -475,7 +449,7 @@ async fn control_deleted_key_may_be_readded() {
 /// and not recorded: `pay.alg` is compared to the key's alg.
 #[tokio::test]
 async fn action_pay_alg_must_equal_key_alg() {
-    let g = kp();
+    let g = Kp::generate();
     let mut p = genesis_of(
         Principal::implicit(honest(&g)).await.expect("genesis"),
         &g,
@@ -498,8 +472,8 @@ async fn action_pay_alg_must_equal_key_alg() {
 // @docket: rv-alg-alignment :: scripts/docket-run rv-alg-alignment
 #[tokio::test]
 async fn commit_coz_pay_alg_must_equal_key_alg() {
-    let g = kp();
-    let k2 = kp();
+    let g = Kp::generate();
+    let k2 = Kp::generate();
     let mut p = genesis_of(
         Principal::implicit(honest(&g)).await.expect("genesis"),
         &g,
@@ -508,7 +482,7 @@ async fn commit_coz_pay_alg_must_equal_key_alg() {
     .await;
     let parts = sign(
         &g,
-        json!({"alg": "ES256", "id": b64(&k2.tmb), "now": T, "tmb": b64(&g.tmb),
+        json!({"alg": "ES256", "id": k2.tmb.to_b64(), "now": T, "tmb": g.tmb.to_b64(),
                "typ": "cyphr.me/cyphr/key/create"}),
     );
 
@@ -523,7 +497,7 @@ async fn commit_coz_pay_alg_must_equal_key_alg() {
 /// recomputed from the signed bytes, or the call must fail.
 #[tokio::test]
 async fn wrong_caller_czd_is_not_recorded_for_actions() {
-    let g = kp();
+    let g = Kp::generate();
     let mut p = genesis_of(
         Principal::implicit(honest(&g)).await.expect("genesis"),
         &g,
@@ -548,8 +522,8 @@ async fn wrong_caller_czd_is_not_recorded_for_actions() {
 /// Backs: a wrong caller czd on the commit path is never recorded in the committed coz.
 #[tokio::test]
 async fn wrong_caller_czd_is_not_recorded_for_commit_cozies() {
-    let g = kp();
-    let k2 = kp();
+    let g = Kp::generate();
+    let k2 = Kp::generate();
     let mut p = genesis_of(
         Principal::implicit(honest(&g)).await.expect("genesis"),
         &g,
@@ -632,7 +606,7 @@ async fn es256_action_pay_alg_must_equal_key_alg() {
 #[tokio::test]
 async fn es256_commit_coz_pay_alg_must_equal_key_alg() {
     let g = golden_es256();
-    let k2 = kp();
+    let k2 = Kp::generate();
     let mut p = genesis_of(
         Principal::implicit(honest(&g)).await.expect("genesis"),
         &g,
@@ -642,7 +616,7 @@ async fn es256_commit_coz_pay_alg_must_equal_key_alg() {
     let before = snapshot(&p);
     let parts = sign(
         &g,
-        json!({"alg": "Ed25519", "id": b64(&k2.tmb), "now": T, "tmb": b64(&g.tmb),
+        json!({"alg": "Ed25519", "id": k2.tmb.to_b64(), "now": T, "tmb": g.tmb.to_b64(),
                "typ": "cyphr.me/cyphr/key/create"}),
     );
 

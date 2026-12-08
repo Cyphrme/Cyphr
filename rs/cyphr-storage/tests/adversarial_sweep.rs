@@ -8,45 +8,11 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::{EngineError, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::kit::Kp;
 
 type Engine = StorageEngine<MemoryBlobStore, MemoryIndexer>;
 
 const T0: i64 = 1_700_000_000;
-
-struct Kp {
-    kp: coz::KeyPair,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp
-        .alg
-        .compute_thumbprint(&kp.pub_bytes)
-        .expect("ed25519 thumbprint");
-    Kp { kp, tmb }
-}
-
-impl Kp {
-    fn signer(&self) -> cyphr::signer::SoftwareSigner {
-        cyphr::signer::SoftwareSigner::new(
-            self.kp.alg.name(),
-            &self.kp.prv_bytes,
-            &self.kp.pub_bytes,
-            &self.tmb,
-        )
-    }
-
-    fn key(&self, first_seen: i64) -> cyphr::Key {
-        cyphr::Key::new(
-            self.kp.alg.name().to_string(),
-            self.tmb.clone(),
-            self.kp.pub_bytes.clone(),
-        )
-        .expect("key binds its tmb")
-        .with_first_seen(first_seen)
-    }
-}
 
 /// A principal's chain as pushed: its genesis, its id, and the local core
 /// state the next commit is built on.
@@ -59,7 +25,7 @@ struct Line {
 
 impl Line {
     async fn new(first: &Kp) -> Self {
-        let key = first.key(T0);
+        let key = first.key().with_first_seen(T0);
         let mut state = Principal::implicit(key.clone()).await.expect("genesis");
         state
             .commit_genesis(&first.signer(), &[], T0, "cyphr.me")
@@ -114,17 +80,16 @@ async fn commit_on(
     new: Option<&Kp>,
     now: i64,
 ) -> Result<WireBundle, cyphr::Error> {
-    let alg = signer.kp.alg.name();
+    let alg = &signer.alg;
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": alg, "id": id, "now": now,
         "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
     }))
     .expect("pay");
-    let (sig, cad) =
-        coz::sign_json(&pay, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     let mut scope = state.begin_commit();
-    scope.verify_and_apply(&pay, &sig, czd, new.map(|k| k.key(now)))?;
+    scope.verify_and_apply(&pay, &sig, czd, new.map(|k| k.key().with_first_seen(now)))?;
     scope
         .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await?;
@@ -223,17 +188,22 @@ async fn push_counted(e: &Counted, line: &Line, bundle: &WireBundle) -> Result<(
 /// Blob reads of a stranger's refused push to A, and of one load of A,
 /// with A carrying `tail` commits by its own key after embedding B.
 async fn stranger_cost(tail: usize) -> (usize, usize, String) {
-    let (alice, bob, carol, mallory) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, mallory) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (mut b, b_pr) = b_with_carol(&bob, &carol).await;
     for i in 0..6 {
-        let k = kp();
+        let k = Kp::generate();
         b.commit(&bob, "key/create", &k.tmb.to_b64(), Some(&k), T0 + 11 + i)
             .await
             .expect("B grows");
     }
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;
     for i in 0..tail {
-        let k = kp();
+        let k = Kp::generate();
         a.commit(
             &alice,
             "key/create",
@@ -245,7 +215,7 @@ async fn stranger_cost(tail: usize) -> (usize, usize, String) {
         .expect("A grows by its own key");
     }
     let mut m = Line::new(&mallory).await;
-    let k = kp();
+    let k = Kp::generate();
     let strangers = m
         .commit(&mallory, "key/create", &k.tmb.to_b64(), Some(&k), T0 + 50)
         .await
@@ -327,7 +297,14 @@ async fn strangers_refused_push_costs_two_passes_over_a() {
 /// End to end: yes (two real chains, interleaved pushes, a restart).
 #[tokio::test]
 async fn mutually_embedding_principals_stay_loadable() {
-    let (alice, bob, carol, x, y, z) = (kp(), kp(), kp(), kp(), kp(), kp());
+    let (alice, bob, carol, x, y, z) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (mut b, _) = b_with_carol(&bob, &carol).await;
     let b_pr = b.state.pr_tagged().expect("pr");
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;

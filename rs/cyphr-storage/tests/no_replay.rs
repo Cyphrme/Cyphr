@@ -2,28 +2,14 @@
 //! fact the index or the key history already holds, and the replay counter
 //! ([`StorageEngine::commits_replayed`]) must not move.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::{MemoryIndexer, TipState};
+use test_fixtures::kit::pop_over;
 
 mod common;
 
 use common::*;
-
-/// A resync PoP by `signer` at `now` over the PR `id`.
-fn pop_over(signer: &Kp, id: &str, now: i64) -> serde_json::Value {
-    let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": signer.alg, "id": id, "now": now,
-        "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
-    }))
-    .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
-    serde_json::json!({
-        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
-        "sig": Base64UrlUnpadded::encode_string(&sig),
-    })
-}
 
 /// After a restart (a fresh engine over the same blobs and logs, so the
 /// roots memo is empty), the roots of a superseded commit are the ones

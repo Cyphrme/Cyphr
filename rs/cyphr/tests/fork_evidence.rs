@@ -15,6 +15,7 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::{Error, Key, Principal};
 use test_fixtures::Pool;
+use test_fixtures::kit::block_on;
 
 struct Signer {
     alg: String,
@@ -24,9 +25,7 @@ struct Signer {
 }
 
 fn signer(name: &str) -> Signer {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    let pool = Pool::load(&path).expect("pool.toml loads");
+    let pool = Pool::load_default();
     let pk = pool
         .get(name)
         .unwrap_or_else(|| panic!("pool key {name} missing"));
@@ -375,13 +374,4 @@ async fn commit_scope_records_to_own_principal_memory_and_durable() {
         format!("{:?}", disk.pr()),
         "same ancestor and commit give the same PR regardless of storage"
     );
-}
-
-/// Drive one proptest case's async body: `proptest!` bodies are
-/// synchronous, so each case runs on its own current-thread runtime.
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("tokio runtime")
-        .block_on(f)
 }

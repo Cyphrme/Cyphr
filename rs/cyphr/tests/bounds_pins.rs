@@ -3,7 +3,6 @@
 //! `TaggedDigest::new`, the hash family of ES512, and the lower bound of the
 //! timestamp window. Each is a one-defect regression pin.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::error::Error;
 use cyphr::signer::SoftwareSigner;
 use cyphr::state::{HASH_ALGS, HashAlg, TaggedDigest, hash_alg_from_str};
@@ -69,10 +68,6 @@ fn es512_hashes_with_sha512() {
     assert_eq!(key.hash_alg(), HashAlg::Sha512);
 }
 
-fn b64(t: &coz::Thumbprint) -> String {
-    Base64UrlUnpadded::encode_string(t.as_bytes())
-}
-
 /// Claim: a data action's `now` has a lower bound for an active signer: 0
 /// (`coz` cannot sign a negative `now`) is `TimestampPast` and leaves the
 /// principal as it was; `now = 1`, the first admissible second, is accepted.
@@ -95,7 +90,7 @@ async fn an_action_outside_the_timestamp_window_is_refused() {
         .expect("genesis commit");
 
     let act = async |p: &mut Principal, now: i64| {
-        let mut pay = json!({"alg": k.alg.name(), "now": now, "tmb": b64(&tmb),
+        let mut pay = json!({"alg": k.alg.name(), "now": now, "tmb": tmb.to_b64(),
                              "typ": "cyphr.me/data/x"});
         pay.as_object_mut().expect("pay object").sort_keys();
         let bytes = serde_json::to_vec(&pay).expect("pay");

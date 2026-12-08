@@ -1365,9 +1365,7 @@ mod replay {
     pub const T: i64 = 1_700_000_000;
 
     pub fn pool() -> test_fixtures::Pool {
-        let p =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-        test_fixtures::Pool::load(&p).unwrap()
+        test_fixtures::Pool::load_default()
     }
     pub fn dk(pk: &test_fixtures::PoolKey) -> cyphr::Key {
         cyphr::Key::new(

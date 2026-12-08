@@ -6,20 +6,13 @@
 //! loop over enough draws to be red reliably.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr::Principal;
 use cyphr::replay::WireBundle;
-use cyphr::signer::SoftwareSigner;
-use cyphr::{Key, Principal};
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
 
 fn kp(alg: coz::Alg) -> Kp {
     let k = alg.generate_keypair();
@@ -32,14 +25,6 @@ fn kp(alg: coz::Alg) -> Kp {
     }
 }
 
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn signer(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
 /// One commit by `by`: `typ` (`create`/`delete`) of `id`.
 async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
     let b64 = |t: &coz::Thumbprint| Base64UrlUnpadded::encode_string(t.as_bytes());
@@ -49,13 +34,13 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
     let v = serde_json::to_vec(&pay).expect("serialize pay");
     let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
-    let sidecar = (typ == "create").then(|| key_of(id));
+    let sidecar = (typ == "create").then(|| id.key());
     let mut scope = p.begin_commit();
     scope
         .verify_and_apply(&v, &sig, czd, sidecar)
         .expect("apply");
     scope
-        .finalize_with_software(&signer(by), now + 1, AUTHORITY)
+        .finalize_with_software(&by.signer(), now + 1, AUTHORITY)
         .await
         .expect("commit");
 }
@@ -90,15 +75,15 @@ async fn data_commit(p: &mut Principal, by: &Kp, now: i64) -> (Vec<u8>, Vec<u8>,
         .verify_and_apply(&v, &sig, czd, None)
         .expect("ds/create");
     scope
-        .finalize_with_software(&signer(by), now + 1, AUTHORITY)
+        .finalize_with_software(&by.signer(), now + 1, AUTHORITY)
         .await
         .expect("commit");
     action
 }
 
 async fn genesis(owner: &Kp) -> Principal {
-    let mut p = Principal::implicit(key_of(owner)).await.expect("open");
-    p.commit_genesis(&signer(owner), &[], T, AUTHORITY)
+    let mut p = Principal::implicit(owner.key()).await.expect("open");
+    p.commit_genesis(&owner.signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis commit");
     p

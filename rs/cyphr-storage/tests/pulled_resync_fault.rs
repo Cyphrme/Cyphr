@@ -20,6 +20,7 @@ use cyphr_storage::index::{
     BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
     IndexerWrite, MemoryIndexer, PrincipalSummary, ResyncRow, TipState,
 };
+use test_fixtures::kit::pop_over;
 
 mod common;
 
@@ -358,18 +359,4 @@ async fn offer_resync(fault: bool) -> (cyphr_storage::engine::PulledAnswers, Arc
         )
         .await;
     (answers, armed)
-}
-
-fn pop_over(signer: &Kp, id: &str, now: i64) -> serde_json::Value {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": signer.alg, "id": id, "now": now,
-        "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
-    }))
-    .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
-    serde_json::json!({
-        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
-        "sig": Base64UrlUnpadded::encode_string(&sig),
-    })
 }

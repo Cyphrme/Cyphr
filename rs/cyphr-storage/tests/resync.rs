@@ -8,24 +8,11 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_storage::blob::BlobStore;
 use cyphr_storage::engine::{BRANCH_PER_KEY, EngineError};
+use test_fixtures::kit::pop_over;
 
 mod common;
 
 use common::*;
-
-/// A resync PoP (SPEC 13) by `signer` at `now` over the PR `id`.
-fn pop_over(signer: &Kp, id: &str, now: i64) -> serde_json::Value {
-    let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": signer.alg, "id": id, "now": now,
-        "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
-    }))
-    .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
-    serde_json::json!({
-        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
-        "sig": Base64UrlUnpadded::encode_string(&sig),
-    })
-}
 
 /// A PoP asserting the tip `tip`.
 fn pop(signer: &Kp, tip: &cyphr::Principal, now: i64) -> serde_json::Value {
@@ -292,11 +279,9 @@ async fn an_unfit_pop_is_refused_and_stores_nothing() {
     let r = rig.line(2, 2, NOW + 200).await;
     let unheld = rig.line(2, 2, NOW + 300).await;
     let stranger = {
-        let k = fresh_kp();
-        let mut p = cyphr::Principal::implicit(key_of(&k))
-            .await
-            .expect("genesis");
-        p.commit_genesis(&signer_of(&k), &[], NOW, "cyphr.me")
+        let k = Kp::generate();
+        let mut p = cyphr::Principal::implicit(k.key()).await.expect("genesis");
+        p.commit_genesis(&k.signer(), &[], NOW, "cyphr.me")
             .await
             .expect("commit");
         p.pr_tagged().expect("pr")
@@ -467,7 +452,7 @@ async fn a_pop_from_a_never_held_key_is_refused_before_any_line_work() {
     let mut broken = genuine.clone();
     broken[1] = genuine[4].clone();
     let at = NOW + 2000;
-    let stranger = fresh_kp();
+    let stranger = Kp::generate();
     let base = rig.blobs(&e).await;
 
     let stranger_pop = pop(&stranger, &line[5], at);

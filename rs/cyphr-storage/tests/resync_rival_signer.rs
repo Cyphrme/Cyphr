@@ -6,29 +6,15 @@
 //! same state, signed by key_a, adds `eve`; `eve` signs a PoP for the
 //! rival's tip. The signer is held, but only on the line the owner left.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_storage::blob::BlobStore;
 use cyphr_storage::engine::{Consensus, EngineError};
 use proptest::prelude::*;
+use test_fixtures::kit::pop_over;
 
 mod common;
 
 use common::*;
-
-/// A resync PoP (SPEC 13) by `signer` at `now` over the PR `id`.
-fn pop_over(signer: &Kp, id: &str, now: i64) -> serde_json::Value {
-    let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": signer.alg, "id": id, "now": now,
-        "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
-    }))
-    .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
-    serde_json::json!({
-        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
-        "sig": Base64UrlUnpadded::encode_string(&sig),
-    })
-}
 
 fn pop(signer: &Kp, tip: &cyphr::Principal, now: i64) -> serde_json::Value {
     pop_over(signer, &tip.pr_tagged().expect("pr"), now)
@@ -48,7 +34,7 @@ async fn delete_key(p: &mut cyphr::Principal, signer: &Kp, gone: &Kp, now: i64) 
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("applies");
     scope
-        .finalize_with_software(&signer_of(signer), now, "cyphr.me")
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .expect("finalizes");
 }
@@ -70,11 +56,11 @@ struct Scene {
 impl Scene {
     async fn new() -> Scene {
         let rig = Rig::new(3).await;
-        let eve = fresh_kp();
+        let eve = Kp::generate();
         let mut h = rig.states[2].fork().await.expect("fork");
         delete_key(&mut h, &rig.golden, &rig.keys[0], NOW + 100).await;
         let h3 = h.fork().await.expect("fork");
-        create_key(&mut h, &rig.golden, &fresh_kp(), NOW + 101).await;
+        create_key(&mut h, &rig.golden, &Kp::generate(), NOW + 101).await;
         let h4 = h.fork().await.expect("fork");
         let mut r = rig.states[2].fork().await.expect("fork");
         create_key(&mut r, &rig.keys[0], &eve, NOW + 200).await;
@@ -291,7 +277,7 @@ async fn a_rival_only_key_extending_and_signing_a_pop_selects_nothing() {
     let s = Scene::new().await;
     let e = s.resolved().await;
     let mut r = s.rival.fork().await.expect("fork");
-    create_key(&mut r, &s.eve, &fresh_kp(), NOW + 300).await;
+    create_key(&mut r, &s.eve, &Kp::generate(), NOW + 300).await;
     let _ = s.rig.submit(&e, &last(&s.rival)).await;
     let _ = s.rig.submit(&e, &last(&r)).await;
     let p = pop(&s.eve, &r, NOW + 900);
@@ -328,11 +314,11 @@ async fn a_rival_only_key_extending_and_signing_a_pop_selects_nothing() {
 #[tokio::test]
 async fn a_key_added_after_the_fork_cannot_settle_it_by_pop() {
     let rig = Rig::new(3).await;
-    let late = fresh_kp();
+    let late = Kp::generate();
     let mut cur = rig.states[2].fork().await.expect("fork");
     create_key(&mut cur, &rig.golden, &late, NOW + 100).await;
     let l1 = cur.fork().await.expect("fork");
-    create_key(&mut cur, &rig.golden, &fresh_kp(), NOW + 101).await;
+    create_key(&mut cur, &rig.golden, &Kp::generate(), NOW + 101).await;
     let l2 = cur.fork().await.expect("fork");
     let r = rig.line(2, 2, NOW + 200).await;
     let e = rig.fed(2).await;

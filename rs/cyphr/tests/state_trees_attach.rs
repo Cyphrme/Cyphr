@@ -6,8 +6,6 @@
 //! The store is built by hand from the real thing: the same chain's log and
 //! the trees of the commit before it, or none.
 
-use std::path::PathBuf;
-
 use cyphr::eml::MemoryStorage;
 use cyphr::replay::{Bundle, StoredCoz, replay_bundle};
 use cyphr::state::HASH_ALGS;
@@ -17,12 +15,7 @@ const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
 
 fn pool() -> test_fixtures::Pool {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("pool")
+    test_fixtures::Pool::load_default()
 }
 
 /// The two commits of a chain of `golden` and `key_a`, and the store after

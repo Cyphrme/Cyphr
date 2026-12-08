@@ -4,25 +4,12 @@
 //! depends on its signer (Rule F), and a speaking proof can go silent when
 //! a lower contest appears.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_storage::engine::Consensus;
+use test_fixtures::kit::pop_over;
 
 mod common;
 
 use common::*;
-
-fn pop_over(signer: &Kp, id: &str, now: i64) -> serde_json::Value {
-    let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": signer.alg, "id": id, "now": now,
-        "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
-    }))
-    .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
-    serde_json::json!({
-        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
-        "sig": Base64UrlUnpadded::encode_string(&sig),
-    })
-}
 
 /// Claim: the chain G, k0, k1, k2 holds `keys[2]`'s proof for its tip X
 /// (it speaks: no contest yet). A rival line over the state after k0,

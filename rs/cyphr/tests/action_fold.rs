@@ -107,16 +107,20 @@ async fn commit(
         .is_ok()
 }
 
-fn b64(k: &K) -> String {
-    Base64UrlUnpadded::encode_string(k.tmb.as_bytes())
-}
-
 async fn delete_key(p: &mut Principal, by: &K, victim: &K, now: i64) -> bool {
-    commit(p, by, "key/delete", Some(b64(victim)), None, now).await
+    commit(p, by, "key/delete", Some(victim.tmb.to_b64()), None, now).await
 }
 
 async fn create_key(p: &mut Principal, by: &K, new: &K, now: i64) -> bool {
-    commit(p, by, "key/create", Some(b64(new)), Some(key(new)), now).await
+    commit(
+        p,
+        by,
+        "key/create",
+        Some(new.tmb.to_b64()),
+        Some(key(new)),
+        now,
+    )
+    .await
 }
 
 /// A principal of genesis keys `g` and `a`, committed at `T`.

@@ -9,40 +9,11 @@
 use std::collections::VecDeque;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::signer::SoftwareSigner;
 use cyphr::{EmbedStatus, Error, Key, Principal, Tip, TipSource, Tracking};
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn pool_key(name: &str) -> Kp {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    let pool = test_fixtures::Pool::load(&path).expect("pool");
-    let pk = pool.get(name).expect("key in pool");
-    let d = |s: &str| Base64UrlUnpadded::decode_vec(s).expect("b64");
-    Kp {
-        alg: pk.alg.clone(),
-        pubb: d(&pk.pub_key),
-        prv: d(pk.prv.as_ref().expect("signing key has prv")),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn software(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
 
@@ -69,7 +40,7 @@ async fn commit(
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
     scope
-        .finalize_with_software(&software(signer), now, "cyphr.me")
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .map(|_| ())
 }
@@ -81,7 +52,7 @@ fn tmb_id(k: &Kp) -> String {
 /// `carol` signs a `key/create` of `new` on A, and finalizes it.
 async fn b_adds(a: &mut Principal, carol: &Kp, new: &Kp, now: i64) -> cyphr::error::Result<()> {
     let parts = sign(carol, "key/create", &tmb_id(new), now);
-    commit(a, carol, parts, Some(key_of(new)), now).await
+    commit(a, carol, parts, Some(new.key()), now).await
 }
 
 /// A fake source handing out the tips queued in it, one per request, and
@@ -111,13 +82,13 @@ struct World {
 /// B (`bob`, `carol`) and A (`alice`) after their genesis commits, with B's
 /// genesis PR in A's KT and revealed as followed. Nothing pulled yet.
 async fn world() -> World {
-    let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
-    let mut b = Principal::implicit(key_of(&bob)).await.expect("B");
-    b.commit_genesis(&software(&bob), &[key_of(&carol)], T, "cyphr.me")
+    let (alice, bob, carol) = (Kp::pool("alice"), Kp::pool("bob"), Kp::pool("carol"));
+    let mut b = Principal::implicit(bob.key()).await.expect("B");
+    b.commit_genesis(&bob.signer(), &[carol.key()], T, "cyphr.me")
         .await
         .expect("B genesis");
-    let mut a = Principal::implicit(key_of(&alice)).await.expect("A");
-    a.commit_genesis(&software(&alice), &[], T, "cyphr.me")
+    let mut a = Principal::implicit(alice.key()).await.expect("A");
+    a.commit_genesis(&alice.signer(), &[], T, "cyphr.me")
         .await
         .expect("A genesis");
     let b_pr = b.pr_tagged().expect("B PR");
@@ -154,7 +125,7 @@ async fn b_signs_for_a_only_as_a_member_and_under_its_own_rules() {
         b_pr,
         ..
     } = world().await;
-    let key_a = pool_key("key_a");
+    let key_a = Kp::pool("key_a");
 
     // Revealed but never pulled: nothing is known of B's keys.
     assert!(matches!(
@@ -176,7 +147,7 @@ async fn b_signs_for_a_only_as_a_member_and_under_its_own_rules() {
     );
 
     // A key B does not hold is refused whatever B authorizes.
-    let golden = pool_key("golden");
+    let golden = Kp::pool("golden");
     assert!(matches!(
         b_adds(&mut a, &golden, &key_a, T + 2).await,
         Err(Error::UnknownKey)
@@ -190,7 +161,7 @@ async fn b_signs_for_a_only_as_a_member_and_under_its_own_rules() {
     // B's key is B's: it has no key of A's to replace.
     let replace = sign(&carol, "key/replace", &tmb_id(&golden), T + 3);
     assert!(matches!(
-        commit(&mut a, &carol, replace, Some(key_of(&golden)), T + 3).await,
+        commit(&mut a, &carol, replace, Some(golden.key()), T + 3).await,
         Err(Error::UnknownKey)
     ));
 
@@ -200,7 +171,7 @@ async fn b_signs_for_a_only_as_a_member_and_under_its_own_rules() {
         .await
         .expect("A removes B");
     assert!(matches!(
-        b_adds(&mut a, &carol, &pool_key("golden"), T + 4).await,
+        b_adds(&mut a, &carol, &Kp::pool("golden"), T + 4).await,
         Err(Error::UnknownKey)
     ));
 }
@@ -222,7 +193,7 @@ async fn a_removed_key_of_b_cannot_newly_authorize_and_old_verdicts_stand() {
         carol,
         ..
     } = world().await;
-    let key_a = pool_key("key_a");
+    let key_a = Kp::pool("key_a");
 
     let mut src = Fake::default();
     src.tips.push_back(Tip::new(&b, T + 5));
@@ -249,7 +220,7 @@ async fn a_removed_key_of_b_cannot_newly_authorize_and_old_verdicts_stand() {
     );
 
     // Backdated to T + 15, before the deletion and after A's latest `now`.
-    let golden = pool_key("golden");
+    let golden = Kp::pool("golden");
     assert!(matches!(
         b_adds(&mut a, &carol, &golden, T + 15).await,
         Err(Error::UnknownKey)
@@ -283,7 +254,7 @@ async fn a_revoked_then_deleted_key_of_b_is_refused_as_revoked() {
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("carol revokes herself");
     scope
-        .finalize_with_software(&software(&bob), T + 11, "cyphr.me")
+        .finalize_with_software(&bob.signer(), T + 11, "cyphr.me")
         .await
         .expect("bob closes the revoke commit on B");
     let delete = sign(&bob, "key/delete", &tmb_id(&carol), T + 20);
@@ -295,7 +266,7 @@ async fn a_revoked_then_deleted_key_of_b_is_refused_as_revoked() {
     a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
 
     assert!(matches!(
-        b_adds(&mut a, &carol, &pool_key("key_a"), T + 5).await,
+        b_adds(&mut a, &carol, &Kp::pool("key_a"), T + 5).await,
         Err(Error::KeyRevoked)
     ));
 }
@@ -319,7 +290,7 @@ async fn a_key_a_revoked_and_deleted_is_not_rescued_by_b_holding_it() {
     a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
 
     let add = sign(&alice, "key/create", &tmb_id(&carol), T + 10);
-    commit(&mut a, &alice, add, Some(key_of(&carol)), T + 10)
+    commit(&mut a, &alice, add, Some(carol.key()), T + 10)
         .await
         .expect("A adds carol");
     let (pay, sig, czd) = revoke_by(&carol, T + 20);
@@ -328,7 +299,7 @@ async fn a_key_a_revoked_and_deleted_is_not_rescued_by_b_holding_it() {
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("carol revokes herself on A");
     scope
-        .finalize_with_software(&software(&alice), T + 21, "cyphr.me")
+        .finalize_with_software(&alice.signer(), T + 21, "cyphr.me")
         .await
         .expect("alice closes the revoke commit");
     let delete = sign(&alice, "key/delete", &tmb_id(&carol), T + 30);
@@ -337,7 +308,7 @@ async fn a_key_a_revoked_and_deleted_is_not_rescued_by_b_holding_it() {
         .expect("A deletes carol");
 
     assert!(matches!(
-        b_adds(&mut a, &carol, &pool_key("key_a"), T + 40).await,
+        b_adds(&mut a, &carol, &Kp::pool("key_a"), T + 40).await,
         Err(Error::KeyRevoked)
     ));
 }
@@ -420,7 +391,7 @@ async fn b_in_error_makes_authorization_through_b_error() {
     a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
     let before = a.pr().clone();
     assert!(matches!(
-        b_adds(&mut a, &carol, &pool_key("key_a"), T + 10).await,
+        b_adds(&mut a, &carol, &Kp::pool("key_a"), T + 10).await,
         Err(Error::EmbeddedErrored)
     ));
     assert_eq!(a.pr(), &before);
@@ -434,9 +405,9 @@ async fn b_in_error_makes_authorization_through_b_error() {
 #[tokio::test]
 async fn a_tip_of_another_principal_is_not_taken_for_b() {
     let World { mut a, .. } = world().await;
-    let golden = pool_key("golden");
-    let mut c = Principal::implicit(key_of(&golden)).await.expect("C");
-    c.commit_genesis(&software(&golden), &[], T, "cyphr.me")
+    let golden = Kp::pool("golden");
+    let mut c = Principal::implicit(golden.key()).await.expect("C");
+    c.commit_genesis(&golden.signer(), &[], T, "cyphr.me")
         .await
         .expect("C genesis");
 
@@ -445,7 +416,7 @@ async fn a_tip_of_another_principal_is_not_taken_for_b() {
     let report = a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
     assert_eq!(report[0].status, EmbedStatus::Unavailable);
     assert!(matches!(
-        b_adds(&mut a, &golden, &pool_key("key_a"), T + 10).await,
+        b_adds(&mut a, &golden, &Kp::pool("key_a"), T + 10).await,
         Err(Error::UnknownKey)
     ));
 }
@@ -463,14 +434,14 @@ async fn a_failed_refresh_drops_the_old_tip() {
     let mut src = Fake::default();
     src.tips.push_back(Tip::new(&b, T + 5));
     a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
-    b_adds(&mut a, &carol, &pool_key("key_a"), T + 10)
+    b_adds(&mut a, &carol, &Kp::pool("key_a"), T + 10)
         .await
         .expect("carol signs while the tip is held");
 
     let report = a.follow_embedded(&mut src, cyphr::DEFAULT_BUDGET).await;
     assert_eq!(report[0].status, EmbedStatus::Unavailable);
     assert!(matches!(
-        b_adds(&mut a, &carol, &pool_key("golden"), T + 11).await,
+        b_adds(&mut a, &carol, &Kp::pool("golden"), T + 11).await,
         Err(Error::UnknownKey)
     ));
 }
@@ -498,7 +469,7 @@ async fn a_key_first_added_after_its_embedded_action() {
         .expect("held through B");
     assert_eq!(a.action_count(), 1);
     let parts = sign(&alice, "key/create", &tmb_id(&carol), T + 20);
-    commit(&mut a, &alice, parts, Some(key_of(&carol)), T + 20)
+    commit(&mut a, &alice, parts, Some(carol.key()), T + 20)
         .await
         .expect("A adds carol");
     assert_eq!(a.action_count(), 0, "a full re-judge hides it");
@@ -575,7 +546,7 @@ fn the_view_of_held_actions_equals_a_full_rejudge() {
                                 "key/create"
                             };
                             let parts = sign(&alice, typ, &tmb_id(&carol), at);
-                            let side = (!has_carol).then(|| key_of(&carol));
+                            let side = (!has_carol).then(|| carol.key());
                             if commit(&mut a, &alice, parts, side, at).await.is_ok() {
                                 has_carol = !has_carol;
                             }

@@ -20,11 +20,11 @@ const TOKEN: [u8; 32] = [7; 32];
 
 /// A principal of one fresh key and its genesis commit.
 async fn principal() -> (cyphr::PrincipalGenesis, Genesis, WireBundle) {
-    let k = fresh_kp();
-    let genesis = Genesis::Implicit(key_of(&k));
+    let k = Kp::generate();
+    let genesis = Genesis::Implicit(k.key());
     let id = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
-    let mut p = cyphr::Principal::implicit(key_of(&k)).await.expect("p");
-    p.commit_genesis(&signer_of(&k), &[], NOW, "cyphr.me")
+    let mut p = cyphr::Principal::implicit(k.key()).await.expect("p");
+    p.commit_genesis(&k.signer(), &[], NOW, "cyphr.me")
         .await
         .expect("genesis commit");
     (id, genesis, last(&p))

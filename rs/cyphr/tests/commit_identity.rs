@@ -6,20 +6,13 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::{Bundle, WireBundle, replay_bundle};
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Key, Principal};
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use test_fixtures::kit::{Kp, b64};
 
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
 
 fn kp(alg: coz::Alg) -> Kp {
     let k = alg.generate_keypair();
@@ -30,18 +23,6 @@ fn kp(alg: coz::Alg) -> Kp {
         prv: k.prv_bytes,
         tmb,
     }
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key")
-}
-
-fn signer(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
-fn b64(bytes: &[u8]) -> String {
-    Base64UrlUnpadded::encode_string(bytes)
 }
 
 fn nonce(i: usize) -> String {
@@ -93,13 +74,7 @@ fn mutation(by: &Kp, position: usize, op: Option<usize>, now: i64) -> Coz {
     match op {
         Some(i) => {
             let k = side_key(i);
-            sign(
-                by,
-                "key/create",
-                b64(k.tmb.as_bytes()),
-                now,
-                Some(key_of(&k)),
-            )
+            sign(by, "key/create", b64(k.tmb.as_bytes()), now, Some(k.key()))
         },
         None => sign(by, "nonce/create", nonce(position), now, None),
     }
@@ -107,8 +82,8 @@ fn mutation(by: &Kp, position: usize, op: Option<usize>, now: i64) -> Coz {
 
 /// A holder of the one genesis commit `k` signs.
 async fn holder(k: &Kp) -> Principal {
-    let mut p = Principal::implicit(key_of(k)).await.expect("open");
-    p.commit_genesis(&signer(k), &[], T, AUTHORITY)
+    let mut p = Principal::implicit(k.key()).await.expect("open");
+    p.commit_genesis(&k.signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis");
     p
@@ -126,7 +101,7 @@ async fn honest(base: &Principal, k: &Kp, ops: &[Option<usize>]) -> WireBundle {
             .expect("mutation");
     }
     scope
-        .finalize_with_software(&signer(k), T + 11, AUTHORITY)
+        .finalize_with_software(&k.signer(), T + 11, AUTHORITY)
         .await
         .expect("commit");
     WireBundle::of_commit(p.commit_at(1).expect("commit"))
@@ -257,7 +232,7 @@ async fn builder_refuses_a_lone_grouped_mutation_transaction() {
         .collect();
     scope.apply_tx(verified).expect("one transaction of two");
     let refused = scope
-        .finalize_with_software(&signer(&k), T + 11, AUTHORITY)
+        .finalize_with_software(&k.signer(), T + 11, AUTHORITY)
         .await;
     assert!(
         refused.is_err(),
@@ -272,7 +247,7 @@ async fn builder_refuses_a_lone_grouped_mutation_transaction() {
             .expect("nonce");
     }
     scope
-        .finalize_with_software(&signer(&k), T + 11, AUTHORITY)
+        .finalize_with_software(&k.signer(), T + 11, AUTHORITY)
         .await
         .expect("the same cozies as two transactions finalize");
 }
@@ -412,15 +387,15 @@ async fn malleated_signature_is_refused_or_has_the_same_id() {
 async fn one_signed_genesis_admits_exactly_one_grouping() {
     for extra in 0..=3 {
         let k = kp(coz::Alg::Ed25519);
-        let others: Vec<Key> = (0..extra).map(|i| key_of(&side_key(i))).collect();
-        let mut p = Principal::implicit(key_of(&k)).await.expect("open");
-        p.commit_genesis(&signer(&k), &others, T, AUTHORITY)
+        let others: Vec<Key> = (0..extra).map(|i| side_key(i).key()).collect();
+        let mut p = Principal::implicit(k.key()).await.expect("open");
+        p.commit_genesis(&k.signer(), &others, T, AUTHORITY)
             .await
             .expect("genesis");
         let wire = WireBundle::of_commit(p.commit_at(0).expect("genesis commit"));
         let mut admitted = 0;
         for g in groupings(&wire) {
-            let mut fresh = Principal::implicit(key_of(&k)).await.expect("open");
+            let mut fresh = Principal::implicit(k.key()).await.expect("open");
             // A regrouping that is no commit (a mixed `typ` in a transaction,
             // SPEC 4.1) is refused when decoded: not admitted.
             let Ok(decoded) = g.decode() else { continue };

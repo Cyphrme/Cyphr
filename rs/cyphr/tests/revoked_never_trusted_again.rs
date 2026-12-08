@@ -26,42 +26,12 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::{KeyEntry, WireBundle, replay_held};
-use cyphr::signer::SoftwareSigner;
 use cyphr::state::HashAlg;
 use cyphr::{Error, Key, Principal};
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let k = coz::Alg::Ed25519.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn software(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
-fn b64(t: &coz::Thumbprint) -> String {
-    Base64UrlUnpadded::encode_string(t.as_bytes())
-}
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
 
@@ -91,24 +61,23 @@ impl Step<'_> {
         let with_id = |by: &Kp, of: &Kp, typ: &str| {
             sign(
                 by,
-                json!({"alg": by.alg, "id": b64(&of.tmb), "now": now,
-                       "tmb": b64(&by.tmb), "typ": typ}),
+                json!({"alg": by.alg, "id": of.tmb.to_b64(), "now": now,
+                       "tmb": by.tmb.to_b64(), "typ": typ}),
             )
         };
         match self {
-            Step::Create { by, of } => (
-                with_id(by, of, "cyphr.me/cyphr/key/create"),
-                Some(key_of(of)),
-            ),
+            Step::Create { by, of } => {
+                (with_id(by, of, "cyphr.me/cyphr/key/create"), Some(of.key()))
+            },
             Step::Replace { by, of } => (
                 with_id(by, of, "cyphr.me/cyphr/key/replace"),
-                Some(key_of(of)),
+                Some(of.key()),
             ),
             Step::Delete { by, of } => (with_id(by, of, "cyphr.me/cyphr/key/delete"), None),
             Step::Revoke { by } => (
                 sign(
                     by,
-                    json!({"alg": by.alg, "now": now, "rvk": now, "tmb": b64(&by.tmb),
+                    json!({"alg": by.alg, "now": now, "rvk": now, "tmb": by.tmb.to_b64(),
                            "typ": "cyphr.me/cyphr/key/revoke"}),
                 ),
                 None,
@@ -119,8 +88,8 @@ impl Step<'_> {
 
 /// A principal over `a`'s genesis, which also creates `b`.
 async fn principal_of(a: &Kp, b: &Kp) -> Principal {
-    let mut p = Principal::implicit(key_of(a)).await.expect("implicit");
-    p.commit_genesis(&software(a), &[key_of(b)], 1, "cyphr.me")
+    let mut p = Principal::implicit(a.key()).await.expect("implicit");
+    p.commit_genesis(&a.signer(), &[b.key()], 1, "cyphr.me")
         .await
         .expect("genesis commit");
     p
@@ -139,7 +108,7 @@ async fn try_commit(
         scope.verify_and_apply(&pay, &sig, czd, new_key)?;
     }
     scope
-        .finalize_with_software(&software(closer), now0 + steps.len() as i64, "cyphr.me")
+        .finalize_with_software(&closer.signer(), now0 + steps.len() as i64, "cyphr.me")
         .await
         .map(|_| ())
 }
@@ -226,7 +195,7 @@ fn histories<'a>(a: &'a Kp, b: &'a Kp) -> Vec<(&'static str, Vec<Commit<'a>>, Co
 /// commit is accepted and `b` is active again.
 #[tokio::test]
 async fn a_revoked_key_stays_refused_after_it_is_deleted() {
-    let (a, b) = (kp(), kp());
+    let (a, b) = (Kp::generate(), Kp::generate());
     let mut failures = Vec::new();
     for (what, honest, (attempt, closer)) in histories(&a, &b) {
         let mut p = principal_of(&a, &b).await;
@@ -278,12 +247,12 @@ fn hand_signed_re_add(p: &Principal, a: &Kp, b: &Kp, now: i64) -> WireBundle {
         a,
         json!({"alg": a.alg, "arrow": format!("{}:{}", HashAlg::Sha512,
                    Base64UrlUnpadded::encode_string(&arrow)),
-               "now": now + 1, "tmb": b64(&a.tmb), "typ": "cyphr.me/cyphr/commit/create"}),
+               "now": now + 1, "tmb": a.tmb.to_b64(), "typ": "cyphr.me/cyphr/commit/create"}),
     );
     WireBundle {
         actions: Vec::new(),
         txs: vec![vec![wire_coz(&create)], vec![wire_coz(&close)]],
-        keys: vec![KeyEntry::of(&key_of(b))],
+        keys: vec![KeyEntry::of(&b.key())],
     }
 }
 
@@ -294,7 +263,7 @@ async fn replayed(
     p: &Principal,
     tail: &WireBundle,
 ) -> Result<(), cyphr::replay::ReplayError> {
-    let mut fresh = Principal::implicit(key_of(a)).await.expect("implicit");
+    let mut fresh = Principal::implicit(a.key()).await.expect("implicit");
     for c in p.commits() {
         replay_held(
             &mut fresh,
@@ -322,7 +291,7 @@ async fn replayed(
 /// active again.
 #[tokio::test]
 async fn a_replayed_re_add_of_a_deleted_revoked_key_is_refused() {
-    let (a, b) = (kp(), kp());
+    let (a, b) = (Kp::generate(), Kp::generate());
 
     let mut plain = principal_of(&a, &b).await;
     try_commit(&mut plain, &[Step::Delete { by: &a, of: &b }], &a, T + 100)

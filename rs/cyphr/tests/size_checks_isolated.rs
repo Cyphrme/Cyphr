@@ -17,7 +17,7 @@ use cyphr::commit_root::{MaltHasher, verify_inclusion};
 use cyphr::eml::{Hasher as _, InclusionProof, ProofStep};
 use cyphr::proof::{Cause, ProofError, Root};
 use cyphr::{HashAlg, KeyOpening, MultihashDigest, PrincipalRoot, verify_key_inclusion};
-use inclusion_support::{Spec, key_of, kp_for, leaf_of, world};
+use inclusion_support::{Spec, kp_for, leaf_of, world};
 use log_size_support::{at, bundle, honest, principal, restated};
 
 // ---- the path-length check of `verify_inclusion` ----
@@ -173,7 +173,7 @@ fn refolded(op: &KeyOpening, broken: Option<usize>) -> (KeyOpening, PrincipalRoo
 async fn an_opening_without_the_keys_leaf_is_refused_at_the_leaf_gate() {
     let mut w = world(KEYS).await;
     let alg = HashAlg::Sha256;
-    let (a, b) = (key_of(&kp_for(9)), key_of(&w.ks[1]));
+    let (a, b) = (kp_for(9).key(), w.ks[1].key());
     let other = w.p.key_opening(b.tmb(), alg).await.expect("opening");
     assert!(
         !other.kt[0].contains(&leaf_of(&a, alg)),
@@ -195,7 +195,7 @@ async fn an_opening_without_the_keys_leaf_is_refused_at_the_leaf_gate() {
 async fn an_opening_whose_fold_is_not_at_child_zero_is_refused_at_the_slot_gate() {
     let mut w = world(KEYS).await;
     let alg = HashAlg::Sha256;
-    let key = key_of(&w.ks[1]);
+    let key = w.ks[1].key();
     let op = w.p.key_opening(key.tmb(), alg).await.expect("opening");
     let (same, pr) = refolded(&op, None);
     assert_eq!(verify_key_inclusion(&key, &pr, &same), Ok(()), "control");
@@ -216,7 +216,7 @@ async fn an_opening_that_folds_to_another_root_is_refused_at_the_root_gate() {
     let mut w = world(KEYS).await;
     let elsewhere = world(KEYS).await;
     let alg = HashAlg::Sha256;
-    let key = key_of(&w.ks[1]);
+    let key = w.ks[1].key();
     let op = w.p.key_opening(key.tmb(), alg).await.expect("opening");
     assert_eq!(verify_key_inclusion(&key, w.p.pr(), &op), Ok(()), "control");
     assert!(is_key_refusal(verify_key_inclusion(

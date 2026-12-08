@@ -15,15 +15,7 @@ use serde_json::json;
 // ========================================================================
 
 fn fold_pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("should have rs/ parent")
-        .parent()
-        .expect("should have repo root parent")
-        .join("tests")
-        .join("keys")
-        .join("pool.toml");
-    test_fixtures::Pool::load(&path).expect("failed to load pool.toml")
+    test_fixtures::Pool::load_default()
 }
 
 fn fold_pool_key<'p>(pool: &'p test_fixtures::Pool, name: &str) -> &'p test_fixtures::PoolKey {

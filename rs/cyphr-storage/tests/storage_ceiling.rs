@@ -31,7 +31,7 @@ async fn only_the_revoke_of_a_held_key_passes_a_full_ceiling() {
     let rig = Rig::new(2).await;
     let mut e = rig.fed(1).await;
     let held = &rig.keys[0];
-    let stranger = fresh_kp();
+    let stranger = Kp::generate();
     e.set_storage_ceiling(Some(e.stored_bytes()));
     let before = e.stored_bytes();
 

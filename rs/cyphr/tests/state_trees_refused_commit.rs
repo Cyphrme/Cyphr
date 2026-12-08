@@ -7,57 +7,24 @@
 
 mod state_trees_support;
 
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Component, HashAlg, Principal};
 use futures::executor::block_on;
 use proptest::prelude::*;
 use serde_json::json;
 use state_trees_support::{Recording, Seen};
+use test_fixtures::kit::Kp;
 
 const AUTHORITY: &str = "cyphr.me";
 const T0: i64 = 1_700_000_000;
 
-struct Kp {
-    name: String,
-    prv: Vec<u8>,
-    public: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn keypair(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        name: k.alg.name().to_string(),
-        prv: k.prv_bytes,
-        public: k.pub_bytes,
-        tmb,
-    }
-}
-
-impl Kp {
-    fn key(&self) -> cyphr::Key {
-        cyphr::Key::new(self.name.clone(), self.tmb.clone(), self.public.clone()).expect("key")
-    }
-
-    fn signer(&self) -> SoftwareSigner {
-        SoftwareSigner::new(&self.name, &self.prv, &self.public, &self.tmb)
-    }
-}
-
-fn b64(t: &coz::Thumbprint) -> String {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    Base64UrlUnpadded::encode_string(t.as_bytes())
-}
-
 /// A `key/create` of `new`, signed by `signer`.
 fn create(signer: &Kp, new: &Kp, now: i64) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-    let mut pay = json!({"alg": signer.name, "id": b64(&new.tmb), "now": now,
-                         "tmb": b64(&signer.tmb), "typ": "cyphr.me/cyphr/key/create"});
+    let mut pay = json!({"alg": signer.alg, "id": new.tmb.to_b64(), "now": now,
+                         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"});
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("payload");
-    let (sig, cad) = coz::sign_json(&pay, &signer.name, &signer.prv, &signer.public).expect("sign");
-    let czd = coz::czd_for_alg(&cad, &sig, &signer.name).expect("czd");
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
+    let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     (pay, sig, czd)
 }
 
@@ -134,9 +101,9 @@ proptest! {
             _ => Fault::StrangerFinalizes,
         };
         block_on(async {
-            let owner = keypair(coz::Alg::Ed25519);
-            let stranger = keypair(coz::Alg::ES256);
-            let created: Vec<Kp> = algs.iter().map(|&a| keypair(a)).collect();
+            let owner = Kp::generate_alg(coz::Alg::Ed25519);
+            let stranger = Kp::generate_alg(coz::Alg::ES256);
+            let created: Vec<Kp> = algs.iter().map(|&a| Kp::generate_alg(a)).collect();
             let store = Recording::default();
             let mut p = Principal::open(owner.key(), store.clone()).await.expect("open");
             p.commit_genesis(&owner.signer(), &[], T0, AUTHORITY).await.expect("genesis");
@@ -179,7 +146,7 @@ proptest! {
             prop_assert_eq!(&snapshot(&p, &store), &before, "a commit that did not land left a trace");
 
             // Positive control: a valid commit moves the roots and the records.
-            let extra = keypair(coz::Alg::Ed25519);
+            let extra = Kp::generate_alg(coz::Alg::Ed25519);
             let (pay, sig, czd) = create(&owner, &extra, T0 + 20);
             let mut scope = p.begin_commit();
             scope.verify_and_apply(&pay, &sig, czd, Some(extra.key())).expect("a valid coz");

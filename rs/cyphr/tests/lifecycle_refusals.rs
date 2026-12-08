@@ -6,7 +6,7 @@ mod inclusion_support;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::{Error, Principal};
-use inclusion_support::{AUTH, Kp, Spec, T, signer, world};
+use inclusion_support::{AUTH, Kp, Spec, T, world};
 use serde_json::json;
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
@@ -39,7 +39,7 @@ async fn commit(p: &mut Principal, fin: &Kp, coz: Signed, now: i64) -> Result<()
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&coz.0, &coz.1, coz.2, None)?;
     scope
-        .finalize_with_software(&signer(fin), now, AUTH)
+        .finalize_with_software(&fin.signer(), now, AUTH)
         .await
         .map(|_| ())
 }

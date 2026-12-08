@@ -8,19 +8,10 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::{StorageEngine, genesis_principal_id};
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::kit::wall_clock;
 
 mod common;
 use common::*;
-
-fn wall() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_secs(),
-    )
-    .expect("secs")
-}
 
 fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
@@ -39,12 +30,10 @@ fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
 
 /// A principal of its own: a genesis commit by a fresh key.
 async fn principal(k: &Kp) -> (cyphr::PrincipalGenesis, Genesis, WireBundle) {
-    let genesis = Genesis::Implicit(key_of(k));
+    let genesis = Genesis::Implicit(k.key());
     let id = genesis_principal_id(&genesis).expect("id");
-    let mut p = cyphr::Principal::implicit(key_of(k))
-        .await
-        .expect("genesis");
-    p.commit_genesis(&signer_of(k), &[], NOW, "cyphr.me")
+    let mut p = cyphr::Principal::implicit(k.key()).await.expect("genesis");
+    p.commit_genesis(&k.signer(), &[], NOW, "cyphr.me")
         .await
         .expect("genesis commit");
     (id, genesis, last(&p))
@@ -57,12 +46,12 @@ async fn the_lock_map_is_empty_when_nothing_is_in_flight() {
     for n in [1usize, 8, 40] {
         let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
         for _ in 0..n {
-            let k = fresh_kp();
+            let k = Kp::generate();
             let (id, genesis, bundle) = principal(&k).await;
             e.submit_commit(&id, Some(genesis), &bundle)
                 .await
                 .expect("genesis");
-            e.record_revoke_json(&naked_revoke(&k, NOW), wall())
+            e.record_revoke_json(&naked_revoke(&k, NOW), wall_clock())
                 .await
                 .expect("revoke");
         }

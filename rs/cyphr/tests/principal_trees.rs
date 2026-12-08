@@ -102,7 +102,7 @@ async fn abandoned_commit_scope_does_not_leak_state() {
         let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
         let mut scope = w.p.begin_commit();
         scope
-            .verify_and_apply(&v, &sig, czd, Some(inclusion_support::key_of(&new)))
+            .verify_and_apply(&v, &sig, czd, Some(new.key()))
             .expect("applies");
         // Dropped here, never finalized.
     }

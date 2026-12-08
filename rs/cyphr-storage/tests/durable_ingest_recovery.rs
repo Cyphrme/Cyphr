@@ -10,12 +10,12 @@
 //! -- must come back byte-identical, using only the durable manifests
 //! `ingest_commit` wrote, never a permutation search over the raw cozies.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::Indexer;
+use test_fixtures::kit::golden_key_json;
 
 fn load_golden(category: &str, name: &str) -> serde_json::Value {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -29,20 +29,6 @@ fn load_golden(category: &str, name: &str) -> serde_json::Value {
     let content =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {path:?}: {e}"));
     serde_json::from_str(&content).unwrap_or_else(|e| panic!("failed to parse {path:?}: {e}"))
-}
-
-fn golden_key_to_domain(gk: &serde_json::Value) -> cyphr::Key {
-    let alg = gk["alg"].as_str().unwrap();
-    let pub_b64 = gk["pub"].as_str().unwrap();
-    let tmb_b64 = gk["tmb"].as_str().unwrap();
-    let pub_bytes = Base64UrlUnpadded::decode_vec(pub_b64).unwrap();
-    let tmb_bytes = Base64UrlUnpadded::decode_vec(tmb_b64).unwrap();
-    cyphr::Key::new(
-        alg.to_string(),
-        coz::Thumbprint::from_bytes(tmb_bytes),
-        pub_bytes,
-    )
-    .expect("key binds its tmb")
 }
 
 /// A golden fixture's commit line as the wire bundle a client would push
@@ -64,7 +50,7 @@ async fn freeze_create_commit_survives_reload() {
     let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
     let commits = fixture["commits"].as_array().unwrap();
 
-    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
+    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
     assert_eq!(keys.len(), 1, "fixture uses implicit single-key genesis");
     let genesis = Genesis::Implicit(keys[0].clone());
     let principal_id =
@@ -121,7 +107,7 @@ async fn rebuild_index_from_manifests_survives_index_deletion() {
         "fixture must have at least 3 commits to meaningfully exercise recovery"
     );
 
-    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
+    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
     let genesis = Genesis::Disclosed(keys);
     let principal_id =
         cyphr_storage::engine::genesis_principal_id(&genesis).expect("genesis-derived id");

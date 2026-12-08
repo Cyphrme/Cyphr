@@ -5,12 +5,12 @@
 //! so `dead_code` is allowed once here.
 #![allow(dead_code)]
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::{Consensus, EngineError, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
+pub use test_fixtures::kit::Kp;
 
 pub const NOW: i64 = 1_700_500_000;
 
@@ -68,46 +68,6 @@ where
 
 pub type Engine = StorageEngine<MemoryBlobStore, MemoryIndexer>;
 
-pub struct Kp {
-    pub alg: String,
-    pub prv: Vec<u8>,
-    pub pubb: Vec<u8>,
-    pub tmb: coz::Thumbprint,
-}
-
-pub fn golden() -> Kp {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    let pool = test_fixtures::Pool::load(&path).expect("pool.toml");
-    let pk = pool.get("golden").expect("pool key");
-    Kp {
-        alg: pk.alg.clone(),
-        prv: Base64UrlUnpadded::decode_vec(pk.prv.as_ref().expect("prv")).expect("prv b64"),
-        pubb: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-/// A signing key that is not in the pool.
-pub fn fresh_kp() -> Kp {
-    let g = coz::Alg::Ed25519.generate_keypair();
-    let tmb = g.alg.compute_thumbprint(&g.pub_bytes).expect("tmb");
-    Kp {
-        alg: g.alg.name().to_owned(),
-        prv: g.prv_bytes.clone(),
-        pubb: g.pub_bytes.clone(),
-        tmb,
-    }
-}
-
-pub fn key_of(k: &Kp) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-pub fn signer_of(k: &Kp) -> cyphr::signer::SoftwareSigner {
-    cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
 /// `signer` creates `new` at `now` and finalizes the commit itself.
 pub async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i64) {
     let pay = serde_json::json!({
@@ -119,10 +79,10 @@ pub async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i6
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_of(new)))
+        .verify_and_apply(&pay, &sig, czd, Some(new.key()))
         .expect("apply");
     scope
-        .finalize_with_software(&signer_of(signer), now, "cyphr.me")
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -156,19 +116,19 @@ pub struct Rig {
 
 impl Rig {
     pub async fn new(len: usize) -> Rig {
-        let golden = golden();
-        let genesis = Genesis::Implicit(key_of(&golden));
+        let golden = Kp::pool("golden");
+        let genesis = Genesis::Implicit(golden.key());
         let id = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
-        let mut cur = cyphr::Principal::implicit(key_of(&golden))
+        let mut cur = cyphr::Principal::implicit(golden.key())
             .await
             .expect("genesis");
-        cur.commit_genesis(&signer_of(&golden), &[], NOW, "cyphr.me")
+        cur.commit_genesis(&golden.signer(), &[], NOW, "cyphr.me")
             .await
             .expect("genesis commit");
         let mut states = vec![cur.fork().await.expect("fork")];
         let mut keys = Vec::new();
         for i in 1..len {
-            let k = fresh_kp();
+            let k = Kp::generate();
             create_key(&mut cur, &golden, &k, NOW + i as i64).await;
             keys.push(k);
             states.push(cur.fork().await.expect("fork"));
@@ -194,7 +154,7 @@ impl Rig {
         let mut out = Vec::new();
         let mut cur = p.fork().await.expect("fork");
         for i in 0..n {
-            create_key(&mut cur, signer, &fresh_kp(), now + i as i64).await;
+            create_key(&mut cur, signer, &Kp::generate(), now + i as i64).await;
             out.push(cur.fork().await.expect("fork"));
         }
         out

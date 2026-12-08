@@ -26,49 +26,18 @@
 
 use std::collections::BTreeSet;
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::lifecycle::LifecycleState;
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Key, Principal};
 use proptest::prelude::*;
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 
 // ---------------------------------------------------------------- keys
 
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let k = coz::Alg::Ed25519.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
 fn keys(n: usize) -> Vec<Kp> {
-    (0..n).map(|_| kp()).collect()
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn software(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
-fn b64(t: &coz::Thumbprint) -> String {
-    Base64UrlUnpadded::encode_string(t.as_bytes())
+    (0..n).map(|_| Kp::generate()).collect()
 }
 
 // ---------------------------------------------------------------- cozies
@@ -119,24 +88,19 @@ impl Step {
         let id = |by: usize, t: usize, typ: &str| {
             sign(
                 &ks[by],
-                json!({"alg": ks[by].alg, "id": b64(&ks[t].tmb), "now": now,
-                       "tmb": b64(&ks[by].tmb), "typ": typ}),
+                json!({"alg": ks[by].alg, "id": ks[t].tmb.to_b64(), "now": now,
+                       "tmb": ks[by].tmb.to_b64(), "typ": typ}),
             )
         };
         match self {
-            Step::Create { by, t } => {
-                (id(by, t, "cyphr.me/cyphr/key/create"), Some(key_of(&ks[t])))
-            },
-            Step::Replace { by, t } => (
-                id(by, t, "cyphr.me/cyphr/key/replace"),
-                Some(key_of(&ks[t])),
-            ),
+            Step::Create { by, t } => (id(by, t, "cyphr.me/cyphr/key/create"), Some(ks[t].key())),
+            Step::Replace { by, t } => (id(by, t, "cyphr.me/cyphr/key/replace"), Some(ks[t].key())),
             Step::Delete { by, t } => (id(by, t, "cyphr.me/cyphr/key/delete"), None),
             Step::Revoke { by } => (
                 sign(
                     &ks[by],
                     json!({"alg": ks[by].alg, "now": now, "rvk": now,
-                           "tmb": b64(&ks[by].tmb), "typ": "cyphr.me/cyphr/key/revoke"}),
+                           "tmb": ks[by].tmb.to_b64(), "typ": "cyphr.me/cyphr/key/revoke"}),
                 ),
                 None,
             ),
@@ -146,9 +110,9 @@ impl Step {
 
 /// A principal over `ks[0]`'s genesis, which creates the rest of `ks`.
 async fn principal_of(ks: &[Kp]) -> Principal {
-    let others: Vec<Key> = ks[1..].iter().map(key_of).collect();
-    let mut p = Principal::implicit(key_of(&ks[0])).await.expect("implicit");
-    p.commit_genesis(&software(&ks[0]), &others, 1, "cyphr.me")
+    let others: Vec<Key> = ks[1..].iter().map(Kp::key).collect();
+    let mut p = Principal::implicit(ks[0].key()).await.expect("implicit");
+    p.commit_genesis(&ks[0].signer(), &others, 1, "cyphr.me")
         .await
         .expect("genesis commit");
     p
@@ -174,7 +138,7 @@ async fn try_commit(
         scope.verify_and_apply(&pay, &sig, czd, new_key)?;
     }
     scope
-        .finalize_with_software(&software(&ks[fin]), now0 + steps.len() as i64, "cyphr.me")
+        .finalize_with_software(&ks[fin].signer(), now0 + steps.len() as i64, "cyphr.me")
         .await
         .map(|_| ())
 }
@@ -308,7 +272,7 @@ async fn drive(
     }
     let may_sign = m.active.contains(&fin);
     let r = scope
-        .finalize_with_software(&software(&ks[fin]), now0 + steps.len() as i64, "cyphr.me")
+        .finalize_with_software(&ks[fin].signer(), now0 + steps.len() as i64, "cyphr.me")
         .await
         .map(|_| ());
     if r.is_ok() != may_sign {
@@ -474,7 +438,7 @@ async fn b_deletes_a_and_itself_then_neither_can_finalize() {
 /// The Key Root over `held` keys alone, built the way the protocol builds it
 /// from thumbprints.
 fn root_of(ks: &[&Kp]) -> cyphr::state::KeyRoot {
-    let keys: Vec<Key> = ks.iter().map(|k| key_of(k)).collect();
+    let keys: Vec<Key> = ks.iter().map(|k| k.key()).collect();
     let alg = keys[0].hash_alg();
     // SPEC 3.7: sort, promote a lone digest, otherwise hash the concatenation.
     let mut leaves: Vec<Vec<u8>> = keys.iter().map(|k| k.tmb().as_bytes().to_vec()).collect();

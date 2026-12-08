@@ -165,10 +165,7 @@ fn corpus() -> Vec<Chain> {
 /// The chain of a vector's embedded peer: its first key is its genesis, and
 /// its lines are pushed as they are.
 fn peer_chain(peer: &serde_json::Value, name: &serde_json::Value) -> Chain {
-    let pool = test_fixtures::Pool::load(
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml"),
-    )
-    .expect("pool.toml");
+    let pool = test_fixtures::Pool::load_default();
     let first = peer["principal"][0].as_str().expect("peer genesis key");
     let key = pool
         .get(first)
@@ -1062,7 +1059,7 @@ struct Signer {
 }
 
 fn signer(name: &str) -> Signer {
-    let pool = test_fixtures::Pool::load(&golden_dir().join("../keys/pool.toml")).expect("pool");
+    let pool = test_fixtures::Pool::load_default();
     let pk = pool.get(name).expect("pool key");
     let decode = |v: &str| Base64UrlUnpadded::decode_vec(v).expect("base64url");
     let pub_key = decode(&pk.pub_key);
@@ -1157,7 +1154,7 @@ async fn action_after_a_transaction_is_judged_after_the_commit() {
     let mut writer = cyphr::Principal::implicit(golden.key.clone())
         .await
         .expect("genesis");
-    let pool = test_fixtures::Pool::load(&golden_dir().join("../keys/pool.toml")).expect("pool");
+    let pool = test_fixtures::Pool::load_default();
     let genesis_commit = test_fixtures::bundle::genesis_bundle(
         &mut writer,
         pool.get("golden").expect("golden"),
@@ -1390,7 +1387,7 @@ async fn push(
 #[tokio::test]
 async fn actions_pushed_alone_replay_alike_on_every_path() {
     let golden = signer("golden");
-    let pool = test_fixtures::Pool::load(&golden_dir().join("../keys/pool.toml")).expect("pool");
+    let pool = test_fixtures::Pool::load_default();
     let t = 1_700_000_000;
     let mut writer = cyphr::Principal::implicit(golden.key.clone())
         .await
@@ -1505,7 +1502,7 @@ async fn actions_pushed_alone_replay_alike_on_every_path() {
 #[tokio::test]
 async fn forged_actions_are_quarantined_by_the_scratch_rebuild() {
     let (golden, alice) = (signer("golden"), signer("alice"));
-    let pool = test_fixtures::Pool::load(&golden_dir().join("../keys/pool.toml")).expect("pool");
+    let pool = test_fixtures::Pool::load_default();
     let t = 1_700_000_000;
     let mut writer = cyphr::Principal::implicit(golden.key.clone())
         .await
@@ -1625,7 +1622,7 @@ async fn forge_action_manifest(
 #[tokio::test]
 async fn action_manifest_with_a_transaction_is_malformed() {
     let (golden, key_a) = (signer("golden"), signer("key_a"));
-    let pool = test_fixtures::Pool::load(&golden_dir().join("../keys/pool.toml")).expect("pool");
+    let pool = test_fixtures::Pool::load_default();
     let t = 1_700_000_000;
     let mut writer = cyphr::Principal::implicit(golden.key.clone())
         .await
@@ -1708,7 +1705,7 @@ async fn action_manifest_with_a_transaction_is_malformed() {
 #[tokio::test]
 async fn actions_at_one_position_rebuild_in_now_order() {
     let golden = signer("golden");
-    let pool = test_fixtures::Pool::load(&golden_dir().join("../keys/pool.toml")).expect("pool");
+    let pool = test_fixtures::Pool::load_default();
     let t = 1_700_000_000;
     let genesis = Genesis::Implicit(golden.key.clone());
     let id = genesis_principal_id(&genesis).expect("id");
@@ -1851,7 +1848,7 @@ async fn stored_actions_are_judged_at_their_own_now() {
     let mut writer = cyphr::Principal::implicit(golden.key.clone())
         .await
         .expect("genesis");
-    let pool = test_fixtures::Pool::load(&golden_dir().join("../keys/pool.toml")).expect("pool");
+    let pool = test_fixtures::Pool::load_default();
     let genesis_commit = test_fixtures::bundle::genesis_bundle(
         &mut writer,
         pool.get("golden").expect("golden"),
@@ -1975,7 +1972,7 @@ async fn an_action_whose_signer_a_later_commit_removed_is_ignored() {
     let mut writer = cyphr::Principal::implicit(golden.key.clone())
         .await
         .expect("genesis");
-    let pool = test_fixtures::Pool::load(&golden_dir().join("../keys/pool.toml")).expect("pool");
+    let pool = test_fixtures::Pool::load_default();
     let genesis_commit = test_fixtures::bundle::genesis_bundle(
         &mut writer,
         pool.get("golden").expect("golden"),
@@ -2052,7 +2049,7 @@ async fn a_revoke_rejudges_no_held_action() {
     let mut writer = cyphr::Principal::implicit(golden.key.clone())
         .await
         .expect("genesis");
-    let pool = test_fixtures::Pool::load(&golden_dir().join("../keys/pool.toml")).expect("pool");
+    let pool = test_fixtures::Pool::load_default();
     let genesis_commit = test_fixtures::bundle::genesis_bundle(
         &mut writer,
         pool.get("golden").expect("golden"),

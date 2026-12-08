@@ -32,11 +32,11 @@ fn action_coz(by: &Kp, now: i64) -> Vec<u8> {
 async fn verdict(riding: bool) -> (Result<(), EngineError>, bool, bool) {
     let rig = Rig::new(2).await;
     let e = rig.fed(1).await;
-    let z = fresh_kp();
+    let z = Kp::generate();
     let mut h = rig.states[1].fork().await.expect("fork");
     create_key(&mut h, &rig.golden, &z, NOW + 100).await;
     let h_root = last(&h);
-    create_key(&mut h, &rig.golden, &fresh_kp(), NOW + 101).await;
+    create_key(&mut h, &rig.golden, &Kp::generate(), NOW + 101).await;
     let mut h_ext = last(&h);
     if riding {
         h_ext.actions.push(action_coz(&z, NOW + 102));

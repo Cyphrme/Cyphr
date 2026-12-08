@@ -8,42 +8,11 @@
 //! accepts a coz exactly when its signer is active. Only the corpus vector for
 //! it is missing, and that is a golden-corpus change.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Key, Principal};
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let k = coz::Alg::Ed25519.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn software(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
-fn b64(t: &coz::Thumbprint) -> String {
-    Base64UrlUnpadded::encode_string(t.as_bytes())
-}
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
 
@@ -57,11 +26,9 @@ fn sign(k: &Kp, mut pay: serde_json::Value) -> Signed {
 
 /// A principal over `keys[0]`'s genesis, which creates the rest.
 async fn principal_of(keys: &[&Kp]) -> Principal {
-    let others: Vec<Key> = keys[1..].iter().map(|k| key_of(k)).collect();
-    let mut p = Principal::implicit(key_of(keys[0]))
-        .await
-        .expect("implicit");
-    p.commit_genesis(&software(keys[0]), &others, 1, "cyphr.me")
+    let others: Vec<Key> = keys[1..].iter().map(|k| k.key()).collect();
+    let mut p = Principal::implicit(keys[0].key()).await.expect("implicit");
+    p.commit_genesis(&keys[0].signer(), &others, 1, "cyphr.me")
         .await
         .expect("genesis commit");
     p
@@ -79,7 +46,7 @@ async fn commit_one(
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
     scope
-        .finalize_with_software(&software(closer), now, "cyphr.me")
+        .finalize_with_software(&closer.signer(), now, "cyphr.me")
         .await
         .map(|_| ())
 }
@@ -107,7 +74,12 @@ fn snapshot(p: &Principal) -> Snapshot {
 /// under an `id` that names another).
 #[tokio::test]
 async fn a_replace_naming_a_key_other_than_the_sidecar_is_refused() {
-    let (a, b, c, victim) = (kp(), kp(), kp(), kp());
+    let (a, b, c, victim) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let mut p = principal_of(&[&a, &b]).await;
     let before = snapshot(&p);
 
@@ -116,10 +88,10 @@ async fn a_replace_naming_a_key_other_than_the_sidecar_is_refused() {
         &a,
         sign(
             &b,
-            json!({"alg": b.alg, "id": b64(&victim.tmb), "now": T,
-                   "tmb": b64(&b.tmb), "typ": "cyphr.me/cyphr/key/replace"}),
+            json!({"alg": b.alg, "id": victim.tmb.to_b64(), "now": T,
+                   "tmb": b.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/replace"}),
         ),
-        Some(key_of(&c)),
+        Some(c.key()),
         T + 1,
     )
     .await;
@@ -134,10 +106,10 @@ async fn a_replace_naming_a_key_other_than_the_sidecar_is_refused() {
         &a,
         sign(
             &b,
-            json!({"alg": b.alg, "id": b64(&c.tmb), "now": T,
-                   "tmb": b64(&b.tmb), "typ": "cyphr.me/cyphr/key/replace"}),
+            json!({"alg": b.alg, "id": c.tmb.to_b64(), "now": T,
+                   "tmb": b.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/replace"}),
         ),
-        Some(key_of(&c)),
+        Some(c.key()),
         T + 1,
     )
     .await
@@ -147,7 +119,7 @@ async fn a_replace_naming_a_key_other_than_the_sidecar_is_refused() {
 
 /// `by` signs one commit of one coz over `typ`, naming `id`, closed by `by`.
 async fn id_coz(p: &mut Principal, by: &Kp, typ: &str, id: String, now: i64) -> Result<(), Error> {
-    let pay = json!({"alg": by.alg, "id": id, "now": now, "tmb": b64(&by.tmb),
+    let pay = json!({"alg": by.alg, "id": id, "now": now, "tmb": by.tmb.to_b64(),
                      "typ": format!("cyphr.me/cyphr/{typ}")});
     commit_one(p, by, sign(by, pay), None, now + 1).await
 }
@@ -161,7 +133,7 @@ async fn id_coz(p: &mut Principal, by: &Kp, typ: &str, id: String, now: i64) -> 
 /// `apply.rs`: red if it is removed (any PR then closes the principal).
 #[tokio::test]
 async fn a_principal_delete_naming_another_pr_is_refused() {
-    let (a, other) = (kp(), kp());
+    let (a, other) = (Kp::generate(), Kp::generate());
     let stranger = principal_of(&[&other]).await;
     let mut p = principal_of(&[&a]).await;
     let before = snapshot(&p);
@@ -200,7 +172,7 @@ async fn a_principal_delete_naming_another_pr_is_refused() {
 #[tokio::test]
 async fn a_well_formed_fork_create_transaction_is_refused_for_its_typ() {
     for (typ, accepted) in [("principal/fork/create", false), ("principal/delete", true)] {
-        let a = kp();
+        let a = Kp::generate();
         let mut p = principal_of(&[&a]).await;
         let before = snapshot(&p);
         let id = p.pr_tagged().expect("pr");

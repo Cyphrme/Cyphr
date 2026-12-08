@@ -36,9 +36,7 @@ struct Chain {
 }
 
 async fn chain() -> Chain {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    let pool = test_fixtures::Pool::load(&path).expect("pool.toml");
+    let pool = test_fixtures::Pool::load_default();
     let golden = pool.get("golden").expect("golden");
     let key_a = pool.get("key_a").expect("key_a").key().expect("key_a");
     let mut p = cyphr::Principal::implicit(golden.key().expect("golden"))

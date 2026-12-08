@@ -152,7 +152,7 @@ async fn revoke_in_chain(p: &mut cyphr::Principal, k: &Kp, finalizer: &Kp, now: 
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("applies");
     scope
-        .finalize_with_software(&signer_of(finalizer), now, "cyphr.me")
+        .finalize_with_software(&finalizer.signer(), now, "cyphr.me")
         .await
         .expect("finalizes");
 }

@@ -5,6 +5,7 @@ use cyphr::key::{Key, Revocation};
 use cyphr::state::{HashAlg, derive_hash_algs};
 use cyphr::{Error, MultihashDigest, Principal};
 use proptest::prelude::*;
+use test_fixtures::kit::block_on;
 
 // Generators for test inputs
 
@@ -169,15 +170,7 @@ const ARROW_GENESIS_CHOICES: &[(&str, HashAlg)] = &[
 const ARROW_TARGET_KEYS: &[&str] = &["key_a", "alice", "bob"];
 
 fn arrow_pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("should have rs/ parent")
-        .parent()
-        .expect("should have repo root parent")
-        .join("tests")
-        .join("keys")
-        .join("pool.toml");
-    test_fixtures::Pool::load(&path).expect("failed to load pool.toml")
+    test_fixtures::Pool::load_default()
 }
 
 fn arrow_pool_key<'p>(pool: &'p test_fixtures::Pool, name: &str) -> &'p test_fixtures::PoolKey {
@@ -696,13 +689,4 @@ proptest! {
             Ok::<(), TestCaseError>(())
         })?;
     }
-}
-
-/// Drive one proptest case's async body: `proptest!` bodies are
-/// synchronous, so each case runs on its own current-thread runtime.
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("tokio runtime")
-        .block_on(f)
 }

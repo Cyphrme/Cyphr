@@ -27,41 +27,13 @@ use cyphr::state::HashAlg;
 use cyphr::{AuthRoot, Key, KeyRoot, Principal, StateDigest, StateRoot, compute_pr};
 use proptest::prelude::*;
 use serde_json::json;
+use test_fixtures::kit::{Kp, block_on};
 
 const T: i64 = 1_700_000_000;
 
 // ============================================================================
 // Harness
 // ============================================================================
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn pool_key(name: &str) -> Kp {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("tests/keys/pool.toml");
-    let pool = test_fixtures::Pool::load(&path).expect("pool");
-    let pk = pool.get(name).expect("key in pool");
-    let d = |s: &str| Base64UrlUnpadded::decode_vec(s).expect("b64");
-    assert_eq!(pk.alg, "ES256", "premise: {name} is ES256 (SHA-256)");
-    Kp {
-        alg: pk.alg.clone(),
-        pubb: d(&pk.pub_key),
-        prv: d(pk.prv.as_ref().expect("signing key has prv")),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
 
 /// `p` with its genesis committed (SPEC 5.1: a commit chain begins with the
 /// genesis key's `key/create` of itself, the `principal/create` and the
@@ -77,10 +49,6 @@ async fn genesis_of(mut p: Principal, k: &Kp, others: &[Key]) -> Principal {
     .await
     .expect("genesis commit");
     p
-}
-
-fn b64(t: &coz::Thumbprint) -> String {
-    Base64UrlUnpadded::encode_string(t.as_bytes())
 }
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
@@ -145,7 +113,7 @@ fn nonce_id(bytes: &[u8]) -> String {
 fn nonce_pay(level: Level, verb: &str, signer: &Kp, id: &str, now: i64) -> Signed {
     sign(
         signer,
-        json!({"alg": signer.alg, "id": id, "now": now, "tmb": b64(&signer.tmb),
+        json!({"alg": signer.alg, "id": id, "now": now, "tmb": signer.tmb.to_b64(),
                "typ": level.typ(verb)}),
     )
 }
@@ -161,7 +129,7 @@ fn delete(level: Level, signer: &Kp, nonce: &[u8], now: i64) -> Signed {
 fn key_create(signer: &Kp, id: &Kp, now: i64) -> Signed {
     sign(
         signer,
-        json!({"alg": signer.alg, "id": b64(&id.tmb), "now": now, "tmb": b64(&signer.tmb),
+        json!({"alg": signer.alg, "id": id.tmb.to_b64(), "now": now, "tmb": signer.tmb.to_b64(),
                "typ": "cyphr.me/cyphr/key/create"}),
     )
 }
@@ -170,14 +138,14 @@ fn key_create(signer: &Kp, id: &Kp, now: i64) -> Signed {
 /// commit, so it has a Commit Root and no data: the minimal shape where
 /// `PR = H(SR || CR)` and `SR == AR == KR`.
 async fn base() -> (Principal, Kp, Kp) {
-    let (g, a) = (pool_key("golden"), pool_key("key_a"));
+    let (g, a) = (Kp::pool("golden"), Kp::pool("key_a"));
     let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
+        Principal::implicit(g.key()).await.expect("genesis"),
         &g,
         &[],
     )
     .await;
-    commit_one(&mut p, &g, key_create(&g, &a, T), Some(key_of(&a)), T)
+    commit_one(&mut p, &g, key_create(&g, &a, T), Some(a.key()), T)
         .await
         .expect("add key_a");
     (p, g, a)
@@ -618,7 +586,7 @@ fn parts_now(parts: &Signed) -> i64 {
 #[tokio::test]
 async fn nonce_is_opaque_even_when_it_looks_like_a_thumbprint() {
     let (mut p, g, _) = base().await;
-    let stranger = pool_key("alice");
+    let stranger = Kp::pool("alice");
     let before = roots(&p);
     let r = commit_one(
         &mut p,
@@ -633,12 +601,12 @@ async fn nonce_is_opaque_even_when_it_looks_like_a_thumbprint() {
     assert!(!p.is_key_active(&stranger.tmb), "the nonce activated a key");
     assert_ne!(roots(&p).kr, before.kr, "control: the nonce still moves KR");
 
-    let third = pool_key("bob");
+    let third = Kp::pool("bob");
     let r = commit_one(
         &mut p,
         &stranger,
         key_create(&stranger, &third, T + 11),
-        Some(key_of(&third)),
+        Some(third.key()),
         T + 11,
     )
     .await;
@@ -669,7 +637,7 @@ async fn frozen_principal_refuses_nonce_mutations_until_thawed() {
         sign(
             &g,
             json!({"alg": g.alg, "id": p.pr_tagged().expect("pr"), "now": now,
-                   "tmb": b64(&g.tmb), "typ": format!("cyphr.me/cyphr/{suffix}")}),
+                   "tmb": g.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{suffix}")}),
         )
     };
     let f = lifecycle(&p, "freeze/create", T + 20);
@@ -719,13 +687,4 @@ async fn frozen_principal_refuses_nonce_mutations_until_thawed() {
         r.is_ok(),
         "control: a thawed principal refused a nonce: {r:?}"
     );
-}
-
-/// Drive one proptest case's async body: `proptest!` bodies are
-/// synchronous, so each case runs on its own current-thread runtime.
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("tokio runtime")
-        .block_on(f)
 }

@@ -12,10 +12,10 @@
 //!   no other position, against a plain interval model.
 //! - `a_key_never_held_is_none_at_every_position`.
 
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Key, Principal};
 use proptest::prelude::*;
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 
@@ -23,13 +23,6 @@ const T: i64 = 1_700_000_000;
 /// never held.
 const KEYS: usize = 5;
 const CREATABLE: usize = 4;
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
 
 fn keys() -> Vec<Kp> {
     (0..KEYS)
@@ -44,19 +37,6 @@ fn keys() -> Vec<Kp> {
             }
         })
         .collect()
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn software(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
-fn b64(t: &coz::Thumbprint) -> String {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    Base64UrlUnpadded::encode_string(t.as_bytes())
 }
 
 /// One transaction over indices into the key list.
@@ -90,24 +70,19 @@ impl Step {
         let id = |by: usize, t: usize, typ: &str| {
             sign(
                 &ks[by],
-                json!({"alg": ks[by].alg, "id": b64(&ks[t].tmb), "now": now,
-                       "tmb": b64(&ks[by].tmb), "typ": typ}),
+                json!({"alg": ks[by].alg, "id": ks[t].tmb.to_b64(), "now": now,
+                       "tmb": ks[by].tmb.to_b64(), "typ": typ}),
             )
         };
         match self {
-            Step::Create { by, t } => {
-                (id(by, t, "cyphr.me/cyphr/key/create"), Some(key_of(&ks[t])))
-            },
-            Step::Replace { by, t } => (
-                id(by, t, "cyphr.me/cyphr/key/replace"),
-                Some(key_of(&ks[t])),
-            ),
+            Step::Create { by, t } => (id(by, t, "cyphr.me/cyphr/key/create"), Some(ks[t].key())),
+            Step::Replace { by, t } => (id(by, t, "cyphr.me/cyphr/key/replace"), Some(ks[t].key())),
             Step::Delete { by, t } => (id(by, t, "cyphr.me/cyphr/key/delete"), None),
             Step::Revoke { by } => (
                 sign(
                     &ks[by],
                     json!({"alg": ks[by].alg, "now": now, "rvk": now,
-                           "tmb": b64(&ks[by].tmb), "typ": "cyphr.me/cyphr/key/revoke"}),
+                           "tmb": ks[by].tmb.to_b64(), "typ": "cyphr.me/cyphr/key/revoke"}),
                 ),
                 None,
             ),
@@ -196,8 +171,8 @@ fn step() -> impl Strategy<Value = Step> {
 /// step the core accepts, the model following what it accepted. Returns
 /// the principal, the model and the chain length.
 async fn history(ks: &[Kp], steps: &[Step]) -> (Principal, Model, u64) {
-    let mut p = Principal::implicit(key_of(&ks[0])).await.expect("implicit");
-    p.commit_genesis(&software(&ks[0]), &[key_of(&ks[1])], 1, "cyphr.me")
+    let mut p = Principal::implicit(ks[0].key()).await.expect("implicit");
+    p.commit_genesis(&ks[0].signer(), &[ks[1].key()], 1, "cyphr.me")
         .await
         .expect("genesis commit");
     let mut model = Model::new();
@@ -222,7 +197,7 @@ async fn history(ks: &[Kp], steps: &[Step]) -> (Principal, Model, u64) {
             continue;
         }
         if scope
-            .finalize_with_software(&software(&ks[fin]), now + 1, "cyphr.me")
+            .finalize_with_software(&ks[fin].signer(), now + 1, "cyphr.me")
             .await
             .is_ok()
         {

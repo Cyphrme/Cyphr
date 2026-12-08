@@ -5,18 +5,14 @@
 //! commit 0 of a 4-commit log, claimed as index 0 of a log of 2, by one
 //! prefix step plus the size-2 skeleton's step. The bundle is a real commit,
 //! so the refusal is the path's, not a shape refusal.
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::eml::Hasher as _;
 use cyphr::proof::{Anchor, Cause, Certificate, Claim, ProofError, Root, verify};
 use cyphr::signer::SoftwareSigner;
 use cyphr::{HashAlg, Key, MaltHasher, Principal};
 use serde_json::{Value, json};
+use test_fixtures::kit::b64;
 
 const T: i64 = 1_700_000_000;
-fn b64(b: &[u8]) -> String {
-    Base64UrlUnpadded::encode_string(b)
-}
-
 #[tokio::test]
 async fn a_genuine_commit_at_a_false_size_by_a_prefix_step_is_refused() {
     let k = coz::Alg::ES256.generate_keypair();

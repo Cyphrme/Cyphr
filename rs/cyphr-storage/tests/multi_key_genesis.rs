@@ -15,16 +15,6 @@ use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::StorageEngine;
 
-fn load_pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("failed to load pool.toml")
-}
-
 fn pool_key_to_domain(pk: &test_fixtures::PoolKey) -> cyphr::Key {
     let pub_bytes = Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pool pub base64");
     let tmb = pk.compute_tmb().expect("pool tmb");
@@ -84,7 +74,7 @@ fn commit_tx_raw_blob(commit: &cyphr::commit::Commit, n: usize) -> Vec<u8> {
 /// `submit_commit`), not a fresh append.
 #[tokio::test]
 async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let key_a = pool.get("golden").expect("pool key golden");
     let key_b = pool.get("alice").expect("pool key alice");
     let key_c = pool.get("bob").expect("pool key bob");

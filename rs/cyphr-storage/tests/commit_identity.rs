@@ -19,9 +19,7 @@ const NOW: i64 = 1_700_300_000;
 type Engine = StorageEngine<MemoryBlobStore, MemoryIndexer>;
 
 fn pool() -> test_fixtures::Pool {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("pool.toml")
+    test_fixtures::Pool::load_default()
 }
 
 struct Chain {

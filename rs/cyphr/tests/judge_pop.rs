@@ -8,38 +8,21 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::fork::{Held, Judged, SignerAt, assessment, judge_pop};
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use test_fixtures::kit::Kp;
 
 const SIGNERS: usize = 3;
 /// The signer that is no key of the principal at any root.
 const OUTSIDER: usize = 2;
 
-struct Kp {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    key: cyphr::Key,
-}
-
 fn signers() -> Vec<Kp> {
-    (0..SIGNERS)
-        .map(|_| {
-            let g = coz::Alg::Ed25519.generate_keypair();
-            let tmb = g.alg.compute_thumbprint(&g.pub_bytes).expect("tmb");
-            Kp {
-                alg: g.alg.name().to_owned(),
-                prv: g.prv_bytes.clone(),
-                pubb: g.pub_bytes.clone(),
-                key: cyphr::Key::new(g.alg.name(), tmb, g.pub_bytes.clone()).expect("key"),
-            }
-        })
-        .collect()
+    (0..SIGNERS).map(|_| Kp::generate()).collect()
 }
 
 fn pop(by: &Kp, id: &str, now: i64, sig_of: i64) -> Value {
     let pay = |now: i64| {
         serde_json::to_vec(&json!({
             "alg": by.alg, "id": id, "now": now,
-            "tmb": by.key.tmb().to_b64(), "typ": "cyphr.me/cyphr/resync/create",
+            "tmb": by.key().tmb().to_b64(), "typ": "cyphr.me/cyphr/resync/create",
         }))
         .expect("pay")
     };
@@ -72,7 +55,7 @@ fn commit(i: usize, sequence: u64, parent: Option<usize>, bits: u8, signers: &[K
         signed: vec![format!("k{i}")],
         introduced: (0..SIGNERS)
             .filter(|s| bits & (1 << s) != 0)
-            .map(|s| signers[s].key.tmb().to_b64())
+            .map(|s| signers[s].key().tmb().to_b64())
             .collect(),
         via_embedded: false,
     }
@@ -86,9 +69,9 @@ fn key_at<'a>(
         if !held.iter().any(|h| h.pr == root) {
             return SignerAt::NotHeld;
         }
-        match signers.iter().position(|k| k.key.tmb() == tmb) {
+        match signers.iter().position(|k| k.key().tmb() == tmb) {
             Some(OUTSIDER) | None => SignerAt::NotAKey,
-            Some(s) => SignerAt::Key(signers[s].key.clone()),
+            Some(s) => SignerAt::Key(signers[s].key()),
         }
     }
 }
@@ -142,7 +125,7 @@ proptest! {
         let genuine: Vec<_> = offers
             .iter()
             .filter(|&&(root, by, forged)| !forged && by != OUTSIDER && root < held.len())
-            .map(|&(root, by, _)| (format!("p{root}"), signers[by].key.tmb().to_b64()))
+            .map(|&(root, by, _)| (format!("p{root}"), signers[by].key().tmb().to_b64()))
             .collect();
         let oracle = assessment(&held, &genuine);
 

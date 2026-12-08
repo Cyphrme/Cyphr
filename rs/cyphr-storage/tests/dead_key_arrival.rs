@@ -16,33 +16,10 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_storage::engine::EngineError;
+use test_fixtures::kit::{pop_over, wall_clock};
 
 mod common;
 use common::*;
-
-/// The wall clock, which is what a node stamps a revoke's receipt with.
-fn wall() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_secs(),
-    )
-    .expect("secs")
-}
-
-fn pop_over(signer: &Kp, id: &str, now: i64) -> serde_json::Value {
-    let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": signer.alg, "id": id, "now": now,
-        "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
-    }))
-    .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
-    serde_json::json!({
-        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay json"),
-        "sig": Base64UrlUnpadded::encode_string(&sig),
-    })
-}
 
 /// `signer` deletes `gone` in a commit of its own.
 async fn delete_key(p: &mut cyphr::Principal, signer: &Kp, gone: &Kp, now: i64) {
@@ -58,7 +35,7 @@ async fn delete_key(p: &mut cyphr::Principal, signer: &Kp, gone: &Kp, now: i64) 
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("applies");
     scope
-        .finalize_with_software(&signer_of(signer), now, "cyphr.me")
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .expect("finalizes");
 }
@@ -77,7 +54,7 @@ async fn revoke_in_chain(p: &mut cyphr::Principal, k: &Kp, finalizer: &Kp, now: 
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("applies");
     scope
-        .finalize_with_software(&signer_of(finalizer), now, "cyphr.me")
+        .finalize_with_software(&finalizer.signer(), now, "cyphr.me")
         .await
         .expect("finalizes");
 }
@@ -132,7 +109,7 @@ async fn setup() -> (Rig, Engine, cyphr::Principal) {
     let mut legit = rig.states[1].fork().await.expect("fork");
     revoke_in_chain(&mut legit, k, &rig.golden, NOW + 10).await;
     rig.submit(&e, &last(&legit)).await.expect("c2 revokes K");
-    create_key(&mut legit, &rig.golden, &fresh_kp(), NOW + 20).await;
+    create_key(&mut legit, &rig.golden, &Kp::generate(), NOW + 20).await;
     rig.submit(&e, &last(&legit)).await.expect("c3");
     assert!(!legit.is_key_active(&k.tmb), "premise: K revoked in chain");
     (rig, e, legit)
@@ -162,7 +139,7 @@ async fn an_in_chain_revoked_key_cannot_resync_a_takeover() {
     let (rig, e, _legit) = setup().await;
     let before = e.get_tip(&rig.id).await.expect("tip").expect("held");
 
-    let r = takeover(&rig, &e, wall() + 10).await;
+    let r = takeover(&rig, &e, wall_clock() + 10).await;
 
     assert!(is_dead_key(&r), "the dead key's proof is refused: {r:?}");
     let after = e.get_tip(&rig.id).await.expect("tip").expect("held");
@@ -257,7 +234,7 @@ async fn an_in_chain_revoked_key_cannot_extend_another_branch() {
     let (rig, e, _legit) = setup().await;
     let k = &rig.keys[0];
     let mut evil = rig.states[1].fork().await.expect("fork");
-    create_key(&mut evil, k, &fresh_kp(), wall() + 10).await;
+    create_key(&mut evil, k, &Kp::generate(), wall_clock() + 10).await;
 
     let r = rig.submit(&e, &last(&evil)).await;
 
@@ -273,7 +250,7 @@ async fn an_in_chain_revoked_key_cannot_extend_another_branch() {
 async fn a_data_action_of_an_in_chain_revoked_key_follows_the_cutoff() {
     let (rig, e, _legit) = setup().await;
     let k = &rig.keys[0];
-    let after = offer_action(&rig, &e, k, wall() + 10).await;
+    let after = offer_action(&rig, &e, k, wall_clock() + 10).await;
     assert!(
         matches!(after, Err(EngineError::Protocol(cyphr::Error::KeyRevoked))),
         "dated after the receipt: {after:?}"
@@ -291,11 +268,11 @@ async fn a_node_that_learns_the_revoke_first_still_applies_the_keys_earlier_comm
     let rig = Rig::new(2).await;
     let e = rig.fed(1).await;
     let k = &rig.keys[0];
-    e.record_revoke_json(&naked_revoke(k, wall()), wall())
+    e.record_revoke_json(&naked_revoke(k, wall_clock()), wall_clock())
         .await
         .expect("the revoke arrives first");
     let mut earlier = rig.states[1].fork().await.expect("fork");
-    create_key(&mut earlier, k, &fresh_kp(), NOW + 5).await;
+    create_key(&mut earlier, k, &Kp::generate(), NOW + 5).await;
 
     let r = rig.submit(&e, &last(&earlier)).await;
 
@@ -332,7 +309,7 @@ async fn a_rebuild_keeps_what_was_held_and_keeps_the_key_dead() {
     let patch = e.get_patch(&rig.id, None, None).await.expect("patch");
     assert_eq!(patch.actions.len(), 1, "the held action is still held");
     assert_eq!(patch.entries.len(), 3, "every commit is still held");
-    let again = WireBundle::actions(vec![action_blob(k, wall() + 10)]);
+    let again = WireBundle::actions(vec![action_blob(k, wall_clock() + 10)]);
     let r = e
         .submit_commit(&rig.id, Some(rig.genesis.clone()), &again)
         .await;

@@ -13,20 +13,10 @@
 use cyphr::replay::WireBundle;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::EngineError;
+use test_fixtures::kit::wall_clock;
 
 mod common;
 use common::*;
-
-/// The wall clock, which is what a node stamps a revoke's receipt with.
-fn wall() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_secs(),
-    )
-    .expect("secs")
-}
 
 /// `k` revokes itself inside a commit that `finalizer` closes.
 async fn revoke_in_chain(p: &mut cyphr::Principal, k: &Kp, finalizer: &Kp, now: i64) {
@@ -42,7 +32,7 @@ async fn revoke_in_chain(p: &mut cyphr::Principal, k: &Kp, finalizer: &Kp, now: 
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("applies");
     scope
-        .finalize_with_software(&signer_of(finalizer), now, "cyphr.me")
+        .finalize_with_software(&finalizer.signer(), now, "cyphr.me")
         .await
         .expect("finalizes");
 }
@@ -50,12 +40,10 @@ async fn revoke_in_chain(p: &mut cyphr::Principal, k: &Kp, finalizer: &Kp, now: 
 /// A new principal whose only genesis key is `k`: its id, its genesis and
 /// its genesis commit's bundle dated `now`.
 async fn new_principal_of(k: &Kp, now: i64) -> (cyphr::PrincipalGenesis, Genesis, WireBundle) {
-    let genesis = Genesis::Implicit(key_of(k));
+    let genesis = Genesis::Implicit(k.key());
     let id = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
-    let mut p = cyphr::Principal::implicit(key_of(k))
-        .await
-        .expect("implicit");
-    p.commit_genesis(&signer_of(k), &[], now, "cyphr.me")
+    let mut p = cyphr::Principal::implicit(k.key()).await.expect("implicit");
+    p.commit_genesis(&k.signer(), &[], now, "cyphr.me")
         .await
         .expect("genesis commit");
     (id, genesis, last(&p))
@@ -96,7 +84,7 @@ async fn a_genesis_signed_by_a_revoked_key_is_refused_and_stores_nothing() {
     rig.submit(&e, &last(&legit))
         .await
         .expect("the commit that revokes K");
-    let (id, r) = offer(&e, k, wall() + 10).await;
+    let (id, r) = offer(&e, k, wall_clock() + 10).await;
     assert!(
         matches!(r, Err(EngineError::DeadKey { .. })),
         "a genesis by a key revoked in another principal's commit: {r:?}"
@@ -109,7 +97,7 @@ async fn a_genesis_signed_by_a_revoked_key_is_refused_and_stores_nothing() {
     // Control: the same store, a key it holds that nobody revoked.
     let rig = Rig::new(2).await;
     let e = rig.fed(1).await;
-    let (id, r) = offer(&e, &rig.keys[0], wall() + 10).await;
+    let (id, r) = offer(&e, &rig.keys[0], wall_clock() + 10).await;
     assert!(r.is_ok(), "a genesis by a never-revoked reused key: {r:?}");
     assert!(
         holds_principal(&e, &id).await,

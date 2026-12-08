@@ -5,42 +5,11 @@
 //! set (the signer) or acts as a silent delete (another held key); SPEC 7.6
 //! makes a `create` of an existing item `DUPLICATE`.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Key, Principal};
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let k = coz::Alg::Ed25519.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn software(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
-fn b64(t: &coz::Thumbprint) -> String {
-    Base64UrlUnpadded::encode_string(t.as_bytes())
-}
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
 
@@ -55,18 +24,16 @@ fn sign(k: &Kp, mut pay: serde_json::Value) -> Signed {
 fn replace(signer: &Kp, id: &coz::Thumbprint, now: i64) -> Signed {
     sign(
         signer,
-        json!({"alg": signer.alg, "id": b64(id), "now": now, "tmb": b64(&signer.tmb),
+        json!({"alg": signer.alg, "id": id.to_b64(), "now": now, "tmb": signer.tmb.to_b64(),
                "typ": "cyphr.me/cyphr/key/replace"}),
     )
 }
 
 /// A principal over `keys[0]`'s genesis, which creates the rest.
 async fn principal_of(keys: &[Kp]) -> Principal {
-    let others: Vec<Key> = keys[1..].iter().map(key_of).collect();
-    let mut p = Principal::implicit(key_of(&keys[0]))
-        .await
-        .expect("implicit");
-    p.commit_genesis(&software(&keys[0]), &others, 1, "cyphr.me")
+    let others: Vec<Key> = keys[1..].iter().map(Kp::key).collect();
+    let mut p = Principal::implicit(keys[0].key()).await.expect("implicit");
+    p.commit_genesis(&keys[0].signer(), &others, 1, "cyphr.me")
         .await
         .expect("genesis commit");
     p
@@ -82,14 +49,14 @@ fn state(p: &Principal) -> (cyphr::PrincipalRoot, usize, usize) {
 /// leaves the principal untouched; replacing onto a fresh key still swaps.
 #[tokio::test]
 async fn replace_onto_a_held_key_is_refused_and_a_fresh_key_swaps() {
-    let keys = [kp(), kp(), kp()];
-    let fresh = kp();
+    let keys = [Kp::generate(), Kp::generate(), Kp::generate()];
+    let fresh = Kp::generate();
     for named in &keys {
         let mut p = principal_of(&keys).await;
         let before = state(&p);
         let mut scope = p.begin_commit();
         let (pay, sig, czd) = replace(&keys[0], &named.tmb, T);
-        let refused = scope.verify_and_apply(&pay, &sig, czd, Some(key_of(named)));
+        let refused = scope.verify_and_apply(&pay, &sig, czd, Some(named.key()));
         assert!(
             matches!(refused, Err(Error::DuplicateKey)),
             "naming a held key: {refused:?}"
@@ -102,10 +69,10 @@ async fn replace_onto_a_held_key_is_refused_and_a_fresh_key_swaps() {
     let mut scope = p.begin_commit();
     let (pay, sig, czd) = replace(&keys[0], &fresh.tmb, T);
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_of(&fresh)))
+        .verify_and_apply(&pay, &sig, czd, Some(fresh.key()))
         .expect("replace onto a fresh key");
     scope
-        .finalize_with_software(&software(&fresh), T + 1, "cyphr.me")
+        .finalize_with_software(&fresh.signer(), T + 1, "cyphr.me")
         .await
         .expect("finalize");
     assert_eq!(p.active_key_count(), keys.len());

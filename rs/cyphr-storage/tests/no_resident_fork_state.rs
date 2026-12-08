@@ -7,6 +7,7 @@
 //! `fork_tables_engine.rs`.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use test_fixtures::kit::pop_over;
 /// Each structure's capacity, below the number of principals ingested.
 const CAPACITY: usize = 2;
 
@@ -17,19 +18,6 @@ use cyphr_storage::index::MemoryIndexer;
 mod common;
 
 use common::*;
-
-fn pop_over(signer: &Kp, id: &str, now: i64) -> serde_json::Value {
-    let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": signer.alg, "id": id, "now": now,
-        "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
-    }))
-    .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
-    serde_json::json!({
-        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
-        "sig": Base64UrlUnpadded::encode_string(&sig),
-    })
-}
 
 fn revoke_of(k: &Kp, rvk: i64) -> serde_json::Value {
     let pay = serde_json::to_vec(&serde_json::json!({
@@ -56,14 +44,12 @@ async fn counts_after(n: usize) -> (usize, usize) {
     )
     .with_kept_states(CAPACITY);
     for i in 0..n {
-        let k = fresh_kp();
-        let genesis = Genesis::Implicit(key_of(&k));
+        let k = Kp::generate();
+        let genesis = Genesis::Implicit(k.key());
         let id = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
-        let mut base = cyphr::Principal::implicit(key_of(&k))
-            .await
-            .expect("genesis");
+        let mut base = cyphr::Principal::implicit(k.key()).await.expect("genesis");
         let now = NOW + 1000 * i as i64;
-        base.commit_genesis(&signer_of(&k), &[], now, "cyphr.me")
+        base.commit_genesis(&k.signer(), &[], now, "cyphr.me")
             .await
             .expect("genesis commit");
         let line = |salt: i64| {
@@ -73,7 +59,7 @@ async fn counts_after(n: usize) -> (usize, usize) {
                 let mut p = base.fork().await.expect("fork");
                 let mut out = Vec::new();
                 for j in 0..2 {
-                    create_key(&mut p, k, &fresh_kp(), now + salt + j).await;
+                    create_key(&mut p, k, &Kp::generate(), now + salt + j).await;
                     out.push(last(&p));
                 }
                 (p, out)
@@ -93,7 +79,7 @@ async fn counts_after(n: usize) -> (usize, usize) {
         for b in &r {
             let _ = sub(b).await;
         }
-        let victim = fresh_kp();
+        let victim = Kp::generate();
         e.record_revoke_json(&revoke_of(&victim, now + 50), now + 300)
             .await
             .expect("revoke");

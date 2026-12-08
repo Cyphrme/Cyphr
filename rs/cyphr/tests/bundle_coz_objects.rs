@@ -86,9 +86,7 @@ fn an_object_form_coz_is_accepted_and_keeps_the_received_pay_bytes() {
 /// and commit id, or that still writes the base64 form.
 #[tokio::test]
 async fn decode_encode_decode_is_the_identity_on_coz_bytes_and_commit_id() {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    let pool = test_fixtures::Pool::load(&path).expect("pool.toml");
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let key_a = pool.get("key_a").expect("key_a").key().expect("key");
     let mut p = Principal::implicit(g.key().expect("key"))

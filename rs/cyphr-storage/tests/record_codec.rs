@@ -18,19 +18,10 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_storage::blob::BlobStore;
 use cyphr_storage::engine::{HeldPosition, RecordKind, decode_record, encode_record};
+use test_fixtures::kit::{pop_over, wall_clock};
 
 mod common;
 use common::*;
-
-fn wall() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_secs(),
-    )
-    .expect("secs")
-}
 
 fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
     let pay = serde_json::to_vec(&serde_json::json!({
@@ -43,19 +34,6 @@ fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay json"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
         "keys": [{"alg": k.alg, "pub": Base64UrlUnpadded::encode_string(&k.pubb)}],
-    })
-}
-
-fn pop_over(signer: &Kp, id: &str, now: i64) -> serde_json::Value {
-    let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": signer.alg, "id": id, "now": now,
-        "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
-    }))
-    .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
-    serde_json::json!({
-        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay json"),
-        "sig": Base64UrlUnpadded::encode_string(&sig),
     })
 }
 
@@ -85,7 +63,7 @@ async fn one_of_each() -> BTreeMap<usize, Vec<u8>> {
     .await
     .expect("an action");
     // A revoke record, of a key no principal holds.
-    e.record_revoke_json(&naked_revoke(&fresh_kp(), NOW), wall())
+    e.record_revoke_json(&naked_revoke(&Kp::generate(), NOW), wall_clock())
         .await
         .expect("revoke");
     // A resync record: a proof over the canonical tip.

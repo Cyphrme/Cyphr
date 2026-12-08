@@ -59,9 +59,7 @@ fn the_spec_golden_keys_have_their_published_thumbprints() {
         assert_eq!(key.tmb().to_b64(), tmb, "{tag}: the key's tmb");
     }
 
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    let pool = test_fixtures::Pool::load(&path).expect("pool.toml");
+    let pool = test_fixtures::Pool::load_default();
     let golden = pool.get("golden").expect("the pool's golden key");
     let (_, tmb, pub_b64, prv_b64) = GOLDEN_KEYS[0];
     assert_eq!(golden.compute_tmb_b64().expect("tmb"), tmb);

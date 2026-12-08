@@ -6,41 +6,11 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Key, Principal, Tip, TipSource, Tracking};
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn pool_key(name: &str) -> Kp {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    let pool = test_fixtures::Pool::load(&path).expect("pool");
-    let pk = pool.get(name).expect("key in pool");
-    let d = |s: &str| Base64UrlUnpadded::decode_vec(s).expect("b64");
-    Kp {
-        alg: pk.alg.clone(),
-        pubb: d(&pk.pub_key),
-        // A key only ever introduced (never a signer) has no private half.
-        prv: pk.prv.as_deref().map(d).unwrap_or_default(),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn software(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
 
@@ -69,7 +39,7 @@ async fn commit(
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
     scope
-        .finalize_with_software(&software(signer), now, "cyphr.me")
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .map(|_| ())
 }
@@ -80,7 +50,7 @@ async fn adds(p: &mut Principal, by: &Kp, new: &Kp, now: i64) -> cyphr::error::R
         p,
         by,
         sign(by, "key/create", &tmb_id(new), now),
-        Some(key_of(new)),
+        Some(new.key()),
         now,
     )
     .await
@@ -120,9 +90,9 @@ async fn follow(p: &mut Principal, tips: &[&Tip]) -> usize {
 }
 
 async fn principal(first: &Kp, others: &[&Kp]) -> Principal {
-    let mut p = Principal::implicit(key_of(first)).await.expect("principal");
-    let keys: Vec<Key> = others.iter().map(|k| key_of(k)).collect();
-    p.commit_genesis(&software(first), &keys, T, "cyphr.me")
+    let mut p = Principal::implicit(first.key()).await.expect("principal");
+    let keys: Vec<Key> = others.iter().map(|k| k.key()).collect();
+    p.commit_genesis(&first.signer(), &keys, T, "cyphr.me")
         .await
         .expect("genesis");
     p
@@ -157,8 +127,8 @@ struct Chain {
 }
 
 async fn chain(c_hop: impl FnOnce(&Principal) -> Tracking) -> Chain {
-    let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
-    let (eve, dan) = (pool_key("eve_ed25519"), pool_key("diana_es384"));
+    let (alice, bob, carol) = (Kp::pool("alice"), Kp::pool("bob"), Kp::pool("carol"));
+    let (eve, dan) = (Kp::pool("eve_ed25519"), Kp::pool("diana_es384"));
     let c = principal(&eve, &[&dan]).await;
     let mut b = principal(&bob, &[&carol]).await;
     let tracking = c_hop(&c);
@@ -197,7 +167,7 @@ async fn a_key_c_removed_cannot_newly_sign_for_a() {
         dan,
         ..
     } = chain(|_| Tracking::Follow).await;
-    let before = adds(&mut a, &dan, &pool_key("key_a"), T + 10).await;
+    let before = adds(&mut a, &dan, &Kp::pool("key_a"), T + 10).await;
     assert!(
         matches!(before, Ok(())),
         "control: dan signs while C holds him: {before:?}"
@@ -217,14 +187,14 @@ async fn a_key_c_removed_cannot_newly_sign_for_a() {
     follow(&mut b, &[&c_now]).await;
     follow(&mut a, &[&Tip::new(&b, T + 26), &c_now]).await;
 
-    let refused = adds(&mut a, &dan, &pool_key("golden"), T + 30).await;
+    let refused = adds(&mut a, &dan, &Kp::pool("golden"), T + 30).await;
     assert!(
         matches!(refused, Err(Error::UnknownKey)),
         "a removed key of C cannot newly sign for A: {refused:?}"
     );
     assert_eq!((a.pr().clone(), a.commits().count()), accepted);
     assert!(
-        a.is_key_active(&pool_key("key_a").tmb),
+        a.is_key_active(&Kp::pool("key_a").tmb),
         "the earlier verdict stands"
     );
 }
@@ -253,7 +223,7 @@ async fn a_member_b_pinned_never_updates_at_depth() {
     .await
     .expect("C deletes dan");
 
-    let granted = adds(&mut a, &dan, &pool_key("key_a"), T + 30).await;
+    let granted = adds(&mut a, &dan, &Kp::pool("key_a"), T + 30).await;
     assert!(
         matches!(granted, Ok(())),
         "B's pin of C holds dan, whatever C did since: {granted:?}"
@@ -280,13 +250,13 @@ async fn an_errored_c_refuses_only_what_passes_through_it() {
     follow(&mut b, &[&errored]).await;
     follow(&mut a, &[&Tip::new(&b, T + 9), &errored]).await;
 
-    adds(&mut a, &alice, &pool_key("key_b"), T + 10)
+    adds(&mut a, &alice, &Kp::pool("key_b"), T + 10)
         .await
         .expect("A's own key still signs");
-    adds(&mut a, &carol, &pool_key("golden"), T + 11)
+    adds(&mut a, &carol, &Kp::pool("golden"), T + 11)
         .await
         .expect("B's own key still signs");
-    let refused = adds(&mut a, &dan, &pool_key("key_a"), T + 12).await;
+    let refused = adds(&mut a, &dan, &Kp::pool("key_a"), T + 12).await;
     assert!(
         matches!(refused, Err(Error::EmbeddedErrored)),
         "a key through an errored C is refused as errored: {refused:?}"
@@ -316,7 +286,11 @@ async fn the_authorizing_path_names_each_hop() {
         Some(vec![b_pr.clone()])
     );
     assert_eq!(a.authorizing_path(&dan.tmb, T + 40), Some(vec![b_pr, c_pr]));
-    assert_eq!(a.authorizing_path(&fresh().tmb, T + 40), None, "a stranger");
+    assert_eq!(
+        a.authorizing_path(&Kp::generate().tmb, T + 40),
+        None,
+        "a stranger"
+    );
 }
 
 /// Backs the submission rule (SPEC 6.5, 10.7): a new commit is judged at
@@ -336,7 +310,7 @@ async fn a_submission_dated_before_the_key_existed_is_refused() {
         eve,
         ..
     } = chain(|_| Tracking::Follow).await;
-    let late = fresh();
+    let late = Kp::generate();
     adds(&mut c, &eve, &late, T + 50)
         .await
         .expect("C adds late");
@@ -344,12 +318,12 @@ async fn a_submission_dated_before_the_key_existed_is_refused() {
     follow(&mut b, &[&tip_c]).await;
     follow(&mut a, &[&Tip::new(&b, T + 56), &tip_c]).await;
 
-    let early = adds(&mut a, &late, &fresh(), T + 40).await;
+    let early = adds(&mut a, &late, &Kp::generate(), T + 40).await;
     assert!(
         matches!(early, Err(Error::UnknownKey)),
         "dated before the key existed: {early:?}"
     );
-    let on_time = adds(&mut a, &late, &fresh(), T + 60).await;
+    let on_time = adds(&mut a, &late, &Kp::generate(), T + 60).await;
     assert!(matches!(on_time, Ok(())), "dated after it: {on_time:?}");
 }
 
@@ -363,8 +337,12 @@ async fn a_submission_dated_before_the_key_existed_is_refused() {
 /// followed tip of B2 is lost.
 #[tokio::test]
 async fn one_member_reached_at_two_states_by_two_paths() {
-    let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
-    let (eve, dan, other) = (pool_key("eve_ed25519"), pool_key("diana_es384"), fresh());
+    let (alice, bob, carol) = (Kp::pool("alice"), Kp::pool("bob"), Kp::pool("carol"));
+    let (eve, dan, other) = (
+        Kp::pool("eve_ed25519"),
+        Kp::pool("diana_es384"),
+        Kp::generate(),
+    );
     let mut c = principal(&eve, &[&dan]).await;
     let mut b1 = principal(&bob, &[&carol]).await;
     let mut b2 = principal(&other, &[]).await;
@@ -397,7 +375,7 @@ async fn one_member_reached_at_two_states_by_two_paths() {
     )
     .await;
 
-    let granted = adds(&mut a, &dan, &pool_key("key_a"), T + 30).await;
+    let granted = adds(&mut a, &dan, &Kp::pool("key_a"), T + 30).await;
     assert!(
         matches!(granted, Ok(())),
         "B1's pin of C holds dan whatever B2 sees: {granted:?}"
@@ -412,7 +390,7 @@ async fn one_member_reached_at_two_states_by_two_paths() {
 /// Turns red if the walk descends into a principal already on its way.
 #[tokio::test]
 async fn a_back_edge_never_resurrects_a_removed_key() {
-    let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
+    let (alice, bob, carol) = (Kp::pool("alice"), Kp::pool("bob"), Kp::pool("carol"));
     let mut a = principal(&alice, &[&carol]).await;
     let mut b = principal(&bob, &[]).await;
     embed(&mut a, &alice, &b, Tracking::Follow, T + 1).await;
@@ -435,26 +413,11 @@ async fn a_back_edge_never_resurrects_a_removed_key() {
     .expect("A removes carol");
     follow(&mut a, &[&Tip::new(&b, T + 6)]).await;
 
-    let refused = adds(&mut a, &carol, &pool_key("key_a"), T + 10).await;
+    let refused = adds(&mut a, &carol, &Kp::pool("key_a"), T + 10).await;
     assert!(
         matches!(refused, Err(Error::UnknownKey)),
         "a removed key is not resurrected through the back-edge: {refused:?}"
     );
-}
-
-/// A signing key made for the test, not from the pool.
-fn fresh() -> Kp {
-    let pair = coz::Alg::Ed25519.generate_keypair();
-    let tmb = pair
-        .alg
-        .compute_thumbprint(&pair.pub_bytes)
-        .expect("ed25519 thumbprint");
-    Kp {
-        alg: pair.alg.name().to_string(),
-        pubb: pair.pub_bytes,
-        prv: pair.prv_bytes,
-        tmb,
-    }
 }
 
 /// Pin for SPEC 10.5 ("acceptance wins"): A embeds B, whose C is errored,
@@ -481,7 +444,7 @@ async fn a_refusing_path_never_removes_a_grant_another_path_makes() {
     // healthy tip, whatever the walk through B asks for.
     follow(&mut a, &[&Tip::new(&b, T + 9), &healthy]).await;
 
-    let granted = adds(&mut a, &dan, &pool_key("key_a"), T + 12).await;
+    let granted = adds(&mut a, &dan, &Kp::pool("key_a"), T + 12).await;
     assert!(
         matches!(granted, Ok(())),
         "the direct path grants dan: {granted:?}"
@@ -497,8 +460,8 @@ async fn a_refusing_path_never_removes_a_grant_another_path_makes() {
 /// not stop.
 #[tokio::test]
 async fn a_three_cycle_terminates_and_every_key_signs_once() {
-    let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
-    let (eve, dan) = (pool_key("eve_ed25519"), pool_key("diana_es384"));
+    let (alice, bob, carol) = (Kp::pool("alice"), Kp::pool("bob"), Kp::pool("carol"));
+    let (eve, dan) = (Kp::pool("eve_ed25519"), Kp::pool("diana_es384"));
     let mut a = principal(&alice, &[]).await;
     let mut b = principal(&bob, &[&carol]).await;
     let mut c = principal(&eve, &[&dan]).await;
@@ -522,7 +485,7 @@ async fn a_three_cycle_terminates_and_every_key_signs_once() {
         );
     }
 
-    let granted = adds(&mut a, &dan, &pool_key("key_a"), T + 20).await;
+    let granted = adds(&mut a, &dan, &Kp::pool("key_a"), T + 20).await;
     assert!(
         matches!(granted, Ok(())),
         "a key of C signs for A in a three-cycle: {granted:?}"
@@ -533,7 +496,7 @@ async fn a_three_cycle_terminates_and_every_key_signs_once() {
 /// hop followed. Returns A, the key of the deepest principal and the tips a
 /// source holds of every principal below A.
 async fn ladder(hops: usize) -> (Principal, Kp, Vec<Tip>) {
-    let keys: Vec<Kp> = (0..=hops).map(|_| fresh()).collect();
+    let keys: Vec<Kp> = (0..=hops).map(|_| Kp::generate()).collect();
     let mut tips: Vec<Tip> = Vec::new();
     let mut below: Option<Principal> = None;
     for (i, key) in keys.iter().enumerate().rev() {
@@ -562,7 +525,7 @@ async fn ladder(hops: usize) -> (Principal, Kp, Vec<Tip>) {
 #[tokio::test]
 async fn a_deep_ladder_grants_and_a_short_budget_is_unresolved() {
     let (mut a, deep, tips) = ladder(40).await;
-    let granted = adds(&mut a, &deep, &fresh(), T + 100).await;
+    let granted = adds(&mut a, &deep, &Kp::generate(), T + 100).await;
     assert!(
         matches!(granted, Ok(())),
         "a key 40 hops down signs for A: {granted:?}"
@@ -571,7 +534,7 @@ async fn a_deep_ladder_grants_and_a_short_budget_is_unresolved() {
     let mut src = Tips::of(&tips.iter().collect::<Vec<_>>());
     a.follow_embedded(&mut src, 5).await;
     assert!(src.asked <= 5, "{} retrievals on a budget of 5", src.asked);
-    let unresolved = adds(&mut a, &deep, &fresh(), T + 101).await;
+    let unresolved = adds(&mut a, &deep, &Kp::generate(), T + 101).await;
     assert!(
         matches!(unresolved, Err(Error::EmbedUnresolved)),
         "a member the budget did not reach: {unresolved:?}"
@@ -585,11 +548,11 @@ async fn a_deep_ladder_grants_and_a_short_budget_is_unresolved() {
 /// Turns red if a visit at depth is not charged.
 #[tokio::test]
 async fn a_fan_below_a_member_costs_no_more_than_the_budget() {
-    let (alice, bob) = (pool_key("alice"), pool_key("bob"));
+    let (alice, bob) = (Kp::pool("alice"), Kp::pool("bob"));
     let mut b = principal(&bob, &[]).await;
     let mut tips = Vec::new();
     for i in 0..70 {
-        let member = fresh();
+        let member = Kp::generate();
         let m = principal(&member, &[]).await;
         embed(&mut b, &bob, &m, Tracking::Follow, T + 1 + i).await;
         tips.push(Tip::new(&m, T + 100));
@@ -620,12 +583,12 @@ async fn a_fan_below_a_member_costs_no_more_than_the_budget() {
 /// `carol` is gone: `UnknownKey`.
 #[tokio::test]
 async fn a_replayed_commit_is_judged_at_its_own_now() {
-    let (alice, bob, carol) = (pool_key("alice"), pool_key("bob"), pool_key("carol"));
+    let (alice, bob, carol) = (Kp::pool("alice"), Kp::pool("bob"), Kp::pool("carol"));
     let mut b = principal(&bob, &[&carol]).await;
     let mut a = principal(&alice, &[]).await;
     embed(&mut a, &alice, &b, Tracking::Follow, T + 1).await;
     follow(&mut a, &[&Tip::new(&b, T + 5)]).await;
-    adds(&mut a, &carol, &pool_key("key_a"), T + 10)
+    adds(&mut a, &carol, &Kp::pool("key_a"), T + 10)
         .await
         .expect("carol signs while B holds her");
     let history: Vec<WireBundle> = a.commits().map(WireBundle::of_commit).collect();
@@ -645,7 +608,7 @@ async fn a_replayed_commit_is_judged_at_its_own_now() {
     let after = Tip::new(&b, T + 30);
 
     for (tip, name) in [(&before, "before"), (&after, "after")] {
-        let mut fresh = Principal::implicit(key_of(&alice)).await.expect("A");
+        let mut fresh = Principal::implicit(alice.key()).await.expect("A");
         for (i, bundle) in history.iter().enumerate() {
             if i == 2 {
                 fresh
@@ -725,7 +688,7 @@ mod oracle {
     }
 
     async fn verdicts(g: &Graph) -> Vec<(usize, usize, bool, bool)> {
-        let keys: Vec<(Kp, Kp)> = (0..g.n).map(|_| (fresh(), fresh())).collect();
+        let keys: Vec<(Kp, Kp)> = (0..g.n).map(|_| (Kp::generate(), Kp::generate())).collect();
         let mut ps: Vec<Principal> = Vec::new();
         for (first, second) in &keys {
             ps.push(principal(first, &[second]).await);
@@ -770,11 +733,11 @@ mod oracle {
         let mut out = Vec::new();
         for (owner, (first, second)) in keys.iter().enumerate() {
             for (which, key) in [first, second].into_iter().enumerate() {
-                let new = fresh();
+                let new = Kp::generate();
                 let (pay, sig, czd) = sign(key, "key/create", &tmb_id(&new), T + 50);
                 let mut scope = a.begin_commit();
                 let got = scope
-                    .verify_and_apply(&pay, &sig, czd, Some(key_of(&new)))
+                    .verify_and_apply(&pay, &sig, czd, Some(new.key()))
                     .is_ok();
                 drop(scope);
                 out.push((owner, which, got, grants(g, 0, owner, which, &[])));

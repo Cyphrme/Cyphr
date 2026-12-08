@@ -28,7 +28,7 @@ const KEY0_PUB: &str =
 const GOLDEN_CAD: &str = "XzrXMGnY0QFwAKkr43Hh-Ku3yUS8NVE0BdzSlMLSuTU";
 const GOLDEN_CZD: &str = "xrYMu87EXes58PnEACcDW1t0jF2ez4FCN-njTF0MHNo";
 
-fn b64(s: &str) -> Vec<u8> {
+fn decode(s: &str) -> Vec<u8> {
     Base64UrlUnpadded::decode_vec(s).expect("base64url")
 }
 
@@ -101,7 +101,7 @@ fn extras() -> impl Strategy<Value = Vec<(String, String)>> {
 /// own golden message gets a czd the SPEC does not give it.
 #[test]
 fn the_spec_golden_message_keeps_its_written_bytes_and_digests() {
-    let sig = b64(GOLDEN_SIG);
+    let sig = decode(GOLDEN_SIG);
     let stored = StoredCoz::from_wire(&wire(GOLDEN_PAY, &sig)).expect("the golden coz ingests");
     assert_eq!(
         String::from_utf8_lossy(stored.pay_json()),
@@ -115,7 +115,7 @@ fn the_spec_golden_message_keeps_its_written_bytes_and_digests() {
         GOLDEN_CZD,
         "the stored czd is not the SPEC's"
     );
-    let key = Key::from_pub_key("ES256", b64(KEY0_PUB)).expect("User Key 0");
+    let key = Key::from_pub_key("ES256", decode(KEY0_PUB)).expect("User Key 0");
     let czd = verify_signed(stored.pay_json(), stored.sig(), &key)
         .expect("the retained bytes verify under User Key 0");
     assert_eq!(czd.to_b64(), GOLDEN_CZD);

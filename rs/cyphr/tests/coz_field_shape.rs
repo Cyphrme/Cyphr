@@ -4,7 +4,6 @@
 //! member, a key `id` has the width of a hash, and a base64url value is the
 //! canonical encoding or nothing (no alias of the same bytes).
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use coz::{Czd, Pay};
 use cyphr::error::Error;
 use cyphr::nonce::Nonce;
@@ -12,10 +11,7 @@ use cyphr::parsed_coz::{ParsedCoz, SignedCoz, typ};
 use cyphr::replay::{KeyEntry, StoredCoz, WireError};
 use cyphr::state::{HashAlg, TaggedDigest};
 use serde_json::{Value, json};
-
-fn b64(bytes: &[u8]) -> String {
-    Base64UrlUnpadded::encode_string(bytes)
-}
+use test_fixtures::kit::b64;
 
 fn tagged(alg: &str, len: usize) -> String {
     format!("{alg}:{}", b64(&vec![0x5A; len]))

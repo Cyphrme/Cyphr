@@ -9,47 +9,13 @@
 //! the code under test.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr::Principal;
 use cyphr::multihash::MultihashDigest;
-use cyphr::signer::SoftwareSigner;
 use cyphr::state::HashAlg;
-use cyphr::{Key, Principal};
-use test_fixtures::Pool;
+use test_fixtures::kit::Kp;
 
 const AUTHORITY: &str = "cyphr.me";
 const NOW: i64 = 1_700_000_000;
-
-struct Kp {
-    alg: String,
-    prv: Vec<u8>,
-    pub_key: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp(name: &str) -> Kp {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    let pk = Pool::load(&path)
-        .expect("pool.toml loads")
-        .get(name)
-        .unwrap_or_else(|| panic!("pool key {name} missing"))
-        .clone();
-    Kp {
-        alg: pk.alg.clone(),
-        prv: Base64UrlUnpadded::decode_vec(pk.prv.as_ref().expect("prv")).expect("prv b64"),
-        pub_key: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pub_key.clone())
-        .expect("key binds its tmb")
-        .with_first_seen(NOW)
-}
-
-fn signer(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pub_key, &k.tmb)
-}
 
 fn h(parts: &[&[u8]]) -> Vec<u8> {
     HashAlg::Sha256.hash_bytes(&parts.concat())
@@ -96,9 +62,11 @@ async fn pending_commit<R>(
     attempt: i64,
     f: impl AsyncFnOnce(&Setup, cyphr::CommitScope<'_>) -> R,
 ) -> R {
-    let (golden, key_a) = (kp("golden"), kp("key_a"));
-    let mut p = Principal::implicit(key_of(&golden)).await.expect("open");
-    p.commit_genesis(&signer(&golden), &[], NOW + attempt, AUTHORITY)
+    let (golden, key_a) = (Kp::pool("golden"), Kp::pool("key_a"));
+    let mut p = Principal::implicit(golden.key().with_first_seen(NOW))
+        .await
+        .expect("open");
+    p.commit_genesis(&golden.signer(), &[], NOW + attempt, AUTHORITY)
         .await
         .expect("genesis");
 
@@ -106,7 +74,7 @@ async fn pending_commit<R>(
     let pay = serde_json::json!({"alg": golden.alg, "id": b64(&key_a.tmb), "now": NOW + attempt + 1,
         "tmb": b64(&golden.tmb), "typ": format!("{AUTHORITY}/cyphr/key/create")});
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &golden.alg, &golden.prv, &golden.pub_key).expect("sign");
+    let (sig, cad) = coz::sign_json(&v, &golden.alg, &golden.prv, &golden.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
 
     let setup = Setup {
@@ -121,7 +89,7 @@ async fn pending_commit<R>(
 
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&v, &sig, czd, Some(key_of(&key_a)))
+        .verify_and_apply(&v, &sig, czd, Some(key_a.key().with_first_seen(NOW)))
         .expect("apply key/create");
     f(&setup, scope).await
 }

@@ -16,20 +16,16 @@
 //! Every forgery is built from genuine commits and genuine siblings; the
 //! controls first show the same material accepted at the true size.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::eml::Hasher as _;
 use cyphr::proof::{Anchor, Certificate, Claim, ProofError, Root, verify};
 use cyphr::replay::WireBundle;
 use cyphr::signer::SoftwareSigner;
 use cyphr::{HashAlg, Key, MaltHasher, Principal};
 use serde_json::{Value, json};
+use test_fixtures::kit::b64;
 
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
-
-fn b64(b: &[u8]) -> String {
-    Base64UrlUnpadded::encode_string(b)
-}
 
 /// An ES256 principal (so SHA-256 throughout) of four commits: the genesis,
 /// then three `key/create` commits of one mutation transaction each.

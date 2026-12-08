@@ -10,23 +10,11 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::revoke::Cutoff;
 use cyphr_storage::blob::BlobStore;
 use cyphr_storage::index::Indexer;
+use test_fixtures::kit::pop_over;
 
 mod common;
 
 use common::*;
-
-fn pop_over(signer: &Kp, id: &str, now: i64) -> serde_json::Value {
-    let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": signer.alg, "id": id, "now": now,
-        "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
-    }))
-    .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
-    serde_json::json!({
-        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
-        "sig": Base64UrlUnpadded::encode_string(&sig),
-    })
-}
 
 fn revoke_of(k: &Kp, rvk: i64) -> serde_json::Value {
     let pay = serde_json::to_vec(&serde_json::json!({

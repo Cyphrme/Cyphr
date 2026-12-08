@@ -4,16 +4,12 @@
 //! at a removal is judged after it by the key timeline, forge #213), because every client that
 //! pushes or saves resubmits the actions it holds after its commits.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::Principal;
 use cyphr::signer::SoftwareSigner;
 use serde_json::json;
+use test_fixtures::kit::b64;
 
 const T: i64 = 1_700_000_000;
-
-fn b64(bytes: &[u8]) -> String {
-    Base64UrlUnpadded::encode_string(bytes)
-}
 
 fn sign(k: &coz::KeyPair, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     pay.as_object_mut().expect("pay object").sort_keys();

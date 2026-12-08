@@ -127,17 +127,22 @@ impl Kp {
         SoftwareSigner::new(&self.alg, &self.prv, &self.pubb, &self.tmb)
     }
 
-    /// The implicit-genesis principal this key roots, named by hash algorithm
-    /// `hash` (`SHA-256` or `SHA-512`).
+    /// The implicit-genesis principal this key roots: its id is the
+    /// thumbprint, labelled by the hash that produced it (the digest width
+    /// names the algorithm).
     ///
     /// # Panics
     ///
-    /// If the label does not parse as a principal genesis.
+    /// If the thumbprint width is not a SHA-2 digest width.
     #[must_use]
-    pub fn pg(&self, hash: &str) -> cyphr::PrincipalGenesis {
-        format!("{hash}:{}", self.tmb.to_b64())
-            .parse()
-            .expect("labelled genesis id")
+    pub fn pg(&self) -> cyphr::PrincipalGenesis {
+        format!(
+            "SHA-{}:{}",
+            self.tmb.as_bytes().len() * 8,
+            self.tmb.to_b64()
+        )
+        .parse()
+        .expect("labelled genesis id")
     }
 }
 

@@ -13,43 +13,12 @@
 //! revokes of every key (`Principal::pre_revoke_key`). There is no chain that
 //! revokes every key and then deletes: nothing could sign the delete.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::lifecycle::LifecycleState;
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Key, Principal};
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let k = coz::Alg::Ed25519.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn software(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
-fn b64(t: &coz::Thumbprint) -> String {
-    Base64UrlUnpadded::encode_string(t.as_bytes())
-}
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
 
@@ -63,11 +32,9 @@ fn sign(k: &Kp, mut pay: serde_json::Value) -> Signed {
 
 /// A principal over `keys[0]`'s genesis, which creates the rest.
 async fn principal_of(keys: &[Kp]) -> Principal {
-    let others: Vec<Key> = keys[1..].iter().map(key_of).collect();
-    let mut p = Principal::implicit(key_of(&keys[0]))
-        .await
-        .expect("implicit");
-    p.commit_genesis(&software(&keys[0]), &others, 1, "cyphr.me")
+    let others: Vec<Key> = keys[1..].iter().map(Kp::key).collect();
+    let mut p = Principal::implicit(keys[0].key()).await.expect("implicit");
+    p.commit_genesis(&keys[0].signer(), &others, 1, "cyphr.me")
         .await
         .expect("genesis commit");
     p
@@ -85,14 +52,14 @@ async fn commit_one(
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
     scope
-        .finalize_with_software(&software(by), now, "cyphr.me")
+        .finalize_with_software(&by.signer(), now, "cyphr.me")
         .await
         .map(|_| ())
 }
 
 async fn delete_principal(p: &mut Principal, by: &Kp, now: i64) {
     let pay = json!({"alg": by.alg, "id": p.pr_tagged().expect("pr"), "now": now,
-                     "tmb": b64(&by.tmb), "typ": "cyphr.me/cyphr/principal/delete"});
+                     "tmb": by.tmb.to_b64(), "typ": "cyphr.me/cyphr/principal/delete"});
     commit_one(p, by, sign(by, pay), None, now + 1)
         .await
         .expect("principal/delete");
@@ -109,7 +76,7 @@ async fn delete_principal(p: &mut Principal, by: &Kp, now: i64) {
 /// `Frozen`, or if a revoked-and-deleted principal derives Deleted or Dead.
 #[tokio::test]
 async fn a_deleted_principal_with_every_key_revoked_is_nuked() {
-    let ks = [kp(), kp()];
+    let ks = [Kp::generate(), Kp::generate()];
     let mut p = principal_of(&ks).await;
     assert_eq!(p.lifecycle_state(), LifecycleState::Active);
 
@@ -144,7 +111,7 @@ async fn a_deleted_principal_with_every_key_revoked_is_nuked() {
 /// gate answers before the signer is judged.
 #[tokio::test]
 async fn a_dead_principal_refuses_its_revoked_key_with_key_revoked() {
-    let (g, other) = (kp(), kp());
+    let (g, other) = (Kp::generate(), Kp::generate());
     let mut p = principal_of(std::slice::from_ref(&g)).await;
     p.pre_revoke_key(&g.tmb, T).expect("revoke the only key");
     assert_eq!(p.lifecycle_state(), LifecycleState::Dead);
@@ -152,10 +119,10 @@ async fn a_dead_principal_refuses_its_revoked_key_with_key_revoked() {
 
     let create = sign(
         &g,
-        json!({"alg": g.alg, "id": b64(&other.tmb), "now": T + 1,
-               "tmb": b64(&g.tmb), "typ": "cyphr.me/cyphr/key/create"}),
+        json!({"alg": g.alg, "id": other.tmb.to_b64(), "now": T + 1,
+               "tmb": g.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"}),
     );
-    let r = commit_one(&mut p, &g, create, Some(key_of(&other)), T + 2).await;
+    let r = commit_one(&mut p, &g, create, Some(other.key()), T + 2).await;
     assert!(
         matches!(r, Err(Error::KeyRevoked)),
         "key/create by the revoked key of a Dead principal: {r:?}"
@@ -163,7 +130,7 @@ async fn a_dead_principal_refuses_its_revoked_key_with_key_revoked() {
 
     let (pay, sig, czd) = sign(
         &g,
-        json!({"alg": g.alg, "now": T + 3, "tmb": b64(&g.tmb), "typ": "cyphr.me/data/x"}),
+        json!({"alg": g.alg, "now": T + 3, "tmb": g.tmb.to_b64(), "typ": "cyphr.me/data/x"}),
     );
     let r = p
         .verify_and_record_action(&pay, &sig, czd)

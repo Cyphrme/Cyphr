@@ -17,12 +17,7 @@ const T: i64 = 1_700_000_000;
 const AFTER_ALL: i64 = T + 1_000;
 
 fn pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("pool")
+    test_fixtures::Pool::load_default()
 }
 
 /// Genesis with `key_a` at `T`, then `golden` deletes `key_a` at `T + 10`.

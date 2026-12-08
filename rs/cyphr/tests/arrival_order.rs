@@ -20,12 +20,7 @@ const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
 
 fn pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("pool")
+    test_fixtures::Pool::load_default()
 }
 
 /// One commit of `author` in which `golden` creates (or deletes) `name`,

@@ -17,13 +17,7 @@ use cyphr_storage::index::MemoryIndexer;
 use cyphr_storage::{Genesis, KeyEntry};
 
 fn pool_key(name: &str) -> test_fixtures::PoolKey {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("tests/keys/pool.toml");
-    let pool = test_fixtures::Pool::load(&path).expect("pool.toml");
+    let pool = test_fixtures::Pool::load_default();
     pool.get(name).expect("pool key").clone()
 }
 

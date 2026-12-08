@@ -41,7 +41,7 @@ fn check(spec: Spec, pick: usize) {
         // dropped.
         let mut held: Vec<(Key, Vec<KeyOpening>)> = Vec::new();
         for k in &w.ks {
-            held.push((key_of(k), openings(&mut w.p, &k.tmb).await));
+            held.push((k.key(), openings(&mut w.p, &k.tmb).await));
         }
         let (root, size, index, commit, wire) = member_certificate(&w.p).await;
         let fams: Vec<String> = families(&w.p).iter().map(ToString::to_string).collect();

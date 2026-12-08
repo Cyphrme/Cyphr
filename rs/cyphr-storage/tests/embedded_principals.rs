@@ -14,45 +14,11 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::{BlobStore as _, MemoryBlobStore};
 use cyphr_storage::engine::{DerivedRoots, EngineError, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::kit::Kp;
 
 type Engine = StorageEngine<MemoryBlobStore, MemoryIndexer>;
 
 const T0: i64 = 1_700_000_000;
-
-struct Kp {
-    kp: coz::KeyPair,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp
-        .alg
-        .compute_thumbprint(&kp.pub_bytes)
-        .expect("ed25519 thumbprint");
-    Kp { kp, tmb }
-}
-
-impl Kp {
-    fn signer(&self) -> cyphr::signer::SoftwareSigner {
-        cyphr::signer::SoftwareSigner::new(
-            self.kp.alg.name(),
-            &self.kp.prv_bytes,
-            &self.kp.pub_bytes,
-            &self.tmb,
-        )
-    }
-
-    fn key(&self, first_seen: i64) -> cyphr::Key {
-        cyphr::Key::new(
-            self.kp.alg.name().to_string(),
-            self.tmb.clone(),
-            self.kp.pub_bytes.clone(),
-        )
-        .expect("key binds its tmb")
-        .with_first_seen(first_seen)
-    }
-}
 
 /// A principal's chain as pushed: its genesis, its id, and the local core
 /// state the next commit is built on.
@@ -65,7 +31,7 @@ struct Line {
 
 impl Line {
     async fn new(first: &Kp) -> Self {
-        let key = first.key(T0);
+        let key = first.key().with_first_seen(T0);
         let mut state = Principal::implicit(key.clone()).await.expect("genesis");
         state
             .commit_genesis(&first.signer(), &[], T0, "cyphr.me")
@@ -127,17 +93,16 @@ async fn commit_on(
     new: Option<&Kp>,
     now: i64,
 ) -> Result<WireBundle, cyphr::Error> {
-    let alg = signer.kp.alg.name();
+    let alg = &signer.alg;
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": alg, "id": id, "now": now,
         "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
     }))
     .expect("pay");
-    let (sig, cad) =
-        coz::sign_json(&pay, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     let mut scope = state.begin_commit();
-    scope.verify_and_apply(&pay, &sig, czd, new.map(|k| k.key(now)))?;
+    scope.verify_and_apply(&pay, &sig, czd, new.map(|k| k.key().with_first_seen(now)))?;
     scope
         .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await?;
@@ -177,7 +142,12 @@ async fn b_with_carol(bob: &Kp, carol: &Kp) -> (Line, String) {
 /// End to end: yes (two real chains pushed to one engine).
 #[tokio::test]
 async fn push_through_embedded_principal_is_accepted_and_loaded() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (b, b_pr) = b_with_carol(&bob, &carol).await;
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;
     a.commit(
@@ -218,7 +188,12 @@ async fn push_through_embedded_principal_is_accepted_and_loaded() {
 /// End to end: yes (B advances, A reloaded live and rebuilt from blobs).
 #[tokio::test]
 async fn admitted_commit_survives_b_removing_the_key_and_a_rebuild() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (mut b, b_pr) = b_with_carol(&bob, &carol).await;
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;
     a.commit(
@@ -275,7 +250,12 @@ async fn admitted_commit_survives_b_removing_the_key_and_a_rebuild() {
 /// End to end: yes (real chains, HTTP-free engine push).
 #[tokio::test]
 async fn backdated_commit_by_a_removed_key_is_refused() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (mut b, b_pr) = b_with_carol(&bob, &carol).await;
     // A is built against B while carol is active, then B removes her.
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;
@@ -325,7 +305,13 @@ async fn backdated_commit_by_a_removed_key_is_refused() {
 /// End to end: yes (real chains, HTTP-free engine push).
 #[tokio::test]
 async fn key_used_before_its_introduction_is_judged_through_b() {
-    let (alice, bob, carol, dave, erin) = (kp(), kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave, erin) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (mut b, b_pr) = b_with_carol(&bob, &carol).await;
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;
     // A has admitted a commit by carol, so replaying A pins B with carol in
@@ -342,14 +328,13 @@ async fn key_used_before_its_introduction_is_judged_through_b() {
     // Built while carol is active in B: carol signs, then alice introduces
     // carol, in one commit.
     let signed = |signer: &Kp, typ: &str, id: &str, now: i64| {
-        let alg = signer.kp.alg.name();
+        let alg = &signer.alg;
         let pay = serde_json::to_vec(&serde_json::json!({
             "alg": alg, "id": id, "now": now,
             "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
         }))
         .expect("pay");
-        let (sig, cad) =
-            coz::sign_json(&pay, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+        let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
         (pay, sig, czd)
     };
@@ -358,10 +343,10 @@ async fn key_used_before_its_introduction_is_judged_through_b() {
     let (p2, s2, c2) = signed(&alice, "key/create", &carol.tmb.to_b64(), now);
     let mut scope = a.state.begin_commit();
     scope
-        .verify_and_apply(&p1, &s1, c1, Some(dave.key(now)))
+        .verify_and_apply(&p1, &s1, c1, Some(dave.key().with_first_seen(now)))
         .expect("carol signs through B while active there");
     scope
-        .verify_and_apply(&p2, &s2, c2, Some(carol.key(now)))
+        .verify_and_apply(&p2, &s2, c2, Some(carol.key().with_first_seen(now)))
         .expect("alice then introduces carol");
     scope
         .finalize_with_software(&alice.signer(), now, "cyphr.me")
@@ -404,7 +389,13 @@ async fn key_used_before_its_introduction_is_judged_through_b() {
 /// End to end: yes (real chains, a real fork of B).
 #[tokio::test]
 async fn forked_b_refuses_a_push_and_a_still_loads() {
-    let (alice, bob, carol, dave, erin) = (kp(), kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave, erin) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (b, b_pr) = b_with_carol(&bob, &carol).await;
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;
     a.commit(
@@ -434,7 +425,7 @@ async fn forked_b_refuses_a_push_and_a_still_loads() {
     let before = a.roots(&engine).await;
 
     // Two rivals at B's position 2: B forks.
-    let (x, y) = (kp(), kp());
+    let (x, y) = (Kp::generate(), Kp::generate());
     let mut one = b.state.fork().await.expect("fork");
     let first = commit_on(
         &mut one,
@@ -494,7 +485,12 @@ async fn forked_b_refuses_a_push_and_a_still_loads() {
 /// End to end: yes (A pushed without B).
 #[tokio::test]
 async fn embedded_principal_not_held_is_an_unknown_key() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (b, b_pr) = b_with_carol(&bob, &carol).await;
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;
     a.commit(
@@ -524,13 +520,12 @@ async fn embedded_principal_not_held_is_an_unknown_key() {
 /// A data action of `typ` signed by `signer`, as the wire carries it.
 fn action_by(signer: &Kp, typ: &str, now: i64) -> WireBundle {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    let alg = signer.kp.alg.name();
+    let alg = &signer.alg;
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": alg, "now": now, "tmb": signer.tmb.to_b64(), "typ": typ,
     }))
     .expect("pay");
-    let (sig, _) =
-        coz::sign_json(&pay, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
     let coz = serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -574,7 +569,14 @@ struct Forked {
 }
 
 async fn forked() -> Forked {
-    let (alice, bob, carol, dave, erin, frank) = (kp(), kp(), kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave, erin, frank) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (b, b_pr) = b_with_carol(&bob, &carol).await;
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;
     let mut other = a.state.fork().await.expect("fork");
@@ -681,7 +683,7 @@ async fn a_resolving_commit_through_b_selects_nothing() {
 /// End to end: yes.
 #[tokio::test]
 async fn action_signed_through_b_is_admitted_and_survives_rebuild() {
-    let (alice, bob, carol) = (kp(), kp(), kp());
+    let (alice, bob, carol) = (Kp::generate(), Kp::generate(), Kp::generate());
     let (mut b, b_pr) = b_with_carol(&bob, &carol).await;
     let a = a_embedding(&alice, &b_pr, &b.state).await;
     let blobs = MemoryBlobStore::new();
@@ -719,21 +721,25 @@ async fn action_signed_through_b_is_admitted_and_survives_rebuild() {
 /// Turns red if it is admitted, or fails any other way.
 #[tokio::test]
 async fn embedding_created_and_used_in_one_bundle_is_an_unknown_key() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (b, b_pr) = b_with_carol(&bob, &carol).await;
     let mut a = Line::new(&alice).await;
     a.state
         .reveal_embedded(&b_pr, Tracking::Pin(Box::new(Tip::new(&b.state, T0 + 100))))
         .expect("reveal");
     let pay = |signer: &Kp, typ: &str, id: &str, now: i64| {
-        let alg = signer.kp.alg.name();
+        let alg = &signer.alg;
         let pay = serde_json::to_vec(&serde_json::json!({
             "alg": alg, "id": id, "now": now,
             "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
         }))
         .expect("pay");
-        let (sig, cad) =
-            coz::sign_json(&pay, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+        let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
         (pay, sig, czd)
     };
@@ -742,7 +748,7 @@ async fn embedding_created_and_used_in_one_bundle_is_an_unknown_key() {
     scope.verify_and_apply(&p, &s, c, None).expect("embed");
     let (p, s, c) = pay(&carol, "key/create", &dave.tmb.to_b64(), T0 + 20);
     scope
-        .verify_and_apply(&p, &s, c, Some(dave.key(T0 + 20)))
+        .verify_and_apply(&p, &s, c, Some(dave.key().with_first_seen(T0 + 20)))
         .expect("carol signs in the same commit");
     scope
         .finalize_with_software(&alice.signer(), T0 + 20, "cyphr.me")
@@ -769,8 +775,10 @@ async fn embedding_created_and_used_in_one_bundle_is_an_unknown_key() {
 /// Turns red if the engine admits it or fails any other way.
 #[tokio::test]
 async fn embedded_principal_with_no_commits_is_opaque() {
-    let (alice, bob, dave) = (kp(), kp(), kp());
-    let bare = Principal::implicit(bob.key(T0)).await.expect("genesis");
+    let (alice, bob, dave) = (Kp::generate(), Kp::generate(), Kp::generate());
+    let bare = Principal::implicit(bob.key().with_first_seen(T0))
+        .await
+        .expect("genesis");
     let bare_pr = bare.pr_tagged().expect("pr");
     let mut a = a_embedding(&alice, &bare_pr, &bare).await;
     a.commit(&bob, "key/create", &dave.tmb.to_b64(), Some(&dave), T0 + 20)
@@ -799,7 +807,7 @@ async fn embedded_principal_with_no_commits_is_opaque() {
 /// Turns red if the engine follows A as its own embedded principal.
 #[tokio::test]
 async fn self_embedding_authorizes_nothing() {
-    let (alice, carol, dave) = (kp(), kp(), kp());
+    let (alice, carol, dave) = (Kp::generate(), Kp::generate(), Kp::generate());
     let mut a = Line::new(&alice).await;
     a.commit(
         &alice,
@@ -842,7 +850,7 @@ async fn self_embedding_authorizes_nothing() {
     // verifies); the engine must refuse it at the signer, whatever arrow the
     // commit/create states.
     let sign = |typ: &str, body: serde_json::Value| -> Vec<u8> {
-        let alg = carol.kp.alg.name();
+        let alg = &carol.alg;
         let mut pay = serde_json::json!({
             "alg": alg, "now": T0 + 4, "tmb": carol.tmb.to_b64(),
             "typ": format!("cyphr.me/cyphr/{typ}"),
@@ -852,8 +860,7 @@ async fn self_embedding_authorizes_nothing() {
             .extend(body.as_object().expect("object").clone());
         pay.as_object_mut().expect("object").sort_keys();
         let pay = serde_json::to_vec(&pay).expect("pay");
-        let (sig, _) =
-            coz::sign_json(&pay, alg, &carol.kp.prv_bytes, &carol.kp.pub_bytes).expect("sign");
+        let (sig, _) = coz::sign_json(&pay, alg, &carol.prv, &carol.pubb).expect("sign");
         let sig =
             <coz::base64ct::Base64UrlUnpadded as coz::base64ct::Encoding>::encode_string(&sig);
         format!(
@@ -874,7 +881,9 @@ async fn self_embedding_authorizes_nothing() {
                 serde_json::json!({"arrow": a.state.pr_tagged().expect("pr")}),
             )],
         ],
-        keys: vec![cyphr::replay::KeyEntry::of(&dave.key(T0 + 4))],
+        keys: vec![cyphr::replay::KeyEntry::of(
+            &dave.key().with_first_seen(T0 + 4),
+        )],
     };
 
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
@@ -951,7 +960,7 @@ impl cyphr_storage::blob::BlobStore for CountingBlobs {
 /// End to end: yes (interleaved pushes, blob reads counted).
 #[tokio::test]
 async fn load_reads_b_once_for_every_pinned_state() {
-    let (alice, bob, carol) = (kp(), kp(), kp());
+    let (alice, bob, carol) = (Kp::generate(), Kp::generate(), Kp::generate());
     let (mut b, b_pr) = b_with_carol(&bob, &carol).await;
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;
     let gets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -976,7 +985,7 @@ async fn load_reads_b_once_for_every_pinned_state() {
         push(&engine, &a, bundle).await.expect("A");
     }
     for i in 0..3_i64 {
-        let key = kp();
+        let key = Kp::generate();
         let bundle = a
             .commit(
                 &carol,
@@ -989,7 +998,7 @@ async fn load_reads_b_once_for_every_pinned_state() {
             .expect("carol signs for A");
         push(&engine, &a, &bundle).await.expect("A through B");
         // B moves on, so the next commit of A is admitted against a later PR.
-        let spare = kp();
+        let spare = Kp::generate();
         let moved = b
             .commit(
                 &bob,
@@ -1042,17 +1051,22 @@ async fn load_reads_b_once_for_every_pinned_state() {
 /// before.
 async fn b_reorganizes(below: i64, thief: bool) -> (Engine, MemoryBlobStore, Line, DerivedRoots) {
     let depth = 1;
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (mut b, b_pr) = b_with_carol(&bob, &carol).await;
     for i in 0..below {
-        let k = kp();
+        let k = Kp::generate();
         b.commit(&bob, "key/create", &k.tmb.to_b64(), Some(&k), T0 + 20 + i)
             .await
             .expect("B's chain below the fork");
     }
     let base = b.state.fork().await.expect("fork");
     for i in 0..depth {
-        let k = kp();
+        let k = Kp::generate();
         b.commit(
             &bob,
             "key/create",
@@ -1083,7 +1097,7 @@ async fn b_reorganizes(below: i64, thief: bool) -> (Engine, MemoryBlobStore, Lin
     let signer = if thief { &carol } else { &bob };
     let mut y = base;
     for i in 0..=depth {
-        let k = kp();
+        let k = Kp::generate();
         let rival = commit_on(
             &mut y,
             signer,
@@ -1209,7 +1223,14 @@ async fn an_embedding_principals_kept_state_is_its_replay() {
         .open()
         .expect("open db");
     let blobs = MemoryBlobStore::new();
-    let (alice, bob, carol, dave, erin, frank) = (kp(), kp(), kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave, erin, frank) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (mut b, b_pr) = b_with_carol(&bob, &carol).await;
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;
     let through_b = a
@@ -1311,7 +1332,12 @@ async fn an_unsigned_push_to_an_embedding_principal_replays_nothing_twice() {
         .open()
         .expect("open db");
     let blobs = MemoryBlobStore::new();
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (b, b_pr) = b_with_carol(&bob, &carol).await;
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;
     let mut forged = a
@@ -1403,7 +1429,13 @@ struct Rig {
 /// A (embeds B), B (embeds C), C (holds `dan`), and A's first commit by
 /// `dan` built locally; nothing pushed.
 async fn rig() -> Rig {
-    let (alice, bob, eve, dan, erin) = (kp(), kp(), kp(), kp(), kp());
+    let (alice, bob, eve, dan, erin) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (c, c_pr) = c_with_dan(&eve, &dan).await;
     let (b, b_pr) = b_embedding(&bob, &c_pr, &c.state).await;
     let stand_in = b_holding(&bob, &dan).await;
@@ -1461,7 +1493,7 @@ async fn a_push_through_two_hops_is_admitted_and_survives_a_rebuild() {
 #[tokio::test]
 async fn a_key_c_removed_is_refused_through_b() {
     let mut r = rig().await;
-    let frank = kp();
+    let frank = Kp::generate();
     r.a.commit(
         &r.dan,
         "key/create",
@@ -1507,7 +1539,7 @@ async fn a_key_c_removed_is_refused_through_b() {
 #[tokio::test]
 async fn a_forked_c_makes_the_authorization_errored_and_a_still_loads() {
     let mut r = rig().await;
-    let frank = kp();
+    let frank = Kp::generate();
     r.a.commit(
         &r.dan,
         "key/create",
@@ -1527,7 +1559,7 @@ async fn a_forked_c_makes_the_authorization_errored_and_a_still_loads() {
     }
     let before = r.a.roots(&engine).await;
 
-    let (x, y) = (kp(), kp());
+    let (x, y) = (Kp::generate(), Kp::generate());
     let mut one = r.c.state.fork().await.expect("fork");
     let first = commit_on(
         &mut one,
@@ -1575,7 +1607,13 @@ async fn a_forked_c_makes_the_authorization_errored_and_a_still_loads() {
 /// Turns red at `dan`'s push: the engine resolves one hop.
 #[tokio::test]
 async fn a_three_cycle_is_admitted_and_survives_a_rebuild() {
-    let (alice, bob, eve, dan, erin) = (kp(), kp(), kp(), kp(), kp());
+    let (alice, bob, eve, dan, erin) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let mut c = Line::new(&eve).await;
     let c_pr = c.state.pr_tagged().expect("pr");
     let (b, b_pr) = b_embedding(&bob, &c_pr, &c.state).await;
@@ -1614,15 +1652,20 @@ async fn a_three_cycle_is_admitted_and_survives_a_rebuild() {
 /// A line over a two-key genesis, so its PG is no PR it ever held (a
 /// one-key principal's PG is its genesis key's PR).
 async fn line_over(first: &Kp, second: &Kp) -> Line {
-    let key = first.key(T0);
+    let key = first.key().with_first_seen(T0);
     let mut state = Principal::implicit(key.clone()).await.expect("genesis");
     state
-        .commit_genesis(&first.signer(), &[second.key(T0)], T0, "cyphr.me")
+        .commit_genesis(
+            &first.signer(),
+            &[second.key().with_first_seen(T0)],
+            T0,
+            "cyphr.me",
+        )
         .await
         .expect("genesis commit");
     let g = test_fixtures::bundle::last_commit_bundle(&state).expect("bundle");
     Line {
-        genesis: Genesis::Disclosed(vec![key, second.key(T0)]),
+        genesis: Genesis::Disclosed(vec![key, second.key().with_first_seen(T0)]),
         id: test_fixtures::bundle::genesis_id(&g).expect("pg"),
         state,
         bundles: vec![g],
@@ -1639,7 +1682,12 @@ async fn line_over(first: &Kp, second: &Kp) -> Line {
 #[tokio::test]
 async fn a_member_named_by_its_pg_authorizes_nothing_at_admission() {
     for by_pg in [false, true] {
-        let (alice, bob, carol, erin) = (kp(), kp(), kp(), kp());
+        let (alice, bob, carol, erin) = (
+            Kp::generate(),
+            Kp::generate(),
+            Kp::generate(),
+            Kp::generate(),
+        );
         let b = line_over(&bob, &carol).await;
         let named = if by_pg {
             b.id.to_string()
@@ -1690,7 +1738,13 @@ async fn an_admitted_commit_records_the_member_that_held_the_key_at_its_now() {
         if ran == [true; 2] {
             break;
         }
-        let (alice, bob1, bob2, k, erin) = (kp(), kp(), kp(), kp(), kp());
+        let (alice, bob1, bob2, k, erin) = (
+            Kp::generate(),
+            Kp::generate(),
+            Kp::generate(),
+            Kp::generate(),
+            Kp::generate(),
+        );
         let mut b1 = Line::new(&bob1).await;
         b1.commit(&bob1, "key/create", &k.tmb.to_b64(), Some(&k), T0 + 50)
             .await
@@ -1754,18 +1808,22 @@ async fn an_admitted_commit_records_the_member_that_held_the_key_at_its_now() {
 /// commit records no pin and the rebuild refuses it as an unknown key.
 #[tokio::test]
 async fn a_signer_introduced_after_it_signs_is_pinned_through_b() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (b, b_pr) = b_with_carol(&bob, &carol).await;
     let mut a = a_embedding(&alice, &b_pr, &b.state).await;
     let signed = |signer: &Kp, id: &str, now: i64| {
-        let alg = signer.kp.alg.name();
+        let alg = &signer.alg;
         let pay = serde_json::to_vec(&serde_json::json!({
             "alg": alg, "id": id, "now": now,
             "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create",
         }))
         .expect("pay");
-        let (sig, cad) =
-            coz::sign_json(&pay, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+        let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
         (pay, sig, czd)
     };
@@ -1774,10 +1832,10 @@ async fn a_signer_introduced_after_it_signs_is_pinned_through_b() {
     let (p2, s2, c2) = signed(&alice, &carol.tmb.to_b64(), now);
     let mut scope = a.state.begin_commit();
     scope
-        .verify_and_apply(&p1, &s1, c1, Some(dave.key(now)))
+        .verify_and_apply(&p1, &s1, c1, Some(dave.key().with_first_seen(now)))
         .expect("carol signs through B");
     scope
-        .verify_and_apply(&p2, &s2, c2, Some(carol.key(now)))
+        .verify_and_apply(&p2, &s2, c2, Some(carol.key().with_first_seen(now)))
         .expect("alice then introduces carol");
     scope
         .finalize_with_software(&alice.signer(), now, "cyphr.me")

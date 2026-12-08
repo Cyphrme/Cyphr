@@ -89,8 +89,7 @@ fn a_bundle_names_every_golden_commit() {
 /// commits carry a SHA-256 and a SHA-384 root; the bundle must name each.
 #[tokio::test]
 async fn a_bundle_names_a_commit_in_each_algorithm_of_a_two_hash_principal() {
-    let path = golden_dir().join("../keys/pool.toml");
-    let pool = test_fixtures::Pool::load(&path).expect("pool.toml");
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let diana = pool.get("diana_es384").expect("diana");
     let mut p = Principal::implicit(g.key().expect("key"))

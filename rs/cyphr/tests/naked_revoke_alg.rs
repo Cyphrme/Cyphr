@@ -13,12 +13,7 @@ use cyphr::revoke::{RevokeFailure, verify_naked_revoke};
 use serde_json::{Value, json};
 
 fn pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("pool")
+    test_fixtures::Pool::load_default()
 }
 
 /// A naked revoke of `golden` signed by it; `alg` is the `pay.alg` it

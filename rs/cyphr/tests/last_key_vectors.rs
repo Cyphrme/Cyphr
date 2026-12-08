@@ -25,7 +25,7 @@ fn tests_dir() -> PathBuf {
 }
 
 fn pool() -> Pool {
-    Pool::load(&tests_dir().join("keys").join("pool.toml")).expect("pool")
+    Pool::load_default()
 }
 
 fn vector(name: &str) -> Value {

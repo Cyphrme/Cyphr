@@ -14,19 +14,12 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::commit_root::{CommitTrees, MaltHasher, hash_alg_to_u64};
 use cyphr::proof::{Anchor, Cause, Certificate, Claim, ProofError, Root, verify};
 use cyphr::replay::WireBundle;
-use cyphr::signer::SoftwareSigner;
 use cyphr::{HashAlg, Key, Principal};
 use serde_json::{Value, json};
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
 
 fn kp(alg: coz::Alg) -> Kp {
     let k = alg.generate_keypair();
@@ -39,28 +32,19 @@ fn kp(alg: coz::Alg) -> Kp {
     }
 }
 
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn signer(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
 fn at(k: usize) -> i64 {
     T + 10 * k as i64
 }
 
 /// One commit by `by`: `typ` (`create`/`delete`/`replace`) of `id`.
 async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
-    let b64 = |t: &coz::Thumbprint| Base64UrlUnpadded::encode_string(t.as_bytes());
-    let mut pay = json!({"alg": by.alg, "id": b64(&id.tmb), "now": now,
-                         "tmb": b64(&by.tmb), "typ": format!("{AUTHORITY}/cyphr/key/{typ}")});
+    let mut pay = json!({"alg": by.alg, "id": id.tmb.to_b64(), "now": now,
+                         "tmb": by.tmb.to_b64(), "typ": format!("{AUTHORITY}/cyphr/key/{typ}")});
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
     let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
-    let sidecar = (typ != "delete").then(|| key_of(id));
+    let sidecar = (typ != "delete").then(|| id.key());
     let mut scope = p.begin_commit();
     scope
         .verify_and_apply(&v, &sig, czd, sidecar)
@@ -68,7 +52,7 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
     // A replace retires its signer, so the key it introduced closes the commit.
     let closer = if typ == "replace" { id } else { by };
     scope
-        .finalize_with_software(&signer(closer), now + 1, AUTHORITY)
+        .finalize_with_software(&closer.signer(), now + 1, AUTHORITY)
         .await
         .expect("commit");
 }
@@ -102,14 +86,14 @@ async fn data_commit(p: &mut Principal, by: &Kp, now: i64) {
         .verify_and_apply(&v, &sig, czd, None)
         .expect("ds/create");
     scope
-        .finalize_with_software(&signer(by), now + 1, AUTHORITY)
+        .finalize_with_software(&by.signer(), now + 1, AUTHORITY)
         .await
         .expect("commit");
 }
 
 async fn genesis(owner: &Kp) -> Principal {
-    let mut p = Principal::implicit(key_of(owner)).await.expect("open");
-    p.commit_genesis(&signer(owner), &[], T, AUTHORITY)
+    let mut p = Principal::implicit(owner.key()).await.expect("open");
+    p.commit_genesis(&owner.signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis commit");
     p
@@ -128,7 +112,7 @@ async fn commit_nonce(p: &mut Principal, by: &Kp, seed: u8, now: i64) {
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&v, &sig, czd, None).expect("nonce");
     scope
-        .finalize_with_software(&signer(by), now + 1, AUTHORITY)
+        .finalize_with_software(&by.signer(), now + 1, AUTHORITY)
         .await
         .expect("commit");
 }
@@ -250,21 +234,6 @@ struct Embedded {
     eve: Kp,
 }
 
-fn pool_kp(name: &str) -> Kp {
-    let pool = test_fixtures::Pool::load(
-        &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml"),
-    )
-    .expect("pool");
-    let k = pool.get(name).expect("key in pool");
-    let d = |s: &str| Base64UrlUnpadded::decode_vec(s).expect("b64");
-    Kp {
-        alg: k.alg.clone(),
-        pubb: d(&k.pub_key),
-        prv: d(k.prv.as_ref().expect("prv")),
-        tmb: k.compute_tmb().expect("tmb"),
-    }
-}
-
 /// One commit on `p` of the single coz `typ` of `id`, signed and finalized
 /// by `by`, with `side` as the sidecar key.
 async fn commit_as(
@@ -285,7 +254,7 @@ async fn commit_as(
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&v, &sig, czd, side)?;
     scope
-        .finalize_with_software(&signer(by), now, AUTHORITY)
+        .finalize_with_software(&by.signer(), now, AUTHORITY)
         .await
         .map(|_| ())
 }
@@ -298,9 +267,9 @@ async fn embedded() -> Embedded {
             self.0.take()
         }
     }
-    let (alice, bob, eve) = (pool_kp("alice"), pool_kp("bob"), pool_kp("eve_ed25519"));
-    let mut b = Principal::implicit(key_of(&bob)).await.expect("B");
-    b.commit_genesis(&signer(&bob), &[key_of(&eve)], T, AUTHORITY)
+    let (alice, bob, eve) = (Kp::pool("alice"), Kp::pool("bob"), Kp::pool("eve_ed25519"));
+    let mut b = Principal::implicit(bob.key()).await.expect("B");
+    b.commit_genesis(&bob.signer(), &[eve.key()], T, AUTHORITY)
         .await
         .expect("B genesis");
     let mut a = genesis(&alice).await;
@@ -314,28 +283,31 @@ async fn embedded() -> Embedded {
     Embedded { a, alice, eve }
 }
 
-fn b64(k: &Kp) -> String {
-    Base64UrlUnpadded::encode_string(k.tmb.as_bytes())
-}
-
 /// Case 2 (one variant): the embedded chain of the red pin above; the
 /// stitch at commit 2 has `PR_1 = {SHA-256}` and a SHA-512 arrow.
 async fn case_two() -> Principal {
     let Embedded { mut a, alice, eve } = embedded().await;
-    let diana = pool_kp("diana_es384");
+    let diana = Kp::pool("diana_es384");
     commit_as(
         &mut a,
         &eve,
         "key/create",
-        &b64(&diana),
-        Some(key_of(&diana)),
+        &diana.tmb.to_b64(),
+        Some(diana.key()),
         T + 3,
     )
     .await
     .expect("eve creates the ES384 key");
-    commit_as(&mut a, &diana, "key/delete", &b64(&alice), None, T + 4)
-        .await
-        .expect("the ES384 key retires alice");
+    commit_as(
+        &mut a,
+        &diana,
+        "key/delete",
+        &alice.tmb.to_b64(),
+        None,
+        T + 4,
+    )
+    .await
+    .expect("the ES384 key retires alice");
     a
 }
 
@@ -344,13 +316,13 @@ async fn case_two() -> Principal {
 /// commit 3, `PR_2 = {SHA-256, SHA-384}`), which retires both: tip SHA-512.
 async fn case_three() -> Principal {
     let Embedded { mut a, alice, eve } = embedded().await;
-    let (diana, fresh) = (pool_kp("diana_es384"), kp(coz::Alg::Ed25519));
+    let (diana, fresh) = (Kp::pool("diana_es384"), kp(coz::Alg::Ed25519));
     commit_as(
         &mut a,
         &alice,
         "key/create",
-        &b64(&diana),
-        Some(key_of(&diana)),
+        &diana.tmb.to_b64(),
+        Some(diana.key()),
         T + 2,
     )
     .await
@@ -359,18 +331,32 @@ async fn case_three() -> Principal {
         &mut a,
         &eve,
         "key/create",
-        &b64(&fresh),
-        Some(key_of(&fresh)),
+        &fresh.tmb.to_b64(),
+        Some(fresh.key()),
         T + 3,
     )
     .await
     .expect("eve adds an Ed25519 key");
-    commit_as(&mut a, &fresh, "key/delete", &b64(&alice), None, T + 4)
-        .await
-        .expect("retire ES256");
-    commit_as(&mut a, &fresh, "key/delete", &b64(&diana), None, T + 5)
-        .await
-        .expect("retire ES384");
+    commit_as(
+        &mut a,
+        &fresh,
+        "key/delete",
+        &alice.tmb.to_b64(),
+        None,
+        T + 4,
+    )
+    .await
+    .expect("retire ES256");
+    commit_as(
+        &mut a,
+        &fresh,
+        "key/delete",
+        &diana.tmb.to_b64(),
+        None,
+        T + 5,
+    )
+    .await
+    .expect("retire ES384");
     a
 }
 
@@ -411,8 +397,8 @@ async fn multi_coz(grouped: bool) -> Principal {
     };
     if grouped {
         let group = vec![
-            verified(&scope, "key/create", tmb(&b), Some(key_of(&b))),
-            verified(&scope, "key/create", tmb(&c), Some(key_of(&c))),
+            verified(&scope, "key/create", tmb(&b), Some(b.key())),
+            verified(&scope, "key/create", tmb(&c), Some(c.key())),
         ];
         scope
             .apply_tx(group)
@@ -425,7 +411,7 @@ async fn multi_coz(grouped: bool) -> Principal {
             .apply(nonce)
             .expect("a second transaction, of another typ");
     } else {
-        let key = verified(&scope, "key/create", tmb(&b), Some(key_of(&b)));
+        let key = verified(&scope, "key/create", tmb(&b), Some(b.key()));
         scope.apply(key).expect("key/create");
         let nonce = format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&[9; 32]));
         let nonce = verified(&scope, "nonce/create", nonce, None);
@@ -434,7 +420,7 @@ async fn multi_coz(grouped: bool) -> Principal {
             .expect("a second transaction, of another typ");
     }
     scope
-        .finalize_with_software(&signer(&a), at(1) + 1, AUTHORITY)
+        .finalize_with_software(&a.signer(), at(1) + 1, AUTHORITY)
         .await
         .expect("commit");
     commit_key(&mut p, &b, "delete", &a, at(2)).await;
@@ -530,7 +516,7 @@ async fn commit_nonce_id(p: &mut Principal, by: &Kp, id: &str, now: i64) {
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&v, &sig, czd, None).expect("nonce");
     scope
-        .finalize_with_software(&signer(by), now + 1, AUTHORITY)
+        .finalize_with_software(&by.signer(), now + 1, AUTHORITY)
         .await
         .expect("commit");
 }
@@ -1440,7 +1426,7 @@ async fn a_two_component_arrow_is_not_misread() {
     let mut p = prefix(&a, 2).await;
     let scope = p.begin_commit();
     let r = scope
-        .finalize_with_software(&signer(&a), at(2), AUTHORITY)
+        .finalize_with_software(&a.signer(), at(2), AUTHORITY)
         .await;
     assert!(r.is_err(), "a commit with no mutation was admitted");
 }
@@ -1550,9 +1536,9 @@ async fn a_commit_transaction_of_several_cozies_is_refused_at_admission() {
 #[tokio::test]
 async fn first_and_last_of_the_commit_transaction_coincide_on_every_admitted_commit() {
     let a = kp(coz::Alg::Ed25519);
-    let mut g = Principal::implicit(key_of(&a)).await.expect("open");
+    let mut g = Principal::implicit(a.key()).await.expect("open");
     let cozies = g
-        .commit_genesis(&signer(&a), &[], T, AUTHORITY)
+        .commit_genesis(&a.signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis");
     let tx = &g.commit_at(0).expect("genesis commit").commit_tx().0;
@@ -1604,20 +1590,27 @@ async fn first_and_last_of_the_commit_transaction_coincide_on_every_admitted_com
 #[tokio::test]
 async fn a_stitch_at_an_embedded_signers_commit_still_reaches_old_history() {
     let Embedded { mut a, alice, eve } = embedded().await;
-    let diana = pool_kp("diana_es384");
+    let diana = Kp::pool("diana_es384");
     commit_as(
         &mut a,
         &eve,
         "key/create",
-        &b64(&diana),
-        Some(key_of(&diana)),
+        &diana.tmb.to_b64(),
+        Some(diana.key()),
         T + 3,
     )
     .await
     .expect("eve creates the ES384 key");
-    commit_as(&mut a, &diana, "key/delete", &b64(&alice), None, T + 4)
-        .await
-        .expect("the ES384 key retires alice");
+    commit_as(
+        &mut a,
+        &diana,
+        "key/delete",
+        &alice.tmb.to_b64(),
+        None,
+        T + 4,
+    )
+    .await
+    .expect("the ES384 key retires alice");
     for k in 0..2 {
         let id = format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&[k + 1; 32]));
         commit_as(
@@ -1917,7 +1910,7 @@ fn swap_pre_and_fwd(w: &mut Wire, i: usize, (a, b): (&Kp, &Kp), pre: &[u8], fwd_
 }
 
 async fn swap_chain() -> (Principal, Kp, Kp) {
-    let (a, b) = (pool_kp("eve_ed25519"), pool_kp("bob"));
+    let (a, b) = (Kp::pool("eve_ed25519"), Kp::pool("bob"));
     let mut p = genesis(&a).await;
     commit_key(&mut p, &a, "create", &b, at(1)).await;
     commit_key(&mut p, &b, "delete", &a, at(2)).await;
@@ -1957,7 +1950,7 @@ async fn a_state_root_supplied_as_pre_is_refused() {
 /// Root at the stitch stays a Key Root over two keys), a create of an ES256
 /// key at 2, that key retiring the genesis key, a data commit.
 async fn segment_chain() -> (Principal, Kp, Kp) {
-    let (a, b) = (pool_kp("eve_ed25519"), pool_kp("bob"));
+    let (a, b) = (Kp::pool("eve_ed25519"), Kp::pool("bob"));
     let mut p = genesis(&a).await;
     commit_nonce(&mut p, &a, 1, at(1)).await;
     commit_key(&mut p, &a, "create", &b, at(2)).await;
@@ -2201,13 +2194,13 @@ async fn pr_binds_only_the_matching_variant_of_the_cr_cell() {
 #[tokio::test]
 async fn an_embedded_signer_of_a_family_the_log_lacks_is_admitted() {
     let Embedded { mut a, eve, .. } = embedded().await;
-    let golden = pool_kp("golden");
+    let golden = Kp::pool("golden");
     commit_as(
         &mut a,
         &eve,
         "key/create",
-        &b64(&golden),
-        Some(key_of(&golden)),
+        &golden.tmb.to_b64(),
+        Some(golden.key()),
         T + 3,
     )
     .await

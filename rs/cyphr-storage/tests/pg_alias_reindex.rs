@@ -8,7 +8,6 @@
 
 use std::collections::BTreeMap;
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::StateDigest;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::Genesis;
@@ -16,6 +15,7 @@ use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::{Indexer, IndexerWrite, MemoryIndexer};
 use proptest::prelude::*;
+use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_100_000;
 
@@ -23,46 +23,11 @@ const NOW: i64 = 1_700_100_000;
 /// and Ed25519 so the PG gains SHA-256, SHA-384 and SHA-512 variants.
 const ADDABLE: &[&str] = &["key_a", "alice", "diana_es384", "eve_ed25519"];
 
-struct Kp {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn load_pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("rs dir")
-        .parent()
-        .expect("repo root")
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("pool.toml")
-}
-
-fn kp(pool: &test_fixtures::Pool, name: &str) -> Kp {
-    let pk = pool.get(name).expect("pool key");
-    Kp {
-        alg: pk.alg.clone(),
-        prv: Base64UrlUnpadded::decode_vec(pk.prv.as_ref().expect("private key")).expect("prv b64"),
-        pubb: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
 fn sign(k: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let bytes = serde_json::to_vec(&pay).expect("pay");
     let (sig, cad) = coz::sign_json(&bytes, &k.alg, &k.prv, &k.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (bytes, sig, czd)
-}
-
-fn signer_of(k: &Kp) -> cyphr::signer::SoftwareSigner {
-    cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
 }
 
 /// Commit, on the established `p`, `signer`'s `key/create` of `added`.
@@ -74,10 +39,10 @@ async fn commit_key_create(p: &mut cyphr::Principal, signer: &Kp, added: &Kp, no
     );
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_of(added)))
+        .verify_and_apply(&pay, &sig, czd, Some(added.key()))
         .expect("apply");
     scope
-        .finalize_with_software(&signer_of(signer), now, "cyphr.me")
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -97,9 +62,9 @@ async fn build(
     genesis: &[&str],
     later: &[&str],
 ) -> (cyphr::Principal, Genesis, cyphr::PrincipalGenesis) {
-    let g = kp(pool, "golden");
-    let keys: Vec<cyphr::Key> = std::iter::once(key_of(&g))
-        .chain(genesis.iter().map(|name| key_of(&kp(pool, name))))
+    let g = Kp::of(pool, "golden");
+    let keys: Vec<cyphr::Key> = std::iter::once(g.key())
+        .chain(genesis.iter().map(|name| Kp::of(pool, name).key()))
         .collect();
     let mut p = cyphr::Principal::implicit(keys[0].clone())
         .await
@@ -114,7 +79,7 @@ async fn build(
     .expect("genesis commit");
     let id = test_fixtures::bundle::genesis_id(&blobs).expect("genesis id");
     for (n, name) in later.iter().enumerate() {
-        commit_key_create(&mut p, &g, &kp(pool, name), NOW + 1 + n as i64).await;
+        commit_key_create(&mut p, &g, &Kp::of(pool, name), NOW + 1 + n as i64).await;
     }
     (p, Genesis::Disclosed(keys), id)
 }
@@ -211,7 +176,7 @@ proptest! {
             (Just(v), 1..=n).prop_map(|(v, n)| v[..n].to_vec())
         })
     ) {
-        let pool = load_pool();
+        let pool = test_fixtures::Pool::load_default();
         let rt = tokio::runtime::Runtime::new().expect("runtime");
         rt.block_on(check(
             StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new()),
@@ -225,7 +190,7 @@ proptest! {
 /// registered in `index_meta` and must be re-derived after `clear`.
 #[tokio::test]
 async fn alias_resolution_survives_reindex_on_fjall() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let dir = tempfile::tempdir().expect("tempdir");
     let indexer = FjallIndexer::open(dir.path()).expect("open indexer");
     check(
@@ -245,7 +210,7 @@ async fn alias_resolution_survives_reindex_on_fjall() {
 /// resolve. End to end at the engine seam: yes.
 #[tokio::test]
 async fn alias_explicit_genesis_create_in_commit_zero_resolves_every_pg_variant() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (p, genesis, id) = build(&pool, &["diana_es384", "eve_ed25519"], &[]).await;
     let spellings = pg_spellings(&p);
     assert_eq!(
@@ -283,7 +248,7 @@ async fn alias_explicit_genesis_create_in_commit_zero_resolves_every_pg_variant(
 /// commit's PR or otherwise differs from the previous commit's PR.
 #[tokio::test]
 async fn commit_pre_is_the_previous_commits_pr() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (p, genesis, id) = build(&pool, &["key_a"], &["diana_es384", "bob"]).await;
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     for i in 0..3 {
@@ -367,7 +332,7 @@ impl cyphr_storage::blob::BlobStore for CountingBlobs {
 /// only observable as a blob-read count.
 #[tokio::test]
 async fn established_principal_current_pr_is_refused_without_replay() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (p, genesis, id) = build(&pool, &["key_a"], &["diana_es384", "bob"]).await;
     let gets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let engine = StorageEngine::new(
@@ -424,7 +389,7 @@ async fn established_principal_current_pr_is_refused_without_replay() {
 /// is only observable as a blob-read count.
 #[tokio::test]
 async fn non_pr_digest_of_latest_commit_is_refused_without_replay() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (p, _, id) = build(&pool, &["key_a"], &["bob"]).await;
     let entry = cyphr_storage::export_commits(&p).expect("export").remove(1);
 

@@ -6,26 +6,12 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::signer::SoftwareSigner;
-use cyphr::{Error, Key, Principal};
+use cyphr::{Error, Principal};
 
 const T: i64 = 1_700_000_000;
 
 fn pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(std::path::Path::parent)
-        .expect("repo root")
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("pool.toml")
-}
-
-fn key_of(e: &test_fixtures::PoolKey) -> Key {
-    Key::new(
-        e.alg.clone(),
-        e.compute_tmb().expect("tmb"),
-        Base64UrlUnpadded::decode_vec(&e.pub_key).expect("pub b64"),
-    )
-    .expect("key binds its tmb")
+    test_fixtures::Pool::load_default()
 }
 
 struct Signed {
@@ -59,13 +45,15 @@ async fn reinclusion_of_a_signer_retiring_coz_is_coz_reuse() {
     let pool = pool();
     let golden = pool.get("golden").expect("golden");
     let key_a = pool.get("key_a").expect("key_a");
-    let mut p = Principal::implicit(key_of(golden)).await.expect("genesis");
+    let mut p = Principal::implicit(golden.key().expect("pool key"))
+        .await
+        .expect("genesis");
     test_fixtures::bundle::genesis_bundle(&mut p, golden, &[], T)
         .await
         .expect("genesis commit");
 
     let replace = sign(golden, "cyphr.me/cyphr/key/replace", key_a);
-    let sidecar = key_of(key_a).with_first_seen(T);
+    let sidecar = key_a.key().expect("pool key").with_first_seen(T);
     let mut scope = p.begin_commit();
     scope
         .verify_and_apply(
@@ -107,7 +95,7 @@ async fn reinclusion_of_a_signer_retiring_coz_is_coz_reuse() {
             &replace.pay,
             &replace.sig,
             replace.czd.clone(),
-            Some(key_of(key_a).with_first_seen(T)),
+            Some(key_a.key().expect("pool key").with_first_seen(T)),
         )
         .await
         .expect_err("re-inclusion must be refused");

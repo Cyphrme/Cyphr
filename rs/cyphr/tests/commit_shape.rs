@@ -11,21 +11,13 @@
 
 use std::path::{Path, PathBuf};
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::{WireBundle, WireError};
-use cyphr::signer::SoftwareSigner;
-use cyphr::{Error, Key, Principal};
+use cyphr::{Error, Principal};
 use serde_json::{Value, json};
+use test_fixtures::kit::{Kp, b64};
 
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
 
 fn kp() -> Kp {
     let k = coz::Alg::ES256.generate_keypair();
@@ -38,18 +30,6 @@ fn kp() -> Kp {
     }
 }
 
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn signer(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
-fn b64(b: &[u8]) -> String {
-    Base64UrlUnpadded::encode_string(b)
-}
-
 /// `by` signs `typ` (`create` or `delete`) of `id` into the open commit.
 fn stage_key(scope: &mut cyphr::CommitScope<'_>, by: &Kp, typ: &str, id: &Kp, now: i64) {
     let mut pay = json!({"alg": by.alg, "id": b64(id.tmb.as_bytes()), "now": now,
@@ -58,7 +38,7 @@ fn stage_key(scope: &mut cyphr::CommitScope<'_>, by: &Kp, typ: &str, id: &Kp, no
     let v = serde_json::to_vec(&pay).expect("pay");
     let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
-    let new_key = (typ == "create").then(|| key_of(id));
+    let new_key = (typ == "create").then(|| id.key());
     scope
         .verify_and_apply(&v, &sig, czd, new_key)
         .expect("stage");
@@ -69,23 +49,21 @@ fn stage_key(scope: &mut cyphr::CommitScope<'_>, by: &Kp, typ: &str, id: &Kp, no
 /// different `typ`).
 async fn honest_bundles() -> Vec<WireBundle> {
     let (alice, bob, carol) = (kp(), kp(), kp());
-    let mut p = Principal::implicit(key_of(&alice))
-        .await
-        .expect("principal");
-    p.commit_genesis(&signer(&alice), &[], T, AUTHORITY)
+    let mut p = Principal::implicit(alice.key()).await.expect("principal");
+    p.commit_genesis(&alice.signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis");
     let mut scope = p.begin_commit();
     stage_key(&mut scope, &alice, "create", &bob, T + 10);
     scope
-        .finalize_with_software(&signer(&alice), T + 11, AUTHORITY)
+        .finalize_with_software(&alice.signer(), T + 11, AUTHORITY)
         .await
         .expect("commit 1");
     let mut scope = p.begin_commit();
     stage_key(&mut scope, &alice, "create", &carol, T + 20);
     stage_key(&mut scope, &alice, "delete", &bob, T + 21);
     scope
-        .finalize_with_software(&signer(&alice), T + 22, AUTHORITY)
+        .finalize_with_software(&alice.signer(), T + 22, AUTHORITY)
         .await
         .expect("commit 2");
     (0..p.commit_count())

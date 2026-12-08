@@ -62,7 +62,7 @@ const AUTHORITY: &str = "cyphr.me";
 /// one knows nothing of the core and polls `!Send` futures, so passing here
 /// shows the seam needs no particular runtime. Over in-memory storage every
 /// core future completes without suspending.
-fn block_on<F: Future>(fut: F) -> F::Output {
+fn poll_with_noop_waker<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);
     let mut cx = Context::from_waker(std::task::Waker::noop());
     loop {
@@ -73,12 +73,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
 }
 
 fn pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(std::path::Path::parent)
-        .expect("repo root above rs/cyphr")
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("load pool.toml")
+    test_fixtures::Pool::load_default()
 }
 
 fn domain_key(pk: &test_fixtures::PoolKey) -> Key {
@@ -257,7 +252,7 @@ impl Signer for FaultySigner {
 fn sign_pay_via<S: Signer>(signer: &S, pay: &serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let pay_vec = serde_json::to_vec(pay).expect("pay json");
     let cad = coz::canonical_hash_for_alg(&pay_vec, signer.alg(), None).expect("cad");
-    let sig = block_on(signer.sign(&cad)).expect("good signer signs");
+    let sig = poll_with_noop_waker(signer.sign(&cad)).expect("good signer signs");
     let czd = coz::czd_for_alg(&cad, &sig, signer.alg()).expect("czd");
     (pay_vec, sig, czd)
 }
@@ -296,7 +291,7 @@ fn finalize<'a, S: Signer>(
     scope: cyphr::CommitScope<'a>,
     signer: &S,
 ) -> cyphr::error::Result<&'a cyphr::Commit> {
-    block_on(scope.finalize_with_signer(signer, NOW + 1, AUTHORITY))
+    poll_with_noop_waker(scope.finalize_with_signer(signer, NOW + 1, AUTHORITY))
 }
 
 // ============================================================================
@@ -659,7 +654,7 @@ proptest! {
         flip in any::<usize>(),
         use_flip in any::<bool>(),
     ) {
-        block_on(async move {
+        poll_with_noop_waker(async move {
         let name = ["golden", "diana_es384", "eve_ed25519"][name_idx];
         let fault = if use_flip { Fault::BitFlip(flip) } else { Fault::Bytes(bytes) };
         let e = faulty_finalize_err(&pool(), name, fault).await;
@@ -843,10 +838,11 @@ async fn revoked_signer_is_key_revoked() {
             pool.get("bob").expect("bob"),
             NOW + 10,
         );
-        let err = match block_on(scope.finalize_with_signer(&revoked, NOW + 11, AUTHORITY)) {
-            Ok(_) => panic!("{what}: revoked key closed a commit"),
-            Err(e) => e,
-        };
+        let err =
+            match poll_with_noop_waker(scope.finalize_with_signer(&revoked, NOW + 11, AUTHORITY)) {
+                Ok(_) => panic!("{what}: revoked key closed a commit"),
+                Err(e) => e,
+            };
         assert!(
             matches!(err, Error::KeyRevoked),
             "{what}: expected KeyRevoked, got {err:?}"

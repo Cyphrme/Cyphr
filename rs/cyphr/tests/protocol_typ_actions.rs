@@ -41,19 +41,21 @@ fn k() -> K {
     K { kp, tmb }
 }
 
-fn key_of(k: &K) -> Key {
-    Key::new(
-        k.kp.alg.name().to_string(),
-        k.tmb.clone(),
-        k.kp.pub_bytes.clone(),
-    )
-    .expect("key binds its tmb")
+impl K {
+    fn key(&self) -> Key {
+        Key::new(
+            self.kp.alg.name().to_string(),
+            self.tmb.clone(),
+            self.kp.pub_bytes.clone(),
+        )
+        .expect("key binds its tmb")
+    }
 }
 
 /// A principal whose genesis, signed by a fresh key, is committed.
 async fn principal() -> (Principal, K) {
     let g = k();
-    let mut p = Principal::implicit(key_of(&g)).await.expect("implicit");
+    let mut p = Principal::implicit(g.key()).await.expect("implicit");
     let signer = SoftwareSigner::new(g.kp.alg.name(), &g.kp.prv_bytes, &g.kp.pub_bytes, &g.tmb);
     p.commit_genesis(&signer, &[], T, "cyphr.me")
         .await
