@@ -44,6 +44,7 @@ use axum::http::{Request, StatusCode};
 use cyphr_server::config::{AdmissionConfig, ServerConfig};
 use cyphr_server::{AppState, build_app_router};
 use http_body_util::BodyExt;
+use test_fixtures::kit::Kp;
 use tower::ServiceExt;
 
 // ========================================================================
@@ -456,12 +457,9 @@ fn login_body(
     challenge: Option<&str>,
     now: i64,
 ) -> String {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-
     let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("signer prv b64");
-    let pub_key = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub b64");
+    let prv = Kp::from_pool_key(signer).prv().to_vec();
+    let pub_key = Kp::from_pool_key(signer).pubb;
     let tmb = signer.compute_tmb().expect("signer tmb");
 
     let mut pay = coz::Pay::new();

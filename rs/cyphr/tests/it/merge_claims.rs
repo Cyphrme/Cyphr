@@ -4,44 +4,29 @@
 //! and tests a merge only against its own source's PRs.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Key, MergeStatus, Principal, merge_status};
 use serde_json::{Value, json};
+use test_fixtures::kit::Kp;
 
 const MERGE_TYP: &str = "cyphr.me/cyphr/principal/merge";
 const ACK_TYP: &str = "cyphr.me/cyphr/principal/merge-ack";
 const T: i64 = 1_700_000_000;
 
 struct Peer {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
+    kp: Kp,
     principal: Principal,
 }
 
 impl Peer {
     async fn new() -> Self {
-        let k = coz::Alg::Ed25519.generate_keypair();
-        let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-        let key = Key::new(k.alg.name().to_string(), tmb.clone(), k.pub_bytes.clone())
-            .expect("key binds its tmb");
-        let mut peer = Self {
-            alg: k.alg.name().to_string(),
-            pubb: k.pub_bytes,
-            prv: k.prv_bytes,
-            tmb,
-            principal: Principal::implicit(key).await.expect("implicit"),
-        };
+        let kp = Kp::generate();
+        let principal = Principal::implicit(kp.key()).await.expect("implicit");
+        let mut peer = Self { kp, principal };
         peer.principal
-            .commit_genesis(&peer.software(), &[], T, "cyphr.me")
+            .commit_genesis(&peer.kp.signer(), &[], T, "cyphr.me")
             .await
             .expect("genesis commit");
         peer
-    }
-
-    fn software(&self) -> SoftwareSigner {
-        SoftwareSigner::new(&self.alg, &self.prv, &self.pubb, &self.tmb)
     }
 
     fn pr(&self) -> String {
@@ -53,9 +38,10 @@ impl Peer {
         let mut pay = pay;
         pay.as_object_mut().expect("pay object").sort_keys();
         let bytes = serde_json::to_vec(&pay).expect("serialize pay");
-        let (sig, cad) = coz::sign_json(&bytes, &self.alg, &self.prv, &self.pubb).expect("sign");
-        let czd = coz::czd_for_alg(&cad, &sig, &self.alg).expect("czd");
-        let signer = self.software();
+        let (sig, cad) =
+            coz::sign_json(&bytes, &self.kp.alg, &self.kp.prv, &self.kp.pubb).expect("sign");
+        let czd = coz::czd_for_alg(&cad, &sig, &self.kp.alg).expect("czd");
+        let signer = self.kp.signer();
         let mut scope = self.principal.begin_commit();
         scope.verify_and_apply(&bytes, &sig, czd, sidecar)?;
         scope
@@ -65,16 +51,16 @@ impl Peer {
     }
 
     fn merge_shaped(&self, typ: &str, from: &[String], to_pr: &str, now: i64) -> Value {
-        json!({"alg": self.alg, "merge_from": from, "merge_to_pr": to_pr, "now": now,
-               "tmb": Base64UrlUnpadded::encode_string(self.tmb.as_bytes()), "typ": typ})
+        json!({"alg": self.kp.alg, "merge_from": from, "merge_to_pr": to_pr, "now": now,
+               "tmb": Base64UrlUnpadded::encode_string(self.kp.tmb.as_bytes()), "typ": typ})
     }
 
     /// An ordinary commit, so the peer holds one more PR than before.
     async fn advance(&mut self, now: i64) {
         let k = coz::Alg::Ed25519.generate_keypair();
         let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-        let pay = json!({"alg": self.alg, "id": Base64UrlUnpadded::encode_string(tmb.as_bytes()),
-            "now": now, "tmb": Base64UrlUnpadded::encode_string(self.tmb.as_bytes()),
+        let pay = json!({"alg": self.kp.alg, "id": Base64UrlUnpadded::encode_string(tmb.as_bytes()),
+            "now": now, "tmb": Base64UrlUnpadded::encode_string(self.kp.tmb.as_bytes()),
             "typ": "cyphr.me/cyphr/key/create"});
         let key = Key::new(k.alg.name().to_string(), tmb, k.pub_bytes).expect("key binds its tmb");
         self.commit(pay, Some(key), now)

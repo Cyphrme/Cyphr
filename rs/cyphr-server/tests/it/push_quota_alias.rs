@@ -30,8 +30,7 @@ async fn multi_alg_principal(
         .await
         .expect("genesis");
     let others: Vec<cyphr::Key> = keys[1..].iter().map(Kp::key).collect();
-    let signer =
-        cyphr::signer::SoftwareSigner::new(&keys[0].alg, &keys[0].prv, &keys[0].pubb, &keys[0].tmb);
+    let signer = keys[0].signer();
     let blobs: Vec<Vec<u8>> = p
         .commit_genesis(&signer, &others, NOW + 2, "cyphr.me")
         .await
@@ -62,8 +61,8 @@ fn action_blob(pool: &test_fixtures::Pool, msg: &str) -> Vec<u8> {
     });
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(g.prv.as_ref().expect("prv")).expect("prv");
-    let pubb = Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub");
+    let prv = Kp::from_pool_key(g).prv().to_vec();
+    let pubb = Kp::from_pool_key(g).pubb;
     let (sig, _) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),

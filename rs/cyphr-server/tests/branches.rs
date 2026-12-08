@@ -61,16 +61,7 @@ async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i64) {
         .verify_and_apply(&pay, &sig, czd, Some(new.key()))
         .expect("apply");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(
-                &signer.alg,
-                &signer.prv,
-                &signer.pubb,
-                &signer.tmb,
-            ),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -330,8 +321,8 @@ fn golden_signs(
         obj.sort_keys();
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(g.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(g).prv().to_vec();
+    let pubb = Kp::from_pool_key(g).pubb;
     let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     (pay, sig, czd)

@@ -14,7 +14,7 @@ use crate::{GoldenKey, Pool, PoolKey};
 
 /// Path to the committed key pool, `tests/keys/pool.toml` at the repo root.
 #[must_use]
-pub fn pool_path() -> PathBuf {
+fn pool_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml")
 }
 
@@ -122,27 +122,46 @@ impl Kp {
     }
 
     /// A software signer over this key.
-    #[must_use]
-    pub fn signer(&self) -> SoftwareSigner {
-        SoftwareSigner::new(&self.alg, &self.prv, &self.pubb, &self.tmb)
-    }
-
-    /// The implicit-genesis principal this key roots: its id is the
-    /// thumbprint, labelled by the hash that produced it (the digest width
-    /// names the algorithm).
     ///
     /// # Panics
     ///
-    /// If the thumbprint width is not a SHA-2 digest width.
+    /// If the key is public-only: a signer whose every signature fails
+    /// would let a test that expects a refusal pass for the wrong reason.
+    #[must_use]
+    pub fn signer(&self) -> SoftwareSigner {
+        SoftwareSigner::new(&self.alg, self.prv(), &self.pubb, &self.tmb)
+    }
+
+    /// The raw private half.
+    ///
+    /// # Panics
+    ///
+    /// If the key is public-only, naming it by thumbprint.
+    #[must_use]
+    pub fn prv(&self) -> &[u8] {
+        assert!(
+            !self.prv.is_empty(),
+            "key {} ({}) is public-only: it has no private half to sign with",
+            self.tmb.to_b64(),
+            self.alg
+        );
+        &self.prv
+    }
+
+    /// The implicit-genesis principal this key roots: its id is the
+    /// thumbprint, labelled by the key algorithm's hash.
+    ///
+    /// # Panics
+    ///
+    /// If `alg` is not a coz algorithm or the label does not parse.
     #[must_use]
     pub fn pg(&self) -> cyphr::PrincipalGenesis {
-        format!(
-            "SHA-{}:{}",
-            self.tmb.as_bytes().len() * 8,
-            self.tmb.to_b64()
-        )
-        .parse()
-        .expect("labelled genesis id")
+        let hash = coz::Alg::from_str(&self.alg)
+            .unwrap_or_else(|| panic!("unknown algorithm {}", self.alg))
+            .hash_alg();
+        format!("{hash}:{}", self.tmb.to_b64())
+            .parse()
+            .expect("labelled genesis id")
     }
 }
 
@@ -159,7 +178,7 @@ pub fn pop_over(signer: &Kp, id: &str, now: i64) -> Value {
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
     json!({
         "pay": serde_json::from_slice::<Value>(&pay).expect("pay json"),
         "sig": b64(&sig),

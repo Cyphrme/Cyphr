@@ -19,7 +19,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
-use test_fixtures::kit::golden_key_json;
+use test_fixtures::kit::{Kp, golden_key_json};
 use tower::ServiceExt;
 
 /// A push body: `principal_id` and `bundle` in the wire form (SPEC 4.6.2).
@@ -165,9 +165,8 @@ fn login_body(
     now: i64,
 ) -> String {
     let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("signer prv b64");
-    let pub_key = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub b64");
+    let prv = Kp::from_pool_key(signer).prv().to_vec();
+    let pub_key = Kp::from_pool_key(signer).pubb;
     let tmb = signer.compute_tmb().expect("signer tmb");
 
     let mut pay = coz::Pay::new();
@@ -316,10 +315,8 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
     });
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
-    let signer_prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("valid signer prv base64");
-    let signer_pub =
-        Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("valid signer pub base64");
+    let signer_prv = Kp::from_pool_key(signer).prv().to_vec();
+    let signer_pub = Kp::from_pool_key(signer).pubb;
     let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, &signer_prv, &signer_pub)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
@@ -332,9 +329,8 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
     // The revoked key signs nothing after its revoke: `golden`, still active,
     // closes the commit.
     let closer = pool.get("golden").expect("golden key in pool");
-    let closer_prv = Base64UrlUnpadded::decode_vec(closer.prv.as_ref().expect("closer prv"))
-        .expect("valid closer prv base64");
-    let closer_pub = Base64UrlUnpadded::decode_vec(&closer.pub_key).expect("valid closer pub");
+    let closer_prv = Kp::from_pool_key(closer).prv().to_vec();
+    let closer_pub = Kp::from_pool_key(closer).pubb;
     let closer_tmb = coz::Thumbprint::from_bytes(
         Base64UrlUnpadded::decode_vec(&closer.compute_tmb_b64().expect("closer tmb"))
             .expect("valid closer tmb base64"),
@@ -998,9 +994,8 @@ async fn create_key_push(
         "typ": "cyphr.me/cyphr/key/create",
     }))
     .expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("signer prv b64");
-    let pub_key = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub b64");
+    let prv = Kp::from_pool_key(signer).prv().to_vec();
+    let pub_key = Kp::from_pool_key(signer).pubb;
     let (sig, cad) = coz::sign_json(&pay, &signer.alg, &prv, &pub_key).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = principal.begin_commit();
@@ -1249,8 +1244,8 @@ fn login_body_typ(
     now: i64,
 ) -> String {
     let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv")).unwrap();
-    let pub_key = Base64UrlUnpadded::decode_vec(&signer.pub_key).unwrap();
+    let prv = Kp::from_pool_key(signer).prv().to_vec();
+    let pub_key = Kp::from_pool_key(signer).pubb;
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());

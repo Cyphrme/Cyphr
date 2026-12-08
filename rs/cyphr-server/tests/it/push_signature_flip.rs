@@ -5,6 +5,7 @@
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_500_000;
 
@@ -27,8 +28,8 @@ fn action_blob(pool: &test_fixtures::Pool) -> Vec<u8> {
     });
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(g.prv.as_ref().expect("prv")).expect("prv");
-    let pubb = Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub");
+    let prv = Kp::from_pool_key(g).prv().to_vec();
+    let pubb = Kp::from_pool_key(g).pubb;
     let (sig, _) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),

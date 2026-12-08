@@ -20,6 +20,7 @@ use cyphr_storage::engine::{
     genesis_principal_id,
 };
 use cyphr_storage::index::{Indexer, MemoryIndexer};
+use test_fixtures::kit::Kp;
 
 use crate::common::EngineJson as _;
 
@@ -1071,7 +1072,7 @@ fn signer(name: &str) -> Signer {
         )
         .expect("key binds its tmb"),
         alg: pk.alg.clone(),
-        prv: decode(pk.prv.as_deref().expect("prv")),
+        prv: Kp::from_pool_key(pk).prv().to_vec(),
         pub_key,
     }
 }

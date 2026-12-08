@@ -37,6 +37,7 @@ use cyphr_storage::index::{
     IndexerWrite, MemoryIndexer, PrincipalSummary, TipState,
 };
 use proptest::prelude::*;
+use test_fixtures::kit::Kp;
 
 const MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v2";
 
@@ -1361,19 +1362,12 @@ mod replay {
     use cyphr_storage::blob::{Blake3Hash, BlobStore, BlobStoreError, MemoryBlobStore};
     use cyphr_storage::engine::{EngineError, IngestResult, StorageEngine, genesis_principal_id};
     use cyphr_storage::index::{Indexer, IndexerWrite, MemoryIndexer};
+    use test_fixtures::kit::Kp;
 
     pub const T: i64 = 1_700_000_000;
 
     pub fn pool() -> test_fixtures::Pool {
         test_fixtures::Pool::load_default()
-    }
-    pub fn dk(pk: &test_fixtures::PoolKey) -> cyphr::Key {
-        cyphr::Key::new(
-            pk.alg.clone(),
-            pk.compute_tmb().unwrap(),
-            Base64UrlUnpadded::decode_vec(&pk.pub_key).unwrap(),
-        )
-        .unwrap()
     }
     pub fn kj(pk: &test_fixtures::PoolKey) -> serde_json::Value {
         serde_json::json!({"alg": pk.alg, "pub": pk.pub_key, "tmb": pk.compute_tmb_b64().unwrap()})
@@ -1384,8 +1378,8 @@ mod replay {
     ) -> (Vec<u8>, Vec<u8>, coz::Czd) {
         pay.as_object_mut().unwrap().sort_keys();
         let pb = serde_json::to_vec(&pay).unwrap();
-        let prv = Base64UrlUnpadded::decode_vec(pk.prv.as_ref().unwrap()).unwrap();
-        let pubk = Base64UrlUnpadded::decode_vec(&pk.pub_key).unwrap();
+        let prv = Kp::from_pool_key(pk).prv().to_vec();
+        let pubk = Kp::from_pool_key(pk).pubb;
         let (sig, cad) = coz::sign_json(&pb, &pk.alg, &prv, &pubk).unwrap();
         let czd = coz::czd_for_alg(&cad, &sig, &pk.alg).unwrap();
         (pb, sig, czd)
@@ -1398,14 +1392,6 @@ mod replay {
             o.insert("key".into(), k);
         }
         serde_json::to_vec(&o).unwrap()
-    }
-    pub fn signer(pk: &test_fixtures::PoolKey) -> cyphr::signer::SoftwareSigner {
-        cyphr::signer::SoftwareSigner::new(
-            &pk.alg,
-            &Base64UrlUnpadded::decode_vec(pk.prv.as_ref().unwrap()).unwrap(),
-            &Base64UrlUnpadded::decode_vec(&pk.pub_key).unwrap(),
-            &pk.compute_tmb().unwrap(),
-        )
     }
     /// The commit/create blob of `c`.
     pub fn cc_blob(c: &cyphr::commit::Commit) -> Vec<u8> {
@@ -1447,8 +1433,10 @@ mod replay {
         e: &StorageEngine<B, I>,
         pk: &test_fixtures::PoolKey,
     ) -> (cyphr::PrincipalGenesis, cyphr::Principal) {
-        let id = genesis_principal_id(&Genesis::Implicit(dk(pk))).unwrap();
-        let mut client = cyphr::Principal::implicit(dk(pk)).await.unwrap();
+        let id = genesis_principal_id(&Genesis::Implicit(Kp::from_pool_key(pk).key())).unwrap();
+        let mut client = cyphr::Principal::implicit(Kp::from_pool_key(pk).key())
+            .await
+            .unwrap();
         let blobs = test_fixtures::bundle::genesis_bundle(&mut client, pk, &[], T)
             .await
             .unwrap();
@@ -1473,9 +1461,10 @@ mod replay {
         );
         let kc = blob(&pb, &sig, Some(kj(alice)));
         let mut s = client.begin_commit();
-        s.verify_and_apply(&pb, &sig, czd, Some(dk(alice))).unwrap();
+        s.verify_and_apply(&pb, &sig, czd, Some(Kp::from_pool_key(alice).key()))
+            .unwrap();
         let c = s
-            .finalize_with_software(&signer(bob), T + 2, "cyphr.me")
+            .finalize_with_software(&Kp::from_pool_key(bob).signer(), T + 2, "cyphr.me")
             .await
             .unwrap();
         let cc = cc_blob(c);
@@ -1525,20 +1514,30 @@ mod replay {
         );
         let vkc = blob(&vpb, &vsig, Some(kj(golden)));
         let mut vs = vclient.begin_commit();
-        vs.verify_and_apply(&vpb, &vsig, vczd.clone(), Some(dk(golden)))
-            .unwrap();
+        vs.verify_and_apply(
+            &vpb,
+            &vsig,
+            vczd.clone(),
+            Some(Kp::from_pool_key(golden).key()),
+        )
+        .unwrap();
         let vc = vs
-            .finalize_with_software(&signer(alice), T + 11, "cyphr.me")
+            .finalize_with_software(&Kp::from_pool_key(alice).signer(), T + 11, "cyphr.me")
             .await
             .unwrap();
         let vcc = cc_blob(vc);
 
         let (aid, mut aclient) = attacker_with_victim_key(e).await;
         let mut s = aclient.begin_commit();
-        s.verify_and_apply(&vpb, &vsig, vczd.clone(), Some(dk(golden)))
-            .unwrap();
+        s.verify_and_apply(
+            &vpb,
+            &vsig,
+            vczd.clone(),
+            Some(Kp::from_pool_key(golden).key()),
+        )
+        .unwrap();
         let c = s
-            .finalize_with_software(&signer(bob), T + 12, "cyphr.me")
+            .finalize_with_software(&Kp::from_pool_key(bob).signer(), T + 12, "cyphr.me")
             .await
             .unwrap();
         push(e, &aid, &[vkc.clone(), cc_blob(c)])
@@ -1597,10 +1596,10 @@ mod replay {
             .await
             .unwrap();
         let mut vs = vclient.begin_commit();
-        vs.verify_and_apply(&vkpb, &vksig, vkczd, Some(dk(golden)))
+        vs.verify_and_apply(&vkpb, &vksig, vkczd, Some(Kp::from_pool_key(golden).key()))
             .unwrap();
         let vc = vs
-            .finalize_with_software(&signer(alice), T + 22, "cyphr.me")
+            .finalize_with_software(&Kp::from_pool_key(alice).signer(), T + 22, "cyphr.me")
             .await
             .unwrap();
         let vbundle = vec![act, vkc, cc_blob(vc)];
@@ -1618,10 +1617,10 @@ mod replay {
             .await
             .unwrap();
         let mut s = aclient.begin_commit();
-        s.verify_and_apply(&kpb, &ksig, kczd, Some(dk(golden)))
+        s.verify_and_apply(&kpb, &ksig, kczd, Some(Kp::from_pool_key(golden).key()))
             .unwrap();
         let c = s
-            .finalize_with_software(&signer(bob), T + 24, "cyphr.me")
+            .finalize_with_software(&Kp::from_pool_key(bob).signer(), T + 24, "cyphr.me")
             .await
             .unwrap();
         let abundle = vec![act_a, kc, cc_blob(c)];
@@ -2061,20 +2060,25 @@ async fn replayed_key_create_sidecar_cannot_split_the_czd() {
     sidecar["now"] = 1.into();
     let evil = blob(&xpb, &xsig, Some(sidecar));
     let mut vs = vclient.begin_commit();
-    vs.verify_and_apply(&xpb, &xsig, xczd.clone(), Some(dk(golden)))
-        .unwrap();
+    vs.verify_and_apply(
+        &xpb,
+        &xsig,
+        xczd.clone(),
+        Some(Kp::from_pool_key(golden).key()),
+    )
+    .unwrap();
     let vc = vs
-        .finalize_with_software(&signer(alice), T + 11, "cyphr.me")
+        .finalize_with_software(&Kp::from_pool_key(alice).signer(), T + 11, "cyphr.me")
         .await
         .unwrap();
     let victim = push(&e, &vid, &[honest, cc_blob(vc)]).await.unwrap();
 
     let (aid, mut aclient) = attacker_with_victim_key(&e).await;
     let mut s = aclient.begin_commit();
-    s.verify_and_apply(&xpb, &xsig, xczd, Some(dk(golden)))
+    s.verify_and_apply(&xpb, &xsig, xczd, Some(Kp::from_pool_key(golden).key()))
         .unwrap();
     let c = s
-        .finalize_with_software(&signer(bob), T + 12, "cyphr.me")
+        .finalize_with_software(&Kp::from_pool_key(bob).signer(), T + 12, "cyphr.me")
         .await
         .unwrap();
     let attacker = push(&e, &aid, &[evil, cc_blob(c)]).await.unwrap();
@@ -2122,10 +2126,10 @@ async fn relayed_commit_create_cannot_carry_a_foreign_key() {
     );
     let x = blob(&xpb, &xsig, Some(kj(golden)));
     let mut s = vclient.begin_commit();
-    s.verify_and_apply(&xpb, &xsig, xczd, Some(dk(golden)))
+    s.verify_and_apply(&xpb, &xsig, xczd, Some(Kp::from_pool_key(golden).key()))
         .unwrap();
     let c = s
-        .finalize_with_software(&signer(alice), T + 11, "cyphr.me")
+        .finalize_with_software(&Kp::from_pool_key(alice).signer(), T + 11, "cyphr.me")
         .await
         .unwrap();
     push(&e, &vid, &[x, cc_blob(c)]).await.unwrap();
@@ -2140,7 +2144,7 @@ async fn relayed_commit_create_cannot_carry_a_foreign_key() {
     let mut s = vclient.begin_commit();
     s.verify_and_apply(&dpb, &dsig, dczd, None).unwrap();
     let c = s
-        .finalize_with_software(&signer(alice), T + 21, "cyphr.me")
+        .finalize_with_software(&Kp::from_pool_key(alice).signer(), T + 21, "cyphr.me")
         .await
         .unwrap();
     let mut relayed_cc: serde_json::Value = serde_json::from_slice(&cc_blob(c)).unwrap();

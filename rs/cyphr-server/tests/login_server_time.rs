@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use common::{envelope_payload, post_json, push_body};
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::Kp;
 
 const AUDIENCE: &str = "cyphr.me";
 /// When the principal's genesis commit, holding both keys, is dated.
@@ -41,9 +41,8 @@ fn login_body(
     now: i64,
 ) -> String {
     let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("signer prv b64");
-    let pub_key = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub b64");
+    let prv = Kp::from_pool_key(signer).prv().to_vec();
+    let pub_key = Kp::from_pool_key(signer).pubb;
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());

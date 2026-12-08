@@ -13,6 +13,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::build_app_router;
 use cyphr_server::config::{GossipConfig, ServerConfig};
 use test_fixtures::Pool;
+use test_fixtures::kit::Kp;
 use tokio::net::TcpListener;
 
 mod common;
@@ -33,8 +34,8 @@ fn signed_register_create(pool: &Pool, principal_id: &str, witness_url: &str) ->
         "tmb": signer.compute_tmb_b64().expect("tmb"),
         "typ": "cyphr.me/cyphr/witness/register/create",
     });
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("prv")).expect("prv b64");
-    let pub_key = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(signer).prv().to_vec();
+    let pub_key = Kp::from_pool_key(signer).pubb;
     let (sig, _cad) = coz::sign_json(
         &serde_json::to_vec(&pay).unwrap(),
         &signer.alg,

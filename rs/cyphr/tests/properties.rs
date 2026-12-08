@@ -1,11 +1,10 @@
 //! Property-based tests for the cyphr library.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::key::{Key, Revocation};
 use cyphr::state::{HashAlg, derive_hash_algs};
 use cyphr::{Error, MultihashDigest, Principal};
 use proptest::prelude::*;
-use test_fixtures::kit::block_on;
+use test_fixtures::kit::{Kp, block_on};
 
 // Generators for test inputs
 
@@ -178,41 +177,15 @@ fn arrow_pool_key<'p>(pool: &'p test_fixtures::Pool, name: &str) -> &'p test_fix
         .unwrap_or_else(|| panic!("pool key '{}' not found", name))
 }
 
-fn arrow_domain_key(pk: &test_fixtures::PoolKey) -> Key {
-    let pub_bytes =
-        Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("invalid pool pub key base64");
-    let tmb = pk.compute_tmb().expect("failed to compute tmb");
-    Key::new(pk.alg.clone(), tmb, pub_bytes).expect("key binds its tmb")
-}
-
 /// `p` with its genesis committed (SPEC 5.1: a commit chain begins with the
 /// genesis key's `key/create` of itself, the `principal/create` and the
 /// `commit/create`), signed by its genesis key `k`, which creates
 /// each of `others` after itself.
 async fn genesis_of(mut p: Principal, k: &test_fixtures::PoolKey, others: &[Key]) -> Principal {
-    p.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(
-            &k.alg,
-            &coz::base64ct::Base64UrlUnpadded::decode_vec(k.prv.as_deref().expect("prv"))
-                .expect("prv b64"),
-            &coz::base64ct::Base64UrlUnpadded::decode_vec(&k.pub_key).expect("pub b64"),
-            &k.compute_tmb().expect("tmb"),
-        ),
-        others,
-        1,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    p.commit_genesis(&Kp::from_pool_key(k).signer(), others, 1, "cyphr.me")
+        .await
+        .expect("genesis commit");
     p
-}
-
-fn arrow_prv_bytes(pk: &test_fixtures::PoolKey) -> Vec<u8> {
-    let prv_b64 = pk
-        .prv
-        .as_ref()
-        .unwrap_or_else(|| panic!("pool key '{}' has no private key material", pk.name));
-    Base64UrlUnpadded::decode_vec(prv_b64).expect("invalid pool prv base64")
 }
 
 /// Build and sign a real `key/create` mutation coz adding `target` under `signer`.
@@ -237,8 +210,8 @@ fn arrow_signed_key_create(
     pay_obj.as_object_mut().expect("object").sort_keys();
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/create pay");
 
-    let prv_bytes = arrow_prv_bytes(signer);
-    let pub_bytes = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub base64");
+    let prv_bytes = Kp::from_pool_key(signer).prv().to_vec();
+    let pub_bytes = Kp::from_pool_key(signer).pubb;
     let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
         .expect("sign_json should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
@@ -269,8 +242,8 @@ fn arrow_signed_commit_create(
     pay_obj.as_object_mut().expect("object").sort_keys();
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize commit/create pay");
 
-    let prv_bytes = arrow_prv_bytes(signer);
-    let pub_bytes = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub base64");
+    let prv_bytes = Kp::from_pool_key(signer).prv().to_vec();
+    let pub_bytes = Kp::from_pool_key(signer).pubb;
     let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
         .expect("sign_json should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
@@ -300,8 +273,8 @@ fn arrow_signed_principal_create(
     pay_obj.as_object_mut().expect("object").sort_keys();
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize principal/create pay");
 
-    let prv_bytes = arrow_prv_bytes(signer);
-    let pub_bytes = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub base64");
+    let prv_bytes = Kp::from_pool_key(signer).prv().to_vec();
+    let pub_bytes = Kp::from_pool_key(signer).pubb;
     let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
         .expect("sign_json should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
@@ -359,8 +332,8 @@ proptest! {
         // genesis material, kept in lockstep by replaying the SAME signed
         // mutation bytes onto both (never re-signed — ECDSA signing is
         // randomized per call, so re-signing would desync their state).
-        let mut principal_a = genesis_of(Principal::implicit(arrow_domain_key(genesis)).await.expect("genesis a"), genesis, &[]).await;
-        let mut principal_b = genesis_of(Principal::implicit(arrow_domain_key(genesis)).await.expect("genesis b"), genesis, &[]).await;
+        let mut principal_a = genesis_of(Principal::implicit(Kp::from_pool_key(genesis).key()).await.expect("genesis a"), genesis, &[]).await;
+        let mut principal_b = genesis_of(Principal::implicit(Kp::from_pool_key(genesis).key()).await.expect("genesis b"), genesis, &[]).await;
         let mut scope_a = principal_a.begin_commit();
         let mut scope_b = principal_b.begin_commit();
 
@@ -368,18 +341,18 @@ proptest! {
             let target = arrow_pool_key(&pool, target_name);
             let (pay, sig, czd) = arrow_signed_key_create(genesis, &signer_tmb_b64, target, now);
             scope_a
-                .verify_and_apply(&pay, &sig, czd.clone(), Some(arrow_domain_key(target)))
+                .verify_and_apply(&pay, &sig, czd.clone(), Some(Kp::from_pool_key(target).key()))
                 .expect("mutation should apply to scope_a");
             scope_b
-                .verify_and_apply(&pay, &sig, czd, Some(arrow_domain_key(target)))
+                .verify_and_apply(&pay, &sig, czd, Some(Kp::from_pool_key(target).key()))
                 .expect("mutation should apply to scope_b");
         }
 
         // scope_a finalizes for real to learn the genuine arrow; scope_b
         // stays pending (same projected state) so matches_arrow can be
         // exercised against it directly.
-        let prv_bytes = arrow_prv_bytes(genesis);
-        let pub_bytes = Base64UrlUnpadded::decode_vec(&genesis.pub_key).expect("genesis pub base64");
+        let prv_bytes = Kp::from_pool_key(genesis).prv().to_vec();
+        let pub_bytes = Kp::from_pool_key(genesis).pubb;
         let commit = scope_a
             .finalize_with_software(&cyphr::signer::SoftwareSigner::new(&genesis.alg, &prv_bytes, &pub_bytes, &genesis_tmb), now + 1, "cyphr.me")
             .await.expect("finalize_with_software should succeed for a genuine commit");
@@ -419,8 +392,8 @@ proptest! {
         let genesis_tmb = genesis.compute_tmb().expect("genesis tmb");
         let now = 1_700_000_000i64;
 
-        let mut principal_a = genesis_of(Principal::implicit(arrow_domain_key(genesis)).await.expect("genesis a"), genesis, &[]).await;
-        let mut principal_b = genesis_of(Principal::implicit(arrow_domain_key(genesis)).await.expect("genesis b"), genesis, &[]).await;
+        let mut principal_a = genesis_of(Principal::implicit(Kp::from_pool_key(genesis).key()).await.expect("genesis a"), genesis, &[]).await;
+        let mut principal_b = genesis_of(Principal::implicit(Kp::from_pool_key(genesis).key()).await.expect("genesis b"), genesis, &[]).await;
         let mut scope_a = principal_a.begin_commit();
         let mut scope_b = principal_b.begin_commit();
 
@@ -428,15 +401,15 @@ proptest! {
             let target = arrow_pool_key(&pool, target_name);
             let (pay, sig, czd) = arrow_signed_key_create(genesis, &signer_tmb_b64, target, now);
             scope_a
-                .verify_and_apply(&pay, &sig, czd.clone(), Some(arrow_domain_key(target)))
+                .verify_and_apply(&pay, &sig, czd.clone(), Some(Kp::from_pool_key(target).key()))
                 .expect("mutation should apply to scope_a");
             scope_b
-                .verify_and_apply(&pay, &sig, czd, Some(arrow_domain_key(target)))
+                .verify_and_apply(&pay, &sig, czd, Some(Kp::from_pool_key(target).key()))
                 .expect("mutation should apply to scope_b");
         }
 
-        let prv_bytes = arrow_prv_bytes(genesis);
-        let pub_bytes = Base64UrlUnpadded::decode_vec(&genesis.pub_key).expect("genesis pub base64");
+        let prv_bytes = Kp::from_pool_key(genesis).prv().to_vec();
+        let pub_bytes = Kp::from_pool_key(genesis).pubb;
         let commit = scope_a
             .finalize_with_software(&cyphr::signer::SoftwareSigner::new(&genesis.alg, &prv_bytes, &pub_bytes, &genesis_tmb), now + 1, "cyphr.me")
             .await.expect("finalize_with_software should succeed for a genuine commit");
@@ -490,18 +463,18 @@ proptest! {
         // Reference principal: learn the genuine arrow for this exact
         // mutation, so the tamper is a real single-byte flip of a value
         // that would otherwise be accepted — not arbitrary noise.
-        let mut principal_ref = genesis_of(Principal::implicit(arrow_domain_key(genesis)).await.expect("genesis ref"), genesis, &[]).await;
+        let mut principal_ref = genesis_of(Principal::implicit(Kp::from_pool_key(genesis).key()).await.expect("genesis ref"), genesis, &[]).await;
         let mut scope_ref = principal_ref.begin_commit();
         scope_ref
             .verify_and_apply(
                 &mutation_pay,
                 &mutation_sig,
                 mutation_czd.clone(),
-                Some(arrow_domain_key(target)),
+                Some(Kp::from_pool_key(target).key()),
             )
             .expect("mutation should apply to reference scope");
-        let prv_bytes = arrow_prv_bytes(genesis);
-        let pub_bytes = Base64UrlUnpadded::decode_vec(&genesis.pub_key).expect("genesis pub base64");
+        let prv_bytes = Kp::from_pool_key(genesis).prv().to_vec();
+        let pub_bytes = Kp::from_pool_key(genesis).pubb;
         let commit = scope_ref
             .finalize_with_software(&cyphr::signer::SoftwareSigner::new(&genesis.alg, &prv_bytes, &pub_bytes, &genesis_tmb), now + 1, "cyphr.me")
             .await.expect("finalize_with_software should succeed for a genuine commit");
@@ -522,14 +495,14 @@ proptest! {
         // Test principal: byte-identical mutation replay, then a REAL
         // signed commit/create coz carrying the tampered arrow, through
         // the actual write path (verify_and_apply, then finalize()).
-        let mut principal = genesis_of(Principal::implicit(arrow_domain_key(genesis)).await.expect("genesis test"), genesis, &[]).await;
+        let mut principal = genesis_of(Principal::implicit(Kp::from_pool_key(genesis).key()).await.expect("genesis test"), genesis, &[]).await;
         let mut scope = principal.begin_commit();
         scope
             .verify_and_apply(
                 &mutation_pay,
                 &mutation_sig,
                 mutation_czd,
-                Some(arrow_domain_key(target)),
+                Some(Kp::from_pool_key(target).key()),
             )
             .expect("mutation should apply to test scope");
 
@@ -567,11 +540,11 @@ async fn test_explicit_multi_key_genesis_second_commit_succeeds() {
 
     let a_tmb_b64 = key_a.compute_tmb_b64().expect("golden tmb b64");
     let tmb_a = key_a.compute_tmb().expect("golden tmb");
-    let prv_a = arrow_prv_bytes(key_a);
-    let pub_a = Base64UrlUnpadded::decode_vec(&key_a.pub_key).expect("golden pub base64");
+    let prv_a = Kp::from_pool_key(key_a).prv().to_vec();
+    let pub_a = Kp::from_pool_key(key_a).pubb;
     let now = 1_700_000_000i64;
 
-    let mut principal = Principal::implicit(arrow_domain_key(key_a))
+    let mut principal = Principal::implicit(Kp::from_pool_key(key_a).key())
         .await
         .expect("genesis key construction");
     assert!(
@@ -584,7 +557,7 @@ async fn test_explicit_multi_key_genesis_second_commit_succeeds() {
     scope1
         .create_genesis_keys(
             &cyphr::signer::SoftwareSigner::new("ES256", &prv_a, &pub_a, &tmb_a),
-            &[arrow_domain_key(key_b)],
+            &[Kp::from_pool_key(key_b).key()],
             now,
             "cyphr.me",
         )
@@ -616,7 +589,12 @@ async fn test_explicit_multi_key_genesis_second_commit_succeeds() {
     let (kc_pay, kc_sig, kc_czd) = arrow_signed_key_create(key_a, &a_tmb_b64, key_c, now + 2);
     let mut scope2 = principal.begin_commit();
     scope2
-        .verify_and_apply(&kc_pay, &kc_sig, kc_czd, Some(arrow_domain_key(key_c)))
+        .verify_and_apply(
+            &kc_pay,
+            &kc_sig,
+            kc_czd,
+            Some(Kp::from_pool_key(key_c).key()),
+        )
         .expect("key/create mutation should apply to the second commit");
     scope2
         .finalize_with_software(
@@ -654,9 +632,9 @@ proptest! {
         let golden = arrow_pool_key(&pool, "golden");
         let signer = arrow_pool_key(&pool, signer_name);
         let mut p = genesis_of(
-            Principal::implicit(arrow_domain_key(golden)).await.expect("principal"),
+            Principal::implicit(Kp::from_pool_key(golden).key()).await.expect("principal"),
             golden,
-            &[arrow_domain_key(signer)],
+            &[Kp::from_pool_key(signer).key()],
         ).await;
 
         let pay = serde_json::to_vec(&serde_json::json!({
@@ -666,9 +644,8 @@ proptest! {
             "now": 1_700_000_000 + now_offset,
             "msg": msg,
         })).expect("serialize action");
-        let pub_bytes = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("pub base64");
-        let (sig, cad) = coz::sign_json(&pay, &signer.alg, &arrow_prv_bytes(signer), &pub_bytes)
-            .expect("sign");
+        let kp = Kp::from_pool_key(signer);
+        let (sig, cad) = coz::sign_json(&pay, &kp.alg, kp.prv(), &kp.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
 
         let pr_once = p.verify_and_record_action(&pay, &sig, czd.clone()).await.expect("first apply").clone();

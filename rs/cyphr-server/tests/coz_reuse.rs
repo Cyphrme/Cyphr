@@ -23,6 +23,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::Principal;
 use cyphr::signer::SoftwareSigner;
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 mod common;
 
@@ -58,19 +59,11 @@ fn golden_tx(pool: &test_fixtures::Pool, typ: &str, target: &str, with_key: bool
         "typ": typ,
     }))
     .expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(g.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(g).prv().to_vec();
+    let pubb = Kp::from_pool_key(g).pubb;
     let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
-    let key = with_key.then(|| {
-        cyphr::Key::new(
-            t.alg.clone(),
-            t.compute_tmb().expect("tmb"),
-            Base64UrlUnpadded::decode_vec(&t.pub_key).expect("pub b64"),
-        )
-        .expect("key binds its tmb")
-        .with_first_seen(T)
-    });
+    let key = with_key.then(|| Kp::from_pool_key(t).key().with_first_seen(T));
     Tx { pay, sig, czd, key }
 }
 
@@ -78,8 +71,8 @@ fn golden_tx(pool: &test_fixtures::Pool, typ: &str, target: &str, with_key: bool
 /// wire blobs (the key sidecar embedded on the key-introducing coz).
 async fn commit_blobs(p: &mut Principal, pool: &test_fixtures::Pool, tx: &Tx) -> Vec<Vec<u8>> {
     let g = pool.get("golden").expect("golden");
-    let prv = Base64UrlUnpadded::decode_vec(g.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(g).prv().to_vec();
+    let pubb = Kp::from_pool_key(g).pubb;
     let mut scope = p.begin_commit();
     scope
         .verify_and_apply(&tx.pay, &tx.sig, tx.czd.clone(), tx.key.clone())
@@ -134,12 +127,7 @@ struct Chain {
 
 async fn build_chain(pool: &test_fixtures::Pool) -> Chain {
     let g = pool.get("golden").expect("golden");
-    let genesis_key = cyphr::Key::new(
-        g.alg.clone(),
-        g.compute_tmb().expect("tmb"),
-        Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub b64"),
-    )
-    .expect("key binds its tmb");
+    let genesis_key = Kp::from_pool_key(g).key();
     let mut p = Principal::implicit(genesis_key)
         .await
         .expect("implicit genesis");

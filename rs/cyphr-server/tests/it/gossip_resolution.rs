@@ -9,6 +9,8 @@
 
 use std::sync::Arc;
 
+use test_fixtures::kit::Kp;
+
 /// The engine's `note_revoke` fed the JSON envelope these tests
 /// build, parsed by the core's own reader first, as a route does.
 trait RecordJson {
@@ -60,8 +62,8 @@ fn golden_signs(fields: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
         obj.sort_keys();
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(g.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(g).prv().to_vec();
+    let pubb = Kp::from_pool_key(g).pubb;
     let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     (pay, sig, czd)

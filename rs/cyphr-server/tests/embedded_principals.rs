@@ -8,6 +8,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use cyphr_server::build_router;
 use cyphr_server::config::ServerConfig;
+use test_fixtures::kit::Kp;
 
 mod common;
 
@@ -135,8 +136,10 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
 
     let pool = test_fixtures::Pool::load_default();
     let alice = pool.get("alice").expect("alice");
-    let d = |s: &str| Base64UrlUnpadded::decode_vec(s).expect("b64");
-    let (prv, pubb) = (d(alice.prv.as_ref().expect("prv")), d(&alice.pub_key));
+    let (prv, pubb) = (
+        Kp::from_pool_key(alice).prv().to_vec(),
+        Kp::from_pool_key(alice).pubb,
+    );
     let absent = pool
         .get("key_a")
         .expect("key_a")

@@ -14,6 +14,7 @@
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 mod common;
 
@@ -450,14 +451,7 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
     };
     let genesis_of = |signer: &str| {
         let key = pool.get(signer).expect("signer key in pool");
-        cyphr_storage::Genesis::Implicit(
-            cyphr::Key::new(
-                key.alg.clone(),
-                key.compute_tmb().expect("signer tmb"),
-                Base64UrlUnpadded::decode_vec(&key.pub_key).expect("signer pub b64"),
-            )
-            .expect("key binds its tmb"),
-        )
+        cyphr_storage::Genesis::Implicit(Kp::from_pool_key(key).key())
     };
     let principal_ids: Vec<cyphr::PrincipalGenesis> = signers
         .iter()

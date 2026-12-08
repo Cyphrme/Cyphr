@@ -14,12 +14,7 @@ use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::StorageEngine;
-
-fn pool_key_to_domain(pk: &test_fixtures::PoolKey) -> cyphr::Key {
-    let pub_bytes = Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pool pub base64");
-    let tmb = pk.compute_tmb().expect("pool tmb");
-    cyphr::Key::new(pk.alg.clone(), tmb, pub_bytes).expect("key binds its tmb")
-}
+use test_fixtures::kit::Kp;
 
 fn pool_key_json(pk: &test_fixtures::PoolKey) -> serde_json::Value {
     serde_json::json!({
@@ -40,7 +35,7 @@ fn sign_pay(pk: &test_fixtures::PoolKey, pay: serde_json::Value) -> (Vec<u8>, Ve
             .unwrap_or_else(|| panic!("pool key '{}' has no private key material", pk.name)),
     )
     .expect("pool prv base64");
-    let pub_bytes = Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pool pub base64");
+    let pub_bytes = Kp::from_pool_key(pk).pubb;
 
     let (sig, _cad) = coz::sign_json(&pay_vec, &pk.alg, &prv_bytes, &pub_bytes).expect("sign_json");
     (pay_vec, sig)
@@ -83,7 +78,10 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
     let a_tmb_b64 = key_a.compute_tmb_b64().expect("golden tmb b64");
     let tmb_a = key_a.compute_tmb().expect("golden tmb");
 
-    let genesis_domain_keys = vec![pool_key_to_domain(key_a), pool_key_to_domain(key_b)];
+    let genesis_domain_keys = vec![
+        Kp::from_pool_key(key_a).key(),
+        Kp::from_pool_key(key_b).key(),
+    ];
     let genesis = Genesis::Disclosed(genesis_domain_keys.clone());
     let genesis_keys_entries: Vec<cyphr_storage::KeyEntry> = genesis_domain_keys
         .iter()
@@ -96,16 +94,7 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
     let mut scope1 = client.begin_commit();
     let genesis_creates: Vec<Vec<u8>> = scope1
         .create_genesis_keys(
-            &cyphr::signer::SoftwareSigner::new(
-                &key_a.alg,
-                &coz::base64ct::Base64UrlUnpadded::decode_vec(
-                    key_a.prv.as_ref().expect("golden has prv"),
-                )
-                .expect("golden prv base64"),
-                &coz::base64ct::Base64UrlUnpadded::decode_vec(&key_a.pub_key)
-                    .expect("golden pub base64"),
-                &tmb_a,
-            ),
+            &Kp::from_pool_key(key_a).signer(),
             &genesis_domain_keys[1..],
             now,
             "cyphr.me",
@@ -137,9 +126,8 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
         .verify_and_apply(&pc_pay_bytes, &pc_sig, pc_czd, None)
         .expect("principal/create should apply to a fresh multi-key genesis (client side)");
 
-    let prv_a = Base64UrlUnpadded::decode_vec(key_a.prv.as_ref().expect("golden has prv"))
-        .expect("golden prv base64");
-    let pub_a = Base64UrlUnpadded::decode_vec(&key_a.pub_key).expect("golden pub base64");
+    let prv_a = Kp::from_pool_key(key_a).prv().to_vec();
+    let pub_a = Kp::from_pool_key(key_a).pubb;
 
     let commit1 = scope1
         .finalize_with_software(
@@ -213,7 +201,7 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
             &kc_pay_bytes,
             &kc_sig,
             kc_czd,
-            Some(pool_key_to_domain(key_c)),
+            Some(Kp::from_pool_key(key_c).key()),
         )
         .expect("key/create mutation should apply to the second commit (client side)");
     let commit2 = scope2

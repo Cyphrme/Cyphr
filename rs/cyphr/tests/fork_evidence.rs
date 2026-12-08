@@ -12,10 +12,9 @@
 //! - `commit_scope_records_to_own_principal_*` (green guard): the fix must not detach a commit
 //!   scope from the principal it was opened on.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::{Error, Key, Principal};
 use test_fixtures::Pool;
-use test_fixtures::kit::block_on;
+use test_fixtures::kit::{Kp, block_on};
 
 struct Signer {
     alg: String,
@@ -31,9 +30,8 @@ fn signer(name: &str) -> Signer {
         .unwrap_or_else(|| panic!("pool key {name} missing"));
     Signer {
         alg: pk.alg.clone(),
-        prv: Base64UrlUnpadded::decode_vec(pk.prv.as_ref().expect("pool key has prv"))
-            .expect("prv base64"),
-        pub_key: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub base64"),
+        prv: Kp::from_pool_key(pk).prv().to_vec(),
+        pub_key: Kp::from_pool_key(pk).pubb,
         tmb: pk.compute_tmb().expect("tmb"),
     }
 }

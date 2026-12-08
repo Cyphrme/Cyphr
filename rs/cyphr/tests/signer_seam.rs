@@ -47,6 +47,7 @@ use cyphr::key::Key;
 use cyphr::signer::{Signer, SignerError};
 use cyphr::{Error, Principal};
 use proptest::prelude::*;
+use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
@@ -76,34 +77,14 @@ fn pool() -> test_fixtures::Pool {
     test_fixtures::Pool::load_default()
 }
 
-fn domain_key(pk: &test_fixtures::PoolKey) -> Key {
-    Key::new(
-        pk.alg.clone(),
-        pk.compute_tmb().expect("tmb"),
-        B64::decode_vec(&pk.pub_key).expect("pub b64"),
-    )
-    .expect("key binds its tmb")
-}
-
 /// `p` with its genesis committed (SPEC 5.1: a commit chain begins with the
 /// genesis key's `key/create` of itself, the `principal/create` and the
 /// `commit/create`), signed by its genesis key `k`, which creates
 /// each of `others` after itself.
 async fn genesis_of(mut p: Principal, k: &test_fixtures::PoolKey, others: &[Key]) -> Principal {
-    p.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(
-            &k.alg,
-            &coz::base64ct::Base64UrlUnpadded::decode_vec(k.prv.as_deref().expect("prv"))
-                .expect("prv b64"),
-            &coz::base64ct::Base64UrlUnpadded::decode_vec(&k.pub_key).expect("pub b64"),
-            &k.compute_tmb().expect("tmb"),
-        ),
-        others,
-        1,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    p.commit_genesis(&Kp::from_pool_key(k).signer(), others, 1, "cyphr.me")
+        .await
+        .expect("genesis commit");
     p
 }
 
@@ -122,9 +103,9 @@ impl OpaqueSigner {
         let pk = pool.get(name).expect("pool key");
         Self {
             alg: pk.alg.clone(),
-            pub_key: B64::decode_vec(&pk.pub_key).expect("pub b64"),
+            pub_key: Kp::from_pool_key(pk).pubb,
             tmb: pk.compute_tmb().expect("tmb"),
-            prv: B64::decode_vec(pk.prv.as_ref().expect("pool key has prv")).expect("prv b64"),
+            prv: Kp::from_pool_key(pk).prv().to_vec(),
         }
     }
 
@@ -282,7 +263,7 @@ fn open_scope_at<'p, S: Signer>(
     let (pay_vec, sig, czd) = sign_pay_via(signer, &pay);
     let mut scope = principal.begin_commit();
     scope
-        .verify_and_apply(&pay_vec, &sig, czd, Some(domain_key(target)))
+        .verify_and_apply(&pay_vec, &sig, czd, Some(Kp::from_pool_key(target).key()))
         .expect("mutation applies");
     scope
 }
@@ -342,7 +323,7 @@ async fn opaque_signer_finalizes_commit_with_legacy_bytes() {
         let signer = OpaqueSigner::from_pool(&pool, name);
         let target = pool.get("key_a").expect("key_a");
         let mut principal = genesis_of(
-            Principal::implicit(domain_key(pool.get(name).expect("genesis")))
+            Principal::implicit(Kp::from_pool_key(pool.get(name).expect("genesis")).key())
                 .await
                 .expect("genesis principal"),
             pool.get(name).expect("genesis"),
@@ -450,7 +431,7 @@ async fn not_send_suspending_signer_finalizes_exactly_once() {
     };
     let target = pool.get("key_a").expect("key_a");
     let mut principal = genesis_of(
-        Principal::implicit(domain_key(pool.get("golden").expect("genesis")))
+        Principal::implicit(Kp::from_pool_key(pool.get("golden").expect("genesis")).key())
             .await
             .expect("genesis principal"),
         pool.get("golden").expect("genesis"),
@@ -486,7 +467,7 @@ async fn split_api_works_under_a_futures_executor() {
     let signer = OpaqueSigner::from_pool(&pool, "golden");
     let target = pool.get("key_a").expect("key_a");
     let mut principal = genesis_of(
-        Principal::implicit(domain_key(pool.get("golden").expect("genesis")))
+        Principal::implicit(Kp::from_pool_key(pool.get("golden").expect("genesis")).key())
             .await
             .expect("genesis principal"),
         pool.get("golden").expect("genesis"),
@@ -530,7 +511,7 @@ async fn faulty_finalize_err(pool: &test_fixtures::Pool, name: &str, fault: Faul
     let good = OpaqueSigner::from_pool(pool, name);
     let target = pool.get("key_a").expect("key_a");
     let mut principal = genesis_of(
-        Principal::implicit(domain_key(pool.get(name).expect("genesis")))
+        Principal::implicit(Kp::from_pool_key(pool.get(name).expect("genesis")).key())
             .await
             .expect("genesis principal"),
         pool.get(name).expect("genesis"),
@@ -625,7 +606,7 @@ async fn high_s_signature_is_rejected_not_normalized() {
     // Counterpart: genuine low-S passes through the identical path.
     let target = pool.get("key_a").expect("key_a");
     let mut principal = genesis_of(
-        Principal::implicit(domain_key(pool.get("golden").expect("genesis")))
+        Principal::implicit(Kp::from_pool_key(pool.get("golden").expect("genesis")).key())
             .await
             .expect("genesis principal"),
         pool.get("golden").expect("genesis"),
@@ -738,7 +719,7 @@ async fn signer_outside_principal_is_unknown_key() {
         let honest = OpaqueSigner::from_pool(&pool, genesis);
         let foreign = OpaqueSigner::from_pool(&pool, outsider);
         let mut principal = genesis_of(
-            Principal::implicit(domain_key(pool.get(genesis).expect("genesis")))
+            Principal::implicit(Kp::from_pool_key(pool.get(genesis).expect("genesis")).key())
                 .await
                 .expect("genesis principal"),
             pool.get(genesis).expect("genesis"),
@@ -779,7 +760,7 @@ async fn signer_claiming_anothers_tmb_is_rejected() {
             key: OpaqueSigner::from_pool(&pool, impostor),
         };
         let mut principal = genesis_of(
-            Principal::implicit(domain_key(pool.get(genesis).expect("genesis")))
+            Principal::implicit(Kp::from_pool_key(pool.get(genesis).expect("genesis")).key())
                 .await
                 .expect("genesis principal"),
             pool.get(genesis).expect("genesis"),
@@ -810,7 +791,7 @@ async fn revoked_signer_is_key_revoked() {
         let genesis = OpaqueSigner::from_pool(&pool, "golden");
         let revoked = OpaqueSigner::from_pool(&pool, revoked_name);
         let mut principal = genesis_of(
-            Principal::implicit(domain_key(pool.get("golden").expect("genesis")))
+            Principal::implicit(Kp::from_pool_key(pool.get("golden").expect("genesis")).key())
                 .await
                 .expect("genesis principal"),
             pool.get("golden").expect("genesis"),

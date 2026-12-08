@@ -13,9 +13,9 @@
 //! cannot append.
 //! End to end: yes (signed commits through the public replay entry point).
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::{Bundle, StoredCoz, replay_bundle};
 use cyphr::{Key, Principal};
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
@@ -40,8 +40,8 @@ async fn commit(
     });
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(golden.prv.as_deref().expect("prv")).expect("prv");
-    let pubk = Base64UrlUnpadded::decode_vec(&golden.pub_key).expect("pub");
+    let prv = Kp::from_pool_key(golden).prv().to_vec();
+    let pubk = Kp::from_pool_key(golden).pubb;
     let (sig, cad) = coz::sign_json(&pay, &golden.alg, &prv, &pubk).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     let introduced: Vec<Key> = if typ == "create" {

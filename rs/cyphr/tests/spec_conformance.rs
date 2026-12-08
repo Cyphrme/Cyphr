@@ -24,14 +24,9 @@ const MAX_SAFE: i64 = 9_007_199_254_740_991;
 /// `commit/create`), signed by its genesis key `k`, which creates
 /// each of `others` after itself.
 async fn genesis_of(mut p: Principal, k: &Kp, others: &[Key]) -> Principal {
-    p.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb),
-        others,
-        1,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    p.commit_genesis(&k.signer(), others, 1, "cyphr.me")
+        .await
+        .expect("genesis commit");
     p
 }
 

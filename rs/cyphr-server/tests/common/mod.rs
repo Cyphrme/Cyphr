@@ -12,7 +12,7 @@
 //! item by item.
 #![allow(dead_code)]
 
-use test_fixtures::kit::golden_key_json;
+use test_fixtures::kit::{Kp, golden_key_json};
 
 pub mod multi;
 pub mod ops;
@@ -300,10 +300,8 @@ pub async fn sign_key_create_commit(
     });
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
-    let signer_prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("valid signer prv base64");
-    let signer_pub =
-        Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("valid signer pub base64");
+    let signer_prv = Kp::from_pool_key(signer).prv().to_vec();
+    let signer_pub = Kp::from_pool_key(signer).pubb;
     let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, &signer_prv, &signer_pub)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
@@ -313,7 +311,7 @@ pub async fn sign_key_create_commit(
         coz::Thumbprint::from_bytes(
             Base64UrlUnpadded::decode_vec(&new_tmb_b64).expect("valid new key tmb base64"),
         ),
-        Base64UrlUnpadded::decode_vec(&new_key.pub_key).expect("valid new key pub base64"),
+        Kp::from_pool_key(new_key).pubb,
     )
     .expect("key binds its tmb")
     .with_first_seen(now);
@@ -547,8 +545,8 @@ pub async fn key_commit_by(
         obj.sort_keys();
     }
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(s.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&s.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(s).prv().to_vec();
+    let pubb = Kp::from_pool_key(s).pubb;
     let (sig, cad) = coz::sign_json(&pay, &s.alg, &prv, &pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &s.alg).expect("czd");
     let mut scope = p.begin_commit();
@@ -571,8 +569,8 @@ pub fn eve_revoke(rvk: i64) -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(e.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&e.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(e).prv().to_vec();
+    let pubb = Kp::from_pool_key(e).pubb;
     let (sig, _) = coz::sign_json(&pay, &e.alg, &prv, &pubb).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),

@@ -25,6 +25,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::Kp;
 use test_fixtures::{Pool, PoolKey};
 
 /// Every commit here is dated a minute ahead of the wall clock (inside the
@@ -69,8 +70,8 @@ async fn server_with_key_a_dead(pool: &Pool) -> (Arc<AppState>, tempfile::TempDi
     let (sig, _) = coz::sign_json(
         &serde_json::to_vec(&pay).unwrap(),
         &k.alg,
-        &prv(k),
-        &pubk(k),
+        Kp::from_pool_key(k).prv(),
+        &Kp::from_pool_key(k).pubb,
     )
     .expect("sign revoke");
     let revoke = serde_json::json!({
@@ -85,14 +86,6 @@ async fn server_with_key_a_dead(pool: &Pool) -> (Arc<AppState>, tempfile::TempDi
         "naked revoke of key_a: {status} {json:?}"
     );
     (state, dir)
-}
-
-fn prv(k: &PoolKey) -> Vec<u8> {
-    Base64UrlUnpadded::decode_vec(k.prv.as_ref().expect("prv")).expect("prv b64")
-}
-
-fn pubk(k: &PoolKey) -> Vec<u8> {
-    Base64UrlUnpadded::decode_vec(&k.pub_key).expect("pub b64")
 }
 
 /// A commit on `principal`, signed by `signer`, whose one coz is of `typ`
@@ -113,7 +106,13 @@ async fn intro_commit(
         "typ": typ,
     }))
     .unwrap();
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &prv(signer), &pubk(signer)).expect("sign");
+    let (sig, cad) = coz::sign_json(
+        &pay,
+        &signer.alg,
+        Kp::from_pool_key(signer).prv(),
+        &Kp::from_pool_key(signer).pubb,
+    )
+    .expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
 
     let mut scope = principal.begin_commit();
@@ -131,16 +130,7 @@ async fn intro_commit(
         )
         .expect("the introduction is valid against the starting principal");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(
-                &signer.alg,
-                &prv(signer),
-                &pubk(signer),
-                &signer.compute_tmb().expect("tmb"),
-            ),
-            *NOW,
-            "cyphr.me",
-        )
+        .finalize_with_software(&Kp::from_pool_key(signer).signer(), *NOW, "cyphr.me")
         .await
         .expect("finalize");
 
@@ -167,10 +157,6 @@ async fn intro_commit(
 
 fn body(pid: &cyphr::PrincipalGenesis, blobs: &[Vec<u8>]) -> String {
     crate::common::push_blobs(pid, blobs)
-}
-
-fn signer_of(k: &PoolKey) -> cyphr::signer::SoftwareSigner {
-    k.software_signer().expect("pool key signs")
 }
 
 /// The pool key that, in a `key/replace` genesis, is created and then
@@ -202,7 +188,7 @@ async fn genesis_push(
             .await
             .expect("genesis");
         p.commit_genesis(
-            &signer_of(g),
+            &Kp::from_pool_key(g).signer(),
             &[t.key().expect("key binds its tmb")],
             *NOW,
             "cyphr.me",
@@ -221,7 +207,7 @@ async fn genesis_push(
     let mut scope = p.begin_commit();
     let mut cozies: Vec<serde_json::Value> = scope
         .create_genesis_keys(
-            &signer_of(g),
+            &Kp::from_pool_key(g).signer(),
             &[r.key().expect("key binds its tmb")],
             *NOW,
             "cyphr.me",
@@ -247,7 +233,13 @@ async fn genesis_push(
         "typ": typ,
     }))
     .unwrap();
-    let (sig, cad) = coz::sign_json(&pay, &r.alg, &prv(r), &pubk(r)).expect("sign");
+    let (sig, cad) = coz::sign_json(
+        &pay,
+        &r.alg,
+        Kp::from_pool_key(r).prv(),
+        &Kp::from_pool_key(r).pubb,
+    )
+    .expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &r.alg).expect("czd");
     scope
         .verify_and_apply(
@@ -266,7 +258,7 @@ async fn genesis_push(
     cozies.push(
         serde_json::from_str(
             scope
-                .create_principal(&signer_of(g), *NOW, "cyphr.me")
+                .create_principal(&Kp::from_pool_key(g).signer(), *NOW, "cyphr.me")
                 .await
                 .expect("principal/create")
                 .get(),
@@ -274,7 +266,7 @@ async fn genesis_push(
         .expect("coz json"),
     );
     let commit = scope
-        .finalize_with_software(&signer_of(g), *NOW, "cyphr.me")
+        .finalize_with_software(&Kp::from_pool_key(g).signer(), *NOW, "cyphr.me")
         .await
         .expect("finalize");
     cozies.push(

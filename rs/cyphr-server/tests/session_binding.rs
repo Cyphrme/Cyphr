@@ -20,6 +20,7 @@ use cyphr_server::config::ServerConfig;
 use cyphr_server::transport::serve_noise;
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::kit::Kp;
 use tower::ServiceExt;
 
 mod common;
@@ -68,8 +69,8 @@ fn golden_signer() -> SoftwareSigner {
         .clone();
     SoftwareSigner::new(
         &key.alg,
-        &Base64UrlUnpadded::decode_vec(key.prv.as_ref().expect("prv")).expect("prv b64"),
-        &Base64UrlUnpadded::decode_vec(&key.pub_key).expect("pub b64"),
+        Kp::from_pool_key(&key).prv(),
+        &Kp::from_pool_key(&key).pubb,
         &key.compute_tmb().expect("tmb"),
     )
 }
@@ -200,8 +201,8 @@ fn login_body_with(
 ) -> String {
     let pool = test_fixtures::Pool::load_default();
     let key = pool.get(GOLDEN_KEY).expect("golden in pool");
-    let prv = Base64UrlUnpadded::decode_vec(key.prv.as_ref().expect("prv")).expect("prv");
-    let public = Base64UrlUnpadded::decode_vec(&key.pub_key).expect("pub");
+    let prv = Kp::from_pool_key(key).prv().to_vec();
+    let public = Kp::from_pool_key(key).pubb;
     let mut pay = coz::Pay::new();
     pay.alg = Some(key.alg.clone());
     pay.now = Some(now());

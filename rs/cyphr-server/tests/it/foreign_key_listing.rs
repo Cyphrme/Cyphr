@@ -11,6 +11,7 @@ use cyphr::replay::WireBundle;
 use cyphr_server::auth::ServerIdentity;
 use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 use crate::common::{
     build_genesis_push_body, genesis_pushed_principal, golden_principal_id, keyed_appstate,
@@ -37,8 +38,8 @@ async fn golden_adds(
         "typ": "cyphr.me/cyphr/key/create",
     }))
     .expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("prv")).expect("prv");
-    let pubb = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("pub");
+    let prv = Kp::from_pool_key(signer).prv().to_vec();
+    let pubb = Kp::from_pool_key(signer).pubb;
     let (sig, cad) = coz::sign_json(&pay, &signer.alg, &prv, &pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = principal.begin_commit();

@@ -25,12 +25,12 @@
 
 use std::collections::BTreeSet;
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::lifecycle::LifecycleState;
 use cyphr::state::HashAlg;
 use cyphr::{Error, Key, MergeStatus, ParsedCoz, Principal, merge_status};
 use serde_json::{Value, json};
 use test_fixtures::Pool;
+use test_fixtures::kit::Kp;
 
 const MERGE_TYP: &str = "cyphr.me/cyphr/principal/merge";
 const ACK_TYP: &str = "cyphr.me/cyphr/principal/merge-ack";
@@ -50,9 +50,8 @@ fn signer(name: &str) -> Signer {
         .unwrap_or_else(|| panic!("pool key {name} missing"));
     Signer {
         alg: pk.alg.clone(),
-        prv: Base64UrlUnpadded::decode_vec(pk.prv.as_ref().expect("pool key has prv"))
-            .expect("prv base64"),
-        pub_key: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub base64"),
+        prv: Kp::from_pool_key(pk).prv().to_vec(),
+        pub_key: Kp::from_pool_key(pk).pubb,
         tmb: pk.compute_tmb().expect("tmb"),
     }
 }

@@ -38,6 +38,7 @@ use cyphr_net::{
 use cyphr_server::transport::{AuthenticatedPeer, ServeError, serve_noise, serve_noise_with};
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::kit::Kp;
 use test_fixtures::spawn::SpawnTied;
 use tower::ServiceExt;
 
@@ -140,12 +141,7 @@ async fn push_client_principal(app: &Router) -> cyphr::PrincipalGenesis {
 fn pool_signer(name: &str) -> SoftwareSigner {
     let pool = test_fixtures::Pool::load_default();
     let key = pool.get(name).expect("key in pool");
-    SoftwareSigner::new(
-        &key.alg,
-        &Base64UrlUnpadded::decode_vec(key.prv.as_ref().expect("prv")).expect("prv b64"),
-        &Base64UrlUnpadded::decode_vec(&key.pub_key).expect("pub b64"),
-        &key.compute_tmb().expect("tmb"),
-    )
+    Kp::from_pool_key(key).signer()
 }
 
 /// The test-supplied Level 1 client key: the pool's `golden` key.
@@ -173,8 +169,8 @@ async fn self_revoke_commit_blobs(
         "typ": "cyphr.me/cyphr/key/revoke",
     }))
     .expect("pay json");
-    let prv = Base64UrlUnpadded::decode_vec(key.prv.as_ref().expect("prv")).expect("prv b64");
-    let pub_key = Base64UrlUnpadded::decode_vec(&key.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(key).prv().to_vec();
+    let pub_key = Kp::from_pool_key(key).pubb;
     let (sig, cad) = coz::sign_json(&pay, &key.alg, &prv, &pub_key).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &key.alg).expect("czd");
 
@@ -185,9 +181,8 @@ async fn self_revoke_commit_blobs(
     // The revoked key signs nothing after its revoke: `golden`, still
     // active, closes the commit.
     let closer = pool.get("golden").expect("golden in pool");
-    let closer_prv =
-        Base64UrlUnpadded::decode_vec(closer.prv.as_ref().expect("prv")).expect("prv b64");
-    let closer_pub = Base64UrlUnpadded::decode_vec(&closer.pub_key).expect("pub b64");
+    let closer_prv = Kp::from_pool_key(closer).prv().to_vec();
+    let closer_pub = Kp::from_pool_key(closer).pubb;
     scope
         .finalize_with_software(
             &SoftwareSigner::new(
@@ -908,8 +903,8 @@ async fn a_naked_revoked_initiator_key_is_refused() {
 
     let pool = test_fixtures::Pool::load_default();
     let key_a = pool.get("key_a").expect("key_a");
-    let prv = Base64UrlUnpadded::decode_vec(key_a.prv.as_ref().expect("prv")).expect("prv");
-    let pub_key = Base64UrlUnpadded::decode_vec(&key_a.pub_key).expect("pub");
+    let prv = Kp::from_pool_key(key_a).prv().to_vec();
+    let pub_key = Kp::from_pool_key(key_a).pubb;
     let pay = serde_json::json!({
         "alg": key_a.alg,
         "now": 1_700_000_000,

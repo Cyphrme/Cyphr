@@ -54,6 +54,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use test_fixtures::kit::Kp;
+
 /// The engine's `note_revoke` fed the JSON envelope these tests
 /// build, parsed by the core's own reader first, as a route does.
 trait RecordJson {
@@ -155,8 +157,7 @@ async fn bootstrap_golden_key_a(state: &Arc<AppState>, pool: &Pool) -> Principal
 /// Sign `pay` with pool key `signer_name` and return the base64url signature.
 fn sign_pay(pool: &Pool, signer_name: &str, pay: &serde_json::Value) -> String {
     let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("signer prv b64");
+    let prv = Kp::from_pool_key(signer).prv().to_vec();
     let pay_vec = serde_json::to_vec(pay).expect("serialize pay");
     // Below `coz::sign_json`, which refuses an out-of-range `rvk`: tests
     // here sign malformed pays so the verifier's refusal is what they pin.
@@ -298,9 +299,8 @@ fn now_secs() -> i64 {
 /// `claimed_pr`, naming `AUDIENCE`.
 fn login_body(pool: &Pool, signer_name: &str, claimed_pr: &str, now: i64) -> String {
     let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("signer prv b64");
-    let pub_key = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub b64");
+    let prv = Kp::from_pool_key(signer).prv().to_vec();
+    let pub_key = Kp::from_pool_key(signer).pubb;
     let tmb = signer.compute_tmb().expect("signer tmb");
 
     let mut pay = coz::Pay::new();

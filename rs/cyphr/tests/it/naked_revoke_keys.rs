@@ -11,6 +11,7 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::revoke::{RevokeFailure, verify_naked_revoke};
 use serde_json::{Value, json};
+use test_fixtures::kit::Kp;
 
 fn pool() -> test_fixtures::Pool {
     test_fixtures::Pool::load_default()
@@ -29,8 +30,8 @@ fn signed() -> (Value, Value) {
     });
     pay.as_object_mut().expect("object").sort_keys();
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(golden.prv.as_deref().expect("prv")).expect("prv");
-    let public = Base64UrlUnpadded::decode_vec(&golden.pub_key).expect("pub");
+    let prv = Kp::from_pool_key(golden).prv().to_vec();
+    let public = Kp::from_pool_key(golden).pubb;
     let (sig, _) = coz::sign_json(&bytes, &golden.alg, &prv, &public).expect("sign");
     (
         json!({"pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig)}),

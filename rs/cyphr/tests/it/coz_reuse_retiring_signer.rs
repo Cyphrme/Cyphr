@@ -4,9 +4,9 @@
 //! depend on the signer still being active, or a re-push of a held
 //! signer-retiring commit is refused as `UnknownKey` instead.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Principal};
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 
@@ -30,8 +30,8 @@ fn sign(signer: &test_fixtures::PoolKey, typ: &str, target: &test_fixtures::Pool
         "typ": typ,
     }))
     .expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(signer).prv().to_vec();
+    let pubb = Kp::from_pool_key(signer).pubb;
     let (sig, cad) = coz::sign_json(&pay, &signer.alg, &prv, &pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     Signed { pay, sig, czd }
@@ -63,8 +63,8 @@ async fn reinclusion_of_a_signer_retiring_coz_is_coz_reuse() {
             Some(sidecar.clone()),
         )
         .expect("first inclusion");
-    let prv = Base64UrlUnpadded::decode_vec(key_a.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&key_a.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(key_a).prv().to_vec();
+    let pubb = Kp::from_pool_key(key_a).pubb;
     scope
         .finalize_with_software(
             &SoftwareSigner::new(&key_a.alg, &prv, &pubb, &key_a.compute_tmb().expect("tmb")),

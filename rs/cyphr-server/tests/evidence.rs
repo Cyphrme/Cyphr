@@ -43,16 +43,7 @@ async fn apply(
         .verify_and_apply(&pay, &sig, czd, sidecar)
         .expect("apply");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(
-                &finalizer.alg,
-                &finalizer.prv,
-                &finalizer.pubb,
-                &finalizer.tmb,
-            ),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&finalizer.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -74,19 +65,9 @@ async fn genesis_commit(keys: &[&Kp], now: i64) -> cyphr::Principal {
         .await
         .expect("genesis");
     let others: Vec<cyphr::Key> = keys[1..].iter().map(|k| k.key()).collect();
-    p.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(
-            &keys[0].alg,
-            &keys[0].prv,
-            &keys[0].pubb,
-            &keys[0].tmb,
-        ),
-        &others,
-        now,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    p.commit_genesis(&keys[0].signer(), &others, now, "cyphr.me")
+        .await
+        .expect("genesis commit");
     p
 }
 
@@ -530,7 +511,7 @@ async fn genesis_fork_is_evidence_at_height_zero() {
 /// labelled. Two nonces on one key give two principals with one genesis key
 /// and different PGs (SPEC 5.1: "a nonce embedding for a unique PG").
 async fn nonce_genesis(g: &Kp, nonce: u8, now: i64) -> (cyphr::Principal, cyphr::PrincipalGenesis) {
-    let signer = cyphr::signer::SoftwareSigner::new(&g.alg, &g.prv, &g.pubb, &g.tmb);
+    let signer = g.signer();
     let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     let mut scope = p.begin_commit();
     scope

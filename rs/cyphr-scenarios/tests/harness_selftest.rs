@@ -552,11 +552,7 @@ async fn create_key(p: &mut cyphr::Principal, by: &Kp, new: &Kp, now: i64) {
         )
         .expect("apply");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(&by.alg, &by.prv, &by.pubb, &by.tmb),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&by.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -597,14 +593,9 @@ async fn harness_oracle_verifies_a_served_fork_end_to_end() {
     // A single-key genesis: the id is the genesis key's thumbprint under
     // its own hash (Ed25519: SHA-512), labelled.
     let id = format!("SHA-512:{}", g.tmb.to_b64());
-    base.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(&g.alg, &g.prv, &g.pubb, &g.tmb),
-        &[],
-        1_700_099_999,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    base.commit_genesis(&g.signer(), &[], 1_700_099_999, "cyphr.me")
+        .await
+        .expect("genesis commit");
     create_key(&mut base, &g, &k1, 1_700_100_000).await;
     let (mut first, mut rival) = (
         base.fork().await.expect("fork"),

@@ -13,6 +13,7 @@ use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
 use cyphr_net::HttpConnector;
 use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::Kp;
 
 mod common;
 
@@ -31,8 +32,8 @@ fn golden_signs(fields: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
         obj.sort_keys();
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(g.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(g).prv().to_vec();
+    let pubb = Kp::from_pool_key(g).pubb;
     let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     (pay, sig, czd)
@@ -274,8 +275,8 @@ fn pop_by(name: &str, tip: &cyphr::Principal, now: i64) -> serde_json::Value {
         "tmb": k.compute_tmb_b64().expect("tmb"), "typ": "cyphr.me/cyphr/resync/create",
     }))
     .expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(k.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&k.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(k).prv().to_vec();
+    let pubb = Kp::from_pool_key(k).pubb;
     let (sig, _) = coz::sign_json(&pay, &k.alg, &prv, &pubb).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),

@@ -10,6 +10,7 @@ use cyphr::eml::MemoryStorage;
 use cyphr::replay::{Bundle, StoredCoz, replay_bundle};
 use cyphr::state::HASH_ALGS;
 use cyphr::{Component, HashAlg, Key, Principal, StateTrees};
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
@@ -72,12 +73,10 @@ fn snapshot(p: &Principal<MemoryStorage>) -> MemoryStorage {
 }
 
 fn sign(k: &test_fixtures::PoolKey, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-
     pay.as_object_mut().expect("pay is an object").sort_keys();
     let bytes = serde_json::to_vec(&pay).expect("pay serializes");
-    let prv = Base64UrlUnpadded::decode_vec(k.prv.as_deref().expect("prv")).expect("prv");
-    let pubk = Base64UrlUnpadded::decode_vec(&k.pub_key).expect("pub");
+    let prv = Kp::from_pool_key(k).prv().to_vec();
+    let pubk = Kp::from_pool_key(k).pubb;
     let (sig, cad) = coz::sign_json(&bytes, &k.alg, &prv, &pubk).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (bytes, sig, czd)

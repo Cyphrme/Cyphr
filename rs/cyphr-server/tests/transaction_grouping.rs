@@ -16,7 +16,6 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::StatusCode;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::{Commit, Principal};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, PeerChain, Request};
 use cyphr_server::build_router;
@@ -24,7 +23,7 @@ use cyphr_server::config::ServerConfig;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use test_fixtures::kit::b64;
+use test_fixtures::kit::{Kp, b64};
 use tower::ServiceExt;
 
 mod common;
@@ -72,8 +71,8 @@ async fn author(p: &mut Principal, txs: &[Vec<Coz<'_>>], closer: &str) -> Result
                 "typ": typ(coz.kind),
             }))
             .expect("pay");
-            let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_deref().expect("prv")).unwrap();
-            let pubk = Base64UrlUnpadded::decode_vec(&signer.pub_key).unwrap();
+            let prv = Kp::from_pool_key(&signer).prv().to_vec();
+            let pubk = Kp::from_pool_key(&signer).pubb;
             let (sig, cad) = coz::sign_json(&pay, &signer.alg, &prv, &pubk).expect("sign");
             let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
             let introduces = cyphr::parsed_coz::typ::is_key_introducing(&typ(coz.kind));

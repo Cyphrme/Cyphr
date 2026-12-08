@@ -51,14 +51,9 @@ fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
 /// needs a principal to record into (SPEC 5.1).
 async fn established(g: &Kp) -> cyphr::Principal {
     let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
-    p.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(&g.alg, &g.prv, &g.pubb, &g.tmb),
-        &[],
-        wall_clock(),
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    p.commit_genesis(&g.signer(), &[], wall_clock(), "cyphr.me")
+        .await
+        .expect("genesis commit");
     p
 }
 
@@ -85,7 +80,7 @@ async fn now_outcomes(at: i64) -> (cyphr::error::Result<()>, cyphr::error::Resul
         scope.verify_and_apply(&pay, &sig, czd, Some(k2.key()))?;
         scope
             .finalize_with_software(
-                &cyphr::signer::SoftwareSigner::new(&g.alg, &g.prv, &g.pubb, &g.tmb),
+                &g.signer(),
                 at,
                 "cyphr.me",
             )
@@ -160,8 +155,7 @@ async fn now_bound_range_ceiling_holds_for_a_runaway_clock() {
 /// probed value (and the stale arrow described in the module docs).
 fn retimed(pool: &test_fixtures::Pool, body: &str, now: i64) -> String {
     let golden = pool.get("golden").expect("golden in pool");
-    let prv =
-        Base64UrlUnpadded::decode_vec(golden.prv.as_ref().expect("golden prv")).expect("prv b64");
+    let prv = Kp::from_pool_key(golden).prv().to_vec();
 
     let mut json: serde_json::Value = serde_json::from_str(body).expect("push body is JSON");
     let cozies = json["txs"]

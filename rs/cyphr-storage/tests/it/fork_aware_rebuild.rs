@@ -22,6 +22,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::{IngestResult, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_200_000;
 
@@ -34,7 +35,6 @@ fn pool() -> test_fixtures::Pool {
 /// `signer` creates `new` and finalizes the commit itself; distinct `now`
 /// values give distinct commits at one position.
 async fn create_key(p: &mut cyphr::Principal, signer: &str, new: &str, now: i64) {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
     let pool = pool();
     let (s, n) = (
         pool.get(signer).expect("signer"),
@@ -46,8 +46,8 @@ async fn create_key(p: &mut cyphr::Principal, signer: &str, new: &str, now: i64)
         "tmb": tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
     }))
     .expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(s.prv.as_deref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&s.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(s).prv().to_vec();
+    let pubb = Kp::from_pool_key(s).pubb;
     let (sig, cad) = coz::sign_json(&pay, &s.alg, &prv, &pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &s.alg).expect("czd");
     let mut scope = p.begin_commit();

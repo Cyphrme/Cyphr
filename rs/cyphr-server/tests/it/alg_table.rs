@@ -3,10 +3,10 @@
 //! never defaulted to SHA-256 and never dropped.
 
 use axum::http::StatusCode;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::{StoredCoz, WireError};
 use cyphr_server::build_router;
 use cyphr_storage::{CommitEntry, Genesis, LoadError, load_principal_from_commits};
+use test_fixtures::kit::Kp;
 
 use crate::common::{
     attestor_server, build_genesis_push_body, build_second_commit_push_body, golden_principal_id,
@@ -105,12 +105,7 @@ async fn pay_of_unsupported_alg_is_unknown_alg_on_push_import_and_replay() {
 
     let pool = test_fixtures::Pool::load_default();
     let golden = pool.get("golden").expect("golden key");
-    let genesis = cyphr::Key::new(
-        golden.alg.clone(),
-        golden.compute_tmb().expect("tmb"),
-        Base64UrlUnpadded::decode_vec(&golden.pub_key).expect("pub"),
-    )
-    .expect("genesis key");
+    let genesis = Kp::from_pool_key(golden).key();
     let entry = CommitEntry {
         txs: vec![vec![serde_json::value::to_raw_value(&coz).expect("coz")]],
         commit_id: "SHA-256:c".into(),

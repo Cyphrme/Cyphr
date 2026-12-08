@@ -17,11 +17,11 @@
 
 use axum::Router;
 use axum::http::StatusCode;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr::{Error, Key, MergeStatus, Principal, PrincipalGenesis, merge_status};
 use cyphr_server::build_router;
 use serde_json::{Value, json};
+use test_fixtures::kit::Kp;
 
 mod common;
 
@@ -48,8 +48,8 @@ impl Peer {
     async fn new(name: &str) -> Self {
         let pool = test_fixtures::Pool::load_default();
         let pk = pool.get(name).expect("pool key");
-        let prv = Base64UrlUnpadded::decode_vec(pk.prv.as_ref().expect("prv")).expect("prv b64");
-        let pub_key = Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64");
+        let prv = Kp::from_pool_key(pk).prv().to_vec();
+        let pub_key = Kp::from_pool_key(pk).pubb;
         let tmb = pk.compute_tmb().expect("tmb");
         let key = Key::new(pk.alg.clone(), tmb.clone(), pub_key.clone()).expect("key binds tmb");
         Self {
@@ -103,7 +103,7 @@ impl Peer {
     fn key_create(&self, new_key: &str, now: i64) -> (Value, Option<Key>) {
         let pool = test_fixtures::Pool::load_default();
         let nk = pool.get(new_key).expect("new key in pool");
-        let nk_pub = Base64UrlUnpadded::decode_vec(&nk.pub_key).expect("pub b64");
+        let nk_pub = Kp::from_pool_key(nk).pubb;
         let tmb = nk.compute_tmb().expect("tmb");
         let key = Key::new(nk.alg.clone(), tmb.clone(), nk_pub)
             .expect("key binds tmb")

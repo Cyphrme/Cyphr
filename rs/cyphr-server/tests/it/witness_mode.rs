@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use test_fixtures::kit::Kp;
+
 /// Well-formed digests that no state derives: what the corrupted index
 /// row holds, so a reply that carries them came from the index.
 const CORRUPT_COMMIT: &str = "SHA-256:Q09SUlVQVEVEX0NPTU1JVF85OTk5OTk5OTk5OTk5OTk";
@@ -483,9 +485,8 @@ async fn append_key_create(
     });
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
-    let signer_prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("valid signer prv base64");
-    let signer_pub = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("valid signer pub");
+    let signer_prv = Kp::from_pool_key(signer).prv().to_vec();
+    let signer_pub = Kp::from_pool_key(signer).pubb;
     let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, &signer_prv, &signer_pub)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
@@ -495,7 +496,7 @@ async fn append_key_create(
         coz::Thumbprint::from_bytes(
             Base64UrlUnpadded::decode_vec(&new_tmb_b64).expect("valid new key tmb base64"),
         ),
-        Base64UrlUnpadded::decode_vec(&new_key.pub_key).expect("valid new key pub base64"),
+        Kp::from_pool_key(new_key).pubb,
     )
     .expect("key binds its tmb")
     .with_first_seen(now);

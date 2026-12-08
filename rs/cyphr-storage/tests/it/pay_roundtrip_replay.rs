@@ -12,6 +12,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_400_000;
 
@@ -45,8 +46,8 @@ async fn chain() -> Chain {
             .await
             .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&g).expect("genesis id");
-    let prv = Base64UrlUnpadded::decode_vec(golden.prv.as_deref().expect("prv")).expect("prv");
-    let pubb = Base64UrlUnpadded::decode_vec(&golden.pub_key).expect("pub");
+    let prv = Kp::from_pool_key(golden).prv().to_vec();
+    let pubb = Kp::from_pool_key(golden).pubb;
     let tmb = golden.compute_tmb().expect("tmb");
     let mut scope = p.begin_commit();
     let mut pays: Vec<String> = Vec::new();

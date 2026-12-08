@@ -14,6 +14,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::{HashAlg, PrincipalGenesis};
 use cyphr_server::build_router;
 use cyphr_storage::{Genesis, load_principal_from_commits};
+use test_fixtures::kit::Kp;
 
 use crate::common::{
     attestor_server, build_genesis_push_body, get_json, golden_principal_id, keyless_server,
@@ -175,15 +176,8 @@ async fn push_refuses_substituted_key_sidecar() {
 async fn honest_history(pool: &test_fixtures::Pool) -> cyphr::Principal {
     let golden = pool.get("golden").expect("golden");
     let key_a = pool.get("key_a").expect("key_a");
-    let dom = |pk: &test_fixtures::PoolKey| {
-        cyphr::Key::new(
-            pk.alg.clone(),
-            pk.compute_tmb().expect("tmb"),
-            Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        )
-        .expect("key binds its tmb")
-    };
-    let b64d = |s: &str| Base64UrlUnpadded::decode_vec(s).expect("b64");
+    let dom = |pk: &test_fixtures::PoolKey| Kp::from_pool_key(pk).key();
+    let _b64d = |s: &str| Base64UrlUnpadded::decode_vec(s).expect("b64");
     let mut p = cyphr::Principal::implicit(dom(golden))
         .await
         .expect("genesis");
@@ -195,8 +189,8 @@ async fn honest_history(pool: &test_fixtures::Pool) -> cyphr::Principal {
     )
     .await
     .expect("genesis commit");
-    let g_prv = b64d(golden.prv.as_ref().expect("golden prv"));
-    let g_pub = b64d(&golden.pub_key);
+    let g_prv = Kp::from_pool_key(golden).prv().to_vec();
+    let g_pub = Kp::from_pool_key(golden).pubb;
     let pay = serde_json::json!({
         "alg": golden.alg,
         "id": key_a.compute_tmb_b64().expect("tmb"),
@@ -237,14 +231,7 @@ async fn replay_refuses_substituted_key_sidecar() {
     let key_a = pool.get("key_a").expect("key_a");
     let attacker_pub = pool.get("key_b").expect("key_b").pub_key.clone();
 
-    let dom = |pk: &test_fixtures::PoolKey| {
-        cyphr::Key::new(
-            pk.alg.clone(),
-            pk.compute_tmb().expect("tmb"),
-            Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        )
-        .expect("key binds its tmb")
-    };
+    let dom = |pk: &test_fixtures::PoolKey| Kp::from_pool_key(pk).key();
 
     let p = honest_history(&pool).await;
     let honest = cyphr_storage::export_commits(&p).expect("export");

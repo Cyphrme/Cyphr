@@ -5,10 +5,10 @@
 //!   change) is accepted by the independent `matches_arrow` check, which recomputes it.
 //! - `finalize_failure_*`: a storage failure inside `finalize` leaves the live principal as it was.
 
-use coz::base64ct::Encoding;
+use cyphr::Principal;
 use cyphr::signer::SoftwareSigner;
-use cyphr::{Key, Principal};
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 // ========================================================================
 // matches_arrow / arrow_component_bytes multi-variant fold symmetry
@@ -21,32 +21,6 @@ fn fold_pool() -> test_fixtures::Pool {
 fn fold_pool_key<'p>(pool: &'p test_fixtures::Pool, name: &str) -> &'p test_fixtures::PoolKey {
     pool.get(name)
         .unwrap_or_else(|| panic!("pool key '{}' not found", name))
-}
-
-fn fold_domain_key(pk: &test_fixtures::PoolKey) -> Key {
-    let pub_bytes = coz::base64ct::Base64UrlUnpadded::decode_vec(&pk.pub_key)
-        .expect("invalid pool pub key base64");
-    let tmb = pk.compute_tmb().expect("failed to compute tmb");
-    Key::new(pk.alg.clone(), tmb, pub_bytes).expect("key binds its tmb")
-}
-
-fn fold_signer(pk: &test_fixtures::PoolKey) -> SoftwareSigner {
-    let pub_bytes =
-        coz::base64ct::Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pool pub b64");
-    SoftwareSigner::new(
-        &pk.alg,
-        &fold_prv_bytes(pk),
-        &pub_bytes,
-        &pk.compute_tmb().expect("tmb"),
-    )
-}
-
-fn fold_prv_bytes(pk: &test_fixtures::PoolKey) -> Vec<u8> {
-    let prv_b64 = pk
-        .prv
-        .as_ref()
-        .unwrap_or_else(|| panic!("pool key '{}' has no private key material", pk.name));
-    coz::base64ct::Base64UrlUnpadded::decode_vec(prv_b64).expect("invalid pool prv base64")
 }
 
 fn fold_signed_key_create(
@@ -67,9 +41,8 @@ fn fold_signed_key_create(
     pay_obj.as_object_mut().expect("object").sort_keys();
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/create pay");
 
-    let prv_bytes = fold_prv_bytes(signer);
-    let pub_bytes =
-        coz::base64ct::Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub base64");
+    let prv_bytes = Kp::from_pool_key(signer).prv().to_vec();
+    let pub_bytes = Kp::from_pool_key(signer).pubb;
     let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
         .expect("sign_json should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
@@ -97,23 +70,27 @@ async fn matches_arrow_accepts_multi_variant_fold() {
     let genesis_tmb = genesis.compute_tmb().expect("genesis tmb");
     let now = 1_700_000_000i64;
 
-    let mut principal = Principal::implicit(fold_domain_key(genesis))
+    let mut principal = Principal::implicit(Kp::from_pool_key(genesis).key())
         .await
         .expect("genesis principal");
     principal
-        .commit_genesis(&fold_signer(genesis), &[], now - 10, "cyphr.me")
+        .commit_genesis(
+            &Kp::from_pool_key(genesis).signer(),
+            &[],
+            now - 10,
+            "cyphr.me",
+        )
         .await
         .expect("genesis commit");
     let mut scope = principal.begin_commit();
 
     let (pay2, sig2, czd2) = fold_signed_key_create(genesis, &genesis_tmb_b64, eve, now);
     scope
-        .verify_and_apply(&pay2, &sig2, czd2, Some(fold_domain_key(eve)))
+        .verify_and_apply(&pay2, &sig2, czd2, Some(Kp::from_pool_key(eve).key()))
         .expect("eve key/create should apply");
 
-    let genesis_prv = fold_prv_bytes(genesis);
-    let genesis_pub =
-        coz::base64ct::Base64UrlUnpadded::decode_vec(&genesis.pub_key).expect("genesis pub base64");
+    let genesis_prv = Kp::from_pool_key(genesis).prv().to_vec();
+    let genesis_pub = Kp::from_pool_key(genesis).pubb;
     scope
         .finalize_with_software(
             &SoftwareSigner::new(&genesis.alg, &genesis_prv, &genesis_pub, &genesis_tmb),
@@ -134,16 +111,20 @@ async fn matches_arrow_accepts_multi_variant_fold() {
 
     let mut scope_a = principal.begin_commit();
     scope_a
-        .verify_and_apply(&pay3, &sig3, czd3.clone(), Some(fold_domain_key(diana)))
+        .verify_and_apply(
+            &pay3,
+            &sig3,
+            czd3.clone(),
+            Some(Kp::from_pool_key(diana).key()),
+        )
         .expect("diana key/create should apply to scope_a");
     let mut scope_b = principal_b.begin_commit();
     scope_b
-        .verify_and_apply(&pay3, &sig3, czd3, Some(fold_domain_key(diana)))
+        .verify_and_apply(&pay3, &sig3, czd3, Some(Kp::from_pool_key(diana).key()))
         .expect("diana key/create should apply to scope_b");
 
-    let diana_prv = fold_prv_bytes(diana);
-    let diana_pub =
-        coz::base64ct::Base64UrlUnpadded::decode_vec(&diana.pub_key).expect("diana pub base64");
+    let diana_prv = Kp::from_pool_key(diana).prv().to_vec();
+    let diana_pub = Kp::from_pool_key(diana).pubb;
     let commit2 = scope_a
         .finalize_with_software(
             &SoftwareSigner::new(&diana.alg, &diana_prv, &diana_pub, &diana_tmb),
@@ -185,9 +166,8 @@ fn fold_signed_key_replace(
     pay_obj.as_object_mut().expect("object").sort_keys();
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/replace pay");
 
-    let prv_bytes = fold_prv_bytes(signer);
-    let pub_bytes =
-        coz::base64ct::Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub base64");
+    let prv_bytes = Kp::from_pool_key(signer).prv().to_vec();
+    let pub_bytes = Kp::from_pool_key(signer).pubb;
     let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
         .expect("sign_json should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
@@ -221,11 +201,16 @@ async fn matches_arrow_accepts_sole_key_algorithm_change() {
     let now = 1_700_000_000i64;
 
     // Sole-key genesis on the ES384 key.
-    let mut principal = Principal::implicit(fold_domain_key(old_key))
+    let mut principal = Principal::implicit(Kp::from_pool_key(old_key).key())
         .await
         .expect("genesis principal");
     principal
-        .commit_genesis(&fold_signer(old_key), &[], now - 10, "cyphr.me")
+        .commit_genesis(
+            &Kp::from_pool_key(old_key).signer(),
+            &[],
+            now - 10,
+            "cyphr.me",
+        )
         .await
         .expect("genesis commit");
 
@@ -239,19 +224,23 @@ async fn matches_arrow_accepts_sole_key_algorithm_change() {
 
     let mut scope_a = principal.begin_commit();
     scope_a
-        .verify_and_apply(&pay, &sig, czd.clone(), Some(fold_domain_key(new_key)))
+        .verify_and_apply(
+            &pay,
+            &sig,
+            czd.clone(),
+            Some(Kp::from_pool_key(new_key).key()),
+        )
         .expect("key/replace should apply to scope_a");
     let mut scope_b = principal_b.begin_commit();
     scope_b
-        .verify_and_apply(&pay, &sig, czd, Some(fold_domain_key(new_key)))
+        .verify_and_apply(&pay, &sig, czd, Some(Kp::from_pool_key(new_key).key()))
         .expect("key/replace should apply to scope_b");
 
     // The new (ES256) key finalizes the commit that replaced the old
     // one: a key the commit retired signs nothing after it, its own
     // `commit/create` included.
-    let new_prv = fold_prv_bytes(new_key);
-    let new_pub =
-        coz::base64ct::Base64UrlUnpadded::decode_vec(&new_key.pub_key).expect("new pub base64");
+    let new_prv = Kp::from_pool_key(new_key).prv().to_vec();
+    let new_pub = Kp::from_pool_key(new_key).pubb;
     let new_tmb = new_key.compute_tmb().expect("new tmb");
     let commit = scope_a
         .finalize_with_software(
@@ -401,11 +390,16 @@ async fn finalize_failure_leaves_principal_unmutated() {
     let now = 1_700_000_000i64;
 
     let (storage, armed) = ToggledFailureStorage::new();
-    let mut principal = Principal::open(fold_domain_key(genesis), storage)
+    let mut principal = Principal::open(Kp::from_pool_key(genesis).key(), storage)
         .await
         .expect("genesis principal");
     principal
-        .commit_genesis(&fold_signer(genesis), &[], now - 10, "cyphr.me")
+        .commit_genesis(
+            &Kp::from_pool_key(genesis).signer(),
+            &[],
+            now - 10,
+            "cyphr.me",
+        )
         .await
         .expect("genesis commit");
 
@@ -433,9 +427,8 @@ async fn finalize_failure_leaves_principal_unmutated() {
     pay_obj.as_object_mut().expect("object").sort_keys();
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize principal/delete pay");
 
-    let prv_bytes = fold_prv_bytes(genesis);
-    let pub_bytes =
-        coz::base64ct::Base64UrlUnpadded::decode_vec(&genesis.pub_key).expect("genesis pub base64");
+    let prv_bytes = Kp::from_pool_key(genesis).prv().to_vec();
+    let pub_bytes = Kp::from_pool_key(genesis).pubb;
     let (sig, cad) = coz::sign_json(&pay_vec, &genesis.alg, &prv_bytes, &pub_bytes)
         .expect("sign_json should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &genesis.alg)

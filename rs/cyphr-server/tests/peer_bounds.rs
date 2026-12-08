@@ -18,9 +18,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::http::StatusCode;
 use clap::Parser;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::{AdmissionConfig, Cli, ConfigError, ServerConfig, ServerMode};
 use cyphr_server::{build_app_router, build_router};
+use test_fixtures::kit::Kp;
 
 mod common;
 
@@ -309,16 +309,7 @@ async fn tip_after_new_commit_is_never_stale() {
     assert_eq!(first["payload"]["commit_count"], 1);
 
     let golden = pool.get("golden").unwrap();
-    let genesis = || {
-        cyphr_storage::Genesis::Implicit(
-            cyphr::Key::new(
-                golden.alg.clone(),
-                golden.compute_tmb().unwrap(),
-                Base64UrlUnpadded::decode_vec(&golden.pub_key).unwrap(),
-            )
-            .unwrap(),
-        )
-    };
+    let genesis = || cyphr_storage::Genesis::Implicit(Kp::from_pool_key(golden).key());
     let stored = state
         .engine
         .load_principal(&pid, genesis())

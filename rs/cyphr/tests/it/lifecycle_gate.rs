@@ -13,9 +13,9 @@
 //! Nuked (`NoActiveKeys`, `AlreadyDeleted`) are not reached: they need a
 //! revoke-everything or level-4 history this walk does not build.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::lifecycle::LifecycleState;
 use cyphr::{Error, Principal};
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 
@@ -32,8 +32,8 @@ async fn lifecycle(p: &mut Principal, golden: &test_fixtures::PoolKey, suffix: &
     });
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(golden.prv.as_deref().expect("prv")).expect("prv");
-    let pubk = Base64UrlUnpadded::decode_vec(&golden.pub_key).expect("pub");
+    let prv = Kp::from_pool_key(golden).prv().to_vec();
+    let pubk = Kp::from_pool_key(golden).pubb;
     let (sig, cad) = coz::sign_json(&pay, &golden.alg, &prv, &pubk).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     let mut scope = p.begin_commit();

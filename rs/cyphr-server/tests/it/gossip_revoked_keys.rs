@@ -12,6 +12,7 @@ use cyphr::replay::WireBundle;
 use cyphr_net::HttpConnector;
 use cyphr_server::build_router;
 use cyphr_server::gossip::{Gossip, Peer};
+use test_fixtures::kit::Kp;
 
 use crate::common::{envelope_payload, get_json, keyless_server, post_json};
 
@@ -27,8 +28,8 @@ async fn key_delete_by(p: &mut cyphr::Principal, signer: &str, name: &str, now: 
         "tmb": s.compute_tmb_b64().expect("tmb"), "typ": "cyphr.me/cyphr/key/delete"
     }))
     .expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(s.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&s.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(s).prv().to_vec();
+    let pubb = Kp::from_pool_key(s).pubb;
     let (sig, cad) = coz::sign_json(&pay, &s.alg, &prv, &pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &s.alg).expect("czd");
     let mut scope = p.begin_commit();
@@ -51,8 +52,8 @@ fn revoke_of(name: &str, rvk: i64) -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(k.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&k.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(k).prv().to_vec();
+    let pubb = Kp::from_pool_key(k).pubb;
     let (sig, _) = coz::sign_json(&pay, &k.alg, &prv, &pubb).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),

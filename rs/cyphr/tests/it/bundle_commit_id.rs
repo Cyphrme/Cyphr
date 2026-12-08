@@ -11,10 +11,10 @@
 
 use std::path::{Path, PathBuf};
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr::state::TaggedDigest;
 use cyphr::{HashAlg, Principal};
+use test_fixtures::kit::Kp;
 
 fn golden_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden")
@@ -112,8 +112,8 @@ async fn a_bundle_names_a_commit_in_each_algorithm_of_a_two_hash_principal() {
     let mut pay = pay;
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(g.prv.as_ref().expect("prv")).expect("prv");
-    let pubb = Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub");
+    let prv = Kp::from_pool_key(g).prv().to_vec();
+    let pubb = Kp::from_pool_key(g).pubb;
     let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     let mut scope = p.begin_commit();

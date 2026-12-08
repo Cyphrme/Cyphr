@@ -15,15 +15,11 @@ use cyphr::{PrincipalGenesis, StateDigest};
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
 use cyphr_storage::{Genesis, KeyEntry};
+use test_fixtures::kit::Kp;
 
 fn pool_key(name: &str) -> test_fixtures::PoolKey {
     let pool = test_fixtures::Pool::load_default();
     pool.get(name).expect("pool key").clone()
-}
-
-fn domain_key(pk: &test_fixtures::PoolKey) -> cyphr::Key {
-    let pub_bytes = Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pool pub base64");
-    cyphr::Key::new(pk.alg.clone(), pk.compute_tmb().expect("tmb"), pub_bytes).expect("key")
 }
 
 fn raw_blob(pay: &[u8], sig: &[u8]) -> Vec<u8> {
@@ -40,9 +36,12 @@ async fn a_mixed_algorithm_genesis_is_claimed_by_any_of_its_variants() {
     let key_a = pool_key("golden");
     let key_b = pool_key("eve_ed25519");
     let now = 1_700_000_000i64;
-    let keys = vec![domain_key(&key_a), domain_key(&key_b)];
-    let prv_a = Base64UrlUnpadded::decode_vec(key_a.prv.as_ref().expect("prv")).expect("prv");
-    let pub_a = Base64UrlUnpadded::decode_vec(&key_a.pub_key).expect("pub");
+    let keys = vec![
+        Kp::from_pool_key(&key_a).key(),
+        Kp::from_pool_key(&key_b).key(),
+    ];
+    let prv_a = Kp::from_pool_key(&key_a).prv().to_vec();
+    let pub_a = Kp::from_pool_key(&key_a).pubb;
     let tmb_a = key_a.compute_tmb().expect("tmb");
     let signer = cyphr::signer::SoftwareSigner::new(&key_a.alg, &prv_a, &pub_a, &tmb_a);
 

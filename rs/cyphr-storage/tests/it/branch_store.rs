@@ -44,16 +44,7 @@ async fn apply(
         .verify_and_apply(&pay, &sig, czd, sidecar)
         .expect("apply");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(
-                &finalizer.alg,
-                &finalizer.prv,
-                &finalizer.pubb,
-                &finalizer.tmb,
-            ),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&finalizer.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }

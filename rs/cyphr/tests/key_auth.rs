@@ -13,8 +13,6 @@
 //! - Signing algorithm: `pay.alg` must equal the signing key's `alg`, and the `czd` is recomputed
 //!   from the signed bytes, never trusted from the caller.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Key, Principal};
 use serde_json::json;
 use test_fixtures::kit::Kp;
@@ -28,16 +26,9 @@ const CZD_LEN: usize = 64;
 /// The pool's ES256 `golden` key (SPEC 15.1 principal), for non-Ed25519
 /// coverage.
 fn golden_es256() -> Kp {
-    let pool = test_fixtures::Pool::load_default();
-    let pk = pool.get("golden").expect("golden in pool");
-    let d = |s: &str| Base64UrlUnpadded::decode_vec(s).expect("b64");
-    assert_eq!(pk.alg, "ES256", "premise: golden is ES256");
-    Kp {
-        alg: pk.alg.clone(),
-        pubb: d(&pk.pub_key),
-        prv: d(pk.prv.as_ref().expect("golden prv")),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
+    let k = Kp::pool("golden");
+    assert_eq!(k.alg, "ES256", "premise: golden is ES256");
+    k
 }
 
 /// Observable principal state: a rejected operation must leave all of it
@@ -77,14 +68,9 @@ fn honest(k: &Kp) -> Key {
 /// `commit/create`), signed by its genesis key `k`, which creates
 /// each of `others` after itself.
 async fn genesis_of(mut p: Principal, k: &Kp, others: &[Key]) -> Principal {
-    p.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb),
-        others,
-        1,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    p.commit_genesis(&k.signer(), others, 1, "cyphr.me")
+        .await
+        .expect("genesis commit");
     p
 }
 
@@ -169,11 +155,7 @@ async fn commit_one_closed_by(
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
     scope
-        .finalize_with_software(
-            &SoftwareSigner::new(&closer.alg, &closer.prv, &closer.pubb, &closer.tmb),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&closer.signer(), now, "cyphr.me")
         .await
         .map(|_| ())
 }

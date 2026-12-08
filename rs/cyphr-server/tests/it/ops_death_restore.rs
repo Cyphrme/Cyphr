@@ -16,7 +16,8 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::build_router;
-use test_fixtures::{Pool, PoolKey};
+use test_fixtures::Pool;
+use test_fixtures::kit::Kp;
 
 use crate::common::ops::*;
 
@@ -29,14 +30,6 @@ static NOW: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| {
         .as_secs() as i64
         + 60
 });
-
-fn prv(k: &PoolKey) -> Vec<u8> {
-    Base64UrlUnpadded::decode_vec(k.prv.as_ref().expect("prv")).expect("prv b64")
-}
-
-fn pubk(k: &PoolKey) -> Vec<u8> {
-    Base64UrlUnpadded::decode_vec(&k.pub_key).expect("pub b64")
-}
 
 fn text(o: &Output) -> String {
     format!(
@@ -58,8 +51,8 @@ async fn naked_revoke(data: &Path, key_file: &Path, pool: &Pool, name: &str) {
     let (sig, _) = coz::sign_json(
         &serde_json::to_vec(&pay).expect("pay"),
         &k.alg,
-        &prv(k),
-        &pubk(k),
+        Kp::from_pool_key(k).prv(),
+        &Kp::from_pool_key(k).pubb,
     )
     .expect("sign revoke");
     let revoke = serde_json::json!({

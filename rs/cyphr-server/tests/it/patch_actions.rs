@@ -14,6 +14,7 @@ use cyphr::Principal;
 use cyphr::replay::WireBundle;
 use cyphr_server::build_router;
 use cyphr_storage::{CommitEntry, Genesis, load_principal_from_commits};
+use test_fixtures::kit::Kp;
 
 use crate::common::{envelope_payload, get_json, keyless_server, post_json};
 
@@ -31,8 +32,8 @@ fn golden_signs(
         obj.sort_keys();
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(g.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub b64");
+    let prv = Kp::from_pool_key(g).prv().to_vec();
+    let pubb = Kp::from_pool_key(g).pubb;
     let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     (pay, sig, czd)

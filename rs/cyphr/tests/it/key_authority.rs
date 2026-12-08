@@ -12,6 +12,7 @@
 //!   succeeds exactly when `is_key_active` says so, for every key of the pool.
 
 use cyphr::{Error, Principal};
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 const AFTER_ALL: i64 = T + 1_000;
@@ -22,7 +23,6 @@ fn pool() -> test_fixtures::Pool {
 
 /// Genesis with `key_a` at `T`, then `golden` deletes `key_a` at `T + 10`.
 async fn principal(pool: &test_fixtures::Pool) -> Principal {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
     let golden = pool.get("golden").expect("golden");
     let key_a = pool.get("key_a").expect("key_a");
     let mut p = Principal::implicit(golden.key().expect("key"))
@@ -44,8 +44,8 @@ async fn principal(pool: &test_fixtures::Pool) -> Principal {
     });
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(golden.prv.as_deref().expect("prv")).expect("prv");
-    let pubk = Base64UrlUnpadded::decode_vec(&golden.pub_key).expect("pub");
+    let prv = Kp::from_pool_key(golden).prv().to_vec();
+    let pubk = Kp::from_pool_key(golden).pubb;
     let (sig, cad) = coz::sign_json(&pay, &golden.alg, &prv, &pubk).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     let mut scope = p.begin_commit();
