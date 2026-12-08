@@ -200,25 +200,6 @@ pub async fn require(
     Ok(claims)
 }
 
-/// How `/push` admitted a request, by the optional token (ARCHITECT RULING
-/// R7): a bearer token is never required -- the pushed commit bundle's own
-/// signatures are the real authorization.
-#[derive(Debug)]
-pub enum Admission {
-    /// The server holds no signing key, so no token it issued can exist and
-    /// none is checked.
-    Keyless,
-    /// No token was presented.
-    Anonymous,
-    /// A token verified, names the pushed principal, and its login key is
-    /// still active in that principal's chain.
-    Session(SessionClaims),
-    /// A token verified and names the pushed principal, which has no stored
-    /// chain yet: its genesis, which no session can precede, so the bundle's
-    /// own signatures stand alone.
-    Genesis,
-}
-
 /// `/push`'s admission knob (ARCHITECT RULING R7): if a token IS presented
 /// it must verify, its `pg` claim must name the same principal as
 /// `target_principal` (compared in canonical form, so either id spelling
@@ -236,15 +217,15 @@ pub async fn check_push_admission(
     target_principal: &PrincipalGenesis,
     now: i64,
     channel: Option<&[u8]>,
-) -> Result<Admission, AppError> {
+) -> Result<(), AppError> {
     let Signing::Keyed {
         identity, audience, ..
     } = signing
     else {
-        return Ok(Admission::Keyless);
+        return Ok(());
     };
     let Some(token) = token else {
-        return Ok(Admission::Anonymous);
+        return Ok(());
     };
     // A server with no audience mints no token, so a presented one is
     // refused rather than checked against nothing.
@@ -269,8 +250,10 @@ pub async fn check_push_admission(
     }
     check_channel(&claims, channel)?;
     match check_session_key(engine, &claims).await {
-        Ok(()) => Ok(Admission::Session(claims)),
-        Err(SessionError::UnknownPrincipal) => Ok(Admission::Genesis),
+        // A token naming a principal with no stored chain is at its genesis,
+        // which no session can precede: the bundle's own signatures stand
+        // alone.
+        Ok(()) | Err(SessionError::UnknownPrincipal) => Ok(()),
         Err(e) => Err(e.into()),
     }
 }
