@@ -1415,7 +1415,28 @@ mod replay {
         id: &cyphr::PrincipalGenesis,
         blobs: &[Vec<u8>],
     ) -> Result<IngestResult, EngineError> {
-        e.submit_commit(id, None, &super::wire(blobs)).await
+        let mixed = super::wire(blobs);
+        if mixed.actions.is_empty() || mixed.txs.is_empty() {
+            return e.submit_commit(id, None, &mixed).await;
+        }
+        // A commit has no actions member (SPEC 4.6.2): the actions travel as
+        // a bundle of their own, ahead of the commit, whose result is the
+        // push's.
+        e.submit_commit(
+            id,
+            None,
+            &cyphr::replay::WireBundle::actions(mixed.actions.clone()),
+        )
+        .await?;
+        e.submit_commit(
+            id,
+            None,
+            &cyphr::replay::WireBundle {
+                actions: Vec::new(),
+                ..mixed
+            },
+        )
+        .await
     }
 
     /// Push `pk`'s genesis commit at `T` (SPEC 5.1: `pk` creates itself,
