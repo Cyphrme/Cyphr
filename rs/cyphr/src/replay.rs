@@ -286,12 +286,8 @@ impl StoredCoz {
     /// canonical encoding. One signed coz has one blob.
     #[must_use]
     pub fn to_wire(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.pay_json.len() + self.sig.len() * 2 + 24);
-        out.extend_from_slice(b"{\"pay\":");
-        out.extend_from_slice(&self.pay_json);
-        out.extend_from_slice(b",\"sig\":\"");
-        out.extend_from_slice(Base64UrlUnpadded::encode_string(&self.sig).as_bytes());
-        out.extend_from_slice(b"\"}");
+        let mut out = open_coz_wire(&self.pay_json, &self.sig);
+        out.push(b'}');
         out
     }
 
@@ -410,6 +406,30 @@ pub struct WireBundle {
     pub txs: Vec<Vec<Vec<u8>>>,
     /// The public keys the cozies of `txs` introduce.
     pub keys: Vec<KeyEntry>,
+}
+
+/// The one writer of a stored coz: `{"pay":<pay_json>,"sig":"<base64url>"`,
+/// the object left open so a caller that appends a member (the naked
+/// revoke's `keys`) writes the same bytes [`StoredCoz::to_wire`] does.
+pub(crate) fn open_coz_wire(pay_json: &[u8], sig: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(pay_json.len() + sig.len() * 2 + 24);
+    out.extend_from_slice(b"{\"pay\":");
+    out.extend_from_slice(pay_json);
+    out.extend_from_slice(b",\"sig\":\"");
+    out.extend_from_slice(Base64UrlUnpadded::encode_string(sig).as_bytes());
+    out.push(b'"');
+    out
+}
+
+/// `coz` as the raw wire value commits and bundles carry.
+///
+/// # Errors
+///
+/// [`Error::MalformedPayload`] if the stored form is not JSON text, which a
+/// stored coz never is.
+pub(crate) fn raw_coz(coz: &StoredCoz) -> Result<RawCoz, Error> {
+    let text = String::from_utf8(coz.to_wire()).map_err(|_| Error::MalformedPayload)?;
+    serde_json::value::RawValue::from_string(text).map_err(|_| Error::MalformedPayload)
 }
 
 /// A coz held as the JSON text received: the signature covers the pay's

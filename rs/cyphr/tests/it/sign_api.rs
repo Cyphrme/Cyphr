@@ -4,35 +4,14 @@
 //! workspace is replaced by it, so what it writes must be what the corpus
 //! already pins, and a draft must not be able to contradict its signer.
 //!
-//! # Pinned API (the coupling to the not-yet-written implementation)
-//!
-//! ```ignore
-//! // cyphr (module and paths are the implementer's to adapt)
-//! pub enum PayEncoding { Canonical, AsBuilt }   // Canonical: members sorted
-//! pub struct CozDraft { .. }
-//! impl CozDraft {
-//!     pub fn new(typ: &str, now: i64, fields: serde_json::Map<String, Value>,
-//!                encoding: PayEncoding) -> Self;
-//!     pub async fn sign<S: Signer + ?Sized>(&self, signer: &S)
-//!         -> cyphr::error::Result<cyphr::replay::StoredCoz>;
-//! }
-//! ```
-//!
-//! Red today by compile failure: the API does not exist. The properties
-//! below are not plastic; adapt only `draft_coz`, the one place this file
-//! names the API.
-//!
-//! Why a file of its own: the API has no existing test table, and a test
-//! that does not compile must not take the shared `it` binary down with it.
-//!
-//! Run: `cd rs && cargo test -p cyphr --test sign_api`
+//! Run: `cd rs && cargo test -p cyphr --test it sign_api`
 
 use cyphr::replay::StoredCoz;
-use cyphr::{CozDraft, PayEncoding};
+use cyphr::{CozDraft, Error, PayEncoding};
 use serde_json::{Map, Value, json};
 use test_fixtures::kit::Kp;
 
-/// The one adaptation point: sign a `Canonical` draft of `typ`/`now`/`fields`
+/// Sign a `Canonical` draft of `typ`/`now`/`fields`
 /// as `key`.
 async fn draft_coz(
     key: &Kp,
@@ -98,6 +77,9 @@ async fn a_draft_naming_alg_or_tmb_is_refused() {
         let mut fields = Map::new();
         fields.insert(member.into(), json!("ES256"));
         let outcome = draft_coz(&eve, typ, 1_700_000_000, fields).await;
-        assert!(outcome.is_err(), "a draft naming `{member}` was signed");
+        assert!(
+            matches!(outcome, Err(Error::MalformedPayload)),
+            "a draft naming `{member}` was not refused as malformed"
+        );
     }
 }

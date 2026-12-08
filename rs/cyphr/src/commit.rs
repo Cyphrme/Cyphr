@@ -734,7 +734,6 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         authority: &str,
     ) -> crate::error::Result<PreparedCommit> {
         use coz::base64ct::{Base64UrlUnpadded, Encoding};
-        use serde_json::json;
 
         if self.is_empty() {
             return Err(crate::error::Error::EmptyCommit);
@@ -770,23 +769,19 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         // 3. Construct commit/create payload
         // Full typ = "{authority}/{suffix}" per SPEC §7.2.
         let commit_typ = format!("{authority}/{}", crate::parsed_coz::typ::COMMIT_CREATE);
-        let mut pay = serde_json::Map::new();
-        pay.insert("alg".to_string(), json!(alg));
-        pay.insert("arrow".to_string(), json!(arrow_tagged));
-        pay.insert("now".to_string(), json!(now));
-        pay.insert("tmb".to_string(), json!(stored.tmb().to_b64()));
-        pay.insert("typ".to_string(), json!(commit_typ));
-
-        let mut pay_obj = serde_json::Value::Object(pay);
-        let pay_vec = crate::replay::canonical_pay(&mut pay_obj)?;
-        let cad = crate::parsed_coz::compute_cad(&pay_vec, alg)
-            .ok_or(crate::error::Error::MalformedPayload)?;
+        let mut fields = serde_json::Map::new();
+        fields.insert("arrow".to_string(), serde_json::Value::from(arrow_tagged));
+        let prepared = crate::draft::CozDraft::new(
+            &commit_typ,
+            now,
+            fields,
+            crate::draft::PayEncoding::Canonical,
+        )
+        .prepare(alg, stored.tmb())?;
 
         Ok(PreparedCommit {
             key: stored.clone(),
-            pay_obj,
-            pay_vec,
-            cad,
+            prepared,
         })
     }
 
@@ -806,18 +801,14 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         prepared: PreparedCommit,
         sig: Vec<u8>,
     ) -> crate::error::Result<&'a Commit> {
-        let PreparedCommit {
-            key,
-            pay_obj: _,
-            pay_vec,
-            cad,
-        } = prepared;
+        let PreparedCommit { key, prepared } = prepared;
+        let (pay_vec, cad) = (prepared.pay_json(), prepared.cad());
 
         // The czd is derived from the commit's own canonical hash and the
         // signature; `verify_coz` checks it again against the signed bytes.
         let czd =
-            coz::czd_for_alg(&cad, &sig, key.alg()).ok_or(crate::error::Error::MalformedPayload)?;
-        let arrow_vtx = crate::parsed_coz::verify_coz(&pay_vec, &sig, &key, czd, None)?;
+            coz::czd_for_alg(cad, &sig, key.alg()).ok_or(crate::error::Error::MalformedPayload)?;
+        let arrow_vtx = crate::parsed_coz::verify_coz(pay_vec, &sig, &key, czd, None)?;
 
         // Push commit marker and finalize
         self.pending
@@ -861,49 +852,6 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         let prepared = self.prepare_commit(signer, now, authority).await?;
         let sig = signer.sign_now(prepared.cad())?;
         self.finish_commit(prepared, sig).await
-    }
-
-    /// Prepare, for `signer` (the genesis key) to sign, the `key/create` of
-    /// the genesis key, then of each of `others` in order: the genesis key
-    /// adds itself, then each further key (SPEC 5.1 steps 1-2, 5.2, 5.3,
-    /// 7.7 Example 1). A genesis commit carries these before its
-    /// `principal/create`. Sign each [`PreparedCoz::cad`] and apply it, in
-    /// order, with [`finish_coz`](Self::finish_coz).
-    ///
-    /// # Errors
-    ///
-    /// `UnknownKey` when the genesis key is already created.
-    pub fn prepare_genesis_keys<K: Signer + ?Sized>(
-        &self,
-        signer: &K,
-        others: &[crate::key::Key],
-        now: i64,
-        authority: &str,
-    ) -> crate::error::Result<Vec<PreparedCoz>> {
-        use serde_json::json;
-
-        let typ = format!("{authority}/{}", crate::parsed_coz::typ::KEY_CREATE);
-        let genesis = self
-            .projected
-            .auth
-            .keys
-            .get(self.projected.genesis_key())
-            .filter(|_| !self.projected.genesis_created)
-            .cloned()
-            .ok_or(crate::error::Error::UnknownKey)?;
-        std::iter::once(genesis)
-            .chain(others.iter().cloned())
-            .map(|key| {
-                let pay = json!({
-                    "alg": signer.alg(),
-                    "id": key.tmb().to_b64(),
-                    "now": now,
-                    "tmb": signer.tmb().to_b64(),
-                    "typ": typ,
-                });
-                PreparedCoz::new(pay, signer.alg(), Some(key))
-            })
-            .collect()
     }
 
     /// The `id` a `principal/create` applied next in this scope must carry:
@@ -974,40 +922,42 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         )))
     }
 
-    /// Prepare, for `signer` to sign, the `principal/create` that closes a
-    /// genesis (SPEC 5.1 step 3): its `id` is
-    /// [`genesis_id`](Self::genesis_id), the PG-to-be, so prepare it after
-    /// the genesis key/creates are applied. Apply it with
-    /// [`finish_coz`](Self::finish_coz).
+    /// Sign `draft` as `signer` and apply it: the one place a scope signs a
+    /// coz. `key` is the key a `key/create` discloses, if any. Returns the
+    /// coz as stored.
     ///
     /// # Errors
     ///
-    /// As [`genesis_id`](Self::genesis_id).
-    pub async fn prepare_create_principal<K: Signer + ?Sized>(
+    /// As [`CozDraft::sign`](crate::CozDraft::sign) and
+    /// [`verify_and_apply`](Self::verify_and_apply), e.g. `UnknownKey` when
+    /// the signer is not an active key of the scope.
+    pub async fn sign_apply<K: Signer + ?Sized>(
         &mut self,
+        draft: &crate::draft::CozDraft,
         signer: &K,
-        now: i64,
-        authority: &str,
-    ) -> crate::error::Result<PreparedCoz> {
-        let id = self.genesis_id().await?;
-        let pay = serde_json::json!({
-            "alg": signer.alg(),
-            "id": id,
-            "now": now,
-            "tmb": signer.tmb().to_b64(),
-            "typ": format!("{authority}/{}", crate::parsed_coz::typ::PRINCIPAL_CREATE),
-        });
-        PreparedCoz::new(pay, signer.alg(), None)
+        key: Option<crate::key::Key>,
+    ) -> crate::error::Result<crate::replay::StoredCoz> {
+        let stored = draft.sign(signer).await?;
+        self.verify_and_apply(
+            stored.pay_json(),
+            stored.sig(),
+            stored.czd().clone(),
+            key,
+        )?;
+        Ok(stored)
     }
 
     /// Sign with `signer` (the genesis key) and apply the `key/create` of the
-    /// genesis key, then of each of `others` in order: the async convenience
-    /// over [`prepare_genesis_keys`](Self::prepare_genesis_keys), `sign` and
-    /// [`finish_coz`](Self::finish_coz). Returns each as a wire coz.
+    /// genesis key, then of each of `others` in order (SPEC 5.1 steps 1-2,
+    /// 5.2, 5.3, 7.7 Example 1). A genesis commit carries these before its
+    /// `principal/create`. Returns each as a wire coz.
     ///
     /// # Errors
     ///
-    /// `Signer` if signing fails; otherwise as the two steps.
+    /// `UnknownKey` when the genesis key is already created or `signer` is
+    /// not the genesis key; `Signer` if signing fails; otherwise as
+    /// [`sign_apply`](Self::sign_apply), e.g. `DuplicateKey` when a key
+    /// repeats.
     pub async fn create_genesis_keys<K: Signer + ?Sized>(
         &mut self,
         signer: &K,
@@ -1015,108 +965,78 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         now: i64,
         authority: &str,
     ) -> crate::error::Result<Vec<crate::replay::RawCoz>> {
+        let typ = format!("{authority}/{}", crate::parsed_coz::typ::KEY_CREATE);
+        let genesis = self
+            .projected
+            .auth
+            .keys
+            .get(self.projected.genesis_key())
+            .filter(|_| !self.projected.genesis_created)
+            .cloned()
+            .ok_or(crate::error::Error::UnknownKey)?;
         let mut cozies = Vec::with_capacity(others.len() + 1);
-        for prepared in self.prepare_genesis_keys(signer, others, now, authority)? {
-            let sig = signer.sign(prepared.cad()).await?;
-            cozies.push(self.finish_coz(prepared, sig)?);
+        for key in std::iter::once(genesis).chain(others.iter().cloned()) {
+            let mut fields = serde_json::Map::new();
+            fields.insert("id".to_string(), serde_json::Value::from(key.tmb().to_b64()));
+            let draft = crate::draft::CozDraft::new(
+                &typ,
+                now,
+                fields,
+                crate::draft::PayEncoding::Canonical,
+            );
+            let stored = self.sign_apply(&draft, signer, Some(key)).await?;
+            cozies.push(crate::replay::raw_coz(&stored)?);
         }
         Ok(cozies)
     }
 
     /// Sign with `signer` and apply the `principal/create` that closes a
-    /// genesis: the async convenience over
-    /// [`prepare_create_principal`](Self::prepare_create_principal), `sign`
-    /// and [`finish_coz`](Self::finish_coz). Returns it as a wire coz.
+    /// genesis (SPEC 5.1 step 3): its `id` is
+    /// [`genesis_id`](Self::genesis_id), the PG-to-be, so apply it after
+    /// the genesis key/creates. Returns it as a wire coz.
     ///
     /// # Errors
     ///
-    /// `Signer` if signing fails; otherwise as the two steps.
+    /// As [`genesis_id`](Self::genesis_id) and
+    /// [`sign_apply`](Self::sign_apply).
     pub async fn create_principal<K: Signer + ?Sized>(
         &mut self,
         signer: &K,
         now: i64,
         authority: &str,
     ) -> crate::error::Result<crate::replay::RawCoz> {
-        let prepared = self
-            .prepare_create_principal(signer, now, authority)
-            .await?;
-        let sig = signer.sign(prepared.cad()).await?;
-        self.finish_coz(prepared, sig)
-    }
-
-    /// Apply a prepared coz with its signature `sig` (the finish step after
-    /// [`prepare_genesis_keys`](Self::prepare_genesis_keys) or
-    /// [`prepare_create_principal`](Self::prepare_create_principal)), and
-    /// return it as a wire coz, `{pay, sig}`, the pay as signed. The key a `key/create`
-    /// discloses travels in its bundle's `keys` (SPEC 4.6.2), never on the
-    /// coz.
-    ///
-    /// # Errors
-    ///
-    /// As [`verify_and_apply`](Self::verify_and_apply), e.g.
-    /// `InvalidSignature` when `sig` does not verify, `UnknownKey` when the
-    /// signer is not the genesis key, `DuplicateKey` when a key repeats.
-    pub fn finish_coz(
-        &mut self,
-        prepared: PreparedCoz,
-        sig: Vec<u8>,
-    ) -> crate::error::Result<crate::replay::RawCoz> {
-        let PreparedCoz {
-            pay: _,
-            pay_vec,
-            alg,
-            cad,
-            key,
-        } = prepared;
-        let czd =
-            coz::czd_for_alg(&cad, &sig, &alg).ok_or(crate::error::Error::MalformedPayload)?;
-        self.verify_and_apply(&pay_vec, &sig, czd, key)?;
-        Ok(crate::parsed_coz::SignedCoz::new(&pay_vec, &sig)?
-            .wire()
-            .to_owned())
+        let id = self.genesis_id().await?;
+        let mut fields = serde_json::Map::new();
+        fields.insert("id".to_string(), serde_json::Value::from(id.to_string()));
+        let draft = crate::draft::CozDraft::new(
+            &format!("{authority}/{}", crate::parsed_coz::typ::PRINCIPAL_CREATE),
+            now,
+            fields,
+            crate::draft::PayEncoding::Canonical,
+        );
+        let stored = self.sign_apply(&draft, signer, None).await?;
+        crate::replay::raw_coz(&stored)
     }
 }
 
-/// A transaction coz prepared for signing by a scope's prepare step: its
-/// canonical pay and the `cad` to sign, and the key it discloses, if any.
-/// Applied with [`CommitScope::finish_coz`].
-#[derive(Debug)]
-pub struct PreparedCoz {
-    pay: serde_json::Value,
-    pay_vec: Vec<u8>,
-    alg: String,
-    cad: coz::Cad,
-    key: Option<crate::key::Key>,
+/// The dates a genesis commit is signed at: its transactions and its
+/// closing `commit/create`. One `now` for both is the usual case
+/// (`From<i64>`); a caller whose key must already be known when the commit
+/// is dated passes the transactions earlier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GenesisDates {
+    /// `now` of the `key/create`s and the `principal/create`.
+    pub txs: i64,
+    /// `now` of the `commit/create`.
+    pub commit: i64,
 }
 
-impl PreparedCoz {
-    /// Canonicalize `pay` (keys sorted, the form the signature covers) and
-    /// hash it under `alg`.
-    fn new(
-        mut pay: serde_json::Value,
-        alg: &str,
-        key: Option<crate::key::Key>,
-    ) -> crate::error::Result<Self> {
-        let pay_vec = crate::replay::canonical_pay(&mut pay)?;
-        let cad = crate::parsed_coz::compute_cad(&pay_vec, alg)
-            .ok_or(crate::error::Error::MalformedPayload)?;
-        Ok(Self {
-            pay,
-            pay_vec,
-            alg: alg.to_string(),
-            cad,
-            key,
-        })
-    }
-
-    /// The canonical hash of the pay: the message to sign.
-    pub fn cad(&self) -> &coz::Cad {
-        &self.cad
-    }
-
-    /// The pay the signature covers.
-    pub fn pay(&self) -> &serde_json::Value {
-        &self.pay
+impl From<i64> for GenesisDates {
+    fn from(now: i64) -> Self {
+        Self {
+            txs: now,
+            commit: now,
+        }
     }
 }
 
@@ -1125,21 +1045,19 @@ impl PreparedCoz {
 #[derive(Debug)]
 pub struct PreparedCommit {
     key: crate::key::Key,
-    pay_obj: serde_json::Value,
-    pay_vec: Vec<u8>,
-    cad: coz::Cad,
+    prepared: crate::draft::PreparedCoz,
 }
 
 impl PreparedCommit {
     /// The canonical hash of the commit pay: the message to sign.
     pub fn cad(&self) -> &coz::Cad {
-        &self.cad
+        self.prepared.cad()
     }
 
     /// The `commit/create` pay the signature covers, for a signer that
     /// carries the coz itself (the wire form is this pay and its `sig`).
     pub fn pay(&self) -> &serde_json::Value {
-        &self.pay_obj
+        self.prepared.pay()
     }
 }
 

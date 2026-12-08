@@ -22,6 +22,7 @@ pub mod action;
 pub mod commit;
 /// Commit Root logic.
 pub mod commit_root;
+pub mod draft;
 /// Embedded principals at default weight (SPEC §10.3, §10.5, §10.7).
 pub mod embedded;
 pub mod error;
@@ -66,7 +67,8 @@ mod restructure_props;
 
 // Re-exports
 pub use action::Action;
-pub use commit::{Commit, CommitScope, PendingCommit, PreparedCommit, PreparedCoz, StagedCommit};
+pub use commit::{Commit, CommitScope, GenesisDates, PendingCommit, PreparedCommit, StagedCommit};
+pub use draft::{CozDraft, PayEncoding, PreparedCoz};
 pub use commit_root::{
     CommitRoot, CommitTrees, ForkStorage, MaltHasher, verify_consistency, verify_inclusion,
 };
