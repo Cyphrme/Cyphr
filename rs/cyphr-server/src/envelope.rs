@@ -28,8 +28,9 @@ pub const ENVELOPE_VERSION: u32 = 1;
 /// stamp the current [`ENVELOPE_VERSION`].
 #[derive(Debug, Clone, Serialize)]
 pub struct Envelope<T> {
-    /// Wire version, present in both signed and unsigned forms.
-    pub v: u32,
+    /// Wire version, present in both signed and unsigned forms. Private: an
+    /// envelope is only ever built at the current [`ENVELOPE_VERSION`].
+    v: u32,
     /// The endpoint-specific response payload.
     pub payload: T,
     /// The server statement slot, always present and explicitly tagged.
