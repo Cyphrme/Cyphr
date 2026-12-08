@@ -628,8 +628,18 @@ impl WireBundle {
     /// malformed key entry (`coz: None`); a misplaced coz or an empty
     /// transaction.
     pub fn decode(&self) -> Result<Bundle, BundleWireError> {
-        let (actions, txs, keys) = self.decode_parts()?;
-        Bundle::new(actions, txs, keys)
+        let (actions, txs) = self.decode_cozies()?;
+        let whole = |error| BundleWireError { coz: None, error };
+        match (actions.is_empty(), txs.is_empty()) {
+            (true, true) => Err(whole(WireError::EmptyBundle)),
+            (false, false) => Err(BundleWireError {
+                coz: Some(0),
+                error: WireError::Rider,
+            }),
+            (false, true) if !self.keys.is_empty() => Err(whole(WireError::StrayKeys)),
+            (false, true) => ActionBundle::new(actions).map(Bundle::Actions),
+            (true, false) => CommitBundle::from_entries(txs, &self.keys).map(Bundle::Commit),
+        }
     }
 
     /// Decode the bundle as a commit.
@@ -646,14 +656,12 @@ impl WireBundle {
                 error: WireError::Rider,
             });
         }
-        let (_, txs, keys) = self.decode_parts()?;
-        CommitBundle::new(txs, keys)
+        let (_, txs) = self.decode_cozies()?;
+        CommitBundle::from_entries(txs, &self.keys)
     }
 
-    #[expect(clippy::type_complexity, reason = "the three members, once")]
-    fn decode_parts(
-        &self,
-    ) -> Result<(Vec<StoredCoz>, Vec<Vec<StoredCoz>>, Vec<Key>), BundleWireError> {
+    /// Every coz, decoded, in bundle order.
+    fn decode_cozies(&self) -> Result<(Vec<StoredCoz>, Vec<Vec<StoredCoz>>), BundleWireError> {
         let at = |i| {
             move |error| BundleWireError {
                 coz: Some(i),
@@ -676,39 +684,7 @@ impl WireBundle {
             .iter()
             .map(|tx| tx.iter().map(&mut coz).collect())
             .collect::<Result<_, _>>()?;
-        let refuse = |error| BundleWireError { coz: None, error };
-        // A commit carries exactly the keys its transactions introduce, one
-        // entry each. This is asked of the entries before any is read as a
-        // key, so an entry no coz names is refused as that, not as the
-        // malformed key it may also be.
-        if !self.txs.is_empty() {
-            let _signer = commit_signer_of(&txs)?;
-            let named: std::collections::HashSet<&str> = txs
-                .iter()
-                .flatten()
-                .filter_map(StoredCoz::introduces)
-                .collect();
-            let mut seen = std::collections::HashSet::new();
-            for entry in &self.keys {
-                if !seen.insert(entry.tmb.as_str()) {
-                    return Err(refuse(WireError::DuplicateKeyEntry {
-                        tmb: entry.tmb.clone(),
-                    }));
-                }
-                if !named.contains(entry.tmb.as_str()) {
-                    return Err(refuse(WireError::StrayKey {
-                        tmb: entry.tmb.clone(),
-                    }));
-                }
-            }
-        }
-        let keys = self
-            .keys
-            .iter()
-            .map(KeyEntry::to_key)
-            .collect::<Result<_, _>>()
-            .map_err(refuse)?;
-        Ok((actions, txs, keys))
+        Ok((actions, txs))
     }
 }
 
@@ -1212,6 +1188,50 @@ fn commit_signer_of(txs: &[Vec<StoredCoz>]) -> Result<coz::Thumbprint, BundleWir
     Ok(signer)
 }
 
+/// A commit carries exactly the keys its transactions introduce, one entry
+/// each (SPEC 4.6.2): the one rule, over the thumbprints of the entries.
+fn refuse_unnamed_keys(
+    txs: &[Vec<StoredCoz>],
+    entries: impl Iterator<Item = String>,
+) -> Result<(), BundleWireError> {
+    let named: std::collections::HashSet<&str> = txs
+        .iter()
+        .flatten()
+        .filter_map(StoredCoz::introduces)
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    for tmb in entries {
+        let refuse = |error| BundleWireError { coz: None, error };
+        if !named.contains(tmb.as_str()) {
+            return Err(refuse(WireError::StrayKey { tmb }));
+        }
+        if !seen.insert(tmb.clone()) {
+            return Err(refuse(WireError::DuplicateKeyEntry { tmb }));
+        }
+    }
+    Ok(())
+}
+
+/// A commit's key is the entry's `alg`, `pub` and `tmb` and nothing else:
+/// `tag` and `now` are unsigned labels (a tag is the keystore's data, not
+/// the bundle's), and the protocol sets a key's first-seen time from the
+/// signed `now` of the coz that introduces it.
+fn bare_keys(keys: Vec<Key>) -> Result<Vec<Key>, BundleWireError> {
+    keys.into_iter()
+        .map(|key| {
+            Key::new(
+                key.alg().to_owned(),
+                key.tmb().clone(),
+                key.pub_key().to_vec(),
+            )
+            .map_err(|e| BundleWireError {
+                coz: None,
+                error: WireError::Key(e),
+            })
+        })
+        .collect()
+}
+
 impl CommitBundle {
     /// The commit of `txs`, whose key-introducing cozies name keys of `keys`.
     ///
@@ -1225,43 +1245,38 @@ impl CommitBundle {
     /// before the shape was typed.
     pub fn new(txs: Vec<Vec<StoredCoz>>, keys: Vec<Key>) -> Result<Self, BundleWireError> {
         let signer = commit_signer_of(&txs)?;
-        // A commit carries exactly the keys its transactions introduce, one
-        // entry each (SPEC 4.6.2).
-        let named: std::collections::HashSet<&str> = txs
+        refuse_unnamed_keys(&txs, keys.iter().map(|k| k.tmb().to_b64()))?;
+        Ok(Self {
+            txs,
+            keys: bare_keys(keys)?,
+            signer,
+        })
+    }
+
+    /// The commit of `txs` with the key `entries` of a wire bundle. The
+    /// entries are asked of before any is read as a key, so an entry no coz
+    /// introduces is refused as that, not as the malformed key it may also
+    /// be.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new), and the refusal of an entry that is no key.
+    fn from_entries(
+        txs: Vec<Vec<StoredCoz>>,
+        entries: &[KeyEntry],
+    ) -> Result<Self, BundleWireError> {
+        let signer = commit_signer_of(&txs)?;
+        refuse_unnamed_keys(&txs, entries.iter().map(|e| e.tmb.clone()))?;
+        let keys = entries
             .iter()
-            .flatten()
-            .filter_map(StoredCoz::introduces)
-            .collect();
-        let mut seen = std::collections::HashSet::new();
-        for key in &keys {
-            let tmb = key.tmb().to_b64();
-            let refuse = |error| BundleWireError { coz: None, error };
-            if !seen.insert(tmb.clone()) {
-                return Err(refuse(WireError::DuplicateKeyEntry { tmb }));
-            }
-            if !named.contains(tmb.as_str()) {
-                return Err(refuse(WireError::StrayKey { tmb }));
-            }
-        }
-        // A commit's key is the entry's `alg`, `pub` and `tmb` and nothing
-        // else: `tag` and `now` are unsigned labels (a tag is the keystore's
-        // data, not the bundle's), and the protocol sets a key's first-seen
-        // time from the signed `now` of the coz that introduces it.
-        let keys = keys
-            .into_iter()
-            .map(|key| {
-                Key::new(
-                    key.alg().to_owned(),
-                    key.tmb().clone(),
-                    key.pub_key().to_vec(),
-                )
-                .map_err(|e| BundleWireError {
-                    coz: None,
-                    error: WireError::Key(e),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { txs, keys, signer })
+            .map(KeyEntry::to_key)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| BundleWireError { coz: None, error })?;
+        Ok(Self {
+            txs,
+            keys: bare_keys(keys)?,
+            signer,
+        })
     }
 
     /// The commit id the bundle's transactions name in `alg`: its
