@@ -110,7 +110,7 @@ async fn action_only_side_is_not_fork_evidence() {
         );
         let single = verify_principal_fork(&forged, &id, base(&g).await, &entries).await;
         assert!(
-            matches!(single, Err(_)),
+            single.is_err(),
             "height {h}: action-only side accepted as fork evidence: {single:?}"
         );
 
