@@ -781,10 +781,10 @@ async fn test_golden_embedding() {
 /// Numbered-key vectors (SPEC 4, n-arity): 256, 257 and 300 genesis keys,
 /// and a delete back to 256, replayed through the core to the expected
 /// roots. `replay_equivalence` already replays these vectors and pins each
-/// expected `pr`; this test recomputes every expected field (kr, ar, sr, tr,
-/// key_count, level), including the kr values `test-fixtures`' numbered.rs
-/// only reasons over. Red if the fold past 256 keys, or any root a
-/// numbered-key genesis yields, drifts from the corpus.
+/// expected `pr`; this test also recomputes the expected kr, sr, key_count
+/// and level the runner compares, including the kr values `test-fixtures`'
+/// numbered.rs only reasons over. Red if the fold past 256 keys, or a root
+/// a numbered-key genesis yields, drifts from the corpus.
 #[tokio::test]
 async fn test_golden_numbered_keys() {
     run_golden_dir("numbered_keys").await;
