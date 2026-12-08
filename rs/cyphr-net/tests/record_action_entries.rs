@@ -222,3 +222,73 @@ async fn a_rider_cannot_make_the_attackers_child_the_kept_one() {
         "an admitted rider left the fork {riding:?}"
     );
 }
+
+/// The chain a resumed record's state covers, as a store would serve it.
+struct Stored(Vec<cyphr_net::PatchEntry>);
+
+impl cyphr_net::ChainSource for Stored {
+    fn first(
+        &self,
+        count: usize,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Vec<cyphr_net::PatchEntry>, String>>
+                + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async move { Ok(self.0[..count].to_vec()) })
+    }
+}
+
+/// The verdict over `commits` (the record's own chain from genesis) and a
+/// rival branch r, f over genesis: r is signed by alice and extended by f.
+fn verdict_over(mut commits: Vec<Held>, alice: &Kp) -> Consensus {
+    let held = |sequence, id: &str, pre: Option<String>, pr: &str| Held {
+        sequence,
+        id: id.to_owned(),
+        pre,
+        pr: pr.to_owned(),
+        signed: vec![alice.tmb.to_b64()],
+        introduced: Vec::new(),
+        via_embedded: false,
+    };
+    commits.push(held(1, "r", commits[1].pre.clone(), "r-pr"));
+    commits.push(held(2, "f", Some("r-pr".to_owned()), "f-pr"));
+    assessment(&commits, &[]).consensus
+}
+
+/// Claim: a record resumed from a verified state reads the fork rule's
+/// inputs for the commits below its state as a record that replayed the
+/// chain does. A fork at position 1, c (alice adds bob) extended only by d
+/// signed by `bob`, the key c introduced: by Rule F d does not extend c,
+/// the rival r (extended by f) is kept and the verdict is Active. A
+/// resumed record reads no signers below its state, the `all()` over them
+/// is vacuous, d counts, both branches are extended and the verdict is
+/// Error. Control: the replayed record reads Active.
+#[tokio::test]
+async fn a_resumed_record_reads_the_fork_inputs_below_its_state() {
+    let (alice, bob, dave) = (kp(), kp(), kp());
+    let (line, pg) = chain(&alice, &[(&alice, &bob), (&bob, &dave)]).await;
+    let peers = [Peer::serving(&[(&pg, &line)])];
+    let (full, ..) = pull_a(&peers, &pg, &alice).await;
+    assert_eq!(
+        verdict_over(full.commits_from(0), &alice),
+        Consensus::Active,
+        "control: d is signed by a key c introduced"
+    );
+
+    let state = full.principal().expect("held").fork().await.expect("copy");
+    let store = std::sync::Arc::new(Stored(full.entries().to_vec()));
+    let resumed = cyphr_net::Record::resume(&pg, state, clock, store).expect("resumes");
+    assert_eq!(
+        resumed.commits_from(0).len(),
+        3,
+        "the resumed record holds the chain"
+    );
+    assert_eq!(
+        verdict_over(resumed.commits_from(0), &alice),
+        Consensus::Active,
+        "a resumed record must not read an unsigned commit as an extension"
+    );
+}
