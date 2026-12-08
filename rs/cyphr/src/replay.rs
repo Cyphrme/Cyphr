@@ -33,7 +33,7 @@ use serde_json::Value;
 
 use crate::error::Error;
 use crate::key::Key;
-use crate::parsed_coz::{CozHeader, compute_czd, parse_pay, typ, verify_signed};
+use crate::parsed_coz::{CozHeader, compute_cad, compute_czd, parse_pay, typ, verify_signed};
 use crate::principal::{Arrival, Principal, PrincipalState};
 use crate::state::{HashAlg, PrincipalRoot, TaggedDigest, hash_alg_from_str};
 use crate::transaction_root::TransactionRoot;
@@ -98,6 +98,25 @@ pub enum WireError {
     /// `keys` (SPEC 4.6.2).
     #[error("a key-introducing coz names a key the bundle does not carry")]
     MissingKey,
+    /// A stated `czd` is not the digest of the coz's pay and signature.
+    #[error("the stated czd is not the coz's")]
+    CzdMismatch,
+    /// A stated `cad` is not the digest of the coz's pay, or is no string.
+    #[error("the stated cad is not the pay's")]
+    CadMismatch,
+    /// A `keys` entry no coz of the commit introduces: a commit carries
+    /// exactly the keys its transactions introduce (SPEC 4.6.2).
+    #[error("key {tmb} is introduced by no coz of the commit")]
+    StrayKey {
+        /// The entry's thumbprint.
+        tmb: String,
+    },
+    /// A key given twice in `keys`.
+    #[error("key {tmb} is given twice")]
+    DuplicateKeyEntry {
+        /// The entry's thumbprint.
+        tmb: String,
+    },
 }
 
 /// One entry of a bundle's `keys` (SPEC 4.6.2, 5.2): the full public key a
@@ -212,8 +231,9 @@ impl StoredCoz {
     ///
     /// # Errors
     ///
-    /// A [`WireError`] naming what is malformed; [`WireError::Protocol`]:
-    /// [`Error::CzdMismatch`] for a stated `czd` that is not the coz's.
+    /// A [`WireError`] naming what is malformed; [`WireError::CzdMismatch`]
+    /// and [`WireError::CadMismatch`] for a stated `czd` or `cad` that is
+    /// not the coz's.
     pub fn from_wire(blob: &[u8]) -> Result<Self, WireError> {
         #[derive(serde::Deserialize)]
         struct Members<'a> {
@@ -221,6 +241,7 @@ impl StoredCoz {
             pay: Option<&'a serde_json::value::RawValue>,
             sig: Option<Value>,
             czd: Option<Value>,
+            cad: Option<Value>,
         }
         // Coz refuses a repeated member in `coz` as in `pay` (README, "All JSON
         // fields must be unique"); a derive reads only the known names.
@@ -239,9 +260,34 @@ impl StoredCoz {
         if let Some(stated) = members.czd
             && stated.as_str() != Some(coz.czd.to_b64().as_str())
         {
-            return Err(WireError::Protocol(Error::CzdMismatch));
+            return Err(WireError::CzdMismatch);
+        }
+        // A stated `cad` is the pay's digest or the coz is refused, as a
+        // stated `czd` is: both are recomputable, so neither is kept.
+        if let Some(stated) = members.cad {
+            let cad = compute_cad(pay.get().as_bytes(), &coz.alg)
+                .ok_or_else(|| WireError::Protocol(Error::UnsupportedAlgorithm(coz.alg.clone())))?;
+            if stated.as_str() != Some(cad.to_b64().as_str()) {
+                return Err(WireError::CadMismatch);
+            }
         }
         Ok(coz)
+    }
+
+    /// The coz's one stored form: `{"pay": <the pay as received>, "sig":
+    /// "<base64url>"}`, and nothing else. The signature covers the pay as
+    /// written, so it is never re-ordered; `cad`, `czd` and any other member
+    /// are dropped, since any consumer recomputes them, and the signature is
+    /// written as one canonical encoding. One signed coz has one blob.
+    #[must_use]
+    pub fn to_wire(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.pay_json.len() + self.sig.len() * 2 + 24);
+        out.extend_from_slice(b"{\"pay\":");
+        out.extend_from_slice(&self.pay_json);
+        out.extend_from_slice(b",\"sig\":\"");
+        out.extend_from_slice(Base64UrlUnpadded::encode_string(&self.sig).as_bytes());
+        out.extend_from_slice(b"\"}");
+        out
     }
 
     /// The pay, parsed for reading its members.
@@ -620,22 +666,59 @@ impl WireBundle {
             i += 1;
             out
         };
-        let actions = self
+        let actions: Vec<StoredCoz> = self
             .actions
             .iter()
             .map(&mut coz)
             .collect::<Result<_, _>>()?;
-        let txs = self
+        let txs: Vec<Vec<StoredCoz>> = self
             .txs
             .iter()
             .map(|tx| tx.iter().map(&mut coz).collect())
             .collect::<Result<_, _>>()?;
+        let refuse = |error| BundleWireError { coz: None, error };
+        // A commit carries exactly the keys its transactions introduce, one
+        // entry each. This is asked of the entries before any is read as a
+        // key, so an entry no coz names is refused as that, not as the
+        // malformed key it may also be.
+        if !self.txs.is_empty() {
+            let _signer = commit_signer_of(&txs)?;
+            let named: std::collections::HashSet<&str> = txs
+                .iter()
+                .flatten()
+                .filter_map(StoredCoz::introduces)
+                .collect();
+            let mut seen = std::collections::HashSet::new();
+            for entry in &self.keys {
+                if !seen.insert(entry.tmb.as_str()) {
+                    return Err(refuse(WireError::DuplicateKeyEntry {
+                        tmb: entry.tmb.clone(),
+                    }));
+                }
+                if !named.contains(entry.tmb.as_str()) {
+                    return Err(refuse(WireError::StrayKey {
+                        tmb: entry.tmb.clone(),
+                    }));
+                }
+            }
+        }
+        // The key is the entry's `alg`, `pub` and `tmb`: `tag` and `now` are
+        // unsigned labels, and the protocol sets a key's first-seen time
+        // from the signed `now` of the coz that introduces it.
         let keys = self
             .keys
             .iter()
-            .map(KeyEntry::to_key)
+            .map(|entry| {
+                let key = entry.to_key()?;
+                Key::new(
+                    key.alg().to_owned(),
+                    key.tmb().clone(),
+                    key.pub_key().to_vec(),
+                )
+                .map_err(WireError::Key)
+            })
             .collect::<Result<_, _>>()
-            .map_err(|error| BundleWireError { coz: None, error })?;
+            .map_err(refuse)?;
         Ok((actions, txs, keys))
     }
 }
@@ -866,6 +949,15 @@ impl Bundle {
         }
     }
 
+    /// The data actions this bundle is, if it is that.
+    #[must_use]
+    pub fn as_actions(&self) -> Option<&ActionBundle> {
+        match self {
+            Self::Actions(a) => Some(a),
+            Self::Commit(_) => None,
+        }
+    }
+
     /// The commit id the bundle names in `alg` ([`CommitBundle::commit_id`]);
     /// `None` for data actions, which name no commit.
     #[must_use]
@@ -973,6 +1065,61 @@ impl ActionBundle {
     pub fn actions(&self) -> &[StoredCoz] {
         &self.actions
     }
+
+    /// The bundle's one stored wire form: each action canonical
+    /// ([`StoredCoz::to_wire`]).
+    #[must_use]
+    pub fn to_wire(&self) -> WireBundle {
+        WireBundle::actions(self.actions.iter().map(StoredCoz::to_wire).collect())
+    }
+}
+
+/// The closing signer of the transactions of a commit, once they are one
+/// (SPEC 4.1, 4.3, 4.6.2): at least one, each of transaction cozies only, the
+/// stateless coz rules, then the shape. The one place [`CommitBundle::new`]
+/// and the wire decode ask, so a shape refusal comes before any refusal of
+/// the keys beside it.
+fn commit_signer_of(txs: &[Vec<StoredCoz>]) -> Result<coz::Thumbprint, BundleWireError> {
+    if txs.is_empty() {
+        return Err(BundleWireError {
+            coz: None,
+            error: WireError::EmptyBundle,
+        });
+    }
+    let mut i = 0;
+    for tx in txs {
+        if tx.is_empty() {
+            return Err(BundleWireError {
+                coz: Some(i),
+                error: WireError::EmptyTransaction,
+            });
+        }
+        if let Some(j) = tx.iter().position(|c| !c.is_transaction()) {
+            return Err(BundleWireError {
+                coz: Some(i + j),
+                error: WireError::Misplaced,
+            });
+        }
+        i += tx.len();
+    }
+    let shape = |error| BundleWireError {
+        coz: None,
+        error: WireError::Shape(error),
+    };
+    arrow_rules(txs).map_err(shape)?;
+    let shapes: Vec<Vec<ShapeCoz<'_>>> = txs
+        .iter()
+        .map(|tx| tx.iter().map(ShapeCoz::of_stored).collect())
+        .collect();
+    check_shape(&shapes).map_err(shape)?;
+    // `check_shape` holds a closing transaction of exactly one coz, so
+    // this is the commit's own `commit/create`.
+    let signer = txs
+        .last()
+        .and_then(|tx| tx.last())
+        .map(|c| c.header().tmb.clone())
+        .ok_or_else(|| shape(ShapeError::MissingCommit))?;
+    Ok(signer)
 }
 
 impl CommitBundle {
@@ -987,45 +1134,25 @@ impl CommitBundle {
     /// 4.3, 4.6.2), with the same `Error` the replay of the bundle named
     /// before the shape was typed.
     pub fn new(txs: Vec<Vec<StoredCoz>>, keys: Vec<Key>) -> Result<Self, BundleWireError> {
-        if txs.is_empty() {
-            return Err(BundleWireError {
-                coz: None,
-                error: WireError::EmptyBundle,
-            });
-        }
-        let mut i = 0;
-        for tx in &txs {
-            if tx.is_empty() {
-                return Err(BundleWireError {
-                    coz: Some(i),
-                    error: WireError::EmptyTransaction,
-                });
-            }
-            if let Some(j) = tx.iter().position(|c| !c.is_transaction()) {
-                return Err(BundleWireError {
-                    coz: Some(i + j),
-                    error: WireError::Misplaced,
-                });
-            }
-            i += tx.len();
-        }
-        let shape = |error| BundleWireError {
-            coz: None,
-            error: WireError::Shape(error),
-        };
-        arrow_rules(&txs).map_err(shape)?;
-        let shapes: Vec<Vec<ShapeCoz<'_>>> = txs
+        let signer = commit_signer_of(&txs)?;
+        // A commit carries exactly the keys its transactions introduce, one
+        // entry each (SPEC 4.6.2).
+        let named: std::collections::HashSet<&str> = txs
             .iter()
-            .map(|tx| tx.iter().map(ShapeCoz::of_stored).collect())
+            .flatten()
+            .filter_map(StoredCoz::introduces)
             .collect();
-        check_shape(&shapes).map_err(shape)?;
-        // `check_shape` holds a closing transaction of exactly one coz, so
-        // this is the commit's own `commit/create`.
-        let signer = txs
-            .last()
-            .and_then(|tx| tx.last())
-            .map(|c| c.header().tmb.clone())
-            .ok_or_else(|| shape(ShapeError::MissingCommit))?;
+        let mut seen = std::collections::HashSet::new();
+        for key in &keys {
+            let tmb = key.tmb().to_b64();
+            let refuse = |error| BundleWireError { coz: None, error };
+            if !seen.insert(tmb.clone()) {
+                return Err(refuse(WireError::DuplicateKeyEntry { tmb }));
+            }
+            if !named.contains(tmb.as_str()) {
+                return Err(refuse(WireError::StrayKey { tmb }));
+            }
+        }
         Ok(Self { txs, keys, signer })
     }
 
@@ -1056,6 +1183,32 @@ impl CommitBundle {
             .0
             .tagged(alg)
             .ok()
+    }
+
+    /// The commit's one stored wire form: each coz canonical
+    /// ([`StoredCoz::to_wire`]), grouped as signed, and the keys its
+    /// transactions introduce as `alg`, `pub` and `tmb` alone. What a
+    /// storage engine keeps and serves, whatever unsigned material the
+    /// commit travelled with.
+    #[must_use]
+    pub fn to_wire(&self) -> WireBundle {
+        WireBundle {
+            actions: Vec::new(),
+            txs: self
+                .txs
+                .iter()
+                .map(|tx| tx.iter().map(StoredCoz::to_wire).collect())
+                .collect(),
+            keys: self
+                .keys
+                .iter()
+                .map(|k| KeyEntry {
+                    tag: None,
+                    now: None,
+                    ..KeyEntry::of(k)
+                })
+                .collect(),
+        }
     }
 
     /// The transactions, each its cozies in signed order.
