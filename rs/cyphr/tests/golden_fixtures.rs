@@ -518,8 +518,8 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
                 Err(e) => Err(match e.error {
                     cyphr::replay::WireError::Protocol(p)
                     | cyphr::replay::WireError::Header(p)
-                    | cyphr::replay::WireError::Shape(p)
                     | cyphr::replay::WireError::Key(p) => p,
+                    cyphr::replay::WireError::Shape(shape) => shape.into(),
                     // A bundle of no coz is no bundle at all, so decode
                     // names what replay named before the kinds were typed.
                     cyphr::replay::WireError::EmptyBundle => cyphr::Error::EmptyCommit,
@@ -958,13 +958,11 @@ fn all_golden_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn an_error_vector_has_exactly_the_defect_it_pins() {
     // Raised by the shape of a commit, not by a state it is replayed in.
-    const SHAPE: [&str; 5] = [
-        "EmptyCommit",
-        "MissingCommit",
-        "CommitNotLast",
-        "MixedTransactionTyp",
-        "MalformedPayload",
-    ];
+    let shape_named = |name: &str| {
+        cyphr::replay::ShapeError::ALL
+            .iter()
+            .any(|s| s.name() == name)
+    };
     let mut files = Vec::new();
     all_golden_files(&golden_dir(), &mut files);
     let mut judged = 0;
@@ -993,7 +991,7 @@ fn an_error_vector_has_exactly_the_defect_it_pins() {
                     other => panic!("{}: refused at decode as {other}", fixture.name),
                 };
                 assert!(
-                    SHAPE.contains(&pinned) && named == pinned,
+                    shape_named(pinned) && named == pinned,
                     "{}: the failing commit is refused as {named} at decode, but the vector pins \
                      {pinned}",
                     fixture.name

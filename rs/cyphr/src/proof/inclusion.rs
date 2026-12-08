@@ -11,7 +11,7 @@ use super::verify::fold_list;
 use super::wire::width;
 use super::{Anchor, Cause, Certificate, Claim, ProofError, Root};
 use crate::error::Error;
-use crate::replay::WireBundle;
+use crate::replay::CommitWire;
 use crate::state_trees::{Component, StateTrees, leaf_digest};
 use crate::{HashAlg, Key, Principal, PrincipalRoot};
 
@@ -113,7 +113,7 @@ pub fn verify_transaction_inclusion(
     pr: &PrincipalRoot,
     size: u64,
     index: u64,
-    commit: &WireBundle,
+    commit: &CommitWire,
     certificate: &Certificate,
 ) -> Result<(), ProofError> {
     let pin = Anchor::pin(Root {

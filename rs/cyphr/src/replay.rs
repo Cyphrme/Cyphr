@@ -78,12 +78,9 @@ pub enum WireError {
     /// A transaction of no coz (SPEC 4.1: one or more).
     #[error("a transaction holds no coz")]
     EmptyTransaction,
-    /// The transactions are no commit: the [`Error`] the shape rules name
-    /// (`EmptyCommit`, `MixedTransactionTyp`, `CommitNotLast`,
-    /// `MissingCommit`), or `MalformedPayload` for an `arrow` on a coz that
-    /// is no `commit/create` (SPEC 4.3).
+    /// The transactions are no commit (SPEC 4.1, 4.3, 4.6.2).
     #[error("not shaped like a commit: {0}")]
-    Shape(Error),
+    Shape(ShapeError),
     /// A bundle of no coz: neither a commit nor data actions.
     #[error("the bundle holds no coz")]
     EmptyBundle,
@@ -649,33 +646,85 @@ pub(crate) struct ShapeCoz<'a> {
     arrow: bool,
 }
 
+/// Why transactions are no commit (SPEC 4.1, 4.3, 4.6.2): the whole set of
+/// shape refusals, each the [`Error`] replay named for it before the shape
+/// was typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ShapeError {
+    /// No mutation transaction before the closing one.
+    #[error("a commit holds no mutation transaction")]
+    EmptyCommit,
+    /// No closing `commit/create`.
+    #[error("a commit has no closing commit/create")]
+    MissingCommit,
+    /// A `commit/create` before the last transaction, or not alone in it.
+    #[error("the commit/create is not alone in the last transaction")]
+    CommitNotLast,
+    /// A transaction whose cozies do not share one `typ`.
+    #[error("a transaction's cozies do not share one typ")]
+    MixedTransactionTyp,
+    /// An `arrow` on a coz that is no `commit/create`, or a `commit/create`
+    /// without a well-formed one.
+    #[error("an arrow belongs to commit/create alone, which carries a well-formed one")]
+    MalformedPayload,
+}
+
+impl ShapeError {
+    /// Every shape refusal.
+    pub const ALL: [Self; 5] = [
+        Self::EmptyCommit,
+        Self::MissingCommit,
+        Self::CommitNotLast,
+        Self::MixedTransactionTyp,
+        Self::MalformedPayload,
+    ];
+
+    /// The name of the [`Error`] this is, as the golden corpus pins it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        Error::from(self).name()
+    }
+}
+
+impl From<ShapeError> for Error {
+    fn from(e: ShapeError) -> Self {
+        match e {
+            ShapeError::EmptyCommit => Self::EmptyCommit,
+            ShapeError::MissingCommit => Self::MissingCommit,
+            ShapeError::CommitNotLast => Self::CommitNotLast,
+            ShapeError::MixedTransactionTyp => Self::MixedTransactionTyp,
+            ShapeError::MalformedPayload => Self::MalformedPayload,
+        }
+    }
+}
+
 /// The shape rules over transactions of cozies, the one owner of them
-/// (SPEC 4.1, 4.3, 4.6.2) for a wire bundle ([`commit_shape`]) and for a
-/// commit being built or staged alike. In the order they are checked: one
+/// (SPEC 4.1, 4.3, 4.6.2) for a decoded commit ([`CommitBundle::new`]) and
+/// for a commit being built or staged alike. In the order they are checked: one
 /// `typ` per transaction; no `arrow` coz before the last transaction, which
 /// is one `arrow` coz alone; at least one mutation transaction before it.
-pub(crate) fn check_shape(txs: &[Vec<ShapeCoz<'_>>]) -> Result<(), Error> {
+pub(crate) fn check_shape(txs: &[Vec<ShapeCoz<'_>>]) -> Result<(), ShapeError> {
     txs.iter().try_for_each(|tx| one_typ(tx))?;
-    let (closing, mutations) = txs.split_last().ok_or(Error::EmptyCommit)?;
+    let (closing, mutations) = txs.split_last().ok_or(ShapeError::EmptyCommit)?;
     if mutations.iter().flatten().any(|c| c.arrow) {
-        return Err(Error::CommitNotLast);
+        return Err(ShapeError::CommitNotLast);
     }
     match closing.as_slice() {
         [only] if only.arrow => {},
-        _ if closing.iter().any(|c| c.arrow) => return Err(Error::CommitNotLast),
-        _ => return Err(Error::MissingCommit),
+        _ if closing.iter().any(|c| c.arrow) => return Err(ShapeError::CommitNotLast),
+        _ => return Err(ShapeError::MissingCommit),
     }
     if mutations.is_empty() {
-        return Err(Error::EmptyCommit);
+        return Err(ShapeError::EmptyCommit);
     }
     Ok(())
 }
 
 /// The cozies of one transaction all carry one `typ` (SPEC 4.1).
-pub(crate) fn one_typ(tx: &[ShapeCoz<'_>]) -> Result<(), Error> {
+pub(crate) fn one_typ(tx: &[ShapeCoz<'_>]) -> Result<(), ShapeError> {
     match tx.split_first() {
         Some((first, rest)) if rest.iter().any(|c| c.typ != first.typ) => {
-            Err(Error::MixedTransactionTyp)
+            Err(ShapeError::MixedTransactionTyp)
         },
         _ => Ok(()),
     }
@@ -701,7 +750,9 @@ impl<'a> ShapeCoz<'a> {
 }
 
 /// [`check_shape`] over the transactions of a commit being built or staged.
-pub(crate) fn check_transactions(txs: &[crate::transaction::Transaction]) -> Result<(), Error> {
+pub(crate) fn check_transactions(
+    txs: &[crate::transaction::Transaction],
+) -> Result<(), ShapeError> {
     let shapes: Vec<Vec<ShapeCoz<'_>>> = txs
         .iter()
         .map(|tx| tx.0.iter().map(ShapeCoz::of_verified).collect())
@@ -714,7 +765,7 @@ pub(crate) fn check_transactions(txs: &[crate::transaction::Transaction]) -> Res
 /// made before any shape is judged so a coz that is itself malformed is
 /// refused as `MalformedPayload`, as its replay refused it: a coz of any
 /// other `typ` carrying `arrow` would read as a finalizer without being one.
-fn arrow_rules(txs: &[Vec<StoredCoz>]) -> Result<(), Error> {
+fn arrow_rules(txs: &[Vec<StoredCoz>]) -> Result<(), ShapeError> {
     for c in txs.iter().flatten() {
         let arrow = c.pay().get("arrow");
         if typ::has_suffix(&c.header().typ, typ::COMMIT_CREATE) {
@@ -726,46 +777,13 @@ fn arrow_rules(txs: &[Vec<StoredCoz>]) -> Result<(), Error> {
                         .is_ok()
                 });
             if !well_formed {
-                return Err(Error::MalformedPayload);
+                return Err(ShapeError::MalformedPayload);
             }
         } else if arrow.is_some() {
-            return Err(Error::MalformedPayload);
+            return Err(ShapeError::MalformedPayload);
         }
     }
     Ok(())
-}
-
-/// The bundle is shaped like a commit (SPEC 4.1, 4.3, 4.6.2): at least one
-/// mutation transaction; one `typ` per transaction; exactly one coz
-/// carrying `arrow`, alone in the last transaction. It reads the raw
-/// cozies only, so a verifier holding no chain can apply it.
-///
-/// # Errors
-///
-/// `EmptyCommit`, `MixedTransactionTyp`, `CommitNotLast` or `MissingCommit`,
-/// by [`check_shape`]; for a coz that does not parse, the core's refusal
-/// of it, or `MalformedPayload` when it is not a coz at all.
-pub fn commit_shape(bundle: &WireBundle) -> Result<(), Error> {
-    let parsed: Vec<Vec<StoredCoz>> = bundle
-        .txs
-        .iter()
-        .map(|tx| {
-            tx.iter()
-                .map(|blob| {
-                    StoredCoz::from_wire(blob).map_err(|e| match e {
-                        WireError::Protocol(e) | WireError::Header(e) => e,
-                        _ => Error::MalformedPayload,
-                    })
-                })
-                .collect()
-        })
-        .collect::<Result<_, _>>()?;
-    arrow_rules(&parsed)?;
-    let shapes: Vec<Vec<ShapeCoz<'_>>> = parsed
-        .iter()
-        .map(|tx| tx.iter().map(ShapeCoz::of_stored).collect())
-        .collect();
-    check_shape(&shapes)
 }
 
 /// A [`WireError`] in a bundle, and where.
@@ -1007,7 +1025,7 @@ impl CommitBundle {
             .last()
             .and_then(|tx| tx.last())
             .map(|c| c.header().tmb.clone())
-            .ok_or_else(|| shape(Error::MissingCommit))?;
+            .ok_or_else(|| shape(ShapeError::MissingCommit))?;
         Ok(Self { txs, keys, signer })
     }
 
@@ -1194,14 +1212,6 @@ impl TryFrom<WireBundle> for CommitWire {
     fn try_from(wire: WireBundle) -> Result<Self, Self::Error> {
         let decoded = wire.decode_commit()?;
         Ok(Self { wire, decoded })
-    }
-}
-
-impl std::ops::Deref for CommitWire {
-    type Target = WireBundle;
-
-    fn deref(&self) -> &WireBundle {
-        &self.wire
     }
 }
 

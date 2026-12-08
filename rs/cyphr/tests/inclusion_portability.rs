@@ -429,8 +429,10 @@ async fn transaction_inclusion_agrees_with_proof_verify() {
     .await;
     let n = w.p.commit_count() as u64;
     assert!(n >= 2, "setup: more than one commit");
-    let bundle =
-        |i: u64| cyphr::replay::WireBundle::of_commit(w.p.commit_at(i as usize).expect("commit"));
+    let bundle = |i: u64| {
+        cyphr::replay::CommitWire::of_commit(w.p.commit_at(i as usize).expect("commit"))
+            .expect("a commit bundle")
+    };
     for size in 1..=n {
         let root = w.p.root_at(size).expect("root");
         for cert_index in 0..size {

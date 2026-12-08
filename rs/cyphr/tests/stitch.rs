@@ -685,7 +685,7 @@ async fn prefix(a: &Kp, m: usize) -> Principal {
 fn claim_m(p: &Principal, index: u64) -> Claim {
     Claim::Member {
         index,
-        commit: bundle_of(p, index),
+        commit: cyphr::replay::CommitWire::try_from(bundle_of(p, index)).expect("a commit"),
     }
 }
 
@@ -737,7 +737,8 @@ fn member_with(
 ) -> Result<(), Cause> {
     let claim = Claim::Member {
         index,
-        commit: bundle.clone(),
+        commit: cyphr::replay::CommitWire::try_from(bundle.clone())
+            .expect("a claim holds a commit"),
     };
     verify(anchor, &w.cert()?, size, &claim).map_err(cause)
 }
@@ -1525,7 +1526,7 @@ async fn a_commit_transaction_of_several_cozies_is_refused_at_admission() {
         // replay.
         let refusal = match bundle.decode() {
             Err(e) => match e.error {
-                cyphr::replay::WireError::Shape(shape_error) => shape_error,
+                cyphr::replay::WireError::Shape(shape_error) => cyphr::Error::from(shape_error),
                 other => panic!("{shape}: refused as {other}"),
             },
             Ok(decoded) => {
@@ -2314,16 +2315,26 @@ async fn a_tampered_bundle_is_refused() {
 }
 
 // A member claim binds the czds of the commit's cozies and how they are
-// grouped, nothing else: the bundle's `actions` and `keys` are not under
-// the transaction root. So a bundle with its actions replaced still
-// verifies. Green by design, to document what `Claim::Member` shows (that
-// these cozies, so grouped, are commit `index`); `verify` returns `()`.
+// grouped, nothing else: the bundle's `keys` are not under the transaction
+// root, so a bundle with its keys dropped still verifies. A claim cannot
+// carry data actions: a commit with an `actions` member is no `CommitWire`,
+// so it is refused before any claim is made. Green by design, to document
+// what `Claim::Member` shows (that these cozies, so grouped, are commit
+// `index`); `verify` returns `()`.
 #[tokio::test]
 async fn a_member_claim_binds_only_czds_and_grouping() {
     let (p, w) = genuine().await;
     let n = n_of(&p);
     let mut bundle = bundle_of(&p, 2);
-    bundle.actions = vec![b"not an action".to_vec()];
+    let mut riding = bundle.clone();
+    riding.actions = vec![b"not an action".to_vec()];
+    assert!(
+        matches!(
+            cyphr::replay::CommitWire::try_from(riding),
+            Err(e) if matches!(e.error, cyphr::replay::WireError::Rider)
+        ),
+        "a commit with actions is no claim"
+    );
     bundle.keys.clear();
     for (what, anchor) in [
         ("chain", Anchor::of_chain(p.state())),

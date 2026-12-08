@@ -280,7 +280,7 @@ fn a_bundle_that_is_no_commit_is_refused_with_the_error_replay_named() {
         "the signer is the closer's"
     );
 
-    use cyphr::Error as E;
+    use cyphr::replay::ShapeError as E;
     assert!(matches!(
         shape(vec![vec![transaction(T)]]),
         E::MissingCommit

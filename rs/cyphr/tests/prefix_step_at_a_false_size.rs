@@ -8,7 +8,6 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::eml::Hasher as _;
 use cyphr::proof::{Anchor, Cause, Certificate, Claim, ProofError, Root, verify};
-use cyphr::replay::WireBundle;
 use cyphr::signer::SoftwareSigner;
 use cyphr::{HashAlg, Key, MaltHasher, Principal};
 use serde_json::{Value, json};
@@ -57,7 +56,8 @@ async fn a_genuine_commit_at_a_false_size_by_a_prefix_step_is_refused() {
         .collect();
     let y = h.node(&[&t[2], &t[3]]);
     let real = p.root_at(n).unwrap();
-    let c0 = WireBundle::of_commit(p.commit_at(0).unwrap());
+    let c0 =
+        cyphr::replay::CommitWire::of_commit(p.commit_at(0).unwrap()).expect("a commit bundle");
     let mut w: Value = serde_json::to_value(
         p.prove(
             n,
