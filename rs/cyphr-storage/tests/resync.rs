@@ -531,7 +531,11 @@ async fn an_action_signed_by_a_key_of_the_abandoned_branch_stops_counting() {
         .expect("the proof promotes the other branch");
     assert_eq!(rig.tip_id(&e).await, commit_id(&b[1]), "premise: promoted");
 
-    assert_eq!(counted().await, 0, "the abandoned branch's key is no signer");
+    assert_eq!(
+        counted().await,
+        0,
+        "the abandoned branch's key is no signer"
+    );
     e.rebuild_index_from_scratch().await.expect("rebuild");
     assert_eq!(counted().await, 0, "a rebuild agrees");
 }
