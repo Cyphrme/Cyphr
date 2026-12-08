@@ -863,9 +863,17 @@ impl<S: VerifierStore> RelyingParty<S> {
         // (SPEC 17.3): neither this relying party nor a server keeps a
         // record of it.
         if challenged {
-            let (nonce, expires) =
-                login::challenge_to_spend(self.config.issuer.as_ref(), &verified, now)
-                    .map_err(|_| Refusal::ChallengeInvalid)?;
+            let Ok(login::Freshness::Challenge { nonce, challenge }) = verified.freshness() else {
+                return Err(Refusal::ChallengeInvalid);
+            };
+            let (nonce, expires) = login::challenge_to_spend(
+                self.config.issuer.as_ref(),
+                verified.audience(),
+                nonce,
+                challenge,
+                now,
+            )
+            .map_err(|_| Refusal::ChallengeInvalid)?;
             // The spend is durable before the session exists, and a store
             // that cannot say refuses the login.
             match self.pins.spend_challenge(&nonce, expires).await {

@@ -461,22 +461,28 @@ pub async fn login(
     }
 
     // Replay defense: the two flows diverge only here.
-    if parsed.nonce().is_some() || parsed.challenge().is_some() {
-        // Verified first, spent last: a login that fails any earlier gate
-        // never burns the challenge, and a spent one is durable before the
-        // token is issued.
-        let (nonce, _) =
-            login::challenge_to_spend(identity, &parsed, now).map_err(LoginError::from)?;
-        if !state
-            .engine
-            .spend_challenge(&nonce)
-            .await
-            .map_err(AppError::engine)?
-        {
-            return Err(LoginError::ChallengeInvalid.into());
-        }
-    } else if !parsed.in_window(now) {
-        return Err(LoginError::TimestampOutOfWindow.into());
+    match parsed.freshness().map_err(LoginError::from)? {
+        login::Freshness::Challenge { nonce, challenge } => {
+            // Verified first, spent last: a login that fails any earlier gate
+            // never burns the challenge, and a spent one is durable before the
+            // token is issued.
+            let (nonce, _) =
+                login::challenge_to_spend(identity, parsed.audience(), nonce, challenge, now)
+                    .map_err(LoginError::from)?;
+            if !state
+                .engine
+                .spend_challenge(&nonce)
+                .await
+                .map_err(AppError::engine)?
+            {
+                return Err(LoginError::ChallengeInvalid.into());
+            }
+        },
+        login::Freshness::Window => {
+            if !parsed.in_window(now) {
+                return Err(LoginError::TimestampOutOfWindow.into());
+            }
+        },
     }
 
     // The subject is the principal's canonical id, whichever address

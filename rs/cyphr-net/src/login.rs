@@ -275,6 +275,37 @@ impl std::ops::Deref for VerifiedRequest {
     }
 }
 
+/// How a login proves it is not a replay (SPEC 17.2): by answering a
+/// challenge the service signed, or by its `now` alone, held to a window.
+#[derive(Debug, Clone, Copy)]
+pub enum Freshness<'a> {
+    /// The request names the challenge's nonce and returns the challenge.
+    Challenge {
+        /// The nonce the request signed.
+        nonce: &'a str,
+        /// The challenge returned.
+        challenge: &'a CozJson,
+    },
+    /// Neither: the timestamp window decides.
+    Window,
+}
+
+impl VerifiedRequest {
+    /// The replay defense this request asks for.
+    ///
+    /// # Errors
+    ///
+    /// [`VerifyError::ChallengeInvalid`] for a request that names a nonce
+    /// but returns no challenge, or returns one but names no nonce.
+    pub fn freshness(&self) -> Result<Freshness<'_>, VerifyError> {
+        match (self.0.nonce(), self.0.challenge()) {
+            (None, None) => Ok(Freshness::Window),
+            (Some(nonce), Some(challenge)) => Ok(Freshness::Challenge { nonce, challenge }),
+            _ => Err(VerifyError::ChallengeInvalid),
+        }
+    }
+}
+
 fn str_claim<'a>(pay: &'a Value, name: &'static str) -> Result<&'a str, VerifyError> {
     pay.get(name)
         .and_then(Value::as_str)
@@ -538,12 +569,15 @@ pub fn redeem_challenge(
     spent: &mut SpentChallenges,
     now: i64,
 ) -> Result<(), VerifyError> {
-    let (nonce, expires) = challenge_to_spend(issuer, request, now)?;
+    let Freshness::Challenge { nonce, challenge } = request.freshness()? else {
+        return Err(VerifyError::ChallengeInvalid);
+    };
+    let (nonce, expires) = challenge_to_spend(issuer, request.audience(), nonce, challenge, now)?;
     spent.spend(&nonce, expires, now)
 }
 
-/// The nonce and expiry of the challenge `request` returns, once it is the
-/// issuer's own ([`verify_challenge`]) and carries the nonce the request
+/// The nonce and expiry of `challenge`, once it is the issuer's own for
+/// `audience` ([`verify_challenge`]) and carries the `nonce` the request
 /// signed: everything [`redeem_challenge`] checks short of the spend, for a
 /// party that keeps its spent set somewhere durable.
 ///
@@ -552,15 +586,16 @@ pub fn redeem_challenge(
 /// [`VerifyError::ChallengeInvalid`] when either check fails.
 pub fn challenge_to_spend(
     issuer: &dyn Issuer,
-    request: &VerifiedRequest,
+    audience: &str,
+    nonce: &str,
+    challenge: &CozJson,
     now: i64,
 ) -> Result<(String, i64), VerifyError> {
-    let challenge = request.challenge().ok_or(VerifyError::ChallengeInvalid)?;
-    let (nonce, expires) = verify_challenge(issuer, request.audience(), challenge, now)?;
-    if request.nonce() != Some(nonce.as_str()) {
+    let (challenge_nonce, expires) = verify_challenge(issuer, audience, challenge, now)?;
+    if nonce != challenge_nonce {
         return Err(VerifyError::ChallengeInvalid);
     }
-    Ok((nonce, expires))
+    Ok((challenge_nonce, expires))
 }
 
 /// Nonces already redeemed, each kept until its challenge can no longer
