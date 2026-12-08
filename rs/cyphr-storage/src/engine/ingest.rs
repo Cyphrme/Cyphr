@@ -1832,8 +1832,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> Result<Built<'p, T>, EngineError> {
         use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
-        let active_algs = principal.active_algs().to_vec();
-
         let decoded = decode_bundle(bundle)?;
         let cozies: Vec<&cyphr::replay::StoredCoz> = decoded.cozies().collect();
         let extracted_keys: Vec<crate::PublicKeyInfo> = decoded
@@ -1881,20 +1879,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
         let mut indexed = Vec::with_capacity(cozies.len());
         for coz in cozies {
-            let source_alg = coz.hash_alg();
-            let tagged = cyphr::state::TaggedCzd::new(coz.czd(), source_alg);
-
-            let post_active_algs = active_algs.clone();
-            let primary_alg = post_active_algs.first().copied().unwrap_or(source_alg);
-            let converted = tagged.convert_to(primary_alg);
-            let primary_czd = format!(
-                "{primary_alg}:{}",
-                Base64UrlUnpadded::encode_string(&converted)
-            );
-
             indexed.push(IndexableCoz {
                 blob_hash: Blake3Hash::from_bytes([0; 32]), // filled in by ingest_commit
-                czd: primary_czd,
+                czd: native_czd(coz),
                 typ: coz.header().typ.clone(),
                 tmb: coz.header().tmb.to_b64(),
                 alg: coz.alg().to_string(),
@@ -2054,30 +2041,35 @@ pub(super) fn is_genesis_bundle(bundle: &WireBundle) -> bool {
     })
 }
 
+/// A coz's czd in its own hash family: the digest its signer computed, and
+/// so the one a stranger names it by. Commit cozies and actions share it;
+/// converting to the principal's primary family (SPEC 12.1 equivalence is
+/// for roots) would file a coz under a digest nobody computed from its bytes.
+fn native_czd(coz: &cyphr::replay::StoredCoz) -> String {
+    use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    format!(
+        "{}:{}",
+        coz.hash_alg(),
+        Base64UrlUnpadded::encode_string(coz.czd().as_bytes())
+    )
+}
+
 /// The digests an action bundle's actions resolve under, held by
 /// `principal_id`: the index entries of [`Indexer`]'s `keep_action`, listed
 /// by the same holder rule as a commit's cozies (`blobs` are the actions'
-/// blob hashes, in bundle order). An action is indexed under its own czd
-/// algorithm, whereas a commit's cozies are indexed under the principal's
-/// primary algorithm only, so for a principal with several active algorithms
-/// the two do not name a digest alike.
+/// blob hashes, in bundle order).
 pub(super) fn action_index_entries(
     principal_id: &PrincipalGenesis,
     blobs: &[Blake3Hash],
     bundle: &cyphr::replay::Bundle,
 ) -> Vec<(String, crate::index::EntityRef)> {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
     let cozies: Vec<IndexableCoz> = bundle
         .action_cozies()
         .iter()
         .zip(blobs)
         .map(|(coz, blob)| IndexableCoz {
             blob_hash: *blob,
-            czd: format!(
-                "{}:{}",
-                coz.hash_alg(),
-                Base64UrlUnpadded::encode_string(coz.czd().as_bytes())
-            ),
+            czd: native_czd(coz),
             typ: coz.header().typ.clone(),
             tmb: coz.header().tmb.to_b64(),
             alg: coz.alg().to_string(),

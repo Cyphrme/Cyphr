@@ -1680,25 +1680,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Some(coz) = decoded.cozies().last() else {
             return Ok(false);
         };
-        use coz::base64ct::{Base64UrlUnpadded, Encoding};
-        let czd = cyphr::state::TaggedCzd::new(coz.czd(), coz.hash_alg());
+        // The index files a coz under its czd in its own hash family.
         let mut positions = std::collections::BTreeSet::new();
-        // The index files a coz under its digest in the principal's primary
-        // algorithm at the time, which this does not know: each is asked.
-        for alg in cyphr::state::HASH_ALGS {
-            let named = format!(
-                "{alg}:{}",
-                Base64UrlUnpadded::encode_string(&czd.convert_to(alg))
-            );
-            let Ok(digest) = named.parse::<TaggedDigest>() else {
-                continue;
-            };
-            for holder in self.indexer.resolve_digest_holders(&digest).await? {
-                if holder.principal_id.as_ref() == Some(principal_id)
-                    && let Some(at) = holder.sequence
-                {
-                    positions.insert(at);
-                }
+        let Ok(digest) = TaggedDigest::new(coz.hash_alg(), coz.czd().as_bytes().to_vec()) else {
+            return Ok(false);
+        };
+        for holder in self.indexer.resolve_digest_holders(&digest).await? {
+            if holder.principal_id.as_ref() == Some(principal_id)
+                && let Some(at) = holder.sequence
+            {
+                positions.insert(at);
             }
         }
         for at in positions {

@@ -157,7 +157,12 @@ pub fn digest_entries(commit: &IndexableCommit) -> Result<Vec<(String, EntityRef
         principal_id: Some(commit.principal_id.clone()),
         principal_root,
     };
-    let mut entries = coz_entries(&commit.cozies, Some(commit.sequence), &commit.principal_id);
+    let mut entries = coz_entries(
+        &commit.cozies,
+        EntityType::Transaction,
+        Some(commit.sequence),
+        &commit.principal_id,
+    );
     for variant in commit
         .commit_ids
         .iter()
@@ -183,15 +188,17 @@ pub fn digest_entries(commit: &IndexableCommit) -> Result<Vec<(String, EntityRef
 /// The digests a list of cozies resolves under, each held by `principal_id`
 /// at `sequence`: a coz's blob hash and its czd. The one rule for a commit's
 /// cozies and for the actions of an action bundle (which hold no chain
-/// position, so `sequence` is `None`).
+/// position, so `sequence` is `None`). The label is the position a coz is
+/// held in, never read off its `typ`: an application names its actions as it
+/// likes.
 fn coz_entries(
     cozies: &[IndexableCoz],
+    entity_type: EntityType,
     sequence: Option<u64>,
     principal_id: &PrincipalGenesis,
 ) -> Vec<(String, EntityRef)> {
     let mut entries = Vec::new();
     for coz in cozies {
-        let entity_type = coz_entity_type(&coz.typ);
         for digest in [coz.blob_hash.to_string(), coz.czd.clone()] {
             entries.push((
                 digest.clone(),
@@ -216,7 +223,7 @@ pub fn action_entries(
     principal_id: &PrincipalGenesis,
     cozies: &[IndexableCoz],
 ) -> Vec<(String, EntityRef)> {
-    coz_entries(cozies, None, principal_id)
+    coz_entries(cozies, EntityType::Action, None, principal_id)
 }
 
 /// Refuse a [`IndexerWrite::replace_chain_from`] call that would not leave
@@ -287,15 +294,6 @@ pub fn earlier(a: Death, b: Death) -> Death {
         a
     } else {
         b
-    }
-}
-
-/// Whether a coz of this `typ` is indexed as an action or a transaction.
-pub fn coz_entity_type(typ: &str) -> EntityType {
-    if typ.starts_with("cyphr/action") || typ.contains("/action") {
-        EntityType::Action
-    } else {
-        EntityType::Transaction
     }
 }
 

@@ -17,7 +17,7 @@ use crate::blob::Blake3Hash;
 pub struct IndexableCoz {
     /// BLAKE3 hash of the coz blob.
     pub blob_hash: Blake3Hash,
-    /// Tagged protocol digest (primary czd variant).
+    /// Tagged czd in the coz's own hash family (see `native_czd`).
     pub czd: String,
     /// Action type (e.g., "cyphr.me/cyphr/key/create").
     pub typ: String,
