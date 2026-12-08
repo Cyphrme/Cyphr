@@ -90,3 +90,36 @@ fn a_singular_key_beside_keys_is_malformed() {
     envelope["key"] = key;
     assert_malformed(&envelope, "`key` is prohibited even beside a valid `keys`");
 }
+
+/// Claim: a verified revoke's evidence carries its coz in the stored coz
+/// form, byte for byte: the evidence is `StoredCoz::to_wire` of that coz
+/// with the disclosed key appended, so one signed coz has one writer and
+/// one blob. The pay is sent spaced, so evidence that copied the received
+/// bytes (or wrote them by a second hand-built path that drifts) is red.
+///
+/// Green at baseline: it guards the move of this writer onto the shared
+/// one.
+#[test]
+fn evidence_is_the_stored_coz_form_with_the_key_appended() {
+    let (envelope, key) = signed();
+    let pay = serde_json::to_string_pretty(&envelope["pay"]).expect("spaced pay");
+    let sig = envelope["sig"].as_str().expect("sig");
+    let received = format!(
+        r#"{{"pay":{pay},"sig":"{sig}","keys":[{key}]}}"#,
+        key = serde_json::to_string_pretty(&key).expect("key")
+    );
+    let revoke = parse_naked_revoke(received.as_bytes())
+        .and_then(ParsedRevoke::verify)
+        .expect("a spaced, validly signed revoke verifies");
+
+    let coz =
+        cyphr::replay::StoredCoz::from_wire(format!(r#"{{"pay":{pay},"sig":"{sig}"}}"#).as_bytes())
+            .expect("the coz alone");
+    let mut want = coz.to_wire();
+    assert_eq!(want.pop(), Some(b'}'));
+    want.extend_from_slice(format!(r#","keys":[{key}]}}"#).as_bytes());
+    assert_eq!(
+        String::from_utf8_lossy(revoke.evidence()),
+        String::from_utf8_lossy(&want)
+    );
+}
