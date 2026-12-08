@@ -135,10 +135,20 @@ async fn http_token(rig: &Rig, name: &str) -> String {
 /// `token` with its claim `field` set to `value` (removed for `None`), every
 /// other claim as issued, re-signed by the server.
 fn forged(state: &AppState, token: &str, field: &str, value: Option<String>) -> String {
+    forged_value(state, token, field, value.map(Into::into))
+}
+
+/// [`forged`] for a claim that is not a string.
+fn forged_value(
+    state: &AppState,
+    token: &str,
+    field: &str,
+    value: Option<serde_json::Value>,
+) -> String {
     let coz: coz::CozJson = serde_json::from_str(token).expect("token is a coz");
     let mut pay: coz::Pay = serde_json::from_value(coz.pay).expect("token pay");
     match value {
-        Some(v) => pay.extra.insert(field.to_string(), v.into()),
+        Some(v) => pay.extra.insert(field.to_string(), v),
         None => pay.extra.swap_remove(field),
     };
     let pay_json = serde_json::to_vec(&pay).expect("pay serializes");
@@ -235,6 +245,27 @@ async fn a_bare_or_misdirected_login_key_claim_is_refused() {
     );
     let (status, body) = http_session(&rig.state, good).await;
     assert_eq!(status, StatusCode::OK, "the labelled ltmb opens: {body}");
+}
+
+/// Claim: a permission named twice in a token's `perms` is refused 401 at
+/// `/auth/session`, not de-duplicated and accepted; the same permissions
+/// each named once open (control: the repeat is the only difference). The
+/// token is the real login's with `perms` replaced and re-signed by the
+/// server.
+///
+/// Turns red if: a repeated permission opens a session.
+#[tokio::test]
+async fn a_repeated_permission_is_refused() {
+    let rig = rig(&[ES256_KEY]).await;
+    let token = http_token(&rig, ES256_KEY).await;
+    for (what, perms, status) in [
+        ("distinct", serde_json::json!(["read", "write"]), 200),
+        ("repeated", serde_json::json!(["read", "read"]), 401),
+    ] {
+        let t = forged_value(&rig.state, &token, "perms", Some(perms));
+        let (got, body) = http_session(&rig.state, t).await;
+        assert_eq!(got.as_u16(), status, "{what} perms: {body}");
+    }
 }
 
 // ---- cb over a Noise session -------------------------------------------
