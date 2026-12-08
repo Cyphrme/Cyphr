@@ -130,11 +130,11 @@ pub enum SignerAt {
 }
 
 /// A resync proof of possession, judged once when it arrives.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Judged {
     /// Verified, and it can select a branch ([`pop_speaks`]): keep it,
     /// identified by its `(root, signer)`.
-    Speaks(Asserted),
+    Speaks(crate::resync::VerifiedResync),
     /// Verified, or naming nothing held, and it can select nothing. It
     /// never speaks later, since more held commits only add contests: drop
     /// it.
@@ -159,26 +159,23 @@ pub enum Judged {
 /// outcome depends on those and the held commits, never on the proof's
 /// `now`, on other proofs, or on when it arrived.
 pub fn judge_pop(
-    pop: &serde_json::Value,
+    pop: crate::resync::ParsedResync,
     held: &[Held],
-    key_at: impl FnOnce(&str, &coz::Thumbprint) -> SignerAt,
+    key_at: impl FnOnce(&TaggedDigest, &coz::Thumbprint) -> SignerAt,
 ) -> Judged {
-    let Ok(resync) = crate::resync::parse_resync(pop) else {
-        return Judged::Refuted;
-    };
-    let key = match key_at(&resync.id, &resync.tmb) {
+    let key = match key_at(pop.id(), pop.tmb()) {
         // A proof naming nothing held selects nothing, as the walk reads it.
         SignerAt::NotHeld => return Judged::Silent,
         SignerAt::Key(key) => key,
         SignerAt::NotAKey => return Judged::Refuted,
         SignerAt::Unplaced => return Judged::Unplaced,
     };
-    if crate::resync::verify_resync(pop, &key).is_err() {
+    let Ok(verified) = pop.verify(&key) else {
         return Judged::Refuted;
-    }
-    let signer = resync.tmb.to_b64();
-    if pop_speaks(held, &resync.id, &signer) {
-        Judged::Speaks((resync.id, signer))
+    };
+    let (root, signer) = verified.asserted();
+    if pop_speaks(held, &root, &signer) {
+        Judged::Speaks(verified)
     } else {
         Judged::Silent
     }

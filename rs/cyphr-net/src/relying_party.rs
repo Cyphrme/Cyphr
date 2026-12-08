@@ -284,7 +284,7 @@ pub struct RelyingParty<S: VerifierStore> {
     /// check the signer of, judged again at every refresh. Any of them
     /// refuses sign-in: it may be the proof that makes the fork Error for
     /// good, which the servers read.
-    unplaced: Vec<serde_json::Value>,
+    unplaced: Vec<Box<serde_json::value::RawValue>>,
     /// A verified commit could not be kept ([`BRANCH_COMMIT_LIMIT`]): a
     /// fork may stand that the relying party cannot see, so it refuses
     /// sign-in. The fact is kept in the store, read back at every refresh
@@ -404,7 +404,10 @@ impl<S: VerifierStore> RelyingParty<S> {
             // before it is judged, so junk cannot crowd out a proof that
             // decides.
             let (stored, mut offered) = split_stored(stored);
-            let in_store = offered.clone();
+            let in_store: Vec<Vec<u8>> = offered
+                .iter()
+                .map(|p| p.get().as_bytes().to_vec())
+                .collect();
             offered.extend(self.unplaced.iter().cloned());
             for peer in peers {
                 if let Ok(found) =
@@ -470,14 +473,14 @@ impl<S: VerifierStore> RelyingParty<S> {
             let kept_pairs: std::collections::BTreeSet<cyphr::fork::Asserted> = judged
                 .proofs
                 .iter()
-                .filter(|(_, pop)| in_store.contains(pop))
-                .map(|(pair, _)| pair.clone())
+                .filter(|proof| in_store.contains(&proof.evidence()))
+                .map(cyphr::resync::VerifiedResync::asserted)
                 .chain(
                     judged
                         .unplaced
                         .iter()
-                        .filter(|pop| in_store.contains(pop))
-                        .filter_map(identity_of),
+                        .filter(|pop| in_store.iter().any(|b| b == pop.get().as_bytes()))
+                        .filter_map(|pop| identity_of(pop)),
                 )
                 .collect();
             let Ok((speaking, unplaced)) = self
@@ -540,7 +543,13 @@ impl<S: VerifierStore> RelyingParty<S> {
         judged: crate::gossip::Asserted,
         mut kept: std::collections::BTreeSet<cyphr::fork::Asserted>,
         marked: bool,
-    ) -> Result<(Vec<cyphr::fork::Asserted>, Vec<serde_json::Value>), crate::gossip::PinError> {
+    ) -> Result<
+        (
+            Vec<cyphr::fork::Asserted>,
+            Vec<Box<serde_json::value::RawValue>>,
+        ),
+        crate::gossip::PinError,
+    > {
         let Some(lowest) = self.branches.values().map(|h| h.sequence).min() else {
             return Ok((Vec::new(), Vec::new()));
         };
@@ -553,11 +562,15 @@ impl<S: VerifierStore> RelyingParty<S> {
             .collect();
         let mut dropped = false;
         let mut speaking = Vec::new();
-        for (pair, pop) in judged.proofs {
+        for proof in judged.proofs {
+            let pair = proof.asserted();
             if !bearing.contains(&pair.0) {
                 continue;
             }
-            if self.keep_proof(pg, &pair, &pop, &mut kept).await? {
+            if self
+                .keep_proof(pg, &pair, &proof.evidence(), &mut kept)
+                .await?
+            {
                 speaking.push(pair);
             } else {
                 dropped = true;
@@ -566,7 +579,7 @@ impl<S: VerifierStore> RelyingParty<S> {
         // One unplaced proof per pair is all a holder can act on: it is
         // judged again once its line is at hand, and a second one for the
         // same pair would only be judged again with it.
-        let mut unplaced: Vec<serde_json::Value> = Vec::new();
+        let mut unplaced: Vec<Box<serde_json::value::RawValue>> = Vec::new();
         let mut seen: std::collections::BTreeSet<cyphr::fork::Asserted> =
             std::collections::BTreeSet::new();
         for pop in judged.unplaced {
@@ -580,7 +593,10 @@ impl<S: VerifierStore> RelyingParty<S> {
                 dropped = true;
                 continue;
             }
-            if self.keep_proof(pg, &pair, &pop, &mut kept).await? {
+            if self
+                .keep_proof(pg, &pair, pop.get().as_bytes(), &mut kept)
+                .await?
+            {
                 unplaced.push(pop);
             } else {
                 dropped = true;
@@ -602,19 +618,16 @@ impl<S: VerifierStore> RelyingParty<S> {
         &self,
         pg: &PrincipalGenesis,
         pair: &cyphr::fork::Asserted,
-        pop: &serde_json::Value,
+        bytes: &[u8],
         kept: &mut std::collections::BTreeSet<cyphr::fork::Asserted>,
     ) -> Result<bool, crate::gossip::PinError> {
         if kept.contains(pair) {
             return Ok(true);
         }
-        let Ok(bytes) = serde_json::to_vec(pop) else {
-            return Ok(false);
-        };
         if kept.len() >= PROOFS_KEPT {
             return Ok(false);
         }
-        self.pins.note_fork(pg, &bytes).await?;
+        self.pins.note_fork(pg, bytes).await?;
         kept.insert(pair.clone());
         Ok(true)
     }
@@ -1027,12 +1040,16 @@ impl<S: VerifierStore> RelyingParty<S> {
 /// What the store gave back, split into fork evidence (items that name a
 /// `kind`) and the resync proofs kept beside it. An item that is not JSON
 /// stays with the evidence, where reading it fails closed.
-fn split_stored(stored: Vec<Vec<u8>>) -> (Vec<Vec<u8>>, Vec<serde_json::Value>) {
+fn split_stored(stored: Vec<Vec<u8>>) -> (Vec<Vec<u8>>, Vec<Box<serde_json::value::RawValue>>) {
     let mut evidence = Vec::new();
     let mut proofs = Vec::new();
     for bytes in stored {
-        match serde_json::from_slice::<serde_json::Value>(&bytes) {
-            Ok(item) if item.get("kind").is_none() => proofs.push(item),
+        let item = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+        match (
+            item,
+            serde_json::from_slice::<Box<serde_json::value::RawValue>>(&bytes),
+        ) {
+            (Some(item), Ok(raw)) if item.get("kind").is_none() => proofs.push(raw),
             _ => evidence.push(bytes),
         }
     }
@@ -1040,9 +1057,9 @@ fn split_stored(stored: Vec<Vec<u8>>) -> (Vec<Vec<u8>>, Vec<serde_json::Value>) 
 }
 
 /// The `(root, signer)` a served proof is identified by.
-fn identity_of(pop: &serde_json::Value) -> Option<cyphr::fork::Asserted> {
-    let proof = cyphr::resync::parse_resync(pop).ok()?;
-    Some((proof.id, proof.tmb.to_b64()))
+fn identity_of(pop: &serde_json::value::RawValue) -> Option<cyphr::fork::Asserted> {
+    let proof = cyphr::resync::parse_resync(pop.get().as_bytes()).ok()?;
+    Some((proof.id().to_string(), proof.tmb().to_b64()))
 }
 
 /// The unplaced proofs that still decide something: one is settled once a
@@ -1050,10 +1067,10 @@ fn identity_of(pop: &serde_json::Value) -> Option<cyphr::fork::Asserted> {
 /// select the same line. A pair kept as speaking that has since gone silent
 /// settles nothing.
 fn undecided(
-    unplaced: Vec<serde_json::Value>,
+    unplaced: Vec<Box<serde_json::value::RawValue>>,
     asserted: &std::collections::BTreeSet<cyphr::fork::Asserted>,
     held: &[cyphr::fork::Held],
-) -> Vec<serde_json::Value> {
+) -> Vec<Box<serde_json::value::RawValue>> {
     unplaced
         .into_iter()
         .filter(|pop| {
@@ -1135,16 +1152,14 @@ mod tests {
         async fn accepted(
             &self,
             _: &PrincipalGenesis,
-        ) -> Result<Vec<cyphr::resync::Resync>, PinError> {
+        ) -> Result<Vec<cyphr::fork::Asserted>, PinError> {
             no_store()
         }
 
         async fn accept(
             &self,
             _: &PrincipalGenesis,
-            _: &cyphr::resync::Resync,
-            _: &[u8],
-            _: &cyphr::Key,
+            _: &cyphr::resync::VerifiedResync,
         ) -> Result<(), PinError> {
             no_store()
         }
@@ -1298,34 +1313,42 @@ mod tests {
     /// any kept proof on the root settles it, as `unverified` once did.
     #[test]
     fn a_silent_signer_does_not_settle_an_unplaced_proof() {
-        let commit =
-            |i: usize, sequence, pre: Option<&str>, introduced: &[&str]| cyphr::fork::Held {
-                sequence,
-                id: format!("c{i}"),
-                pre: pre.map(str::to_owned),
-                pr: format!("p{i}"),
-                signed: vec![format!("k{i}")],
-                introduced: introduced.iter().map(|k| (*k).to_owned()).collect(),
-                via_embedded: false,
-            };
+        let root = |i: u8| {
+            cyphr::state::TaggedDigest::new(cyphr::HashAlg::Sha256, vec![i; 32])
+                .expect("a SHA-256 digest")
+                .to_string()
+        };
+        let commit = |i: u8, sequence, pre: Option<&str>, introduced: &[&str]| cyphr::fork::Held {
+            sequence,
+            id: format!("c{i}"),
+            pre: pre.map(str::to_owned),
+            pr: root(i),
+            signed: vec![format!("k{i}")],
+            introduced: introduced.iter().map(|k| (*k).to_owned()).collect(),
+            via_embedded: false,
+        };
         // Two rivals over p0; the first introduced `late`, a key the
         // fork point does not hold.
         let held = [
             commit(0, 0, None, &[]),
-            commit(1, 1, Some("p0"), &["late"]),
-            commit(2, 1, Some("p0"), &[]),
+            commit(1, 1, Some(&root(0)), &["late"]),
+            commit(2, 1, Some(&root(0)), &[]),
         ];
-        let unplaced = vec![serde_json::json!({
-            "pay": {
-                "alg": "ES256", "id": "p1", "now": 1, "tmb": "AAAA",
-                "typ": "cyphr.me/cyphr/resync/create",
-            },
-            "sig": "AA",
-        })];
-        let silent: std::collections::BTreeSet<_> = [("p1".to_owned(), "late".to_owned())].into();
-        assert_eq!(undecided(unplaced.clone(), &silent, &held), unplaced);
-        let speaks: std::collections::BTreeSet<_> =
-            [("p1".to_owned(), "genesis".to_owned())].into();
+        let unplaced = vec![
+            serde_json::value::to_raw_value(&serde_json::json!({
+                "pay": {
+                    "alg": "ES256", "id": root(1), "now": 1, "tmb": "AAAA",
+                    "typ": "cyphr.me/cyphr/resync/create",
+                },
+                "sig": "AA",
+            }))
+            .expect("a raw proof"),
+        ];
+        let silent: std::collections::BTreeSet<_> = [(root(1), "late".to_owned())].into();
+        let open = undecided(unplaced.clone(), &silent, &held);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].get(), unplaced[0].get());
+        let speaks: std::collections::BTreeSet<_> = [(root(1), "genesis".to_owned())].into();
         assert!(undecided(unplaced, &speaks, &held).is_empty());
     }
 }

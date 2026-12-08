@@ -38,11 +38,11 @@
 //! assumes for the verifier's state:
 //! `cutoff(&Thumbprint) -> Result<Option<Cutoff>, PinError>`,
 //! `note_death(&Thumbprint, Cutoff, &[u8]) -> Result<(), PinError>`,
-//! `accepted(&PrincipalGenesis) -> Result<Vec<cyphr::resync::Resync>, PinError>`,
-//! `accept(&PrincipalGenesis, &cyphr::resync::Resync, &[u8]) -> Result<(), PinError>`.
+//! `accepted(&PrincipalGenesis) -> Result<Vec<cyphr::fork::Asserted>, PinError>`,
+//! `accept(&PrincipalGenesis, &cyphr::resync::VerifiedResync) -> Result<(), PinError>`.
 #![allow(dead_code)]
 
-use cyphr::resync::Resync;
+use cyphr::resync::VerifiedResync;
 use cyphr::revoke::Cutoff;
 use cyphr::{PrincipalGenesis, PrincipalRoot};
 use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
@@ -122,8 +122,9 @@ impl Positions {
     }
 
     /// A resync proof the genesis key signed for the tip at `height` on a
-    /// line, and the signed `{pay, sig}` envelope the store is handed with it.
-    pub fn proof(&self, height: usize, now: i64) -> (Resync, Vec<u8>) {
+    /// line, verified as the library verifies one before a store is handed
+    /// it.
+    pub fn proof(&self, height: usize, now: i64) -> VerifiedResync {
         let id = self.ids[height - 1].clone();
         let envelope = sign_as(
             &self.g,
@@ -132,12 +133,10 @@ impl Positions {
                 "tmb": self.g.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create",
             }),
         );
-        let proof = Resync {
-            tmb: self.g.tmb.clone(),
-            id,
-            now,
-        };
-        (proof, serde_json::to_vec(&envelope).expect("json"))
+        cyphr::resync::parse_resync(&serde_json::to_vec(&envelope).expect("json"))
+            .expect("a resync proof")
+            .verify(&self.key())
+            .expect("the genesis key signed it")
     }
 
     /// The position at `height` commits on a branch, last dated `now`.
@@ -409,11 +408,8 @@ pub async fn everything_holds_across_a_restart<H: Harness>(h: &H) {
         .note_death(&victim.tmb, Cutoff(BASE), &revoke_envelope(&victim))
         .await
         .expect("notes");
-    let (proof, envelope) = pos.proof(3, BASE);
-    store
-        .accept(&pos.pg, &proof, &envelope, &pos.key())
-        .await
-        .expect("accepts");
+    let proof = pos.proof(3, BASE);
+    store.accept(&pos.pg, &proof).await.expect("accepts");
 
     let store = h.restart(store);
     assert_eq!(held(&store, &pos.pg).await, Some(moved.clone()), "position");
@@ -426,7 +422,7 @@ pub async fn everything_holds_across_a_restart<H: Harness>(h: &H) {
     );
     assert_eq!(
         store.accepted(&pos.pg).await.expect("reads"),
-        vec![proof],
+        vec![proof.asserted()],
         "acceptance"
     );
     let err = store
@@ -444,7 +440,7 @@ pub async fn a_fault_is_an_error_never_absence<H: Harness>(h: &H) {
     let base = pos.at(false, 2, BASE);
     step(&store, A, &base).await.expect("advances");
     let victim = Kp::generate();
-    let (proof, envelope) = pos.proof(3, BASE);
+    let proof = pos.proof(3, BASE);
 
     h.fault(&store, true);
     assert!(
@@ -476,12 +472,7 @@ pub async fn a_fault_is_an_error_never_absence<H: Harness>(h: &H) {
             .await
             .is_err()
     );
-    assert!(
-        store
-            .accept(&pos.pg, &proof, &envelope, &pos.key())
-            .await
-            .is_err()
-    );
+    assert!(store.accept(&pos.pg, &proof).await.is_err());
     h.fault(&store, false);
 
     assert_eq!(
@@ -524,23 +515,14 @@ pub async fn an_acceptance_is_kept_once_per_principal<H: Harness>(h: &H) {
         Positions::build().await,
         Positions::build().await,
     );
-    let ((p, pe), (q, qe)) = (one.proof(2, BASE), one.proof(4, BASE));
+    let (p, q) = (one.proof(2, BASE), one.proof(4, BASE));
     assert!(store.accepted(&one.pg).await.expect("reads").is_empty());
-    store
-        .accept(&one.pg, &p, &pe, &one.key())
-        .await
-        .expect("accepts");
-    store
-        .accept(&one.pg, &p, &pe, &one.key())
-        .await
-        .expect("again");
-    store
-        .accept(&one.pg, &q, &qe, &one.key())
-        .await
-        .expect("accepts");
+    store.accept(&one.pg, &p).await.expect("accepts");
+    store.accept(&one.pg, &p).await.expect("again");
+    store.accept(&one.pg, &q).await.expect("accepts");
     let kept = store.accepted(&one.pg).await.expect("reads");
     assert_eq!(kept.len(), 2, "once each: {kept:?}");
-    assert!(kept.contains(&p) && kept.contains(&q));
+    assert!(kept.contains(&p.asserted()) && kept.contains(&q.asserted()));
     assert!(
         store.accepted(&two.pg).await.expect("reads").is_empty(),
         "per principal"

@@ -14,8 +14,8 @@ use std::collections::HashMap;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::multihash::MultihashDigest;
-use cyphr::resync::Resync;
-use cyphr::{Key, PrincipalGenesis, PrincipalRoot};
+use cyphr::resync::VerifiedResync;
+use cyphr::{PrincipalGenesis, PrincipalRoot};
 
 use super::*;
 use crate::index::{PinRow, PositionRow};
@@ -375,58 +375,30 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
     /// Keep a resync proof a verifier checked as accepted for `pg`: one
     /// record per asserted tip, in the table the engine's own resync proofs
-    /// are held in. `envelope` is the `{pay, sig}` proof as received and
-    /// `key` the key that signed it; both are verified here, since a
-    /// rebuild verifies them again without a held principal. A proof for a
+    /// are held in. The proof carries the key that verified it, kept so a
+    /// rebuild verifies it again without a held principal. A proof for a
     /// tip already held stores nothing.
     ///
     /// # Errors
     ///
-    /// [`EngineError::InvalidInput`] for an envelope that is not the proof
-    /// named, a [`EngineError::Protocol`] error for a signature `key` does
-    /// not verify, a storage error otherwise.
+    /// A storage error.
     pub async fn record_resync(
         &self,
         pg: &PrincipalGenesis,
-        resync: &Resync,
-        envelope: &[u8],
-        key: &Key,
+        proof: &VerifiedResync,
     ) -> Result<(), EngineError> {
         self.writable()?;
         self.ensure_healed().await?;
-        let pop: serde_json::Value = serde_json::from_slice(envelope)
-            .map_err(|e| EngineError::InvalidInput(format!("the envelope is not JSON: {e}")))?;
-        if cyphr::resync::parse_resync(&pop)
-            .map_err(|e| EngineError::InvalidInput(e.to_string()))?
-            != *resync
-        {
-            return Err(EngineError::InvalidInput(
-                "the envelope is not the proof named".into(),
-            ));
-        }
-        cyphr::resync::verify_resync(&pop, key)
-            .map_err(|_| EngineError::Protocol(cyphr::Error::InvalidSignature))?;
-        let asserted_pr: TaggedDigest = resync.id.parse().map_err(|e| {
-            EngineError::InvalidInput(format!("the proof's id is not a labelled root: {e}"))
-        })?;
         let pg = self.canonical_principal_id(pg).await?;
-        let lock = self.named_lock(LockKey::Resync(pg.to_string(), resync.id.to_string()));
+        let lock = self.named_lock(LockKey::Resync(pg.to_string(), proof.id().to_string()));
         let _one_record = lock.lock().await;
         if self
-            .is_asserted(&pg, &resync.id, &resync.tmb.to_b64())
+            .is_asserted(&pg, &proof.id().to_string(), &proof.tmb().to_b64())
             .await?
         {
             return Ok(());
         }
-        let bytes = encode_as(
-            RecordKind::Resync,
-            &ResyncRecord {
-                principal_id: pg.clone(),
-                tip: resync.id.clone(),
-                evidence: pop,
-                key: crate::KeyEntry::of(key),
-            },
-        )?;
+        let bytes = super::resync::encode_resync_record(&pg, proof)?;
         self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
         let record = self.put_counted(&bytes).await?;
         self.persist_record().await?;
@@ -434,8 +406,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .keep_resync(
                 &pg,
                 &ResyncRow {
-                    pr: asserted_pr,
-                    signer: resync.tmb.clone(),
+                    pr: proof.id().clone(),
+                    signer: proof.tmb().clone(),
                     record,
                 },
                 &DeriveToken::new(),

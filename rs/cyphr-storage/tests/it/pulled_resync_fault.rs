@@ -338,7 +338,12 @@ async fn offer_resync(fault: bool) -> (cyphr_storage::engine::PulledAnswers, Arc
             .push_wire(&rig.id, Some(rig.genesis.clone()), &last(p))
             .await;
     }
-    let pop = pop_over(&rig.golden, &l[1].pr_tagged().expect("pr"), NOW + 400);
+    let pop = serde_json::value::to_raw_value(&pop_over(
+        &rig.golden,
+        &l[1].pr_tagged().expect("pr"),
+        NOW + 400,
+    ))
+    .expect("a raw proof");
     let chain: Vec<_> = l
         .iter()
         .map(|p| last(p).decode_commit().expect("a commit"))

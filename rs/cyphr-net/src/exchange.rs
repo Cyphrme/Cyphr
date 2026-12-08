@@ -70,7 +70,7 @@ pub struct BundleChain {
 }
 
 /// Everything one client carries to another about one principal.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExchangeBundle {
     /// The file version.
     pub v: u64,
@@ -78,16 +78,21 @@ pub struct ExchangeBundle {
     pub principal_id: PrincipalGenesis,
     /// The chains: the record's own first, then one per fork it holds.
     pub chains: Vec<BundleChain>,
-    /// Naked-revoke envelopes (`{pay, sig, keys}`), unverified on read.
+    /// Naked-revoke envelopes (`{pay, sig, keys}`) as received, unverified
+    /// on read.
     #[serde(default)]
-    pub revoked: Vec<Value>,
+    pub revoked: Vec<Box<serde_json::value::RawValue>>,
 }
 
 impl ExchangeBundle {
     /// The bundle of `record`: its chain, the other branch of each of
     /// `forks`, and `revoked` envelopes.
     #[must_use]
-    pub fn export(record: &Record, forks: &[ForkFinding], revoked: Vec<Value>) -> Self {
+    pub fn export(
+        record: &Record,
+        forks: &[ForkFinding],
+        revoked: Vec<Box<serde_json::value::RawValue>>,
+    ) -> Self {
         let mut own = BundleChain::default();
         for bundle in record.bundles_since(0) {
             match bundle {
@@ -136,6 +141,6 @@ impl ExchangeBundle {
                 supported: BUNDLE_VERSION,
             });
         }
-        serde_json::from_value(value).map_err(|e| BundleError::Malformed(e.to_string()))
+        serde_json::from_slice(bytes).map_err(|e| BundleError::Malformed(e.to_string()))
     }
 }

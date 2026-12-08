@@ -320,21 +320,31 @@ impl Harness {
     }
 
     /// The resync proofs `peer` serves for `p` (`GET /resync`), unverified.
-    async fn served_resyncs(&self, peer: &str, p: &Principal) -> Vec<serde_json::Value> {
+    async fn served_resyncs(
+        &self,
+        peer: &str,
+        p: &Principal,
+    ) -> Vec<Box<serde_json::value::RawValue>> {
+        type Members = std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>;
         let addr = self.peer(peer).addr();
-        let body: serde_json::Value = self
+        let bytes = self
             .http
             .get(format!("http://{addr}/resync"))
             .query(&[("pg", p.0.as_str())])
             .send()
             .await
             .unwrap_or_else(|e| panic!("peer `{peer}`: resync read failed: {e}"))
-            .json()
+            .bytes()
             .await
             .unwrap_or_else(|e| panic!("peer `{peer}`: resync body: {e}"));
-        body["payload"]["resyncs"]
-            .as_array()
-            .cloned()
+        // Each proof is kept as the bytes the peer sent, which its signature
+        // covers.
+        let body: Members = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|e| panic!("peer `{peer}`: resync body: {e}"));
+        body.get("payload")
+            .and_then(|p| serde_json::from_str::<Members>(p.get()).ok())
+            .and_then(|mut p| p.remove("resyncs"))
+            .and_then(|r| serde_json::from_str(r.get()).ok())
             .unwrap_or_default()
     }
 

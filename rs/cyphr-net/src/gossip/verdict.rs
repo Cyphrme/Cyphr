@@ -4,7 +4,6 @@ use coz::Thumbprint;
 use cyphr::fork::Held as HeldCommit;
 use cyphr::replay::CommitWire;
 use cyphr::revoke::RevokeFailure;
-use serde_json::Value;
 
 use super::Attested;
 use super::fork::*;
@@ -82,9 +81,9 @@ pub struct RevokedKey {
     pub rvk: i64,
     /// The first peer that served the revoke.
     pub peer: String,
-    /// The verified envelope (`{pay, sig, keys}`), for a holder that keeps
-    /// revokes and serves them on.
-    pub envelope: Value,
+    /// The verified revoke's canonical envelope (`{pay, sig, keys}`), for a
+    /// holder that keeps revokes and serves them on.
+    pub envelope: Vec<u8>,
 }
 
 /// The classification one [`pull`](super::pull::pull) reached.
@@ -116,15 +115,15 @@ pub struct BranchLine {
 }
 
 /// What [`Record::asserted`](super::record::Record::asserted) made of a set of resync proofs.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub struct Asserted {
-    /// The proofs that speak, each as the fork rule reads it (the asserted
-    /// PR and the thumbprint that signed it) with the `{pay, sig}` it
-    /// arrived in.
-    pub proofs: Vec<(cyphr::fork::Asserted, serde_json::Value)>,
+    /// The proofs that speak, verified against the key their signer held
+    /// at the root they name.
+    pub proofs: Vec<cyphr::resync::VerifiedResync>,
     /// The proofs that name a kept branch commit this holder could not
-    /// check the signer of: judged again when its line is at hand.
-    pub unplaced: Vec<serde_json::Value>,
+    /// check the signer of, as received: judged again when its line is at
+    /// hand.
+    pub unplaced: Vec<Box<serde_json::value::RawValue>>,
 }
 
 /// The branches `report` verified, each with the commits that extend it,

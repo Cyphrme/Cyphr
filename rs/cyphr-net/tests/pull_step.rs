@@ -585,7 +585,7 @@ async fn naked_revoked_peer_key_is_refused_from_receipt() {
     assert_eq!(served.len(), 2);
     let outcomes: Vec<_> = served
         .iter()
-        .map(|e| held.observe_naked_revoke(e))
+        .map(|e| held.observe_naked_revoke(e.get().as_bytes()))
         .collect();
     assert!(outcomes[0].is_err(), "a revoke signed by another key");
     assert!(outcomes[1].is_ok());
@@ -639,13 +639,15 @@ async fn first_accepted_revoke_sets_the_cutoff() {
 
     // The tip statement is dated 1_700_000_500: after the first receipt.
     RECEIPT.store(T0 + 400, Ordering::SeqCst);
-    held.observe_naked_revoke(&served[0]).expect("first");
+    held.observe_naked_revoke(served[0].get().as_bytes())
+        .expect("first");
     assert!(matches!(
         held.verify_tip(&tip_envelope(&k1), &pr),
         Err(PeerFailure::KeyRevoked { .. })
     ));
     RECEIPT.store(T0 + 700, Ordering::SeqCst);
-    held.observe_naked_revoke(&served[1]).expect("second");
+    held.observe_naked_revoke(served[1].get().as_bytes())
+        .expect("second");
     assert!(
         matches!(
             held.verify_tip(&tip_envelope(&k1), &pr),

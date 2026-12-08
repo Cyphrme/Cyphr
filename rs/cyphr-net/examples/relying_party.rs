@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::system_clock;
-use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
 use cyphr_net::{
     Anchor, HttpConnector, HttpOptions, PeerAddr, PinError, Pinned, PinnedPeer, RelyingParty,
@@ -33,7 +32,9 @@ struct DemoStore {
     urls: std::sync::Mutex<std::collections::BTreeMap<String, cyphr::PrincipalGenesis>>,
     at: std::sync::Mutex<std::collections::BTreeMap<cyphr::PrincipalGenesis, Pinned>>,
     deaths: std::sync::Mutex<std::collections::BTreeMap<String, Cutoff>>,
-    proofs: std::sync::Mutex<std::collections::BTreeMap<cyphr::PrincipalGenesis, Vec<Resync>>>,
+    proofs: std::sync::Mutex<
+        std::collections::BTreeMap<cyphr::PrincipalGenesis, Vec<cyphr::fork::Asserted>>,
+    >,
     forks: std::sync::Mutex<
         std::collections::BTreeMap<cyphr::PrincipalGenesis, std::collections::BTreeSet<Vec<u8>>>,
     >,
@@ -96,21 +97,23 @@ impl VerifierStore for DemoStore {
         Ok(())
     }
 
-    async fn accepted(&self, pg: &cyphr::PrincipalGenesis) -> Result<Vec<Resync>, PinError> {
+    async fn accepted(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+    ) -> Result<Vec<cyphr::fork::Asserted>, PinError> {
         Ok(held(&self.proofs)?.get(pg).cloned().unwrap_or_default())
     }
 
     async fn accept(
         &self,
         pg: &cyphr::PrincipalGenesis,
-        proof: &Resync,
-        _envelope: &[u8],
-        _key: &cyphr::Key,
+        proof: &cyphr::resync::VerifiedResync,
     ) -> Result<(), PinError> {
         let mut proofs = held(&self.proofs)?;
         let kept = proofs.entry(pg.clone()).or_default();
-        if !kept.contains(proof) {
-            kept.push(proof.clone());
+        let asserted = proof.asserted();
+        if !kept.contains(&asserted) {
+            kept.push(asserted);
         }
         Ok(())
     }

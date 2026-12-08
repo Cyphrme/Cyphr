@@ -9,7 +9,7 @@
 //! is `Malformed("pay has no alg")`, different is `KeyMismatch`.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::revoke::{RevokeFailure, verify_naked_revoke};
+use cyphr::revoke::{ParsedRevoke, RevokeFailure, VerifiedRevoke, parse_naked_revoke};
 use serde_json::{Value, json};
 use test_fixtures::kit::{Kp, b64};
 
@@ -41,6 +41,12 @@ fn envelope(alg: Option<&str>) -> Value {
         "sig": Base64UrlUnpadded::encode_string(&sig),
         "keys": [{"alg": golden.alg, "pub": b64(&golden.pubb)}],
     })
+}
+
+/// The one rule over an envelope: read the bytes, then verify.
+fn verify_naked_revoke(envelope: &Value) -> Result<VerifiedRevoke, RevokeFailure> {
+    parse_naked_revoke(&serde_json::to_vec(envelope).expect("envelope"))
+        .and_then(ParsedRevoke::verify)
 }
 
 #[test]

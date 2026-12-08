@@ -19,7 +19,7 @@ fn roots(judged: &cyphr_net::Asserted) -> Vec<String> {
     judged
         .proofs
         .iter()
-        .map(|((pr, _), _)| pr.clone())
+        .map(|proof| proof.asserted().0)
         .collect()
 }
 
@@ -57,7 +57,7 @@ async fn a_removed_key_cannot_backdate_a_proof_of_a_later_state() {
     .expect("the chain replays");
 
     let proof = |naming: &str, now: i64| {
-        sign_as(
+        let signed = sign_as(
             &k1,
             json!({
                 "alg": k1.alg.as_str(),
@@ -66,7 +66,8 @@ async fn a_removed_key_cannot_backdate_a_proof_of_a_later_state() {
                 "tmb": k1.tmb.to_b64(),
                 "typ": "cyphr.me/cyphr/resync/create",
             }),
-        )
+        );
+        serde_json::value::to_raw_value(&signed).expect("a raw proof")
     };
     let before_removal = T0 + 150;
 

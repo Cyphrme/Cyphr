@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
 use cyphr_net::gossip::{Peer, PeerAddr, PinError, Pinned, PinnedPeer, VerifierStore, pin};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, Request};
@@ -33,7 +32,7 @@ pub struct MemPins {
     urls: Arc<Mutex<BTreeMap<String, cyphr::PrincipalGenesis>>>,
     at: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, Pinned>>>,
     deaths: Arc<Mutex<BTreeMap<String, Cutoff>>>,
-    proofs: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, Vec<Resync>>>>,
+    proofs: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, Vec<cyphr::fork::Asserted>>>>,
     forks: Arc<Mutex<BTreeMap<cyphr::PrincipalGenesis, BTreeSet<Vec<u8>>>>>,
     overflows: Arc<Mutex<BTreeSet<cyphr::PrincipalGenesis>>>,
     spent: Arc<Mutex<BTreeMap<String, i64>>>,
@@ -191,7 +190,10 @@ impl VerifierStore for MemPins {
         Ok(())
     }
 
-    async fn accepted(&self, pg: &cyphr::PrincipalGenesis) -> Result<Vec<Resync>, PinError> {
+    async fn accepted(
+        &self,
+        pg: &cyphr::PrincipalGenesis,
+    ) -> Result<Vec<cyphr::fork::Asserted>, PinError> {
         self.readable()?;
         Ok(self
             .proofs
@@ -205,15 +207,14 @@ impl VerifierStore for MemPins {
     async fn accept(
         &self,
         pg: &cyphr::PrincipalGenesis,
-        proof: &Resync,
-        _envelope: &[u8],
-        _key: &cyphr::Key,
+        proof: &cyphr::resync::VerifiedResync,
     ) -> Result<(), PinError> {
         self.writable()?;
         let mut proofs = self.proofs.lock().expect("proofs");
         let held = proofs.entry(pg.clone()).or_default();
-        if !held.contains(proof) {
-            held.push(proof.clone());
+        let asserted = proof.asserted();
+        if !held.contains(&asserted) {
+            held.push(asserted);
         }
         Ok(())
     }

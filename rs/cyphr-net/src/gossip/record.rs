@@ -15,7 +15,6 @@ use cyphr::replay::{Bundle, BundleRef, Decoded, WireBundle, replay_held};
 use cyphr::revoke::Cutoff;
 use cyphr::state::TaggedDigest;
 use cyphr::{Commit, Key, NoTips, Principal, PrincipalGenesis, StateDigest as _, TipSource};
-use serde_json::Value;
 
 use super::heads::*;
 use super::verdict::*;
@@ -447,7 +446,7 @@ impl Record {
     /// not an empty answer.
     pub async fn asserted(
         &self,
-        pops: &[Value],
+        pops: &[Box<serde_json::value::RawValue>],
         lines: &[BranchLine],
         known: &[HeldCommit],
         store: &impl VerifierStore,
@@ -497,10 +496,11 @@ impl Record {
         // follow from the pair alone, so a repeat is not judged again.
         let mut settled: std::collections::HashSet<cyphr::fork::Asserted> = Default::default();
         for pop in pops {
-            let Ok(resync) = cyphr::resync::parse_resync(pop) else {
+            let Ok(resync) = cyphr::resync::parse_resync(pop.get().as_bytes()) else {
                 continue;
             };
-            let pair = (resync.id.clone(), resync.tmb.to_b64());
+            let root = resync.id().to_string();
+            let pair = (root.clone(), resync.tmb().to_b64());
             if settled.contains(&pair) {
                 continue;
             }
@@ -508,36 +508,36 @@ impl Record {
             // authentication after the fact: one first received after this
             // record noted a revoke of its signer is refused whatever date
             // the signer wrote on it, and one accepted earlier stands.
-            let before = accepted.contains(&resync);
+            let before = accepted.contains(&pair);
             if !before
-                && (self.dead.contains_key(&pair.1) || store.cutoff(&resync.tmb).await?.is_some())
+                && (self.dead.contains_key(&pair.1) || store.cutoff(resync.tmb()).await?.is_some())
             {
                 continue;
             }
             // The key the signer held in the state the proof names, never
             // read by the proof's own date, which its signer controls (SPEC
             // 15.9).
-            let at = if let Some(&at) = on_chain.get(&resync.id) {
+            let at = if let Some(&at) = on_chain.get(&root) {
                 held.principal
-                    .key_at_position(&resync.tmb, at as u64)
+                    .key_at_position(resync.tmb(), at as u64)
                     .map_or(SignerAt::NotAKey, |key| SignerAt::Key(key.clone()))
-            } else if let Some(&(line, at)) = on_line.get(&resync.id) {
-                if !states.contains_key(&resync.id) {
+            } else if let Some(&(line, at)) = on_line.get(&root) {
+                if !states.contains_key(&root) {
                     let prefix = replayed
                         .get(line)
                         .and_then(|entries| entries.get(..=at))
                         .unwrap_or(&[]);
                     let state = self.replay_full(prefix, &[], &mut NoTips).await.ok();
-                    states.insert(resync.id.clone(), state);
+                    states.insert(root.clone(), state);
                 }
-                match states.get(&resync.id).and_then(Option::as_ref) {
+                match states.get(&root).and_then(Option::as_ref) {
                     Some(state) => state
                         .principal
-                        .key_at_position(&resync.tmb, at as u64)
+                        .key_at_position(resync.tmb(), at as u64)
                         .map_or(SignerAt::NotAKey, |key| SignerAt::Key(key.clone())),
                     None => SignerAt::Unplaced,
                 }
-            } else if known.iter().any(|h| h.pr == resync.id) {
+            } else if known.iter().any(|h| h.pr == root) {
                 SignerAt::Unplaced
             } else {
                 SignerAt::NotHeld
@@ -546,23 +546,20 @@ impl Record {
                 SignerAt::Key(key) => Some(key.clone()),
                 _ => None,
             };
-            match cyphr::fork::judge_pop(pop, known, |_, _| at) {
+            match cyphr::fork::judge_pop(resync, known, |_, _| at) {
                 Judged::Speaks(proof) => {
-                    if let (false, Some(key)) = (before, &key) {
-                        let envelope = serde_json::to_vec(pop).map_err(|e| {
-                            PinError::Store(format!("the proof is not serializable: {e}"))
-                        })?;
-                        store.accept(&self.id, &resync, &envelope, key).await?;
-                        accepted.push(resync);
+                    if !before && key.is_some() {
+                        store.accept(&self.id, &proof).await?;
+                        accepted.push(pair.clone());
                     }
-                    settled.insert(proof.clone());
-                    out.proofs.push((proof, pop.clone()));
+                    settled.insert(proof.asserted());
+                    out.proofs.push(proof);
                 },
                 Judged::Silent => {
                     settled.insert(pair);
                 },
                 Judged::Unplaced => {
-                    if !out.unplaced.contains(pop) {
+                    if !out.unplaced.iter().any(|u| u.get() == pop.get()) {
                         out.unplaced.push(pop.clone());
                     }
                 },

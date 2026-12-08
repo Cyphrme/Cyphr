@@ -38,7 +38,7 @@ use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{
     ActionBundle, Bundle, BundleId, CommitBundle, CommitWire, WireBundle, WireError, replay_held,
 };
-use cyphr::revoke::{Cutoff, NakedRevoke, RevokeFailure, verify_naked_revoke};
+use cyphr::revoke::{Cutoff, ParsedRevoke, RevokeFailure, VerifiedRevoke, parse_naked_revoke};
 use cyphr::state::TaggedDigest;
 use cyphr::{Key, Principal, PrincipalGenesis};
 use serde::Deserialize as _;
@@ -339,10 +339,10 @@ impl PeerChain {
     /// # Errors
     ///
     /// [`PeerFailure::Revoke`] when the envelope does not verify.
-    pub fn observe_naked_revoke(&mut self, envelope: &Value) -> Result<NakedRevoke, PeerFailure> {
-        let revoke = verify_naked_revoke(envelope)?;
+    pub fn observe_naked_revoke(&mut self, envelope: &[u8]) -> Result<VerifiedRevoke, PeerFailure> {
+        let revoke = parse_naked_revoke(envelope).and_then(ParsedRevoke::verify)?;
         self.dead
-            .entry(revoke.tmb.to_b64())
+            .entry(revoke.tmb().to_b64())
             .or_insert_with(|| (self.clock)());
         Ok(revoke)
     }

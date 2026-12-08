@@ -343,10 +343,11 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
     // A naked revoke (SPEC 6.4) is judged by core's one validity rule and
     // must revoke a key the vector's genesis introduces.
     for envelope in fixture.naked_revokes.iter().flatten() {
-        let envelope = serde_json::to_value(envelope).expect("an envelope is JSON");
-        let revoke = cyphr::revoke::verify_naked_revoke(&envelope)
+        let envelope = serde_json::to_vec(envelope).expect("an envelope is JSON");
+        let revoke = cyphr::revoke::parse_naked_revoke(&envelope)
+            .and_then(cyphr::revoke::ParsedRevoke::verify)
             .unwrap_or_else(|e| panic!("{}: a naked revoke does not verify: {e}", fixture.name));
-        let tmb = revoke.tmb.to_string();
+        let tmb = revoke.tmb().to_string();
         assert!(
             fixture.genesis_keys.iter().flatten().any(|k| k.tmb == tmb),
             "{}: the naked revoke names {tmb}, not a genesis key",
@@ -837,9 +838,10 @@ fn the_corpus_holds_a_naked_revoke_vector() {
         .filter_map(|k| k["tmb"].as_str())
         .collect();
     for envelope in revokes {
-        let verified = cyphr::revoke::verify_naked_revoke(envelope)
+        let verified = cyphr::revoke::parse_naked_revoke(&serde_json::to_vec(envelope).unwrap())
+            .and_then(cyphr::revoke::ParsedRevoke::verify)
             .unwrap_or_else(|e| panic!("the vector's revoke does not verify: {e}"));
-        let tmb = verified.tmb.to_string();
+        let tmb = verified.tmb().to_string();
         assert!(
             genesis.contains(&tmb.as_str()),
             "the revoke names {tmb}, not a genesis key"
@@ -866,7 +868,11 @@ async fn a_flipped_signature_byte_fails_the_naked_revoke_vector() {
     tampered["naked_revokes"][0]["sig"] = Base64UrlUnpadded::encode_string(&bytes).into();
 
     assert_eq!(
-        cyphr::revoke::verify_naked_revoke(&tampered["naked_revokes"][0]),
+        cyphr::revoke::parse_naked_revoke(
+            &serde_json::to_vec(&tampered["naked_revokes"][0]).unwrap()
+        )
+        .and_then(cyphr::revoke::ParsedRevoke::verify)
+        .map(|_| ()),
         Err(cyphr::revoke::RevokeFailure::BadSignature),
         "core must refuse the flipped signature"
     );

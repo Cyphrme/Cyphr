@@ -8,20 +8,20 @@
 //! nothing of it is held in memory.
 
 use cyphr::replay::WireBundle;
-use cyphr::revoke::{Cutoff, NakedRevoke};
+use cyphr::revoke::{Cutoff, VerifiedRevoke};
 
 use super::{
     Blake3Hash, BlobStore, EngineError, Indexer, IndexerWrite, LockKey, RecordKind, RevokeRecord,
     StorageEngine, decode_as, encode_as,
 };
 use crate::index::IndexableCommit;
-/// A naked revoke the engine holds for a key, as it was received.
+/// A naked revoke the engine holds for a key, verified again on every read
+/// of its record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldRevoke {
-    /// The revoke, verified again on every read of its record.
-    pub revoke: NakedRevoke,
-    /// The envelope bytes it was received in.
-    pub envelope: Vec<u8>,
+    /// The revoke; its [`VerifiedRevoke::evidence`] is the envelope served
+    /// to a peer.
+    pub revoke: VerifiedRevoke,
 }
 
 /// The cutoffs one admission has read, so a bundle of many cozies by one key
@@ -217,18 +217,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         envelope: &[u8],
         cutoff: Cutoff,
     ) -> Result<(), EngineError> {
-        let json: serde_json::Value = serde_json::from_slice(envelope)
-            .map_err(|e| EngineError::InvalidInput(format!("the envelope is not JSON: {e}")))?;
-        let revoke = cyphr::revoke::verify_naked_revoke(&json)
+        let revoke = cyphr::revoke::parse_naked_revoke(envelope)
+            .and_then(cyphr::revoke::ParsedRevoke::verify)
             .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
-        if revoke.tmb != *tmb {
+        if revoke.tmb() != tmb {
             return Err(EngineError::InvalidInput(format!(
                 "the envelope revokes {}, not {}",
-                revoke.tmb.to_b64(),
+                revoke.tmb().to_b64(),
                 tmb.to_b64()
             )));
         }
-        self.write_revoke(&revoke, json, cutoff).await
+        self.write_revoke(&revoke, cutoff).await
     }
 
     /// The cutoff the death table holds for `tmb`, if the key is dead.
@@ -245,11 +244,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// earlier than the one held (`None` held: always, within the ceiling).
     async fn write_revoke(
         &self,
-        revoke: &NakedRevoke,
-        evidence: serde_json::Value,
+        revoke: &VerifiedRevoke,
         cutoff: Cutoff,
     ) -> Result<(), EngineError> {
-        let tmb = &revoke.tmb;
+        let tmb = revoke.tmb();
+        let evidence = serde_json::from_slice(revoke.evidence())
+            .map_err(|e| EngineError::InvalidInput(format!("the revoke is not JSON: {e}")))?;
         self.writable()?;
         self.ensure_healed().await?;
         // One lock for the whole death table, so two revokes of one key
@@ -338,12 +338,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         })?;
         let record: RevokeRecord = decode_as(RecordKind::Revoke, &data)
             .map_err(|e| EngineError::MalformedBlob(format!("revoke record {hash}: {e}")))?;
-        let revoke = cyphr::revoke::verify_naked_revoke(&record.evidence).map_err(|why| {
-            EngineError::MalformedBlob(format!("revoke record {hash} does not verify: {why}"))
-        })?;
-        let envelope = serde_json::to_vec(&record.evidence)
-            .map_err(|e| EngineError::MalformedBlob(format!("revoke record {hash}: {e}")))?;
-        Ok(Some(HeldRevoke { revoke, envelope }))
+        let revoke = cyphr::revoke::parse_naked_revoke(record.evidence.get().as_bytes())
+            .and_then(cyphr::revoke::ParsedRevoke::verify)
+            .map_err(|why| {
+                EngineError::MalformedBlob(format!("revoke record {hash} does not verify: {why}"))
+            })?;
+        Ok(Some(HeldRevoke { revoke }))
     }
 }
 

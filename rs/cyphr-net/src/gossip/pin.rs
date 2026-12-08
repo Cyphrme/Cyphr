@@ -3,7 +3,7 @@
 use coz::Thumbprint;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::{Clock, DEFAULT_MAX_CLOCK_SKEW};
-use cyphr::resync::Resync;
+use cyphr::resync::VerifiedResync;
 use cyphr::revoke::Cutoff;
 use cyphr::{Key, PrincipalGenesis, PrincipalRoot};
 use serde::Deserialize as _;
@@ -108,8 +108,8 @@ impl Pinned {
 /// - `forget(url)` removes the URL's pin and leaves the position;
 /// - `cutoff(tmb)` is the earliest cutoff noted for the key; `note_death` is handed the verified
 ///   naked revoke as received, to keep it;
-/// - `accepted(pg)` is the resync proofs accepted for the principal; `accept` is handed the
-///   verified proof as received and the key that signed it, to keep both;
+/// - `accepted(pg)` is the `(root, signer)` of each resync proof accepted for the principal;
+///   `accept` is handed the verified proof, to keep its evidence and the key that signed it;
 /// - `forks(pg)` is the fork evidence items kept for the principal, in byte order, each exactly as
 ///   `note_fork` was handed it; noting the same bytes again keeps one. The store does not read an
 ///   item: the caller checks each against the chain it replays, so a store holds evidence and never
@@ -169,17 +169,16 @@ pub trait VerifierStore {
     fn accepted(
         &self,
         pg: &PrincipalGenesis,
-    ) -> impl Future<Output = Result<Vec<Resync>, PinError>> + Send;
+    ) -> impl Future<Output = Result<Vec<cyphr::fork::Asserted>, PinError>> + Send;
 
-    /// Keep `proof` as accepted for `pg`: a proof accepted stands.
-    /// `envelope` is the `{pay, sig}` proof as received and `key` the key
-    /// that signed it, kept so a rebuild verifies it again.
+    /// Keep `proof` as accepted for `pg`: a proof accepted stands. The
+    /// proof's [`evidence`](VerifiedResync::evidence) and
+    /// [`key`](VerifiedResync::key) are what is kept, so a rebuild verifies
+    /// it again.
     fn accept(
         &self,
         pg: &PrincipalGenesis,
-        proof: &Resync,
-        envelope: &[u8],
-        key: &Key,
+        proof: &VerifiedResync,
     ) -> impl Future<Output = Result<(), PinError>> + Send;
 
     /// The fork evidence items kept for the principal `pg`, in byte order.

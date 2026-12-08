@@ -25,7 +25,7 @@ use coz::Thumbprint;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::system_clock;
 use cyphr::replay::{ActionBundle, BundleRef, CommitBundle, CommitWire, WireBundle};
-use cyphr::resync::Resync;
+use cyphr::resync::VerifiedResync;
 use cyphr::revoke::Cutoff;
 use cyphr::{Key, PrincipalGenesis, Tip, TipSource};
 use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
@@ -148,22 +148,16 @@ where
             .map_err(fault)
     }
 
-    async fn accepted(&self, pg: &PrincipalGenesis) -> Result<Vec<Resync>, PinError> {
-        let held = self.engine.resyncs(pg).await.map_err(fault)?;
-        Ok(held.into_iter().map(|h| h.resync).collect())
-    }
-
-    async fn accept(
+    async fn accepted(
         &self,
         pg: &PrincipalGenesis,
-        proof: &Resync,
-        envelope: &[u8],
-        key: &Key,
-    ) -> Result<(), PinError> {
-        self.engine
-            .record_resync(pg, proof, envelope, key)
-            .await
-            .map_err(fault)
+    ) -> Result<Vec<cyphr::fork::Asserted>, PinError> {
+        let held = self.engine.resyncs(pg).await.map_err(fault)?;
+        Ok(held.iter().map(VerifiedResync::asserted).collect())
+    }
+
+    async fn accept(&self, pg: &PrincipalGenesis, proof: &VerifiedResync) -> Result<(), PinError> {
+        self.engine.record_resync(pg, proof).await.map_err(fault)
     }
 
     async fn forks(&self, pg: &PrincipalGenesis) -> Result<Vec<Vec<u8>>, PinError> {
@@ -588,7 +582,7 @@ struct HeldRevoke {
     /// The `rvk` the revoke declared.
     rvk: i64,
     /// The signed envelope, so the verifier can serve it on.
-    envelope: Value,
+    envelope: Box<serde_json::value::RawValue>,
 }
 
 /// How the store's [`Assessment`] reads the contest holding `commits`:
@@ -695,9 +689,9 @@ async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, Vec<HeldRev
                     Error::InvalidArgument(format!("{} is no held key", tmb.to_b64()))
                 })?;
             revoked.push(HeldRevoke {
-                rvk: held.revoke.rvk,
+                rvk: held.revoke.rvk(),
                 tmb: labelled.to_string(),
-                envelope: serde_json::from_slice(&held.envelope)?,
+                envelope: serde_json::from_slice(held.revoke.evidence())?,
             });
         }
     }
@@ -712,7 +706,7 @@ struct Gathered {
     held_before: usize,
     report: PullReport,
     branches: Vec<CommitBundle>,
-    resyncs: Vec<(Vec<Value>, Vec<CommitBundle>)>,
+    resyncs: Vec<(Vec<Box<serde_json::value::RawValue>>, Vec<CommitBundle>)>,
     /// The embedded principals the pull located, each with its record.
     embedded: Vec<Record>,
 }
@@ -783,7 +777,7 @@ async fn pull_round(
     // one: the peers' are fetched and offered to the store with the peer's
     // chain as its principal signed it, which verifies each, and the
     // verdict below reads them.
-    let mut resyncs: Vec<(Vec<Value>, Vec<CommitBundle>)> = Vec::new();
+    let mut resyncs: Vec<(Vec<Box<serde_json::value::RawValue>>, Vec<CommitBundle>)> = Vec::new();
     for peer in peers {
         let Ok(pops) = fetch_resyncs(peer.connector, round.identity).await else {
             continue;

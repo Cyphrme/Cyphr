@@ -81,7 +81,7 @@ pub use records::{
     RevokeRecord, SPENT_INVITE_PREFIX, Shape, decode_record, encode_record,
 };
 use resync::Asserted;
-pub use resync::{HeldResync, ResyncReceipt};
+pub use resync::ResyncReceipt;
 use verifier::VerifierRows;
 pub use verifier::{Advance, HeldPosition};
 

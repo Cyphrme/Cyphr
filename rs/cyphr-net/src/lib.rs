@@ -20,7 +20,7 @@ mod peer;
 mod relying_party;
 mod report;
 
-pub use cyphr::revoke::{NakedRevoke, RevokeFailure, verify_naked_revoke};
+pub use cyphr::revoke::{ParsedRevoke, RevokeFailure, VerifiedRevoke, parse_naked_revoke};
 pub use embedded::{DEFAULT_MAX_LOCATED, FollowReport, GossipTips, PeerPull};
 pub use exchange::{BundleActions, BundleChain, BundleError, ExchangeBundle};
 pub use extension::{

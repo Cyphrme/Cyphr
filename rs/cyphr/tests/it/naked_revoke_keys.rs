@@ -9,7 +9,7 @@
 //! disclosed key.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::revoke::{RevokeFailure, verify_naked_revoke};
+use cyphr::revoke::{ParsedRevoke, RevokeFailure, VerifiedRevoke, parse_naked_revoke};
 use serde_json::{Value, json};
 use test_fixtures::kit::{Kp, b64};
 
@@ -43,6 +43,12 @@ fn with(field: &str, value: Value) -> Value {
     let (mut envelope, _) = signed();
     envelope[field] = value;
     envelope
+}
+
+/// The one rule over an envelope: read the bytes, then verify.
+fn verify_naked_revoke(envelope: &Value) -> Result<VerifiedRevoke, RevokeFailure> {
+    parse_naked_revoke(&serde_json::to_vec(envelope).expect("envelope"))
+        .and_then(ParsedRevoke::verify)
 }
 
 fn assert_malformed(envelope: &Value, why: &str) {

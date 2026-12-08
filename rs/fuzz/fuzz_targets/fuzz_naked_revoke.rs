@@ -9,16 +9,6 @@ use libfuzzer_sys::arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
 use serde_json::json;
 
-static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-
-fn runtime() -> &'static tokio::runtime::Runtime {
-    RT.get_or_init(|| {
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("failed to build runtime")
-    })
-}
-
 /// One real ES256 keypair per fuzzer process: mode 1 signs genuine revokes
 /// with it so inputs reach the signature-verified path.
 fn keypair() -> &'static (Vec<u8>, Vec<u8>) {
@@ -109,5 +99,8 @@ fuzz_target!(|data: &[u8]| {
         })
     };
 
-    let _ = runtime().block_on(interpret(&envelope));
+    let Ok(bytes) = serde_json::to_vec(&envelope) else {
+        return;
+    };
+    let _ = interpret(&bytes);
 });

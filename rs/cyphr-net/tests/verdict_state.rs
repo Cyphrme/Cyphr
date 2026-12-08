@@ -20,7 +20,6 @@ mod common;
 mod gossip;
 
 use common::{Chain, GenesisMirror, Kp, naked_revoke, sign_as, subject};
-use cyphr::resync::{Resync, parse_resync};
 use cyphr::revoke::Cutoff;
 use cyphr_net::gossip::{PeerAddr, PinError, PinnedPeer, VerifierStore, pin};
 use cyphr_net::{
@@ -38,7 +37,7 @@ fn roots(judged: &cyphr_net::Asserted) -> Vec<String> {
     judged
         .proofs
         .iter()
-        .map(|((pr, _), _)| pr.clone())
+        .map(|proof| proof.asserted().0)
         .collect()
 }
 
@@ -199,8 +198,8 @@ fn clock() -> i64 {
     CUTOFF
 }
 
-fn proof(by: &Kp, naming: &str, now: i64) -> serde_json::Value {
-    sign_as(
+fn proof(by: &Kp, naming: &str, now: i64) -> Box<serde_json::value::RawValue> {
+    let signed = sign_as(
         by,
         json!({
             "alg": by.alg.as_str(),
@@ -209,7 +208,8 @@ fn proof(by: &Kp, naming: &str, now: i64) -> serde_json::Value {
             "tmb": by.tmb.to_b64(),
             "typ": "cyphr.me/cyphr/resync/create",
         }),
-    )
+    );
+    serde_json::value::to_raw_value(&signed).expect("a raw proof")
 }
 
 /// A fresh record over the chain, as a restarted process builds one.
@@ -248,7 +248,7 @@ async fn an_accepted_proof_survives_a_restart() {
     let before = MemPins::default();
     let first = record_over(&chain, &g, &blobs).await;
     let earlier = proof(&k1, &pr_one, T0 + 150);
-    let kept: Vec<Resync> = vec![parse_resync(&earlier).expect("a resync proof")];
+    let kept = vec![(pr_one.clone(), k1.tmb.to_b64())];
     let asserted = first
         .asserted(std::slice::from_ref(&earlier), &[], &[], &before)
         .await
@@ -267,7 +267,7 @@ async fn an_accepted_proof_survives_a_restart() {
     let after = before.restarted();
     let restarted = record_over(&chain, &g, &blobs).await;
     let later = proof(&k1, &pr_two, T0 + 160);
-    let junk = json!({ "junk": 1 });
+    let junk = serde_json::value::to_raw_value(&json!({ "junk": 1 })).expect("raw");
     let asserted = restarted
         .asserted(&[earlier.clone(), later, junk], &[], &[], &after)
         .await

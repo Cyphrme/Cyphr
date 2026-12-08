@@ -2,11 +2,9 @@
 
 use coz::Thumbprint;
 use cyphr::PrincipalGenesis;
-use cyphr::revoke::{Cutoff, RevokeFailure, verify_naked_revoke};
+use cyphr::revoke::{Cutoff, ParsedRevoke, RevokeFailure, parse_naked_revoke};
 use cyphr::state::TaggedDigest;
-use serde_json::Value;
 
-use super::heads::*;
 use super::record::*;
 use super::verdict::*;
 use super::{PinError, PinnedPeer, VerifierStore};
@@ -18,7 +16,7 @@ use crate::peer::PeerFailure;
 pub(super) const REVOKE_BATCH: usize = 64;
 
 /// Fetch the naked revokes `connector` holds for `tmbs`, as served and
-/// unverified: pass each through [`verify_naked_revoke`] (or
+/// unverified: pass each through [`parse_naked_revoke`] (or
 /// [`PeerChain::observe_naked_revoke`](crate::PeerChain::observe_naked_revoke))
 /// before believing it.
 ///
@@ -29,19 +27,34 @@ pub(super) const REVOKE_BATCH: usize = 64;
 pub async fn fetch_revoked<C: Connector>(
     connector: &C,
     tmbs: &[TaggedDigest],
-) -> Result<Vec<Value>, PatchFailure> {
+) -> Result<Vec<RawEnvelope>, PatchFailure> {
     let list = tmbs
         .iter()
         .map(TaggedDigest::to_string)
         .collect::<Vec<_>>()
         .join(",");
     let target = format!("/revoked?tmbs={}", percent_encode_query_value(&list));
-    payload_of(connector, &target)
-        .await?
-        .get("revoked")
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or_else(|| PatchFailure::MalformedResponse("revoked is not an array".into()))
+    served_array(connector, &target, "revoked").await
+}
+
+/// A signed object as the peer sent it: the bytes its signature covers.
+pub type RawEnvelope = Box<serde_json::value::RawValue>;
+
+/// The array `name` of `target`'s payload, each item as received.
+async fn served_array<C: Connector>(
+    connector: &C,
+    target: &str,
+    name: &'static str,
+) -> Result<Vec<RawEnvelope>, PatchFailure> {
+    let payload = super::heads::raw_payload_of(connector, target).await?;
+    let mut members: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+        serde_json::from_str(payload.get())
+            .map_err(|e| PatchFailure::MalformedResponse(e.to_string()))?;
+    let array = members
+        .remove(name)
+        .ok_or_else(|| PatchFailure::MalformedResponse(format!("{name} is not an array")))?;
+    serde_json::from_str(array.get())
+        .map_err(|_| PatchFailure::MalformedResponse(format!("{name} is not an array")))
 }
 
 /// The resync proofs `connector` serves for the principal `principal_id`
@@ -58,17 +71,12 @@ pub async fn fetch_revoked<C: Connector>(
 pub async fn fetch_resyncs<C: Connector>(
     connector: &C,
     principal_id: &PrincipalGenesis,
-) -> Result<Vec<Value>, PatchFailure> {
+) -> Result<Vec<RawEnvelope>, PatchFailure> {
     let target = format!(
         "/resync?pg={}",
         crate::patch::percent_encode_query_value(&principal_id.to_string())
     );
-    payload_of(connector, &target)
-        .await?
-        .get("resyncs")
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or_else(|| PatchFailure::MalformedResponse("resyncs is not an array".into()))
+    served_array(connector, &target, "resyncs").await
 }
 
 pub(super) async fn pull_revokes<C: Connector, S: VerifierStore>(
@@ -166,23 +174,25 @@ pub async fn verified_revokes<C: Connector>(
 /// `asked`, one per key, the first served; a peer that repeats a key's
 /// revoke adds nothing.
 pub(super) fn verify_served(
-    served: &[Value],
+    served: &[RawEnvelope],
     asked: &[TaggedDigest],
     peer: &str,
     found: &mut Vec<RevokedKey>,
     rejected: &mut Vec<RevokeFailure>,
 ) {
     for envelope in served {
-        match verify_naked_revoke(envelope) {
+        match parse_naked_revoke(envelope.get().as_bytes()).and_then(ParsedRevoke::verify) {
             Ok(revoke)
-                if asked.iter().any(|a| a.as_bytes() == revoke.tmb.as_bytes())
-                    && !found.iter().any(|f| f.tmb == revoke.tmb) =>
+                if asked
+                    .iter()
+                    .any(|a| a.as_bytes() == revoke.tmb().as_bytes())
+                    && !found.iter().any(|f| f.tmb == *revoke.tmb()) =>
             {
                 found.push(RevokedKey {
-                    tmb: revoke.tmb,
-                    rvk: revoke.rvk,
+                    tmb: revoke.tmb().clone(),
+                    rvk: revoke.rvk(),
                     peer: peer.to_owned(),
-                    envelope: envelope.clone(),
+                    envelope: revoke.evidence().to_vec(),
                 });
             },
             Ok(_) => {},
@@ -197,7 +207,5 @@ pub(super) async fn note_revoke(
     revoke: &RevokedKey,
     cutoff: Cutoff,
 ) -> Result<(), PinError> {
-    let envelope = serde_json::to_vec(&revoke.envelope)
-        .map_err(|e| PinError::Store(format!("the revoke is not serializable: {e}")))?;
-    pins.note_death(&revoke.tmb, cutoff, &envelope).await
+    pins.note_death(&revoke.tmb, cutoff, &revoke.envelope).await
 }
