@@ -20,6 +20,7 @@ use cyphr_storage::engine::{
     genesis_principal_id,
 };
 use cyphr_storage::index::{Indexer, MemoryIndexer};
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 use crate::common::EngineJson as _;
@@ -251,7 +252,7 @@ async fn ingest(engine: &Engine, chain: &Chain) -> cyphr::PrincipalGenesis {
     });
     for (i, bundle) in bundles.into_iter().enumerate() {
         engine
-            .submit_commit(&id, Some(chain.genesis.clone()), bundle)
+            .push_wire(&id, Some(chain.genesis.clone()), bundle)
             .await
             .unwrap_or_else(|e| panic!("{}: engine ingests commit {i}: {e}", chain.name));
     }
@@ -362,9 +363,7 @@ async fn check_kept_chain(chain: &Chain) -> usize {
         for (i, bundle) in ordered.into_iter().enumerate() {
             // A chain that starts with data actions alone is refused
             // until its genesis commit ([`check_chain`] pins that).
-            let pushed = engine
-                .submit_commit(&id, Some(genesis.clone()), bundle)
-                .await;
+            let pushed = engine.push_wire(&id, Some(genesis.clone()), bundle).await;
             if let Err(e) = pushed
                 && !matches!(
                     e,
@@ -443,7 +442,7 @@ async fn check_chain(chain: &Chain) {
             let id = principal_id(chain).await;
             for (i, bundle) in chain.bundles.iter().enumerate() {
                 let refused = engine
-                    .submit_commit(&id, Some(chain.genesis.clone()), bundle)
+                    .push_wire(&id, Some(chain.genesis.clone()), bundle)
                     .await;
                 assert!(
                     matches!(
@@ -1165,7 +1164,7 @@ async fn action_after_a_transaction_is_judged_after_the_commit() {
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     for bundle in [genesis_commit, first, leading, with_action, after] {
         engine
-            .submit_commit(&id, Some(genesis.clone()), &bundle)
+            .push_wire(&id, Some(genesis.clone()), &bundle)
             .await
             .expect("the bundle is admitted by the order rule");
     }
@@ -1264,7 +1263,7 @@ async fn genesis_order_is_read_alike_by_ingest_and_the_scratch_rebuild() {
         .expect("a PG variant is a PG");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     engine
-        .submit_commit(&id, None, &blobs)
+        .push_wire(&id, None, &blobs)
         .await
         .expect("ingest reads the genesis from its blobs");
     let tip = engine.get_tip(&id).await.expect("tip").expect("a tip");
@@ -1348,7 +1347,7 @@ async fn push(
     bundle: &WireBundle,
 ) {
     engine
-        .submit_commit(id, Some(genesis.clone()), bundle)
+        .push_wire(id, Some(genesis.clone()), bundle)
         .await
         .expect("the bundle is accepted");
 }
@@ -1750,7 +1749,7 @@ async fn actions_at_one_position_rebuild_in_now_order() {
     let engine = StorageEngine::new(blobs, index);
     let push_to = async |bundle: &WireBundle| {
         engine
-            .submit_commit(&id, Some(genesis.clone()), bundle)
+            .push_wire(&id, Some(genesis.clone()), bundle)
             .await
             .expect("the bundle is accepted");
     };
@@ -1787,7 +1786,7 @@ async fn actions_before_the_genesis_commit_are_refused() {
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     let action = golden.unrecorded_action(1_700_000_010, "before any commit");
     let refused = engine
-        .submit_commit(&id, Some(genesis), &WireBundle::actions(vec![action]))
+        .push_wire(&id, Some(genesis), &WireBundle::actions(vec![action]))
         .await;
     assert!(
         matches!(
@@ -1873,7 +1872,7 @@ async fn stored_actions_are_judged_at_their_own_now() {
 
     let submit = async |blob: Vec<u8>| {
         engine
-            .submit_commit(&id, Some(genesis.clone()), &WireBundle::actions(vec![blob]))
+            .push_wire(&id, Some(genesis.clone()), &WireBundle::actions(vec![blob]))
             .await
     };
     let inside = key_a.unrecorded_action(1_700_000_200, "while key_a was active");
@@ -2022,7 +2021,7 @@ async fn a_revoke_rejudges_no_held_action() {
     push(&engine, &id, &genesis, &genesis_commit).await;
     let submit = async |blob: Vec<u8>| {
         engine
-            .submit_commit(&id, Some(genesis.clone()), &WireBundle::actions(vec![blob]))
+            .push_wire(&id, Some(genesis.clone()), &WireBundle::actions(vec![blob]))
             .await
     };
     let held = golden.unrecorded_action(1_700_000_600, "held before the revoke");

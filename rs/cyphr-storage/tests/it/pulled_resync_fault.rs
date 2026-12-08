@@ -20,6 +20,7 @@ use cyphr_storage::index::{
     BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
     IndexerWrite, MemoryIndexer, PrincipalSummary, ResyncRow, TipState,
 };
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::pop_over;
 
 use crate::common::*;
@@ -321,20 +322,20 @@ async fn offer_resync(fault: bool) -> (cyphr_storage::engine::PulledAnswers, Arc
         },
     );
     for s in &rig.states[..3] {
-        e.submit_commit(&rig.id, Some(rig.genesis.clone()), &last(s))
+        e.push_wire(&rig.id, Some(rig.genesis.clone()), &last(s))
             .await
             .expect("canonical");
     }
     let l = rig.line(2, 2, NOW + 100).await;
     for p in &l {
-        e.submit_commit(&rig.id, Some(rig.genesis.clone()), &last(p))
+        e.push_wire(&rig.id, Some(rig.genesis.clone()), &last(p))
             .await
             .expect("line");
     }
     let r = rig.line(2, 2, NOW + 200).await;
     for p in &r {
         let _ = e
-            .submit_commit(&rig.id, Some(rig.genesis.clone()), &last(p))
+            .push_wire(&rig.id, Some(rig.genesis.clone()), &last(p))
             .await;
     }
     let pop = pop_over(&rig.golden, &l[1].pr_tagged().expect("pr"), NOW + 400);
@@ -351,6 +352,7 @@ async fn offer_resync(fault: bool) -> (cyphr_storage::engine::PulledAnswers, Arc
             &PulledOffer {
                 genesis: Some(&rig.genesis),
                 commits: &[],
+                actions: &[],
                 branches: &[],
                 resyncs: &resyncs,
             },

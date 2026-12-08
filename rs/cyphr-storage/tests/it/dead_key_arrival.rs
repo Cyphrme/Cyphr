@@ -16,6 +16,7 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_storage::engine::EngineError;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::{pop_over, wall_clock};
 
 use crate::common::*;
@@ -91,7 +92,7 @@ async fn offer_action(
     k: &Kp,
     now: i64,
 ) -> Result<cyphr_storage::engine::IngestResult, EngineError> {
-    e.submit_commit(
+    e.push_wire(
         &rig.id,
         Some(rig.genesis.clone()),
         &WireBundle::actions(vec![action_blob(k, now)]),
@@ -295,7 +296,7 @@ async fn a_rebuild_keeps_what_was_held_and_keeps_the_key_dead() {
     let e = rig.fed(1).await;
     let k = &rig.keys[0];
     let held = WireBundle::actions(vec![action_blob(k, NOW + 5)]);
-    e.submit_commit(&rig.id, Some(rig.genesis.clone()), &held)
+    e.push_wire(&rig.id, Some(rig.genesis.clone()), &held)
         .await
         .expect("held before the revoke arrives");
     let mut legit = rig.states[1].fork().await.expect("fork");
@@ -310,7 +311,7 @@ async fn a_rebuild_keeps_what_was_held_and_keeps_the_key_dead() {
     assert_eq!(patch.entries.len(), 3, "every commit is still held");
     let again = WireBundle::actions(vec![action_blob(k, wall_clock() + 10)]);
     let r = e
-        .submit_commit(&rig.id, Some(rig.genesis.clone()), &again)
+        .push_wire(&rig.id, Some(rig.genesis.clone()), &again)
         .await;
     assert!(
         matches!(r, Err(EngineError::Protocol(cyphr::Error::KeyRevoked))),

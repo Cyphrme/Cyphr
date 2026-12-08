@@ -8,6 +8,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::{StorageEngine, genesis_principal_id};
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::wall_clock;
 
 use crate::common::*;
@@ -47,7 +48,7 @@ async fn the_lock_map_is_empty_when_nothing_is_in_flight() {
         for _ in 0..n {
             let k = Kp::generate();
             let (id, genesis, bundle) = principal(&k).await;
-            e.submit_commit(&id, Some(genesis), &bundle)
+            e.push_wire(&id, Some(genesis), &bundle)
                 .await
                 .expect("genesis");
             e.record_revoke_json(&naked_revoke(&k, NOW), wall_clock())

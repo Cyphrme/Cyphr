@@ -18,6 +18,7 @@ use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::config::ServerConfig;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::StorageEngine;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 mod common;
@@ -154,7 +155,7 @@ async fn single_key_explicit_genesis_establishes_pg() {
     );
 
     engine
-        .submit_commit(
+        .push_wire(
             &pg_tagged,
             Some(genesis),
             &cyphr::replay::WireBundle {

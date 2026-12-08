@@ -11,6 +11,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::{BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_300_000;
@@ -91,7 +92,7 @@ impl Chain {
     }
 
     async fn push(&self, e: &Engine, bundle: &WireBundle) -> Result<String, String> {
-        e.submit_commit(&self.id, Some(self.genesis.clone()), bundle)
+        e.push_wire(&self.id, Some(self.genesis.clone()), bundle)
             .await
             .map(|r| r.tip.expect("tip").commit_id)
             .map_err(|e| e.to_string())

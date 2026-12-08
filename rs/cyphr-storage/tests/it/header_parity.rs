@@ -14,6 +14,7 @@ use cyphr_storage::engine::{EngineError, StorageEngine, genesis_principal_id};
 use cyphr_storage::index::MemoryIndexer;
 use cyphr_storage::{CommitEntry, Genesis, LoadError, load_principal_from_commits};
 use proptest::prelude::*;
+use test_fixtures::PushWire as _;
 
 /// A 64-byte signature of zeros, base64url: its value is never checked,
 /// since the header parse refuses the coz first.
@@ -69,7 +70,7 @@ proptest! {
             let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
             let id = genesis_principal_id(&genesis).expect("id");
             let pushed = engine
-                .submit_commit(
+                .push_wire(
                     &id,
                     Some(genesis.clone()),
                     &cyphr::replay::WireBundle::actions(vec![

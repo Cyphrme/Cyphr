@@ -15,6 +15,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::engine::StorageEngine;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::pop_over;
 
 use crate::common::*;
@@ -47,7 +48,7 @@ async fn submit(
     e: &Durable,
     b: &cyphr::replay::WireBundle,
 ) -> Result<(), cyphr_storage::engine::EngineError> {
-    e.submit_commit(&rig.id, Some(rig.genesis.clone()), b)
+    e.push_wire(&rig.id, Some(rig.genesis.clone()), b)
         .await
         .map(|_| ())
 }

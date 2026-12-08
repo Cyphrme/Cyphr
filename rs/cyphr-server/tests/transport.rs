@@ -38,6 +38,7 @@ use cyphr_net::{
 use cyphr_server::transport::{AuthenticatedPeer, ServeError, serve_noise, serve_noise_with};
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::{Kp, b64};
 use test_fixtures::spawn::SpawnTied;
 use tower::ServiceExt;
@@ -407,7 +408,7 @@ async fn initiator_key_revoked_in_the_chain_is_refused() {
     let blobs = self_revoke_commit_blobs(principal, "key_a", 1_700_000_100).await;
     state
         .engine
-        .submit_commit(&own_principal, None, &common::bundle_of(&blobs))
+        .push_wire(&own_principal, None, &common::bundle_of(&blobs))
         .await
         .expect("submit the revoke commit");
 

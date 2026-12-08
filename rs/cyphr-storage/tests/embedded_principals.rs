@@ -14,6 +14,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::{BlobStore as _, MemoryBlobStore};
 use cyphr_storage::engine::{DerivedRoots, EngineError, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 type Engine = StorageEngine<MemoryBlobStore, MemoryIndexer>;
@@ -62,7 +63,7 @@ impl Line {
 
     async fn push(&self, engine: &Engine, bundle: &WireBundle) -> Result<(), EngineError> {
         engine
-            .submit_commit(&self.id, Some(self.genesis.clone()), bundle)
+            .push_wire(&self.id, Some(self.genesis.clone()), bundle)
             .await
             .map(|_| ())
     }
@@ -974,7 +975,7 @@ async fn load_reads_b_once_for_every_pinned_state() {
     type Counted = StorageEngine<CountingBlobs, MemoryIndexer>;
     async fn push(engine: &Counted, line: &Line, bundle: &WireBundle) -> Result<(), EngineError> {
         engine
-            .submit_commit(&line.id, Some(line.genesis.clone()), bundle)
+            .push_wire(&line.id, Some(line.genesis.clone()), bundle)
             .await
             .map(|_| ())
     }
@@ -1170,7 +1171,7 @@ fn durable(blobs: &MemoryBlobStore, db: &fjall::Database) -> DurableEngine {
 
 async fn push(engine: &DurableEngine, line: &Line, bundle: &WireBundle) -> Result<(), EngineError> {
     engine
-        .submit_commit(&line.id, Some(line.genesis.clone()), bundle)
+        .push_wire(&line.id, Some(line.genesis.clone()), bundle)
         .await
         .map(|_| ())
 }

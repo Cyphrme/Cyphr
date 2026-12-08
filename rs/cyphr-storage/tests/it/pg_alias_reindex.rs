@@ -15,6 +15,7 @@ use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::{Indexer, IndexerWrite, MemoryIndexer};
 use proptest::prelude::*;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_100_000;
@@ -131,7 +132,7 @@ where
     for i in 0..commits {
         let raw = blobs(&p, i);
         engine
-            .submit_commit(&id, Some(genesis.clone()), &raw)
+            .push_wire(&id, Some(genesis.clone()), &raw)
             .await
             .unwrap_or_else(|e| panic!("commit {i} of {added:?}: {e}"));
     }
@@ -222,7 +223,7 @@ async fn alias_explicit_genesis_create_in_commit_zero_resolves_every_pg_variant(
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     let raw = blobs(&p, 0);
     engine
-        .submit_commit(&id, Some(genesis), &raw)
+        .push_wire(&id, Some(genesis), &raw)
         .await
         .expect("create in commit 0");
 
@@ -250,7 +251,7 @@ async fn commit_pre_is_the_previous_commits_pr() {
     for i in 0..3 {
         let raw = blobs(&p, i);
         engine
-            .submit_commit(&id, Some(genesis.clone()), &raw)
+            .push_wire(&id, Some(genesis.clone()), &raw)
             .await
             .unwrap_or_else(|e| panic!("commit {i}: {e}"));
     }
@@ -341,7 +342,7 @@ async fn established_principal_current_pr_is_refused_without_replay() {
     for i in 0..=2 {
         let raw = blobs(&p, i);
         engine
-            .submit_commit(&id, Some(genesis.clone()), &raw)
+            .push_wire(&id, Some(genesis.clone()), &raw)
             .await
             .unwrap_or_else(|e| panic!("commit {i}: {e}"));
     }
@@ -400,7 +401,7 @@ async fn non_pr_digest_of_latest_commit_is_refused_without_replay() {
     for i in 0..2 {
         let raw = blobs(&p, i);
         engine
-            .submit_commit(&id, None, &raw)
+            .push_wire(&id, None, &raw)
             .await
             .unwrap_or_else(|e| panic!("commit {i}: {e}"));
     }

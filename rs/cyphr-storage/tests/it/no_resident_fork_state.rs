@@ -7,6 +7,7 @@
 //! `fork_tables_engine.rs`.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::pop_over;
 /// Each structure's capacity, below the number of principals ingested.
 const CAPACITY: usize = 2;
@@ -67,7 +68,7 @@ async fn counts_after(n: usize) -> (usize, usize) {
         let (_, r) = line(200).await;
         let sub = |b| {
             let (e, id, genesis) = (&e, &id, &genesis);
-            async move { e.submit_commit(id, Some(genesis.clone()), b).await }
+            async move { e.push_wire(id, Some(genesis.clone()), b).await }
         };
         let first = last(&base);
         sub(&first).await.expect("genesis");

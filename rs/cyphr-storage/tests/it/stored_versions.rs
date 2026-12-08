@@ -19,6 +19,7 @@ use cyphr_storage::engine::{QuarantineReason, StorageEngine};
 use cyphr_storage::index::{IndexableCommit, IndexableCoz, Indexer, MemoryIndexer};
 use cyphr_storage::{BundleError, CommitEntry, Genesis};
 use fjall::{Database, KeyspaceCreateOptions, PersistMode};
+use test_fixtures::PushWire as _;
 
 type Durable =
     StorageEngine<FjallBlobStore, FjallIndexer, cyphr_blob_fjall::storage_fjall::FjallStorage>;
@@ -158,7 +159,7 @@ async fn legacy_store_index_is_rebuilt_from_blobs() {
     for commit in fx["commits"].as_array().unwrap() {
         let blobs = wire_blobs(commit);
         engine
-            .submit_commit(&pid, Some(genesis.clone()), &blobs)
+            .push_wire(&pid, Some(genesis.clone()), &blobs)
             .await
             .expect("ingest");
     }
@@ -281,7 +282,7 @@ async fn unknown_engine_blob_version_is_quarantined() {
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     for commit in fx["commits"].as_array().unwrap() {
         engine
-            .submit_commit(&pid, Some(genesis.clone()), &wire_blobs(commit))
+            .push_wire(&pid, Some(genesis.clone()), &wire_blobs(commit))
             .await
             .expect("ingest");
     }

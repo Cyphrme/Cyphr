@@ -9,6 +9,7 @@ use cyphr_blob_fjall::storage_fjall::FjallStorage;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::StorageEngine;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::golden_key_json;
 
 fn load_golden(category: &str, name: &str) -> serde_json::Value {
@@ -43,7 +44,7 @@ async fn submit_all_commits(
     for commit in commits {
         let bundle = build_bundle(commit);
         engine
-            .submit_commit(principal_id, Some(genesis.clone()), &bundle)
+            .push_wire(principal_id, Some(genesis.clone()), &bundle)
             .await
             .expect("submit_commit failed");
     }

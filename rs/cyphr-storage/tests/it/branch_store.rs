@@ -18,6 +18,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::{BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 use crate::common::EngineJson as _;
@@ -168,7 +169,7 @@ impl Fork {
         e: &Engine,
         bundle: &WireBundle,
     ) -> Result<(), cyphr_storage::engine::EngineError> {
-        e.submit_commit(&self.id, Some(self.genesis.clone()), bundle)
+        e.push_wire(&self.id, Some(self.genesis.clone()), bundle)
             .await
             .map(|_| ())
     }
@@ -1021,7 +1022,7 @@ mod retained {
         let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
         let submit = |b: WireBundle| {
             let (e, id, genesis) = (&e, id.clone(), genesis.clone());
-            async move { e.submit_commit(&id, Some(genesis), &b).await.map(|_| ()) }
+            async move { e.push_wire(&id, Some(genesis), &b).await.map(|_| ()) }
         };
         // The genesis commit, then one commit per signer.
         for i in 0..=SIGNERS {
@@ -1154,7 +1155,7 @@ mod retained {
             let b = b.clone();
             let e = &e;
             let (id, g) = (f.id.clone(), f.genesis.clone());
-            async move { e.submit_commit(&id, Some(g), &b).await.map(|_| ()) }
+            async move { e.push_wire(&id, Some(g), &b).await.map(|_| ()) }
         };
         go(&f.first).await.expect("commit 0");
         go(&f.rivals[0]).await.expect("canonical");
@@ -1375,7 +1376,7 @@ async fn a_v1_revoke_record_is_quarantined_and_reported() {
 
 /// The served tip's commit id after `bundle`, or why it was refused.
 async fn pushed_tip(e: &Engine, f: &Fork, bundle: &WireBundle) -> Result<String, String> {
-    e.submit_commit(&f.id, Some(f.genesis.clone()), bundle)
+    e.push_wire(&f.id, Some(f.genesis.clone()), bundle)
         .await
         .map(|r| r.tip.expect("tip").commit_id)
         .map_err(|e| format!("{e:?}"))

@@ -5,6 +5,7 @@
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::{MemoryIndexer, TipState};
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::pop_over;
 
 use crate::common::*;
@@ -37,7 +38,7 @@ async fn earlier_commit_reads_cost_no_replay() {
     let mut recorded = Vec::new();
     for s in &rig.states[..=3] {
         let admitted = first
-            .submit_commit(&rig.id, Some(rig.genesis.clone()), &last(s))
+            .push_wire(&rig.id, Some(rig.genesis.clone()), &last(s))
             .await
             .expect("canonical chain");
         recorded.push(admitted.tip.expect("tip"));

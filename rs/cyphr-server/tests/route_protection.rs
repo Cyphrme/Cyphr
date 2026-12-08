@@ -15,6 +15,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::{Kp, b64, golden_key_json};
 use tower::ServiceExt;
 
@@ -174,7 +175,7 @@ async fn bootstrap_principal(
 
         state
             .engine
-            .submit_commit(principal_id, Some(genesis), &bundle)
+            .push_wire(principal_id, Some(genesis), &bundle)
             .await
             .expect("bootstrap submit_commit failed");
     }
@@ -679,7 +680,7 @@ async fn revoked_key_session() -> (Arc<AppState>, String, String, String) {
     let blobs = sign_key_revoke_commit(load().await, &pool, "key_a", 1_700_000_100).await;
     state
         .engine
-        .submit_commit(pid, None, &common::bundle_of(&blobs))
+        .push_wire(pid, None, &common::bundle_of(&blobs))
         .await
         .expect("submit the revoke commit");
 

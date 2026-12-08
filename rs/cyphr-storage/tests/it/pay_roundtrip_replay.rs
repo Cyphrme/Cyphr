@@ -12,6 +12,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_400_000;
@@ -165,9 +166,7 @@ async fn a_pay_that_does_not_round_trip_through_json_replays_from_the_blobs() {
         ("commit", &c.commit),
         ("action", &c.action),
     ] {
-        let pushed = e
-            .submit_commit(&c.id, Some(c.genesis.clone()), bundle)
-            .await;
+        let pushed = e.push_wire(&c.id, Some(c.genesis.clone()), bundle).await;
         assert!(pushed.is_ok(), "the {what} was refused: {:?}", pushed.err());
     }
     let tip = e.get_tip(&c.id).await.expect("tip").expect("a tip");

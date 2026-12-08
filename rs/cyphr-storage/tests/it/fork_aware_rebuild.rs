@@ -22,6 +22,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::{IngestResult, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_200_000;
@@ -116,7 +117,7 @@ impl Scenario {
     }
 
     async fn push(&self, e: &Engine, bundle: &WireBundle) -> Result<IngestResult, String> {
-        e.submit_commit(&self.id, Some(self.genesis.clone()), bundle)
+        e.push_wire(&self.id, Some(self.genesis.clone()), bundle)
             .await
             .map_err(|e| e.to_string())
     }
@@ -351,10 +352,10 @@ mod eml {
         let dir = tempfile::tempdir().expect("tempdir");
         {
             let (e, _) = open(dir.path());
-            e.submit_commit(&s.id, Some(s.genesis.clone()), &s.g)
+            e.push_wire(&s.id, Some(s.genesis.clone()), &s.g)
                 .await
                 .expect("G");
-            e.submit_commit(&s.id, Some(s.genesis.clone()), &s.a)
+            e.push_wire(&s.id, Some(s.genesis.clone()), &s.a)
                 .await
                 .expect("A");
             // The resolving commit lands as blobs: every blob of the
@@ -400,7 +401,7 @@ mod eml {
     async fn stored_g_a(s: &Scenario, dir: &std::path::Path) {
         let (e, _) = open(dir);
         for bundle in [&s.g, &s.a] {
-            e.submit_commit(&s.id, Some(s.genesis.clone()), bundle)
+            e.push_wire(&s.id, Some(s.genesis.clone()), bundle)
                 .await
                 .expect("push");
         }
@@ -622,7 +623,7 @@ mod eml {
                 opened: opened.clone(),
             },
         ));
-        e.submit_commit(&s.id, Some(s.genesis.clone()), &s.g)
+        e.push_wire(&s.id, Some(s.genesis.clone()), &s.g)
             .await
             .expect("G");
         opened.lock().expect("lock").clear();
@@ -630,7 +631,7 @@ mod eml {
         gate.armed.store(true, std::sync::atomic::Ordering::SeqCst);
         let push = {
             let (e, s_id, genesis, a) = (e.clone(), s.id.clone(), s.genesis.clone(), s.a.clone());
-            tokio::spawn(async move { e.submit_commit(&s_id, Some(genesis), &a).await })
+            tokio::spawn(async move { e.push_wire(&s_id, Some(genesis), &a).await })
         };
         gate.reached.notified().await;
         let read = {

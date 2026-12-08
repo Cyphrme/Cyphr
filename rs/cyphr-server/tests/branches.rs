@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::StateDigest;
 use cyphr_server::build_router;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 /// The engine's `note_revoke` fed the JSON envelope these tests
@@ -1459,7 +1460,7 @@ async fn live_and_rebuild_disagree() {
     revoke_eve(&state, NOW + 5).await;
     for (p, at) in [(&r.b, r.n + 1), (&r.b2, r.n + 2)] {
         let bundle = cyphr_storage::export_commits(p).expect("export")[at].bundle();
-        let refused = state.engine.submit_commit(&r.id, None, &bundle).await;
+        let refused = state.engine.push_wire(&r.id, None, &bundle).await;
         assert!(refused.is_err(), "a rival is refused as the tip");
     }
     let live = tip_payload(app.clone(), &r.id).await;
@@ -2757,7 +2758,7 @@ async fn witness_ahead_of_an_error_authority_reads_the_same_error() {
     let hold = |p: &cyphr::Principal, i: usize| {
         let bundle = cyphr_storage::export_commits(p).expect("export")[i].bundle();
         let (state, id) = (wstate.clone(), t.id.clone());
-        async move { state.engine.submit_commit(&id, None, &bundle).await }
+        async move { state.engine.push_wire(&id, None, &bundle).await }
     };
     for i in 0..t.n {
         hold(&t.shared, i).await.expect("shared");
@@ -2839,7 +2840,7 @@ async fn witness_accepts_a_head_its_depth_cap_refused() {
     let hold = |p: &cyphr::Principal, i: usize| {
         let bundle = cyphr_storage::export_commits(p).expect("export")[i].bundle();
         let (state, id) = (wstate.clone(), t.id.clone());
-        async move { state.engine.submit_commit(&id, None, &bundle).await }
+        async move { state.engine.push_wire(&id, None, &bundle).await }
     };
     for i in 0..t.n {
         hold(&t.shared, i).await.expect("shared");
@@ -3318,7 +3319,7 @@ async fn sync_over_cap(mode: Cap) -> Result<(), cyphr_server::gossip::FetchFault
     {
         wstate
             .engine
-            .submit_commit(&pg, None, entry.bundle.wire())
+            .push_wire(&pg, None, entry.bundle.wire())
             .await
             .expect("the witness takes the server principal's chain");
     }
@@ -3331,7 +3332,7 @@ async fn sync_over_cap(mode: Cap) -> Result<(), cyphr_server::gossip::FetchFault
         let bundle = cyphr_storage::export_commits(p).expect("export")[i].bundle();
         wstate
             .engine
-            .submit_commit(&t.id, None, &bundle)
+            .push_wire(&t.id, None, &bundle)
             .await
             .expect("the witness holds B, C as its chain");
     }

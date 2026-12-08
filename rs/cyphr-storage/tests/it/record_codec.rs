@@ -18,6 +18,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_storage::blob::BlobStore;
 use cyphr_storage::engine::{HeldPosition, RecordKind, decode_record, encode_record};
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::{pop_over, wall_clock};
 
 use crate::common::*;
@@ -54,7 +55,7 @@ async fn one_of_each() -> BTreeMap<usize, Vec<u8>> {
     let rig = Rig::new(3).await;
     let e = rig.fed(2).await;
     // An action manifest.
-    e.submit_commit(
+    e.push_wire(
         &rig.id,
         Some(rig.genesis.clone()),
         &WireBundle::actions(vec![action_blob(&rig.golden, NOW + 5)]),

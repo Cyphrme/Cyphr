@@ -30,6 +30,7 @@ use cyphr_storage::index::{
     MemoryIndexer, PrincipalSummary, TipState,
 };
 use proptest::prelude::*;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 const T0: i64 = 1_700_000_000;
@@ -552,7 +553,7 @@ impl Rig {
         let failures = self.blobs.persist_failures.load(Ordering::SeqCst);
         let ok = self
             .e
-            .submit_commit(&line.id, Some(line.genesis.clone()), bundle)
+            .push_wire(&line.id, Some(line.genesis.clone()), bundle)
             .await
             .is_ok();
         let wrote: Vec<Ev> = self.events.lock().expect("log")[before..].to_vec();
@@ -822,8 +823,8 @@ fn a_sync_queued_behind_a_failed_one_is_refused() {
         let (a, b) = (Line::new().await, Line::new().await);
         blobs.fail_next_persist.store(true, Ordering::SeqCst);
         let (ra, rb) = tokio::join!(
-            e.submit_commit(&a.id, Some(a.genesis.clone()), &a.chain[0]),
-            e.submit_commit(&b.id, Some(b.genesis.clone()), &b.chain[0]),
+            e.push_wire(&a.id, Some(a.genesis.clone()), &a.chain[0]),
+            e.push_wire(&b.id, Some(b.genesis.clone()), &b.chain[0]),
         );
         assert!(
             ra.is_err() && rb.is_err(),

@@ -14,6 +14,7 @@
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::build_router;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 mod common;
@@ -269,7 +270,7 @@ async fn submit_commit_concurrent_same_principal_serializes_and_conflicts() {
     let commit0_blobs = build_bundle(&commits[0]);
     state
         .engine
-        .submit_commit(
+        .push_wire(
             principal_id,
             Some(make_genesis(genesis_keys)),
             &commit0_blobs,
@@ -320,7 +321,7 @@ async fn submit_commit_concurrent_same_principal_serializes_and_conflicts() {
         handles.push(tokio::spawn(async move {
             state
                 .engine
-                .submit_commit(
+                .push_wire(
                     &principal_id,
                     Some(make_genesis(&genesis_keys)),
                     &variant_blobs,
@@ -496,7 +497,7 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
         .await
         .expect("genesis commit");
         engine
-            .submit_commit(&principal_ids[i], Some(genesis_of(signer)), &commit0)
+            .push_wire(&principal_ids[i], Some(genesis_of(signer)), &commit0)
             .await
             .expect("bootstrap commit 0 failed");
 
@@ -534,7 +535,7 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
         let pid = principal_ids[i].clone();
         let genesis = genesis_of(signers[i]);
         let blobs = commit1_blobs[i].clone();
-        tokio::spawn(async move { engine.submit_commit(&pid, Some(genesis), &blobs).await })
+        tokio::spawn(async move { engine.push_wire(&pid, Some(genesis), &blobs).await })
     };
     let a = submit(0);
     {

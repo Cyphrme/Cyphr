@@ -14,6 +14,7 @@ use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::StorageEngine;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::{Kp, b64};
 
 fn pool_key_json(pk: &Kp) -> serde_json::Value {
@@ -144,7 +145,7 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
     );
 
     engine
-        .submit_commit(
+        .push_wire(
             principal_id,
             Some(genesis.clone()),
             &cyphr::replay::WireBundle {
@@ -185,7 +186,7 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
     let cc2_blob = commit_tx_raw_blob(commit2, 0);
 
     engine
-        .submit_commit(
+        .push_wire(
             principal_id,
             Some(genesis),
             &cyphr::replay::WireBundle {

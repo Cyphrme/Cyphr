@@ -37,6 +37,7 @@ use cyphr_storage::index::{
     IndexerWrite, MemoryIndexer, PrincipalSummary, TipState,
 };
 use proptest::prelude::*;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
 
 const MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v2";
@@ -197,7 +198,7 @@ async fn submit(
     blobs: &[Vec<u8>],
 ) -> Result<(), cyphr_storage::engine::EngineError> {
     engine
-        .submit_commit(id, Some(genesis.clone()), &wire(blobs))
+        .push_wire(id, Some(genesis.clone()), &wire(blobs))
         .await
         .map(|_| ())
 }
@@ -358,10 +359,7 @@ async fn submit_as_witness(
     id: &cyphr::PrincipalGenesis,
     blobs: &[Vec<u8>],
 ) -> Result<(), EngineError> {
-    engine
-        .submit_commit(id, None, &wire(blobs))
-        .await
-        .map(|_| ())
+    engine.push_wire(id, None, &wire(blobs)).await.map(|_| ())
 }
 
 /// Wire blobs of a fixture commit with the fixture's genesis key attached
@@ -512,7 +510,7 @@ fn with_extras_on(n: usize, extra: &[(&str, serde_json::Value)]) -> Vec<Vec<u8>>
 async fn submit_reporting(e: &Engine, blobs: &[Vec<u8>]) -> Result<Vec<Blake3Hash>, EngineError> {
     let fx = load_golden("mutations", "transaction_sequence_replay");
     let (g, id) = genesis_of(&fx);
-    e.submit_commit(&id, Some(g), &wire(blobs))
+    e.push_wire(&id, Some(g), &wire(blobs))
         .await
         .map(|r| r.blob_hashes)
 }
@@ -970,13 +968,13 @@ async fn action_only_no_error_after_store() {
             .map(|b| serde_json::to_vec(b).unwrap())
             .collect()
     };
-    e.submit_commit(&id, Some(g.clone()), &wire(&line(0)))
+    e.push_wire(&id, Some(g.clone()), &wire(&line(0)))
         .await
         .expect("genesis commit");
     let blobs = line(2);
 
     armed.store(true, Ordering::SeqCst);
-    let result = e.submit_commit(&id, Some(g), &wire(&blobs)).await;
+    let result = e.push_wire(&id, Some(g), &wire(&blobs)).await;
 
     assert!(
         stored.load(Ordering::SeqCst),
@@ -1362,6 +1360,7 @@ mod replay {
     use cyphr_storage::blob::{Blake3Hash, BlobStore, BlobStoreError, MemoryBlobStore};
     use cyphr_storage::engine::{EngineError, IngestResult, StorageEngine, genesis_principal_id};
     use cyphr_storage::index::{Indexer, IndexerWrite, MemoryIndexer};
+    use test_fixtures::PushWire as _;
     use test_fixtures::kit::{Kp, b64};
 
     pub const T: i64 = 1_700_000_000;
@@ -1401,18 +1400,18 @@ mod replay {
     ) -> Result<IngestResult, EngineError> {
         let mixed = super::wire(blobs);
         if mixed.actions.is_empty() || mixed.txs.is_empty() {
-            return e.submit_commit(id, None, &mixed).await;
+            return e.push_wire(id, None, &mixed).await;
         }
         // A commit has no actions member (SPEC 4.6.2): the actions travel as
         // a bundle of their own, ahead of the commit, whose result is the
         // push's.
-        e.submit_commit(
+        e.push_wire(
             id,
             None,
             &cyphr::replay::WireBundle::actions(mixed.actions.clone()),
         )
         .await?;
-        e.submit_commit(
+        e.push_wire(
             id,
             None,
             &cyphr::replay::WireBundle {
@@ -1435,7 +1434,7 @@ mod replay {
         let blobs = test_fixtures::bundle::genesis_bundle(&mut client, pk, &[], T)
             .await
             .unwrap();
-        e.submit_commit(&id, None, &blobs)
+        e.push_wire(&id, None, &blobs)
             .await
             .expect("genesis commit");
         (id, client)
@@ -1545,13 +1544,14 @@ mod replay {
         replay_action_ordered(e, false, "alice", "cyphr.me/action").await
     }
 
-    /// [`replay_action`] with the pushes in either order and the attacker
-    /// disclosing the pool key `attacker_discloses` in the unsigned `key`
-    /// member of its copy of the action (the victim discloses its own).
+    /// [`replay_action`] with the pushes in either order. An action carries
+    /// no key (an action introduces none, and a bundle carries exactly the
+    /// keys its transactions introduce), so the attacker replays the
+    /// victim's action coz as it is.
     pub async fn replay_action_ordered<B: BlobStore, I: Indexer + IndexerWrite>(
         e: &StorageEngine<B, I>,
         attacker_first: bool,
-        attacker_discloses: &str,
+        _attacker_discloses: &str,
         typ: &str,
     ) -> Outcome {
         let p = pool();
@@ -1567,8 +1567,8 @@ mod replay {
                 "alg": alice.alg, "msg": "victim says hi", "now": T + 20,
                 "tmb": alice.tmb.to_b64(), "typ": typ}),
         );
-        let act = blob(&apb, &asig, Some(kj(alice)));
-        let act_a = blob(&apb, &asig, Some(kj(&Kp::of(&p, attacker_discloses))));
+        let act = blob(&apb, &asig, None);
+        let act_a = blob(&apb, &asig, None);
         let (vkpb, vksig, vkczd) = sign(
             alice,
             serde_json::json!({
@@ -2004,7 +2004,25 @@ async fn action_only_bundle_cannot_create_a_principal() {
         .iter()
         .map(|b| serde_json::to_vec(b).unwrap())
         .collect();
+    // The disclosed key rides an action-only bundle: refused, as the
+    // server is stricter than the emitter, before it could bootstrap anything.
     let err = submit_as_witness(&e, &aid, &blobs)
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(&err, EngineError::MalformedBlob(why) if why.contains("carries keys") || why.contains("introduced by no coz")),
+        "{err:?}"
+    );
+    // The same actions without the key are the typed refusal: no genesis.
+    let bare: Vec<Vec<u8>> = blobs
+        .iter()
+        .map(|b| {
+            let mut v: serde_json::Value = serde_json::from_slice(b).unwrap();
+            v.as_object_mut().unwrap().remove("key");
+            serde_json::to_vec(&v).unwrap()
+        })
+        .collect();
+    let err = submit_as_witness(&e, &aid, &bare)
         .await
         .expect_err("refused");
     assert!(
@@ -2130,18 +2148,17 @@ async fn relayed_commit_create_cannot_carry_a_foreign_key() {
     let mut relayed_cc: serde_json::Value = serde_json::from_slice(&cc_blob(c)).unwrap();
     relayed_cc["key"] = kj(bob);
     let relayed_cc = serde_json::to_vec(&relayed_cc).unwrap();
-    let relayed = push(&e, &vid, &[del, relayed_cc]).await.unwrap();
-
-    let stored = cyphr_storage::blob::BlobStore::get(e.blob_store(), &relayed.blob_hashes[1])
-        .await
-        .unwrap()
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&stored).unwrap();
-    assert!(v.get("key").is_none(), "a foreign key was kept: {v}");
+    // The server is stricter than the emitter: a key no coz of the commit
+    // introduces is refused, so none is kept.
+    let relayed = push(&e, &vid, &[del, relayed_cc]).await;
+    assert!(
+        matches!(&relayed, Err(EngineError::MalformedBlob(why)) if why.contains("introduced by no coz")),
+        "a foreign key was relayed: {relayed:?}"
+    );
     let served = e.get_patch(&vid, None, None).await.unwrap();
     let keys = &served.entries.last().unwrap().bundle.wire().keys;
     assert!(
-        keys.is_empty(),
+        keys.iter().all(|k| k.tmb != bob.tmb.to_b64()),
         "a foreign key was kept for the commit: {keys:?}"
     );
 }

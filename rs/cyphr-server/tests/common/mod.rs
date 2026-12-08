@@ -12,6 +12,7 @@
 //! item by item.
 #![allow(dead_code)]
 
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::{Kp, b64, golden_key_json};
 
 pub mod multi;
@@ -261,7 +262,7 @@ pub async fn bootstrap_principal(
 
         state
             .engine
-            .submit_commit(principal_id, Some(genesis), &bundle)
+            .push_wire(principal_id, Some(genesis), &bundle)
             .await
             .expect("bootstrap submit_commit failed");
     }

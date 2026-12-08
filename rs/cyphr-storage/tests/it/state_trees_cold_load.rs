@@ -24,6 +24,7 @@ use cyphr_storage::blob::{BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::{LogError, LogFactory, StorageEngine, genesis_principal_id};
 use cyphr_storage::index::MemoryIndexer;
 use cyphr_storage::{CommitEntry, Genesis};
+use test_fixtures::PushWire as _;
 
 type Durable<S = FjallStorage> = StorageEngine<FjallBlobStore, FjallIndexer, S>;
 type Memory = StorageEngine<MemoryBlobStore, MemoryIndexer>;
@@ -206,7 +207,7 @@ async fn every_root_survives_a_restart() {
             let engine = open(dir.path());
             for (i, bundle) in chain.bundles.iter().enumerate() {
                 engine
-                    .submit_commit(&id, Some(chain.genesis.clone()), bundle)
+                    .push_wire(&id, Some(chain.genesis.clone()), bundle)
                     .await
                     .unwrap_or_else(|e| panic!("{name}: commit {i}: {e}"));
             }
@@ -417,7 +418,7 @@ async fn fault_then_restart(arm: impl FnOnce(&Counters)) {
         );
         for bundle in &chain.bundles[..faulted] {
             engine
-                .submit_commit(&id, Some(chain.genesis.clone()), bundle)
+                .push_wire(&id, Some(chain.genesis.clone()), bundle)
                 .await
                 .expect("commit before the fault");
         }
@@ -426,7 +427,7 @@ async fn fault_then_restart(arm: impl FnOnce(&Counters)) {
         // (the log is a cache; the blobs are the commit) is its own
         // contract, pinned elsewhere; what a restart finds is this test's.
         let _ = engine
-            .submit_commit(&id, Some(chain.genesis.clone()), &chain.bundles[faulted])
+            .push_wire(&id, Some(chain.genesis.clone()), &chain.bundles[faulted])
             .await;
         assert_eq!(
             fired.load(Ordering::SeqCst),
@@ -452,10 +453,10 @@ async fn fault_then_restart(arm: impl FnOnce(&Counters)) {
     // for that write to land, whatever the fault left. The faulted commit is
     // submitted again (a client retries), then the one after it.
     let _ = engine
-        .submit_commit(&id, Some(chain.genesis.clone()), &chain.bundles[faulted])
+        .push_wire(&id, Some(chain.genesis.clone()), &chain.bundles[faulted])
         .await;
     engine
-        .submit_commit(&id, Some(chain.genesis.clone()), &chain.bundles[last])
+        .push_wire(&id, Some(chain.genesis.clone()), &chain.bundles[last])
         .await
         .expect("a commit after the fault lands");
     let after = roots_of(

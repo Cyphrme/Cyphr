@@ -10,6 +10,7 @@ use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::{Consensus, EngineError, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
+use test_fixtures::PushWire as _;
 pub use test_fixtures::kit::Kp;
 
 pub const NOW: i64 = 1_700_500_000;
@@ -179,7 +180,7 @@ impl Rig {
     }
 
     pub async fn submit(&self, e: &Engine, b: &WireBundle) -> Result<(), EngineError> {
-        e.submit_commit(&self.id, Some(self.genesis.clone()), b)
+        e.push_wire(&self.id, Some(self.genesis.clone()), b)
             .await
             .map(|_| ())
     }
@@ -190,7 +191,7 @@ impl Rig {
         parent: &WireBundle,
         bundle: &WireBundle,
     ) -> Result<(), EngineError> {
-        e.submit_pair(&self.id, Some(self.genesis.clone()), parent, bundle)
+        e.push_pair_wire(&self.id, Some(self.genesis.clone()), parent, bundle)
             .await
             .map(|_| ())
     }
