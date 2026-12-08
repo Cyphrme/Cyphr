@@ -161,6 +161,17 @@ fn commit_blobs(commit: Option<&Value>) -> Result<WireBundle, EvidenceFailure> {
     let commit = commit
         .filter(|c| c.get("txs").is_some_and(Value::is_array))
         .ok_or(EvidenceFailure::Malformed("commit has no txs array"))?;
+    // An empty `txs` is an action-only bundle, which finalises no commit and
+    // binds no `pre`: it is no side of a fork and no extension.
+    if commit
+        .get("txs")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        return Err(EvidenceFailure::Malformed(
+            "a side forms no commit: txs is empty",
+        ));
+    }
     let bundle = WireBundle::deserialize(commit)
         .map_err(|_| EvidenceFailure::Malformed("commit is not a bundle of coz objects"))?;
     let count = bundle.cozies().count();
@@ -443,7 +454,9 @@ pub async fn verify_fork_items(
             let EvidenceItem::PrincipalFork { a, b, .. } = EvidenceItem::parse(item)?;
             let height = usize::try_from(proof.height).unwrap_or(usize::MAX);
             let mine = chain_ids.get(height).cloned().flatten();
-            let rival = if mine.as_ref() == Some(&proof.commits[1]) {
+            // The rival is chosen once, by the rule `rival_id` uses, so its
+            // bundle, id, and PR come from one side.
+            let rival = if Some(&proof.commits[0]) != mine.as_ref() {
                 a
             } else {
                 b
