@@ -190,7 +190,8 @@ async fn evidence_items(
 /// `GET /evidence`, both branches kept; a client checks the item offline
 /// by replaying each commit from the shared state, with no server
 /// signature involved (a keyless server serves it). An item naming another
-/// principal, a tampered rival, a wrong `pre` and a chain too short to
+/// principal, a tampered rival, a wrong `pre`, a `pre` that disagrees with the
+/// height, an unknown member and a chain too short to
 /// reach the fork are each refused; a principal never forked yields no
 /// items; a malformed id is 400 and an unknown principal 404 (so the
 /// route, not a missing one, answers the harness probe).
@@ -307,6 +308,33 @@ async fn fork_evidence_is_served_and_verified_offline() {
         ),
         "a commit at the bound is still an item (refused later, by replay)"
     );
+
+    // The item's own shape: `pre` is null exactly at height 0, and a member
+    // the item does not define is not an item (never one inside a coz).
+    let mut shapes = Vec::new();
+    for (what, edit) in [
+        ("a pre at height 0", {
+            let mut v = item.clone();
+            v["height"] = 0.into();
+            v
+        }),
+        ("no pre above height 0", {
+            let mut v = item.clone();
+            v["pre"] = serde_json::Value::Null;
+            v
+        }),
+        ("an unknown member", {
+            let mut v = item.clone();
+            v["extra"] = 1.into();
+            v
+        }),
+    ] {
+        let got = verify_principal_fork(&edit, &pr.id, genesis().await, &held).await;
+        if !matches!(got, Err(EvidenceFailure::Malformed(_))) {
+            shapes.push(format!("{what}: {:?}", got.map(|_| "verified")));
+        }
+    }
+    assert!(shapes.is_empty(), "not refused as Malformed: {shapes:#?}");
 
     // The order of a pay's members on the wire is signed: a re-ordered pay
     // is other bytes than the signer made, so the commit is refused.
