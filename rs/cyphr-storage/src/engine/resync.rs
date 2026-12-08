@@ -99,6 +99,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             EngineError::NotFound(format!("no principal {principal_id} is stored"))
         })?;
         let principal_id = &principal_id;
+        // A proof naming any hash family's spelling of a held PR asserts
+        // that tip, as the first spelling does.
+        let named = self.held_spelling(principal_id, resync.id()).await?;
+        let resync = &match named {
+            Some(held) => resync.clone().naming(held),
+            None => resync.clone(),
+        };
         let receipt = |stored, promoted| ResyncReceipt {
             principal_id: principal_id.clone(),
             id: resync.id().clone(),
@@ -178,6 +185,28 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.promote_asserted_line(&call, verdict.head, built)
             .await?;
         Ok(receipt(true, true))
+    }
+
+    /// The spelling the chain states for the held PR that `id` names in any
+    /// hash family; `None` when `id` is no PR of a chain commit.
+    async fn held_spelling(
+        &self,
+        principal_id: &PrincipalGenesis,
+        id: &TaggedDigest,
+    ) -> Result<Option<TaggedDigest>, EngineError> {
+        for holder in self.indexer.resolve_digest_holders(id).await? {
+            if holder.principal_id.as_ref() != Some(principal_id) || !holder.principal_root {
+                continue;
+            }
+            let Some(at) = holder.sequence else { continue };
+            let at_seq = self.chain(principal_id, Some(at), Some(at)).await?;
+            if let Some(first) = at_seq.first() {
+                return first.pr.parse().map(Some).map_err(|e| {
+                    EngineError::MalformedBlob(format!("the PR of commit {at} is held as {}: {e}", first.pr))
+                });
+            }
+        }
+        Ok(None)
     }
 
     /// The refusals a PoP can earn before its line is read: the signer must

@@ -170,6 +170,15 @@ pub fn parse_resync(bytes: &[u8]) -> Result<ParsedResync, ResyncFailure> {
 }
 
 impl ParsedResync {
+    /// The same proof read as asserting its tip by `pr`, another hash
+    /// family's spelling of the PR it names (SPEC 3.7.1, 12.1: every variant
+    /// of a root names it). The signed bytes are untouched.
+    #[must_use]
+    pub fn naming(mut self, pr: TaggedDigest) -> Self {
+        self.id = pr;
+        self
+    }
+
     /// The proof in the one stored form, `{"pay": ..., "sig": "..."}` with the
     /// pay in Coz's canonical form: the bytes [`VerifiedResync::evidence`]
     /// writes once it verifies, so a proof kept before it can be checked is
