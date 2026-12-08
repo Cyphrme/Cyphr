@@ -85,7 +85,7 @@ async fn every_wire_defect_keeps_its_status_and_kind() {
             Some("malformed_blob"),
         ),
         (
-            "key tmb is not its pub's",
+            "key entry whose tmb no coz introduces (StrayKey)",
             |b| b["keys"][0]["tmb"] = "AAAA".into(),
             400,
             Some("malformed_blob"),
