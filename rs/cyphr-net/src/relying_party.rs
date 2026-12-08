@@ -404,10 +404,7 @@ impl<S: VerifierStore> RelyingParty<S> {
             // before it is judged, so junk cannot crowd out a proof that
             // decides.
             let (stored, mut offered) = split_stored(stored);
-            let in_store: Vec<Vec<u8>> = offered
-                .iter()
-                .map(|p| p.get().as_bytes().to_vec())
-                .collect();
+            let in_store: Vec<Vec<u8>> = offered.iter().filter_map(|p| canonical_of(p)).collect();
             offered.extend(self.unplaced.iter().cloned());
             for peer in peers {
                 if let Ok(found) =
@@ -479,7 +476,7 @@ impl<S: VerifierStore> RelyingParty<S> {
                     judged
                         .unplaced
                         .iter()
-                        .filter(|pop| in_store.iter().any(|b| b == pop.get().as_bytes()))
+                        .filter(|pop| canonical_of(pop).is_some_and(|c| in_store.contains(&c)))
                         .filter_map(|pop| identity_of(pop)),
                 )
                 .collect();
@@ -598,10 +595,10 @@ impl<S: VerifierStore> RelyingParty<S> {
                 dropped = true;
                 continue;
             }
-            if self
-                .keep_proof(pg, &pair, pop.get().as_bytes(), &mut kept)
-                .await?
-            {
+            let Some(canonical) = canonical_of(&pop) else {
+                continue;
+            };
+            if self.keep_proof(pg, &pair, &canonical, &mut kept).await? {
                 unplaced.push(pop);
             } else {
                 dropped = true;
@@ -1068,6 +1065,14 @@ fn split_stored(stored: Vec<Vec<u8>>) -> (Vec<Vec<u8>>, Vec<Box<serde_json::valu
     (evidence, proofs)
 }
 
+/// A proof in its one stored form, or `None` when it does not parse: what
+/// the store keeps and what every membership comparison reads.
+fn canonical_of(pop: &serde_json::value::RawValue) -> Option<Vec<u8>> {
+    cyphr::resync::parse_resync(pop.get().as_bytes())
+        .ok()
+        .map(|p| p.to_wire())
+}
+
 /// The `(root, signer)` a served proof is identified by.
 fn identity_of(pop: &serde_json::value::RawValue) -> Option<cyphr::fork::Asserted> {
     let proof = cyphr::resync::parse_resync(pop.get().as_bytes()).ok()?;
@@ -1335,6 +1340,25 @@ mod tests {
         );
         assert!(!rp.overflowed, "the resolved rivals made room");
         assert_eq!(rp.refusal_over(chain), Some(Refusal::Forked));
+    }
+
+    /// An unplaced proof is kept in its canonical form, whatever extra
+    /// members the sender added, so once it can be verified it is the very
+    /// bytes its verification writes ([`VerifiedResync::evidence`]) and
+    /// keeps its slot.
+    #[test]
+    fn an_unplaced_proof_is_stored_canonical_and_keeps_its_slot_once_verified() {
+        let signer = test_fixtures::kit::Kp::generate();
+        let mut sent = test_fixtures::kit::pop_over(&signer, &digest("p1").to_string(), 1);
+        sent["extra"] = serde_json::json!(1);
+        let sent = serde_json::value::to_raw_value(&sent).expect("raw");
+        let stored = canonical_of(&sent).expect("it parses");
+        assert!(!String::from_utf8_lossy(&stored).contains("extra"));
+        let verified = cyphr::resync::parse_resync(sent.get().as_bytes())
+            .expect("parses")
+            .verify(&signer.key())
+            .expect("verifies");
+        assert_eq!(stored, verified.evidence());
     }
 
     /// An unplaced proof on a rival root stays open while the only proof

@@ -170,6 +170,15 @@ pub fn parse_resync(bytes: &[u8]) -> Result<ParsedResync, ResyncFailure> {
 }
 
 impl ParsedResync {
+    /// The proof in the one stored form, `{"pay": ..., "sig": "..."}` with the
+    /// pay in Coz's canonical form: the bytes [`VerifiedResync::evidence`]
+    /// writes once it verifies, so a proof kept before it can be checked is
+    /// the same bytes after.
+    #[must_use]
+    pub fn to_wire(&self) -> Vec<u8> {
+        self.coz.to_wire()
+    }
+
     /// Check the signature against `key`, the signer as the holder finds it
     /// in the asserted state.
     ///
