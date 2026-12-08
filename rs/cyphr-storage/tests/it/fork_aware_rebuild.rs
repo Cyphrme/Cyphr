@@ -569,7 +569,13 @@ mod eml {
             drop_branch(&self, id: &Pg, c: &cyphr::state::TaggedDigest, t: &Tok) -> R<()>;
             note_death(&self, k: &coz::Thumbprint, c: Cutoff, r: Blake3Hash, t: &Tok) -> R<()>;
             keep_resync(&self, id: &Pg, r: &cyphr_storage::index::ResyncRow, t: &Tok) -> R<()>;
-            keep_action(&self, id: &Pg, m: &Blake3Hash, e: &[(String, cyphr_storage::index::EntityRef)], t: &Tok) -> R<()>;
+            keep_action(
+                &self,
+                id: &Pg,
+                m: &Blake3Hash,
+                e: &[(String, cyphr_storage::index::EntityRef)],
+                t: &Tok
+            ) -> R<()>;
             keep_fork_record(&self, id: &Pg, r: &Blake3Hash, t: &Tok) -> R<()>;
             keep_pin(&self, url: &str, r: &cyphr_storage::index::PinRow, t: &Tok) -> R<()>;
             keep_position(&self, id: &Pg, r: &cyphr_storage::index::PositionRow, t: &Tok) -> R<()>;

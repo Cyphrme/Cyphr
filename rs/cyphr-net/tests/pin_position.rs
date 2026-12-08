@@ -289,7 +289,8 @@ proptest! {
         let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
         rt.block_on(async {
             let g = Kp::generate();
-            let (chain, blobs) = history(&g, &[Kp::generate(), Kp::generate(), Kp::generate()]).await;
+            let others = [Kp::generate(), Kp::generate(), Kp::generate()];
+            let (chain, blobs) = history(&g, &others).await;
             let host = Host::new(&g, chain.patch(&blobs));
             let mut store = MemPins::default();
             let mut held = 0usize;
