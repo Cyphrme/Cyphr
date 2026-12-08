@@ -75,7 +75,7 @@ use std::time::Duration;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::signer::{Signer, SignerError};
-use cyphr::{Key, PrincipalGenesis};
+use cyphr::{CozDraft, Key, PayEncoding, PrincipalGenesis};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
@@ -679,7 +679,27 @@ impl BindStatement {
     }
 }
 
-/// The signed bytes of a statement: the pay, fields in alphabetical order.
+/// The bind statement of one side of a session, unsigned: its signer
+/// supplies `alg` and `tmb`.
+#[must_use]
+pub fn statement_draft(
+    pg: &PrincipalGenesis,
+    role: Role,
+    handshake_hash: &[u8],
+    now: i64,
+) -> CozDraft {
+    let mut fields = serde_json::Map::new();
+    fields.insert(
+        "h".into(),
+        crate::login::label_handshake_hash(handshake_hash).into(),
+    );
+    fields.insert("pg".into(), pg.to_string().into());
+    fields.insert("role".into(), role.as_str().into());
+    CozDraft::new(BIND_TYP, now, fields, PayEncoding::Canonical)
+}
+
+/// The signed bytes of a statement naming the key `alg`/`tmb`, for a
+/// caller that signs outside a [`Signer`] (a hostile peer, a test).
 ///
 /// # Errors
 ///
@@ -692,27 +712,10 @@ pub fn statement_pay(
     handshake_hash: &[u8],
     now: i64,
 ) -> Result<Vec<u8>, TransportError> {
-    serde_json::to_vec(&serde_json::json!({
-        "alg": alg,
-        "h": crate::login::label_handshake_hash(handshake_hash),
-        "now": now,
-        "pg": pg,
-        "role": role.as_str(),
-        "tmb": tmb.to_b64(),
-        "typ": BIND_TYP,
-    }))
-    .map_err(|_| malformed("the statement pay does not serialize"))
-}
-
-/// The `cad` a signer signs for `pay`.
-///
-/// # Errors
-///
-/// [`TransportError::BadBinding`] if `alg` cannot hash a payload.
-pub fn statement_cad(alg: &str, pay: &[u8]) -> Result<coz::Cad, TransportError> {
-    cyphr::parsed_coz::compute_cad(pay, alg).ok_or(TransportError::BadBinding {
-        what: "the algorithm cannot hash a statement",
-    })
+    statement_draft(pg, role, handshake_hash, now)
+        .prepare(alg, tmb)
+        .map(|p| p.pay_json().to_vec())
+        .map_err(|_| malformed("the statement pay does not serialize"))
 }
 
 /// Assemble the statement message from its signed `pay` and `sig`, with the
@@ -812,18 +815,25 @@ impl NoiseConnector {
         let peer = verify_responder(&incoming, &h, responder)?;
 
         // SIGMA-I: only now does this side reveal who it is.
-        let pay = statement_pay(
-            own.alg(),
-            own.tmb(),
+        let statement = statement_draft(
             own_principal,
             Role::Initiator,
             &h,
             cyphr::principal::system_clock(),
-        )?;
-        let sig = own.sign(&statement_cad(own.alg(), &pay)?).await?;
+        )
+        .sign(own)
+        .await
+        .map_err(|e| match e {
+            cyphr::Error::Signer(e) => TransportError::Signer(e),
+            _ => malformed("the statement could not be signed"),
+        })?;
         let sidecar = Some((own.alg(), own.pub_key(), own.tmb()));
         channel
-            .send_one(&assemble_statement(&pay, &sig, sidecar)?)
+            .send_one(&assemble_statement(
+                statement.pay_json(),
+                statement.sig(),
+                sidecar,
+            )?)
             .await?;
         let ack = tokio::time::timeout(HANDSHAKE_TIMEOUT, channel.recv_one())
             .await
