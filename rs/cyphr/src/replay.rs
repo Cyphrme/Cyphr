@@ -173,9 +173,9 @@ impl KeyEntry {
     }
 }
 
-/// One coz of a stored bundle, decoded: the pay bytes exactly as received
-/// (the bytes the signature covers, member order included), the signature
-/// and its digest.
+/// One coz of a stored bundle, decoded: the pay in Coz's canonical form (the
+/// bytes its `cad` hashes: insignificant whitespace omitted, members in the
+/// order received), the signature and its digest.
 #[derive(Debug, Clone)]
 pub struct StoredCoz {
     pay: Value,
@@ -188,9 +188,11 @@ pub struct StoredCoz {
 }
 
 impl StoredCoz {
-    /// A coz from its `pay` bytes, exactly as received, and signature
-    /// bytes. The bytes are neither re-ordered nor re-serialized: the
-    /// signature and the `czd` cover them as written (Coz, SPEC 20.2).
+    /// A coz from its `pay` bytes and signature bytes. The pay is kept in
+    /// Coz's canonical form ([`coz::canonical`]): the signature and the
+    /// `czd` cover the digest of that form, so a pay that differs only in
+    /// whitespace is the same signed coz and has the same bytes here; member
+    /// order is the one received, since it is the order that is signed.
     ///
     /// # Errors
     ///
@@ -210,11 +212,13 @@ impl StoredCoz {
         let hash_alg = hash_alg_from_str(&alg).map_err(WireError::Protocol)?;
         // Every algorithm in the table has a coz digest; a `None` here is a
         // table row coz cannot compute, named rather than defaulted.
-        let czd = compute_czd(pay_json, &sig, &alg)
+        let pay_json = coz::canonical(pay_json, None)
+            .map_err(|_| WireError::Header(Error::MalformedPayload))?;
+        let czd = compute_czd(&pay_json, &sig, &alg)
             .ok_or_else(|| WireError::Protocol(Error::UnsupportedAlgorithm(alg.clone())))?;
         Ok(Self {
             pay,
-            pay_json: pay_json.to_vec(),
+            pay_json,
             sig,
             alg,
             hash_alg,

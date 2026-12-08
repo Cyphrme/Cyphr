@@ -117,10 +117,10 @@ async fn a_key_no_coz_introduces_and_a_repeated_key_are_refused_in_core() {
     );
 }
 
-/// `blob` (a wire coz) with `extras` added as members and its members
-/// rotated by `turn`: the pay's bytes are never touched, as the signature
-/// covers them as written.
-fn reshaped(blob: &[u8], extras: &[(&str, String)], turn: usize) -> Vec<u8> {
+/// `blob` (a wire coz) with `extras` added as members, its members rotated
+/// by `turn` and, when `spaced`, whitespace between the pay's tokens. The
+/// pay's members are never re-ordered or re-spelled.
+fn reshaped(blob: &[u8], extras: &[(&str, String)], turn: usize, spaced: bool) -> Vec<u8> {
     use serde_json::value::RawValue;
     let members: std::collections::HashMap<String, Box<RawValue>> =
         serde_json::from_slice(blob).expect("a coz object");
@@ -128,6 +128,11 @@ fn reshaped(blob: &[u8], extras: &[(&str, String)], turn: usize) -> Vec<u8> {
         .iter()
         .map(|k| ((*k).to_owned(), members[*k].get().to_owned()))
         .collect();
+    if spaced {
+        // Whitespace between the pay's tokens: Coz's `cad` hashes the
+        // compacted pay, so this is the same signed coz.
+        all[0].1 = all[0].1.replace(",\"", " , \"").replace("\":", "\" : ");
+    }
     all.extend(extras.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
     let len = all.len();
     all.rotate_left(turn % len);
@@ -139,7 +144,7 @@ proptest! {
     /// Claim: a commit has one stored form whatever unsigned material travels
     /// with it. The key entries' `tag` and `now`, a coz's extra members (a
     /// `key` sidecar, a correct `cad` or `czd`, an application member) and
-    /// the order of a coz's members never reach `to_wire`: decoding the
+    /// the order of a coz's members, and whitespace in its pay, never reach `to_wire`: decoding the
     /// variant and writing it gives the bytes the plain commit writes.
     ///
     /// Turns red if `to_wire` carries any of them (a stated `czd`, a
@@ -150,6 +155,7 @@ proptest! {
         with_cad in any::<bool>(),
         with_czd in any::<bool>(),
         with_app in any::<bool>(),
+        spaced in any::<bool>(),
         turn in 0usize..6,
         tag in proptest::option::of("[a-z]{0,8}"),
         now in proptest::option::of(any::<i64>()),
@@ -169,7 +175,7 @@ proptest! {
                 if with_cad { extras.push(("cad", format!("\"{}\"", cad.to_b64()))); }
                 if with_czd { extras.push(("czd", format!("\"{}\"", coz.czd().to_b64()))); }
                 if with_app { extras.push(("x-note", "\"hello\"".to_owned())); }
-                *blob = reshaped(blob, &extras, turn);
+                *blob = reshaped(blob, &extras, turn, spaced);
             }
         }
         for entry in &mut varied.keys {
