@@ -943,9 +943,18 @@ pub(super) fn introduced(bundle: &WireBundle) -> Vec<String> {
     )
 }
 
+/// The signers of the bundle's transactions, in signed order. Actions
+/// riding the bundle are not the commit's: a peer attaches them freely, so
+/// counting them would let it name the key that settled the commit.
 pub(super) fn signers(bundle: &WireBundle) -> Vec<String> {
     bundle.decode().map_or_else(
         |_| Vec::new(),
-        |b| b.cozies().map(|c| c.header().tmb.to_b64()).collect(),
+        |b| {
+            b.txs()
+                .iter()
+                .flatten()
+                .map(|c| c.header().tmb.to_b64())
+                .collect()
+        },
     )
 }
