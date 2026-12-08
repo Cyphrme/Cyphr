@@ -84,7 +84,7 @@ pub(super) struct Held {
     /// Every bundle replayed since the record opened, commits and
     /// action-only bundles, in replay order: what a holder that keeps the
     /// chain must store to catch up.
-    pub(super) log: Vec<WireBundle>,
+    pub(super) log: Vec<Bundle>,
 }
 
 /// Where the chain a resumed [`Record`] does not hold is stored. The
@@ -310,7 +310,7 @@ impl Record {
     /// that agree with what it held, so the first `mark` bundles are
     /// unchanged.
     #[must_use]
-    pub fn bundles_since(&self, mark: usize) -> &[WireBundle] {
+    pub fn bundles_since(&self, mark: usize) -> &[Bundle] {
         self.held
             .as_ref()
             .and_then(|h| h.log.get(mark..))
@@ -714,7 +714,7 @@ impl Held {
                     .map_err(|refusal| entry_failure(index, refusal))?;
                     tally.fetch_add(1, Ordering::Relaxed);
                     self.entries.push(entry.clone());
-                    self.log.push(commit.wire().clone());
+                    self.log.push(Bundle::Commit(commit.decoded().clone()));
                 },
                 Step::Actions(bundle) => {
                     let index = self.principal.commit_count();
@@ -733,7 +733,7 @@ impl Held {
                     replay_following(&mut self.principal, &decoded, budget, tips)
                         .await
                         .map_err(|refusal| entry_failure(index, refusal))?;
-                    self.log.push(only);
+                    self.log.push(decoded);
                 },
             }
         }
@@ -900,7 +900,7 @@ pub(super) fn opener_key(entries: &[PatchEntry]) -> Result<Key, PeerFailure> {
         .first()
         .and_then(|e| e.bundle.as_ref().ok())
         .ok_or_else(|| malformed("no genesis commit"))?;
-    opener_of(bundle.wire()).map_err(malformed)
+    opener_of(bundle.decoded()).map_err(malformed)
 }
 
 /// The key a genesis commit opens with, as the commit itself discloses it.
@@ -910,10 +910,7 @@ pub(super) fn opener_key(entries: &[PatchEntry]) -> Result<Key, PeerFailure> {
 /// # Errors
 ///
 /// What is wrong with the commit as a genesis commit.
-pub fn opener_of(genesis: &WireBundle) -> Result<Key, &'static str> {
-    let bundle = genesis
-        .decode()
-        .map_err(|_| "the genesis commit does not decode")?;
+pub fn opener_of(bundle: &cyphr::replay::CommitBundle) -> Result<Key, &'static str> {
     let opener = bundle
         .cozies()
         .next()

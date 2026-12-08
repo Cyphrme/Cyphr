@@ -90,12 +90,11 @@ impl ExchangeBundle {
     pub fn export(record: &Record, forks: &[ForkFinding], revoked: Vec<Value>) -> Self {
         let mut own = BundleChain::default();
         for bundle in record.bundles_since(0) {
-            if bundle.txs.is_empty() && !bundle.actions.is_empty() {
-                own.actions.push(BundleActions {
-                    blobs: bundle.actions.clone(),
-                });
-            } else {
-                own.commits.push(bundle.clone());
+            match bundle {
+                cyphr::replay::Bundle::Commit(commit) => own.commits.push(commit.to_wire()),
+                cyphr::replay::Bundle::Actions(actions) => own.actions.push(BundleActions {
+                    blobs: actions.to_wire().actions,
+                }),
             }
         }
         let mut chains = vec![own.clone()];
@@ -106,7 +105,7 @@ impl ExchangeBundle {
                 commits: own.commits.iter().take(fork.height).cloned().collect(),
                 actions: own.actions.clone(),
             };
-            chain.commits.push(fork.rival.wire().clone());
+            chain.commits.push(fork.rival.decoded().to_wire());
             chains.push(chain);
         }
         Self {
