@@ -148,14 +148,17 @@ fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
             blob_hash: dummy_hash,
             czd: format!("SHA-256:czd-{name}-{seq}"),
             typ: "key/create".to_string(),
-            tmb: "thumbprint".to_string(),
+            tmb: "dGh1bWJwcmludA".to_string(),
             alg: "ED25519".to_string(),
             now: timestamp,
             payload: None,
         }],
         timestamp,
         keys: vec![PublicKeyInfo {
-            thumbprint: format!("thumbprint-{name}-{seq}"),
+            thumbprint:
+                <coz::base64ct::Base64UrlUnpadded as coz::base64ct::Encoding>::encode_string(
+                    format!("thumbprint-{name}-{seq}").as_bytes(),
+                ),
             algorithm: "ED25519".to_string(),
             public_key: format!("pubkey-{name}-{seq}"),
         }],

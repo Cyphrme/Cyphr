@@ -378,22 +378,21 @@ impl Spill {
             else {
                 return Err(bad("a line that is not a death record".into()));
             };
-            let revoke = cyphr::revoke::verify_naked_revoke(&row.evidence)
+            let revoke = cyphr::revoke::parse_naked_revoke(row.evidence.get().as_bytes())
+                .and_then(cyphr::revoke::ParsedRevoke::verify)
                 .map_err(|e| bad(format!("a death record: {e}")))?;
             let held = state
                 .engine
-                .cutoff_of(&revoke.tmb)
+                .cutoff_of(revoke.tmb())
                 .await
                 .map_err(OpsError::store("reading the death set"))?;
-            let envelope = serde_json::to_vec(&row.evidence)
-                .map_err(|e| bad(format!("a death record: {e}")))?;
             state
                 .engine
-                .note_revoke(&revoke.tmb, &envelope, Cutoff(row.wrt))
+                .note_revoke(revoke.tmb(), revoke.evidence(), Cutoff(row.wrt))
                 .await
                 .map_err(OpsError::store("carrying a key death row"))?;
             if held.is_none_or(|h| Cutoff(row.wrt) < h) {
-                carried.push(revoke.tmb.to_b64());
+                carried.push(revoke.tmb().to_b64());
             }
         }
         Ok(carried)

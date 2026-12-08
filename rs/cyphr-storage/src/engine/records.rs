@@ -162,15 +162,16 @@ pub(super) const REVOKE_RECORD_V1_PREFIX: &[u8] = b"\0cyphr-storage/revoke-recor
 
 /// A naked revoke this node accepted, and when: the record of a key's
 /// death (SPEC 6.4).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RevokeRecord {
     /// This node's Witness Receipt Timestamp of the revoke, Unix seconds:
     /// the key's cutoff (the spec author on #203: "honor it from the
     /// witness's own receipt time"). The node's own statement in its own
     /// store, not something the revoke's signature proves.
     pub wrt: i64,
-    /// The verified `{pay, sig, key}` envelope as received.
-    pub evidence: serde_json::Value,
+    /// The verified revoke's canonical `{pay, sig, keys}` envelope
+    /// ([`cyphr::revoke::VerifiedRevoke::evidence`]).
+    pub evidence: Box<serde_json::value::RawValue>,
 }
 
 /// Marks a blob as a resync record: these bytes followed by the JSON of a
@@ -181,14 +182,15 @@ pub const RESYNC_RECORD_PREFIX: &[u8] = b"\0cyphr-storage/resync-record/v1\0";
 /// A resync PoP this engine accepted (SPEC 13, 15.8 item 2): the one
 /// record per asserted tip. The blob is the record (I1): the in-memory set
 /// of asserted PRs is rebuilt from these.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ResyncRecord {
     /// The canonical id of the principal whose tip the PoP asserts.
     pub principal_id: cyphr::PrincipalGenesis,
     /// The asserted tip's PR: the coz's `id`.
     pub tip: String,
-    /// The verified `{pay, sig}` coz as received.
-    pub evidence: serde_json::Value,
+    /// The verified proof's canonical `{pay, sig}` coz
+    /// ([`cyphr::resync::VerifiedResync::evidence`]).
+    pub evidence: Box<serde_json::value::RawValue>,
     /// The signer's key as the asserted state holds it, so a rebuild can
     /// re-check the signature without replaying to the tip.
     pub key: KeyEntry,
@@ -214,8 +216,8 @@ impl ResyncRecord {
     /// manifest, the record is not replayed on rebuild.
     pub(super) fn check(&self) -> Result<(), ResyncCheckError> {
         let key = self.key.to_key()?;
-        let resync = cyphr::resync::verify_resync(&self.evidence, &key)?;
-        if resync.id != self.tip {
+        let resync = cyphr::resync::parse_resync(self.evidence.get().as_bytes())?.verify(&key)?;
+        if resync.id().to_string() != self.tip {
             return Err(ResyncCheckError::TipMismatch);
         }
         Ok(())
@@ -411,7 +413,7 @@ impl RecordKind {
 }
 
 /// A record of any kind, decoded.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Record {
     /// See [`RecordKind::CommitManifest`].
@@ -554,7 +556,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 "commit manifest {manifest_hash}: its shape groups a different number of blobs"
             ))));
         }
-        let manifest = manifest_hash;
         if commit.blob_hashes.is_empty()
             || commit.cozies.len() != commit.blob_hashes.len()
             || commit
@@ -564,13 +565,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 .any(|(coz, hash)| coz.blob_hash != *hash)
         {
             return Ok(Err(QuarantineReason::Malformed(format!(
-                "commit manifest {manifest}: cozies and blob hashes disagree"
+                "commit manifest {manifest_hash}: cozies and blob hashes disagree"
             ))));
         }
         for hash in &commit.blob_hashes {
             if !self.blob_store.exists(hash).await? {
                 return Ok(Err(QuarantineReason::Unsupported(format!(
-                    "commit manifest {manifest} names blob {hash}, which is not stored"
+                    "commit manifest {manifest_hash} names blob {hash}, which is not stored"
                 ))));
             }
         }

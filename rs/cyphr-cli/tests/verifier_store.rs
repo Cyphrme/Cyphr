@@ -80,7 +80,11 @@ async fn record_and_revoke_bundle(g: &common::Kp) -> (Record, ExchangeBundle) {
     )
     .await
     .expect("the chain replays");
-    let mut bundle = ExchangeBundle::export(&record, &[], vec![naked_revoke(g, T0 + 10)]);
+    let mut bundle = ExchangeBundle::export(
+        &record,
+        &[],
+        vec![serde_json::value::to_raw_value(&naked_revoke(g, T0 + 10)).expect("raw")],
+    );
     bundle.chains.clear();
     (record, bundle)
 }

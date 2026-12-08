@@ -165,7 +165,9 @@ pub async fn peer_patch<C: Connector, S: VerifierStore>(
 
 /// A peer's answer: its payload, and the statement slot beside it.
 pub(super) struct Answer {
-    pub(super) payload: Value,
+    /// The payload as received: a signed object inside it is verified over
+    /// these bytes, so it is never parsed and written back.
+    pub(super) payload: Box<serde_json::value::RawValue>,
     pub(super) statement: Statement,
 }
 
@@ -178,10 +180,17 @@ pub(super) async fn fetch_answer<C: Connector>(
     target: &str,
 ) -> Result<Answer, PatchFailure> {
     let body = connector.exchange(&Request::get(target)).await?;
-    let body: Value = serde_json::from_slice(&body)
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        v: Option<Value>,
+        payload: Option<Box<serde_json::value::RawValue>>,
+        statement: Option<Value>,
+    }
+    let body: Envelope = serde_json::from_slice(&body)
         .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))?;
     let found = body
-        .get("v")
+        .v
+        .as_ref()
         .and_then(Value::as_u64)
         .ok_or_else(|| PatchFailure::MalformedResponse("v missing or not an integer".into()))?;
     if found != ENVELOPE_VERSION {
@@ -191,11 +200,11 @@ pub(super) async fn fetch_answer<C: Connector>(
         });
     }
     let payload = body
-        .get("payload")
-        .cloned()
+        .payload
         .ok_or_else(|| PatchFailure::MalformedResponse("payload missing".into()))?;
     let statement = body
-        .get("statement")
+        .statement
+        .as_ref()
         .and_then(|s| Statement::deserialize(s).ok())
         .unwrap_or(Statement::Unsigned);
     Ok(Answer { payload, statement })
@@ -206,6 +215,17 @@ pub(super) async fn payload_of<C: Connector>(
     connector: &C,
     target: &str,
 ) -> Result<Value, PatchFailure> {
+    let payload = fetch_answer(connector, target).await?.payload;
+    serde_json::from_str(payload.get())
+        .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))
+}
+
+/// The payload of `target` as received, for the signed objects in it the
+/// reader verifies over the bytes sent.
+pub(super) async fn raw_payload_of<C: Connector>(
+    connector: &C,
+    target: &str,
+) -> Result<Box<serde_json::value::RawValue>, PatchFailure> {
     fetch_answer(connector, target).await.map(|a| a.payload)
 }
 
@@ -267,6 +287,8 @@ async fn signed_tip<C: Connector, S: VerifierStore>(
     target: &str,
 ) -> Result<(coz::CozJson, Value, coz::Thumbprint, i64), PeerFailure> {
     let Answer { payload, statement } = fetch_answer(connector, target).await?;
+    let payload: Value = serde_json::from_str(payload.get())
+        .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))?;
     let Statement::Signed(coz) = statement else {
         return Err(PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned));
     };

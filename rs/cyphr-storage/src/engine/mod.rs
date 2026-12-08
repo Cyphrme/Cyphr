@@ -67,7 +67,7 @@ use kept::{
     Verified, VerifiedFuture,
 };
 use read::{
-    ActionBundle, ActionHistory, HeldCache, HeldRead, HeldTips, PinSource, Signed, StoredChain,
+    ActionBundle, ActionHistory, HeldCache, HeldRead, HeldTips, PinSource, StoredChain,
     action_bundle, bundle_czds, replay_first, replay_order, signed_of,
 };
 pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry};
@@ -81,7 +81,7 @@ pub use records::{
     RevokeRecord, SPENT_INVITE_PREFIX, Shape, decode_record, encode_record,
 };
 use resync::Asserted;
-pub use resync::{HeldResync, ResyncReceipt};
+pub use resync::ResyncReceipt;
 use verifier::VerifierRows;
 pub use verifier::{Advance, HeldPosition};
 

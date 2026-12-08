@@ -145,7 +145,11 @@ async fn a_revoke_imported_from_a_bundle_refuses_the_key_after_a_restart() {
     )
     .await
     .expect("the chain replays");
-    let bundle = ExchangeBundle::export(&exporter, &[], vec![naked_revoke(&g, T0 + 10)]);
+    let bundle = ExchangeBundle::export(
+        &exporter,
+        &[],
+        vec![serde_json::value::to_raw_value(&naked_revoke(&g, T0 + 10)).expect("raw")],
+    );
 
     let store = MemPins::default();
     let mut importer =

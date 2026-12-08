@@ -77,10 +77,11 @@ where
         envelope: &serde_json::Value,
         wrt: i64,
     ) -> Result<(), cyphr_storage::engine::EngineError> {
-        let revoke = cyphr::revoke::verify_naked_revoke(envelope)
-            .map_err(|e| cyphr_storage::engine::EngineError::InvalidInput(e.to_string()))?;
         let bytes = serde_json::to_vec(envelope).expect("an envelope serializes");
-        self.note_revoke(&revoke.tmb, &bytes, cyphr::revoke::Cutoff(wrt))
+        let revoke = cyphr::revoke::parse_naked_revoke(&bytes)
+            .and_then(cyphr::revoke::ParsedRevoke::verify)
+            .map_err(|e| cyphr_storage::engine::EngineError::InvalidInput(e.to_string()))?;
+        self.note_revoke(revoke.tmb(), &bytes, cyphr::revoke::Cutoff(wrt))
             .await
     }
 }

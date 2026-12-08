@@ -31,7 +31,7 @@ fn roots(judged: &cyphr_net::Asserted) -> Vec<String> {
     judged
         .proofs
         .iter()
-        .map(|((pr, _), _)| pr.clone())
+        .map(|proof| proof.asserted().pr.to_string())
         .collect()
 }
 
@@ -78,7 +78,7 @@ async fn a_revoked_peer_key_signs_nothing_whatever_its_date() {
 
     held.verify_tip(&tip_dated(&k1, T0 + 50), &about)
         .expect("control: before any revoke is held the statement verifies");
-    held.observe_naked_revoke(&naked_revoke(&k1, T0 + 10))
+    held.observe_naked_revoke(&serde_json::to_vec(&naked_revoke(&k1, T0 + 10)).expect("json"))
         .expect("a self-signed revoke");
 
     for dated in [1, T0 + 50, CUTOFF - 1, CUTOFF, CUTOFF + 500] {
@@ -126,8 +126,8 @@ async fn rig() -> Rig {
     }
 }
 
-fn proof(by: &Kp, naming: &str, now: i64) -> serde_json::Value {
-    sign_as(
+fn proof(by: &Kp, naming: &str, now: i64) -> Box<serde_json::value::RawValue> {
+    let signed = sign_as(
         by,
         json!({
             "alg": by.alg.as_str(),
@@ -136,7 +136,8 @@ fn proof(by: &Kp, naming: &str, now: i64) -> serde_json::Value {
             "tmb": by.tmb.to_b64(),
             "typ": "cyphr.me/cyphr/resync/create",
         }),
-    )
+    );
+    serde_json::value::to_raw_value(&signed).expect("a raw proof")
 }
 
 /// Claim: a proof by a key the record already holds a revoke of is refused

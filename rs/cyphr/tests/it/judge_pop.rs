@@ -5,20 +5,27 @@
 //! `(root, signer)`: judging drops only what could never have spoken.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::fork::{Held, Judged, SignerAt, assessment, judge_pop};
+use cyphr::fork::{Asserted, Held, Judged, SignerAt, Via, assessment, judge_pop};
+use cyphr::state::TaggedDigest;
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use test_fixtures::fork::{digest, tmb};
 use test_fixtures::kit::Kp;
 
 const SIGNERS: usize = 3;
 /// The signer that is no key of the principal at any root.
 const OUTSIDER: usize = 2;
 
+/// The Principal Root of commit `n`: a labelled digest, as a proof names.
+fn root(n: usize) -> String {
+    digest(&format!("p{n}")).to_string()
+}
+
 fn signers() -> Vec<Kp> {
     (0..SIGNERS).map(|_| Kp::generate()).collect()
 }
 
-fn pop(by: &Kp, id: &str, now: i64, sig_of: i64) -> Value {
+fn pop(by: &Kp, id: &str, now: i64, sig_of: i64) -> Vec<u8> {
     let pay = |now: i64| {
         serde_json::to_vec(&json!({
             "alg": by.alg, "id": id, "now": now,
@@ -27,10 +34,11 @@ fn pop(by: &Kp, id: &str, now: i64, sig_of: i64) -> Value {
         .expect("pay")
     };
     let (sig, _) = coz::sign_json(&pay(sig_of), &by.alg, by.prv(), &by.pubb).expect("sign");
-    json!({
+    serde_json::to_vec(&json!({
         "pay": serde_json::from_slice::<Value>(&pay(now)).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
-    })
+    }))
+    .expect("proof")
 }
 
 /// A fork tree of commits `c0..`, each introducing a random subset of the
@@ -47,26 +55,26 @@ fn held(parents: &[usize], introduces: &[u8], signers: &[Kp]) -> Vec<Held> {
 }
 
 fn commit(i: usize, sequence: u64, parent: Option<usize>, bits: u8, signers: &[Kp]) -> Held {
-    Held {
+    test_fixtures::fork::held(
         sequence,
-        id: format!("c{i}"),
-        pre: parent.map(|p| format!("p{p}")),
-        pr: format!("p{i}"),
-        signed: vec![format!("k{i}")],
-        introduced: (0..SIGNERS)
+        &format!("c{i}"),
+        parent.map(|p| format!("p{p}")).as_deref(),
+        &format!("p{i}"),
+        vec![tmb(&format!("k{i}"))],
+        (0..SIGNERS)
             .filter(|s| bits & (1 << s) != 0)
-            .map(|s| signers[s].key().tmb().to_b64())
+            .map(|s| signers[s].key().tmb().clone())
             .collect(),
-        via_embedded: false,
-    }
+        Via::Direct,
+    )
 }
 
 fn key_at<'a>(
     held: &'a [Held],
     signers: &'a [Kp],
-) -> impl Fn(&str, &coz::Thumbprint) -> SignerAt + 'a {
-    move |root, tmb| {
-        if !held.iter().any(|h| h.pr == root) {
+) -> impl Fn(&TaggedDigest, &coz::Thumbprint) -> SignerAt + 'a {
+    move |at, tmb| {
+        if !held.iter().any(|h| h.pr() == at) {
             return SignerAt::NotHeld;
         }
         match signers.iter().position(|k| k.key().tmb() == tmb) {
@@ -79,14 +87,9 @@ fn key_at<'a>(
 /// `(root index, signer, forged)`: a root past the tree names nothing held.
 type Offer = (usize, usize, bool);
 
-fn offered(o: Offer, signers: &[Kp]) -> Value {
-    let (root, by, forged) = o;
-    pop(
-        &signers[by],
-        &format!("p{root}"),
-        1,
-        if forged { 2 } else { 1 },
-    )
+fn offered(o: Offer, signers: &[Kp]) -> Vec<u8> {
+    let (at, by, forged) = o;
+    pop(&signers[by], &root(at), 1, if forged { 2 } else { 1 })
 }
 
 proptest! {
@@ -109,11 +112,14 @@ proptest! {
 
         let verdict = |sequence: &[Offer]| {
             let at = key_at(&held, &signers);
-            let judge = |o: Offer| judge_pop(&offered(o, &signers), &held, &at);
+            let judge = |o: Offer| {
+                let proof = cyphr::resync::parse_resync(&offered(o, &signers)).expect("a proof");
+                judge_pop(proof, &held, &at)
+            };
             let kept: Vec<_> = sequence
                 .iter()
                 .filter_map(|&o| match judge(o) {
-                    Judged::Speaks(asserted) => Some(asserted),
+                    Judged::Speaks(proof) => Some(proof.asserted()),
                     _ => None,
                 })
                 .collect();
@@ -125,7 +131,10 @@ proptest! {
         let genuine: Vec<_> = offers
             .iter()
             .filter(|&&(root, by, forged)| !forged && by != OUTSIDER && root < held.len())
-            .map(|&(root, by, _)| (format!("p{root}"), signers[by].key().tmb().to_b64()))
+            .map(|&(at, by, _)| Asserted {
+                pr: digest(&format!("p{at}")),
+                signer: signers[by].key().tmb().clone(),
+            })
             .collect();
         let oracle = assessment(&held, &genuine);
 

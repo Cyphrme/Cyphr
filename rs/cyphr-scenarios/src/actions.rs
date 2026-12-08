@@ -382,7 +382,7 @@ pub struct ScenarioStore {
     at: std::sync::Mutex<std::collections::HashMap<cyphr::PrincipalGenesis, cyphr_net::Pinned>>,
     deaths: std::sync::Mutex<std::collections::HashMap<String, cyphr::revoke::Cutoff>>,
     proofs: std::sync::Mutex<
-        std::collections::HashMap<cyphr::PrincipalGenesis, Vec<cyphr::resync::Resync>>,
+        std::collections::HashMap<cyphr::PrincipalGenesis, Vec<cyphr::fork::Asserted>>,
     >,
     forks: std::sync::Mutex<
         std::collections::HashMap<cyphr::PrincipalGenesis, std::collections::BTreeSet<Vec<u8>>>,
@@ -456,21 +456,20 @@ impl cyphr_net::VerifierStore for ScenarioStore {
     async fn accepted(
         &self,
         pg: &cyphr::PrincipalGenesis,
-    ) -> Result<Vec<cyphr::resync::Resync>, cyphr_net::PinError> {
+    ) -> Result<Vec<cyphr::fork::Asserted>, cyphr_net::PinError> {
         Ok(held(&self.proofs)?.get(pg).cloned().unwrap_or_default())
     }
 
     async fn accept(
         &self,
         pg: &cyphr::PrincipalGenesis,
-        proof: &cyphr::resync::Resync,
-        _envelope: &[u8],
-        _key: &cyphr::Key,
+        proof: &cyphr::resync::VerifiedResync,
     ) -> Result<(), cyphr_net::PinError> {
         let mut proofs = held(&self.proofs)?;
         let kept = proofs.entry(pg.clone()).or_default();
-        if !kept.contains(proof) {
-            kept.push(proof.clone());
+        let asserted = proof.asserted();
+        if !kept.contains(&asserted) {
+            kept.push(asserted);
         }
         Ok(())
     }

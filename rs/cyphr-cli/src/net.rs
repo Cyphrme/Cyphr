@@ -359,11 +359,19 @@ impl Peer {
     pub async fn post_resync(
         &self,
         principal: &PrincipalGenesis,
-        coz: &Value,
+        coz: &[u8],
         line: &[WireBundle],
     ) -> Result<Value, PeerError> {
-        let body = serde_json::json!({"principal_id": principal, "coz": coz, "line": line});
-        let bytes = serde_json::to_vec(&body).map_err(|e| self.malformed(e.to_string()))?;
+        // The coz goes out as the bytes it was signed in, never parsed and
+        // written back.
+        let coz: &serde_json::value::RawValue = serde_json::from_slice(coz)
+            .map_err(|e| self.malformed(format!("the resync proof is not JSON: {e}")))?;
+        let body = serde_json::json!({"principal_id": principal, "line": line});
+        let mut bytes = serde_json::to_vec(&body).map_err(|e| self.malformed(e.to_string()))?;
+        bytes.pop();
+        bytes.extend_from_slice(b",\"coz\":");
+        bytes.extend_from_slice(coz.get().as_bytes());
+        bytes.push(b'}');
         let answer = self.send(&Request::post("/resync", bytes)).await?;
         let doc: Value =
             serde_json::from_slice(&answer).map_err(|e| self.malformed(e.to_string()))?;

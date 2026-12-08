@@ -55,6 +55,17 @@ pub(super) struct Signed {
 }
 
 impl Signed {
+    /// The wire coz `{"pay": ..., "sig": "..."}` as bytes, the pay exactly as
+    /// it was signed.
+    pub(super) fn wire_bytes(&self) -> Vec<u8> {
+        let mut out = b"{\"pay\":".to_vec();
+        out.extend_from_slice(&self.pay_bytes);
+        out.extend_from_slice(b",\"sig\":\"");
+        out.extend_from_slice(Base64UrlUnpadded::encode_string(&self.sig).as_bytes());
+        out.extend_from_slice(b"\"}");
+        out
+    }
+
     /// The wire coz `{pay, sig}`.
     pub(super) fn wire(&self) -> Value {
         json!({"pay": self.pay, "sig": Base64UrlUnpadded::encode_string(&self.sig)})

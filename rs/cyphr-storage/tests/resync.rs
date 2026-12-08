@@ -482,3 +482,60 @@ async fn a_pop_from_a_never_held_key_is_refused_before_any_line_work() {
     );
     assert_eq!(rig.blobs(&e).await, base, "nothing is stored");
 }
+
+/// SPEC 15.8: an action held for a key that only the abandoned branch
+/// added stops counting once the other branch is promoted, and a rebuild
+/// agrees. Catches a held action that outlives its signer's removal from
+/// the key timeline the promotion makes the chain.
+#[tokio::test]
+async fn an_action_signed_by_a_key_of_the_abandoned_branch_stops_counting() {
+    let rig = Rig::new(3).await;
+    let x = Kp::generate();
+    let mut a = rig.states[2].fork().await.expect("fork");
+    create_key(&mut a, &rig.golden, &x, NOW + 100).await;
+    let a1 = a.fork().await.expect("fork");
+    create_key(&mut a, &rig.golden, &Kp::generate(), NOW + 101).await;
+    let a2 = a.fork().await.expect("fork");
+    let b = rig.line(2, 2, NOW + 200).await;
+
+    let e = rig.fed(2).await;
+    for s in [&a1, &a2] {
+        rig.submit(&e, &last(s)).await.expect("the chain extends");
+    }
+    let pay = serde_json::json!({
+        "alg": x.alg, "now": NOW + 150, "tmb": x.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
+    });
+    let (sig, _) = x.sign_bytes(&serde_json::to_vec(&pay).expect("pay"));
+    let blob = serde_json::to_vec(&serde_json::json!({
+        "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig),
+    }))
+    .expect("blob");
+    rig.submit(&e, &WireBundle::actions(vec![blob]))
+        .await
+        .expect("the action is held");
+    let counted = async || {
+        let genesis = rig.genesis.clone();
+        e.load_principal(&rig.id, genesis)
+            .await
+            .expect("load")
+            .action_count()
+    };
+    assert_eq!(counted().await, 1, "premise: its signer is on the chain");
+
+    for s in &b {
+        let _ = rig.submit(&e, &last(s)).await;
+    }
+    assert!(rig.verdict(&e).await.0, "premise: both extended is Error");
+    rig.submit_resync(&e, &pop(&rig.golden, &b[1], NOW + 900), &[])
+        .await
+        .expect("the proof promotes the other branch");
+    assert_eq!(rig.tip_id(&e).await, commit_id(&b[1]), "premise: promoted");
+
+    assert_eq!(
+        counted().await,
+        0,
+        "the abandoned branch's key is no signer"
+    );
+    e.rebuild_index_from_scratch().await.expect("rebuild");
+    assert_eq!(counted().await, 0, "a rebuild agrees");
+}

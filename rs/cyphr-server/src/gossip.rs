@@ -622,7 +622,7 @@ pub(crate) async fn fresh_resyncs<C: Connector>(
     peer: &str,
     connector: &C,
     principal_id: &PrincipalGenesis,
-) -> Vec<serde_json::Value> {
+) -> Vec<Box<serde_json::value::RawValue>> {
     let served = match fetch_resyncs(connector, principal_id).await {
         Ok(served) => served,
         Err(err) => {
@@ -632,19 +632,23 @@ pub(crate) async fn fresh_resyncs<C: Connector>(
     };
     // A proof is identified by its root and signer: another signer's proof
     // on a held root is a new proof.
-    let held: BTreeSet<(String, String)> = state
+    let held: BTreeSet<cyphr::fork::Asserted> = state
         .engine
         .resyncs(principal_id)
         .await
         .unwrap_or_default()
         .iter()
-        .map(|held| (held.resync.id.clone(), held.resync.tmb.to_b64()))
+        .map(cyphr::resync::VerifiedResync::asserted)
         .collect();
     served
         .into_iter()
         .filter(|coz| {
-            cyphr::resync::parse_resync(coz)
-                .is_ok_and(|proof| !held.contains(&(proof.id, proof.tmb.to_b64())))
+            cyphr::resync::parse_resync(coz.get().as_bytes()).is_ok_and(|proof| {
+                !held.contains(&cyphr::fork::Asserted {
+                    pr: proof.id().clone(),
+                    signer: proof.tmb().clone(),
+                })
+            })
         })
         .collect()
 }
@@ -658,7 +662,10 @@ async fn peer_resync_offer(
     state: &AppState,
     peer: &PinnedPeer<'_, HttpConnector>,
     principal_id: &PrincipalGenesis,
-) -> Option<(Vec<serde_json::Value>, Vec<cyphr::replay::CommitBundle>)> {
+) -> Option<(
+    Vec<Box<serde_json::value::RawValue>>,
+    Vec<cyphr::replay::CommitBundle>,
+)> {
     let pops = fresh_resyncs(state, &peer.peer.url, peer.connector, principal_id).await;
     if pops.is_empty() {
         return None;
@@ -696,12 +703,7 @@ fn refused(principal_id: &PrincipalGenesis, err: &cyphr_storage::engine::EngineE
 /// through this.
 pub(crate) async fn record_revokes(state: &AppState, revoked: &[cyphr_net::RevokedKey]) {
     for revoked in revoked {
-        let recorded = match serde_json::to_vec(&revoked.envelope) {
-            Ok(envelope) => crate::revoke::record_revoke(state, &revoked.tmb, &envelope).await,
-            Err(e) => Err(crate::error::AppError::internal(format!(
-                "the revoke is not serializable: {e}"
-            ))),
-        };
+        let recorded = crate::revoke::record_revoke(state, &revoked.tmb, &revoked.envelope).await;
         if let Err(err) = recorded {
             warn!(tmb = %revoked.tmb.to_b64(), %err, "naked revoke not recorded");
         }

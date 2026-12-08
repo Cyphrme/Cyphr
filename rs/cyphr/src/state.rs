@@ -399,6 +399,21 @@ impl std::str::FromStr for TaggedDigest {
     }
 }
 
+/// Digests order by their canonical string form (`ALG:digest`), the order a
+/// holder sorts ids in everywhere they are listed, so a typed id and its
+/// spelling break a tie the same way.
+impl Ord for TaggedDigest {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.to_string().cmp(&other.to_string())
+    }
+}
+
+impl PartialOrd for TaggedDigest {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 impl std::fmt::Display for TaggedDigest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use coz::base64ct::{Base64UrlUnpadded, Encoding};

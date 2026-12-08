@@ -34,7 +34,11 @@ async fn a_store_fault_on_a_revoke_only_file_is_an_error_and_the_key_is_refused(
         "control: live before"
     );
 
-    let mut bundle = ExchangeBundle::export(&record, &[], vec![naked_revoke(&g, T0 + 10)]);
+    let mut bundle = ExchangeBundle::export(
+        &record,
+        &[],
+        vec![serde_json::value::to_raw_value(&naked_revoke(&g, T0 + 10)).expect("raw")],
+    );
     bundle.chains.clear();
     let store = MemPins::default();
     store.fail_record(true);

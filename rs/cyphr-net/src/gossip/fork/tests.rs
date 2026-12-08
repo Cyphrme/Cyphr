@@ -6,13 +6,14 @@
 //! holds a key the standing chain added at the fork, which must not count.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::fork::Held as HeldCommit;
+use cyphr::fork::{Held as HeldCommit, Via};
 use cyphr::replay::CommitWire;
 use cyphr::signer::SoftwareSigner;
 use cyphr::{Key, Principal, Tip, TipSource, Tracking};
 use serde_json::json;
+use test_fixtures::fork::digest;
 
-use super::{held_commit, rival_commit};
+use super::rival_commit;
 
 const T: i64 = 1_700_000_000;
 
@@ -113,14 +114,29 @@ async fn third(by: &Kp, new: &Kp, rig: &(Kp, Kp, Kp)) -> CommitWire {
     CommitWire::of_commit(a.commits().last().expect("a commit")).expect("a commit bundle")
 }
 
-fn line_commit(sequence: usize, id: &str, pre: &str, bundle: &CommitWire) -> HeldCommit {
-    held_commit(
+/// The spelling of the digest a label stands for.
+fn d(label: &str) -> String {
+    digest(label).to_string()
+}
+
+/// The first commit of a rival line: `id` over `pre`, its PR `{id}-pr`.
+fn line_commit(
+    sequence: usize,
+    id: &str,
+    pre: &str,
+    bundle: &CommitWire,
+    state: &cyphr::PrincipalState,
+) -> HeldCommit {
+    rival_commit(
         sequence,
-        id.to_owned(),
-        Some(pre.to_owned()),
-        format!("{id}-pr"),
+        d(id),
+        Some(d(pre)),
+        d(&format!("{id}-pr")),
         bundle,
+        state,
+        &[],
     )
+    .expect("a commit")
 }
 
 /// The standing chain's state: `base`, then `alice` adds `carol` directly
@@ -155,27 +171,34 @@ async fn a_key_the_standing_chain_adds_at_the_fork_is_not_direct_on_the_rival() 
     let bundle = third(carol, &x, &rig).await;
     let r1 = rival_commit(
         2,
-        "r1".into(),
-        Some("pr1".into()),
-        "r1-pr".into(),
+        d("r1"),
+        Some(d("pr1")),
+        d("r1-pr"),
         &bundle,
         a.state(),
         &[],
+    )
+    .expect("a commit");
+    assert_eq!(
+        r1.authorship().via(),
+        Via::Embedded,
+        "carol signs through B on the rival line"
     );
-    assert!(r1.via_embedded, "carol signs through B on the rival line");
 
     let direct = third(alice, &x, &rig).await;
     let control = rival_commit(
         2,
-        "c1".into(),
-        Some("pr1".into()),
-        "c1-pr".into(),
+        d("c1"),
+        Some(d("pr1")),
+        d("c1-pr"),
         &direct,
         a.state(),
         &[],
-    );
-    assert!(
-        !control.via_embedded,
+    )
+    .expect("a commit");
+    assert_eq!(
+        control.authorship().via(),
+        Via::Direct,
         "control: alice is a key of the fork point"
     );
 }
@@ -193,20 +216,22 @@ async fn a_deeper_rival_commit_reads_keys_at_the_fork_not_at_itself() {
     let (a, rig) = standing().await;
     let (alice, _, carol) = (&rig.0, &rig.1, &rig.2);
     let (x, z) = (kp(), kp());
-    let first = line_commit(2, "r1", "pr1", &third(alice, &x, &rig).await);
+    let first = line_commit(2, "r1", "pr1", &third(alice, &x, &rig).await, a.state());
     let deeper = third(carol, &z, &rig).await;
     let line = [first];
     let r2 = rival_commit(
         3,
-        "r2".into(),
-        Some("r1-pr".into()),
-        "r2-pr".into(),
+        d("r2"),
+        Some(d("r1-pr")),
+        d("r2-pr"),
         &deeper,
         a.state(),
         &line,
-    );
-    assert!(
-        r2.via_embedded,
+    )
+    .expect("a commit");
+    assert_eq!(
+        r2.authorship().via(),
+        Via::Embedded,
         "carol is no key of the pre-state at the fork"
     );
 }
@@ -222,17 +247,22 @@ async fn a_key_the_rival_line_introduced_is_direct_after_it() {
     let (a, rig) = standing().await;
     let (alice, _, carol) = (&rig.0, &rig.1, &rig.2);
     let z = kp();
-    let first = line_commit(2, "r1", "pr1", &third(alice, carol, &rig).await);
+    let first = line_commit(2, "r1", "pr1", &third(alice, carol, &rig).await, a.state());
     let deeper = third(carol, &z, &rig).await;
     let line = [first];
     let r2 = rival_commit(
         3,
-        "r2".into(),
-        Some("r1-pr".into()),
-        "r2-pr".into(),
+        d("r2"),
+        Some(d("r1-pr")),
+        d("r2-pr"),
         &deeper,
         a.state(),
         &line,
+    )
+    .expect("a commit");
+    assert_eq!(
+        r2.authorship().via(),
+        Via::Direct,
+        "the line itself made carol a key of A"
     );
-    assert!(!r2.via_embedded, "the line itself made carol a key of A");
 }

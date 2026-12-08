@@ -405,7 +405,9 @@ pub fn resync(
             .iter()
             .map(|c| c.bundle.wire().clone())
             .collect();
-        let answer = peer.post_resync(identity, &proof.wire(), &line).await?;
+        let answer = peer
+            .post_resync(identity, &proof.wire_bytes(), &line)
+            .await?;
         Ok::<_, Error>((answer, line.len()))
     })??;
 
@@ -513,17 +515,14 @@ fn trust_peer_line(
     };
     let remote = block_on(replay_line(&genesis, &theirs))??;
     let (_, proof, _) = sign_resync(cli, keystore, &remote, None)?;
-    let wire = proof.wire();
-    let parsed = cyphr::resync::parse_resync(&wire)
+    let parsed = cyphr::resync::parse_resync(&proof.wire_bytes())
         .map_err(|e| Error::Signing(format!("the resync proof just signed is unreadable: {e}")))?;
-    let envelope = serde_json::to_vec(&wire)?;
     let fetched = theirs.len() - common;
     let receipt = block_on(async {
         let receipt = store
             .submit_resync(
                 identity,
                 &parsed,
-                &envelope,
                 &theirs[common..]
                     .iter()
                     .map(|c| c.decoded().clone())

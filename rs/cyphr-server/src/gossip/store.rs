@@ -9,9 +9,9 @@
 use std::sync::Arc;
 
 use coz::Thumbprint;
-use cyphr::resync::Resync;
+use cyphr::PrincipalGenesis;
+use cyphr::resync::VerifiedResync;
 use cyphr::revoke::Cutoff;
-use cyphr::{Key, PrincipalGenesis};
 use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
 use cyphr_storage::blob::BlobStore;
 use cyphr_storage::engine::{Advance, EngineError, HeldPosition, StorageEngine};
@@ -105,22 +105,16 @@ where
             .map_err(fault)
     }
 
-    async fn accepted(&self, pg: &PrincipalGenesis) -> Result<Vec<Resync>, PinError> {
-        let held = self.engine.resyncs(pg).await.map_err(fault)?;
-        Ok(held.into_iter().map(|h| h.resync).collect())
-    }
-
-    async fn accept(
+    async fn accepted(
         &self,
         pg: &PrincipalGenesis,
-        proof: &Resync,
-        envelope: &[u8],
-        key: &Key,
-    ) -> Result<(), PinError> {
-        self.engine
-            .record_resync(pg, proof, envelope, key)
-            .await
-            .map_err(fault)
+    ) -> Result<Vec<cyphr::fork::Asserted>, PinError> {
+        let held = self.engine.resyncs(pg).await.map_err(fault)?;
+        Ok(held.iter().map(VerifiedResync::asserted).collect())
+    }
+
+    async fn accept(&self, pg: &PrincipalGenesis, proof: &VerifiedResync) -> Result<(), PinError> {
+        self.engine.record_resync(pg, proof).await.map_err(fault)
     }
 
     async fn forks(&self, pg: &PrincipalGenesis) -> Result<Vec<Vec<u8>>, PinError> {

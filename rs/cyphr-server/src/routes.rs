@@ -53,7 +53,7 @@ pub struct RevokedQuery {
 pub struct RevokedResponse {
     /// The self-signed revoke envelope (`{pay, sig, keys}`) of each asked
     /// key this server holds one for; keys it holds none for are absent.
-    pub revoked: Vec<serde_json::Value>,
+    pub revoked: Vec<Box<serde_json::value::RawValue>>,
 }
 
 /// Request body for `POST /resync` (SPEC 15.8 item 2): a resync proof of
@@ -65,7 +65,7 @@ pub struct ResyncRequest {
     pub principal_id: PrincipalGenesis,
     /// The `resync/create` coz, `{pay, sig}`: `pay.id` is the asserted
     /// tip's Principal Root, signed by a key active at that tip.
-    pub coz: serde_json::Value,
+    pub coz: Box<serde_json::value::RawValue>,
     /// The commits from a held commit up to the asserted tip, each in the
     /// wire form of a push bundle. Optional: a tip the server holds needs
     /// none. A line is verified as pushed commits are.
@@ -98,7 +98,7 @@ pub struct ResyncQuery {
 pub struct ResyncsResponse {
     /// The resync proof (`{pay, sig}`) held for each asserted tip of the
     /// principal.
-    pub resyncs: Vec<serde_json::Value>,
+    pub resyncs: Vec<Box<serde_json::value::RawValue>>,
 }
 
 /// Most keys one `GET /revoked` may name.
@@ -790,7 +790,7 @@ pub async fn evidence(
 /// A naked revoke mutates no chain, so a verifier that replays commits can
 /// never learn of one from `/patch`; it asks here, for the keys its own
 /// record holds. Each answer is the stored self-signed envelope, which the
-/// reader re-verifies (`cyphr_net::verify_naked_revoke`): the peer is a
+/// reader re-verifies (`cyphr_net::parse_naked_revoke`): the peer is a
 /// mirror of the revoke, not its authority.
 #[tracing::instrument(skip(state))]
 pub async fn revoked(
@@ -818,7 +818,7 @@ pub async fn revoked(
             .map_err(AppError::engine)?
         {
             revoked.push(
-                serde_json::from_slice(&held.envelope)
+                serde_json::from_slice(held.revoke.evidence())
                     .map_err(|_| AppError::internal("a held revoke is not JSON"))?,
             );
         }
@@ -841,10 +841,8 @@ pub async fn resync(
     State(state): State<Arc<AppState>>,
     AppJson(request): AppJson<ResyncRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    let proof = cyphr::resync::parse_resync(&request.coz)
+    let proof = cyphr::resync::parse_resync(request.coz.get().as_bytes())
         .map_err(|e| AppError::bad_request(e.to_string()))?;
-    let envelope = serde_json::to_vec(&request.coz)
-        .map_err(|_| AppError::internal("resync proof does not serialize"))?;
     // The edge decodes the line once, each bundle as a commit.
     let line = request
         .line
@@ -853,14 +851,14 @@ pub async fn resync(
         .collect::<Result<Vec<_>, _>>()?;
     let receipt = state
         .engine
-        .submit_resync(&request.principal_id, &proof, &envelope, &line)
+        .submit_resync(&request.principal_id, &proof, &line)
         .await
         .map_err(AppError::engine)?;
     Ok((
         StatusCode::OK,
         Json(Envelope::unsigned(ResyncResponse {
             principal_id: receipt.principal_id,
-            id: receipt.id,
+            id: receipt.id.to_string(),
             stored: receipt.stored,
             promoted: receipt.promoted,
         })),
@@ -870,7 +868,7 @@ pub async fn resync(
 /// `GET /resync?pg=<principal>` -- the resync proofs this peer holds for
 /// the principal, one per asserted tip, as the `{pay, sig}` coz each
 /// arrived in. A reader re-verifies each against the branch it holds
-/// (`cyphr::resync::verify_resync`): the peer is a mirror of the proof,
+/// (`cyphr::resync::ParsedResync::verify`): the peer is a mirror of the proof,
 /// not its authority.
 #[tracing::instrument(skip(state))]
 pub async fn resyncs(
@@ -885,7 +883,7 @@ pub async fn resyncs(
         .map_err(AppError::engine)?
     {
         resyncs.push(
-            serde_json::from_slice(&held.envelope)
+            serde_json::from_slice(&held.evidence())
                 .map_err(|_| AppError::internal("a held resync proof is not JSON"))?,
         );
     }
@@ -1387,15 +1385,15 @@ async fn push_response(
 #[tracing::instrument(skip(state, envelope))]
 pub async fn revoke(
     State(state): State<Arc<AppState>>,
-    AppJson(envelope): AppJson<serde_json::Value>,
+    AppJson(envelope): AppJson<Box<serde_json::value::RawValue>>,
 ) -> Result<impl IntoResponse, AppError> {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    let verified = crate::revoke::interpret(&envelope).await?;
+    let verified = crate::revoke::interpret(envelope.get().as_bytes())?;
 
-    crate::revoke::record_revoke(&state, &verified.revoked_tmb, &verified.envelope).await?;
+    crate::revoke::record_revoke(&state, verified.tmb(), verified.evidence()).await?;
 
     let payload = RevokeResponse {
-        revoked_tmb: Base64UrlUnpadded::encode_string(verified.revoked_tmb.as_bytes()),
+        revoked_tmb: Base64UrlUnpadded::encode_string(verified.tmb().as_bytes()),
         recorded: true,
     };
     Ok((StatusCode::OK, Json(Envelope::unsigned(payload))))

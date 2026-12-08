@@ -12,8 +12,21 @@ mod gossip;
 
 use common::*;
 use cyphr::Tracking;
-use cyphr::fork::{Consensus, Held, assessment};
+use cyphr::fork::{Authorship, Consensus, Held, Via, assessment};
 use embedded::*;
+use test_fixtures::fork::digest;
+
+/// A rival of `over`'s commit at `position`, signed directly by `by`.
+fn rival_of(position: u64, over: &Held, by: &Kp) -> Held {
+    Held::new(
+        position,
+        digest("rival"),
+        over.parent().clone(),
+        digest("rival-pr"),
+        Authorship::from_parts(vec![by.tmb.clone()], vec![], Via::Direct).expect("a signer"),
+    )
+    .expect("a commit")
+}
 
 /// The record's commits for A, then a rival to A's embedding commit that
 /// nothing extends, read through the fork rule.
@@ -38,16 +51,8 @@ async fn verdict_with(extender_is_carol: bool) -> (bool, Consensus) {
     let (record, ..) = pull_a_located(&peers, &a_pg, &alice).await;
     let mut held = record.commits_from(0);
     assert_eq!(held.len(), 3, "genesis, the embedding, the extension");
-    let via = held[2].via_embedded;
-    let rival = Held {
-        sequence: 1,
-        id: "rival".to_owned(),
-        pre: held[1].pre.clone(),
-        pr: "rival-pr".to_owned(),
-        signed: vec![alice.tmb.to_b64()],
-        introduced: Vec::new(),
-        via_embedded: false,
-    };
+    let via = held[2].authorship().via() == cyphr::fork::Via::Embedded;
+    let rival = rival_of(1, &held[1], &alice);
     held.push(rival);
     (via, assessment(&held, &[]).consensus)
 }
@@ -97,16 +102,8 @@ async fn late_direct_verdict() -> (bool, Consensus) {
     let (record, ..) = pull_a_located(&peers, &a_pg, &alice).await;
     let mut held = record.commits_from(0);
     assert_eq!(held.len(), 5, "genesis, embedding, three commits");
-    let via = held[3].via_embedded;
-    let rival = Held {
-        sequence: 2,
-        id: "rival".to_owned(),
-        pre: held[2].pre.clone(),
-        pr: "rival-pr".to_owned(),
-        signed: vec![alice.tmb.to_b64()],
-        introduced: Vec::new(),
-        via_embedded: false,
-    };
+    let via = held[3].authorship().via() == cyphr::fork::Via::Embedded;
+    let rival = rival_of(2, &held[2], &alice);
     held.push(rival);
     (via, assessment(&held, &[]).consensus)
 }

@@ -3,9 +3,10 @@
 
 use cyphr::Principal;
 use cyphr::eml::MemoryStorage;
-use cyphr::fork::Held as HeldCommit;
+use cyphr::fork::{Authorship, Held as HeldCommit, Parent};
 use cyphr::proof::Root;
 use cyphr::replay::CommitWire;
+use cyphr::state::TaggedDigest;
 use serde_json::Value;
 
 use super::heads::*;
@@ -124,10 +125,9 @@ pub(super) fn rivals_with_their_extensions(report: &PullReport) -> Vec<Vec<Commi
         Some(bundle.decoded().commit_id(alg)?.to_string())
     };
     let held_of = |bundle: &CommitWire| -> Option<&HeldCommit> {
-        report
-            .branches
-            .iter()
-            .find(|h| id_of(bundle, &h.id).as_deref() == Some(h.id.as_str()))
+        report.branches.iter().find(|h| {
+            id_of(bundle, &h.id().to_string()).as_deref() == Some(h.id().to_string().as_str())
+        })
     };
     let mut pending: Vec<&CommitWire> = report.extensions.iter().collect();
     // Place `bundle`, then each pending extension of it, then theirs.
@@ -161,39 +161,12 @@ pub(super) fn rivals_with_their_extensions(report: &PullReport) -> Vec<Vec<Commi
     groups
 }
 
-/// A verified commit as the protocol's fork rule reads it. The signers are
-/// those of the bundle's cozies, in bundle order. `via_embedded` is left
-/// unset: it is read against the state the commit was judged against, which
-/// the caller knows ([`rival_commit`], `Record::commits_from`).
-pub(super) fn held_commit(
-    sequence: usize,
-    id: String,
-    pre: Option<String>,
-    pr: String,
-    bundle: &CommitWire,
-) -> HeldCommit {
-    HeldCommit {
-        sequence: sequence as u64,
-        id,
-        pre,
-        pr,
-        signed: bundle
-            .decoded()
-            .cozies()
-            .map(|c| c.header().tmb.to_b64())
-            .collect(),
-        introduced: bundle
-            .decoded()
-            .introduced_keys()
-            .map(|k| k.tmb().to_b64())
-            .collect(),
-        via_embedded: false,
-    }
-}
-
-/// [`held_commit`] for a commit of a rival line: its pre-state holds the
-/// chain's keys up to the fork, and the keys the line's earlier commits in
-/// `line` introduced.
+/// A commit of a rival line as the protocol's fork rule reads it: its
+/// signers are those of the bundle's cozies, in bundle order, and its
+/// pre-state holds the chain's keys up to the fork and the keys the line's
+/// earlier commits in `line` introduced. `None` when a digest is no
+/// labelled digest or the bundle is no commit: such a commit is nothing to
+/// the fork rule.
 pub(super) fn rival_commit(
     sequence: usize,
     id: String,
@@ -202,21 +175,39 @@ pub(super) fn rival_commit(
     bundle: &CommitWire,
     state: &cyphr::PrincipalState,
     line: &[HeldCommit],
-) -> HeldCommit {
-    let mut held = held_commit(sequence, id, pre, pr, bundle);
+) -> Option<HeldCommit> {
+    let position = sequence as u64;
+    let id: TaggedDigest = id.parse().ok()?;
+    let parent = match pre {
+        Some(pre) => Parent::After(pre.parse().ok()?),
+        None => Parent::Genesis,
+    };
+    let pr: TaggedDigest = pr.parse().ok()?;
+    // The commit is placed on its line before `via` is read, which needs the
+    // keys the line below it introduced.
+    let placed = HeldCommit::new(
+        position,
+        id.clone(),
+        parent.clone(),
+        pr.clone(),
+        Authorship::of_bundle(bundle.decoded(), state, |_| true).ok()?,
+    )
+    .ok()?;
     let mut below: Vec<&HeldCommit> = Vec::new();
-    let mut at = &held;
+    let mut at = &placed;
     while let Some(parent) = cyphr::fork::parent_of(line, at) {
         below.push(parent);
         at = parent;
     }
-    let fork = below.last().map_or(held.sequence, |b| b.sequence);
+    let fork = below.last().map_or(position, |b| b.position());
     let direct = |tmb: &coz::Thumbprint| {
         cyphr::fork::key_before(state, fork, tmb)
-            || below.iter().any(|b| b.introduced.contains(&tmb.to_b64()))
+            || below
+                .iter()
+                .any(|b| b.authorship().introduced().contains(tmb))
     };
-    held.via_embedded = cyphr::replay::via_embedded(state, bundle.decoded(), direct);
-    held
+    let authorship = Authorship::of_bundle(bundle.decoded(), state, direct).ok()?;
+    HeldCommit::new(position, id, parent, pr, authorship).ok()
 }
 
 /// Where the peer's log leaves the record's, by extension proofs, and the
@@ -280,7 +271,11 @@ pub(super) async fn locate_fork<C: Connector>(
     }
     let height = low;
 
-    let pre = held.commits_from(height).first()?.pre.clone();
+    let pre = held
+        .commits_from(height)
+        .first()?
+        .pre()
+        .map(ToString::to_string);
     let mut target = format!(
         "/patch?pg={}",
         percent_encode_query_value(&record.id.to_string())
@@ -333,7 +328,7 @@ pub(super) async fn locate_fork<C: Connector>(
         &proof.1,
         record.principal()?.state(),
         branches,
-    );
+    )?;
     branches.push(rival);
     Some(ForkFinding {
         height,
@@ -411,8 +406,8 @@ pub(super) async fn evidence<C: Connector>(
     let set = verify_fork_items(&items, &record.id, &base, &prefix, &chain_ids).await;
     for (proof, rival) in set.forks {
         let height = usize::try_from(proof.height).unwrap_or(usize::MAX);
-        if let Some((id, pr)) = proof.rival(&chain_ids) {
-            let commit = rival_commit(
+        if let Some((id, pr)) = proof.rival(&chain_ids)
+            && let Some(commit) = rival_commit(
                 height,
                 id,
                 proof.pre.clone(),
@@ -420,7 +415,8 @@ pub(super) async fn evidence<C: Connector>(
                 &rival,
                 held.principal.state(),
                 sink.branches,
-            );
+            )
+        {
             sink.branches.push(commit);
         }
         forks.push(ForkFinding {
@@ -435,7 +431,7 @@ pub(super) async fn evidence<C: Connector>(
     extensions.sort_by_key(|e| e.height);
     for e in extensions {
         let height = usize::try_from(e.height).unwrap_or(usize::MAX);
-        let commit = rival_commit(
+        if let Some(commit) = rival_commit(
             height,
             e.id,
             Some(e.pre),
@@ -443,8 +439,9 @@ pub(super) async fn evidence<C: Connector>(
             &e.bundle,
             held.principal.state(),
             sink.branches,
-        );
-        sink.branches.push(commit);
+        ) {
+            sink.branches.push(commit);
+        }
         sink.extensions.push(e.bundle);
     }
     outcome.rejected_evidence.extend(set.rejected);
@@ -463,10 +460,9 @@ pub(crate) fn fork_items(
         Some(bundle.decoded().commit_id(alg)?.to_string())
     };
     let held_of = |bundle: &CommitWire| -> Option<&HeldCommit> {
-        report
-            .branches
-            .iter()
-            .find(|h| id_of(bundle, &h.id).as_deref() == Some(h.id.as_str()))
+        report.branches.iter().find(|h| {
+            id_of(bundle, &h.id().to_string()).as_deref() == Some(h.id().to_string().as_str())
+        })
     };
     let item = |height: usize, pre: &Option<String>, a: &CommitWire, b: &CommitWire| {
         serde_json::to_vec(&serde_json::json!({
@@ -485,7 +481,7 @@ pub(crate) fn fork_items(
             continue;
         };
         if let Some(bytes) = item(fork.height, &fork.pre, ours, &fork.rival) {
-            items.push((held.id.clone(), bytes));
+            items.push((held.id().to_string(), bytes));
         }
     }
     // `later` is the commits a forked peer's chain holds past its rival
@@ -495,12 +491,14 @@ pub(crate) fn fork_items(
         let Some(held) = held_of(bundle) else {
             continue;
         };
-        if items.iter().any(|(id, _)| *id == held.id) {
+        let id = held.id().to_string();
+        if items.iter().any(|(held_id, _)| *held_id == id) {
             continue;
         }
-        let height = usize::try_from(held.sequence).unwrap_or(usize::MAX);
-        if let Some(bytes) = item(height, &held.pre, bundle, bundle) {
-            items.push((held.id.clone(), bytes));
+        let height = usize::try_from(held.position()).unwrap_or(usize::MAX);
+        let pre = held.pre().map(ToString::to_string);
+        if let Some(bytes) = item(height, &pre, bundle, bundle) {
+            items.push((id, bytes));
         }
     }
     items
@@ -555,7 +553,7 @@ pub(crate) async fn reload(record: &Record, stored: &[Vec<u8>]) -> Kept {
             kept.refused += 1;
             continue;
         };
-        let commit = rival_commit(
+        let Some(commit) = rival_commit(
             height,
             id.clone(),
             proof.pre.clone(),
@@ -563,7 +561,10 @@ pub(crate) async fn reload(record: &Record, stored: &[Vec<u8>]) -> Kept {
             &rival,
             held.principal.state(),
             &kept.branches,
-        );
+        ) else {
+            kept.refused += 1;
+            continue;
+        };
         kept.branches.push(commit);
         kept.lines.push(BranchLine {
             height,
@@ -573,7 +574,7 @@ pub(crate) async fn reload(record: &Record, stored: &[Vec<u8>]) -> Kept {
     }
     for e in set.extensions {
         let height = usize::try_from(e.height).unwrap_or(usize::MAX);
-        let commit = rival_commit(
+        let Some(commit) = rival_commit(
             height,
             e.id.clone(),
             Some(e.pre.clone()),
@@ -581,7 +582,10 @@ pub(crate) async fn reload(record: &Record, stored: &[Vec<u8>]) -> Kept {
             &e.bundle,
             held.principal.state(),
             &kept.branches,
-        );
+        ) else {
+            kept.refused += 1;
+            continue;
+        };
         kept.branches.push(commit);
         let Some(at) = ids.iter().position(|l| l.contains(&e.parent)) else {
             kept.refused += 1;

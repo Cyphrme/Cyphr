@@ -1,7 +1,7 @@
 //! The transport binding statement discloses its signer as `keys`, an
 //! array of exactly one key (SPEC 4.6.1: "the plural is always used";
 //! "`key` - Use `keys`"), the shape a naked revoke already has. The
-//! singular `key` is refused, as `verify_naked_revoke` refuses it.
+//! singular `key` is refused, as `parse_naked_revoke` refuses it.
 
 mod common;
 

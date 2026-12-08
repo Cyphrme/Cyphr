@@ -1,10 +1,13 @@
 //! The one validity rule for a naked revoke (SPEC 6.4): a `key/revoke` coz
 //! signed outside any commit, by the key it names.
 //!
-//! The check reads nothing but the envelope. It discloses the public key,
-//! requires that key to hash to the named `tmb` and to verify the coz's
-//! own signature, so a revoke signed by any other key is refused: a peer
-//! can serve a revoke but cannot forge one.
+//! The check reads nothing but the envelope, as received. It discloses the
+//! public key, requires that key to hash to the named `tmb` and to verify
+//! the coz's own signature, so a revoke signed by any other key is refused:
+//! a peer can serve a revoke but cannot forge one. Reading and verifying
+//! are two types: [`parse_naked_revoke`] reads the bytes into a
+//! [`ParsedRevoke`], and only [`ParsedRevoke::verify`] makes the
+//! [`VerifiedRevoke`] that can be stored or served on.
 //!
 //! A naked revoke is valid iff it is Coz-valid: a `key/revoke` typ, `rvk`
 //! an integer in `1..=2^53-1`, the payload within the Coz revoke size
@@ -13,8 +16,8 @@
 //! own receipt time (spec author on #203: "Coz valid revokes are always
 //! accepted", "honor it from the witness's own receipt time"). Every
 //! consumer -- the client's verifier, the server's `POST /revoke`,
-//! gossip ingest and the storage engine's record -- calls this function,
-//! so no path can accept what another refuses.
+//! gossip ingest and the storage engine's record -- calls this rule, so no
+//! path can accept what another refuses.
 
 use coz::Thumbprint;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
@@ -22,7 +25,7 @@ use serde_json::Value;
 
 use crate::error::Error;
 use crate::key::Key;
-use crate::parsed_coz::verify_signed;
+use crate::parsed_coz::{parse_pay, verify_signed};
 
 /// The instant a revoke takes a key out: the key is dead from here on
 /// (SPEC 6.4). The one place the comparison is made, so no consumer
@@ -61,15 +64,54 @@ impl Cutoff {
     }
 }
 
-/// A naked revoke whose self-signature verified.
+/// A naked revoke read from the bytes received, its signature not yet
+/// checked. Nothing stores or forwards one: only the [`VerifiedRevoke`] it
+/// verifies into.
+#[derive(Debug, Clone)]
+pub struct ParsedRevoke {
+    /// The pay in Coz's canonical form (the bytes its `cad` hashes), kept
+    /// as received otherwise: member order is the signed order. Not a
+    /// [`StoredCoz`](crate::replay::StoredCoz): a naked revoke needs no
+    /// `now`, which that type requires.
+    pay_json: Vec<u8>,
+    sig: Vec<u8>,
+    key: Key,
+    tmb: Thumbprint,
+    rvk: i64,
+}
+
+/// A naked revoke whose self-signature verified: the one form that can be
+/// recorded or served on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NakedRevoke {
+pub struct VerifiedRevoke {
+    tmb: Thumbprint,
+    rvk: i64,
+    evidence: Vec<u8>,
+}
+
+impl VerifiedRevoke {
     /// The revoked key.
-    pub tmb: Thumbprint,
+    #[must_use]
+    pub fn tmb(&self) -> &Thumbprint {
+        &self.tmb
+    }
+
     /// The revocation time the coz declared. It decides nothing: a key's
     /// cutoff is the receiver's own clock when it accepts the revoke
     /// (SPEC 14.12).
-    pub rvk: i64,
+    #[must_use]
+    pub fn rvk(&self) -> i64 {
+        self.rvk
+    }
+
+    /// The revoke as one canonical `{"pay", "sig", "keys": [{"alg",
+    /// "pub"}]}` envelope: the pay in Coz's canonical form, the one
+    /// disclosed key, and nothing else the sender added. It verifies again
+    /// with no index, and is what is stored and forwarded.
+    #[must_use]
+    pub fn evidence(&self) -> &[u8] {
+        &self.evidence
+    }
 }
 
 /// Why a served naked revoke was not accepted.
@@ -85,10 +127,10 @@ pub enum RevokeFailure {
     /// `rvk` is absent or outside `1..=2^53-1`.
     #[error("rvk is not an integer in 1..=2^53-1")]
     BadRvk,
-    /// The serialized payload exceeds the Coz revoke size limit.
+    /// The payload as received exceeds the Coz revoke size limit.
     #[error("revoke payload is {size} bytes, over the {max}-byte limit")]
     TooLarge {
-        /// The serialized payload size.
+        /// The received payload size.
         size: usize,
         /// The limit ([`coz::RVK_MAX_SIZE`]).
         max: usize,
@@ -107,16 +149,33 @@ fn text<'a>(v: Option<&'a Value>, what: &'static str) -> Result<&'a str, RevokeF
         .ok_or(RevokeFailure::Malformed(what))
 }
 
-/// Verify one naked-revoke envelope `{pay, sig, keys: [{alg, pub}]}`: the
-/// signer is disclosed in `keys`, an array of exactly one key (SPEC 4.6.1).
+/// Read one naked-revoke envelope `{pay, sig, keys: [{alg, pub}]}` from the
+/// bytes received: the signer is disclosed in `keys`, an array of exactly
+/// one key (SPEC 4.6.1). The pay is kept as received (a repeated member
+/// anywhere is refused) and the size limit is measured on it.
 ///
 /// # Errors
 ///
-/// A [`RevokeFailure`] naming the first rule the envelope breaks.
-pub fn verify_naked_revoke(envelope: &Value) -> Result<NakedRevoke, RevokeFailure> {
-    let pay = envelope
-        .get("pay")
-        .ok_or(RevokeFailure::Malformed("no pay"))?;
+/// A [`RevokeFailure`] naming the first rule the envelope breaks. The
+/// signature is not checked here ([`ParsedRevoke::verify`]).
+pub fn parse_naked_revoke(bytes: &[u8]) -> Result<ParsedRevoke, RevokeFailure> {
+    #[derive(serde::Deserialize)]
+    struct Members<'a> {
+        #[serde(borrow)]
+        pay: Option<&'a serde_json::value::RawValue>,
+    }
+    let envelope = parse_pay(bytes).map_err(|e| match e {
+        Error::DuplicatePayMember => RevokeFailure::Malformed("a member is repeated"),
+        _ => RevokeFailure::Malformed("not a JSON object"),
+    })?;
+    let members: Members<'_> =
+        serde_json::from_slice(bytes).map_err(|_| RevokeFailure::Malformed("not a JSON object"))?;
+    let raw_pay = members
+        .pay
+        .ok_or(RevokeFailure::Malformed("no pay"))?
+        .get()
+        .as_bytes();
+    let pay = &envelope["pay"];
     let sig = Base64UrlUnpadded::decode_vec(text(envelope.get("sig"), "no sig")?)
         .map_err(|_| RevokeFailure::Malformed("sig is not base64url"))?;
     // SPEC 4.6.1 lists the singular `key` as prohibited, with or without
@@ -145,15 +204,15 @@ pub fn verify_naked_revoke(envelope: &Value) -> Result<NakedRevoke, RevokeFailur
         .and_then(Value::as_i64)
         .filter(|r| coz::is_valid_rvk(*r))
         .ok_or(RevokeFailure::BadRvk)?;
-    let pay_bytes = serde_json::to_vec(pay).map_err(|_| RevokeFailure::Malformed("pay"))?;
     // Parsed only to ask coz whether this payload is a revoke over the
     // limit; `coz` owns that rule, and the typ check above already
-    // established it is one.
+    // established it is one. The size is the received bytes': whitespace
+    // the sender wrote counts.
     let parsed: coz::Pay = serde_json::from_value(pay.clone())
         .map_err(|_| RevokeFailure::Malformed("pay is not a coz payload"))?;
-    if coz::validate_revoke_size(&parsed, pay_bytes.len()).is_err() {
+    if coz::validate_revoke_size(&parsed, raw_pay.len()).is_err() {
         return Err(RevokeFailure::TooLarge {
-            size: pay_bytes.len(),
+            size: raw_pay.len(),
             max: coz::RVK_MAX_SIZE,
         });
     }
@@ -162,18 +221,61 @@ pub fn verify_naked_revoke(envelope: &Value) -> Result<NakedRevoke, RevokeFailur
         .map_err(|_| RevokeFailure::Malformed("tmb is not base64url"))?;
 
     let key = Key::from_pub_key(alg, public).map_err(|_| RevokeFailure::KeyMismatch)?;
-    verify_signed(&pay_bytes, &sig, &key)
-        .map(drop)
-        .map_err(|e| match e {
-            // The fields `verify_signed` reads were checked above except
-            // `alg`, so this is a pay with none (SPEC 2.3.1).
-            Error::MalformedPayload => RevokeFailure::Malformed("pay has no alg"),
-            Error::AlgMismatch | Error::UnknownKey | Error::UnsupportedAlgorithm(_) => {
-                RevokeFailure::KeyMismatch
-            },
-            Error::InvalidSignature => RevokeFailure::BadSignature,
-            // `verify_signed` returns no other variant; fail closed.
-            _ => RevokeFailure::BadSignature,
-        })?;
-    Ok(NakedRevoke { tmb, rvk })
+    let pay_json = coz::canonical(raw_pay, None)
+        .map_err(|_| RevokeFailure::Malformed("pay is not a coz payload"))?;
+    Ok(ParsedRevoke {
+        pay_json,
+        sig,
+        key,
+        tmb,
+        rvk,
+    })
+}
+
+impl ParsedRevoke {
+    /// The revoked key the envelope names.
+    #[must_use]
+    pub fn tmb(&self) -> &Thumbprint {
+        &self.tmb
+    }
+
+    /// Check the self-signature against the disclosed key.
+    ///
+    /// # Errors
+    ///
+    /// [`RevokeFailure::BadSignature`] for a signature that does not
+    /// verify; [`RevokeFailure::KeyMismatch`] for a pay that names another
+    /// algorithm or key than the disclosed one.
+    pub fn verify(self) -> Result<VerifiedRevoke, RevokeFailure> {
+        verify_signed(&self.pay_json, &self.sig, &self.key)
+            .map(drop)
+            .map_err(|e| match e {
+                Error::MalformedPayload => RevokeFailure::Malformed("pay has no alg"),
+                Error::AlgMismatch | Error::UnknownKey | Error::UnsupportedAlgorithm(_) => {
+                    RevokeFailure::KeyMismatch
+                },
+                Error::InvalidSignature => RevokeFailure::BadSignature,
+                // `verify_signed` returns no other variant; fail closed.
+                _ => RevokeFailure::BadSignature,
+            })?;
+        let mut evidence = b"{\"pay\":".to_vec();
+        evidence.extend_from_slice(&self.pay_json);
+        evidence.extend_from_slice(b",\"sig\":\"");
+        evidence.extend_from_slice(Base64UrlUnpadded::encode_string(&self.sig).as_bytes());
+        evidence.extend_from_slice(b"\",\"keys\":[");
+        evidence.extend_from_slice(
+            serde_json::json!({
+                "alg": self.key.alg(),
+                "pub": Base64UrlUnpadded::encode_string(self.key.pub_key()),
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        evidence.extend_from_slice(b"]}");
+        Ok(VerifiedRevoke {
+            tmb: self.tmb,
+            rvk: self.rvk,
+            evidence,
+        })
+    }
 }

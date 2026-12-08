@@ -83,7 +83,7 @@ fn make_commit(principal_id: &PrincipalGenesis, seq: u64, timestamp: i64) -> Ind
             blob_hash: dummy_hash,
             czd: format!("SHA-256:czd-{principal_id}-{seq}"),
             typ: "key/create".to_string(),
-            tmb: "thumbprint".to_string(),
+            tmb: "dGh1bWJwcmludA".to_string(),
             alg: "ED25519".to_string(),
             now: timestamp,
             payload: None,

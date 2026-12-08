@@ -638,6 +638,18 @@ async fn rival_signed_through_b_is_retained_and_a_is_in_error() {
     assert!(in_error(&f.engine, &f.a.id).await, "live: A is in Error");
     let restarted = restart(&f.blobs).await;
     assert!(in_error(&restarted, &f.a.id).await, "restart: in Error");
+
+    use cyphr_storage::index::Indexer as _;
+    let live = f.engine.indexer().branches(&f.a.id).await.expect("rows");
+    assert!(
+        live.iter().any(|row| row.via_embedded),
+        "the rival's row marks it signed through B"
+    );
+    assert_eq!(
+        restarted.indexer().branches(&f.a.id).await.expect("rows"),
+        live,
+        "restart: the rival's row is the one written at ingest, mark included"
+    );
 }
 
 /// Claim (SPEC 15.8, Rule F, fail closed): a commit signed through an

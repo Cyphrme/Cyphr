@@ -459,20 +459,25 @@ pub async fn verify_evidence_set(
 /// this verifier checks itself against `chain`, its own replay of the
 /// peer's chain: the signer's key is read from the chain replayed to the
 /// asserted commit, must be active there, and must verify the signature
-/// (`cyphr::resync::verify_resync`). Each is `(position, signer tmb)`.
+/// (`cyphr::resync::ParsedResync::verify`). Each is `(position, signer tmb)`.
 /// A proof naming no commit of `chain` (a rival branch's tip, say) or
 /// failing any check is not returned: what a peer serves vouches for
 /// nothing.
-pub async fn verified_resyncs(items: &[Value], chain: &ChainView) -> Vec<(u64, String)> {
+pub async fn verified_resyncs(
+    items: &[Box<serde_json::value::RawValue>],
+    chain: &ChainView,
+) -> Vec<(u64, String)> {
     let Some(genesis) = chain.genesis.as_ref() else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for item in items {
-        let Ok(resync) = cyphr::resync::parse_resync(item) else {
+        let Ok(resync) = cyphr::resync::parse_resync(item.get().as_bytes()) else {
             continue;
         };
-        let Some(at) = chain.prs.iter().position(|pr| *pr == resync.id) else {
+        let root = resync.id().to_string();
+        let tmb = resync.tmb().clone();
+        let Some(at) = chain.prs.iter().position(|pr| *pr == root) else {
             continue;
         };
         let Ok(base) = genesis.fork().await else {
@@ -482,11 +487,11 @@ pub async fn verified_resyncs(items: &[Value], chain: &ChainView) -> Vec<(u64, S
             continue;
         };
         let verified = state
-            .get_key(&resync.tmb)
-            .filter(|_| state.is_key_active(&resync.tmb))
-            .is_some_and(|key| cyphr::resync::verify_resync(item, key).is_ok());
+            .get_key(&tmb)
+            .filter(|_| state.is_key_active(&tmb))
+            .is_some_and(|key| resync.verify(key).is_ok());
         if verified {
-            out.push((at as u64, resync.tmb.to_b64()));
+            out.push((at as u64, tmb.to_b64()));
         }
     }
     out

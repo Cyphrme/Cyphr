@@ -15,7 +15,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cyphr::PrincipalGenesis;
-use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
 use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
@@ -178,18 +177,19 @@ impl<A: Adapter> VerifierStore for Held<A> {
         self.adapter.note_death(tmb, cutoff, envelope).await
     }
 
-    async fn accepted(&self, pg: &PrincipalGenesis) -> Result<Vec<Resync>, PinError> {
+    async fn accepted(
+        &self,
+        pg: &PrincipalGenesis,
+    ) -> Result<Vec<cyphr::fork::Asserted>, PinError> {
         self.adapter.accepted(pg).await
     }
 
     async fn accept(
         &self,
         pg: &PrincipalGenesis,
-        proof: &Resync,
-        envelope: &[u8],
-        key: &cyphr::Key,
+        proof: &cyphr::resync::VerifiedResync,
     ) -> Result<(), PinError> {
-        self.adapter.accept(pg, proof, envelope, key).await
+        self.adapter.accept(pg, proof).await
     }
 
     async fn forks(&self, pg: &PrincipalGenesis) -> Result<Vec<Vec<u8>>, PinError> {

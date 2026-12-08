@@ -115,6 +115,11 @@ pub enum TokenError {
     #[error("bearer token is not valid JSON ({})", super::json_fault(.0))]
     Malformed(#[from] serde_json::Error),
 
+    /// A member is written twice, at some depth: the signature covers one
+    /// reading of the pay and a reader may take the other.
+    #[error("a member is repeated")]
+    RepeatedMember,
+
     /// The payload verified but is missing a required claim.
     #[error("bearer token payload is missing required claim `{0}`")]
     MissingClaim(&'static str),
@@ -273,10 +278,20 @@ impl ServerIdentity {
         audience: &str,
         now: i64,
     ) -> Result<Claims, TokenError> {
+        // A repeated member is its own defect, not "invalid JSON": coz's
+        // reader refuses it too, but only as a parse error.
+        if matches!(
+            cyphr::parsed_coz::parse_pay(token.as_bytes()),
+            Err(cyphr::Error::DuplicatePayMember)
+        ) {
+            return Err(TokenError::RepeatedMember);
+        }
         let coz_json: coz::CozJson = serde_json::from_str(token)?;
-        let pay_json = serde_json::to_vec(&coz_json.pay)?;
+        // The signature is checked over the pay as received, never over a
+        // re-serialisation of what parsed.
+        let pay_json = received_pay(token)?;
 
-        if self.verify(&pay_json, &coz_json.sig) != Some(true) {
+        if self.verify(pay_json.get().as_bytes(), &coz_json.sig) != Some(true) {
             return Err(TokenError::InvalidSignature);
         }
 
@@ -301,6 +316,25 @@ impl ServerIdentity {
 
         Ok(claims)
     }
+}
+
+/// The `pay` of a token as received, from the plain `{"pay", "sig"}` form or
+/// the wrapped `{"coz": {...}}` one.
+fn received_pay(token: &str) -> Result<Box<serde_json::value::RawValue>, TokenError> {
+    #[derive(serde::Deserialize)]
+    struct Inner {
+        pay: Option<Box<serde_json::value::RawValue>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Outer {
+        pay: Option<Box<serde_json::value::RawValue>>,
+        coz: Option<Inner>,
+    }
+    let outer: Outer = serde_json::from_str(token)?;
+    outer
+        .pay
+        .or_else(|| outer.coz.and_then(|c| c.pay))
+        .ok_or(TokenError::MissingClaim("pay"))
 }
 
 /// Extract [`Claims`] from a verified payload's fields.

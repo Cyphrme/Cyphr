@@ -146,7 +146,7 @@ pub(crate) enum Built<'p, T: cyphr::eml::Storage> {
 #[derive(Debug, Clone, Copy)]
 pub struct ResyncOffer<'a> {
     /// The `{pay, sig}` proofs of possession.
-    pub pops: &'a [serde_json::Value],
+    pub pops: &'a [Box<serde_json::value::RawValue>],
     /// The peer's chain, from which the line up to each asserted tip is
     /// taken, starting at the first commit this engine does not hold.
     pub chain: &'a [CommitBundle],
@@ -423,18 +423,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 },
             };
             for pop in resync.pops {
-                let answer = match cyphr::resync::parse_resync(pop) {
-                    Ok(proof) => match serde_json::to_vec(pop) {
-                        Ok(envelope) => {
-                            self.submit_resync(
-                                principal_id,
-                                &proof,
-                                &envelope,
-                                &resync.chain[start..],
-                            )
+                let answer = match cyphr::resync::parse_resync(pop.get().as_bytes()) {
+                    Ok(proof) => {
+                        self.submit_resync(principal_id, &proof, &resync.chain[start..])
                             .await
-                        },
-                        Err(e) => Err(EngineError::InvalidInput(format!("the proof: {e}"))),
                     },
                     Err(e) => Err(EngineError::InvalidInput(e.to_string())),
                 };

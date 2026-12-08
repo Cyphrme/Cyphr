@@ -486,7 +486,7 @@ most 128; empty elements are ignored.
 **200**, always `unsigned`: `{"revoked": [<envelope>, …]}`. Each element is
 the stored self-signed `{pay, sig, keys: [{alg, pub}]}`; a key with no revoke on record is
 absent from the list. The reader re-verifies each element
-(`cyphr_net::verify_naked_revoke`); the server is a mirror, not the
+(`cyphr_net::parse_naked_revoke`); the server is a mirror, not the
 authority.
 
 | Status | When                                                     |
@@ -513,7 +513,7 @@ Query: `pg` (string, required): the principal.
 **200**, always `unsigned`: `{"resyncs": [<coz>, …]}`. Each element is the
 `{pay, sig}` coz as it was accepted, one per asserted tip. The reader
 re-verifies each against the branch it holds
-(`cyphr::resync::verify_resync`, `cyphr_net::Record::asserted`); the
+(`cyphr::resync::ParsedResync::verify`, `cyphr_net::Record::asserted`); the
 server is a mirror, not the authority. An unknown principal lists none.
 
 Example: `a_pop_resolves_a_both_extended_fork_and_keeps_the_other_branch`

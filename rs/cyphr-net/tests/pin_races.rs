@@ -25,7 +25,6 @@ use std::time::Duration;
 
 use common::{Chain, Kp};
 use cyphr::PrincipalGenesis;
-use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
 use cyphr_net::gossip::{PeerAddr, PinError, Pinned, VerifierStore, pin};
 use gossip::{Host, MemPins, fixed_clock};
@@ -132,18 +131,19 @@ impl VerifierStore for Gate {
         self.inner.note_death(tmb, cutoff, envelope).await
     }
 
-    async fn accepted(&self, pg: &PrincipalGenesis) -> Result<Vec<Resync>, PinError> {
+    async fn accepted(
+        &self,
+        pg: &PrincipalGenesis,
+    ) -> Result<Vec<cyphr::fork::Asserted>, PinError> {
         self.inner.accepted(pg).await
     }
 
     async fn accept(
         &self,
         pg: &PrincipalGenesis,
-        proof: &Resync,
-        envelope: &[u8],
-        key: &cyphr::Key,
+        proof: &cyphr::resync::VerifiedResync,
     ) -> Result<(), PinError> {
-        self.inner.accept(pg, proof, envelope, key).await
+        self.inner.accept(pg, proof).await
     }
 
     async fn forks(&self, pg: &PrincipalGenesis) -> Result<Vec<Vec<u8>>, PinError> {

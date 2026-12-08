@@ -326,7 +326,7 @@ impl Scan {
                         .keep_resync(
                             &r.principal_id,
                             &ResyncRow {
-                                pr,
+                                pr: pr.clone(),
                                 signer: signer.clone(),
                                 record: hash,
                             },
@@ -337,7 +337,7 @@ impl Scan {
                         .asserted
                         .entry(r.principal_id)
                         .or_default()
-                        .push((r.tip, signer.to_b64()));
+                        .push(cyphr::fork::Asserted { pr, signer });
                 },
                 (Err(e), _) => self.verdict.quarantine(
                     hash,
@@ -418,8 +418,9 @@ impl Scan {
     ) -> Result<(), EngineError> {
         let record = decode_as::<RevokeRecord>(RecordKind::Revoke, data);
         let verified = match &record {
-            Ok(r) => cyphr::revoke::verify_naked_revoke(&r.evidence)
-                .map(|revoke| (revoke.tmb, r.wrt))
+            Ok(r) => cyphr::revoke::parse_naked_revoke(r.evidence.get().as_bytes())
+                .and_then(cyphr::revoke::ParsedRevoke::verify)
+                .map(|revoke| (revoke.tmb().clone(), r.wrt))
                 .map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
@@ -435,8 +436,9 @@ impl Scan {
                 let key = record
                     .as_ref()
                     .ok()
-                    .and_then(|r| serde_json::to_vec(&r.evidence).ok())
-                    .and_then(|bytes| cyphr::replay::StoredCoz::from_wire(&bytes).ok())
+                    .and_then(|r| {
+                        cyphr::replay::StoredCoz::from_wire(r.evidence.get().as_bytes()).ok()
+                    })
                     .map_or_else(|| "unreadable".to_owned(), |coz| coz.header().tmb.to_b64());
                 tracing::warn!(
                     key = %key,
@@ -669,7 +671,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         verifier_rows.keep_in(index).await?;
         let Found {
             mut manifests,
-            branch_manifests,
+            mut branch_manifests,
             action_manifests,
             asserted,
             stored_bytes,
@@ -682,9 +684,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 hb.as_bytes(),
             ))
         });
-        Self::note_self_revokes_of(index, manifests.iter().chain(&branch_manifests)).await?;
         let unbound = self.unbound_principals(&manifests).await?;
         verdict.quarantine_unbound(&manifests, &unbound);
+        // Every later reader of a manifest reads it as the fork rule does, so
+        // the ones that cannot be so read are classified here, once.
+        drop_unreadable(&mut manifests, true, &unbound, &mut verdict);
+        drop_unreadable(&mut branch_manifests, false, &unbound, &mut verdict);
+        Self::note_self_revokes_of(index, manifests.iter().chain(&branch_manifests)).await?;
 
         let Walk {
             canonical: manifests,
@@ -1455,4 +1461,33 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .map(|q| (q.manifest, format!("{:?}", q.reason)))
             .collect()
     }
+}
+
+/// Remove the manifests the fork rule cannot read (a signer or key that is no
+/// thumbprint) and quarantine each as malformed, a chain commit breaking its
+/// principal's chain from there. A principal already quarantined as unbound
+/// keeps that reason.
+fn drop_unreadable(
+    manifests: &mut Vec<(Blake3Hash, CommitManifest)>,
+    canonical: bool,
+    unbound: &HashMap<PrincipalGenesis, String>,
+    verdict: &mut Verdict,
+) {
+    manifests.retain(|(hash, m)| {
+        let Err(why) = held_of(&m.commit, &m.embedded) else {
+            return true;
+        };
+        let principal_id = m.commit.principal_id.clone();
+        if !unbound.contains_key(&principal_id) {
+            if canonical {
+                verdict.break_chain_from(&principal_id, m.commit.sequence);
+            }
+            verdict.quarantine(
+                *hash,
+                Some(principal_id),
+                QuarantineReason::Malformed(format!("commit manifest {hash}: {why}")),
+            );
+        }
+        false
+    });
 }

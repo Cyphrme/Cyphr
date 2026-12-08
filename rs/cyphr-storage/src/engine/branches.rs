@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use cyphr::fork::parent_of;
+use cyphr::fork::{Authorship, Parent, parent_of};
 
 use super::*;
 
@@ -123,38 +123,53 @@ pub(super) struct Retained {
     pub(super) manifest: Blake3Hash,
     pub(super) shape: Shape,
     pub(super) keys: Vec<KeyEntry>,
-    pub(super) signed: Signed,
+    /// The rival as [`assessment`] reads it.
+    pub(super) held: Held,
     /// The embedded principals its signers were authorized through, as the
     /// branch manifest records them.
     pub(super) embedded: Vec<EmbeddedPin>,
 }
 
-impl Retained {
-    /// The rival as [`assessment`] reads it.
-    pub(super) fn held(&self) -> Held {
-        Held {
-            sequence: self.tip.sequence,
-            id: self.tip.tip.clone(),
-            pre: self.tip.pre.clone(),
-            pr: self.pr.clone(),
-            signed: self.signed.clone(),
-            introduced: self.keys.iter().map(|k| k.tmb.clone()).collect(),
-            via_embedded: !self.embedded.is_empty(),
-        }
-    }
+/// A commit as the fork rule reads it, built from what the engine stores
+/// of it. A stored commit no commit can be (no signer, a parent where there
+/// is none) is a corrupt record, not a verdict.
+pub(super) fn held_stored(
+    position: u64,
+    id: TaggedDigest,
+    pre: Option<TaggedDigest>,
+    pr: TaggedDigest,
+    signers: Vec<coz::Thumbprint>,
+    introduced: Vec<coz::Thumbprint>,
+    embedded: bool,
+) -> Result<Held, EngineError> {
+    let bad = |e: cyphr::fork::ForkInputError| {
+        EngineError::MalformedBlob(format!("the stored commit {id} is not a commit: {e}"))
+    };
+    let via = if embedded {
+        cyphr::fork::Via::Embedded
+    } else {
+        cyphr::fork::Via::Direct
+    };
+    let authorship = Authorship::from_parts(signers, introduced, via).map_err(bad)?;
+    let parent = pre.map_or(Parent::Genesis, Parent::After);
+    Held::new(position, id.clone(), parent, pr, authorship).map_err(bad)
 }
 
 /// The row as [`assessment`] reads the commit.
-pub(super) fn held_of_row(row: &BranchRow) -> Held {
-    Held {
-        sequence: row.sequence,
-        id: row.id.to_string(),
-        pre: row.pre.as_ref().map(ToString::to_string),
-        pr: row.pr.to_string(),
-        signed: row.signed.iter().map(coz::Thumbprint::to_b64).collect(),
-        introduced: row.introduced.iter().map(coz::Thumbprint::to_b64).collect(),
-        via_embedded: row.via_embedded,
-    }
+///
+/// # Errors
+///
+/// [`EngineError::MalformedBlob`] for a row no commit can be.
+pub(super) fn held_of_row(row: &BranchRow) -> Result<Held, EngineError> {
+    held_stored(
+        row.sequence,
+        row.id.clone(),
+        row.pre.clone(),
+        row.pr.clone(),
+        row.signed.clone(),
+        row.introduced.clone(),
+        row.via_embedded,
+    )
 }
 
 /// The listed branch a row stands for.
@@ -171,7 +186,7 @@ pub(super) fn tip_of_row(row: &BranchRow) -> BranchTip {
 /// A digest spelled in an index commit, as the typed form a row holds. A
 /// spelling that is not a labelled digest is a commit the index should
 /// never have been given.
-fn labelled(what: &str, text: &str) -> Result<TaggedDigest, EngineError> {
+pub(super) fn labelled(what: &str, text: &str) -> Result<TaggedDigest, EngineError> {
     text.parse().map_err(|e| {
         EngineError::MalformedBlob(format!("the {what} `{text}` is not a labelled digest: {e}"))
     })
@@ -201,7 +216,7 @@ pub(super) fn row_of(
             .transpose()?,
         pr: primary.pr.clone(),
         signed: signed_thumbprints(&signed_of(commit))?,
-        introduced: signed_thumbprints(&introduced_of(commit))?,
+        introduced: introduced_thumbprints(commit)?,
         via_embedded: !embedded.is_empty(),
         signer: commit_signer(commit)?,
         seen,
@@ -243,18 +258,25 @@ pub(super) async fn row_of_indexed<
 /// free line for its signer and for the principal. The caps count lines,
 /// not commits. They never refuse what would change the standing or the
 /// fork point: that is [`StorageEngine::keep_branch`]'s rule X.
-pub(super) fn has_slot(kept: &[BranchRow], candidate: &Held, signer: &coz::Thumbprint) -> bool {
-    let held: Vec<Held> = kept.iter().map(held_of_row).collect();
+pub(super) fn has_slot(
+    kept: &[BranchRow],
+    candidate: &Held,
+    signer: &coz::Thumbprint,
+) -> Result<bool, EngineError> {
+    let held = kept
+        .iter()
+        .map(held_of_row)
+        .collect::<Result<Vec<Held>, _>>()?;
     let root_of = |r: &Held| {
         let mut at = r;
         while let Some(up) = parent_of(&held, at) {
             at = up;
         }
-        (at.sequence, at.pr.clone())
+        (at.position(), at.pr().clone())
     };
     if let Some(parent) = parent_of(&held, candidate) {
         let root = root_of(parent);
-        return held.iter().filter(|r| root_of(r) == root).count() < BRANCH_DEPTH;
+        return Ok(held.iter().filter(|r| root_of(r) == root).count() < BRANCH_DEPTH);
     }
     let mut lines = 0;
     let mut by_signer = 0;
@@ -265,7 +287,7 @@ pub(super) fn has_slot(kept: &[BranchRow], candidate: &Held, signer: &coz::Thumb
         lines += 1;
         by_signer += usize::from(row.signer == *signer);
     }
-    lines < BRANCH_LIMIT && by_signer < BRANCH_PER_KEY
+    Ok(lines < BRANCH_LIMIT && by_signer < BRANCH_PER_KEY)
 }
 
 /// A retained line replayed onto the canonical chain below it
@@ -473,26 +495,35 @@ fn refusal_or_fault<T>(tried: Result<T, EngineError>) -> Result<Option<T>, Engin
 ///
 /// # Errors
 ///
-/// The commit lacks a digest every indexed commit carries.
+/// The commit lacks a digest every indexed commit carries, or is no commit
+/// ([`held_stored`]).
 pub(super) fn held_of(
     commit: &IndexableCommit,
     embedded: &[EmbeddedPin],
 ) -> Result<Held, EngineError> {
     let primary = commit.primary()?;
-    Ok(Held {
-        sequence: commit.sequence,
-        id: primary.commit_id.to_string(),
-        pre: commit.pre.clone(),
-        pr: primary.pr.to_string(),
-        signed: signed_of(commit),
-        introduced: introduced_of(commit),
-        via_embedded: !embedded.is_empty(),
-    })
+    held_stored(
+        commit.sequence,
+        primary.commit_id.clone(),
+        commit
+            .pre
+            .as_deref()
+            .map(|pre| labelled("pre", pre))
+            .transpose()?,
+        primary.pr.clone(),
+        signed_thumbprints(&signed_of(commit))?,
+        introduced_thumbprints(commit)?,
+        !embedded.is_empty(),
+    )
 }
 
 /// The thumbprints of the keys a commit's transactions introduce.
-pub(super) fn introduced_of(commit: &IndexableCommit) -> Vec<String> {
-    commit.keys.iter().map(|k| k.thumbprint.clone()).collect()
+fn introduced_thumbprints(commit: &IndexableCommit) -> Result<Vec<coz::Thumbprint>, EngineError> {
+    commit
+        .keys
+        .iter()
+        .map(|k| thumbprint_of(&k.thumbprint))
+        .collect()
 }
 
 /// Whether a principal is in Error: [`assessment`]'s consensus.
@@ -529,11 +560,11 @@ fn signers_present(at: &cyphr::PrincipalState, signers: &[coz::Thumbprint]) -> b
 /// a commit already held is never retained twice
 /// ([`StorageEngine::is_already_stored`]).
 pub(super) fn retained_line(rivals: &[Retained], rival: &Retained) -> Vec<Retained> {
-    let held: Vec<Held> = rivals.iter().map(Retained::held).collect();
+    let held: Vec<Held> = rivals.iter().map(|r| r.held.clone()).collect();
     let mut line = vec![rival.clone()];
-    let mut at = rival.held();
+    let mut at = rival.held.clone();
     while let Some(parent) = parent_of(&held, &at) {
-        let Some(found) = rivals.iter().find(|r| r.tip.tip == parent.id) else {
+        let Some(found) = rivals.iter().find(|r| r.tip.tip == parent.id().to_string()) else {
             break;
         };
         line.push(found.clone());
@@ -687,7 +718,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(Retained {
             tip: tip_of_row(&row),
             pr: row.pr.to_string(),
-            signed: row.signed.iter().map(coz::Thumbprint::to_b64).collect(),
+            held: held_of_row(&row)?,
             blobs: row.blobs,
             manifest: row.manifest,
             shape: manifest.shape,
@@ -718,12 +749,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
     ) -> Result<Vec<Held>, EngineError> {
-        Ok(self
-            .retained_rows(principal_id)
+        self.retained_rows(principal_id)
             .await?
             .iter()
             .map(held_of_row)
-            .collect())
+            .collect()
     }
 
     /// The principal that retains the commit whose Principal Root is `pr`,
@@ -1064,7 +1094,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             &self.retained_rows(&pair.root.principal_id).await?,
             &held_of(&pair.root, &pair.root_embedded)?,
             &signer,
-        );
+        )?;
         if !allowed
             && !self
                 .changes_verdict(
@@ -1751,7 +1781,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         {
             return Ok(());
         }
-        let capped = !force && !has_slot(&rows, &held_of(&commit, embedded)?, &signer);
+        let capped = !force && !has_slot(&rows, &held_of(&commit, embedded)?, &signer)?;
         if capped
             && !self
                 .changes_verdict(&commit.principal_id, &[(&commit, embedded)])
@@ -1905,7 +1935,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.ensure_healed().await?;
         let principal_id = self.canonical_principal_id(principal_id).await?;
         let held = self.held(&principal_id).await?;
-        let find = |id: &str| held.iter().find(|h| h.id == id);
+        let find = |id: &str| held.iter().find(|h| h.id().to_string() == id);
         let (Some(parent), Some(child)) = (find(parent_id), find(child_id)) else {
             return Ok(None);
         };
@@ -1996,10 +2026,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             held.push(self.holds_commit(&principal_id, &id.to_string()).await?);
         }
         let window = self.held(&principal_id).await?;
-        let find = |id: &TaggedDigest| {
-            let id = id.to_string();
-            window.iter().find(|h| h.id == id)
-        };
+        let find = |id: &TaggedDigest| window.iter().find(|h| h.id() == id);
         for (i, pair) in line.windows(2).enumerate() {
             if held[i] && held[i + 1] {
                 let chained = find(&pair[0])
@@ -2039,19 +2066,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Some(fork_point) = assessed.fork_point else {
             return Ok(None);
         };
-        let by_id: HashMap<&str, &Held> = held.iter().map(|h| (h.id.as_str(), h)).collect();
+        let by_id: HashMap<String, &Held> = held.iter().map(|h| (h.id().to_string(), h)).collect();
         let retained = self.retained_rows(principal_id).await?;
         let mut heads = Vec::with_capacity(assessed.heads.len());
         for id in &assessed.heads {
             // Heads are drawn from `held` by `assessment`, so each is in
             // `by_id`; a miss is an inconsistency, reported, not a panic.
-            let head = by_id.get(id.as_str()).ok_or_else(|| {
+            let head = by_id.get(id).ok_or_else(|| {
                 EngineError::NotFound(format!("head {id} of {principal_id} is not held"))
             })?;
             let held_since = match retained.iter().find(|r| r.id.to_string() == *id) {
                 Some(r) => r.seen,
                 None => {
-                    let at = head.sequence;
+                    let at = head.position();
                     let there = self.chain(principal_id, Some(at), Some(at)).await?;
                     let c = there.first().ok_or_else(|| {
                         EngineError::NotFound(format!("no commit of {principal_id} at {at}"))
@@ -2061,7 +2088,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             };
             heads.push(HeldHead {
                 commit_id: id.clone(),
-                sequence: head.sequence,
+                sequence: head.position(),
                 held_since,
             });
         }
@@ -2092,31 +2119,34 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         for head in heads {
             // The line from the head down to the fork point, then flipped.
             let mut line: Vec<&Held> = Vec::new();
-            let mut at = held.iter().find(|h| h.id == head.commit_id);
-            while let Some(h) = at.filter(|h| h.sequence >= fork_point.height) {
+            let mut at = held.iter().find(|h| h.id().to_string() == head.commit_id);
+            while let Some(h) = at.filter(|h| h.position() >= fork_point.height) {
                 line.push(h);
                 at = parent_of(&held, h);
             }
             line.reverse();
             let mut entries = Vec::with_capacity(line.len());
             for h in line {
-                let bundle = match chain.iter().find(|c| c.commit_id == h.id) {
+                let bundle = match chain.iter().find(|c| c.commit_id == h.id().to_string()) {
                     Some(c) => self.commit_bundle(principal_id, c).await?,
                     None => {
-                        let r = retained.iter().find(|r| r.tip.tip == h.id).ok_or_else(|| {
-                            EngineError::NotFound(format!(
-                                "branch commit {} of {principal_id} is neither indexed nor \
-                                 retained",
-                                h.id
-                            ))
-                        })?;
+                        let r = retained
+                            .iter()
+                            .find(|r| r.tip.tip == h.id().to_string())
+                            .ok_or_else(|| {
+                                EngineError::NotFound(format!(
+                                    "branch commit {} of {principal_id} is neither indexed nor \
+                                     retained",
+                                    h.id()
+                                ))
+                            })?;
                         retained_commit(r, self.read_blobs(&r.blobs).await?)?
                     },
                 };
                 entries.push(BranchEntry {
-                    commit_id: h.id.clone(),
-                    sequence: h.sequence,
-                    pr: h.pr.clone(),
+                    commit_id: h.id().to_string(),
+                    sequence: h.position(),
+                    pr: h.pr().to_string(),
                     bundle,
                 });
             }
@@ -2169,7 +2199,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         offer: Option<u64>,
     ) -> Result<Vec<Held>, EngineError> {
         let rivals = self.held_rivals(principal_id).await?;
-        let lowest_retained = rivals.iter().map(|r| r.sequence).chain(offer).min();
+        let lowest_retained = rivals.iter().map(Held::position).chain(offer).min();
         let Some(tip) = self.indexer.get_tip(principal_id).await? else {
             return self.held_from(principal_id, 0).await;
         };
@@ -2245,7 +2275,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // holds its head alone.
         let skip = canonical
             .iter()
-            .position(|h| h.sequence >= from)
+            .position(|h| h.position() >= from)
             .unwrap_or(canonical.len());
         canonical.drain(..skip);
         self.branches
@@ -2269,15 +2299,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     c.commit_id
                 )))
             })?;
-            held.push(Held {
-                sequence: c.sequence,
-                id: c.commit_id,
-                pre: c.pre,
-                pr: c.pr,
-                signed: frame.signed,
-                introduced: frame.keys.iter().map(|k| k.tmb.clone()).collect(),
-                via_embedded: !frame.embedded.is_empty(),
-            });
+            held.push(held_stored(
+                c.sequence,
+                labelled("commit id", &c.commit_id)?,
+                c.pre
+                    .as_deref()
+                    .map(|pre| labelled("pre", pre))
+                    .transpose()?,
+                labelled("pr", &c.pr)?,
+                signed_thumbprints(&frame.signed)?,
+                frame
+                    .keys
+                    .iter()
+                    .map(|k| thumbprint_of(&k.tmb))
+                    .collect::<Result<_, _>>()?,
+                !frame.embedded.is_empty(),
+            )?);
         }
         Ok(held)
     }

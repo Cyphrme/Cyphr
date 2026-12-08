@@ -24,73 +24,32 @@
 //! deny that one case until the operator raises the quota.
 
 use coz::Thumbprint;
-use cyphr::revoke::Cutoff;
+use cyphr::revoke::{Cutoff, ParsedRevoke, RevokeFailure, VerifiedRevoke, parse_naked_revoke};
 
 use crate::error::AppError;
-
-/// A verified naked revoke: its self-signature checked out against the
-/// disclosed key, which hashes back to the named `tmb`.
-#[derive(Debug)]
-pub struct VerifiedRevoke {
-    /// The revoked key's thumbprint (the coz's `tmb`), now dead globally.
-    pub revoked_tmb: Thumbprint,
-    /// The revocation timestamp the coz declared.
-    pub rvk: i64,
-    /// The full `{pay, sig, keys}` envelope as verified, serialized --
-    /// self-contained, independently re-verifiable evidence to store in the
-    /// death-set (needs no index to re-check).
-    pub envelope: Vec<u8>,
-}
-
-/// The parts of a naked-revoke envelope that are kept as evidence: the
-/// signed coz and the one disclosed key. Reading the envelope into this
-/// drops whatever else the sender added.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Evidence {
-    pay: serde_json::Value,
-    sig: String,
-    keys: Vec<DisclosedKey>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct DisclosedKey {
-    alg: String,
-    #[serde(rename = "pub")]
-    pub_key: String,
-}
 
 /// Verify a naked-revoke request against its DISCLOSED key -- replay-free,
 /// self-signed-only, and reading no server state.
 ///
-/// The request is handed to core's [`cyphr::revoke::verify_naked_revoke`] as
+/// The request bytes are handed to core's [`parse_naked_revoke`] as
 /// received, so the one rule decides its shape (`keys` of exactly one key,
-/// the singular `key` prohibited), its payload and its signature. A
-/// malformed envelope, bad `rvk`, oversize payload, wrong `typ`, or a
-/// disclosed key that does not hash to its `tmb` is a 400; a signature that
-/// does not verify is a 401.
-pub async fn interpret(envelope: &serde_json::Value) -> Result<VerifiedRevoke, AppError> {
-    use cyphr::revoke::RevokeFailure;
-
+/// the singular `key` prohibited, no member repeated), its payload as sent
+/// and its signature. A malformed envelope, bad `rvk`, oversize payload,
+/// wrong `typ`, or a disclosed key that does not hash to its `tmb` is a
+/// 400; a signature that does not verify is a 401. The
+/// [`VerifiedRevoke`] it returns carries the canonical evidence the death
+/// set stores: only the signed coz and the one disclosed key, nothing else
+/// the sender added.
+pub fn interpret(envelope: &[u8]) -> Result<VerifiedRevoke, AppError> {
     // The refusal text is the sender's own material, never reflected back.
-    let revoke = cyphr::revoke::verify_naked_revoke(envelope).map_err(|e| match e {
-        RevokeFailure::BadSignature => AppError::unauthorized("revoke signature does not verify"),
-        other => AppError::bad_request(other.to_string()),
-    })?;
-
-    // The stored evidence is self-contained and re-verifiable by any later
-    // reader with no index. Core has accepted exactly one key with a string
-    // `alg` and `pub`; only those fields, and the signed pay and its sig,
-    // are kept, so nothing else the sender added is stored.
-    let evidence: Evidence = serde_json::from_value(envelope.clone())
-        .map_err(|e| AppError::bad_request(format!("the revoke is malformed: {e}")))?;
-    let envelope = serde_json::to_vec(&evidence)
-        .map_err(|e| AppError::internal(format!("the revoke is not serializable: {e}")))?;
-
-    Ok(VerifiedRevoke {
-        revoked_tmb: revoke.tmb,
-        rvk: revoke.rvk,
-        envelope,
-    })
+    parse_naked_revoke(envelope)
+        .and_then(ParsedRevoke::verify)
+        .map_err(|e| match e {
+            RevokeFailure::BadSignature => {
+                AppError::unauthorized("revoke signature does not verify")
+            },
+            other => AppError::bad_request(other.to_string()),
+        })
 }
 
 /// Record a verified naked revoke in the engine, the one store of deaths

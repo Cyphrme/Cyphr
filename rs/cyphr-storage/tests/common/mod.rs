@@ -46,10 +46,11 @@ where
         envelope: &serde_json::Value,
         wrt: i64,
     ) -> Result<(), EngineError> {
-        let revoke = cyphr::revoke::verify_naked_revoke(envelope)
-            .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
         let bytes = serde_json::to_vec(envelope).expect("an envelope serializes");
-        self.note_revoke(&revoke.tmb, &bytes, cyphr::revoke::Cutoff(wrt))
+        let revoke = cyphr::revoke::parse_naked_revoke(&bytes)
+            .and_then(cyphr::revoke::ParsedRevoke::verify)
+            .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
+        self.note_revoke(revoke.tmb(), &bytes, cyphr::revoke::Cutoff(wrt))
             .await
     }
 
@@ -59,15 +60,14 @@ where
         pop: &serde_json::Value,
         line: &[WireBundle],
     ) -> Result<cyphr_storage::engine::ResyncReceipt, EngineError> {
-        let resync = cyphr::resync::parse_resync(pop)
-            .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
         let bytes = serde_json::to_vec(pop).expect("a proof serializes");
+        let resync = cyphr::resync::parse_resync(&bytes)
+            .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
         let line = line
             .iter()
             .map(|b| b.decode_commit().map_err(EngineError::from))
             .collect::<Result<Vec<_>, _>>()?;
-        self.submit_resync(principal_id, &resync, &bytes, &line)
-            .await
+        self.submit_resync(principal_id, &resync, &line).await
     }
 }
 
