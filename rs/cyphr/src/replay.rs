@@ -702,21 +702,10 @@ impl WireBundle {
                 }
             }
         }
-        // The key is the entry's `alg`, `pub` and `tmb`: `tag` and `now` are
-        // unsigned labels, and the protocol sets a key's first-seen time
-        // from the signed `now` of the coz that introduces it.
         let keys = self
             .keys
             .iter()
-            .map(|entry| {
-                let key = entry.to_key()?;
-                Key::new(
-                    key.alg().to_owned(),
-                    key.tmb().clone(),
-                    key.pub_key().to_vec(),
-                )
-                .map_err(WireError::Key)
-            })
+            .map(KeyEntry::to_key)
             .collect::<Result<_, _>>()
             .map_err(refuse)?;
         Ok((actions, txs, keys))
@@ -1037,6 +1026,90 @@ impl Bundle {
     }
 }
 
+/// A decoded bundle of either kind, by reference: what the replay entry
+/// points read.
+#[derive(Debug, Clone, Copy)]
+pub enum BundleRef<'a> {
+    /// The transactions of one commit.
+    Commit(&'a CommitBundle),
+    /// Data actions.
+    Actions(&'a ActionBundle),
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// A decoded bundle the replay entry points take: a [`CommitBundle`], an
+/// [`ActionBundle`], or a [`Bundle`] that is one of them. Sealed: a bundle
+/// has these kinds and no other.
+pub trait Decoded: sealed::Sealed + Sync {
+    /// The bundle as the kind it is.
+    fn kind(&self) -> BundleRef<'_>;
+}
+
+impl sealed::Sealed for CommitBundle {}
+impl sealed::Sealed for ActionBundle {}
+impl sealed::Sealed for Bundle {}
+
+impl Decoded for CommitBundle {
+    fn kind(&self) -> BundleRef<'_> {
+        BundleRef::Commit(self)
+    }
+}
+
+impl Decoded for ActionBundle {
+    fn kind(&self) -> BundleRef<'_> {
+        BundleRef::Actions(self)
+    }
+}
+
+impl Decoded for Bundle {
+    fn kind(&self) -> BundleRef<'_> {
+        match self {
+            Self::Commit(c) => BundleRef::Commit(c),
+            Self::Actions(a) => BundleRef::Actions(a),
+        }
+    }
+}
+
+impl<'a> BundleRef<'a> {
+    /// The commit this is, if it is one.
+    #[must_use]
+    pub fn as_commit(self) -> Option<&'a CommitBundle> {
+        match self {
+            Self::Commit(c) => Some(c),
+            Self::Actions(_) => None,
+        }
+    }
+
+    /// The data actions this is, if it is that.
+    #[must_use]
+    pub fn as_actions(self) -> Option<&'a ActionBundle> {
+        match self {
+            Self::Actions(a) => Some(a),
+            Self::Commit(_) => None,
+        }
+    }
+
+    /// Every coz in bundle order.
+    #[must_use]
+    pub fn cozies(self) -> Vec<&'a StoredCoz> {
+        match self {
+            Self::Commit(c) => c.cozies().collect(),
+            Self::Actions(a) => a.actions.iter().collect(),
+        }
+    }
+
+    /// The key `coz` introduces; none for data actions.
+    fn introduced_key(self, coz: &StoredCoz) -> Option<&'a Key> {
+        match self {
+            Self::Commit(c) => c.introduced_key(coz),
+            Self::Actions(_) => None,
+        }
+    }
+}
+
 impl ActionBundle {
     /// The bundle of `actions`.
     ///
@@ -1064,6 +1137,23 @@ impl ActionBundle {
     #[must_use]
     pub fn actions(&self) -> &[StoredCoz] {
         &self.actions
+    }
+
+    /// Every action's signer, once each, each labelled with the hash
+    /// algorithm of its coz: what a revoke could bear on, read from the
+    /// bundle's own bytes before any signature is checked.
+    #[must_use]
+    pub fn named_keys(&self) -> Vec<TaggedDigest> {
+        let mut keys: Vec<TaggedDigest> = Vec::new();
+        for coz in &self.actions {
+            if let Ok(tagged) =
+                TaggedDigest::new(coz.hash_alg(), coz.header.tmb.as_bytes().to_vec())
+                && !keys.contains(&tagged)
+            {
+                keys.push(tagged);
+            }
+        }
+        keys
     }
 
     /// The bundle's one stored wire form: each action canonical
@@ -1153,6 +1243,24 @@ impl CommitBundle {
                 return Err(refuse(WireError::StrayKey { tmb }));
             }
         }
+        // A commit's key is the entry's `alg`, `pub` and `tmb` and nothing
+        // else: `tag` and `now` are unsigned labels (a tag is the keystore's
+        // data, not the bundle's), and the protocol sets a key's first-seen
+        // time from the signed `now` of the coz that introduces it.
+        let keys = keys
+            .into_iter()
+            .map(|key| {
+                Key::new(
+                    key.alg().to_owned(),
+                    key.tmb().clone(),
+                    key.pub_key().to_vec(),
+                )
+                .map_err(|e| BundleWireError {
+                    coz: None,
+                    error: WireError::Key(e),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { txs, keys, signer })
     }
 
@@ -1423,12 +1531,13 @@ pub fn commit_signer<'a, T>(
 /// `InvalidSignature`, ...).
 pub fn bundle_signers(
     state: &PrincipalState,
-    bundle: &Bundle,
+    bundle: &impl Decoded,
     also: &[Key],
 ) -> Result<Vec<coz::Thumbprint>, ReplayError> {
+    let bundle = bundle.kind();
     let mut introduced: Vec<&Key> = Vec::new();
     let mut signers: Vec<coz::Thumbprint> = Vec::new();
-    for (i, c) in bundle.cozies().enumerate() {
+    for (i, c) in bundle.cozies().into_iter().enumerate() {
         let at = |source| ReplayError {
             coz: Some(i),
             source,
@@ -1464,11 +1573,13 @@ pub fn bundle_signers(
 #[must_use]
 pub fn via_embedded(
     state: &PrincipalState,
-    bundle: &Bundle,
+    bundle: &impl Decoded,
     is_direct: impl Fn(&coz::Thumbprint) -> bool,
 ) -> bool {
+    let bundle = bundle.kind();
     let cozies: Vec<_> = bundle
         .cozies()
+        .into_iter()
         .map(|c| (&c.header.tmb, bundle.introduced_key(c).map(Key::tmb)))
         .collect();
     via_embedded_in(state, &cozies, is_direct)
@@ -1635,14 +1746,14 @@ impl<S: eml::Storage> StagedBundle<'_, S> {
 /// share one `typ`, or the core's refusal of a coz or of the commit.
 pub async fn stage_bundle<'a, S: eml::Storage>(
     principal: &'a mut Principal<S>,
-    bundle: &Bundle,
+    bundle: &impl Decoded,
 ) -> Result<StagedBundle<'a, S>, ReplayError> {
-    stage(principal, bundle, Arrival::Submitted).await
+    stage(principal, bundle.kind(), Arrival::Submitted).await
 }
 
 async fn stage<'a, S: eml::Storage>(
     principal: &'a mut Principal<S>,
-    bundle: &Bundle,
+    bundle: BundleRef<'_>,
     arrival: Arrival,
 ) -> Result<StagedBundle<'a, S>, ReplayError> {
     let at = |i: usize| {
@@ -1652,9 +1763,9 @@ async fn stage<'a, S: eml::Storage>(
         }
     };
     let whole = |source| ReplayError { coz: None, source };
-    let czds: Vec<Czd> = bundle.cozies().map(|c| c.czd.clone()).collect();
+    let czds: Vec<Czd> = bundle.cozies().into_iter().map(|c| c.czd.clone()).collect();
     let commit = match bundle {
-        Bundle::Actions(only) => {
+        BundleRef::Actions(only) => {
             let mut prepared = Vec::with_capacity(only.actions.len());
             for (i, c) in only.actions.iter().enumerate() {
                 let action = principal
@@ -1673,7 +1784,7 @@ async fn stage<'a, S: eml::Storage>(
                 id,
             });
         },
-        Bundle::Commit(commit) => commit,
+        BundleRef::Commit(commit) => commit,
     };
 
     let mut scope = principal.begin_commit();
@@ -1722,7 +1833,7 @@ async fn stage<'a, S: eml::Storage>(
 /// As [`stage_bundle`] and [`StagedBundle::commit`].
 pub async fn replay_bundle<S: eml::Storage>(
     principal: &mut Principal<S>,
-    bundle: &Bundle,
+    bundle: &impl Decoded,
 ) -> Result<BundleId, ReplayError> {
     stage_bundle(principal, bundle).await?.commit().await
 }
@@ -1741,9 +1852,9 @@ pub async fn replay_bundle<S: eml::Storage>(
 /// As [`replay_bundle`], but no action is refused for its signer's inactivity.
 pub async fn replay_held<S: eml::Storage>(
     principal: &mut Principal<S>,
-    bundle: &Bundle,
+    bundle: &impl Decoded,
 ) -> Result<BundleId, ReplayError> {
-    stage(principal, bundle, Arrival::Held)
+    stage(principal, bundle.kind(), Arrival::Held)
         .await?
         .commit()
         .await
