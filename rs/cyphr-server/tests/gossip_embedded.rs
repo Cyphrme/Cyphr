@@ -111,3 +111,78 @@ async fn a_round_stores_an_embedded_signed_commit_and_the_embedded_chain() {
     let (status, _) = tip_of(&app2, &peer_id).await;
     assert_eq!(status, StatusCode::OK, "B's chain is stored beside A");
 }
+
+/// Claim (`[limits] max_embed_located`, SPEC 10.7): a round locates at most
+/// `max_embed_located` embedded principals. On the depth-two vector (A
+/// embeds B, B embeds C, A's last commit is signed by a key of C) a cap of
+/// 1 locates B and not C, so A's C-signed commit is not stored, while the
+/// default cap stores it. Same peer, same pulls.
+///
+/// Turns red if the configured cap does not reach the round (A's tip then
+/// advances under a cap of 1).
+/// End to end: yes (two in-process servers, one round each).
+#[tokio::test(flavor = "multi_thread")]
+async fn max_embed_located_bounds_what_a_round_locates() {
+    let fixture = load_golden("embedding", "embedded_depth_two_grant");
+    let id = fixture_principal_id(&fixture);
+    let commits = fixture["commits"].as_array().expect("commits");
+    let members: Vec<Vec<serde_json::Value>> = [&fixture["peer"], &fixture["peer"]["peer"]]
+        .iter()
+        .rev()
+        .map(|m| m["commits"].as_array().expect("member").clone())
+        .collect();
+
+    let (first, _identity, _dir1) = attestor_server().await;
+    let app1 = build_router(first.clone());
+    for lines in &members {
+        let member = test_fixtures::bundle::genesis_id(&build_bundle(&lines[0])).expect("pg");
+        for line in lines {
+            let (status, body) =
+                post_json(app1.clone(), "/push", push_body(&member, &build_bundle(line))).await;
+            assert_eq!(status, StatusCode::CREATED, "member: {body:?}");
+        }
+    }
+    for (i, commit) in commits.iter().enumerate() {
+        let (status, body) =
+            post_json(app1.clone(), "/push", push_body(&id, &build_bundle(commit))).await;
+        assert_eq!(status, StatusCode::CREATED, "commit {i}: {body:?}");
+    }
+    let url = serve(&first).await;
+
+    let default_cap = cyphr_server::config::ServerConfig::default()
+        .limits
+        .max_embed_located;
+    let mut tips = Vec::new();
+    for cap in [1, default_cap.get()] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = cyphr_server::config::ServerConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        };
+        config.limits.max_embed_located = std::num::NonZeroU64::new(cap).expect("nonzero");
+        let second = Arc::new(common::app_state(config).expect("open AppState"));
+        let app2 = build_router(second.clone());
+        for commit in &commits[..2] {
+            let (status, body) =
+                post_json(app2.clone(), "/push", push_body(&id, &build_bundle(commit))).await;
+            assert_eq!(status, StatusCode::CREATED, "A's own commits: {body:?}");
+        }
+        let connector =
+            HttpConnector::with_client(second.http_client.clone(), &url, true).expect("connector");
+        Gossip::default()
+            .round(&second, &[Peer::new(url.clone(), connector)])
+            .await;
+        let (status, tip) = tip_of(&app2, &id).await;
+        assert_eq!(status, StatusCode::OK);
+        tips.push(tip["pr"].clone());
+    }
+
+    assert_eq!(
+        tips[0], commits[1]["pr"],
+        "a cap of 1 does not locate C: A stays at its second commit"
+    );
+    assert_eq!(
+        tips[1], fixture["expected"]["pr"],
+        "the default cap stores A's C-signed commit"
+    );
+}
