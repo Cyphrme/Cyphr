@@ -155,7 +155,7 @@ done
         "now": 1795229090,
         "tmb": "lsraVr9sNuOtusTnvuVlQj5hbteg9LOBAsduqNE2bbQuZ0buuXMLg_QgNqVBpyxfy6NwCkV544kb98AuN7ng2Q",
         "typ": "cyphr-server/receipt/commit",
-        "pg": "N6LMjHcpGOkCPkDLksty9fs3_lfTgRzoQQA9HnMRXow",
+        "pg": "SHA-256:N6LMjHcpGOkCPkDLksty9fs3_lfTgRzoQQA9HnMRXow",
         "sequence": 0,
         "commit_id": "SHA-256:eVZPpSYrDKvm8x-O1SyyvzXzqWJ6o3FSCIQloYP325Q",
         "roots": {
@@ -322,7 +322,7 @@ below reports in full, so the numbers here and there match on purpose:
         "now": 1795229120,
         "tmb": "lsraVr9sNuOtusTnvuVlQj5hbteg9LOBAsduqNE2bbQuZ0buuXMLg_QgNqVBpyxfy6NwCkV544kb98AuN7ng2Q",
         "typ": "cyphr-server/receipt/commit",
-        "pg": "N6LMjHcpGOkCPkDLksty9fs3_lfTgRzoQQA9HnMRXow",
+        "pg": "SHA-256:N6LMjHcpGOkCPkDLksty9fs3_lfTgRzoQQA9HnMRXow",
         "sequence": 2,
         "commit_id": "SHA-256:apy0Xxianj4kXkcshKoMRH2Ll5oHIErnEUnh2St1ZzY",
         "roots": {
@@ -634,7 +634,7 @@ curl -s "http://127.0.0.1:4101/tip?pg=$PR" | jq -c '.statement.coz.pay'
   "now": 1795229090,
   "tmb": "lsraVr9sNuOtusTnvuVlQj5hbteg9LOBAsduqNE2bbQuZ0buuXMLg_QgNqVBpyxfy6NwCkV544kb98AuN7ng2Q",
   "typ": "cyphr-server/receipt/tip",
-  "pg": "N6LMjHcpGOkCPkDLksty9fs3_lfTgRzoQQA9HnMRXow",
+  "pg": "SHA-256:N6LMjHcpGOkCPkDLksty9fs3_lfTgRzoQQA9HnMRXow",
   "sequence": 2,
   "commit_id": "SHA-256:82H2RINvYeqEghpLkyeg9rOOY4LWkUk9glEs8Cm--0Y",
   "roots": {
@@ -655,7 +655,7 @@ curl -s "http://127.0.0.1:4101/tip?pg=$PR" | jq -c '.statement.coz.pay'
   "now": 1795229090,
   "tmb": "lsraVr9sNuOtusTnvuVlQj5hbteg9LOBAsduqNE2bbQuZ0buuXMLg_QgNqVBpyxfy6NwCkV544kb98AuN7ng2Q",
   "typ": "cyphr-server/receipt/tip",
-  "pg": "N6LMjHcpGOkCPkDLksty9fs3_lfTgRzoQQA9HnMRXow",
+  "pg": "SHA-256:N6LMjHcpGOkCPkDLksty9fs3_lfTgRzoQQA9HnMRXow",
   "sequence": 2,
   "commit_id": "SHA-256:apy0Xxianj4kXkcshKoMRH2Ll5oHIErnEUnh2St1ZzY",
   "roots": {
@@ -854,7 +854,7 @@ curl -s "http://127.0.0.1:4100/tip?pg=$PR" | jq '.payload'
 ```json
 {
   "state": "error",
-  "principal_id": "N6LMjHcpGOkCPkDLksty9fs3_lfTgRzoQQA9HnMRXow",
+  "principal_id": "SHA-256:N6LMjHcpGOkCPkDLksty9fs3_lfTgRzoQQA9HnMRXow",
   "fork_point": {
     "height": 2,
     "pre": "SHA-256:038v6Co3KCUwmzGlaAGSv9wGK4_I30QF-HnmRS4ajj0"

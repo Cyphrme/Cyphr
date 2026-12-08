@@ -27,8 +27,8 @@
 use std::collections::BTreeMap;
 
 use cyphr::eml::MemoryStorage;
-use cyphr::replay::WireBundle;
-use cyphr::{Commit, Principal, PrincipalGenesis, StateDigest as _};
+use cyphr::replay::{BundleId, WireBundle};
+use cyphr::{Principal, PrincipalGenesis, StateDigest as _};
 use serde::Deserialize as _;
 use serde_json::Value;
 
@@ -318,60 +318,39 @@ pub(crate) async fn verify_principal_fork_reusing(
         ));
     }
     let at = prefix.len();
-    let branch = async |which,
-                        blobs: &WireBundle|
-           -> Result<(Principal<MemoryStorage>, Commit), EvidenceFailure> {
-        let mut copy = state
-            .fork()
-            .await
-            .map_err(|source| EvidenceFailure::Replay { commit: at, source })?;
-        match replay_commit(&mut copy, at, blobs).await {
-            Ok(()) => {},
-            Err(EvidenceFailure::Replay { source, .. }) => {
-                return Err(EvidenceFailure::CommitRefused { which, source });
-            },
-            Err(other) => return Err(other),
-        }
-        let commit = copy
-            .commits()
-            .last()
-            .cloned()
-            .ok_or(EvidenceFailure::BadCommit {
-                commit: at,
-                what: "no commit formed",
-            })?;
-        Ok((copy, commit))
-    };
+    let branch =
+        async |which,
+               blobs: &WireBundle|
+               -> Result<(Principal<MemoryStorage>, (String, String)), EvidenceFailure> {
+            let mut copy = state
+                .fork()
+                .await
+                .map_err(|source| EvidenceFailure::Replay { commit: at, source })?;
+            let replayed = match replay_commit(&mut copy, at, blobs).await {
+                Ok(replayed) => replayed,
+                Err(EvidenceFailure::Replay { source, .. }) => {
+                    return Err(EvidenceFailure::CommitRefused { which, source });
+                },
+                Err(other) => return Err(other),
+            };
+            Ok((copy, formed(&replayed, at)?))
+        };
     let (ca, cb) = (branch("a", &a).await?, branch("b", &b).await?);
     if prefix.is_empty() && !(pg_names(&ca.0, pg) && pg_names(&cb.0, pg)) {
         return Err(EvidenceFailure::GenesisMismatch);
     }
-    let (ca, cb) = (ca.1, cb.1);
-    if ca.tr() == cb.tr() {
+    let ((ida, pra), (idb, prb)) = (ca.1, cb.1);
+    if ida == idb {
         return Err(EvidenceFailure::NotConflicting(
             "the two commits have one id",
         ));
     }
-    let id = |c: &Commit| {
-        c.tr()
-            .0
-            .tagged_first()
-            .map(|d| d.to_string())
-            .map_err(|source| EvidenceFailure::Replay { commit: at, source })
-    };
-    let pr = |c: &Commit| {
-        c.pr()
-            .as_multihash()
-            .tagged_first()
-            .map(|d| d.to_string())
-            .map_err(|source| EvidenceFailure::Replay { commit: at, source })
-    };
     Ok(ForkProof {
         pg: item_pg,
         height,
         pre,
-        commits: [id(&ca)?, id(&cb)?],
-        prs: [pr(&ca)?, pr(&cb)?],
+        commits: [ida, idb],
+        prs: [pra, prb],
     })
 }
 
@@ -441,13 +420,12 @@ pub async fn verify_fork_items(
             let proof =
                 verify_principal_fork_reusing(item, pg, base, entries, &mut prefix_state).await?;
             let EvidenceItem::PrincipalFork { a, b, .. } = EvidenceItem::parse(item)?;
-            let height = usize::try_from(proof.height).unwrap_or(usize::MAX);
-            let mine = chain_ids.get(height).cloned().flatten();
-            let rival = if mine.as_ref() == Some(&proof.commits[1]) {
-                a
-            } else {
-                b
-            };
+            // The rival is the commit `rival_id` names; its bundle is the
+            // item side at that position, so bundle, id and PR agree.
+            let at = rival_id(&proof, chain_ids)
+                .and_then(|id| proof.commits.iter().position(|c| *c == id))
+                .ok_or(EvidenceFailure::NotConflicting("no rival commit"))?;
+            let rival = if at == 0 { a } else { b };
             Ok::<_, EvidenceFailure>((proof, rival))
         }
         .await;
@@ -571,22 +549,10 @@ async fn extend(
                 commit: height,
                 source,
             })?;
-        if replay_commit(&mut copy, height, &blobs).await.is_err() {
+        let Ok(replayed) = replay_commit(&mut copy, height, &blobs).await else {
             continue;
-        }
-        let id = copy
-            .commits()
-            .last()
-            .map(|c| c.tr().0.tagged_first().map(|d| d.to_string()))
-            .transpose()
-            .map_err(|source| EvidenceFailure::Replay {
-                commit: height,
-                source,
-            })?
-            .ok_or(EvidenceFailure::BadCommit {
-                commit: height,
-                what: "no commit formed",
-            })?;
+        };
+        let (id, _) = formed(&replayed, height)?;
         applied.push((blobs, id, copy));
     }
     if applied.is_empty() {
@@ -616,16 +582,31 @@ fn opens_with(bundle: &WireBundle, genesis_key: &str) -> bool {
         .is_some_and(|signer| signer == genesis_key)
 }
 
+/// The commit id and Principal Root a replayed bundle reached, from the
+/// replay's own result: a bundle that formed no commit (action-only) binds
+/// no `pre` and is no side of a fork nor an extension.
+fn formed(replayed: &BundleId, at: usize) -> Result<(String, String), EvidenceFailure> {
+    let tr = replayed.tr.as_ref().ok_or(EvidenceFailure::BadCommit {
+        commit: at,
+        what: "no commit formed",
+    })?;
+    let tagged = |m: &cyphr::MultihashDigest| {
+        m.tagged_first()
+            .map(|d| d.to_string())
+            .map_err(|source| EvidenceFailure::Replay { commit: at, source })
+    };
+    Ok((tagged(&tr.0)?, tagged(replayed.pr.as_multihash())?))
+}
+
 /// Replay one entry's bundle onto `principal` through the core's one
 /// replay entry point, as [`PeerChain`](crate::PeerChain) does.
 async fn replay_commit(
     principal: &mut Principal<MemoryStorage>,
     commit: usize,
     bundle: &WireBundle,
-) -> Result<(), EvidenceFailure> {
+) -> Result<BundleId, EvidenceFailure> {
     crate::peer::replay_entry(principal, bundle)
         .await
-        .map(|_| ())
         .map_err(|refusal| match refusal {
             crate::peer::EntryRefusal::Malformed(what) => {
                 EvidenceFailure::BadCommit { commit, what }

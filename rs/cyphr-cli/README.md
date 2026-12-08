@@ -43,7 +43,7 @@ A Level 1 Principal has no commit, so commands that need one (`key add`,
 commit explicitly:
 
 ```bash
-cyphr upgrade --identity KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc
+cyphr upgrade --identity SHA-256:KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc
 ```
 
 or repeat the command with `--upgrade`, which creates the genesis commit as
@@ -54,7 +54,7 @@ signed without one of the two.
 ### View Principal keys
 
 ```bash
-cyphr key list --identity KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc
+cyphr key list --identity SHA-256:KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc
 ```
 
 ### Add a key to a Principal
@@ -69,7 +69,7 @@ cyphr key add --identity SHA-256:KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc \
 ### Inspect Principal state
 
 ```bash
-cyphr inspect --identity KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc
+cyphr inspect --identity SHA-256:KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc
 ```
 
 ### Pair a device
@@ -100,11 +100,11 @@ challenge nonce.
 
 ```bash
 # Export a principal's verified record to a bundle file
-cyphr gossip export --identity KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc \
+cyphr gossip export --identity SHA-256:KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc \
                     --file backup.json
 
 # Import it, replaying every signature
-cyphr gossip import --identity KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc \
+cyphr gossip import --identity SHA-256:KPmtN3BqeOROzcuL4xfs86o9TPpba0ujA2scXzX2XBc \
                     --file backup.json
 ```
 
