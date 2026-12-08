@@ -556,7 +556,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 "commit manifest {manifest_hash}: its shape groups a different number of blobs"
             ))));
         }
-        let manifest = manifest_hash;
         if commit.blob_hashes.is_empty()
             || commit.cozies.len() != commit.blob_hashes.len()
             || commit
@@ -566,13 +565,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 .any(|(coz, hash)| coz.blob_hash != *hash)
         {
             return Ok(Err(QuarantineReason::Malformed(format!(
-                "commit manifest {manifest}: cozies and blob hashes disagree"
+                "commit manifest {manifest_hash}: cozies and blob hashes disagree"
             ))));
         }
         for hash in &commit.blob_hashes {
             if !self.blob_store.exists(hash).await? {
                 return Ok(Err(QuarantineReason::Unsupported(format!(
-                    "commit manifest {manifest} names blob {hash}, which is not stored"
+                    "commit manifest {manifest_hash} names blob {hash}, which is not stored"
                 ))));
             }
         }
