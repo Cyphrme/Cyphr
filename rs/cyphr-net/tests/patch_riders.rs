@@ -37,5 +37,14 @@ async fn a_commit_entry_with_a_rider_is_refused() {
         .await
         .expect("control: the plain entry follows");
     let riding = follows(true).await;
-    assert!(riding.is_err(), "the rider was followed: {riding:?}");
+    assert!(
+        matches!(
+            riding,
+            Err(cyphr_net::PeerFailure::Entry {
+                index: 1,
+                defect: cyphr_net::EntryDefect::Rider,
+            })
+        ),
+        "the entry with a rider is refused as one: {riding:?}"
+    );
 }

@@ -148,8 +148,8 @@ impl EvidenceItem {
                     pg,
                     height,
                     pre,
-                    a: commit_blobs(item.get("a"))?,
-                    b: commit_blobs(item.get("b"))?,
+                    a: commit_blobs(item.get("a"), "a")?,
+                    b: commit_blobs(item.get("b"), "b")?,
                 })
             },
             _ => Err(EvidenceFailure::Malformed("unknown kind")),
@@ -157,7 +157,12 @@ impl EvidenceItem {
     }
 }
 
-fn commit_blobs(commit: Option<&Value>) -> Result<CommitWire, EvidenceFailure> {
+/// One side of an item, as a commit: a side that is no commit is refused
+/// with the core error its replay named (`which` is `a` or `b`).
+fn commit_blobs(
+    commit: Option<&Value>,
+    which: &'static str,
+) -> Result<CommitWire, EvidenceFailure> {
     let commit = commit
         .filter(|c| c.get("txs").is_some_and(Value::is_array))
         .ok_or(EvidenceFailure::Malformed("commit has no txs array"))?;
@@ -170,8 +175,20 @@ fn commit_blobs(commit: Option<&Value>) -> Result<CommitWire, EvidenceFailure> {
     if count == 0 || count > MAX_COMMIT_BLOBS {
         return Err(EvidenceFailure::Malformed("commit blob count out of range"));
     }
-    CommitWire::try_from(bundle)
-        .map_err(|_| EvidenceFailure::Malformed("commit is not a bundle of coz objects"))
+    CommitWire::try_from(bundle).map_err(|e| {
+        use cyphr::replay::WireError;
+        match e.error {
+            WireError::Shape(shape) => EvidenceFailure::CommitRefused {
+                which,
+                source: shape.into(),
+            },
+            WireError::Protocol(source) | WireError::Header(source) => {
+                EvidenceFailure::CommitRefused { which, source }
+            },
+            WireError::Rider => EvidenceFailure::Malformed("commit carries data actions"),
+            _ => EvidenceFailure::Malformed("commit is not a bundle of coz objects"),
+        }
+    })
 }
 
 /// What a verified principal fork proves.

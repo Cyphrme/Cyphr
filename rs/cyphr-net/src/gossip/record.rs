@@ -900,7 +900,7 @@ pub(super) fn opener_key(entries: &[PatchEntry]) -> Result<Key, PeerFailure> {
         .first()
         .and_then(|e| e.bundle.as_ref().ok())
         .ok_or_else(|| malformed("no genesis commit"))?;
-    opener_of(bundle).map_err(malformed)
+    opener_of(bundle.wire()).map_err(malformed)
 }
 
 /// The key a genesis commit opens with, as the commit itself discloses it.

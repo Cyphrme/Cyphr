@@ -689,9 +689,8 @@ pub(crate) enum EntryRefusal {
 /// refusal of its pay header.
 pub(crate) fn decode_entry(bundle: &WireBundle) -> Result<Bundle, EntryRefusal> {
     bundle.decode().map_err(|e| match e.error {
-        WireError::Header(source) | WireError::Protocol(source) | WireError::Shape(source) => {
-            EntryRefusal::Replay(source)
-        },
+        WireError::Header(source) | WireError::Protocol(source) => EntryRefusal::Replay(source),
+        WireError::Shape(shape) => EntryRefusal::Replay(shape.into()),
         WireError::NotJson => EntryRefusal::Malformed("blob is not JSON"),
         WireError::MissingPay => EntryRefusal::Malformed("no pay"),
         WireError::BadSig => EntryRefusal::Malformed("sig is not base64url"),
@@ -699,6 +698,8 @@ pub(crate) fn decode_entry(bundle: &WireBundle) -> Result<Bundle, EntryRefusal> 
         WireError::Misplaced => EntryRefusal::Malformed("a coz is in the wrong part of the bundle"),
         WireError::EmptyTransaction => EntryRefusal::Malformed("a transaction holds no coz"),
         WireError::Rider => EntryRefusal::Malformed("a commit carries data actions"),
+        WireError::EmptyBundle => EntryRefusal::Malformed("the bundle holds no coz"),
+        WireError::StrayKeys => EntryRefusal::Malformed("an action-only bundle carries keys"),
         _ => EntryRefusal::Malformed("malformed coz"),
     })
 }
@@ -706,12 +707,12 @@ pub(crate) fn decode_entry(bundle: &WireBundle) -> Result<Bundle, EntryRefusal> 
 /// The failure a defective commit entry is, at chain position `index`: a
 /// shape refusal is the core's own error, as its replay gave it.
 pub(crate) fn defect_failure(index: usize, defect: EntryDefect) -> PeerFailure {
-    match defect.shape_error() {
-        Some(source) => PeerFailure::Replay {
+    match defect {
+        EntryDefect::Shape(shape) => PeerFailure::Replay {
             commit: index,
-            source,
+            source: shape.into(),
         },
-        None => PeerFailure::Entry { index, defect },
+        _ => PeerFailure::Entry { index, defect },
     }
 }
 

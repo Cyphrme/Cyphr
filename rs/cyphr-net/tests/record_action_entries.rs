@@ -1,11 +1,10 @@
 //! A record binds every commit's signers and introduced keys to that
 //! commit's own cozies, whatever a peer interleaves among its `/patch`
 //! entries. A commit entry is `txs`, `txs_meta` and `keys` (SPEC 4.6.2), so
-//! an action-only entry or a rider is refused and the pull holds nothing;
-//! if one were admitted it must neither shift the bundle a later commit is
-//! read from nor change a fork verdict (SPEC 15.8, Rule F: a key a commit
-//! introduces cannot make its child count as an extension). Each test
-//! accepts the refusal and forbids the admitted-but-wrong reading.
+//! an action-only entry or a rider is refused as a rider, at its position,
+//! and the pull holds nothing: it can neither shift the bundle a later
+//! commit is read from nor change a fork verdict (SPEC 15.8, Rule F: a key
+//! a commit introduces cannot make its child count as an extension).
 
 mod common;
 #[path = "common/embedded.rs"]
@@ -16,6 +15,7 @@ mod gossip;
 use common::*;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::fork::{Consensus, Held, assessment};
+use cyphr_net::{EntryDefect, PeerFailure, PeerStanding};
 use embedded::*;
 
 /// A data action signed by `by`, as the wire blob an entry carries.
@@ -55,28 +55,44 @@ async fn chain(alice: &Kp, steps: &[(&Kp, &Kp)]) -> (Line, cyphr::PrincipalGenes
     (line, pg)
 }
 
-async fn pulled(line: &Line, pg: &cyphr::PrincipalGenesis, alice: &Kp) -> Vec<Held> {
+/// What one pull from a peer serving `line` ended as: the commits the
+/// record then holds, or the failure the pull met (and so nothing held).
+async fn pulled(
+    line: &Line,
+    pg: &cyphr::PrincipalGenesis,
+    alice: &Kp,
+) -> Result<Vec<Held>, PeerFailure> {
     let peers = [Peer::serving(&[(pg, line)])];
-    let (record, ..) = pull_a(&peers, pg, alice).await;
-    record.commits_from(0)
+    let (record, report) = pull_a(&peers, pg, alice).await;
+    match report.peers.into_iter().next().map(|o| o.standing) {
+        Some(PeerStanding::Failed(failure)) => Err(failure),
+        _ => Ok(record.commits_from(0)),
+    }
 }
 
-/// Claim: each commit's signers and introduced keys are those of its own
-/// bundle, with or without an action-only entry among the entries (which is
-/// refused, so the pull holds nothing). Control: the plain chain reads each
-/// commit's own keys. Turns red if an interleaved action-only entry is
-/// admitted and shifts the bundle a later commit is read from.
+/// The refusal of an entry that carries data actions: exactly the rider
+/// defect, at the entry's position.
+fn is_rider_at(refused: &Result<Vec<Held>, PeerFailure>, at: usize) -> bool {
+    matches!(
+        refused,
+        Err(PeerFailure::Entry {
+            index,
+            defect: EntryDefect::Rider,
+        }) if *index == at
+    )
+}
+
+/// Claim: an action-only entry among the commit entries is refused as the
+/// rider it is, at its position, so it cannot shift the bundle a later
+/// commit is read from. Control: the plain chain reads each commit's own
+/// keys. Turns red if the entry is admitted, or refused as anything but a
+/// rider.
 #[tokio::test]
 async fn an_action_only_entry_does_not_shift_a_commits_bundle() {
     let (alice, bob, dave) = (kp(), kp(), kp());
     let (line, pg) = chain(&alice, &[(&alice, &bob), (&bob, &dave)]).await;
-    let read = |held: &[Held]| -> Vec<_> {
-        held.iter()
-            .map(|h| (h.signed.clone(), h.introduced.clone()))
-            .collect()
-    };
 
-    let plain = pulled(&line, &pg, &alice).await;
+    let plain = pulled(&line, &pg, &alice).await.expect("control: it pulls");
     assert_eq!(plain.len(), 3);
     let intro = |held: &[Held]| {
         held.iter()
@@ -90,32 +106,16 @@ async fn an_action_only_entry_does_not_shift_a_commits_bundle() {
     );
 
     let spliced = with_action_entry(&line, 0, action_blob(&alice, T0 + 5));
-    let held = pulled(&spliced, &pg, &alice).await;
-    assert!(
-        held.is_empty() || (held.len() == 3 && read(&held) == read(&plain)),
-        "each commit keeps its own signers and introduced keys, or the entry is refused: {held:?}"
-    );
+    let refused = pulled(&spliced, &pg, &alice).await;
+    assert!(is_rider_at(&refused, 1), "{refused:?}");
 }
 
 /// The fork verdict. A fork at position 1: the served branch has `c'`
 /// (alice adds `ka`) and `d'` (`ka` adds `dave`); a rival to `c'` is
 /// signed by alice. By Rule F `d'` is signed by a key `c'` introduced, so
-/// it does not extend `c'`, and the contest stands in Error. Turns red if
-/// an action-only entry before `c'` makes `d'` read `c'`'s signers (alice),
-/// so `d'` counts as an extension and the fork resolves to the branch
-/// whose extender the thief `ka` holds.
-async fn verdict(action_before_c: bool) -> Option<Consensus> {
-    let (alice, ka, dave) = (kp(), kp(), kp());
-    let (line, pg) = chain(&alice, &[(&alice, &ka), (&ka, &dave)]).await;
-    let line = if action_before_c {
-        with_action_entry(&line, 0, action_blob(&alice, T0 + 5))
-    } else {
-        line
-    };
-    let mut held = pulled(&line, &pg, &alice).await;
-    if held.is_empty() {
-        return None;
-    }
+/// it does not extend `c'`, and the contest stands in Error.
+async fn verdict(line: &Line, pg: &cyphr::PrincipalGenesis, alice: &Kp) -> Consensus {
+    let mut held = pulled(line, pg, alice).await.expect("the chain pulls");
     assert_eq!(held.len(), 3, "genesis, c', d'");
     let rival = Held {
         sequence: 1,
@@ -127,19 +127,24 @@ async fn verdict(action_before_c: bool) -> Option<Consensus> {
         via_embedded: false,
     };
     held.push(rival);
-    Some(assessment(&held, &[]).consensus)
+    assessment(&held, &[]).consensus
 }
 
-/// Claim: an action-only entry before `c'` is refused or leaves the verdict
-/// Error. Control: the plain line reads Error.
+/// Claim: an action-only entry before `c'` is refused as a rider, so it
+/// cannot make a post-fork key extend (Rule F). Control: the plain line
+/// reads Error.
 #[tokio::test]
 async fn an_action_only_entry_cannot_make_a_post_fork_key_extend() {
-    assert_eq!(verdict(false).await, Some(Consensus::Error), "control");
-    let spliced = verdict(true).await;
-    assert!(
-        matches!(spliced, None | Some(Consensus::Error)),
-        "an admitted action-only entry left the fork {spliced:?}"
+    let (alice, ka, dave) = (kp(), kp(), kp());
+    let (line, pg) = chain(&alice, &[(&alice, &ka), (&ka, &dave)]).await;
+    assert_eq!(
+        verdict(&line, &pg, &alice).await,
+        Consensus::Error,
+        "control"
     );
+    let spliced = with_action_entry(&line, 0, action_blob(&alice, T0 + 5));
+    let refused = pulled(&spliced, &pg, &alice).await;
+    assert!(is_rider_at(&refused, 1), "{refused:?}");
 }
 
 /// A line whose extending commit (position 2) carries `bob`'s signed data
@@ -147,16 +152,13 @@ async fn an_action_only_entry_cannot_make_a_post_fork_key_extend() {
 async fn settled_by(
     keys: &(Kp, Kp, Kp),
     riding: bool,
-) -> Option<(Vec<String>, bool, Option<String>)> {
+) -> Result<(Vec<String>, bool, Option<String>), PeerFailure> {
     let (alice, bob, dave) = keys;
     let (mut line, pg) = chain(alice, &[(alice, bob), (alice, dave)]).await;
     if riding {
         line.entries[2].insert(0, action_blob(bob, T0 + 15));
     }
-    let mut held = pulled(&line, &pg, alice).await;
-    if held.is_empty() {
-        return None;
-    }
+    let mut held = pulled(&line, &pg, alice).await?;
     assert_eq!(held.len(), 3, "genesis, c1, the extension");
     let signed = held[2].signed.clone();
     held.push(Held {
@@ -170,14 +172,13 @@ async fn settled_by(
     });
     let fork = assessment(&held, &[]).forks.remove(0);
     assert_eq!(fork.sequence, 1);
-    Some((signed, fork.kept.is_some(), fork.by))
+    Ok((signed, fork.kept.is_some(), fork.by))
 }
 
 /// Claim: the key that settled a fork is a signer of the extending
 /// commit's transactions, never the signer of a data action riding its
-/// bundle; a rider is refused (the pull holds nothing). Control: the plain
-/// commit names alice. Turns red if an admitted rider's signer is read as a
-/// signer of the commit.
+/// bundle; a rider is refused as one, at its position. Control: the plain
+/// commit names its two transaction signers and settles the fork.
 #[tokio::test]
 async fn a_riding_action_does_not_name_the_settling_key() {
     let keys = (kp(), kp(), kp());
@@ -192,28 +193,22 @@ async fn a_riding_action_does_not_name_the_settling_key() {
         plain_kept && plain_by.is_some(),
         "control: the extension settles"
     );
-    let Some((signed, kept, by)) = settled_by(&keys, true).await else {
-        return;
-    };
-    assert_eq!(signed, plain_signed, "the action's signer is not a signer");
-    assert!(kept, "the honest extension still settles the fork");
-    assert_eq!(by, plain_by, "the settling key is the transaction signer");
+    let refused = settled_by(&keys, true).await.map(|_| Vec::<Held>::new());
+    assert!(is_rider_at(&refused, 2), "{refused:?}");
 }
 
 /// Two fork children over genesis, both extended; the honest child c
 /// introduces `bob` and its extension d may carry a rider signed by `bob`.
 /// The attacker's child e and its extension f are held beside the record's
-/// chain. `None` when the pull refuses the riding entry.
-async fn two_extended(riding: bool) -> Option<Consensus> {
+/// chain.
+async fn two_extended(riding: bool) -> Result<Consensus, PeerFailure> {
     let (alice, bob, dave) = (kp(), kp(), kp());
     let (mut line, pg) = chain(&alice, &[(&alice, &bob), (&alice, &dave)]).await;
     if riding {
         line.entries[2].insert(0, action_blob(&bob, T0 + 15));
     }
-    let mut held = pulled(&line, &pg, &alice).await;
-    if held.len() != 3 {
-        return None;
-    }
+    let mut held = pulled(&line, &pg, &alice).await?;
+    assert_eq!(held.len(), 3, "genesis, c, d");
     let child = |sequence, id: &str, pre: Option<String>, pr: &str| Held {
         sequence,
         id: id.to_owned(),
@@ -225,22 +220,22 @@ async fn two_extended(riding: bool) -> Option<Consensus> {
     };
     held.push(child(1, "e", held[1].pre.clone(), "e-pr"));
     held.push(child(2, "f", Some("e-pr".to_owned()), "f-pr"));
-    Some(assessment(&held, &[]).consensus)
+    Ok(assessment(&held, &[]).consensus)
 }
 
 /// Claim: both fork children extended is Error, and a rider on the honest
-/// extension changes nothing: it is refused with the entry, or it leaves
-/// the verdict Error. Control: the plain served line reads Error. Turns red
-/// if the rider's signer disqualifies the honest extension and the
-/// attacker's child is kept (Active).
+/// extension is refused as one, at its position, so it cannot disqualify
+/// the honest extension and make the attacker's child the kept one.
+/// Control: the plain served line reads Error.
 #[tokio::test]
 async fn a_rider_cannot_make_the_attackers_child_the_kept_one() {
-    assert_eq!(two_extended(false).await, Some(Consensus::Error), "control");
-    let riding = two_extended(true).await;
-    assert!(
-        matches!(riding, None | Some(Consensus::Error)),
-        "an admitted rider left the fork {riding:?}"
+    assert_eq!(
+        two_extended(false).await.expect("control: it pulls"),
+        Consensus::Error,
+        "control"
     );
+    let refused = two_extended(true).await.map(|_| Vec::<Held>::new());
+    assert!(is_rider_at(&refused, 2), "{refused:?}");
 }
 
 /// The chain a resumed record's state covers, as a store would serve it.

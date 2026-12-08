@@ -81,9 +81,8 @@ pub enum EntryDefect {
     /// `keys` and has no `actions` member (SPEC 4.6.2); actions travel in
     /// the patch's own `actions`.
     Rider,
-    /// The entry's transactions are no commit (SPEC 4.1, 4.3, 4.6.2): the
-    /// name of the core error the shape rules give.
-    Shape(&'static str),
+    /// The entry's transactions are no commit (SPEC 4.1, 4.3, 4.6.2).
+    Shape(cyphr::replay::ShapeError),
 }
 
 impl EntryDefect {
@@ -91,24 +90,10 @@ impl EntryDefect {
     pub(crate) fn of_wire(e: &cyphr::replay::BundleWireError) -> Self {
         use cyphr::replay::WireError;
         match &e.error {
-            WireError::Shape(shape) => Self::Shape(shape.name()),
+            WireError::Shape(shape) => Self::Shape(*shape),
             WireError::EmptyBundle => Self::EmptyBlobs,
             WireError::Rider => Self::Rider,
             _ => Self::BadBlobEncoding,
-        }
-    }
-
-    /// The core error a shape defect names, as the replay of the entry
-    /// gave it before the shape was typed.
-    pub(crate) fn shape_error(self) -> Option<cyphr::Error> {
-        use cyphr::Error;
-        match self {
-            Self::Shape("EmptyCommit") => Some(Error::EmptyCommit),
-            Self::Shape("MissingCommit") => Some(Error::MissingCommit),
-            Self::Shape("CommitNotLast") => Some(Error::CommitNotLast),
-            Self::Shape("MixedTransactionTyp") => Some(Error::MixedTransactionTyp),
-            Self::Shape("MalformedPayload") => Some(Error::MalformedPayload),
-            _ => None,
         }
     }
 }

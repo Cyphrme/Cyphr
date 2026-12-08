@@ -89,7 +89,7 @@ pub async fn branch_bundles<C: Connector, S: VerifierStore>(
                 .parse::<cyphr::state::TaggedDigest>()
                 .ok()?
                 .alg();
-            Some(b.decode().ok()?.commit_id(alg)?.to_string())
+            Some(b.decoded().commit_id(alg)?.to_string())
         };
         let theirs = patch
             .entries
@@ -121,7 +121,7 @@ pub async fn branch_bundles<C: Connector, S: VerifierStore>(
 pub(super) fn rivals_with_their_extensions(report: &PullReport) -> Vec<Vec<CommitWire>> {
     let id_of = |bundle: &CommitWire, like: &str| -> Option<String> {
         let alg = like.parse::<cyphr::state::TaggedDigest>().ok()?.alg();
-        Some(bundle.decode().ok()?.commit_id(alg)?.to_string())
+        Some(bundle.decoded().commit_id(alg)?.to_string())
     };
     let held_of = |bundle: &CommitWire| -> Option<&HeldCommit> {
         report
@@ -464,7 +464,7 @@ pub(crate) fn fork_items(
 ) -> Vec<(String, Vec<u8>)> {
     let id_of = |bundle: &CommitWire, like: &str| -> Option<String> {
         let alg = like.parse::<cyphr::state::TaggedDigest>().ok()?.alg();
-        Some(bundle.decode().ok()?.commit_id(alg)?.to_string())
+        Some(bundle.decoded().commit_id(alg)?.to_string())
     };
     let held_of = |bundle: &CommitWire| -> Option<&HeldCommit> {
         report

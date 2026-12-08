@@ -8,7 +8,7 @@
 mod common;
 
 use common::*;
-use cyphr_net::{PeerChain, PeerFailure};
+use cyphr_net::{EntryDefect, PeerChain, PeerFailure};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -174,8 +174,14 @@ proptest! {
                 prop_assert!(refused.is_ok(), "no action, no entry to refuse: {:?}", refused);
             } else {
                 prop_assert!(
-                    refused.is_err(),
-                    "an action-only entry in {:?} was followed: {:?}",
+                    matches!(
+                        refused,
+                        Err(PeerFailure::Entry {
+                            defect: EntryDefect::Rider,
+                            ..
+                        })
+                    ),
+                    "an action-only entry in {:?} is refused as a rider: {:?}",
                     order,
                     refused
                 );
