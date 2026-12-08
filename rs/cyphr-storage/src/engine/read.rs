@@ -17,7 +17,7 @@ pub struct StoredEntry {
     /// Commit metadata from the index.
     pub commit: CommitRef,
     /// The commit's bundle, grouped by transaction as it was accepted.
-    pub bundle: WireBundle,
+    pub bundle: CommitWire,
 }
 
 /// Response from [`StorageEngine::get_patch`].
@@ -457,7 +457,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         commit: &CommitRef,
-    ) -> Result<WireBundle, EngineError> {
+    ) -> Result<CommitWire, EngineError> {
         Ok(self.commit_bundle_framed(principal_id, commit).await?.0)
     }
 
@@ -467,7 +467,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         commit: &CommitRef,
-    ) -> Result<(WireBundle, Frame), EngineError> {
+    ) -> Result<(CommitWire, Frame), EngineError> {
         let mut blobs = Vec::with_capacity(commit.blob_hashes.len());
         for hash in &commit.blob_hashes {
             blobs.push(self.blob_store.get(hash).await?.ok_or_else(|| {
@@ -502,6 +502,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     commit.commit_id
                 ))
             })?;
+        // A stored commit that carries actions is a rider from before the
+        // engine refused them: it is no commit to serve.
+        let bundle = CommitWire::try_from(bundle)
+            .map_err(|e| EngineError::MalformedBlob(format!("commit {}: {e}", commit.commit_id)))?;
         Ok((bundle, frame))
     }
 
