@@ -18,7 +18,7 @@ fn pop(signer: &Kp, tip: &cyphr::Principal, now: i64, damage: bool) -> serde_jso
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
     let mut sig = Base64UrlUnpadded::encode_string(&sig);
     if damage {
         // The first character carries six full bits of the signature.

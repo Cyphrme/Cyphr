@@ -39,7 +39,7 @@ impl Peer {
         pay.as_object_mut().expect("pay object").sort_keys();
         let bytes = serde_json::to_vec(&pay).expect("serialize pay");
         let (sig, cad) =
-            coz::sign_json(&bytes, &self.kp.alg, &self.kp.prv, &self.kp.pubb).expect("sign");
+            coz::sign_json(&bytes, &self.kp.alg, self.kp.prv(), &self.kp.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &self.kp.alg).expect("czd");
         let signer = self.kp.signer();
         let mut scope = self.principal.begin_commit();

@@ -14,7 +14,7 @@ fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay bytes");
     let alg = &k.alg;
-    let (sig, cad) = coz::sign_json(&v, alg, &k.prv, &k.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&v, alg, k.prv(), &k.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     (v, sig, czd)
 }

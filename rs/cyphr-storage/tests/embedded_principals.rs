@@ -100,7 +100,7 @@ async fn commit_on(
         "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     let mut scope = state.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, new.map(|k| k.key().with_first_seen(now)))?;
@@ -335,7 +335,7 @@ async fn key_used_before_its_introduction_is_judged_through_b() {
             "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
         }))
         .expect("pay");
-        let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
+        let (sig, cad) = coz::sign_json(&pay, alg, signer.prv(), &signer.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
         (pay, sig, czd)
     };
@@ -526,7 +526,7 @@ fn action_by(signer: &Kp, typ: &str, now: i64) -> WireBundle {
         "alg": alg, "now": now, "tmb": signer.tmb.to_b64(), "typ": typ,
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, alg, signer.prv(), &signer.pubb).expect("sign");
     let coz = serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -740,7 +740,7 @@ async fn embedding_created_and_used_in_one_bundle_is_an_unknown_key() {
             "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
         }))
         .expect("pay");
-        let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
+        let (sig, cad) = coz::sign_json(&pay, alg, signer.prv(), &signer.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
         (pay, sig, czd)
     };
@@ -861,7 +861,7 @@ async fn self_embedding_authorizes_nothing() {
             .extend(body.as_object().expect("object").clone());
         pay.as_object_mut().expect("object").sort_keys();
         let pay = serde_json::to_vec(&pay).expect("pay");
-        let (sig, _) = coz::sign_json(&pay, alg, &carol.prv, &carol.pubb).expect("sign");
+        let (sig, _) = coz::sign_json(&pay, alg, carol.prv(), &carol.pubb).expect("sign");
         let sig =
             <coz::base64ct::Base64UrlUnpadded as coz::base64ct::Encoding>::encode_string(&sig);
         format!(
@@ -1824,7 +1824,7 @@ async fn a_signer_introduced_after_it_signs_is_pinned_through_b() {
             "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create",
         }))
         .expect("pay");
-        let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
+        let (sig, cad) = coz::sign_json(&pay, alg, signer.prv(), &signer.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
         (pay, sig, czd)
     };

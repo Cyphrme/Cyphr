@@ -105,11 +105,7 @@ fn now() -> i64 {
 }
 
 fn signer(name: &str) -> SoftwareSigner {
-    test_fixtures::Pool::load_default()
-        .get(name)
-        .expect("key in pool")
-        .software_signer()
-        .expect("signer")
+    test_fixtures::kit::Kp::pool(name).signer()
 }
 
 /// The login request the key signs, committing to `channel` when given.

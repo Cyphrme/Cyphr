@@ -572,7 +572,7 @@ mod algorithm_set {
                              "tmb": b64(&by.tmb), "typ": format!("{AUTHORITY}/cyphr/key/{typ}")});
         pay.as_object_mut().expect("pay object").sort_keys();
         let v = serde_json::to_vec(&pay).expect("serialize pay");
-        let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
+        let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
         let sidecar = (typ == "create").then(|| id.key());
         let mut scope = p.begin_commit();

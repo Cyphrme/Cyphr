@@ -1299,11 +1299,7 @@ async fn poison_genesis_push_body(
     let mut principal = cyphr::Principal::implicit(key(genesis_name))
         .await
         .expect("genesis");
-    let signer = pool
-        .get(genesis_name)
-        .expect("genesis key in pool")
-        .software_signer()
-        .expect("genesis signer");
+    let signer = test_fixtures::kit::Kp::pool(genesis_name).signer();
     principal
         .commit_genesis(&signer, &[key(victim_key_name)], now, "cyphr.me")
         .await

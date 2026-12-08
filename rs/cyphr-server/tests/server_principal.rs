@@ -100,7 +100,8 @@ async fn single_key_explicit_genesis_establishes_pg() {
     let mut pc_pay = pc_pay;
     pc_pay.as_object_mut().unwrap().sort_keys();
     let pc_pay_bytes = serde_json::to_vec(&pc_pay).unwrap();
-    let (pc_sig, pc_cad) = coz::sign_json(&pc_pay_bytes, &alg, &kp.prv, &kp.pubb).expect("sign pc");
+    let (pc_sig, pc_cad) =
+        coz::sign_json(&pc_pay_bytes, &alg, kp.prv(), &kp.pubb).expect("sign pc");
     let pc_czd = coz::czd_for_alg(&pc_cad, &pc_sig, &alg).expect("czd pc");
 
     let mut scope = client.begin_commit();

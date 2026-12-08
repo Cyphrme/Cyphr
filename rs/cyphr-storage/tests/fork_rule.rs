@@ -32,7 +32,7 @@ async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i64) {
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
     });
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope

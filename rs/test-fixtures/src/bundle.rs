@@ -17,6 +17,11 @@ use crate::kit::Kp;
 ///
 /// `Generation` if the core refuses the genesis (e.g. `genesis` is not the
 /// principal's genesis key) or the commit does not export.
+///
+/// # Panics
+///
+/// If `genesis` is a public-only key: a test that signs with one names the
+/// key by thumbprint and fails, instead of signing with nothing.
 pub async fn genesis_bundle(
     principal: &mut cyphr::Principal,
     genesis: &Kp,

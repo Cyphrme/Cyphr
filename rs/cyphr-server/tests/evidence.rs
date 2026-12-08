@@ -36,7 +36,7 @@ async fn apply(
     now: i64,
 ) {
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -524,7 +524,7 @@ async fn nonce_genesis(g: &Kp, nonce: u8, now: i64) -> (cyphr::Principal, cyphr:
         "now": now, "tmb": g.tmb.to_b64(), "typ": "cyphr.me/cyphr/AT/KT/nonce/create",
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, &g.prv, &g.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &g.alg, g.prv(), &g.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     scope
         .verify_and_apply(&pay, &sig, czd, None)

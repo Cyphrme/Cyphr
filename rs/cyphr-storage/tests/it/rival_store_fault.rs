@@ -320,7 +320,7 @@ async fn commit_on(
         "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     let mut scope = state.begin_commit();
     scope

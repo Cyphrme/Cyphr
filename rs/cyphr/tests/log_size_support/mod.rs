@@ -44,7 +44,7 @@ pub async fn principal(n: usize, multi: bool) -> Principal {
             "tmb": b64(tmb.as_bytes()), "typ": format!("{AUTHORITY}/cyphr/key/create")});
         pay.as_object_mut().expect("object").sort_keys();
         let v = serde_json::to_vec(&pay).expect("pay");
-        let (sig, cad) = coz::sign_json(&v, k.alg.as_str(), &k.prv, &k.pubb).expect("sign");
+        let (sig, cad) = coz::sign_json(&v, k.alg.as_str(), k.prv(), &k.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, k.alg.as_str()).expect("czd");
         let mut scope = p.begin_commit();
         scope
@@ -112,14 +112,7 @@ pub fn is_refusal(r: &Result<(), ProofError>) -> bool {
 }
 
 pub fn kp(alg: coz::Alg) -> Kp {
-    let k = Kp::generate_alg(alg);
-    let tmb = k.tmb.clone();
-    Kp {
-        alg: k.alg.as_str().to_string(),
-        pubb: k.pubb,
-        prv: k.prv,
-        tmb,
-    }
+    Kp::generate_alg(alg)
 }
 
 /// One commit by `by`: `typ` (`create` or `replace`) of `id`. A replace
@@ -130,7 +123,7 @@ pub async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64
                          "typ": format!("{AUTHORITY}/cyphr/key/{typ}")});
     pay.as_object_mut().expect("object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -151,7 +144,7 @@ pub async fn commit_nonce(p: &mut Principal, by: &Kp, seed: u8, now: i64) {
                          "typ": format!("{AUTHORITY}/cyphr/nonce/create")});
     pay.as_object_mut().expect("object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&v, &sig, czd, None).expect("nonce");

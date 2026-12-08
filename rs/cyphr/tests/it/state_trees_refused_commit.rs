@@ -22,7 +22,7 @@ fn create(signer: &Kp, new: &Kp, now: i64) -> (Vec<u8>, Vec<u8>, coz::Czd) {
                          "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"});
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("payload");
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     (pay, sig, czd)
 }

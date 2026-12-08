@@ -45,7 +45,7 @@ async fn principal_of_four() -> Principal {
             "tmb": b64(tmb.as_bytes()), "typ": format!("{AUTHORITY}/cyphr/key/create")});
         pay.as_object_mut().expect("object").sort_keys();
         let v = serde_json::to_vec(&pay).expect("pay");
-        let (sig, cad) = coz::sign_json(&v, k.alg.as_str(), &k.prv, &k.pubb).expect("sign");
+        let (sig, cad) = coz::sign_json(&v, k.alg.as_str(), k.prv(), &k.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, k.alg.as_str()).expect("czd");
         let mut scope = p.begin_commit();
         scope

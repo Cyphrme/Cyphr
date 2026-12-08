@@ -390,7 +390,7 @@ fn keyed() -> (String, String, String, Vec<u8>) {
         kp.alg.as_str().to_owned(),
         Base64UrlUnpadded::encode_string(&kp.pubb),
         Base64UrlUnpadded::encode_string(tmb.as_bytes()),
-        kp.prv.clone(),
+        kp.prv().to_vec(),
     )
 }
 
@@ -540,7 +540,7 @@ async fn create_key(p: &mut cyphr::Principal, by: &Kp, new: &Kp, now: i64) {
         "tmb": by.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &by.alg, &by.prv, &by.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &by.alg, by.prv(), &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -716,7 +716,7 @@ async fn create_commit(p: &mut cyphr::Principal, by: &Kp, new: &Kp, now: i64) {
         "tmb": by.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create",
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &by.alg, &by.prv, &by.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &by.alg, by.prv(), &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope

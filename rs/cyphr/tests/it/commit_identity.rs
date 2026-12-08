@@ -22,16 +22,8 @@ fn nonce(i: usize) -> String {
 
 /// A deterministic Ed25519 key for the `i`th created key.
 fn side_key(i: usize) -> Kp {
-    let alg = coz::Alg::Ed25519;
     let prv = coz::HashAlg::Sha256.hash_bytes(format!("regroup/{i}").as_bytes());
-    let pubb = alg.derive_public_key(&prv).expect("derive");
-    let tmb = alg.compute_thumbprint(&pubb).expect("thumbprint");
-    Kp {
-        alg: alg.name().to_string(),
-        pubb,
-        prv,
-        tmb,
-    }
+    Kp::from_private(coz::Alg::Ed25519, prv)
 }
 
 /// One signed coz: its pay bytes, signature, czd and the key it introduces.
@@ -47,7 +39,7 @@ fn sign(by: &Kp, typ: &str, id: String, now: i64, side: Option<Key>) -> Coz {
         "tmb": b64(by.tmb.as_bytes()), "typ": format!("{AUTHORITY}/cyphr/{typ}")});
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &by.alg, &by.prv, &by.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &by.alg, by.prv(), &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     Coz {
         pay,

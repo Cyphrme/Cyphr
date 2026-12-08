@@ -26,16 +26,7 @@ const CREATABLE: usize = 4;
 
 fn keys() -> Vec<Kp> {
     (0..KEYS)
-        .map(|_| {
-            let k = Kp::generate_alg(coz::Alg::Ed25519);
-            let tmb = k.tmb.clone();
-            Kp {
-                alg: k.alg.as_str().to_string(),
-                pubb: k.pubb,
-                prv: k.prv,
-                tmb,
-            }
-        })
+        .map(|_| Kp::generate_alg(coz::Alg::Ed25519))
         .collect()
 }
 
@@ -63,7 +54,7 @@ impl Step {
         let sign = |k: &Kp, mut pay: serde_json::Value| {
             pay.as_object_mut().expect("pay object").sort_keys();
             let v = serde_json::to_vec(&pay).expect("serialize pay");
-            let (sig, cad) = coz::sign_json(&v, &k.alg, &k.prv, &k.pubb).expect("sign");
+            let (sig, cad) = coz::sign_json(&v, &k.alg, k.prv(), &k.pubb).expect("sign");
             let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
             (v, sig, czd)
         };

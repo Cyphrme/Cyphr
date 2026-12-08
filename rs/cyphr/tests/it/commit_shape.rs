@@ -20,14 +20,7 @@ const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
 
 fn kp() -> Kp {
-    let k = Kp::generate_alg(coz::Alg::ES256);
-    let tmb = k.tmb.clone();
-    Kp {
-        alg: k.alg.as_str().to_string(),
-        pubb: k.pubb,
-        prv: k.prv,
-        tmb,
-    }
+    Kp::generate_alg(coz::Alg::ES256)
 }
 
 /// `by` signs `typ` (`create` or `delete`) of `id` into the open commit.
@@ -36,7 +29,7 @@ fn stage_key(scope: &mut cyphr::CommitScope<'_>, by: &Kp, typ: &str, id: &Kp, no
         "tmb": b64(by.tmb.as_bytes()), "typ": format!("{AUTHORITY}/cyphr/key/{typ}")});
     pay.as_object_mut().expect("object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let new_key = (typ == "create").then(|| id.key());
     scope
