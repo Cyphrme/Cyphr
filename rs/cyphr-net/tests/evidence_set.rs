@@ -315,3 +315,40 @@ fn honest_items_are_not_rejected_for_a_holder_on_the_other_branch() {
         );
     });
 }
+
+/// Claim: an evidence side that carries a rider (a data action in a
+/// commit's `actions` member; SPEC 4.6.2 gives a commit no such member) is
+/// refused, whole, and proves no extension. Control: the same item without
+/// the rider is accepted and proves its extension.
+///
+/// Turns red if verification replays the rider with the commit.
+#[test]
+fn an_evidence_side_with_a_rider_is_refused() {
+    use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    let f = fixture();
+    let (_, exts, rejected) = verdict(&[f.valid(1), f.valid(2)]);
+    assert_eq!(rejected, 0, "control");
+    assert!(exts.contains(&f.rival.ids[2]), "control: the extension");
+
+    let pay = serde_json::to_vec(&json!({
+        "alg": f.g.kp.alg.name(), "now": 1_700_000_050i64,
+        "tmb": f.g.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
+    }))
+    .expect("pay");
+    let (sig, _) = coz::sign_json(
+        &pay,
+        f.g.kp.alg.name(),
+        &f.g.kp.prv_bytes,
+        &f.g.kp.pub_bytes,
+    )
+    .expect("sign");
+    let rider = json!({
+        "pay": serde_json::from_slice::<Value>(&pay).expect("pay"),
+        "sig": Base64UrlUnpadded::encode_string(&sig),
+    });
+    let mut riding = f.valid(2);
+    riding["b"]["actions"] = json!([rider]);
+    let (_, exts, rejected) = verdict(&[f.valid(1), riding]);
+    assert_eq!(rejected, 1, "the item with a rider is refused");
+    assert!(!exts.contains(&f.rival.ids[2]), "and proves no extension");
+}
