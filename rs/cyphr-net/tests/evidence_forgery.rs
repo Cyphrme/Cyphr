@@ -120,7 +120,11 @@ async fn action_only_side_is_not_fork_evidence() {
             "height {h}: set verifier reports a fork: {:?}",
             set.forks
         );
-        assert_eq!(set.rejected.len(), 1, "height {h}: item refused exactly once");
+        assert_eq!(
+            set.rejected.len(),
+            1,
+            "height {h}: item refused exactly once"
+        );
     }
 }
 
@@ -158,8 +162,7 @@ async fn action_only_side_is_not_an_extension() {
         action_only(&g, 2).await,
         action_only(&g, 2).await,
     );
-    let set =
-        verify_fork_items(&[&fork, &bogus], &id, &base(&g).await, &entries, &chain_ids).await;
+    let set = verify_fork_items(&[&fork, &bogus], &id, &base(&g).await, &entries, &chain_ids).await;
     assert_eq!(set.forks.len(), 1, "the honest fork at 1 is still proved");
     assert!(
         set.extensions.is_empty(),
@@ -219,6 +222,7 @@ async fn rival_bundle_and_id_come_from_one_side() {
     let (a, b) = (entry_bundle(3, &side_a), entry_bundle(3, &side_b));
     let forked = item(&pg, 3, &honest.prs[2], a.clone(), b.clone());
     let set = verify_fork_items(&[&forked], &id, &base(&g).await, &entries, &chain_ids).await;
+    assert_eq!(set.forks.len(), 1, "the item is genuine fork evidence");
     for (proof, rival) in &set.forks {
         // The id the verifier names as the rival's: the first commit that
         // is not the holder's, which at this height is every commit.
@@ -231,7 +235,8 @@ async fn rival_bundle_and_id_come_from_one_side() {
         let want = serde_json::from_value::<WireBundle>(side.clone()).expect("bundle");
         assert_eq!(
             *rival, want,
-            "the rival is named {named} (a is {id_a}, b is {id_b}) but its bundle is the other side's"
+            "the rival is named {named} (a is {id_a}, b is {id_b}) but its bundle is the other \
+             side's"
         );
     }
 }
