@@ -635,6 +635,34 @@ pub const RECORD_DIR_NAME: &str = "record";
 /// The longest a login session may live: an hour.
 pub const MAX_SESSION_TTL_SECS: i64 = 60 * 60;
 
+/// The audience a server accepts logins for and how long its sessions
+/// live, checked as one rule where a config is loaded and where state is
+/// built: a session lifetime out of range is refused, not quietly bent to
+/// the nearest one the operator did not ask for, and an audience without a
+/// signing key is refused, because the server could not issue the token that
+/// names it.
+///
+/// # Errors
+///
+/// [`ConfigError::SessionTtl`] or [`ConfigError::AudienceWithoutKey`].
+pub fn signing_and_ttl(
+    config: &ServerConfig,
+) -> Result<
+    (
+        Option<crate::auth::Audience>,
+        crate::auth::token::SessionTtl,
+    ),
+    ConfigError,
+> {
+    let ttl = crate::auth::token::SessionTtl::new(config.session_ttl_secs)
+        .map_err(|e| ConfigError::SessionTtl(e.0))?;
+    let audience = config.audience.clone().map(crate::auth::Audience::new);
+    if audience.is_some() && config.signing_key_path.is_none() {
+        return Err(ConfigError::AudienceWithoutKey);
+    }
+    Ok((audience, ttl))
+}
+
 fn default_session_ttl_secs() -> i64 {
     cyphr_net::login::DEFAULT_SESSION_TTL_SECS
 }
@@ -791,13 +819,7 @@ pub fn resolve_config(cli: &Cli) -> Result<ServerConfig, ConfigError> {
     }
     // A session lifetime out of range is refused, not quietly bent to the
     // nearest one the operator did not ask for.
-    crate::auth::token::SessionTtl::new(config.session_ttl_secs)
-        .map_err(|e| ConfigError::SessionTtl(e.0))?;
-    // An audience names who a login is for; without a key there is no token
-    // to issue it in, so the server could not do the job the setting asks.
-    if config.audience.is_some() && config.signing_key_path.is_none() {
-        return Err(ConfigError::AudienceWithoutKey);
-    }
+    signing_and_ttl(&config)?;
     for url in &config.gossip.peers {
         cyphr_net::HttpConnector::check_url(url, config.allow_cleartext_upstream).map_err(
             |source| match source {
