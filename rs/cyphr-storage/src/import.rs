@@ -251,6 +251,8 @@ fn wire_error(e: cyphr::replay::WireError, commit: usize, coz: Option<usize>) ->
     use cyphr::replay::WireError;
     match e {
         WireError::Key(p) | WireError::Protocol(p) => LoadError::Protocol(p),
+        WireError::Shape(shape) => LoadError::Protocol(shape.into()),
+        WireError::EmptyBundle => LoadError::Protocol(cyphr::Error::EmptyCommit),
         other => LoadError::MalformedBlob {
             commit,
             coz,

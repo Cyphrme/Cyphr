@@ -17,7 +17,7 @@ pub struct StoredEntry {
     /// Commit metadata from the index.
     pub commit: CommitRef,
     /// The commit's bundle, grouped by transaction as it was accepted.
-    pub bundle: WireBundle,
+    pub bundle: CommitWire,
 }
 
 /// Response from [`StorageEngine::get_patch`].
@@ -457,7 +457,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         commit: &CommitRef,
-    ) -> Result<WireBundle, EngineError> {
+    ) -> Result<CommitWire, EngineError> {
         Ok(self.commit_bundle_framed(principal_id, commit).await?.0)
     }
 
@@ -467,7 +467,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         commit: &CommitRef,
-    ) -> Result<(WireBundle, Frame), EngineError> {
+    ) -> Result<(CommitWire, Frame), EngineError> {
         let mut blobs = Vec::with_capacity(commit.blob_hashes.len());
         for hash in &commit.blob_hashes {
             blobs.push(self.blob_store.get(hash).await?.ok_or_else(|| {
@@ -502,6 +502,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     commit.commit_id
                 ))
             })?;
+        // A stored commit that carries actions is a rider from before the
+        // engine refused them: it is no commit to serve.
+        let bundle = CommitWire::try_from(bundle)
+            .map_err(|e| EngineError::MalformedBlob(format!("commit {}: {e}", commit.commit_id)))?;
         Ok((bundle, frame))
     }
 
@@ -912,7 +916,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         for commit_ref in &chain {
             let (bundle, frame) = self.commit_bundle_framed(principal_id, commit_ref).await?;
             stored.entries.push(replay_entry(
-                &bundle,
+                bundle.wire(),
                 &commit_ref.commit_id,
                 &commit_ref.pr,
             )?);
@@ -1272,7 +1276,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let (entry, pins) = match &h.origin {
                 HeldOrigin::Canonical(c) => {
                     let (bundle, frame) = self.commit_bundle_framed(&id, c).await?;
-                    (replay_entry(&bundle, &c.commit_id, &c.pr)?, frame.embedded)
+                    (
+                        replay_entry(bundle.wire(), &c.commit_id, &c.pr)?,
+                        frame.embedded,
+                    )
                 },
                 HeldOrigin::Retained(r) => {
                     let blobs = self.read_blobs(&r.blobs).await?;
@@ -1375,7 +1382,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             EngineError::NotFound(format!("principal {stored_id} has no stored commits"))
         })?;
         let bundle = self.commit_bundle(stored_id, first_commit).await?;
-        Self::genesis_from_bundle(Some(&bundle))
+        Self::genesis_from_bundle(Some(bundle.wire()))
     }
 
     /// The id under which `principal_id` is stored, if a principal is.

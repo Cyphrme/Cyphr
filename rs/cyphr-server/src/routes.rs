@@ -240,7 +240,7 @@ pub struct EvidenceResponse {
 }
 
 /// A single commit entry in a patch response: its metadata and its bundle
-/// in the push wire form (`txs`, `keys`, `actions`).
+/// in the push wire form (`txs`, `keys`).
 #[derive(Debug, Serialize)]
 pub struct PatchEntryResponse {
     pub commit_id: String,
@@ -248,7 +248,7 @@ pub struct PatchEntryResponse {
     pub pr: String,
     /// The commit's bundle, grouped by transaction as accepted.
     #[serde(flatten)]
-    pub bundle: cyphr::replay::WireBundle,
+    pub bundle: cyphr::replay::CommitWire,
 }
 
 /// Response for `GET /patch`.
@@ -699,7 +699,8 @@ pub async fn proof(
     };
     let (claim, bundle) = match asked {
         ProofClaim::Member(index) => {
-            let bundle = cyphr::replay::WireBundle::of_commit(held(index)?);
+            let bundle = cyphr::replay::CommitWire::of_commit(held(index)?)
+                .map_err(|e| AppError::internal(format!("a held commit is no commit: {e}")))?;
             (
                 cyphr::proof::Claim::Member {
                     index,

@@ -899,10 +899,11 @@ impl IndexerWrite for TipFailsAfterStore {
         &self,
         id: &cyphr::PrincipalGenesis,
         manifest: &cyphr_storage::blob::Blake3Hash,
+        entries: &[(String, cyphr_storage::index::EntityRef)],
         token: &cyphr_storage::index::DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
     {
-        self.inner.keep_action(id, manifest, token)
+        self.inner.keep_action(id, manifest, entries, token)
     }
 
     fn keep_fork_record(
@@ -1197,11 +1198,11 @@ async fn rebuild_quarantines_manifest_not_bound_to_its_blobs() {
     let fx = load_golden("mutations", "transaction_sequence_replay");
     // Genuine coz blobs that no manifest owns, so only the binding check
     // (not the index's digest-conflict check) can refuse the manifest.
-    // They are a genesis commit's `key/create` and `principal/create`,
-    // which disclose a genesis (SPEC 5.1), so the binding check derives
-    // the key they bind and refuses the phantom id.
+    // They are a genesis commit's `key/create`, `principal/create` and
+    // closing `commit/create`, which disclose a genesis (SPEC 5.1), so the
+    // binding check derives the key they bind and refuses the phantom id.
     let mut genuine = Vec::new();
-    for b in raw_blobs(&fx["commits"][0]).iter().take(2) {
+    for b in raw_blobs(&fx["commits"][0]).iter().take(3) {
         let bytes = serde_json::to_vec(b).unwrap();
         genuine.push(
             cyphr_storage::blob::BlobStore::put(e.blob_store(), &bytes)
@@ -1211,9 +1212,11 @@ async fn rebuild_quarantines_manifest_not_bound_to_its_blobs() {
     }
     let phantom = fake_pg(0x70);
     let mut foreign = forged(&phantom, 0, 0x71);
-    let mut second = foreign.cozies[0].clone();
-    second.czd = fake_digest(0x72);
-    foreign.cozies.push(second);
+    for czd in [0x72, 0x73] {
+        let mut more = foreign.cozies[0].clone();
+        more.czd = fake_digest(czd);
+        foreign.cozies.push(more);
+    }
     for (coz, hash) in foreign.cozies.iter_mut().zip(&genuine) {
         coz.blob_hash = *hash;
     }
@@ -1415,7 +1418,28 @@ mod replay {
         id: &cyphr::PrincipalGenesis,
         blobs: &[Vec<u8>],
     ) -> Result<IngestResult, EngineError> {
-        e.submit_commit(id, None, &super::wire(blobs)).await
+        let mixed = super::wire(blobs);
+        if mixed.actions.is_empty() || mixed.txs.is_empty() {
+            return e.submit_commit(id, None, &mixed).await;
+        }
+        // A commit has no actions member (SPEC 4.6.2): the actions travel as
+        // a bundle of their own, ahead of the commit, whose result is the
+        // push's.
+        e.submit_commit(
+            id,
+            None,
+            &cyphr::replay::WireBundle::actions(mixed.actions.clone()),
+        )
+        .await?;
+        e.submit_commit(
+            id,
+            None,
+            &cyphr::replay::WireBundle {
+                actions: Vec::new(),
+                ..mixed
+            },
+        )
+        .await
     }
 
     /// Push `pk`'s genesis commit at `T` (SPEC 5.1: `pk` creates itself,
@@ -2068,7 +2092,7 @@ async fn replayed_key_create_sidecar_cannot_split_the_czd() {
     let v: serde_json::Value = serde_json::from_slice(&stored).unwrap();
     assert!(v.get("key").is_none(), "a stored coz holds no key: {v}");
     let served = e.get_patch(&aid, None, None).await.unwrap();
-    let keys = &served.entries.last().unwrap().bundle.keys;
+    let keys = &served.entries.last().unwrap().bundle.wire().keys;
     assert_eq!(keys.len(), 1, "{keys:?}");
     assert!(
         keys[0].tag.is_none() && keys[0].now.is_none(),
@@ -2133,7 +2157,7 @@ async fn relayed_commit_create_cannot_carry_a_foreign_key() {
     let v: serde_json::Value = serde_json::from_slice(&stored).unwrap();
     assert!(v.get("key").is_none(), "a foreign key was kept: {v}");
     let served = e.get_patch(&vid, None, None).await.unwrap();
-    let keys = &served.entries.last().unwrap().bundle.keys;
+    let keys = &served.entries.last().unwrap().bundle.wire().keys;
     assert!(
         keys.is_empty(),
         "a foreign key was kept for the commit: {keys:?}"

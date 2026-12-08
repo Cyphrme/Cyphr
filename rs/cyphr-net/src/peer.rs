@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 use cyphr::eml::MemoryStorage;
 use cyphr::parsed_coz::CozHeader;
 use cyphr::principal::{Clock, system_clock};
-use cyphr::replay::{Bundle, BundleId, WireBundle, WireError, replay_held};
+use cyphr::replay::{Bundle, BundleId, CommitWire, WireBundle, WireError, replay_held};
 use cyphr::revoke::Cutoff;
 use cyphr::state::TaggedDigest;
 use cyphr::{Key, Principal, PrincipalGenesis};
@@ -503,27 +503,28 @@ impl PeerChain {
         // history. The replay continues from the held tip, not genesis.
         let mut decoded = Vec::with_capacity(patch.entries.len());
         // A server serves data actions as action-only bundles beside the
-        // commits; each is judged at its own `now` once the commits are in.
+        // commits, never among them; each is judged at its own `now` once
+        // the commits are in.
         for step in replay_order(0, &patch.entries, &patch.actions) {
-            let (index, bundle) = match step {
-                Step::Commit(index, entry) => (
-                    index,
-                    entry
+            decoded.push(match step {
+                Step::Commit(index, entry) => {
+                    let commit = entry
                         .bundle
-                        .clone()
-                        .map_err(|defect| PeerFailure::Entry { index, defect })?,
-                ),
+                        .as_ref()
+                        .map_err(|defect| defect_failure(index, *defect))?;
+                    (index, true, Bundle::Commit(commit.decoded().clone()))
+                },
                 Step::Actions(a) => {
                     let index = patch.entries.len();
                     let blobs = a
                         .blobs
                         .clone()
                         .map_err(|defect| PeerFailure::Entry { index, defect })?;
-                    (index, WireBundle::actions(blobs))
+                    let bundle = decode_entry(&WireBundle::actions(blobs))
+                        .map_err(|refusal| entry_failure(index, refusal))?;
+                    (index, false, bundle)
                 },
-            };
-            let bundle = decode_entry(&bundle).map_err(|refusal| entry_failure(index, refusal))?;
-            decoded.push((index, !bundle.txs().is_empty(), bundle));
+            });
         }
         // Commits and action-only bundles are two sequences: an action holds
         // no chain position, so a peer that grows after an action was held
@@ -689,14 +690,30 @@ pub(crate) enum EntryRefusal {
 pub(crate) fn decode_entry(bundle: &WireBundle) -> Result<Bundle, EntryRefusal> {
     bundle.decode().map_err(|e| match e.error {
         WireError::Header(source) | WireError::Protocol(source) => EntryRefusal::Replay(source),
+        WireError::Shape(shape) => EntryRefusal::Replay(shape.into()),
         WireError::NotJson => EntryRefusal::Malformed("blob is not JSON"),
         WireError::MissingPay => EntryRefusal::Malformed("no pay"),
         WireError::BadSig => EntryRefusal::Malformed("sig is not base64url"),
         WireError::KeyFields | WireError::Key(_) => EntryRefusal::Malformed("a key is malformed"),
         WireError::Misplaced => EntryRefusal::Malformed("a coz is in the wrong part of the bundle"),
         WireError::EmptyTransaction => EntryRefusal::Malformed("a transaction holds no coz"),
+        WireError::Rider => EntryRefusal::Malformed("a commit carries data actions"),
+        WireError::EmptyBundle => EntryRefusal::Malformed("the bundle holds no coz"),
+        WireError::StrayKeys => EntryRefusal::Malformed("an action-only bundle carries keys"),
         _ => EntryRefusal::Malformed("malformed coz"),
     })
+}
+
+/// The failure a defective commit entry is, at chain position `index`: a
+/// shape refusal is the core's own error, as its replay gave it.
+pub(crate) fn defect_failure(index: usize, defect: EntryDefect) -> PeerFailure {
+    match defect {
+        EntryDefect::Shape(shape) => PeerFailure::Replay {
+            commit: index,
+            source: shape.into(),
+        },
+        _ => PeerFailure::Entry { index, defect },
+    }
 }
 
 /// The failure an entry's refusal is, at chain position `index`.
@@ -718,10 +735,9 @@ pub(crate) fn entry_failure(index: usize, refusal: EntryRefusal) -> PeerFailure 
 
 pub(crate) async fn replay_entry(
     principal: &mut Principal<MemoryStorage>,
-    bundle: &WireBundle,
+    commit: &CommitWire,
 ) -> Result<BundleId, EntryRefusal> {
-    let decoded = decode_entry(bundle)?;
-    replay_held(principal, &decoded)
+    replay_held(principal, &Bundle::Commit(commit.decoded().clone()))
         .await
         .map_err(|e| EntryRefusal::Replay(e.source))
 }

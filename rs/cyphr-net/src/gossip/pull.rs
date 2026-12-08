@@ -3,7 +3,7 @@
 use cyphr::TipSource;
 use cyphr::fork::Held as HeldCommit;
 use cyphr::proof::Root;
-use cyphr::replay::WireBundle;
+use cyphr::replay::CommitWire;
 use cyphr::state::TaggedDigest;
 use serde_json::Value;
 
@@ -17,7 +17,7 @@ use crate::connector::Connector;
 use crate::embedded::{DEFAULT_MAX_LOCATED, GossipTips};
 use crate::extension::{ExtensionFailure, ExtensionOffer, verify_extension_at};
 use crate::patch::{ActionBundle, PatchEntry, PatchFailure, percent_encode_query_value};
-use crate::peer::PeerFailure;
+use crate::peer::{PeerFailure, defect_failure};
 
 /// Pull from every peer, in order, into `record`.
 ///
@@ -121,7 +121,7 @@ pub async fn pull_with<C: Connector, S: VerifierStore, T: TipSource>(
 /// Where one peer's pull puts the commits it verified off the record's
 /// chain.
 pub(super) struct Sink<'a> {
-    pub(super) extensions: &'a mut Vec<WireBundle>,
+    pub(super) extensions: &'a mut Vec<CommitWire>,
     pub(super) branches: &'a mut Vec<HeldCommit>,
 }
 
@@ -182,6 +182,20 @@ pub(super) async fn pull_commits<C: Connector, S: VerifierStore, T: TipSource>(
     Ok((standing, forks))
 }
 
+/// The first entry that is no commit, as the failure it is: asked before
+/// the chain is compared, so a defective entry is named for what it is and
+/// not as the tip it hides.
+pub(super) fn check_entries(entries: &[PatchEntry]) -> Result<(), PeerFailure> {
+    match entries
+        .iter()
+        .enumerate()
+        .find_map(|(index, e)| e.bundle.as_ref().err().map(|d| (index, *d)))
+    {
+        Some((index, defect)) => Err(defect_failure(index, defect)),
+        None => Ok(()),
+    }
+}
+
 pub(super) fn check_cap(offered: usize) -> Result<(), PeerFailure> {
     if offered > DEFAULT_PATCH_CAP {
         return Err(PeerFailure::PatchTooLarge {
@@ -233,6 +247,7 @@ pub(super) async fn reach<C: Connector, S: VerifierStore, T: TipSource>(
         match signed_patch(connector, session, &record.id, Some(&tip)).await {
             Ok(patch) => {
                 check_cap(patch.entries.len())?;
+                check_entries(&patch.entries)?;
                 let held_count = record
                     .held
                     .as_ref()
@@ -362,7 +377,7 @@ pub(super) fn standing_by_ids(record: &Record, entries: &[PatchEntry]) -> Option
         return None;
     }
     for (index, entry) in entries.iter().enumerate() {
-        let id = entry.bundle.as_ref().ok()?.decode().ok()?.commit_id(alg)?;
+        let id = entry.bundle.as_ref().ok()?.decoded().commit_id(alg)?;
         if held.commit_id_at(index)? != id.to_string() {
             return None;
         }
@@ -385,6 +400,7 @@ pub(super) async fn compare_whole_chain<C: Connector, S: VerifierStore, T: TipSo
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
     let patch = signed_patch(connector, session, &record.id, None).await?;
     check_cap(patch.entries.len())?;
+    check_entries(&patch.entries)?;
     tip_in_chain(&patch, 0, &patch.entries, None)?;
     compare_chain(record, &patch.entries, &patch.actions, branches, tips).await
 }
@@ -399,6 +415,7 @@ pub(super) async fn compare_chain<T: TipSource>(
     tips: &mut T,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {
     check_cap(entries.len())?;
+    check_entries(entries)?;
     if entries.is_empty() {
         return Ok((PeerStanding::Behind { peer_commits: 0 }, Vec::new()));
     }

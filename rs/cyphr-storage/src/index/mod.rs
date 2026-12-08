@@ -157,16 +157,7 @@ pub fn digest_entries(commit: &IndexableCommit) -> Result<Vec<(String, EntityRef
         principal_id: Some(commit.principal_id.clone()),
         principal_root,
     };
-    let mut entries = Vec::new();
-    for coz in &commit.cozies {
-        let entity_type = coz_entity_type(&coz.typ);
-        for digest in [coz.blob_hash.to_string(), coz.czd.clone()] {
-            entries.push((
-                digest.clone(),
-                holder(&digest, coz.blob_hash, entity_type, false),
-            ));
-        }
-    }
+    let mut entries = coz_entries(&commit.cozies, Some(commit.sequence), &commit.principal_id);
     for variant in commit
         .commit_ids
         .iter()
@@ -187,6 +178,45 @@ pub fn digest_entries(commit: &IndexableCommit) -> Result<Vec<(String, EntityRef
         ));
     }
     Ok(entries)
+}
+
+/// The digests a list of cozies resolves under, each held by `principal_id`
+/// at `sequence`: a coz's blob hash and its czd. The one rule for a commit's
+/// cozies and for the actions of an action bundle (which hold no chain
+/// position, so `sequence` is `None`).
+fn coz_entries(
+    cozies: &[IndexableCoz],
+    sequence: Option<u64>,
+    principal_id: &PrincipalGenesis,
+) -> Vec<(String, EntityRef)> {
+    let mut entries = Vec::new();
+    for coz in cozies {
+        let entity_type = coz_entity_type(&coz.typ);
+        for digest in [coz.blob_hash.to_string(), coz.czd.clone()] {
+            entries.push((
+                digest.clone(),
+                EntityRef {
+                    digest,
+                    blob_hash: coz.blob_hash,
+                    entity_type,
+                    sequence,
+                    principal_id: Some(principal_id.clone()),
+                    principal_root: false,
+                },
+            ));
+        }
+    }
+    entries
+}
+
+/// The digests the actions of an action bundle resolve under, held by
+/// `principal_id`; what [`IndexerWrite::keep_action`] indexes.
+#[must_use]
+pub fn action_entries(
+    principal_id: &PrincipalGenesis,
+    cozies: &[IndexableCoz],
+) -> Vec<(String, EntityRef)> {
+    coz_entries(cozies, None, principal_id)
 }
 
 /// Refuse a [`IndexerWrite::replace_chain_from`] call that would not leave
@@ -564,10 +594,15 @@ pub trait IndexerWrite: Send + Sync {
 
     /// Hold the action manifest `manifest` as one of `principal_id`'s.
     /// Idempotent by manifest hash.
+    ///
+    /// `entries` are the digests the manifest's actions resolve under
+    /// ([`action_entries`]): each is held by the principal beside the
+    /// digests of its commits, so every held coz resolves.
     fn keep_action(
         &self,
         principal_id: &PrincipalGenesis,
         manifest: &Blake3Hash,
+        entries: &[(String, EntityRef)],
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 

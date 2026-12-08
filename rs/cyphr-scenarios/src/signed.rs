@@ -135,6 +135,7 @@ impl ChainView {
             .bundle
             .as_ref()
             .map_err(|e| format!("first commit is undecodable: {e:?}"))?;
+        let first = first.wire();
         let cozies: Vec<Value> = first
             .txs
             .iter()
@@ -272,6 +273,7 @@ impl ChainView {
                     .ok()
                     .and_then(|bundle| {
                         bundle
+                            .wire()
                             .txs
                             .iter()
                             .flatten()
@@ -316,7 +318,7 @@ impl ChainView {
             .entries
             .iter()
             .filter_map(|e| e.bundle.as_ref().ok())
-            .flat_map(|b| &b.keys);
+            .flat_map(|b| &b.wire().keys);
         for entry in entries {
             if let Ok(k) = entry.to_key() {
                 keys.insert(

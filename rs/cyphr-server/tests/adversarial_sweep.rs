@@ -112,7 +112,7 @@ async fn witness_refuses_an_hour_old_tip_report() {
     {
         witness
             .engine
-            .submit_commit(&pg, None, &entry.bundle)
+            .submit_commit(&pg, None, entry.bundle.wire())
             .await
             .expect("server principal chain");
     }

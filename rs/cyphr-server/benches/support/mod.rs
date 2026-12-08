@@ -364,7 +364,7 @@ async fn pull_fork(mine: &Chain, theirs: &Chain, height: usize, resumed: bool) -
     let entries: Vec<cyphr_net::PatchEntry> = (0..mine.commits)
         .map(|i| cyphr_net::PatchEntry {
             sequence: i as u64,
-            bundle: Ok(mine.bundle(i)),
+            bundle: Ok(mine.bundle(i).try_into().expect("a commit bundle")),
         })
         .collect();
     let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));

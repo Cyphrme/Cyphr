@@ -47,7 +47,7 @@ pub use ceiling::{
 use cyphr::PrincipalGenesis;
 pub use cyphr::fork::{Assessment, Consensus, Contest, ForkPoint};
 use cyphr::fork::{Held, assessed_from, assessment};
-use cyphr::replay::WireBundle;
+use cyphr::replay::{CommitWire, WireBundle};
 use cyphr::revoke::Cutoff;
 use cyphr::state::{StateDigest, TaggedDigest};
 pub use death::HeldRevoke;

@@ -19,7 +19,7 @@
 use std::fmt::Write as _;
 
 use cyphr::PrincipalGenesis;
-use cyphr::replay::WireBundle;
+use cyphr::replay::{CommitWire, WireBundle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -77,6 +77,25 @@ pub enum EntryDefect {
     BadBlobEncoding,
     /// The entry decodes to no coz.
     EmptyBlobs,
+    /// The entry carries data actions. A commit is `txs`, `txs_meta` and
+    /// `keys` and has no `actions` member (SPEC 4.6.2); actions travel in
+    /// the patch's own `actions`.
+    Rider,
+    /// The entry's transactions are no commit (SPEC 4.1, 4.3, 4.6.2).
+    Shape(cyphr::replay::ShapeError),
+}
+
+impl EntryDefect {
+    /// The defect a commit entry that does not decode as a commit is.
+    pub(crate) fn of_wire(e: &cyphr::replay::BundleWireError) -> Self {
+        use cyphr::replay::WireError;
+        match &e.error {
+            WireError::Shape(shape) => Self::Shape(*shape),
+            WireError::EmptyBundle => Self::EmptyBlobs,
+            WireError::Rider => Self::Rider,
+            _ => Self::BadBlobEncoding,
+        }
+    }
 }
 
 /// One decoded patch entry. A defective entry is reported, not dropped, so
@@ -85,8 +104,8 @@ pub enum EntryDefect {
 pub struct PatchEntry {
     /// The entry's declared sequence (`0` when absent). Advisory only.
     pub sequence: u64,
-    /// The decoded bundle, or why it cannot be applied.
-    pub bundle: Result<WireBundle, EntryDefect>,
+    /// The decoded commit, or why it cannot be applied.
+    pub bundle: Result<CommitWire, EntryDefect>,
 }
 
 /// One decoded action-only bundle (SPEC 4.8.1): data actions, not
@@ -455,15 +474,18 @@ fn decode_entry(entry: &Value) -> PatchEntry {
 }
 
 /// An entry's bundle: `txs` (SPEC 4.6.2), `keys` and `actions`.
-fn decode_bundle(entry: &Value) -> Result<WireBundle, EntryDefect> {
+fn decode_bundle(entry: &Value) -> Result<CommitWire, EntryDefect> {
     if !entry.get("txs").is_some_and(Value::is_array) {
         return Err(EntryDefect::NoBlobsArray);
     }
     let bundle = WireBundle::deserialize(entry).map_err(|_| EntryDefect::BadBlobEncoding)?;
+    if !bundle.actions.is_empty() {
+        return Err(EntryDefect::Rider);
+    }
     if bundle.is_empty() {
         return Err(EntryDefect::EmptyBlobs);
     }
-    Ok(bundle)
+    CommitWire::try_from(bundle).map_err(|e| EntryDefect::of_wire(&e))
 }
 
 fn decode_blobs(entry: &Value) -> Result<Vec<Vec<u8>>, EntryDefect> {

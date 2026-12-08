@@ -842,14 +842,39 @@ impl<'a> Generator<'a> {
         // and is refused when the key no longer may sign.
         if let (Some(finalizer), false) = (&commit.finalizer, any_refused) {
             txs.push(vec![self.closing_commit_create(
-                &test.name, finalizer, latest_now, &scope,
+                &test.name,
+                finalizer,
+                latest_now,
+                Some(&scope),
             )?]);
+        } else if !pins_shape_error(test) {
+            // Every other commit is closed too, so a vector has exactly the
+            // one defect it pins: the refusal comes from the transaction it
+            // names, never from a commit that was never closed (SPEC 4.3).
+            // The closer is never reached when a transaction is refused, so
+            // any key signs it; the genesis key is one the vector holds.
+            let closer = commit
+                .finalizer
+                .as_deref()
+                .or_else(|| test.principal.first().map(String::as_str))
+                .ok_or_else(|| Error::InvalidIntent {
+                    message: format!("test '{}': no key to close the commit", test.name),
+                })?;
+            let now = if latest_now == i64::MIN {
+                GENESIS_NOW
+            } else {
+                latest_now
+            };
+            txs.push(vec![
+                self.closing_commit_create(&test.name, closer, now, None)?,
+            ]);
         }
         Ok(txs)
     }
 
-    /// The `commit/create` of a vector whose commit is refused at its
-    /// closing signer, signed by `finalizer`. `prepare_commit` refuses to
+    /// The `commit/create` closing a vector's failing commit, signed by
+    /// `finalizer`; with a `scope`, a vector whose commit is refused at its
+    /// closing signer. `prepare_commit` refuses to
     /// build one for a key the commit retired, so the coz is built here from
     /// the signed fields. Its `arrow` is a placeholder in the finalizer's own
     /// hash family: the commit never forms, as with the state digests of any
@@ -862,7 +887,7 @@ impl<'a> Generator<'a> {
         test_name: &str,
         finalizer: &str,
         now: i64,
-        scope: &cyphr::CommitScope<'_>,
+        scope: Option<&cyphr::CommitScope<'_>>,
     ) -> Result<GoldenCoz, Error> {
         let key = self.pool_key_to_cyphr_key(finalizer, test_name)?;
         let placeholder = coz::canonical_hash_for_alg(b"{}", key.alg(), None).ok_or_else(|| {
@@ -883,10 +908,11 @@ impl<'a> Generator<'a> {
             ..Default::default()
         };
         let (coz, sig, czd) = self.build_golden_coz(&close, test_name, None)?;
-        if scope
-            .verify(coz.pay.get().as_bytes(), &sig, czd, None)
-            .is_ok()
-        {
+        if scope.is_some_and(|scope| {
+            scope
+                .verify(coz.pay.get().as_bytes(), &sig, czd, None)
+                .is_ok()
+        }) {
             return Err(Error::Generation {
                 name: test_name.to_string(),
                 reason: format!(
@@ -2404,6 +2430,23 @@ impl<'a> Generator<'a> {
 /// ```
 pub async fn generate(intent: &Intent, pool: &Pool) -> Result<Vec<Golden>, Error> {
     Generator::new(pool).generate(intent).await
+}
+
+/// Whether the error a vector pins is itself the refusal of its commit's
+/// closing (SPEC 4.1, 4.3, 4.6.2), so its failing commit is left as unclosed
+/// or mixed as the vector states. A `MalformedPayload` shape error (an arrow
+/// on the wrong coz) is a defect of one coz, which the closed commit holds.
+pub fn pins_shape_error(test: &TestIntent) -> bool {
+    use cyphr::replay::ShapeError;
+    test.expected
+        .as_ref()
+        .and_then(|e| e.error.as_deref())
+        .is_some_and(|name| {
+            ShapeError::ALL
+                .iter()
+                .filter(|s| **s != ShapeError::MalformedPayload)
+                .any(|s| s.name() == name)
+        })
 }
 
 #[cfg(test)]

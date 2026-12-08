@@ -1583,17 +1583,17 @@ async fn action_by(p: &mut cyphr::Principal, k: &Kp, now: i64) -> Vec<u8> {
     .expect("wire action")
 }
 
-/// Backs SPEC 6.4 ("further use of the revoked key must be rejected") on
-/// every admission path: `key_a` is revoked with a cutoff of NOW+5, then a
-/// rival commit at position 1 arrives carrying `key_a`'s data action dated
-/// NOW+10. A refused push keeps nothing: no branch is retained, the
-/// verdict and every answer stay as before, and a later commit over the
-/// rival has nothing to promote; a rebuild agrees. The same bundle shape
-/// extending the tip is refused too (the control). Turns red if the rival
-/// path admits or retains a dead key's action that arrived after its
-/// revoke.
+/// Backs SPEC 6.4 ("further use of the revoked key must be rejected") for a
+/// data action while a rival is in play: `key_a` is revoked with a cutoff
+/// of NOW+5, then its data action dated NOW+10 arrives, as a bundle of its
+/// own (a commit has no actions member, SPEC 4.6.2). It is refused as the
+/// core refuses an action by a revoked key (`KeyRevoked`) and nothing is
+/// held; the rival commit pushed separately is a rival like any other,
+/// refused as the tip and retained as a branch, with no action of the dead
+/// key beside it; a rebuild agrees. Turns red if the dead-key gate admits
+/// the action (the refusal changes or the action is held).
 #[tokio::test]
-async fn a_rival_carrying_a_dead_keys_action_is_refused_and_not_kept() {
+async fn a_dead_keys_action_is_refused_beside_a_rival_and_not_kept() {
     let f = Fork::new(0).await;
     let pool = load_pool();
     let key_a = kp(&pool, "key_a");
@@ -1607,52 +1607,42 @@ async fn a_rival_carrying_a_dead_keys_action_is_refused_and_not_kept() {
         .expect("revoke");
     let before = answers(&e, &f).await;
 
-    let mut t = c.fork().await.expect("fork");
-    let dead = action_by(&mut t, &key_a, NOW + 10).await;
-    create_key(&mut t, &f.golden, &kp(&pool, "carol"), NOW + 11).await;
-    let extension = WireBundle {
-        actions: vec![dead],
-        ..blobs(&t, 2)
-    };
-    assert!(
-        pushed_tip(&e, &f, &extension).await.is_err(),
-        "the control: refused as a tip extension"
-    );
-
     let mut r = f.base.fork().await.expect("fork");
     let dead = action_by(&mut r, &key_a, NOW + 10).await;
     create_key(&mut r, &f.golden, &kp(&pool, "carol"), NOW + 11).await;
-    let rival = WireBundle {
-        actions: vec![dead],
-        ..blobs(&r, 1)
-    };
-    assert!(
-        pushed_tip(&e, &f, &rival).await.is_err(),
-        "the rival is refused"
+    let refused = pushed_tip(&e, &f, &WireBundle::actions(vec![dead])).await;
+    assert_eq!(
+        refused,
+        Err("Protocol(KeyRevoked)".to_owned()),
+        "the dead key's action is refused by name"
     );
     assert_eq!(
         answers(&e, &f).await,
         before,
         "a refused push keeps nothing"
     );
-    create_key(&mut r, &f.golden, &kp(&pool, "alice"), NOW + 12).await;
+
     assert!(
-        pushed_tip(&e, &f, &blobs(&r, 2)).await.is_err(),
-        "nothing is held to extend"
+        pushed_tip(&e, &f, &blobs(&r, 1)).await.is_err(),
+        "the rival is refused as the tip"
     );
-    assert_eq!(answers(&e, &f).await, before, "nothing promoted");
+    let actions = cyphr_storage::index::Indexer::action_count(e.indexer(), &f.id)
+        .await
+        .expect("action count");
+    assert_eq!(actions, 0, "no action of the dead key is held");
+    let kept = answers(&e, &f).await;
     e.rebuild_index_from_scratch().await.expect("rebuild");
-    assert_eq!(answers(&e, &f).await, before, "a rebuild agrees");
+    assert_eq!(answers(&e, &f).await, kept, "a rebuild agrees");
 }
 
-/// The same gate where the arrival extends a retained rival line (the
-/// path that can promote it): `golden`'s rival R1 is retained before
-/// `key_a`'s revoke (cutoff NOW+5); R2 over R1 then arrives carrying
-/// `key_a`'s data action dated NOW+10. It is refused, nothing of it is kept
-/// or promoted, and a rebuild agrees. Turns red if a dead key's action
-/// reaches the served chain through a rival line's extension.
+/// The same gate where a rival line is already retained: `golden`'s rival
+/// R1 is retained before `key_a`'s revoke (cutoff NOW+5); `key_a`'s data
+/// action dated NOW+10 then arrives as a bundle of its own. It is refused
+/// by name (`KeyRevoked`), nothing is kept or promoted, and a rebuild
+/// agrees. Turns red if a dead key's action is admitted while a rival line
+/// could be promoted.
 #[tokio::test]
-async fn an_extension_carrying_a_dead_keys_action_is_refused_and_not_kept() {
+async fn a_dead_keys_action_is_refused_beside_a_retained_line_and_not_kept() {
     let f = Fork::new(0).await;
     let pool = load_pool();
     let key_a = kp(&pool, "key_a");
@@ -1672,16 +1662,17 @@ async fn an_extension_carrying_a_dead_keys_action_is_refused_and_not_kept() {
         .expect("revoke");
     let before = answers(&e, &f).await;
     let dead = action_by(&mut r, &key_a, NOW + 10).await;
-    create_key(&mut r, &f.golden, &kp(&pool, "alice"), NOW + 11).await;
-    let extension = WireBundle {
-        actions: vec![dead],
-        ..blobs(&r, 2)
-    };
-    assert!(
-        pushed_tip(&e, &f, &extension).await.is_err(),
-        "R2 carrying a dead key's action is refused"
+    let refused = pushed_tip(&e, &f, &WireBundle::actions(vec![dead])).await;
+    assert_eq!(
+        refused,
+        Err("Protocol(KeyRevoked)".to_owned()),
+        "the dead key's action is refused by name"
     );
     assert_eq!(answers(&e, &f).await, before, "nothing kept or promoted");
+    let actions = cyphr_storage::index::Indexer::action_count(e.indexer(), &f.id)
+        .await
+        .expect("action count");
+    assert_eq!(actions, 0, "no action of the dead key is held");
     e.rebuild_index_from_scratch().await.expect("rebuild");
     assert_eq!(answers(&e, &f).await, before, "a rebuild agrees");
 }

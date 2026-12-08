@@ -142,7 +142,7 @@ async fn a_pay_that_does_not_round_trip_through_json_replays_from_the_blobs() {
     // test, as the coz bytes the prover read from the live principal.
     let claim = Claim::Member {
         index: 0,
-        commit: c.g.clone(),
+        commit: c.g.clone().try_into().expect("a commit"),
     };
     let cert = c.principal.prove(2, &claim).await.expect("prove");
     verify(&Anchor::of_chain(c.principal.state()), &cert, 2, &claim)

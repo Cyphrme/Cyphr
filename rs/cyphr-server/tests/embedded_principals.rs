@@ -151,8 +151,20 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
     let (sig, _) = coz::sign_json(&bytes, &alice.alg, &prv, &pubb).expect("sign");
     let coz = serde_json::json!({ "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig) });
     let blob = serde_json::to_vec(&coz).expect("coz");
+    // The commit is closed, so the refusal pinned is the delete's.
+    let closing = serde_json::json!({
+        "alg": alice.alg, "arrow": format!("SHA-256:{}", "A".repeat(43)), "now": 1_700_000_003,
+        "tmb": alice.compute_tmb().expect("tmb").to_b64(),
+        "typ": "cyphr.me/cyphr/commit/create",
+    });
+    let closing_bytes = serde_json::to_vec(&closing).expect("pay");
+    let (closing_sig, _) = coz::sign_json(&closing_bytes, &alice.alg, &prv, &pubb).expect("sign");
+    let closer = serde_json::to_vec(&serde_json::json!({
+        "pay": closing, "sig": Base64UrlUnpadded::encode_string(&closing_sig),
+    }))
+    .expect("coz");
 
-    let (status, body) = post_json(app, "/push", common::push_blobs(&id, &[blob])).await;
+    let (status, body) = post_json(app, "/push", common::push_blobs(&id, &[blob, closer])).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body:?}");
     let message = envelope_payload(&body)["error"].as_str().expect("error");
     assert!(message.contains("unknown key"), "{message}");

@@ -519,6 +519,10 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
                     cyphr::replay::WireError::Protocol(p)
                     | cyphr::replay::WireError::Header(p)
                     | cyphr::replay::WireError::Key(p) => p,
+                    cyphr::replay::WireError::Shape(shape) => shape.into(),
+                    // A bundle of no coz is no bundle at all, so decode
+                    // names what replay named before the kinds were typed.
+                    cyphr::replay::WireError::EmptyBundle => cyphr::Error::EmptyCommit,
                     other => panic!("{}: line {} is malformed: {other}", fixture.name, ci + 1),
                 }),
             };
@@ -928,4 +932,72 @@ fn the_corpus_holds_a_commit_of_key_unsorted_pays() {
         .windows(2)
         .any(|w| w[0] > w[1]);
     assert!(unsorted, "the vector holds no key-unsorted pay");
+}
+
+/// Every golden file under `dir`, at any depth.
+fn all_golden_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read dir") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            all_golden_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "json") {
+            out.push(path);
+        }
+    }
+}
+
+/// Claim: an error vector has exactly one defect. Its failing commit (the
+/// last line) is a commit as SPEC 4.1, 4.3 and 4.6.2 shape one, unless the
+/// error it pins is itself the refusal of that shape: then the bundle is
+/// refused at decode with that same error and no other. Without this a
+/// vector whose commit was never closed would be refused for that, and its
+/// own pinned error never reached.
+///
+/// Turns red if a vector's commit is malformed by accident, whatever error
+/// the replay would have named before the shape was typed.
+#[test]
+fn an_error_vector_has_exactly_the_defect_it_pins() {
+    // Raised by the shape of a commit, not by a state it is replayed in.
+    let shape_named = |name: &str| {
+        cyphr::replay::ShapeError::ALL
+            .iter()
+            .any(|s| s.name() == name)
+    };
+    let mut files = Vec::new();
+    all_golden_files(&golden_dir(), &mut files);
+    let mut judged = 0;
+    for path in files {
+        let fixture: Golden = serde_json::from_str(&fs::read_to_string(&path).expect("read"))
+            .unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        let Some(pinned) = fixture
+            .expected
+            .error
+            .as_deref()
+            .map(resolve_constraint_tag)
+        else {
+            continue;
+        };
+        let Some(last) = fixture.commits.iter().flatten().last() else {
+            continue;
+        };
+        judged += 1;
+        match last.bundle().decode() {
+            // Data actions alone are no commit, so have no shape to hold.
+            Ok(_) => {},
+            Err(e) => {
+                let named = match e.error {
+                    cyphr::replay::WireError::Shape(s) => s.name(),
+                    cyphr::replay::WireError::EmptyBundle => "EmptyCommit",
+                    other => panic!("{}: refused at decode as {other}", fixture.name),
+                };
+                assert!(
+                    shape_named(pinned) && named == pinned,
+                    "{}: the failing commit is refused as {named} at decode, but the vector pins \
+                     {pinned}",
+                    fixture.name
+                );
+            },
+        }
+    }
+    assert!(judged > 20, "only {judged} error vectors judged");
 }

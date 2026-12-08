@@ -5,7 +5,7 @@ use cyphr::Principal;
 use cyphr::eml::MemoryStorage;
 use cyphr::fork::Held as HeldCommit;
 use cyphr::proof::Root;
-use cyphr::replay::WireBundle;
+use cyphr::replay::CommitWire;
 use serde_json::Value;
 
 use super::heads::*;
@@ -42,7 +42,7 @@ pub async fn branch_bundles<C: Connector, S: VerifierStore>(
     report: &PullReport,
     peers: &[PinnedPeer<'_, C>],
     pins: &S,
-) -> Vec<WireBundle> {
+) -> Vec<CommitWire> {
     let mut groups = rivals_with_their_extensions(report);
     let Some(height) = report.forks.iter().map(|f| f.height).min() else {
         return groups.into_iter().flatten().collect();
@@ -56,7 +56,7 @@ pub async fn branch_bundles<C: Connector, S: VerifierStore>(
         .peers
         .iter()
         .filter(|o| matches!(o.standing, PeerStanding::Forked));
-    let mut loose: Vec<WireBundle> = Vec::new();
+    let mut loose: Vec<CommitWire> = Vec::new();
     for outcome in forked {
         let Some(peer) = peers.iter().find(|p| p.peer.url == outcome.peer) else {
             continue;
@@ -80,7 +80,7 @@ pub async fn branch_bundles<C: Connector, S: VerifierStore>(
         // The peer's commits past its rival follow that rival, so a holder
         // that offers a refused root with the next bundle offers the
         // commit that extends it.
-        let rival_id = |b: &WireBundle| -> Option<String> {
+        let rival_id = |b: &CommitWire| -> Option<String> {
             let alg = report
                 .forks
                 .first()?
@@ -89,7 +89,7 @@ pub async fn branch_bundles<C: Connector, S: VerifierStore>(
                 .parse::<cyphr::state::TaggedDigest>()
                 .ok()?
                 .alg();
-            Some(b.decode().ok()?.commit_id(alg)?.to_string())
+            Some(b.decoded().commit_id(alg)?.to_string())
         };
         let theirs = patch
             .entries
@@ -106,7 +106,7 @@ pub async fn branch_bundles<C: Connector, S: VerifierStore>(
             None => loose.extend(later),
         }
     }
-    let mut bundles: Vec<WireBundle> = groups.into_iter().flatten().collect();
+    let mut bundles: Vec<CommitWire> = groups.into_iter().flatten().collect();
     bundles.extend(loose);
     bundles
 }
@@ -118,24 +118,24 @@ pub async fn branch_bundles<C: Connector, S: VerifierStore>(
 /// the next bundle must be the root's own extension: with two rivals a
 /// hand-off of every root and then every extension would pair a root with
 /// the wrong commit. Extensions that follow no rival come last.
-pub(super) fn rivals_with_their_extensions(report: &PullReport) -> Vec<Vec<WireBundle>> {
-    let id_of = |bundle: &WireBundle, like: &str| -> Option<String> {
+pub(super) fn rivals_with_their_extensions(report: &PullReport) -> Vec<Vec<CommitWire>> {
+    let id_of = |bundle: &CommitWire, like: &str| -> Option<String> {
         let alg = like.parse::<cyphr::state::TaggedDigest>().ok()?.alg();
-        Some(bundle.decode().ok()?.commit_id(alg)?.to_string())
+        Some(bundle.decoded().commit_id(alg)?.to_string())
     };
-    let held_of = |bundle: &WireBundle| -> Option<&HeldCommit> {
+    let held_of = |bundle: &CommitWire| -> Option<&HeldCommit> {
         report
             .branches
             .iter()
             .find(|h| id_of(bundle, &h.id).as_deref() == Some(h.id.as_str()))
     };
-    let mut pending: Vec<&WireBundle> = report.extensions.iter().collect();
+    let mut pending: Vec<&CommitWire> = report.extensions.iter().collect();
     // Place `bundle`, then each pending extension of it, then theirs.
     fn place<'a>(
-        bundle: &'a WireBundle,
-        held_of: &dyn Fn(&WireBundle) -> Option<&'a HeldCommit>,
-        pending: &mut Vec<&'a WireBundle>,
-        out: &mut Vec<WireBundle>,
+        bundle: &'a CommitWire,
+        held_of: &dyn Fn(&CommitWire) -> Option<&'a HeldCommit>,
+        pending: &mut Vec<&'a CommitWire>,
+        out: &mut Vec<CommitWire>,
     ) {
         out.push(bundle.clone());
         let Some(parent) = held_of(bundle) else {
@@ -149,7 +149,7 @@ pub(super) fn rivals_with_their_extensions(report: &PullReport) -> Vec<Vec<WireB
             place(next, held_of, pending, out);
         }
     }
-    let mut groups: Vec<Vec<WireBundle>> = Vec::new();
+    let mut groups: Vec<Vec<CommitWire>> = Vec::new();
     for fork in &report.forks {
         let mut group = Vec::new();
         place(&fork.rival, &held_of, &mut pending, &mut group);
@@ -170,15 +170,23 @@ pub(super) fn held_commit(
     id: String,
     pre: Option<String>,
     pr: String,
-    bundle: &WireBundle,
+    bundle: &CommitWire,
 ) -> HeldCommit {
     HeldCommit {
         sequence: sequence as u64,
         id,
         pre,
         pr,
-        signed: signers(bundle),
-        introduced: introduced(bundle),
+        signed: bundle
+            .decoded()
+            .cozies()
+            .map(|c| c.header().tmb.to_b64())
+            .collect(),
+        introduced: bundle
+            .decoded()
+            .introduced_keys()
+            .map(|k| k.tmb().to_b64())
+            .collect(),
         via_embedded: false,
     }
 }
@@ -191,7 +199,7 @@ pub(super) fn rival_commit(
     id: String,
     pre: Option<String>,
     pr: String,
-    bundle: &WireBundle,
+    bundle: &CommitWire,
     state: &cyphr::PrincipalState,
     line: &[HeldCommit],
 ) -> HeldCommit {
@@ -207,9 +215,11 @@ pub(super) fn rival_commit(
         cyphr::fork::key_before(state, fork, tmb)
             || below.iter().any(|b| b.introduced.contains(&tmb.to_b64()))
     };
-    held.via_embedded = bundle
-        .decode()
-        .is_ok_and(|b| cyphr::replay::via_embedded(state, &b, direct));
+    held.via_embedded = cyphr::replay::via_embedded(
+        state,
+        &cyphr::replay::Bundle::Commit(bundle.decoded().clone()),
+        direct,
+    );
     held
 }
 
@@ -294,7 +304,7 @@ pub(super) async fn locate_fork<C: Connector>(
     let (base, context) = fork_context(record, height + 1).await.ok()?;
     let prefix = &context[..height.min(context.len())];
     let ours = context.get(height).and_then(|e| e.bundle.clone().ok())?;
-    let proved = |rival: &WireBundle| {
+    let proved = |rival: &CommitWire| {
         serde_json::json!({
             "kind": "principal-fork",
             "pg": record.id,
@@ -306,7 +316,7 @@ pub(super) async fn locate_fork<C: Connector>(
     };
     // The prefix is replayed once, by the first attempt; a second reuses it.
     let mut state = None;
-    let proof = match crate::evidence::verify_principal_fork_reusing(
+    let proof = crate::evidence::verify_principal_fork_reusing(
         &proved(&rival),
         &record.id,
         &base,
@@ -314,29 +324,8 @@ pub(super) async fn locate_fork<C: Connector>(
         &mut state,
     )
     .await
-    {
-        Ok(proof) => (proof, rival),
-        // The commit may name data actions the patch carries apart.
-        Err(EvidenceFailure::CommitRefused { .. }) => {
-            let mut with_actions = rival.clone();
-            for action in &patch.actions {
-                if let Ok(blobs) = &action.blobs {
-                    with_actions.actions.extend(blobs.iter().cloned());
-                }
-            }
-            let proof = crate::evidence::verify_principal_fork_reusing(
-                &proved(&with_actions),
-                &record.id,
-                &base,
-                prefix,
-                &mut state,
-            )
-            .await
-            .ok()?;
-            (proof, with_actions)
-        },
-        Err(_) => return None,
-    };
+    .ok()
+    .map(|proof| (proof, rival))?;
     // The item named the record's commit `a` and the peer's `b`.
     let [_, id] = proof.0.commits.clone();
     let [_, pr] = proof.0.prs.clone();
@@ -471,19 +460,19 @@ pub(super) async fn evidence<C: Connector>(
 pub(crate) fn fork_items(
     record: &Record,
     report: &PullReport,
-    later: &[WireBundle],
+    later: &[CommitWire],
 ) -> Vec<(String, Vec<u8>)> {
-    let id_of = |bundle: &WireBundle, like: &str| -> Option<String> {
+    let id_of = |bundle: &CommitWire, like: &str| -> Option<String> {
         let alg = like.parse::<cyphr::state::TaggedDigest>().ok()?.alg();
-        Some(bundle.decode().ok()?.commit_id(alg)?.to_string())
+        Some(bundle.decoded().commit_id(alg)?.to_string())
     };
-    let held_of = |bundle: &WireBundle| -> Option<&HeldCommit> {
+    let held_of = |bundle: &CommitWire| -> Option<&HeldCommit> {
         report
             .branches
             .iter()
             .find(|h| id_of(bundle, &h.id).as_deref() == Some(h.id.as_str()))
     };
-    let item = |height: usize, pre: &Option<String>, a: &WireBundle, b: &WireBundle| {
+    let item = |height: usize, pre: &Option<String>, a: &CommitWire, b: &CommitWire| {
         serde_json::to_vec(&serde_json::json!({
             "kind": "principal-fork", "pg": record.id, "height": height, "pre": pre, "a": a, "b": b,
         }))

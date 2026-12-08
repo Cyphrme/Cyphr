@@ -9,7 +9,7 @@ mod gossip;
 use common::{Chain, GenesisMirror, kp};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::gossip::{PeerAddr, PinError, pin};
-use cyphr_net::{ChannelBinding, ConnectError, Connector, PeerFailure, Request};
+use cyphr_net::{ChannelBinding, ConnectError, Connector, EntryDefect, PeerFailure, Request};
 use gossip::{MemPins, Signed, rig_clock};
 
 const URL: &str = "https://peer.example";
@@ -137,9 +137,13 @@ async fn a_chain_that_does_not_replay_is_refused_by_name() {
         PinError::ChainRefused { url, source } => {
             assert_eq!(url, URL);
             assert!(
+                // A coz that is no coz is refused when the entry is decoded.
                 matches!(
                     &**source,
-                    PeerFailure::Malformed { .. } | PeerFailure::Replay { .. }
+                    PeerFailure::Entry {
+                        index: 0,
+                        defect: EntryDefect::BadBlobEncoding,
+                    }
                 ),
                 "{source:?}"
             );

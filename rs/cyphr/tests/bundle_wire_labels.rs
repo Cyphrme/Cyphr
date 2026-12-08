@@ -97,6 +97,9 @@ fn coz_of(typ: &str, now: i64) -> Vec<u8> {
     let mut pay = json!({"alg": kp.alg.name(), "now": now, "typ": typ,
         "tmb": Base64UrlUnpadded::encode_string(tmb.as_bytes()),
         "id": Base64UrlUnpadded::encode_string(tmb.as_bytes())});
+    if typ.ends_with("commit/create") {
+        pay["arrow"] = json!(format!("SHA-256:{}", "A".repeat(43)));
+    }
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay bytes");
     let (sig, _) = coz::sign_json(&v, kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes).expect("sign");
@@ -112,6 +115,10 @@ fn transaction(now: i64) -> Vec<u8> {
     coz_of("cyphr.me/cyphr/key/create", now)
 }
 
+fn closer(now: i64) -> Vec<u8> {
+    coz_of("cyphr.me/cyphr/commit/create", now)
+}
+
 fn refusal(b: WireBundle) -> BundleWireError {
     match b.decode() {
         Err(e) => e,
@@ -119,14 +126,13 @@ fn refusal(b: WireBundle) -> BundleWireError {
     }
 }
 
-/// Pin for `Bundle::new`'s empty-transaction arm: a transaction of no coz
-/// (SPEC 4.1: one or more) is refused, at the index of the coz that would
-/// have followed the cozies before it. Red if the arm is removed.
+/// Pin for `CommitBundle::new`'s empty-transaction arm: a transaction of
+/// no coz (SPEC 4.1: one or more) is refused, at the index of the coz that
+/// would have followed the cozies before it. Red if the arm is removed.
 #[test]
 fn an_empty_transaction_is_refused_at_its_coz_index() {
     let e = refusal(WireBundle {
-        actions: vec![action(T)],
-        txs: vec![vec![]],
+        txs: vec![vec![transaction(T)], vec![]],
         ..WireBundle::default()
     });
     assert!(
@@ -141,10 +147,10 @@ fn an_empty_transaction_is_refused_at_its_coz_index() {
     );
 }
 
-/// Pin for `Bundle::new`'s misplacement arms: a data action in `txs` and a
-/// transaction in `actions` are each refused with the index of the coz in
-/// bundle order (the actions, then each transaction's cozies). Red if
-/// either arm is removed or the index is not the bundle position.
+/// Pin for the misplacement arms of `ActionBundle::new` and
+/// `CommitBundle::new`: a data action in `txs` and a transaction in
+/// `actions` are each refused with the index of the coz in bundle order.
+/// Red if either arm is removed or the index is not the bundle position.
 #[test]
 fn a_coz_in_the_wrong_part_is_refused_at_its_bundle_index() {
     let in_actions = refusal(WireBundle {
@@ -162,7 +168,6 @@ fn a_coz_in_the_wrong_part_is_refused_at_its_bundle_index() {
         "transaction in actions: {in_actions:?}"
     );
     let in_txs = refusal(WireBundle {
-        actions: vec![action(T)],
         txs: vec![vec![transaction(T)], vec![action(T + 1)]],
         ..WireBundle::default()
     });
@@ -170,10 +175,130 @@ fn a_coz_in_the_wrong_part_is_refused_at_its_bundle_index() {
         matches!(
             in_txs,
             BundleWireError {
-                coz: Some(2),
+                coz: Some(1),
                 error: WireError::Misplaced
             }
         ),
         "action in txs: {in_txs:?}"
     );
+}
+
+/// Pin for the kinds a bundle can be: nothing at all and actions beside
+/// transactions (a rider) are no bundle, actions alone decode to
+/// `Bundle::Actions`, and only transactions decode as a commit. Red if
+/// `Bundle::new` admits a rider or an empty bundle, or `decode_commit`
+/// admits actions.
+#[test]
+fn a_bundle_is_a_commit_or_actions_and_nothing_else() {
+    use cyphr::replay::Bundle;
+    let empty = refusal(WireBundle::default());
+    assert!(matches!(empty.error, WireError::EmptyBundle), "{empty:?}");
+
+    let actions = WireBundle::actions(vec![action(T)]);
+    assert!(matches!(actions.decode(), Ok(Bundle::Actions(_))));
+    let as_commit = actions.decode_commit().expect_err("actions are no commit");
+    assert!(matches!(as_commit.error, WireError::Rider), "{as_commit:?}");
+
+    let commit = WireBundle {
+        txs: vec![vec![transaction(T)], vec![closer(T)]],
+        ..WireBundle::default()
+    };
+    assert!(matches!(commit.decode(), Ok(Bundle::Commit(_))));
+    assert!(commit.decode_commit().is_ok());
+
+    let rider = WireBundle {
+        actions: vec![action(T)],
+        ..commit
+    };
+    let e = refusal(rider.clone());
+    assert!(matches!(e.error, WireError::Rider), "{e:?}");
+    assert!(matches!(
+        rider.decode_commit().expect_err("rider").error,
+        WireError::Rider
+    ));
+}
+
+/// Pin for `CommitWire`: it deserializes only a commit, so a rider, actions
+/// alone and an empty bundle are refused when read, and a commit
+/// round-trips as the bytes it was read from. Red if `CommitWire` admits
+/// any non-commit bundle.
+#[test]
+fn a_commit_wire_is_only_ever_a_commit() {
+    use cyphr::replay::CommitWire;
+    let commit = WireBundle {
+        txs: vec![vec![transaction(T)], vec![closer(T)]],
+        ..WireBundle::default()
+    };
+    let json = serde_json::to_value(&commit).expect("wire");
+    let read: CommitWire = serde_json::from_value(json.clone()).expect("a commit reads");
+    assert_eq!(serde_json::to_value(&read).expect("wire"), json);
+
+    let rider = WireBundle {
+        actions: vec![action(T)],
+        ..commit
+    };
+    for not_a_commit in [
+        rider,
+        WireBundle::actions(vec![action(T)]),
+        WireBundle::default(),
+    ] {
+        let json = serde_json::to_value(&not_a_commit).expect("wire");
+        assert!(
+            serde_json::from_value::<CommitWire>(json).is_err(),
+            "{not_a_commit:?} was read as a commit"
+        );
+    }
+}
+
+/// Pin for `CommitBundle::new`'s shape rules (SPEC 4.1, 4.3, 4.6.2): a
+/// bundle that is no commit is refused when decoded, with the `Error` its
+/// replay named before the shape was typed. Each case has exactly one
+/// defect, and the control commit decodes. Red if a rule is dropped from
+/// the constructor.
+#[test]
+fn a_bundle_that_is_no_commit_is_refused_with_the_error_replay_named() {
+    let shape = |txs: Vec<Vec<Vec<u8>>>| match refusal(WireBundle {
+        txs,
+        ..WireBundle::default()
+    }) {
+        BundleWireError {
+            error: WireError::Shape(e),
+            ..
+        } => e,
+        other => panic!("not a shape refusal: {other:?}"),
+    };
+    let ok = || {
+        WireBundle {
+            txs: vec![vec![transaction(T)], vec![closer(T + 1)]],
+            ..WireBundle::default()
+        }
+        .decode_commit()
+    };
+    assert!(ok().is_ok(), "control: a mutation then the closer");
+    assert!(
+        !ok().expect("commit").commit_signer().as_bytes().is_empty(),
+        "the signer is the closer's"
+    );
+
+    use cyphr::replay::ShapeError as E;
+    assert!(matches!(
+        shape(vec![vec![transaction(T)]]),
+        E::MissingCommit
+    ));
+    assert!(matches!(shape(vec![vec![closer(T)]]), E::EmptyCommit));
+    assert!(matches!(
+        shape(vec![vec![closer(T)], vec![transaction(T)]]),
+        E::CommitNotLast
+    ));
+    assert!(matches!(
+        shape(vec![
+            vec![transaction(T), coz_of("cyphr.me/cyphr/key/delete", T)],
+            vec![closer(T)],
+        ]),
+        E::MixedTransactionTyp
+    ));
+    assert!(matches!(
+        shape(vec![vec![transaction(T)], vec![closer(T), closer(T)]]),
+        E::CommitNotLast
+    ));
 }

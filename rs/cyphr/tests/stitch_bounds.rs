@@ -134,7 +134,8 @@ async fn proves_and_verifies(shape: Shape, label: &str) {
         Shape::Separate => assert_eq!(txs, MANY + 2, "every nonce its own transaction"),
     }
     for i in 0..n {
-        let bundle = cyphr::replay::WireBundle::of_commit(p.commit_at(i as usize).expect("commit"));
+        let bundle = cyphr::replay::CommitWire::of_commit(p.commit_at(i as usize).expect("commit"))
+            .expect("a commit bundle");
         let claim = Claim::Member {
             index: i,
             commit: bundle,
@@ -371,7 +372,8 @@ fn cost(cert: &Certificate, n: u64) -> Cost {
 /// proofs that cross every change.
 async fn oldest_costs(p: &Principal) -> (Cost, Cost) {
     let n = p.commit_count() as u64;
-    let bundle = cyphr::replay::WireBundle::of_commit(p.commit_at(1).expect("commit"));
+    let bundle = cyphr::replay::CommitWire::of_commit(p.commit_at(1).expect("commit"))
+        .expect("a commit bundle");
     let member = Claim::Member {
         index: 1,
         commit: bundle,

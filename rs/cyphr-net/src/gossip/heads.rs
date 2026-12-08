@@ -366,8 +366,7 @@ pub(super) fn tip_in_chain(
         Some(offset) => entries
             .get(offset)
             .and_then(|e| e.bundle.as_ref().ok())
-            .and_then(|b| b.decode().ok())
-            .and_then(|b| b.commit_id(report.commit_id.alg()))
+            .and_then(|b| b.decoded().commit_id(report.commit_id.alg()))
             .map(|id| id.to_string()),
     };
     (id.as_deref() == Some(report.commit_id.to_string().as_str()))

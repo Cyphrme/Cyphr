@@ -106,7 +106,7 @@ impl ExchangeBundle {
                 commits: own.commits.iter().take(fork.height).cloned().collect(),
                 actions: own.actions.clone(),
             };
-            chain.commits.push(fork.rival.clone());
+            chain.commits.push(fork.rival.wire().clone());
             chains.push(chain);
         }
         Self {

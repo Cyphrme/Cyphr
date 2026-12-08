@@ -333,8 +333,11 @@ async fn fork_evidence_is_served_and_verified_offline() {
         EvidenceFailure::Malformed(_)
     ));
     let mut one = item.clone();
-    one["a"]["txs"] = serde_json::json!(vec![item["a"]["txs"][0].clone(); 1]);
-    one["b"]["txs"] = serde_json::json!(vec![item["b"]["txs"][0].clone(); 1024]);
+    // 1024 blobs of a commit as shaped (mutations, then its closing
+    // `commit/create`), the most a side may carry.
+    let mut at_bound = vec![item["b"]["txs"][0].clone(); 1023];
+    at_bound.extend(item["b"]["txs"].as_array().and_then(|t| t.last()).cloned());
+    one["b"]["txs"] = serde_json::json!(at_bound);
     assert!(
         !matches!(
             refused(&one, &pr.id, &held).await,

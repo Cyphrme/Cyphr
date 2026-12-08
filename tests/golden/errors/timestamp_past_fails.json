@@ -121,6 +121,18 @@
             },
             "sig": "GTEUba-Xdox_DLhMYvvvAzvMDZ2aKQgo_O1bhOvQKvoIgxlmxEbZVMTF9SDkSG2PDWTplM2kMELZEX6sXFzceA"
           }
+        ],
+        [
+          {
+            "pay": {
+              "alg": "ES256",
+              "arrow": "SHA-256:RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o",
+              "now": 1700000050,
+              "tmb": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+              "typ": "cyphr.me/cyphr/commit/create"
+            },
+            "sig": "cMonAMQswYP0wa_4ZVsioiE9_4rKAcfukLcusaDPj-s-KH1j3XoCGVoh5TS-85rGRQeyB8rlnYVxy3ZUm90dmQ"
+          }
         ]
       ],
       "keys": [
@@ -142,7 +154,8 @@
     "jVm9KdkOOByO62iN2oxc4XidgbCWPiirlr8eAoON6qQ",
     "A0fiuWMLFEqzbHt_dBQ5O1oxC5lwbikUN8xPs9NciTw",
     "sucw6moqKHVxrAiklbF6370lxaGYsEOtjAioU_ge7B0",
-    "jm_YBN1gfJt37GVVAJtiWnurPNyoLxhaUjEUFXwSLTc"
+    "jm_YBN1gfJt37GVVAJtiWnurPNyoLxhaUjEUFXwSLTc",
+    "u8k8NFlAIZuvQ_QqZOeePZm7FRxypkqPogxjrYD5H_s"
   ],
   "expected": {
     "key_count": 2,

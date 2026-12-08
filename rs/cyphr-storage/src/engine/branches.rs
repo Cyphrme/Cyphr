@@ -319,9 +319,9 @@ pub struct ForkEvidence {
     /// The Principal Root both extend, tagged; `None` at sequence 0.
     pub pre: Option<String>,
     /// The canonical commit's bundle.
-    pub canonical: WireBundle,
+    pub canonical: CommitWire,
     /// The retained rival's bundle.
-    pub rival: WireBundle,
+    pub rival: CommitWire,
     /// When this engine first stored the canonical commit, if recorded.
     pub canonical_seen: i64,
     /// When this engine first stored the rival, if recorded.
@@ -432,7 +432,7 @@ pub struct BranchEntry {
     /// The commit's Principal Root.
     pub pr: String,
     /// The commit's bundle, grouped as accepted.
-    pub bundle: WireBundle,
+    pub bundle: CommitWire,
 }
 
 /// One branch of an Error principal: the commits from the fork point
@@ -2110,14 +2110,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                                 h.id
                             ))
                         })?;
-                        r.shape
-                            .group(self.read_blobs(&r.blobs).await?, r.keys.clone())
-                            .ok_or_else(|| {
-                                EngineError::MalformedBlob(
-                                    "a retained branch's shape groups a different number of blobs"
-                                        .into(),
-                                )
-                            })?
+                        retained_commit(r, self.read_blobs(&r.blobs).await?)?
                     },
                 };
                 entries.push(BranchEntry {
@@ -2325,14 +2318,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let Some(canonical) = chain.first() else {
                 continue;
             };
-            let rival_bundle = rival
-                .shape
-                .group(self.read_blobs(&rival.blobs).await?, rival.keys.clone())
-                .ok_or_else(|| {
-                    EngineError::MalformedBlob(
-                        "a retained branch's shape groups a different number of blobs".into(),
-                    )
-                })?;
+            let rival_bundle = retained_commit(&rival, self.read_blobs(&rival.blobs).await?)?;
             out.push(ForkEvidence {
                 sequence: at,
                 pre: rival.tip.pre.clone(),
@@ -2346,11 +2332,31 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let key = |e: &ForkEvidence| {
                 (
                     e.sequence,
-                    e.rival.cozies().map(<[u8]>::to_vec).collect::<Vec<_>>(),
+                    e.rival
+                        .wire()
+                        .cozies()
+                        .map(<[u8]>::to_vec)
+                        .collect::<Vec<_>>(),
                 )
             };
             key(a).cmp(&key(b))
         });
         Ok((principal_id, out))
     }
+}
+
+/// The commit a retained branch stored as `blobs`: grouped by its shape and
+/// held only as a commit.
+fn retained_commit(retained: &Retained, blobs: Vec<Vec<u8>>) -> Result<CommitWire, EngineError> {
+    let wire = retained
+        .shape
+        .group(blobs, retained.keys.clone())
+        .ok_or_else(|| {
+            EngineError::MalformedBlob(
+                "a retained branch's shape groups a different number of blobs".into(),
+            )
+        })?;
+    CommitWire::try_from(wire).map_err(|e| {
+        EngineError::MalformedBlob(format!("a retained branch's commit is no commit: {e}"))
+    })
 }

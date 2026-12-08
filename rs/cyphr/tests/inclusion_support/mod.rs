@@ -331,12 +331,13 @@ pub async fn member_certificate(
     cyphr::proof::Root,
     u64,
     u64,
-    cyphr::replay::WireBundle,
+    cyphr::replay::CommitWire,
     serde_json::Value,
 ) {
     let size = p.commit_count() as u64;
     let index = size - 1;
-    let commit = cyphr::replay::WireBundle::of_commit(p.commit_at(index as usize).expect("commit"));
+    let commit = cyphr::replay::CommitWire::of_commit(p.commit_at(index as usize).expect("commit"))
+        .expect("a commit bundle");
     let claim = cyphr::proof::Claim::Member {
         index,
         commit: commit.clone(),
@@ -357,7 +358,7 @@ pub fn accepted(
     root: &cyphr::proof::Root,
     size: u64,
     index: u64,
-    commit: &cyphr::replay::WireBundle,
+    commit: &cyphr::replay::CommitWire,
     wire: &serde_json::Value,
 ) -> bool {
     let Ok(cert) = serde_json::from_value::<cyphr::proof::Certificate>(wire.clone()) else {

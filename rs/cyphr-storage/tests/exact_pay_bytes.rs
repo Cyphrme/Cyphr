@@ -100,7 +100,7 @@ async fn a_commit_of_unsorted_pays_is_stored_served_and_replayed_unchanged() {
     let got: Vec<&[u8]> = served
         .entries
         .iter()
-        .flat_map(|en| en.bundle.cozies())
+        .flat_map(|en| en.bundle.wire().cozies())
         .collect();
     let sent: Vec<&[u8]> = c.g.cozies().chain(c.commit.cozies()).collect();
     assert_eq!(got.len(), sent.len(), "a coz was dropped or added");

@@ -5,7 +5,6 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::eml::Hasher as _;
 use cyphr::proof::{Anchor, Certificate, Claim, ProofError, Root, verify};
-use cyphr::replay::WireBundle;
 use cyphr::signer::SoftwareSigner;
 use cyphr::{HashAlg, Key, MaltHasher, Principal};
 use serde_json::{Value, json};
@@ -73,8 +72,8 @@ pub async fn principal(n: usize, multi: bool) -> Principal {
     p
 }
 
-pub fn bundle(p: &Principal, i: usize) -> WireBundle {
-    WireBundle::of_commit(p.commit_at(i).expect("commit"))
+pub fn bundle(p: &Principal, i: usize) -> cyphr::replay::CommitWire {
+    cyphr::replay::CommitWire::of_commit(p.commit_at(i).expect("commit")).expect("a commit bundle")
 }
 
 /// The prover's honest certificate for commit `i` at the full size, as wire.
@@ -104,7 +103,7 @@ pub fn at(
     cert: &Certificate,
     size: u64,
     index: u64,
-    commit: &WireBundle,
+    commit: &cyphr::replay::CommitWire,
 ) -> Result<(), ProofError> {
     let anchor = Anchor::pin(Root {
         size,

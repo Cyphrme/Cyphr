@@ -19,7 +19,7 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::eml::Hasher as _;
 use cyphr::proof::{Anchor, Certificate, Claim, ProofError, Root, verify};
-use cyphr::replay::{StoredCoz, WireBundle};
+use cyphr::replay::WireBundle;
 use cyphr::signer::SoftwareSigner;
 use cyphr::{HashAlg, Key, MaltHasher, Principal};
 use serde_json::{Value, json};
@@ -67,8 +67,8 @@ async fn principal_of_four() -> Principal {
     p
 }
 
-fn bundle(p: &Principal, i: usize) -> WireBundle {
-    WireBundle::of_commit(p.commit_at(i).expect("commit"))
+fn bundle(p: &Principal, i: usize) -> cyphr::replay::CommitWire {
+    cyphr::replay::CommitWire::of_commit(p.commit_at(i).expect("commit")).expect("a commit bundle")
 }
 
 fn tr(p: &Principal, i: usize) -> Vec<u8> {
@@ -77,14 +77,6 @@ fn tr(p: &Principal, i: usize) -> Vec<u8> {
         .tr()
         .get(HashAlg::Sha256)
         .expect("a SHA-256 variant")
-        .to_vec()
-}
-
-fn czd_of(blob: &[u8]) -> Vec<u8> {
-    StoredCoz::from_wire(blob)
-        .expect("coz")
-        .czd()
-        .as_bytes()
         .to_vec()
 }
 
@@ -134,10 +126,6 @@ fn lie(s: &Setup, size: u64) -> Anchor<'_> {
     })
 }
 
-fn is_malformed(r: &Result<(), ProofError>) -> bool {
-    matches!(r, Err(ProofError::Malformed(_)))
-}
-
 fn is_refuted(r: &Result<(), ProofError>) -> bool {
     matches!(r, Err(ProofError::Refuted(_)))
 }
@@ -161,80 +149,57 @@ async fn control_every_honest_member_verifies() {
 /// True 4 claimed 2: the cozies of commits 0 and 1 regrouped as two
 /// transactions are one "commit 0" whose transaction root is the interior
 /// node over the two. Its transactions each hold cozies of two `typ`s, so
-/// it is not shaped like a commit and is refused before any hashing.
+/// it is not shaped like a commit, so it is no `CommitWire` and no claim
+/// can name it: refused before any hashing, indeed before any claim.
 #[tokio::test]
 async fn regrouped_cozies_are_not_a_commit() {
     let s = setup().await;
     let regroup = |a: usize, b: usize| WireBundle {
         actions: vec![],
-        txs: vec![bundle(&s.p, a).txs.concat(), bundle(&s.p, b).txs.concat()],
+        txs: vec![
+            bundle(&s.p, a).wire().txs.concat(),
+            bundle(&s.p, b).wire().txs.concat(),
+        ],
         keys: vec![],
     };
-    let forged = regroup(0, 1);
-    let steps: Vec<Value> = s.honest["terminal"]["steps"]
-        .as_array()
-        .expect("steps")
-        .iter()
-        .skip(1)
-        .cloned()
-        .collect();
-    assert_eq!(steps.len(), 1, "setup: the path above the interior node");
-    let cert = with_terminal(&s.honest, 2, 0, steps);
-    let claim = Claim::Member {
-        index: 0,
-        commit: forged,
-    };
-    let r = verify(&lie(&s, 2), &cert, 2, &claim);
+    let refused = cyphr::replay::CommitWire::try_from(regroup(0, 1))
+        .expect_err("regrouped cozies of commits 0 and 1 are no commit");
     assert!(
-        is_malformed(&r),
-        "regrouped cozies of commits 0 and 1 not refused as malformed: {r:?}"
+        matches!(
+            refused.error,
+            cyphr::replay::WireError::Shape(cyphr::replay::ShapeError::MixedTransactionTyp)
+        ),
+        "refused as another defect than a mixed typ: {refused:?}"
     );
 }
 
-/// True 4 claimed 6: commit 1's commit transaction alone, climbing through
-/// its sibling mutation transaction, commit 0 and the other half, is
-/// read as leaf 3 of a log of 6. A commit has a mutation transaction; this
-/// bundle has none, and is refused before any hashing.
+/// True 4 claimed 6: commit 1's commit transaction alone would read as
+/// leaf 3 of a log of 6 when climbed through its sibling mutation
+/// transaction, commit 0 and the other half. A commit has a mutation
+/// transaction; this bundle has none, so it is no `CommitWire`: no claim
+/// names it, and it is refused before any path or hash.
 #[tokio::test]
 async fn a_commit_transaction_alone_is_not_a_commit() {
     let s = setup().await;
-    let c1 = bundle(&s.p, 1);
+    let c1 = bundle(&s.p, 1).into_wire();
     assert_eq!(
         c1.txs.len(),
         2,
         "setup: one mutation transaction and the commit one"
     );
-    let (czd_m, czd_c) = (czd_of(&c1.txs[0][0]), czd_of(&c1.txs[1][0]));
-    let h = MaltHasher::new(HashAlg::Sha256);
-    let m23 = h.node(&[&tr(&s.p, 2), &tr(&s.p, 3)]);
-    let steps = vec![step(1, &czd_m), step(1, &tr(&s.p, 0)), step(0, &m23)];
-    // The path is genuine: from the commit transaction alone it climbs to the
-    // log's own Commit Root, so the bundle is the only thing wrong with it.
-    let mut node = czd_c.clone();
-    node = h.node(&[&czd_m, &node]);
-    node = h.node(&[&tr(&s.p, 0), &node]);
-    node = h.node(&[&node, &m23]);
-    let cr =
-        s.p.cr()
-            .expect("cr")
-            .as_multihash()
-            .get(HashAlg::Sha256)
-            .expect("variant")
-            .to_vec();
-    assert_eq!(node, cr, "setup: the forged path reaches the Commit Root");
-    let cert = with_terminal(&s.honest, 6, 3, steps);
-    let claim = Claim::Member {
-        index: 3,
-        commit: WireBundle {
-            actions: vec![],
-            txs: vec![c1.txs[1].clone()],
-            keys: vec![],
-        },
+    let alone = WireBundle {
+        actions: vec![],
+        txs: vec![c1.txs[1].clone()],
+        keys: vec![],
     };
-    let r = verify(&lie(&s, 6), &cert, 6, &claim);
+    let refused = cyphr::replay::CommitWire::try_from(alone)
+        .expect_err("a commit transaction alone is no commit");
     assert!(
-        is_malformed(&r),
-        "a commit transaction alone accepted or refused for another reason: {r:?}"
+        matches!(
+            refused.error,
+            cyphr::replay::WireError::Shape(cyphr::replay::ShapeError::EmptyCommit)
+        ),
+        "refused as another defect than no mutation transaction: {refused:?}"
     );
 }
 

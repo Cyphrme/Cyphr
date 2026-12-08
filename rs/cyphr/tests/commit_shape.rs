@@ -1,5 +1,5 @@
-//! `cyphr::replay::commit_shape`: the one place the four shape rules of a
-//! commit are tested on raw cozies (SPEC 4.1, 4.3, 4.6.2): at least one
+//! `CommitBundle::new` (through `WireBundle::decode_commit`): the one place
+//! the shape rules of a commit are tested on raw cozies (SPEC 4.1, 4.3, 4.6.2): at least one
 //! mutation transaction (`EmptyCommit`); one `typ` per transaction
 //! (`MixedTransactionTyp`); exactly one coz carrying `arrow`, alone in the
 //! last transaction (`CommitNotLast`, `MissingCommit`).
@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::replay::{WireBundle, commit_shape};
+use cyphr::replay::{WireBundle, WireError};
 use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Key, Principal};
 use serde_json::{Value, json};
@@ -93,8 +93,15 @@ async fn honest_bundles() -> Vec<WireBundle> {
         .collect()
 }
 
+/// The core error the shape refusal of `b` is, as its replay named it.
 fn refusal(b: &WireBundle) -> Option<Error> {
-    commit_shape(b).err()
+    b.decode_commit().err().map(|e| match e.error {
+        WireError::Shape(shape) => shape.into(),
+        // No transaction at all is the empty commit.
+        WireError::EmptyBundle => Error::EmptyCommit,
+        WireError::Protocol(e) | WireError::Header(e) => e,
+        _ => Error::MalformedPayload,
+    })
 }
 
 // ---------------------------------------------------------------------------

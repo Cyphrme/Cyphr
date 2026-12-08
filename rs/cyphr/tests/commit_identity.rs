@@ -421,10 +421,10 @@ async fn one_signed_genesis_admits_exactly_one_grouping() {
         let mut admitted = 0;
         for g in groupings(&wire) {
             let mut fresh = Principal::implicit(key_of(&k)).await.expect("open");
-            if replay_bundle(&mut fresh, &g.decode().expect("decodes"))
-                .await
-                .is_ok()
-            {
+            // A regrouping that is no commit (a mixed `typ` in a transaction,
+            // SPEC 4.1) is refused when decoded: not admitted.
+            let Ok(decoded) = g.decode() else { continue };
+            if replay_bundle(&mut fresh, &decoded).await.is_ok() {
                 admitted += 1;
             }
         }

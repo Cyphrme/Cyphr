@@ -99,7 +99,7 @@ async fn tip_root_and_proof_answers_have_the_shapes_and_verify() {
     );
     let claim = Claim::Member {
         index: 1,
-        commit: bundle,
+        commit: bundle.try_into().expect("a commit"),
     };
     assert_eq!(
         verify(&Anchor::of_chain(p.state()), &cert, size, &claim),

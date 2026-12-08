@@ -11,7 +11,7 @@ use coz::Thumbprint;
 use cyphr::eml::MemoryStorage;
 use cyphr::fork::{Held as HeldCommit, Judged, SignerAt};
 use cyphr::principal::{Clock, system_clock};
-use cyphr::replay::{WireBundle, replay_held};
+use cyphr::replay::{Bundle, WireBundle, replay_held};
 use cyphr::revoke::Cutoff;
 use cyphr::state::TaggedDigest;
 use cyphr::{Commit, Key, NoTips, Principal, PrincipalGenesis, StateDigest as _, TipSource};
@@ -24,7 +24,7 @@ use crate::embedded::follow_kt;
 use crate::evidence::pg_names;
 use crate::extension::{ExtensionOffer, confirm_extension};
 use crate::patch::{ActionBundle, PatchEntry, Step, replay_order};
-use crate::peer::{EntryRefusal, PeerFailure, decode_entry, entry_failure};
+use crate::peer::{EntryRefusal, PeerFailure, decode_entry, defect_failure, entry_failure};
 
 /// Most patch entries one pull replays from one peer; the same bound
 /// [`PeerLimits`](crate::PeerLimits) defaults to.
@@ -700,16 +700,21 @@ impl Held {
         for step in replay_order(self.principal.commit_count(), entries, actions) {
             match step {
                 Step::Commit(index, entry) => {
-                    let bundle = entry.bundle.as_ref().map_err(|defect| PeerFailure::Entry {
-                        index,
-                        defect: *defect,
-                    })?;
-                    replay_following(&mut self.principal, bundle, budget, tips)
-                        .await
-                        .map_err(|refusal| entry_failure(index, refusal))?;
+                    let commit = entry
+                        .bundle
+                        .as_ref()
+                        .map_err(|defect| defect_failure(index, *defect))?;
+                    replay_following(
+                        &mut self.principal,
+                        &Bundle::Commit(commit.decoded().clone()),
+                        budget,
+                        tips,
+                    )
+                    .await
+                    .map_err(|refusal| entry_failure(index, refusal))?;
                     tally.fetch_add(1, Ordering::Relaxed);
                     self.entries.push(entry.clone());
-                    self.log.push(bundle.clone());
+                    self.log.push(commit.wire().clone());
                 },
                 Step::Actions(bundle) => {
                     let index = self.principal.commit_count();
@@ -723,7 +728,9 @@ impl Held {
                     if self.holds_actions(&only) {
                         continue;
                     }
-                    replay_following(&mut self.principal, &only, budget, tips)
+                    let decoded =
+                        decode_entry(&only).map_err(|refusal| entry_failure(index, refusal))?;
+                    replay_following(&mut self.principal, &decoded, budget, tips)
                         .await
                         .map_err(|refusal| entry_failure(index, refusal))?;
                     self.log.push(only);
@@ -751,17 +758,25 @@ impl Held {
             if index >= from
                 && let (Some(id), Some(pr)) = (self.commit_id_at(index), pr.clone())
             {
-                let bundle = index
-                    .checked_sub(self.base)
-                    .and_then(|i| self.entries.get(i))
-                    .and_then(|e| e.bundle.as_ref().ok());
-                let signed = bundle.map_or_else(Vec::new, signers);
-                let introduced = bundle.map_or_else(Vec::new, introduced);
-                let via_embedded = bundle.and_then(|b| b.decode().ok()).is_some_and(|b| {
+                // Read from the commit the core holds, whatever the bundle
+                // it came in: a resumed record has no bundle below its
+                // state, and nothing a peer attaches to a bundle is part
+                // of the commit.
+                let commit = self.principal.commit_at(index);
+                let signed = commit.map_or_else(Vec::new, |c| {
+                    c.iter_all_cozies().map(|z| z.signer().to_b64()).collect()
+                });
+                let introduced = commit.map_or_else(Vec::new, |c| {
+                    c.iter_all_cozies()
+                        .filter_map(|z| z.new_key())
+                        .map(|k| k.tmb().to_b64())
+                        .collect()
+                });
+                let via_embedded = commit.is_some_and(|c| {
                     let state = self.principal.state();
                     let direct =
                         |tmb: &coz::Thumbprint| cyphr::fork::key_before(state, index as u64, tmb);
-                    cyphr::replay::via_embedded(state, &b, direct)
+                    cyphr::replay::commit_via_embedded(state, c, direct)
                 });
                 out.push(HeldCommit {
                     sequence: index as u64,
@@ -854,25 +869,24 @@ impl Held {
     }
 }
 
-/// Decode and replay one entry's bundle, after following the embedded
+/// Replay one decoded bundle, after following the embedded
 /// principals a signer of it outside the principal's own keys may belong
 /// to (SPEC 10.7: a reference triggers tip retrieval when authentication
 /// needs it), so the core judges that signer by the tip `tips` retrieved
 /// (SPEC 10.5). With every signer an own key there is nothing to retrieve.
 async fn replay_following<T: TipSource>(
     principal: &mut Principal<MemoryStorage>,
-    bundle: &WireBundle,
+    decoded: &Bundle,
     budget: usize,
     tips: &mut T,
 ) -> Result<cyphr::replay::BundleId, EntryRefusal> {
-    let decoded = decode_entry(bundle)?;
     if decoded
         .cozies()
         .any(|coz| principal.state().get_key(&coz.header().tmb).is_none())
     {
         follow_kt(principal, tips, budget).await;
     }
-    replay_held(principal, &decoded)
+    replay_held(principal, decoded)
         .await
         .map_err(|e| EntryRefusal::Replay(e.source))
 }
@@ -886,7 +900,7 @@ pub(super) fn opener_key(entries: &[PatchEntry]) -> Result<Key, PeerFailure> {
         .first()
         .and_then(|e| e.bundle.as_ref().ok())
         .ok_or_else(|| malformed("no genesis commit"))?;
-    opener_of(bundle).map_err(malformed)
+    opener_of(bundle.wire()).map_err(malformed)
 }
 
 /// The key a genesis commit opens with, as the commit itself discloses it.
@@ -920,26 +934,9 @@ pub(super) fn commit_id_of(commit: &Commit) -> Option<String> {
 }
 
 /// What names a commit for comparing two chains: its TR and the PR it
-/// leads to. The actions a commit carries inline are recorded data, and a
-/// peer that holds them as bundles of their own holds the same commit.
+/// leads to; data actions are bundles of their own and name no commit.
 #[derive(PartialEq, Eq)]
 pub(super) struct Link {
     pub(super) tr: cyphr::TransactionRoot,
     pub(super) pr: cyphr::PrincipalRoot,
-}
-
-/// The thumbprints of the keys the bundle's transactions introduce: the
-/// core's own extraction, as the storage engine fills it.
-pub(super) fn introduced(bundle: &WireBundle) -> Vec<String> {
-    bundle.decode().map_or_else(
-        |_| Vec::new(),
-        |b| b.introduced_keys().map(|k| k.tmb().to_b64()).collect(),
-    )
-}
-
-pub(super) fn signers(bundle: &WireBundle) -> Vec<String> {
-    bundle.decode().map_or_else(
-        |_| Vec::new(),
-        |b| b.cozies().map(|c| c.header().tmb.to_b64()).collect(),
-    )
 }

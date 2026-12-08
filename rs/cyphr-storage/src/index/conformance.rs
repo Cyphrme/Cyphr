@@ -1129,6 +1129,54 @@ pub fn death_record(cutoff: i64) -> crate::blob::Blake3Hash {
     crate::blob::Blake3Hash::from_bytes(*blake3::hash(&cutoff.to_be_bytes()).as_bytes())
 }
 
+/// The digests an action bundle is kept with resolve to every principal
+/// that kept it, as a commit's do: one coz digest names one blob, held by
+/// both.
+pub async fn kept_actions_resolve_by_digest<I: Indexer + IndexerWrite>(fresh: &I) {
+    let token = DeriveToken::for_conformance_tests();
+    let (alice, bob) = (pid("alice"), pid("bob"));
+    let blob = death_record(7);
+    let digest = TaggedDigest::new(HashAlg::Sha256, digest_bytes("action", 32)).expect("a digest");
+    let entry = |who: &PrincipalGenesis| {
+        (
+            digest.to_string(),
+            EntityRef {
+                digest: digest.to_string(),
+                blob_hash: blob,
+                entity_type: EntityType::Action,
+                sequence: None,
+                principal_id: Some(who.clone()),
+                principal_root: false,
+            },
+        )
+    };
+    assert!(
+        fresh
+            .resolve_digest_holders(&digest)
+            .await
+            .expect("holders")
+            .is_empty(),
+        "control: nothing holds it yet"
+    );
+    for who in [&alice, &bob] {
+        fresh
+            .keep_action(who, &death_record(8), &[entry(who)], &token)
+            .await
+            .expect("kept with its digests");
+    }
+    let holders = fresh
+        .resolve_digest_holders(&digest)
+        .await
+        .expect("holders");
+    let held_by: Vec<_> = holders
+        .iter()
+        .filter_map(|h| h.principal_id.clone())
+        .collect();
+    assert_eq!(held_by.len(), 2, "both principals hold the action");
+    assert!(held_by.contains(&alice) && held_by.contains(&bob));
+    assert!(holders.iter().all(|h| h.blob_hash == blob), "one blob");
+}
+
 /// Whatever order revokes of a key are noted in, the earliest cutoff
 /// stands with its record, and the count is the number of keys noted
 /// (SPEC 6.4). `notes` are `(key, cutoff)`, keys below 4.
@@ -1345,9 +1393,12 @@ pub async fn actions_are_kept_per_principal_once_each<I: Indexer + IndexerWrite>
     let (alice, bob) = (pid("alice"), pid("bob"));
     let (a, b) = (death_record(1), death_record(2));
     for (pg, m) in [(&alice, &a), (&alice, &b), (&bob, &a)] {
-        fresh.keep_action(pg, m, &token).await.expect("keep");
+        fresh.keep_action(pg, m, &[], &token).await.expect("keep");
     }
-    fresh.keep_action(&alice, &a, &token).await.expect("again");
+    fresh
+        .keep_action(&alice, &a, &[], &token)
+        .await
+        .expect("again");
     let mut held = fresh.actions(&alice).await.expect("rows");
     held.sort_by_key(|h| *h.as_bytes());
     let mut want = vec![a, b];
@@ -1510,6 +1561,7 @@ pub async fn run_all<I: Indexer + IndexerWrite, G>(fresh: impl Fn() -> (I, G)) {
     resyncs_are_kept_per_principal_and_asserted_root(&fresh().0).await;
     resyncs_of_one_root_are_kept_per_signer(&fresh().0).await;
     actions_are_kept_per_principal_once_each(&fresh().0).await;
+    kept_actions_resolve_by_digest(&fresh().0).await;
     fork_records_are_kept_per_principal_once_each(&fresh().0).await;
     pins_and_positions_are_held_as_last_written(&fresh().0).await;
 }

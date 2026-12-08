@@ -38,26 +38,17 @@ fn framing(what: impl Into<String>) -> ProofError {
 /// and signature), never taken from a value the bundle carries, so a coz
 /// altered with its signature left as is changes the root and is refused.
 fn tr_of_bundle(
-    bundle: &crate::replay::WireBundle,
+    bundle: &crate::replay::CommitBundle,
     alg: HashAlg,
 ) -> Result<TransactionRoot, ProofError> {
-    crate::replay::commit_shape(bundle)
-        .map_err(|e| framing(format!("a bundle not shaped like a commit: {e}")))?;
-    let Some((commit_tx, mutations)) = bundle.txs.split_last() else {
+    let Some((commit_tx, mutations)) = bundle.txs().split_last() else {
         return Err(framing("a bundle with no transaction"));
     };
-    let id_of = |tx: &Vec<Vec<u8>>| -> Result<Vec<u8>, ProofError> {
-        if tx.is_empty() {
-            return Err(framing("a transaction of no coz"));
-        }
+    let id_of = |tx: &Vec<crate::replay::StoredCoz>| -> Result<Vec<u8>, ProofError> {
         let czds: Vec<Vec<u8>> = tx
             .iter()
-            .map(|blob| {
-                let coz = crate::replay::StoredCoz::from_wire(blob)
-                    .map_err(|e| framing(format!("a coz that does not parse: {e}")))?;
-                Ok(TaggedCzd::new(coz.czd(), coz.hash_alg()).convert_to(alg))
-            })
-            .collect::<Result<_, ProofError>>()?;
+            .map(|coz| TaggedCzd::new(coz.czd(), coz.hash_alg()).convert_to(alg))
+            .collect();
         if let [one] = czds.as_slice() {
             return Ok(one.clone());
         }
@@ -202,7 +193,9 @@ fn open_bounds(
                 let bundle = crate::replay::WireBundle {
                     txs: txs.clone(),
                     ..Default::default()
-                };
+                }
+                .decode_commit()
+                .map_err(|e| framing(format!("a bundle not shaped like a commit: {e}")))?;
                 let tr = tr_of_bundle(&bundle, alg)?;
                 let leaf = tr.get(alg).ok_or(ProofError::Family)?;
                 crate::commit_root::verify_inclusion(&hasher, leaf, e.index, size, &path, root)
@@ -446,7 +439,7 @@ pub(super) fn membership(
     certificate: &Certificate,
     size: u64,
     index: u64,
-    bundle: &crate::replay::WireBundle,
+    bundle: &crate::replay::CommitBundle,
 ) -> Result<(), ProofError> {
     let cert = parse(certificate);
     let Terminal::Path(path) = &cert.terminal else {

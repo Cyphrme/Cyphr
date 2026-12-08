@@ -7,7 +7,7 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::fork::Held as HeldCommit;
-use cyphr::replay::WireBundle;
+use cyphr::replay::CommitWire;
 use cyphr::signer::SoftwareSigner;
 use cyphr::{Key, Principal, Tip, TipSource, Tracking};
 use serde_json::json;
@@ -107,13 +107,13 @@ async fn base(alice: &Kp, bob: &Kp, carol: &Kp) -> Principal {
 }
 
 /// The bundle of a third commit on `base`: `by` creates `new`.
-async fn third(by: &Kp, new: &Kp, rig: &(Kp, Kp, Kp)) -> WireBundle {
+async fn third(by: &Kp, new: &Kp, rig: &(Kp, Kp, Kp)) -> CommitWire {
     let mut a = base(&rig.0, &rig.1, &rig.2).await;
     commit(&mut a, by, "key/create", &new.b64(), Some(new), T + 10).await;
-    WireBundle::of_commit(a.commits().last().expect("a commit"))
+    CommitWire::of_commit(a.commits().last().expect("a commit")).expect("a commit bundle")
 }
 
-fn line_commit(sequence: usize, id: &str, pre: &str, bundle: &WireBundle) -> HeldCommit {
+fn line_commit(sequence: usize, id: &str, pre: &str, bundle: &CommitWire) -> HeldCommit {
     held_commit(
         sequence,
         id.to_owned(),

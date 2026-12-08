@@ -64,7 +64,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::replay::WireBundle;
+use crate::replay::CommitWire;
 use crate::{PrincipalRoot, PrincipalState, TransactionRoot};
 
 mod inclusion;
@@ -412,18 +412,19 @@ impl std::fmt::Debug for Certificate {
 #[derive(Clone, Debug)]
 pub enum Claim {
     /// The commit `commit` is at `index` of the log of `size` commits. The
-    /// commit is as a server serves it (its bundle); the transaction root is
-    /// computed from its cozies, never passed in, and a prover reads `index`
-    /// only. A holder builds it with `WireBundle::of_commit`. The claim binds
-    /// the czds of the commit's cozies and how they are grouped, and nothing
-    /// else: the bundle's data `actions` and `keys` are not under the
-    /// transaction root, so verifying shows that these cozies, so grouped,
-    /// are commit `index`, not what the bundle carries beside them.
+    /// commit is as a server serves it (its bundle, which holds a commit and
+    /// no data actions: a [`CommitWire`]); the transaction root is computed
+    /// from its cozies, never passed in, and a prover reads `index` only. A
+    /// holder builds it with `CommitWire::of_commit`. The claim binds the
+    /// czds of the commit's cozies and how they are grouped, and nothing
+    /// else: the bundle's `keys` are not under the transaction root, so
+    /// verifying shows that these cozies, so grouped, are commit `index`,
+    /// not what the bundle carries beside them.
     Member {
         /// Position of the commit.
         index: u64,
         /// The commit itself.
-        commit: WireBundle,
+        commit: CommitWire,
     },
     /// The log of `size` commits, whose Principal Root is `head`, extends
     /// the log of `from` commits the anchor pins. `Ok` is a verdict that
@@ -455,7 +456,7 @@ pub fn verify(
 ) -> Result<(), ProofError> {
     match claim {
         Claim::Member { index, commit } => {
-            verify::membership(anchor, certificate, size, *index, commit)
+            verify::membership(anchor, certificate, size, *index, commit.decoded())
         },
         Claim::Extends { from, head } => {
             let head = Root {

@@ -39,13 +39,20 @@ fn action_blob(pool: &test_fixtures::Pool) -> Vec<u8> {
     .expect("coz")
 }
 
-/// The second push for the standard principal: a data action, a `key/create`
-/// and the commit that holds it.
-async fn bundle(pool: &test_fixtures::Pool) -> WireBundle {
+/// The second push for the standard principal: a data action as a bundle of
+/// its own (a commit has no `actions` member, SPEC 4.6.2), and the commit
+/// of a `key/create`.
+struct Pair {
+    actions: WireBundle,
+    commit: WireBundle,
+}
+
+async fn bundle(pool: &test_fixtures::Pool) -> Pair {
     let principal = common::genesis_pushed_principal(pool, "golden", "key_a", T).await;
-    let mut b = common::sign_key_create_commit(principal, pool, "golden", "key_b", T + 10).await;
-    b.actions.push(action_blob(pool));
-    b
+    Pair {
+        actions: WireBundle::actions(vec![action_blob(pool)]),
+        commit: common::sign_key_create_commit(principal, pool, "golden", "key_b", T + 10).await,
+    }
 }
 
 fn typ_of(blob: &[u8]) -> String {
@@ -62,9 +69,13 @@ fn matches(target: Target, blob: &[u8]) -> bool {
     }
 }
 
-/// Apply `f` to the signature bytes of the coz `target` names.
-fn with_sig(b: &WireBundle, target: Target, f: impl FnOnce(&mut Vec<u8>)) -> WireBundle {
-    let mut out = b.clone();
+/// Apply `f` to the signature bytes of the coz `target` names, in the bundle
+/// that holds it.
+fn with_sig(pair: &Pair, target: Target, f: impl FnOnce(&mut Vec<u8>)) -> WireBundle {
+    let mut out = match target {
+        Target::Action => pair.actions.clone(),
+        Target::Commit | Target::KeyOp => pair.commit.clone(),
+    };
     let blob = out
         .actions
         .iter_mut()
@@ -79,7 +90,7 @@ fn with_sig(b: &WireBundle, target: Target, f: impl FnOnce(&mut Vec<u8>)) -> Wir
     out
 }
 
-fn sig_of(b: &WireBundle, target: Target) -> Vec<u8> {
+fn sig_of(b: &Pair, target: Target) -> Vec<u8> {
     let mut sig = Vec::new();
     let _ = with_sig(b, target, |s| sig = s.clone());
     sig
@@ -162,14 +173,22 @@ async fn assert_refused(
 async fn the_unflipped_bundle_is_accepted() {
     let (server, id, pool) = server().await;
     let b = bundle(&pool).await;
-    let same = with_sig(&b, Target::Commit, |_| {});
-    let (status, reply) = server.post("/push", common::push_body(&id, &same)).await;
-    assert!(
-        status.is_success(),
-        "the control bundle is accepted: {status} {reply:?}"
+    for same in [
+        with_sig(&b, Target::Action, |_| {}),
+        with_sig(&b, Target::Commit, |_| {}),
+    ] {
+        let (status, reply) = server.post("/push", common::push_body(&id, &same)).await;
+        assert!(
+            status.is_success(),
+            "the control bundle is accepted: {status} {reply:?}"
+        );
+    }
+    let (_, commits, actions) = stored(&server, &id).await;
+    assert_eq!(
+        (commits, actions),
+        (2, 1),
+        "the action and the commit are stored"
     );
-    let (_, commits, _) = stored(&server, &id).await;
-    assert_eq!(commits, 2, "the commit carrying the action is stored");
 }
 
 /// Claim: flipping one bit of the signature of the commit coz, the key

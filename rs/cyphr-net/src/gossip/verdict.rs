@@ -2,7 +2,7 @@
 
 use coz::Thumbprint;
 use cyphr::fork::Held as HeldCommit;
-use cyphr::replay::WireBundle;
+use cyphr::replay::CommitWire;
 use serde_json::Value;
 
 use super::Attested;
@@ -69,7 +69,7 @@ pub struct ForkFinding {
     pub commits: [String; 2],
     /// The commit that is not the record's, for a holder that keeps
     /// branches. It verified against the record's chain at `pre`.
-    pub rival: WireBundle,
+    pub rival: CommitWire,
 }
 
 /// A key a verified naked revoke made inactive.
@@ -98,7 +98,7 @@ pub struct PullReport {
     pub revoked: Vec<RevokedKey>,
     /// Commits a peer serves as evidence that extend a fork's rival,
     /// each verified on the rival's branch, lowest first per branch.
-    pub extensions: Vec<WireBundle>,
+    pub extensions: Vec<CommitWire>,
     /// The commits the pull verified off the record's chain: each fork's
     /// rival and the commits past it, as the protocol's fork rule reads
     /// them ([`cyphr::fork::assessment`]).
@@ -112,7 +112,7 @@ pub struct BranchLine {
     /// The commit position the branch's first commit takes.
     pub height: usize,
     /// The branch's commits, lowest first.
-    pub bundles: Vec<WireBundle>,
+    pub bundles: Vec<CommitWire>,
 }
 
 /// What [`Record::asserted`](super::record::Record::asserted) made of a set of resync proofs.

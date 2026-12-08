@@ -288,6 +288,7 @@ impl Peer {
             .into_iter()
             .map(|e| {
                 e.bundle
+                    .map(cyphr::replay::CommitWire::into_wire)
                     .map_err(|defect| self.malformed(format!("entry {}: {defect:?}", e.sequence)))
             })
             .collect::<Result<_, _>>()?;

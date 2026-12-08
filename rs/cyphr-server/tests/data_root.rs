@@ -4,10 +4,13 @@
 //! (SPEC 2.3.3): the `id` is the signer's commitment, never checked against
 //! the actions a holder has.
 //!
-//! Every bundle carries its data actions ahead of its transactions, the
-//! order the replay rule records them in (`cyphr::replay`): an action-only
-//! bundle forms no commit and is not replayed when the server reloads the
-//! principal, so the actions a `ds/create` covers travel with a commit.
+//! Data actions travel as their own action-only bundle, pushed before the
+//! commit they precede (SPEC 4.6.2: a commit is `txs`, `txs_meta`, `keys`,
+//! with no actions member). An action-only bundle forms no commit but is
+//! held and replayed when the server reloads the principal
+//! (`StorageEngine::load_principal` replays every stored action bundle onto
+//! the commits), so the actions a `ds/create` covers are in DT when it is
+//! judged.
 
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
@@ -127,14 +130,15 @@ fn sr_over(ar: &str, id: &str) -> Vec<u8> {
 }
 
 /// Record `actions` on `p`, apply `txs` as one commit signed by `golden`,
-/// and return the bundle: the actions, then the commit's cozies.
+/// and return the action-only bundle (empty without actions) and the
+/// commit's bundle, in the order they are pushed.
 async fn bundle(
     p: &mut Principal,
     pool: &test_fixtures::Pool,
     actions: &[Signed],
     txs: impl AsyncFnOnce(&mut Principal) -> Vec<Signed>,
     now: i64,
-) -> WireBundle {
+) -> (WireBundle, WireBundle) {
     for a in actions {
         p.verify_and_record_action(&a.pay, &a.sig, a.czd.clone())
             .await
@@ -152,10 +156,10 @@ async fn bundle(
     finalize(scope, &signer, now).await;
 
     let commit = WireBundle::of_commit(p.commits().last().expect("a commit"));
-    WireBundle {
-        actions: actions.iter().map(Signed::wire).collect(),
-        ..commit
-    }
+    (
+        WireBundle::actions(actions.iter().map(Signed::wire).collect()),
+        commit,
+    )
 }
 
 async fn finalize(scope: cyphr::CommitScope<'_>, signer: &SoftwareSigner, now: i64) {
@@ -175,8 +179,8 @@ fn body(principal_id: &PrincipalGenesis, bundle: &WireBundle) -> String {
 /// (`cyphr.me/cyphr/ds/create`, `id` = computed DR = MR(DT)).
 ///
 /// Scenario, end to end over HTTP, one implicit principal (`golden`):
-/// 1. a commit carrying a data action and a `key/create` is accepted, and the tip's SR is still the
-///    AR: the action is in DT, but DR is not in PR;
+/// 1. a data action pushed as its own bundle, then a `key/create` commit, are accepted, and the
+///    tip's SR is still the AR: the action is in DT, but DR is not in PR;
 /// 2. a `ds/create` whose `id` is a DR over an action neither the server nor the client ever
 ///    received is accepted, and the tip's SR is the SR over its AR and that `id`: DR is the signed
 ///    `id`, not a root over the actions held;
@@ -206,7 +210,7 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
     assert_eq!(s, StatusCode::CREATED, "genesis push: {b:?}");
 
     // 1. A data action alone does not put DR into PR.
-    let first = bundle(
+    let (first_actions, first) = bundle(
         &mut p,
         &pool,
         &[action(&pool, T + 1, "one")],
@@ -214,6 +218,8 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
         T + 2,
     )
     .await;
+    let (s, b) = post_json(app.clone(), "/push", body(&id, &first_actions)).await;
+    assert_eq!(s, StatusCode::CREATED, "the action-only push: {b:?}");
     let (s, b) = post_json(app.clone(), "/push", body(&id, &first)).await;
     assert_eq!(s, StatusCode::CREATED, "action + key/create push: {b:?}");
     let (_, tip) = get_json(app.clone(), &tip_uri).await;
@@ -231,7 +237,7 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
         .await
         .expect("records");
     let foreign = data_tree_id(&mut elsewhere).await;
-    let signed = bundle(
+    let (_, signed) = bundle(
         &mut p,
         &pool,
         &[],
@@ -256,7 +262,7 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
 
     // 3. A ds/create naming MR(DT) over the held actions sets DR to it.
     let mut own = String::new();
-    let included = bundle(
+    let (included_actions, included) = bundle(
         &mut p,
         &pool,
         &[action(&pool, T + 4, "two")],
@@ -267,6 +273,8 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
         T + 5,
     )
     .await;
+    let (s, b) = post_json(app.clone(), "/push", body(&id, &included_actions)).await;
+    assert_eq!(s, StatusCode::CREATED, "the action-only push: {b:?}");
     let (s, b) = post_json(app.clone(), "/push", body(&id, &included)).await;
     assert_eq!(s, StatusCode::CREATED, "ds/create push: {b:?}");
     let (_, tip) = get_json(app.clone(), &tip_uri).await;
@@ -281,4 +289,48 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
         sr_over(tip["ar"].as_str().expect("ar"), &own),
         "DR is the signed id: {tip:?}"
     );
+}
+
+/// Claim: a push whose commit bundle carries a rider (a data action in the
+/// commit's own `actions` member, which SPEC 4.6.2 does not give a commit)
+/// is answered 400, and the same actions pushed as their own bundle before
+/// the commit are accepted. The server is stricter than the emitter.
+///
+/// Turns red if the server admits a commit bundle with an `actions`
+/// member.
+#[tokio::test]
+async fn a_push_with_a_rider_is_answered_400() {
+    let pool = load_pool();
+    let g = pool.get("golden").expect("golden");
+    let mut p = Principal::implicit(g.key().expect("golden key"))
+        .await
+        .expect("implicit genesis");
+    let id = p.pr_id().expect("PG");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, g, &[], T)
+        .await
+        .expect("genesis");
+    let (state, _dir) = keyless_server();
+    let app = build_router(state);
+    let (s, b) = post_json(app.clone(), "/push", body(&id, &genesis)).await;
+    assert_eq!(s, StatusCode::CREATED, "genesis push: {b:?}");
+
+    let (actions, commit) = bundle(
+        &mut p,
+        &pool,
+        &[action(&pool, T + 1, "one")],
+        async |_| vec![key_create(&pool, "key_a", T + 2)],
+        T + 2,
+    )
+    .await;
+    let riding = WireBundle {
+        actions: actions.actions.clone(),
+        ..commit.clone()
+    };
+    let (s, b) = post_json(app.clone(), "/push", body(&id, &riding)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "a commit with a rider: {b:?}");
+
+    let (s, b) = post_json(app.clone(), "/push", body(&id, &actions)).await;
+    assert_eq!(s, StatusCode::CREATED, "control, the action bundle: {b:?}");
+    let (s, b) = post_json(app, "/push", body(&id, &commit)).await;
+    assert_eq!(s, StatusCode::CREATED, "control, the commit: {b:?}");
 }

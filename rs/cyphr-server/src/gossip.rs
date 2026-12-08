@@ -557,7 +557,7 @@ async fn round_principal(
             &PulledOffer {
                 genesis: None,
                 commits: record.bundles_since(mark),
-                branches: &offered,
+                branches: &offered.iter().map(|b| b.wire().clone()).collect::<Vec<_>>(),
                 resyncs: &resyncs,
             },
         )
@@ -653,7 +653,7 @@ async fn peer_resync_offer(
     let chain: Vec<cyphr::replay::WireBundle> = patch
         .entries
         .iter()
-        .map_while(|e| e.bundle.clone().ok())
+        .map_while(|e| e.bundle.as_ref().ok().map(|b| b.wire().clone()))
         .collect();
     Some((pops, chain))
 }
@@ -733,7 +733,7 @@ async fn apply_fetched(
         .iter()
         .take(common_len)
         .filter_map(|e| match &e.bundle {
-            Ok(bundle) => Some(bundle.clone()),
+            Ok(bundle) => Some(bundle.wire().clone()),
             Err(defect) => {
                 warn!(principal = %principal_id, sequence = e.sequence, ?defect, "patch entry undecodable; skipping");
                 None
@@ -751,7 +751,7 @@ async fn apply_fetched(
             match &entry.bundle {
                 Ok(bundle) => {
                     positions.push(branches.len());
-                    branches.push(bundle.clone());
+                    branches.push(bundle.wire().clone());
                 },
                 Err(defect) => {
                     warn!(principal = %principal_id, ?defect, "branch entry undecodable; skipping");
@@ -786,7 +786,7 @@ async fn apply_fetched(
     let chain: Vec<cyphr::replay::WireBundle> = patch
         .entries
         .iter()
-        .filter_map(|e| e.bundle.clone().ok())
+        .filter_map(|e| e.bundle.as_ref().ok().map(|b| b.wire().clone()))
         .collect();
     let resyncs = [ResyncOffer {
         pops: &pops,

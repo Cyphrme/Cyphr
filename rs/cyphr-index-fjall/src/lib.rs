@@ -1179,16 +1179,34 @@ impl IndexerWrite for FjallIndexer {
         &self,
         principal_id: &PrincipalGenesis,
         manifest: &Blake3Hash,
+        entries: &[(String, EntityRef)],
         _token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
         let key = action_key(principal_id, manifest);
-        let actions = self.actions.clone();
+        let (db, actions, digests) = (self.db.clone(), self.actions.clone(), self.digests.clone());
+        let entries = entries.to_vec();
         async move {
             let _guard = self.write_lock.lock().await;
             tokio::task::spawn_blocking(move || {
-                actions
-                    .insert(key, Vec::<u8>::new())
-                    .map_err(to_backend_err)
+                // The action's digests are held beside the manifest in one
+                // batch, each merged into its holder row as a commit's are.
+                let mut batch = db.batch();
+                for (digest, holder) in &entries {
+                    let row = holder_key(digest, holder);
+                    let mut merged: Vec<EntityRef> = digests
+                        .get(&row)
+                        .map_err(to_backend_err)?
+                        .map(|bytes| de::<EntityRef>(&bytes))
+                        .transpose()?
+                        .into_iter()
+                        .collect();
+                    merge_holder(&mut merged, holder.clone());
+                    if let Some(held) = merged.pop() {
+                        batch.insert(&digests, row, ser(&held)?);
+                    }
+                }
+                batch.insert(&actions, key, Vec::<u8>::new());
+                batch.commit().map_err(to_backend_err)
             })
             .await
             .map_err(join_err)?

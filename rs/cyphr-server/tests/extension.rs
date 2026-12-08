@@ -202,7 +202,7 @@ async fn follower(id: &cyphr::PrincipalGenesis, entries: &[&WireBundle]) -> Reco
         .enumerate()
         .map(|(i, b)| PatchEntry {
             sequence: i as u64,
-            bundle: Ok((*b).clone()),
+            bundle: Ok((*b).clone().try_into().expect("a commit bundle")),
         })
         .collect();
     Record::from_entries(

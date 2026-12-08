@@ -1,29 +1,29 @@
 //! Replay of stored commit bundles.
 //!
-//! A bundle is what one push carries, in the JSON wire form of SPEC 4.6.2:
-//! `txs`, the commit's transactions, each an ordered array of cozies with
-//! the commit transaction last; `keys`, the public keys the cozies of `txs`
-//! introduce; and `actions`, data actions (SPEC 4.8.1, not transactions)
-//! recorded before the transactions are applied. A bundle arrives one of two
-//! ways, as a new submission ([`stage_bundle`], [`replay_bundle`]: the
-//! storage engine's ingest) or as history already admitted somewhere
+//! A bundle is what one push carries, in the JSON wire form of SPEC 4.6.2,
+//! and is one of two kinds ([`Bundle`]): the bundle of one commit
+//! ([`CommitBundle`]: `txs`, the commit's transactions, each an ordered
+//! array of cozies with the commit transaction last, and `keys`, the public
+//! keys the cozies of `txs` introduce), or data actions ([`ActionBundle`]:
+//! the wire `actions` member, SPEC 4.8.1, which are not transactions and
+//! are not chained). A commit has no `actions` member, so a bundle of both
+//! is refused when decoded, as is a bundle of neither. A bundle arrives one
+//! of two ways, as a new submission ([`stage_bundle`], [`replay_bundle`]:
+//! the storage engine's ingest) or as history already admitted somewhere
 //! ([`replay_held`]: rebuild, load, a client following a peer), and both
 //! apply it by the same rule below, so a bundle means one thing on every
 //! path.
 //!
-//! The order rule: the bundle's actions are held first, then every
-//! transaction is applied through [`CommitScope::apply_tx`] inside one
-//! commit scope and the commit is finalized. Each transaction's cozies are
-//! verified against the state the transaction meets and applied one by
-//! one, so the transaction is one leaf of TR, `TX = MR(czd0, czd1?, ...)`
-//! (SPEC 3.7.5), and all its cozies share one `typ` (4.1). Actions to be
-//! recorded after a commit travel in a following action-only bundle. A
-//! bundle with no transaction forms no commit: its actions are held in
-//! DT (SPEC 4.8.1: actions "are not chained, and are recorded in DT",
-//! "Ordered by `now`"; 3.7 step 2), whatever order they travelled in, so a
-//! later `ds/create` includes them (4.8.2). Whether a held action counts
-//! is read from the key timeline when DT is read, so an action means the
-//! same in a bundle that forms a commit and in one that does not.
+//! The order rule: every transaction of a commit is applied through
+//! [`CommitScope::apply_tx`] inside one commit scope and the commit is
+//! finalized. Each transaction's cozies are verified against the state the
+//! transaction meets and applied one by one, so the transaction is one leaf
+//! of TR, `TX = MR(czd0, czd1?, ...)` (SPEC 3.7.5), and all its cozies
+//! share one `typ` (4.1). An action bundle forms no commit: its actions are
+//! held in DT (SPEC 4.8.1: actions "are not chained, and are recorded in
+//! DT", "Ordered by `now`"; 3.7 step 2), so a later `ds/create` includes
+//! them (4.8.2). Whether a held action counts is read from the key timeline
+//! when DT is read.
 //!
 //! [`CommitScope::apply_tx`]: crate::commit::CommitScope::apply_tx
 
@@ -78,6 +78,22 @@ pub enum WireError {
     /// A transaction of no coz (SPEC 4.1: one or more).
     #[error("a transaction holds no coz")]
     EmptyTransaction,
+    /// The transactions are no commit (SPEC 4.1, 4.3, 4.6.2).
+    #[error("not shaped like a commit: {0}")]
+    Shape(ShapeError),
+    /// A bundle of no coz: neither a commit nor data actions.
+    #[error("the bundle holds no coz")]
+    EmptyBundle,
+    /// Data actions in a commit's bundle (a rider): SPEC 4.6.2 gives a
+    /// commit `txs`, `txs_meta` and `keys` and no `actions` member, and
+    /// 4.8.1 data actions are not part of a commit. They travel as their
+    /// own bundle.
+    #[error("a commit bundle carries data actions (a rider)")]
+    Rider,
+    /// An action-only bundle carries `keys`, which only a commit's
+    /// transactions introduce.
+    #[error("an action-only bundle carries keys")]
+    StrayKeys,
     /// A key-introducing coz names a key the bundle does not carry in
     /// `keys` (SPEC 4.6.2).
     #[error("a key-introducing coz names a key the bundle does not carry")]
@@ -328,9 +344,14 @@ pub fn canonical_pay(pay: &mut Value) -> Result<Vec<u8>, Error> {
 /// "sig": "..."[, "czd": "..."]}`) written as the bytes held, `keys` and
 /// `actions` omitted when empty. A coz of any other JSON type is refused on
 /// decode: there is one wire form of a coz.
+///
+/// The wire form is untyped and can state `actions` beside `txs`; decoding
+/// ([`decode`](Self::decode), [`CommitWire`]) refuses that, so a bundle
+/// that is read is a commit or data actions, never both.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WireBundle {
-    /// Data actions recorded before the transactions.
+    /// Data actions: the whole of an action-only bundle, and none of a
+    /// commit's.
     pub actions: Vec<Vec<u8>>,
     /// The commit's transactions, each its cozies in signed order, the
     /// commit transaction last.
@@ -561,6 +582,32 @@ impl WireBundle {
     /// malformed key entry (`coz: None`); a misplaced coz or an empty
     /// transaction.
     pub fn decode(&self) -> Result<Bundle, BundleWireError> {
+        let (actions, txs, keys) = self.decode_parts()?;
+        Bundle::new(actions, txs, keys)
+    }
+
+    /// Decode the bundle as a commit.
+    ///
+    /// # Errors
+    ///
+    /// As [`decode`](Self::decode), and [`WireError::Rider`] for a bundle
+    /// with actions beside transactions and [`WireError::EmptyBundle`] for
+    /// one with no transaction (data actions alone are no commit).
+    pub fn decode_commit(&self) -> Result<CommitBundle, BundleWireError> {
+        if !self.actions.is_empty() {
+            return Err(BundleWireError {
+                coz: Some(0),
+                error: WireError::Rider,
+            });
+        }
+        let (_, txs, keys) = self.decode_parts()?;
+        CommitBundle::new(txs, keys)
+    }
+
+    #[expect(clippy::type_complexity, reason = "the three members, once")]
+    fn decode_parts(
+        &self,
+    ) -> Result<(Vec<StoredCoz>, Vec<Vec<StoredCoz>>, Vec<Key>), BundleWireError> {
         let at = |i| {
             move |error| BundleWireError {
                 coz: Some(i),
@@ -589,7 +636,7 @@ impl WireBundle {
             .map(KeyEntry::to_key)
             .collect::<Result<_, _>>()
             .map_err(|error| BundleWireError { coz: None, error })?;
-        Bundle::new(actions, txs, keys)
+        Ok((actions, txs, keys))
     }
 }
 
@@ -599,39 +646,101 @@ pub(crate) struct ShapeCoz<'a> {
     arrow: bool,
 }
 
+/// Why transactions are no commit (SPEC 4.1, 4.3, 4.6.2): the whole set of
+/// shape refusals, each the [`Error`] replay named for it before the shape
+/// was typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ShapeError {
+    /// No mutation transaction before the closing one.
+    #[error("a commit holds no mutation transaction")]
+    EmptyCommit,
+    /// No closing `commit/create`.
+    #[error("a commit has no closing commit/create")]
+    MissingCommit,
+    /// A `commit/create` before the last transaction, or not alone in it.
+    #[error("the commit/create is not alone in the last transaction")]
+    CommitNotLast,
+    /// A transaction whose cozies do not share one `typ`.
+    #[error("a transaction's cozies do not share one typ")]
+    MixedTransactionTyp,
+    /// An `arrow` on a coz that is no `commit/create`, or a `commit/create`
+    /// without a well-formed one.
+    #[error("an arrow belongs to commit/create alone, which carries a well-formed one")]
+    MalformedPayload,
+}
+
+impl ShapeError {
+    /// Every shape refusal.
+    pub const ALL: [Self; 5] = [
+        Self::EmptyCommit,
+        Self::MissingCommit,
+        Self::CommitNotLast,
+        Self::MixedTransactionTyp,
+        Self::MalformedPayload,
+    ];
+
+    /// The name of the [`Error`] this is, as the golden corpus pins it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        Error::from(self).name()
+    }
+}
+
+impl From<ShapeError> for Error {
+    fn from(e: ShapeError) -> Self {
+        match e {
+            ShapeError::EmptyCommit => Self::EmptyCommit,
+            ShapeError::MissingCommit => Self::MissingCommit,
+            ShapeError::CommitNotLast => Self::CommitNotLast,
+            ShapeError::MixedTransactionTyp => Self::MixedTransactionTyp,
+            ShapeError::MalformedPayload => Self::MalformedPayload,
+        }
+    }
+}
+
 /// The shape rules over transactions of cozies, the one owner of them
-/// (SPEC 4.1, 4.3, 4.6.2) for a wire bundle ([`commit_shape`]) and for a
-/// commit being built or staged alike. In the order they are checked: one
+/// (SPEC 4.1, 4.3, 4.6.2) for a decoded commit ([`CommitBundle::new`]) and
+/// for a commit being built or staged alike. In the order they are checked: one
 /// `typ` per transaction; no `arrow` coz before the last transaction, which
 /// is one `arrow` coz alone; at least one mutation transaction before it.
-pub(crate) fn check_shape(txs: &[Vec<ShapeCoz<'_>>]) -> Result<(), Error> {
+pub(crate) fn check_shape(txs: &[Vec<ShapeCoz<'_>>]) -> Result<(), ShapeError> {
     txs.iter().try_for_each(|tx| one_typ(tx))?;
-    let (closing, mutations) = txs.split_last().ok_or(Error::EmptyCommit)?;
+    let (closing, mutations) = txs.split_last().ok_or(ShapeError::EmptyCommit)?;
     if mutations.iter().flatten().any(|c| c.arrow) {
-        return Err(Error::CommitNotLast);
+        return Err(ShapeError::CommitNotLast);
     }
     match closing.as_slice() {
         [only] if only.arrow => {},
-        _ if closing.iter().any(|c| c.arrow) => return Err(Error::CommitNotLast),
-        _ => return Err(Error::MissingCommit),
+        _ if closing.iter().any(|c| c.arrow) => return Err(ShapeError::CommitNotLast),
+        _ => return Err(ShapeError::MissingCommit),
     }
     if mutations.is_empty() {
-        return Err(Error::EmptyCommit);
+        return Err(ShapeError::EmptyCommit);
     }
     Ok(())
 }
 
 /// The cozies of one transaction all carry one `typ` (SPEC 4.1).
-pub(crate) fn one_typ(tx: &[ShapeCoz<'_>]) -> Result<(), Error> {
+pub(crate) fn one_typ(tx: &[ShapeCoz<'_>]) -> Result<(), ShapeError> {
     match tx.split_first() {
         Some((first, rest)) if rest.iter().any(|c| c.typ != first.typ) => {
-            Err(Error::MixedTransactionTyp)
+            Err(ShapeError::MixedTransactionTyp)
         },
         _ => Ok(()),
     }
 }
 
 impl<'a> ShapeCoz<'a> {
+    /// The shape of a stored coz: its closer is the `commit/create` by
+    /// `typ`, whatever else it carries (an `arrow` on any other coz is
+    /// [`arrow_rules`]' refusal, made before the shape is judged).
+    pub(crate) fn of_stored(c: &'a StoredCoz) -> Self {
+        Self {
+            typ: Some(c.header().typ.as_str()),
+            arrow: typ::has_suffix(&c.header().typ, typ::COMMIT_CREATE),
+        }
+    }
+
     pub(crate) fn of_verified(vt: &'a crate::parsed_coz::VerifiedCoz) -> Self {
         Self {
             typ: vt.raw().pay().get("typ").and_then(Value::as_str),
@@ -641,7 +750,9 @@ impl<'a> ShapeCoz<'a> {
 }
 
 /// [`check_shape`] over the transactions of a commit being built or staged.
-pub(crate) fn check_transactions(txs: &[crate::transaction::Transaction]) -> Result<(), Error> {
+pub(crate) fn check_transactions(
+    txs: &[crate::transaction::Transaction],
+) -> Result<(), ShapeError> {
     let shapes: Vec<Vec<ShapeCoz<'_>>> = txs
         .iter()
         .map(|tx| tx.0.iter().map(ShapeCoz::of_verified).collect())
@@ -649,43 +760,30 @@ pub(crate) fn check_transactions(txs: &[crate::transaction::Transaction]) -> Res
     check_shape(&shapes)
 }
 
-/// The bundle is shaped like a commit (SPEC 4.1, 4.3, 4.6.2): at least one
-/// mutation transaction; one `typ` per transaction; exactly one coz
-/// carrying `arrow`, alone in the last transaction. It reads the raw
-/// cozies only, so a verifier holding no chain can apply it.
-///
-/// # Errors
-///
-/// `EmptyCommit`, `MixedTransactionTyp`, `CommitNotLast` or `MissingCommit`,
-/// by [`check_shape`]; for a coz that does not parse, the core's refusal
-/// of it, or `MalformedPayload` when it is not a coz at all.
-pub fn commit_shape(bundle: &WireBundle) -> Result<(), Error> {
-    let parsed: Vec<Vec<StoredCoz>> = bundle
-        .txs
-        .iter()
-        .map(|tx| {
-            tx.iter()
-                .map(|blob| {
-                    StoredCoz::from_wire(blob).map_err(|e| match e {
-                        WireError::Protocol(e) | WireError::Header(e) => e,
-                        _ => Error::MalformedPayload,
-                    })
-                })
-                .collect()
-        })
-        .collect::<Result<_, _>>()?;
-    let shapes: Vec<Vec<ShapeCoz<'_>>> = parsed
-        .iter()
-        .map(|tx| {
-            tx.iter()
-                .map(|c| ShapeCoz {
-                    typ: Some(c.header().typ.as_str()),
-                    arrow: c.pay().get("arrow").is_some(),
-                })
-                .collect()
-        })
-        .collect();
-    check_shape(&shapes)
+/// SPEC 4.3: `arrow` belongs to `commit/create` alone, and a `commit/create`
+/// carries a well-formed one. The stateless coz rules `ParsedCoz` applies,
+/// made before any shape is judged so a coz that is itself malformed is
+/// refused as `MalformedPayload`, as its replay refused it: a coz of any
+/// other `typ` carrying `arrow` would read as a finalizer without being one.
+fn arrow_rules(txs: &[Vec<StoredCoz>]) -> Result<(), ShapeError> {
+    for c in txs.iter().flatten() {
+        let arrow = c.pay().get("arrow");
+        if typ::has_suffix(&c.header().typ, typ::COMMIT_CREATE) {
+            let well_formed = arrow
+                .and_then(Value::as_str)
+                .and_then(|a| a.parse::<crate::state::TaggedDigest>().ok())
+                .is_some_and(|t| {
+                    crate::multihash::MultihashDigest::from_single(t.alg(), t.as_bytes().to_vec())
+                        .is_ok()
+                });
+            if !well_formed {
+                return Err(ShapeError::MalformedPayload);
+            }
+        } else if arrow.is_some() {
+            return Err(ShapeError::MalformedPayload);
+        }
+    }
+    Ok(())
 }
 
 /// A [`WireError`] in a bundle, and where.
@@ -700,37 +798,202 @@ pub struct BundleWireError {
     pub error: WireError,
 }
 
-/// A decoded bundle: actions, transactions and keys (see the
-/// [module docs](self)).
+/// A decoded bundle, one of the two kinds the wire form of SPEC 4.6.2 and
+/// 4.8.1 distinguishes: the bundle of one commit, or data actions that form
+/// none. A bundle of both is not a kind (a commit is `txs`, `txs_meta` and
+/// `keys` and has no `actions` member), and neither is a bundle of nothing,
+/// so [`Bundle::new`] refuses them and a held `Bundle` is always one of the
+/// two.
 #[derive(Debug, Clone)]
-pub struct Bundle {
-    actions: Vec<StoredCoz>,
+pub enum Bundle {
+    /// The transactions of one commit.
+    Commit(CommitBundle),
+    /// Data actions, held in DT and chained to nothing.
+    Actions(ActionBundle),
+}
+
+/// The decoded bundle of one commit: at least one transaction, each of at
+/// least one transaction coz, and the keys they introduce. It holds no data
+/// action, so every coz it reads is the commit's own.
+#[derive(Debug, Clone)]
+pub struct CommitBundle {
     txs: Vec<Vec<StoredCoz>>,
     keys: Vec<Key>,
+    /// The closing `commit/create`'s signer, read once the shape holds.
+    signer: coz::Thumbprint,
+}
+
+/// Decoded data actions (SPEC 4.8.1): at least one, none a transaction.
+#[derive(Debug, Clone)]
+pub struct ActionBundle {
+    actions: Vec<StoredCoz>,
 }
 
 impl Bundle {
-    /// A bundle of `actions` recorded before the transactions `txs`, whose
-    /// key-introducing cozies name keys of `keys`.
+    /// The bundle `actions`, `txs` and `keys` make: the actions alone, or
+    /// the commit of `txs` with its `keys`.
     ///
     /// # Errors
     ///
-    /// [`WireError::Misplaced`] for a data action in `txs` or a
-    /// transaction in `actions`; [`WireError::EmptyTransaction`] for a
-    /// transaction of no coz.
+    /// [`WireError::EmptyBundle`] for no coz at all; [`WireError::Rider`]
+    /// for actions beside transactions; [`WireError::StrayKeys`] for keys
+    /// beside no transaction; otherwise as [`CommitBundle::new`] and
+    /// [`ActionBundle::new`].
     pub fn new(
         actions: Vec<StoredCoz>,
         txs: Vec<Vec<StoredCoz>>,
         keys: Vec<Key>,
     ) -> Result<Self, BundleWireError> {
-        let misplaced = |i| BundleWireError {
-            coz: Some(i),
-            error: WireError::Misplaced,
-        };
-        if let Some(i) = actions.iter().position(StoredCoz::is_transaction) {
-            return Err(misplaced(i));
+        let whole = |error| BundleWireError { coz: None, error };
+        match (actions.is_empty(), txs.is_empty()) {
+            (true, true) => Err(whole(WireError::EmptyBundle)),
+            (false, false) => Err(BundleWireError {
+                coz: Some(0),
+                error: WireError::Rider,
+            }),
+            (false, true) if !keys.is_empty() => Err(whole(WireError::StrayKeys)),
+            (false, true) => ActionBundle::new(actions).map(Self::Actions),
+            (true, false) => CommitBundle::new(txs, keys).map(Self::Commit),
         }
-        let mut i = actions.len();
+    }
+
+    /// The commit this bundle is, if it is one.
+    #[must_use]
+    pub fn as_commit(&self) -> Option<&CommitBundle> {
+        match self {
+            Self::Commit(c) => Some(c),
+            Self::Actions(_) => None,
+        }
+    }
+
+    /// The commit id the bundle names in `alg` ([`CommitBundle::commit_id`]);
+    /// `None` for data actions, which name no commit.
+    #[must_use]
+    pub fn commit_id(&self, alg: HashAlg) -> Option<crate::state::TaggedDigest> {
+        self.as_commit()?.commit_id(alg)
+    }
+
+    /// The data actions, which only an action bundle has.
+    #[must_use]
+    pub fn action_cozies(&self) -> &[StoredCoz] {
+        match self {
+            Self::Commit(_) => &[],
+            Self::Actions(a) => &a.actions,
+        }
+    }
+
+    /// The transactions, which only a commit has.
+    #[must_use]
+    pub fn txs(&self) -> &[Vec<StoredCoz>] {
+        match self {
+            Self::Commit(c) => &c.txs,
+            Self::Actions(_) => &[],
+        }
+    }
+
+    /// Every coz in bundle order.
+    pub fn cozies(&self) -> std::vec::IntoIter<&StoredCoz> {
+        match self {
+            Self::Commit(c) => c.cozies().collect::<Vec<_>>().into_iter(),
+            Self::Actions(a) => a.actions.iter().collect::<Vec<_>>().into_iter(),
+        }
+    }
+
+    /// As [`CommitBundle::commit_signer`]; `None` for data actions.
+    #[must_use]
+    pub fn commit_signer(&self) -> Option<&coz::Thumbprint> {
+        self.as_commit().map(CommitBundle::commit_signer)
+    }
+
+    /// As [`CommitBundle::named_keys`]; for data actions, each signer.
+    #[must_use]
+    pub fn named_keys(&self) -> Vec<TaggedDigest> {
+        match self {
+            Self::Commit(c) => c.named_keys(),
+            Self::Actions(a) => {
+                let mut keys: Vec<TaggedDigest> = Vec::new();
+                for coz in &a.actions {
+                    if let Ok(tagged) =
+                        TaggedDigest::new(coz.hash_alg(), coz.header.tmb.as_bytes().to_vec())
+                        && !keys.contains(&tagged)
+                    {
+                        keys.push(tagged);
+                    }
+                }
+                keys
+            },
+        }
+    }
+
+    /// As [`CommitBundle::genesis_keys`]; `None` for data actions.
+    pub fn genesis_keys(&self) -> Option<Result<Vec<&Key>, WireError>> {
+        self.as_commit()?.genesis_keys()
+    }
+
+    /// As [`CommitBundle::introduced_keys`]; none for data actions.
+    pub fn introduced_keys(&self) -> impl Iterator<Item = &Key> {
+        self.as_commit()
+            .into_iter()
+            .flat_map(CommitBundle::introduced_keys)
+    }
+
+    /// The key `coz` introduces, among the keys of a commit; `None` for
+    /// data actions.
+    #[must_use]
+    pub fn introduced_key(&self, coz: &StoredCoz) -> Option<&Key> {
+        self.as_commit()?.introduced_key(coz)
+    }
+}
+
+impl ActionBundle {
+    /// The bundle of `actions`.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::EmptyBundle`] for none; [`WireError::Misplaced`] for a
+    /// transaction coz among them.
+    pub fn new(actions: Vec<StoredCoz>) -> Result<Self, BundleWireError> {
+        if actions.is_empty() {
+            return Err(BundleWireError {
+                coz: None,
+                error: WireError::EmptyBundle,
+            });
+        }
+        if let Some(i) = actions.iter().position(StoredCoz::is_transaction) {
+            return Err(BundleWireError {
+                coz: Some(i),
+                error: WireError::Misplaced,
+            });
+        }
+        Ok(Self { actions })
+    }
+
+    /// The actions.
+    #[must_use]
+    pub fn actions(&self) -> &[StoredCoz] {
+        &self.actions
+    }
+}
+
+impl CommitBundle {
+    /// The commit of `txs`, whose key-introducing cozies name keys of `keys`.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::EmptyBundle`] for no transaction;
+    /// [`WireError::EmptyTransaction`] for a transaction of no coz;
+    /// [`WireError::Misplaced`] for a data action in `txs`;
+    /// [`WireError::Shape`] for transactions that are no commit (SPEC 4.1,
+    /// 4.3, 4.6.2), with the same `Error` the replay of the bundle named
+    /// before the shape was typed.
+    pub fn new(txs: Vec<Vec<StoredCoz>>, keys: Vec<Key>) -> Result<Self, BundleWireError> {
+        if txs.is_empty() {
+            return Err(BundleWireError {
+                coz: None,
+                error: WireError::EmptyBundle,
+            });
+        }
+        let mut i = 0;
         for tx in &txs {
             if tx.is_empty() {
                 return Err(BundleWireError {
@@ -739,18 +1002,39 @@ impl Bundle {
                 });
             }
             if let Some(j) = tx.iter().position(|c| !c.is_transaction()) {
-                return Err(misplaced(i + j));
+                return Err(BundleWireError {
+                    coz: Some(i + j),
+                    error: WireError::Misplaced,
+                });
             }
             i += tx.len();
         }
-        Ok(Self { actions, txs, keys })
+        let shape = |error| BundleWireError {
+            coz: None,
+            error: WireError::Shape(error),
+        };
+        arrow_rules(&txs).map_err(shape)?;
+        let shapes: Vec<Vec<ShapeCoz<'_>>> = txs
+            .iter()
+            .map(|tx| tx.iter().map(ShapeCoz::of_stored).collect())
+            .collect();
+        check_shape(&shapes).map_err(shape)?;
+        // `check_shape` holds a closing transaction of exactly one coz, so
+        // this is the commit's own `commit/create`.
+        let signer = txs
+            .last()
+            .and_then(|tx| tx.last())
+            .map(|c| c.header().tmb.clone())
+            .ok_or_else(|| shape(ShapeError::MissingCommit))?;
+        Ok(Self { txs, keys, signer })
     }
 
     /// The commit id the bundle's transactions name in `alg`: its
     /// Transaction Root, `TR = MR(TX0?, ..., TXc)` with the commit
     /// transaction last (SPEC 3.7.5). A function of the bundle's own
     /// bytes, with no chain state: it names the commit whether or not the
-    /// holder can replay it. `None` for a bundle of no transaction.
+    /// holder can replay it. `None` when the digest cannot be computed in
+    /// `alg`.
     #[must_use]
     pub fn commit_id(&self, alg: HashAlg) -> Option<crate::state::TaggedDigest> {
         let algs = [alg];
@@ -774,32 +1058,22 @@ impl Bundle {
             .ok()
     }
 
-    /// The actions recorded before the transactions.
-    #[must_use]
-    pub fn action_cozies(&self) -> &[StoredCoz] {
-        &self.actions
-    }
-
     /// The transactions, each its cozies in signed order.
     #[must_use]
     pub fn txs(&self) -> &[Vec<StoredCoz>] {
         &self.txs
     }
 
-    /// Every coz in bundle order: the actions, then each transaction's.
+    /// Every coz of the commit in signed order: each transaction's cozies.
     pub fn cozies(&self) -> impl DoubleEndedIterator<Item = &StoredCoz> {
-        self.actions.iter().chain(self.txs.iter().flatten())
+        self.txs.iter().flatten()
     }
 
-    /// The signer of the commit the bundle forms: the closing
-    /// `commit/create`'s ([`commit_signer`]); `None` for a bundle with no
-    /// `commit/create`.
+    /// The signer of the commit: the closing `commit/create`'s, which the
+    /// shape rules guarantee the bundle has.
     #[must_use]
-    pub fn commit_signer(&self) -> Option<&coz::Thumbprint> {
-        commit_signer(
-            self.cozies()
-                .map(|c| (c.header.typ.as_str(), &c.header.tmb)),
-        )
+    pub fn commit_signer(&self) -> &coz::Thumbprint {
+        &self.signer
     }
 
     /// Every key the bundle names, once each, in order of first mention:
@@ -848,7 +1122,7 @@ impl Bundle {
     /// [`WireError::MissingKey`] when one of those `key/create` cozies names
     /// a key the bundle does not carry.
     pub fn genesis_keys(&self) -> Option<Result<Vec<&Key>, WireError>> {
-        let all: Vec<&StoredCoz> = self.txs.iter().flatten().collect();
+        let all: Vec<&StoredCoz> = self.cozies().collect();
         let at = all
             .iter()
             .position(|c| typ::has_suffix(&c.header.typ, typ::PRINCIPAL_CREATE))?;
@@ -864,10 +1138,7 @@ impl Bundle {
     /// The keys of the bundle a key-introducing coz names: exactly those
     /// whose thumbprint some coz of `txs` names by `id`.
     pub fn introduced_keys(&self) -> impl Iterator<Item = &Key> {
-        self.txs
-            .iter()
-            .flatten()
-            .filter_map(|c| self.introduced_key(c))
+        self.cozies().filter_map(|c| self.introduced_key(c))
     }
 
     /// The key `coz` introduces: the entry of `keys` its `id` names.
@@ -875,6 +1146,93 @@ impl Bundle {
     pub fn introduced_key(&self, coz: &StoredCoz) -> Option<&Key> {
         let id = coz.introduces()?;
         self.keys.iter().find(|k| k.tmb().to_b64() == id)
+    }
+
+    /// The signers of the commit's cozies, each once, in order of first
+    /// signing.
+    #[must_use]
+    pub fn signers(&self) -> Vec<&coz::Thumbprint> {
+        let mut out: Vec<&coz::Thumbprint> = Vec::new();
+        for c in self.cozies() {
+            if !out.contains(&&c.header.tmb) {
+                out.push(&c.header.tmb);
+            }
+        }
+        out
+    }
+}
+
+/// A commit's wire bundle together with its proven decode: held only as a
+/// commit (no `actions` member, no empty bundle, every coz well formed), so
+/// a holder of one reads the commit's cozies without a fallible decode and
+/// cannot be handed a rider. Serializes as the wire bundle; deserializing
+/// refuses what is not a commit.
+#[derive(Debug, Clone)]
+pub struct CommitWire {
+    wire: WireBundle,
+    decoded: CommitBundle,
+}
+
+impl CommitWire {
+    /// The wire bundle of a finalized commit, with its decode.
+    ///
+    /// # Errors
+    ///
+    /// [`BundleWireError`] if the commit's own cozies do not decode (never
+    /// for a commit the core finalized).
+    pub fn of_commit(commit: &crate::commit::Commit) -> Result<Self, BundleWireError> {
+        Self::try_from(WireBundle::of_commit(commit))
+    }
+
+    /// The wire bundle.
+    #[must_use]
+    pub fn wire(&self) -> &WireBundle {
+        &self.wire
+    }
+
+    /// The wire bundle, by value.
+    #[must_use]
+    pub fn into_wire(self) -> WireBundle {
+        self.wire
+    }
+
+    /// The decoded commit.
+    #[must_use]
+    pub fn decoded(&self) -> &CommitBundle {
+        &self.decoded
+    }
+}
+
+impl TryFrom<WireBundle> for CommitWire {
+    type Error = BundleWireError;
+
+    /// # Errors
+    ///
+    /// As [`WireBundle::decode_commit`].
+    fn try_from(wire: WireBundle) -> Result<Self, Self::Error> {
+        let decoded = wire.decode_commit()?;
+        Ok(Self { wire, decoded })
+    }
+}
+
+impl PartialEq for CommitWire {
+    fn eq(&self, other: &Self) -> bool {
+        self.wire == other.wire
+    }
+}
+
+impl Eq for CommitWire {}
+
+impl serde::Serialize for CommitWire {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.wire.serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CommitWire {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = WireBundle::deserialize(deserializer)?;
+        Self::try_from(wire).map_err(serde::de::Error::custom)
     }
 }
 
@@ -956,17 +1314,42 @@ pub fn via_embedded(
     bundle: &Bundle,
     is_direct: impl Fn(&coz::Thumbprint) -> bool,
 ) -> bool {
-    bundle.cozies().enumerate().any(|(i, c)| {
-        let tmb = &c.header.tmb;
+    let cozies: Vec<_> = bundle
+        .cozies()
+        .map(|c| (&c.header.tmb, bundle.introduced_key(c).map(Key::tmb)))
+        .collect();
+    via_embedded_in(state, &cozies, is_direct)
+}
+
+/// [`via_embedded`] for a commit the principal holds, read from its
+/// verified cozies rather than from a bundle: what a holder with no bundle
+/// (a resumed record) asks.
+#[must_use]
+pub fn commit_via_embedded(
+    state: &PrincipalState,
+    commit: &crate::commit::Commit,
+    is_direct: impl Fn(&coz::Thumbprint) -> bool,
+) -> bool {
+    let cozies: Vec<_> = commit
+        .iter_all_cozies()
+        .map(|c| (c.signer(), c.new_key().map(Key::tmb)))
+        .collect();
+    via_embedded_in(state, &cozies, is_direct)
+}
+
+/// The one rule of [`via_embedded`] over each coz's signer and the key it
+/// introduces, in signed order.
+fn via_embedded_in(
+    state: &PrincipalState,
+    cozies: &[(&coz::Thumbprint, Option<&coz::Thumbprint>)],
+    is_direct: impl Fn(&coz::Thumbprint) -> bool,
+) -> bool {
+    cozies.iter().enumerate().any(|(i, (tmb, _))| {
         // A key an earlier coz introduces is the bundle's own by the time it
         // signs; one introduced only after it signs was authorized through
         // the embedded principal, so it counts.
         !is_direct(tmb)
-            && !bundle
-                .cozies()
-                .take(i)
-                .filter_map(|e| bundle.introduced_key(e))
-                .any(|k| k.tmb() == tmb)
+            && !cozies[..i].iter().any(|(_, k)| *k == Some(*tmb))
             && state.embedded_key_ever_held(tmb).is_some()
     })
 }
@@ -1117,41 +1500,35 @@ async fn stage<'a, S: eml::Storage>(
     };
     let whole = |source| ReplayError { coz: None, source };
     let czds: Vec<Czd> = bundle.cozies().map(|c| c.czd.clone()).collect();
-    if czds.is_empty() {
-        return Err(whole(Error::EmptyCommit));
-    }
-
-    if bundle.txs.is_empty() {
-        let mut prepared = Vec::with_capacity(bundle.actions.len());
-        for (i, c) in bundle.actions.iter().enumerate() {
-            let action = principal
-                .prepare_action(&c.pay_json, &c.sig, c.czd.clone(), arrival)
-                .map_err(at(i))?;
-            prepared.extend(action);
-        }
-        let id = BundleId {
-            czds,
-            tr: None,
-            pr: principal.pr().clone(),
-        };
-        return Ok(StagedBundle::Actions {
-            principal,
-            prepared,
-            id,
-        });
-    }
+    let commit = match bundle {
+        Bundle::Actions(only) => {
+            let mut prepared = Vec::with_capacity(only.actions.len());
+            for (i, c) in only.actions.iter().enumerate() {
+                let action = principal
+                    .prepare_action(&c.pay_json, &c.sig, c.czd.clone(), arrival)
+                    .map_err(at(i))?;
+                prepared.extend(action);
+            }
+            let id = BundleId {
+                czds,
+                tr: None,
+                pr: principal.pr().clone(),
+            };
+            return Ok(StagedBundle::Actions {
+                principal,
+                prepared,
+                id,
+            });
+        },
+        Bundle::Commit(commit) => commit,
+    };
 
     let mut scope = principal.begin_commit();
     if arrival == Arrival::Held {
         scope = scope.held();
     }
-    for (i, c) in bundle.actions.iter().enumerate() {
-        scope
-            .hold_action(&c.pay_json, &c.sig, c.czd.clone(), arrival)
-            .map_err(at(i))?;
-    }
-    let mut i = bundle.actions.len();
-    for tx in &bundle.txs {
+    let mut i = 0;
+    for tx in &commit.txs {
         // Every coz of a transaction is verified against the state the
         // transaction meets, then the transaction is applied as one TR
         // leaf; `apply_tx` refuses a mix of `typ`s before applying any.
@@ -1164,7 +1541,7 @@ async fn stage<'a, S: eml::Storage>(
                         &c.pay_json,
                         &c.sig,
                         c.czd.clone(),
-                        bundle.introduced_key(c).cloned(),
+                        commit.introduced_key(c).cloned(),
                     )
                     .map_err(at(i + j))
             })

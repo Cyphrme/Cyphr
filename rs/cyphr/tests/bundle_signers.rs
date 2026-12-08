@@ -86,6 +86,16 @@ fn create(by: &Kp, target: &Kp, now: i64) -> StoredCoz {
     StoredCoz::new(&pay_bytes(&pay), sign_bytes(by, &pay)).expect("stored coz")
 }
 
+/// The closing `commit/create` of a commit `by` signs: its `arrow` is a
+/// placeholder, which this property never reads. A commit is closed (SPEC
+/// 4.3), so a bundle under test is a commit and its refusal is the signer's.
+fn closing(by: &Kp, now: i64) -> StoredCoz {
+    let arrow = format!("SHA-256:{}", "A".repeat(43));
+    let pay = json!({"alg": by.alg, "arrow": arrow, "now": now,
+                     "tmb": b64(&by.tmb), "typ": "cyphr.me/cyphr/commit/create"});
+    StoredCoz::new(&pay_bytes(&pay), sign_bytes(by, &pay)).expect("stored coz")
+}
+
 /// A principal over `ks[0]` and `ks[1]`.
 async fn genesis(ks: &[Kp]) -> Principal {
     let mut p = Principal::implicit(key_of(&ks[0])).await.expect("implicit");
@@ -280,7 +290,12 @@ proptest! {
             let pay = json!({"alg": restated, "id": b64(&ks[2].tmb), "now": T + 10,
                              "tmb": b64(&ks[0].tmb), "typ": "cyphr.me/cyphr/key/create"});
             let c = StoredCoz::new(&pay_bytes(&pay), sign_bytes(&ks[0], &pay)).expect("stored coz");
-            let b = Bundle::new(vec![], vec![vec![c]], vec![key_of(&ks[2])]).expect("bundle");
+            let b = Bundle::new(
+                vec![],
+                vec![vec![c], vec![closing(&ks[0], T + 11)]],
+                vec![key_of(&ks[2])],
+            )
+            .expect("bundle");
             refused(&bundle_signers(tip.state(), &b, &[])) == Some(0)
         });
         prop_assert!(none, "a restated alg was authenticated");
@@ -295,7 +310,10 @@ async fn the_same_coz_with_its_true_alg_has_signers() {
     let tip = genesis(&ks).await;
     let b = Bundle::new(
         vec![],
-        vec![vec![create(&ks[0], &ks[2], T + 10)]],
+        vec![
+            vec![create(&ks[0], &ks[2], T + 10)],
+            vec![closing(&ks[0], T + 11)],
+        ],
         vec![key_of(&ks[2])],
     )
     .expect("bundle");
@@ -313,7 +331,10 @@ async fn a_stranger_has_no_signers() {
         let stranger = kp(alg);
         let b = Bundle::new(
             vec![],
-            vec![vec![create(&stranger, &ks[2], T + 10)]],
+            vec![
+                vec![create(&stranger, &ks[2], T + 10)],
+                vec![closing(&stranger, T + 11)],
+            ],
             vec![key_of(&ks[2])],
         )
         .expect("bundle");
@@ -343,7 +364,12 @@ async fn a_held_tmb_with_another_keys_signature_has_no_signers() {
                      "tmb": b64(&ks[0].tmb), "typ": "cyphr.me/cyphr/key/create"});
     let bundle = |signed_by: &Kp| {
         let c = StoredCoz::new(&pay_bytes(&pay), sign_bytes(signed_by, &pay)).expect("stored coz");
-        Bundle::new(vec![], vec![vec![c]], vec![key_of(&ks[2])]).expect("bundle")
+        Bundle::new(
+            vec![],
+            vec![vec![c], vec![closing(&ks[0], T + 11)]],
+            vec![key_of(&ks[2])],
+        )
+        .expect("bundle")
     };
     assert_eq!(
         refused(&bundle_signers(tip.state(), &bundle(&ks[0]), &[])),
@@ -375,6 +401,7 @@ async fn a_key_the_bundle_introduces_signs_later_cozies() {
         vec![
             vec![create(&ks[0], &ks[2], T + 10)],
             vec![create(&ks[2], &ks[3], T + 11)],
+            vec![closing(&ks[0], T + 12)],
         ],
         keys_in.clone(),
     )
@@ -390,6 +417,7 @@ async fn a_key_the_bundle_introduces_signs_later_cozies() {
         vec![
             vec![create(&ks[2], &ks[3], T + 11)],
             vec![create(&ks[0], &ks[2], T + 10)],
+            vec![closing(&ks[0], T + 12)],
         ],
         keys_in,
     )
@@ -406,7 +434,10 @@ async fn a_rival_key_in_also_authenticates() {
     let rival = &ks[3];
     let b = Bundle::new(
         vec![],
-        vec![vec![create(rival, &ks[2], T + 10)]],
+        vec![
+            vec![create(rival, &ks[2], T + 10)],
+            vec![closing(rival, T + 11)],
+        ],
         vec![key_of(&ks[2])],
     )
     .expect("bundle");
