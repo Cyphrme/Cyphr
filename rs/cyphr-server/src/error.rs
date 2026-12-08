@@ -240,6 +240,11 @@ impl AppError {
     /// - `InviteSpent` → 409 Conflict (the token was already spent)
     /// - `DataActionsOff` → 501 Not Implemented (the server is set to take only the chain)
     /// - `ActionTooLarge` → 413 Payload Too Large (a data action over the per-action limit)
+    /// - `BranchLimit` → 409 Conflict (no branch slot is left for a rival signed by that key)
+    /// - `DeathSetFull` → 507 Insufficient Storage (the naked-revoke death set is at its ceiling)
+    /// - `StorageFull`, `FreeSpaceFloor` → 507 Insufficient Storage (the operator's stored-byte
+    ///   ceiling or free-space floor refuses the write)
+    /// - `DeadKey` → 401 Unauthorized (the signing key was revoked, SPEC 6.4)
     /// - `Errored` → 423 Locked (the principal is in Error, SPEC 15.5: nothing but a fork
     ///   resolution is processed until it is resolved)
     /// - `BlobStore`, `Indexer`, `Load`, `Storage` → 500
