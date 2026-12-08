@@ -1,8 +1,6 @@
 use base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
-use cyphr::signer::Signer;
-use indexmap::IndexMap;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::common::{
     CliPrincipal, block_on, current_timestamp, generate_key, labelled_held, labelled_key,
@@ -297,28 +295,20 @@ fn naked_revoke(
     let public = keystore.public(key_tmb)?;
     let now = current_timestamp();
 
-    let mut pay_map: IndexMap<String, Value> = IndexMap::new();
-    pay_map.insert("alg".to_string(), Value::String(signer.alg().to_string()));
+    let mut fields = serde_json::Map::new();
     if let Some(m) = msg {
-        pay_map.insert("msg".to_string(), Value::String(m.to_string()));
+        fields.insert("msg".to_string(), json!(m));
     }
-    pay_map.insert("now".to_string(), Value::Number(now.into()));
-    pay_map.insert("rvk".to_string(), Value::Number(now.into()));
-    pay_map.insert("tmb".to_string(), Value::String(key_tmb.to_string()));
-    pay_map.insert(
-        "typ".to_string(),
-        Value::String(format!(
-            "{}/{}",
-            cli.authority,
-            cyphr::parsed_coz::typ::KEY_REVOKE
-        )),
-    );
-    let mut pay = serde_json::to_value(&pay_map)?;
-    let pay_bytes = cyphr::replay::canonical_pay(&mut pay)?;
-    let (sig, _czd) = super::common::sign_pay(&signer, &pay_bytes)?;
+    fields.insert("rvk".to_string(), json!(now));
+    let revoke = super::data::sign(
+        &signer,
+        &format!("{}/{}", cli.authority, cyphr::parsed_coz::typ::KEY_REVOKE),
+        now,
+        fields,
+    )?;
     let envelope = serde_json::json!({
-        "pay": pay,
-        "sig": Base64UrlUnpadded::encode_string(&sig),
+        "pay": revoke.pay(),
+        "sig": Base64UrlUnpadded::encode_string(revoke.sig()),
         "keys": [{
             "alg": public.alg,
             "pub": Base64UrlUnpadded::encode_string(&public.pub_key),
@@ -400,21 +390,15 @@ fn commit_key_tx(
     let signer = keystore.signer(signer_tmb)?;
     let now = now.unwrap_or_else(current_timestamp);
 
-    let mut pay_map: IndexMap<String, Value> = IndexMap::new();
-    pay_map.insert("alg".to_string(), Value::String(signer.alg().to_string()));
-    for (name, value) in fields {
-        pay_map.insert((*name).to_string(), value.clone());
-    }
-    pay_map.insert("now".to_string(), Value::Number(now.into()));
-    pay_map.insert("tmb".to_string(), Value::String(signer_tmb.to_string()));
-    pay_map.insert(
-        "typ".to_string(),
-        Value::String(format!("{authority}/{typ}")),
+    let draft = cyphr::CozDraft::new(
+        &format!("{authority}/{typ}"),
+        now,
+        fields
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), value.clone()))
+            .collect(),
+        cyphr::PayEncoding::Canonical,
     );
-
-    let mut pay = serde_json::to_value(&pay_map)?;
-    let pay_vec = cyphr::replay::canonical_pay(&mut pay)?;
-    let (sig_bytes, czd) = super::common::sign_pay(&signer, &pay_vec)?;
 
     // The commit is closed by a key that is active after its transaction
     // (SPEC 6.2, 6.4): the signer, unless this transaction retired it, then
@@ -424,7 +408,7 @@ fn commit_key_tx(
     candidates.extend(principal.active_keys().map(|k| k.tmb().to_b64()));
 
     let mut scope = principal.begin_commit();
-    scope.verify_and_apply(&pay_vec, &sig_bytes, czd, new_key)?;
+    block_on(scope.sign_apply(&draft, &signer, new_key))??;
     // The core refuses to prepare a commit for a signer that is not active
     // after the transaction (`UnknownKey`, `KeyRevoked`), so it, not this
     // command, judges each candidate; any other refusal is the commit's own.

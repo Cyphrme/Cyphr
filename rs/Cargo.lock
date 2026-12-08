@@ -654,7 +654,6 @@ dependencies = [
  "cyphr-net",
  "cyphr-storage",
  "fjall",
- "indexmap",
  "proptest",
  "serde",
  "serde_json",

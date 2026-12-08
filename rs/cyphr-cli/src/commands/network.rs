@@ -313,7 +313,7 @@ fn sign_resync(
     keystore: &impl KeyBackend,
     principal: &super::common::CliPrincipal,
     signer: Option<&str>,
-) -> crate::Result<(String, super::data::Signed, String)> {
+) -> crate::Result<(String, cyphr::replay::StoredCoz, String)> {
     let candidates: Vec<String> = match signer {
         Some(tmb) => vec![tmb.to_owned()],
         None => keystore
@@ -338,7 +338,7 @@ fn sign_resync(
             .signer(&tmb)
             .map_err(Error::from)
             .and_then(|signer| {
-                super::data::sign(&signer, json!({"id": tip, "now": now, "typ": typ}))
+                super::data::sign(&signer, &typ, now, super::data::members([("id", json!(tip))]))
             });
         match attempt {
             Ok(proof) => return Ok((tmb, proof, tip)),
@@ -406,7 +406,7 @@ pub fn resync(
             .map(|c| c.bundle.wire().clone())
             .collect();
         let answer = peer
-            .post_resync(identity, &proof.wire_bytes(), &line)
+            .post_resync(identity, &proof.to_wire(), &line)
             .await?;
         Ok::<_, Error>((answer, line.len()))
     })??;
@@ -515,7 +515,7 @@ fn trust_peer_line(
     };
     let remote = block_on(replay_line(&genesis, &theirs))??;
     let (_, proof, _) = sign_resync(cli, keystore, &remote, None)?;
-    let parsed = cyphr::resync::parse_resync(&proof.wire_bytes())
+    let parsed = cyphr::resync::parse_resync(&proof.to_wire())
         .map_err(|e| Error::Signing(format!("the resync proof just signed is unreadable: {e}")))?;
     let fetched = theirs.len() - common;
     let receipt = block_on(async {

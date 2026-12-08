@@ -7,10 +7,10 @@
 //! verifier checks it against DT. How actions travel on the wire is open
 //! with the spec author; actions travel as action-only bundles.
 
-use base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::PrincipalGenesis;
+use cyphr::replay::StoredCoz;
+use cyphr::{CozDraft, PayEncoding, PrincipalGenesis};
 use cyphr_net::TipAnswer;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::common::{
     CliPrincipal, block_on, current_timestamp, get_principal_id_from_principal,
@@ -44,52 +44,29 @@ pub fn run(cli: &Cli, command: &DataCommands) -> crate::Result<()> {
     }
 }
 
-/// One signed coz: the pay as signed, its signature and digest.
-pub(super) struct Signed {
-    pay: Value,
-    pay_bytes: Vec<u8>,
-    sig: Vec<u8>,
-    czd: coz::Czd,
-    /// The hash the czd is in: the signing key's.
-    hash_alg: cyphr::HashAlg,
-}
-
-impl Signed {
-    /// The wire coz `{"pay": ..., "sig": "..."}` as bytes, the pay exactly as
-    /// it was signed.
-    pub(super) fn wire_bytes(&self) -> Vec<u8> {
-        let mut out = b"{\"pay\":".to_vec();
-        out.extend_from_slice(&self.pay_bytes);
-        out.extend_from_slice(b",\"sig\":\"");
-        out.extend_from_slice(Base64UrlUnpadded::encode_string(&self.sig).as_bytes());
-        out.extend_from_slice(b"\"}");
-        out
-    }
-
-    /// The wire coz `{pay, sig}`.
-    pub(super) fn wire(&self) -> Value {
-        json!({"pay": self.pay, "sig": Base64UrlUnpadded::encode_string(&self.sig)})
-    }
-}
-
-/// Sign `fields` plus the signer's `alg` and `tmb`, members sorted as the
-/// core signs its own cozies.
+/// Sign a coz of `typ` at `now` carrying `fields`, members sorted as the
+/// core signs its own cozies; `alg` and `tmb` are the signer's.
 pub(super) fn sign(
     signer: &impl cyphr::signer::Signer,
-    mut fields: Value,
-) -> crate::Result<Signed> {
-    fields["alg"] = signer.alg().into();
-    fields["tmb"] = signer.tmb().to_b64().into();
-    let pay_bytes = cyphr::replay::canonical_pay(&mut fields)?;
-    let (sig, czd) = super::common::sign_pay(signer, &pay_bytes)?;
-    let hash_alg = cyphr::state::hash_alg_from_str(signer.alg())?;
-    Ok(Signed {
-        hash_alg,
-        pay: fields,
-        pay_bytes,
-        sig,
-        czd,
-    })
+    typ: &str,
+    now: i64,
+    fields: Map<String, Value>,
+) -> crate::Result<StoredCoz> {
+    let draft = CozDraft::new(typ, now, fields, PayEncoding::Canonical);
+    Ok(block_on(draft.sign(signer))??)
+}
+
+/// The members of a draft, as `name => value` pairs.
+pub(super) fn members<const N: usize>(pairs: [(&str, Value); N]) -> Map<String, Value> {
+    pairs
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
+}
+
+/// The wire coz `{pay, sig}` as a value, for printing.
+fn wire_value(coz: &StoredCoz) -> crate::Result<Value> {
+    Ok(serde_json::from_slice(&coz.to_wire())?)
 }
 
 fn emit(cli: &Cli, value: &Value, table: impl FnOnce()) -> crate::Result<()> {
@@ -131,21 +108,22 @@ fn action(
     let now = now.unwrap_or_else(current_timestamp);
     let signed = sign(
         &signer,
-        json!({"msg": msg, "now": now, "typ": format!("{}/comment/create", cli.authority)}),
+        &format!("{}/comment/create", cli.authority),
+        now,
+        members([("msg", json!(msg))]),
     )?;
-    let czd = super::common::labelled_czd(signed.hash_alg, &signed.czd)?;
+    let czd = super::common::labelled_czd(signed.hash_alg(), signed.czd())?;
 
     if let Some((store, mut principal)) = recorded {
         block_on(principal.verify_and_record_action(
-            &signed.pay_bytes,
-            &signed.sig,
-            signed.czd.clone(),
+            signed.pay_json(),
+            signed.sig(),
+            signed.czd().clone(),
         ))??;
 
         let principal_id = get_principal_id_from_principal(&principal, &keystore)?;
         let genesis = local_genesis(&keystore, identity)?;
-        let blob = serde_json::to_vec(&signed.wire())?;
-        let bundle = cyphr::replay::WireBundle::actions(vec![blob]);
+        let bundle = cyphr::replay::WireBundle::actions(vec![signed.to_wire()]);
         block_on(super::common::submit_wire(
             &store,
             &principal_id,
@@ -155,7 +133,7 @@ fn action(
     }
 
     let out = json!({"identity": identity, "czd": czd, "recorded": !sign_only,
-        "coz": signed.wire()});
+        "coz": wire_value(&signed)?});
     emit(cli, &out, || {
         outln!("Signed data action {czd}");
         outln!("  recorded: {}", !sign_only);
@@ -178,12 +156,13 @@ pub(crate) fn apply_ds_create(
     let dr = block_on(scope.data_tree_id())??.ok_or_else(|| {
         Error::InvalidArgument("no data action is recorded; there is no DR to include".into())
     })?;
-    let signed = sign(
-        &signer,
-        json!({"id": dr, "now": now,
-            "typ": format!("{authority}/{}", cyphr::parsed_coz::typ::DS_CREATE)}),
-    )?;
-    scope.verify_and_apply(&signed.pay_bytes, &signed.sig, signed.czd.clone(), None)?;
+    let draft = CozDraft::new(
+        &format!("{authority}/{}", cyphr::parsed_coz::typ::DS_CREATE),
+        now,
+        members([("id", json!(dr))]),
+        PayEncoding::Canonical,
+    );
+    block_on(scope.sign_apply(&draft, &signer, None))??;
     block_on(scope.finalize_with_signer(&signer, now, authority))??;
     Ok(dr)
 }
