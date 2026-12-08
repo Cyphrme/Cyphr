@@ -1,0 +1,129 @@
+//! A record binds every commit's signers and introduced keys to that
+//! commit's own bundle, whatever else a peer interleaves among its
+//! `/patch` entries. An action-only entry forms no commit (it holds no
+//! chain position), so it must neither shift the bundle a later commit is
+//! read from nor change a fork verdict (SPEC 15.8, Rule F: a key a commit
+//! introduces cannot make its child count as an extension).
+
+mod common;
+#[path = "common/embedded.rs"]
+mod embedded;
+#[path = "common/gossip.rs"]
+mod gossip;
+
+use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use common::*;
+use cyphr::fork::{Consensus, Held, assessment};
+use embedded::*;
+
+/// A data action signed by `by`, as the wire blob an entry carries.
+fn action_blob(by: &Kp, now: i64) -> String {
+    let pay = serde_json::to_vec(&serde_json::json!({
+        "alg": by.kp.alg.name(), "now": now,
+        "tmb": by.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
+    }))
+    .expect("pay json");
+    let (sig, _) =
+        coz::sign_json(&pay, by.kp.alg.name(), &by.kp.prv_bytes, &by.kp.pub_bytes).expect("sign");
+    let coz = serde_json::json!({
+        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
+        "sig": Base64UrlUnpadded::encode_string(&sig),
+    });
+    Base64UrlUnpadded::encode_string(&serde_json::to_vec(&coz).expect("json"))
+}
+
+/// `line` with an action-only entry spliced in after position `after`.
+fn with_action_entry(line: &Line, after: usize, action: String) -> Line {
+    let mut l = line.clone();
+    l.entries.insert(after + 1, vec![action]);
+    l.prs.insert(after + 1, l.prs[after].clone());
+    l.ids.insert(after + 1, l.ids[after].clone());
+    l
+}
+
+/// Genesis by `alice`; then `signer` adds `new` at each step in order.
+async fn chain(alice: &Kp, steps: &[(&Kp, &Kp)]) -> (Line, cyphr::PrincipalGenesis) {
+    let (mut p, mut line, pg) = genesis_over(alice, &[]).await;
+    for (i, (signer, new)) in steps.iter().enumerate() {
+        let now = T0 + 10 * (i64::try_from(i).expect("small") + 1);
+        add_key(&mut p, &mut line, signer, new, now)
+            .await
+            .expect("honest commit");
+    }
+    (line, pg)
+}
+
+async fn pulled(line: &Line, pg: &cyphr::PrincipalGenesis, alice: &Kp) -> Vec<Held> {
+    let peers = [Peer::serving(&[(pg, line)])];
+    let (record, ..) = pull_a(&peers, pg, alice).await;
+    record.commits_from(0)
+}
+
+/// Claim: each commit's signers and introduced keys are those of its own
+/// bundle, with or without an action-only entry among the entries. Control:
+/// the plain chain reads each commit's own keys. Turns red if an interleaved
+/// action-only entry shifts the bundle a later commit is read from.
+#[tokio::test]
+async fn an_action_only_entry_does_not_shift_a_commits_bundle() {
+    let (alice, bob, dave) = (kp(), kp(), kp());
+    let (line, pg) = chain(&alice, &[(&alice, &bob), (&bob, &dave)]).await;
+    let read = |held: &[Held]| -> Vec<_> {
+        held.iter()
+            .map(|h| (h.signed.clone(), h.introduced.clone()))
+            .collect()
+    };
+
+    let plain = pulled(&line, &pg, &alice).await;
+    assert_eq!(plain.len(), 3);
+    let intro = |held: &[Held]| held.iter().map(|h| h.introduced.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        intro(&plain)[1..],
+        [vec![bob.tmb.to_b64()], vec![dave.tmb.to_b64()]],
+        "control: the plain chain reads each commit's own keys"
+    );
+
+    let spliced = with_action_entry(&line, 0, action_blob(&alice, T0 + 5));
+    let held = pulled(&spliced, &pg, &alice).await;
+    assert_eq!(held.len(), 3, "the action entry forms no commit");
+    assert_eq!(
+        read(&held),
+        read(&plain),
+        "each commit keeps its own signers and introduced keys"
+    );
+}
+
+/// The fork verdict. A fork at position 1: the served branch has `c'`
+/// (alice adds `ka`) and `d'` (`ka` adds `dave`); a rival to `c'` is
+/// signed by alice. By Rule F `d'` is signed by a key `c'` introduced, so
+/// it does not extend `c'`, and the contest stands in Error. Turns red if
+/// an action-only entry before `c'` makes `d'` read `c'`'s signers (alice),
+/// so `d'` counts as an extension and the fork resolves to the branch
+/// whose extender the thief `ka` holds.
+async fn verdict(action_before_c: bool) -> Consensus {
+    let (alice, ka, dave) = (kp(), kp(), kp());
+    let (line, pg) = chain(&alice, &[(&alice, &ka), (&ka, &dave)]).await;
+    let line = if action_before_c {
+        with_action_entry(&line, 0, action_blob(&alice, T0 + 5))
+    } else {
+        line
+    };
+    let mut held = pulled(&line, &pg, &alice).await;
+    assert_eq!(held.len(), 3, "genesis, c', d'");
+    let rival = Held {
+        sequence: 1,
+        id: "rival".to_owned(),
+        pre: held[1].pre.clone(),
+        pr: "rival-pr".to_owned(),
+        signed: vec![alice.tmb.to_b64()],
+        introduced: Vec::new(),
+        via_embedded: false,
+    };
+    held.push(rival);
+    assessment(&held, &[]).consensus
+}
+
+#[tokio::test]
+async fn an_action_only_entry_cannot_make_a_post_fork_key_extend() {
+    assert_eq!(verdict(false).await, Consensus::Error, "control");
+    assert_eq!(verdict(true).await, Consensus::Error);
+}
