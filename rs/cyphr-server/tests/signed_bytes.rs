@@ -1,0 +1,291 @@
+//! A signed pay is verified over the bytes the sender signed, never over a
+//! re-serialisation of what parsed. The three server routes that take one
+//! (`POST /revoke`, `POST /resync`, a bearer token at `POST /auth/session`)
+//! must agree on it.
+//!
+//! Claims no other test closes: a pay repeating a member is refused as
+//! malformed, not de-duplicated and accepted; the revoke size limit counts
+//! the received pay bytes; and, as a guard for the move to received bytes,
+//! a validly signed non-compact pay stays accepted (it is today, because
+//! the signature is over coz's canonical hash, so those rows are green at
+//! baseline). A tampered byte is
+//! already refused (`naked_revoke.rs`, `token_labels.rs`, `resync.rs`),
+//! so it is not repeated here.
+//!
+//! Run: `cd rs && cargo test -p cyphr-server --test signed_bytes`
+
+mod common;
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr_server::config::ServerConfig;
+use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::{Kp, b64, wall_clock};
+
+const AUDIENCE: &str = "cyphr.me";
+const T: i64 = 1_700_000_000;
+
+#[derive(Clone, Copy, Debug)]
+enum Route {
+    Revoke,
+    Resync,
+    Token,
+}
+
+/// How the signed pay is spelled on the wire.
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    /// Pretty-printed, validly signed.
+    Spaced,
+    /// A member written twice, validly signed over those bytes.
+    Repeated,
+    /// Revoke only: compact it is under `RVK_MAX_SIZE`, spaced it is over.
+    OversizeSpaced,
+}
+
+/// What the route answers: the status and, where it refuses, the whole
+/// message (`None`: the answer is a success).
+struct Want {
+    status: StatusCode,
+    error: Option<String>,
+}
+
+/// A keyed server with `golden`'s implicit principal pushed; its tip root.
+async fn rig() -> (
+    Arc<AppState>,
+    cyphr::PrincipalGenesis,
+    String,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key_path = common::write_signing_key(dir.path());
+    let config = ServerConfig {
+        data_dir: dir.path().join("data"),
+        signing_key_path: Some(key_path),
+        audience: Some(AUDIENCE.to_string()),
+        ..Default::default()
+    };
+    let state = Arc::new(common::app_state(config).expect("open AppState"));
+    let golden = Kp::pool("golden");
+    let mut principal = cyphr::Principal::implicit(golden.key())
+        .await
+        .expect("genesis");
+    let blobs = test_fixtures::bundle::genesis_bundle(&mut principal, &golden, &[], T)
+        .await
+        .expect("genesis commit");
+    let pg = test_fixtures::bundle::genesis_id(&blobs).expect("PG");
+    let (status, resp) = common::post_json(
+        build_router(state.clone()),
+        "/push",
+        common::push_body(&pg, &blobs),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{resp:?}");
+    let pr = serde_json::to_value(principal.pr_tagged().expect("pr"))
+        .expect("pr value")
+        .as_str()
+        .expect("pr string")
+        .to_owned();
+    (state, pg, pr, dir)
+}
+
+/// `pay` (members in order) spelled as `form`: the wire bytes, and the
+/// compact pay the signature is made over.
+/// `repeat` names the member written a second time for `Repeated`.
+fn spell(members: &[(&str, serde_json::Value)], form: Form, repeat: &str) -> (String, String) {
+    let mut obj = serde_json::Map::new();
+    for (k, v) in members {
+        obj.insert((*k).to_owned(), v.clone());
+    }
+    let value = serde_json::Value::Object(obj);
+    let compact = serde_json::to_string(&value).expect("pay");
+    match form {
+        Form::Spaced | Form::OversizeSpaced => {
+            (serde_json::to_string_pretty(&value).expect("pay"), compact)
+        },
+        // The signature is over the de-duplicated pay (coz refuses to hash a
+        // repeat), which is what a verifier that parses and re-serialises
+        // would check the repeated bytes against.
+        Form::Repeated => {
+            let dup = members.iter().find(|(k, _)| *k == repeat).expect("member");
+            let dup = format!(",{}:{}", serde_json::json!(dup.0), dup.1);
+            (format!("{}{dup}}}", &compact[..compact.len() - 1]), compact)
+        },
+    }
+}
+
+fn sig_of(key: &Kp, signed: &str) -> String {
+    b64(&key.sign_bytes(signed.as_bytes()).0)
+}
+
+async fn post(state: &Arc<AppState>, uri: &str, body: String) -> (StatusCode, serde_json::Value) {
+    common::post_json(build_router(state.clone()), uri, body).await
+}
+
+/// Drive one route with the pay spelled as `form`; the route's answer.
+async fn drive(route: Route, form: Form) -> (StatusCode, serde_json::Value) {
+    let (state, pg, pr, _dir) = rig().await;
+    let golden = Kp::pool("golden");
+    let tmb = golden.tmb.to_b64();
+    match route {
+        Route::Revoke => {
+            let mut members = vec![
+                ("alg", golden.alg.clone().into()),
+                ("now", T.into()),
+                ("rvk", T.into()),
+                ("tmb", tmb.into()),
+                ("typ", "cyphr.me/cyphr/key/revoke".into()),
+            ];
+            if matches!(form, Form::OversizeSpaced) {
+                // Compact the pay is 5 bytes under the limit; the pretty
+                // form's whitespace carries it over.
+                let (_, bare) = spell(&members, Form::Spaced, "now");
+                let room = coz::RVK_MAX_SIZE - 5 - bare.len() - r#","pad":"""#.len();
+                members.push(("pad", "A".repeat(room).into()));
+            }
+            let (pay, signed) = spell(&members, form, "now");
+            let body = format!(
+                r#"{{"pay":{pay},"sig":"{}","keys":[{{"alg":"{}","pub":"{}"}}]}}"#,
+                sig_of(&golden, &signed),
+                golden.alg,
+                b64(&golden.pubb)
+            );
+            post(&state, "/revoke", body).await
+        },
+        Route::Resync => {
+            let members = [
+                ("alg", golden.alg.clone().into()),
+                ("id", pr.into()),
+                ("now", (T + 1).into()),
+                ("tmb", tmb.into()),
+                ("typ", "cyphr.me/cyphr/resync/create".into()),
+            ];
+            let (pay, signed) = spell(&members, form, "now");
+            let body = format!(
+                r#"{{"principal_id":"{pg}","coz":{{"pay":{pay},"sig":"{}"}},"line":[]}}"#,
+                sig_of(&golden, &signed)
+            );
+            post(&state, "/resync", body).await
+        },
+        Route::Token => {
+            let identity = state.identity().expect("keyed server");
+            let members = [
+                ("alg", identity.alg().name().into()),
+                ("aud", AUDIENCE.into()),
+                ("exp", (wall_clock() + 300).into()),
+                (
+                    "ltmb",
+                    golden.key().tmb_tagged().expect("tmb").to_string().into(),
+                ),
+                ("now", wall_clock().into()),
+                ("perms", serde_json::json!([])),
+                ("pg", pg.to_string().into()),
+                (
+                    "tmb",
+                    Base64UrlUnpadded::encode_string(
+                        identity
+                            .alg()
+                            .compute_thumbprint(identity.pub_key())
+                            .expect("tmb")
+                            .as_ref(),
+                    )
+                    .into(),
+                ),
+                ("typ", cyphr_net::login::BEARER_TYP.into()),
+            ];
+            let (pay, signed) = spell(&members, form, "exp");
+            let (sig, _cad) = identity.sign(signed.as_bytes()).expect("server signs");
+            let token = format!(r#"{{"pay":{pay},"sig":"{}"}}"#, b64(&sig));
+            post(&state, "/auth/session", token).await
+        },
+    }
+}
+
+/// Claim: each route verifies the received pay bytes. Every row is run and
+/// every mismatch reported, so one red run shows all the reasons.
+#[tokio::test]
+async fn signed_pay_is_verified_over_the_received_bytes() {
+    let rows: Vec<(Route, Form, Want)> = vec![
+        (
+            Route::Revoke,
+            Form::Spaced,
+            Want {
+                status: StatusCode::OK,
+                error: None,
+            },
+        ),
+        (
+            Route::Resync,
+            Form::Spaced,
+            Want {
+                status: StatusCode::OK,
+                error: None,
+            },
+        ),
+        (
+            Route::Token,
+            Form::Spaced,
+            Want {
+                status: StatusCode::OK,
+                error: None,
+            },
+        ),
+        (
+            Route::Revoke,
+            Form::Repeated,
+            Want {
+                status: StatusCode::BAD_REQUEST,
+                error: Some("naked revoke is malformed: a member is repeated".into()),
+            },
+        ),
+        (
+            Route::Resync,
+            Form::Repeated,
+            Want {
+                status: StatusCode::BAD_REQUEST,
+                error: Some("resync proof is malformed: a member is repeated".into()),
+            },
+        ),
+        (
+            Route::Token,
+            Form::Repeated,
+            Want {
+                status: StatusCode::UNAUTHORIZED,
+                error: Some("bearer token rejected: a member is repeated".into()),
+            },
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (route, form, want) in rows {
+        let (status, body) = drive(route, form).await;
+        let error = common::envelope_payload(&body)["error"]
+            .as_str()
+            .map(str::to_owned);
+        let ok = status == want.status && (want.error.is_none() || error == want.error);
+        if !ok {
+            failures.push(format!(
+                "{route:?}/{form:?}: want {} {:?}, got {status} {error:?}",
+                want.status, want.error
+            ));
+        }
+    }
+
+    // The revoke limit counts the received pay: the size in the refusal is
+    // the spaced pay's, and the pay is over the limit only that way.
+    let (status, body) = drive(Route::Revoke, Form::OversizeSpaced).await;
+    let error = common::envelope_payload(&body)["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let ok = status == StatusCode::BAD_REQUEST
+        && error.starts_with("revoke payload is ")
+        && error.ends_with(&format!("bytes, over the {}-byte limit", coz::RVK_MAX_SIZE));
+    if !ok {
+        failures.push(format!(
+            "Revoke/OversizeSpaced: want 400 TooLarge, got {status} {error:?}"
+        ));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
