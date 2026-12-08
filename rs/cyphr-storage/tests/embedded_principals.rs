@@ -11,7 +11,7 @@
 use cyphr::replay::WireBundle;
 use cyphr::{Principal, PrincipalGenesis, Tip, Tracking};
 use cyphr_storage::Genesis;
-use cyphr_storage::blob::MemoryBlobStore;
+use cyphr_storage::blob::{BlobStore as _, MemoryBlobStore};
 use cyphr_storage::engine::{DerivedRoots, EngineError, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
 
@@ -1793,4 +1793,46 @@ async fn a_signer_introduced_after_it_signs_is_pinned_through_b() {
     let before = a.roots(&engine).await;
     let restarted = restart(&blobs).await;
     assert_eq!(a.roots(&restarted).await, before, "a rebuild agrees");
+}
+
+/// Claim (`with_embed_budget`, SPEC 10.7): the engine spends at most its
+/// budget following members at admission. A ladder two members deep (A
+/// through B through C) with a budget of one leaves C unreached, so a
+/// push through it is `EmbedUnresolved`, nothing of it is stored, and the
+/// same push at the default budget is admitted.
+///
+/// Turns red if admission ignores the engine's budget (for example by
+/// following with an unbounded one): the push is then admitted, or the
+/// blob count moves.
+#[tokio::test]
+async fn admission_spends_at_most_the_engine_embed_budget() {
+    let r = rig().await;
+    let blobs = MemoryBlobStore::new();
+    let small = StorageEngine::new(blobs.clone(), MemoryIndexer::new()).with_embed_budget(1);
+    r.c.push_all(&small).await;
+    r.b.push_all(&small).await;
+    for bundle in &r.a.bundles[..2] {
+        r.a.push(&small, bundle).await.expect("A's own commits");
+    }
+    let before = r.a.roots(&small).await;
+    let stored = blobs.iter().await.expect("iter").count();
+
+    let refused = r.a.push(&small, &r.a.bundles[2]).await;
+    assert!(
+        matches!(
+            refused,
+            Err(EngineError::Protocol(cyphr::Error::EmbedUnresolved))
+        ),
+        "a budget of one does not reach C: {refused:?}"
+    );
+    assert_eq!(r.a.roots(&small).await, before, "no index change");
+    assert_eq!(
+        blobs.iter().await.expect("iter").count(),
+        stored,
+        "no blob change"
+    );
+
+    let default = restart(&blobs).await;
+    let pushed = r.a.push(&default, &r.a.bundles[2]).await;
+    assert_pushed(&pushed, "the same push at the default budget");
 }
