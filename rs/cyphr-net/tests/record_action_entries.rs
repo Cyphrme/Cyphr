@@ -1,9 +1,11 @@
 //! A record binds every commit's signers and introduced keys to that
-//! commit's own bundle, whatever else a peer interleaves among its
-//! `/patch` entries. An action-only entry forms no commit (it holds no
-//! chain position), so it must neither shift the bundle a later commit is
+//! commit's own cozies, whatever a peer interleaves among its `/patch`
+//! entries. A commit entry is `txs`, `txs_meta` and `keys` (SPEC 4.6.2), so
+//! an action-only entry or a rider is refused and the pull holds nothing;
+//! if one were admitted it must neither shift the bundle a later commit is
 //! read from nor change a fork verdict (SPEC 15.8, Rule F: a key a commit
-//! introduces cannot make its child count as an extension).
+//! introduces cannot make its child count as an extension). Each test
+//! accepts the refusal and forbids the admitted-but-wrong reading.
 
 mod common;
 #[path = "common/embedded.rs"]
@@ -60,9 +62,10 @@ async fn pulled(line: &Line, pg: &cyphr::PrincipalGenesis, alice: &Kp) -> Vec<He
 }
 
 /// Claim: each commit's signers and introduced keys are those of its own
-/// bundle, with or without an action-only entry among the entries. Control:
-/// the plain chain reads each commit's own keys. Turns red if an interleaved
-/// action-only entry shifts the bundle a later commit is read from.
+/// bundle, with or without an action-only entry among the entries (which is
+/// refused, so the pull holds nothing). Control: the plain chain reads each
+/// commit's own keys. Turns red if an interleaved action-only entry is
+/// admitted and shifts the bundle a later commit is read from.
 #[tokio::test]
 async fn an_action_only_entry_does_not_shift_a_commits_bundle() {
     let (alice, bob, dave) = (kp(), kp(), kp());
@@ -88,11 +91,9 @@ async fn an_action_only_entry_does_not_shift_a_commits_bundle() {
 
     let spliced = with_action_entry(&line, 0, action_blob(&alice, T0 + 5));
     let held = pulled(&spliced, &pg, &alice).await;
-    assert_eq!(held.len(), 3, "the action entry forms no commit");
-    assert_eq!(
-        read(&held),
-        read(&plain),
-        "each commit keeps its own signers and introduced keys"
+    assert!(
+        held.is_empty() || (held.len() == 3 && read(&held) == read(&plain)),
+        "each commit keeps its own signers and introduced keys, or the entry is refused: {held:?}"
     );
 }
 
@@ -103,7 +104,7 @@ async fn an_action_only_entry_does_not_shift_a_commits_bundle() {
 /// an action-only entry before `c'` makes `d'` read `c'`'s signers (alice),
 /// so `d'` counts as an extension and the fork resolves to the branch
 /// whose extender the thief `ka` holds.
-async fn verdict(action_before_c: bool) -> Consensus {
+async fn verdict(action_before_c: bool) -> Option<Consensus> {
     let (alice, ka, dave) = (kp(), kp(), kp());
     let (line, pg) = chain(&alice, &[(&alice, &ka), (&ka, &dave)]).await;
     let line = if action_before_c {
@@ -112,6 +113,9 @@ async fn verdict(action_before_c: bool) -> Consensus {
         line
     };
     let mut held = pulled(&line, &pg, &alice).await;
+    if held.is_empty() {
+        return None;
+    }
     assert_eq!(held.len(), 3, "genesis, c', d'");
     let rival = Held {
         sequence: 1,
@@ -123,24 +127,36 @@ async fn verdict(action_before_c: bool) -> Consensus {
         via_embedded: false,
     };
     held.push(rival);
-    assessment(&held, &[]).consensus
+    Some(assessment(&held, &[]).consensus)
 }
 
+/// Claim: an action-only entry before `c'` is refused or leaves the verdict
+/// Error. Control: the plain line reads Error.
 #[tokio::test]
 async fn an_action_only_entry_cannot_make_a_post_fork_key_extend() {
-    assert_eq!(verdict(false).await, Consensus::Error, "control");
-    assert_eq!(verdict(true).await, Consensus::Error);
+    assert_eq!(verdict(false).await, Some(Consensus::Error), "control");
+    let spliced = verdict(true).await;
+    assert!(
+        matches!(spliced, None | Some(Consensus::Error)),
+        "an admitted action-only entry left the fork {spliced:?}"
+    );
 }
 
 /// A line whose extending commit (position 2) carries `bob`'s signed data
 /// action beside alice's transactions, when `riding`.
-async fn settled_by(keys: &(Kp, Kp, Kp), riding: bool) -> (Vec<String>, bool, Option<String>) {
+async fn settled_by(
+    keys: &(Kp, Kp, Kp),
+    riding: bool,
+) -> Option<(Vec<String>, bool, Option<String>)> {
     let (alice, bob, dave) = keys;
     let (mut line, pg) = chain(alice, &[(alice, bob), (alice, dave)]).await;
     if riding {
         line.entries[2].insert(0, action_blob(bob, T0 + 15));
     }
     let mut held = pulled(&line, &pg, alice).await;
+    if held.is_empty() {
+        return None;
+    }
     assert_eq!(held.len(), 3, "genesis, c1, the extension");
     let signed = held[2].signed.clone();
     held.push(Held {
@@ -154,17 +170,19 @@ async fn settled_by(keys: &(Kp, Kp, Kp), riding: bool) -> (Vec<String>, bool, Op
     });
     let fork = assessment(&held, &[]).forks.remove(0);
     assert_eq!(fork.sequence, 1);
-    (signed, fork.kept.is_some(), fork.by)
+    Some((signed, fork.kept.is_some(), fork.by))
 }
 
 /// Claim: the key that settled a fork is a signer of the extending
 /// commit's transactions, never the signer of a data action riding its
-/// bundle. Control: the plain commit names alice. Turns red if the record
-/// reads a riding action's signer as a signer of the commit.
+/// bundle; a rider is refused (the pull holds nothing). Control: the plain
+/// commit names alice. Turns red if an admitted rider's signer is read as a
+/// signer of the commit.
 #[tokio::test]
 async fn a_riding_action_does_not_name_the_settling_key() {
     let keys = (kp(), kp(), kp());
-    let (plain_signed, plain_kept, plain_by) = settled_by(&keys, false).await;
+    let (plain_signed, plain_kept, plain_by) =
+        settled_by(&keys, false).await.expect("control: it pulls");
     assert_eq!(
         plain_signed.len(),
         2,
@@ -174,7 +192,9 @@ async fn a_riding_action_does_not_name_the_settling_key() {
         plain_kept && plain_by.is_some(),
         "control: the extension settles"
     );
-    let (signed, kept, by) = settled_by(&keys, true).await;
+    let Some((signed, kept, by)) = settled_by(&keys, true).await else {
+        return;
+    };
     assert_eq!(signed, plain_signed, "the action's signer is not a signer");
     assert!(kept, "the honest extension still settles the fork");
     assert_eq!(by, plain_by, "the settling key is the transaction signer");

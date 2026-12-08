@@ -8,7 +8,7 @@
 mod common;
 
 use common::*;
-use cyphr::replay::WireBundle;
+use cyphr::replay::CommitWire;
 use cyphr_net::PatchEntry;
 use cyphr_net::evidence::{verify_fork_items, verify_principal_fork};
 use serde_json::{Value, json};
@@ -59,7 +59,7 @@ fn patch_entries(l: &Line) -> Vec<PatchEntry> {
         .map(|(i, blobs)| PatchEntry {
             sequence: i as u64,
             bundle: Ok(
-                serde_json::from_value::<WireBundle>(entry_bundle(i, blobs)).expect("bundle")
+                serde_json::from_value::<CommitWire>(entry_bundle(i, blobs)).expect("bundle")
             ),
         })
         .collect()
@@ -232,7 +232,7 @@ async fn rival_bundle_and_id_come_from_one_side() {
             .find(|c| !chain_ids.contains(&Some((*c).clone())))
             .expect("a rival id");
         let side = if *named == id_a { &a } else { &b };
-        let want = serde_json::from_value::<WireBundle>(side.clone()).expect("bundle");
+        let want = serde_json::from_value::<CommitWire>(side.clone()).expect("bundle");
         assert_eq!(
             *rival, want,
             "the rival is named {named} (a is {id_a}, b is {id_b}) but its bundle is the other \

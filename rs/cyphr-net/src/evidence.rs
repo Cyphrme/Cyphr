@@ -27,7 +27,7 @@
 use std::collections::BTreeMap;
 
 use cyphr::eml::MemoryStorage;
-use cyphr::replay::{BundleId, WireBundle};
+use cyphr::replay::{BundleId, CommitWire, WireBundle};
 use cyphr::{Principal, PrincipalGenesis, StateDigest as _};
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -105,9 +105,9 @@ pub enum EvidenceItem {
         /// The Principal Root both extend; `None` at height 0.
         pre: Option<String>,
         /// The first commit's bundle.
-        a: WireBundle,
+        a: CommitWire,
         /// The second commit's bundle.
-        b: WireBundle,
+        b: CommitWire,
     },
 }
 
@@ -157,17 +157,21 @@ impl EvidenceItem {
     }
 }
 
-fn commit_blobs(commit: Option<&Value>) -> Result<WireBundle, EvidenceFailure> {
+fn commit_blobs(commit: Option<&Value>) -> Result<CommitWire, EvidenceFailure> {
     let commit = commit
         .filter(|c| c.get("txs").is_some_and(Value::is_array))
         .ok_or(EvidenceFailure::Malformed("commit has no txs array"))?;
     let bundle = WireBundle::deserialize(commit)
         .map_err(|_| EvidenceFailure::Malformed("commit is not a bundle of coz objects"))?;
+    if !bundle.actions.is_empty() {
+        return Err(EvidenceFailure::Malformed("commit carries data actions"));
+    }
     let count = bundle.cozies().count();
     if count == 0 || count > MAX_COMMIT_BLOBS {
         return Err(EvidenceFailure::Malformed("commit blob count out of range"));
     }
-    Ok(bundle)
+    CommitWire::try_from(bundle)
+        .map_err(|_| EvidenceFailure::Malformed("commit is not a bundle of coz objects"))
 }
 
 /// What a verified principal fork proves.
@@ -320,7 +324,7 @@ pub(crate) async fn verify_principal_fork_reusing(
     let at = prefix.len();
     let branch =
         async |which,
-               blobs: &WireBundle|
+               blobs: &CommitWire|
                -> Result<(Principal<MemoryStorage>, (String, String)), EvidenceFailure> {
             let mut copy = state
                 .fork()
@@ -360,7 +364,7 @@ pub struct Extension {
     /// Its position.
     pub height: u64,
     /// Its bundle.
-    pub bundle: WireBundle,
+    pub bundle: CommitWire,
     /// Its commit id.
     pub id: String,
     /// The id of the commit it extends: a fork's rival, or an extension.
@@ -376,7 +380,7 @@ pub struct Extension {
 pub struct ItemSet {
     /// Each fork at a position of the chain, with its rival's bundle (the
     /// item's commit that is not the chain's).
-    pub forks: Vec<(ForkProof, WireBundle)>,
+    pub forks: Vec<(ForkProof, CommitWire)>,
     /// Each commit that extends a rival branch, in position order.
     pub extensions: Vec<Extension>,
     /// Why each other item was refused.
@@ -538,7 +542,7 @@ async fn extend(
     item: &Value,
     state: &Principal<MemoryStorage>,
     height: usize,
-) -> Result<Vec<(WireBundle, String, Principal<MemoryStorage>)>, EvidenceFailure> {
+) -> Result<Vec<(CommitWire, String, Principal<MemoryStorage>)>, EvidenceFailure> {
     let EvidenceItem::PrincipalFork { a, b, .. } = EvidenceItem::parse(item)?;
     let mut applied = Vec::new();
     for blobs in [b, a] {
@@ -574,11 +578,12 @@ pub(crate) fn pg_names(principal: &Principal<MemoryStorage>, pg: &PrincipalGenes
 
 /// Whether the commit `bundle` opens with a coz signed by `genesis_key` (a
 /// genesis commit opens with its genesis key's own `key/create`, SPEC 5.1).
-fn opens_with(bundle: &WireBundle, genesis_key: &str) -> bool {
+fn opens_with(bundle: &CommitWire, genesis_key: &str) -> bool {
     bundle
-        .decode()
-        .ok()
-        .and_then(|decoded| decoded.cozies().next().map(|c| c.header().tmb.to_b64()))
+        .decoded()
+        .cozies()
+        .next()
+        .map(|c| c.header().tmb.to_b64())
         .is_some_and(|signer| signer == genesis_key)
 }
 
@@ -603,7 +608,7 @@ fn formed(replayed: &BundleId, at: usize) -> Result<(String, String), EvidenceFa
 async fn replay_commit(
     principal: &mut Principal<MemoryStorage>,
     commit: usize,
-    bundle: &WireBundle,
+    bundle: &CommitWire,
 ) -> Result<BundleId, EvidenceFailure> {
     crate::peer::replay_entry(principal, bundle)
         .await

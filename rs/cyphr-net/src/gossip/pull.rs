@@ -3,7 +3,7 @@
 use cyphr::TipSource;
 use cyphr::fork::Held as HeldCommit;
 use cyphr::proof::Root;
-use cyphr::replay::WireBundle;
+use cyphr::replay::CommitWire;
 use cyphr::state::TaggedDigest;
 use serde_json::Value;
 
@@ -121,7 +121,7 @@ pub async fn pull_with<C: Connector, S: VerifierStore, T: TipSource>(
 /// Where one peer's pull puts the commits it verified off the record's
 /// chain.
 pub(super) struct Sink<'a> {
-    pub(super) extensions: &'a mut Vec<WireBundle>,
+    pub(super) extensions: &'a mut Vec<CommitWire>,
     pub(super) branches: &'a mut Vec<HeldCommit>,
 }
 

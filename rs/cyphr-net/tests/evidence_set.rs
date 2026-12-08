@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use common::*;
-use cyphr::replay::WireBundle;
+use cyphr::replay::CommitWire;
 use cyphr_net::PatchEntry;
 use cyphr_net::evidence::verify_fork_items;
 use proptest::prelude::*;
@@ -174,7 +174,7 @@ fn verdict(items: &[Value]) -> (BTreeSet<String>, BTreeSet<String>, usize) {
                 .enumerate()
                 .map(|(i, blobs)| PatchEntry {
                     sequence: i as u64,
-                    bundle: Ok(serde_json::from_value::<WireBundle>(entry_bundle(i, blobs))
+                    bundle: Ok(serde_json::from_value::<CommitWire>(entry_bundle(i, blobs))
                         .expect("bundle")),
                 })
                 .collect();
@@ -299,7 +299,7 @@ fn honest_items_are_not_rejected_for_a_holder_on_the_other_branch() {
                 .enumerate()
                 .map(|(i, blobs)| PatchEntry {
                     sequence: i as u64,
-                    bundle: Ok(serde_json::from_value::<WireBundle>(entry_bundle(i, blobs))
+                    bundle: Ok(serde_json::from_value::<CommitWire>(entry_bundle(i, blobs))
                         .expect("bundle")),
                 })
                 .collect();
