@@ -179,7 +179,7 @@ fn roots_from(pr: &str, sr: &str, ar: &str, cr: &str) -> Roots {
 /// "dishonest signer hand-crafts its own report" pattern,
 /// shared since every malformed-field property in this file needs it.
 fn resign_with_field(
-    identity: &ServerIdentity,
+    key_dir: &std::path::Path,
     mut coz: coz::CozJson,
     field: &str,
     value: serde_json::Value,
@@ -189,13 +189,13 @@ fn resign_with_field(
         None => coz.pay[field] = value,
     }
     let pay_bytes = serde_json::to_vec(&coz.pay).expect("serialize restamped pay");
-    coz.sig = common::sign_raw(identity, &pay_bytes);
+    coz.sig = common::sign_raw(key_dir, &pay_bytes);
     coz
 }
 
 /// A signed report whose `roots` claim lacks `field` entirely.
 fn resign_without_root(
-    identity: &ServerIdentity,
+    key_dir: &std::path::Path,
     mut coz: coz::CozJson,
     field: &str,
 ) -> coz::CozJson {
@@ -204,7 +204,7 @@ fn resign_without_root(
         .expect("roots is an object")
         .remove(field);
     let pay_bytes = serde_json::to_vec(&coz.pay).expect("serialize restamped pay");
-    coz.sig = common::sign_raw(identity, &pay_bytes);
+    coz.sig = common::sign_raw(key_dir, &pay_bytes);
     coz
 }
 
@@ -238,7 +238,7 @@ fn null_sr_and_ar_are_absent_roots_but_a_missing_field_is_malformed() {
     let parsed = TipReport::parse(&report).expect("null roots parse");
     assert_eq!((parsed.roots.sr, parsed.roots.ar), (None, None));
     for field in ["sr", "ar"] {
-        let missing = resign_without_root(&identity, report.clone(), field);
+        let missing = resign_without_root(_dir.path(), report.clone(), field);
         assert!(
             TipReport::parse(&missing).is_err(),
             "a report missing roots.{field} must be malformed"
@@ -268,7 +268,7 @@ proptest! {
         .expect("signable");
         prop_assert_eq!(TipReport::parse(&report).expect("parses").now, Some(now));
 
-        let text = resign_with_field(&identity, report, "now", serde_json::json!("1700000000"));
+        let text = resign_with_field(_dir.path(), report, "now", serde_json::json!("1700000000"));
         prop_assert!(matches!(
             TipReport::parse(&text),
             Err(cyphr_net::TipReportParseError::Now(_))
@@ -337,7 +337,7 @@ proptest! {
 
         if as_string {
             report =
-                resign_with_field(&identity, report, "sequence", serde_json::json!(seq.to_string()));
+                resign_with_field(_dir.path(), report, "sequence", serde_json::json!(seq.to_string()));
         }
 
         let parsed = TipReport::parse(&report).expect("canonical report parses");
@@ -383,7 +383,7 @@ proptest! {
             "pg" | "commit_id" => serde_json::json!(malformed_digest),
             _ => unreachable!("prop_oneof exhausts exactly these three field names"),
         };
-        let b = resign_with_field(&identity, b, malformed_field, malformed_value.clone());
+        let b = resign_with_field(_dir.path(), b, malformed_field, malformed_value.clone());
 
         prop_assert!(
             TipReport::parse(&b).is_err(),
@@ -460,7 +460,7 @@ proptest! {
             MalformedShape::Null => serde_json::Value::Null,
             MalformedShape::Number(n) => serde_json::json!(n),
         };
-        let b = resign_with_field(&identity, b, malformed_field, malformed_value.clone());
+        let b = resign_with_field(_dir.path(), b, malformed_field, malformed_value.clone());
 
         prop_assert!(
             TipReport::parse(&b).is_err(),

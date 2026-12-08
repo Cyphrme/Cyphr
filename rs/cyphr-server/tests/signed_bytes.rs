@@ -196,7 +196,15 @@ async fn drive(route: Route, form: Form) -> (StatusCode, serde_json::Value) {
                 ("typ", cyphr_net::login::BEARER_TYP.into()),
             ];
             let (pay, signed) = spell(&members, form, "exp");
-            let sig = common::sign_raw(identity, signed.as_bytes());
+            let sig = common::sign_raw(
+                state
+                    .config
+                    .signing_key_path
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .expect("keyed server"),
+                signed.as_bytes(),
+            );
             let token = format!(r#"{{"pay":{pay},"sig":"{}"}}"#, b64(&sig));
             post(&state, "/auth/session", token).await
         },

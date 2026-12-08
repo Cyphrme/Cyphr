@@ -595,30 +595,30 @@ pub fn labelled_pool_key(name: &str) -> String {
         .to_string()
 }
 
-/// `pay` (an `AsBuilt` coz pay, as issued) signed again by `identity`: what
-/// a message the server signed itself looks like, whatever its claims. The
-/// signer supplies `alg` and `tmb`; every other member is kept, in order.
+/// The signature over `pay` exactly as written by the server key kept in
+/// `key_dir/signing-key.json` (what `write_signing_key` writes): for tests
+/// that sign a pay no honest signer produces, through the one unchecked
+/// signer.
 #[allow(dead_code)]
-pub fn resigned_by_server(
-    identity: &cyphr_server::auth::ServerIdentity,
-    pay: &serde_json::Value,
-) -> cyphr::replay::StoredCoz {
-    let mut fields = pay.as_object().expect("pay is an object").clone();
-    let typ = fields.shift_remove("typ").expect("typ");
-    let now = fields
-        .shift_remove("now")
-        .and_then(|n| n.as_i64())
-        .expect("now");
-    fields.shift_remove("alg");
-    fields.shift_remove("tmb");
-    cyphr::CozDraft::new(
-        typ.as_str().expect("typ is text"),
-        now,
-        fields,
-        cyphr::PayEncoding::AsBuilt,
+pub fn sign_raw(key_dir: &Path, pay: &[u8]) -> Vec<u8> {
+    let file: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(key_dir.join("signing-key.json")).expect("read signing key"),
     )
-    .sign_now(identity.signer())
-    .expect("the server signs")
+    .expect("key file json");
+    let prv = Base64UrlUnpadded::decode_vec(file["prv_key"].as_str().expect("prv_key"))
+        .expect("prv_key base64url");
+    let alg = file["alg"].as_str().expect("alg");
+    test_fixtures::sign_unchecked(alg, &prv, pay)
+        .expect("the server key signs")
+        .0
+}
+
+/// `pay` (a server-signed coz pay, as issued, edited by the caller) signed
+/// again by the server key in `key_dir`: what a message the server signed
+/// itself looks like, whatever its claims.
+#[allow(dead_code)]
+pub fn resigned_by_server(key_dir: &Path, pay: &serde_json::Value) -> Vec<u8> {
+    sign_raw(key_dir, &serde_json::to_vec(pay).expect("pay json"))
 }
 
 /// A key-bound token of `identity` for `pg` and `login_tmb`, as a login
@@ -645,14 +645,4 @@ pub fn issue_token(
     identity
         .issue_login_token(&login, &perms, SessionTtl::new(ttl_secs).expect("a ttl"))
         .expect("issue token")
-}
-
-/// The signature of `identity` over `pay` exactly as written: for tests that
-/// sign a pay the draft API refuses on purpose (member order, spacing, a
-/// pay that is no coz of this server's making).
-#[allow(dead_code)]
-pub fn sign_raw(identity: &cyphr_server::auth::ServerIdentity, pay: &[u8]) -> Vec<u8> {
-    let alg = identity.alg().name();
-    let cad = coz::canonical_hash_for_alg(pay, alg, None).expect("a payload coz can hash");
-    identity.signer().sign_now(&cad).expect("the server signs")
 }
