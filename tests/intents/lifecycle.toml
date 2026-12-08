@@ -1,9 +1,10 @@
 # Lifecycle transaction test vectors (SPEC §11 Close, §14.9 Freeze)
 #
-# These declare the target PRE/POST scenarios for the three lifecycle
-# transactions RED-tested at the parse boundary
-# (rs/cyphr/tests/lifecycle_transactions.rs) and implemented:
-# principal/delete, freeze/create, freeze/delete.
+# These declare the PRE/POST scenarios for the three lifecycle
+# transactions: principal/delete, freeze/create, freeze/delete. The
+# refusals at their gates are tested in
+# rs/cyphr/tests/lifecycle_refusals.rs; the legal transitions are pinned
+# by the vectors generated from this file.
 #
 # Unlike key/create, key/delete, etc., these transactions target the
 # signing principal's own PR rather than a distinct key, so `target`
