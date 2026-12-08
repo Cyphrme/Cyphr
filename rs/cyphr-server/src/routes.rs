@@ -240,7 +240,7 @@ pub struct EvidenceResponse {
 }
 
 /// A single commit entry in a patch response: its metadata and its bundle
-/// in the push wire form (`txs`, `keys`, `actions`).
+/// in the push wire form (`txs`, `keys`).
 #[derive(Debug, Serialize)]
 pub struct PatchEntryResponse {
     pub commit_id: String,
@@ -248,7 +248,7 @@ pub struct PatchEntryResponse {
     pub pr: String,
     /// The commit's bundle, grouped by transaction as accepted.
     #[serde(flatten)]
-    pub bundle: cyphr::replay::WireBundle,
+    pub bundle: cyphr::replay::CommitWire,
 }
 
 /// Response for `GET /patch`.

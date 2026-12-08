@@ -24,7 +24,7 @@ use std::time::Duration;
 use coz::Thumbprint;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::system_clock;
-use cyphr::replay::WireBundle;
+use cyphr::replay::{CommitWire, WireBundle};
 use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
 use cyphr::{Key, PrincipalGenesis, Tip, TipSource};
@@ -385,7 +385,11 @@ impl<'a> Round<'a> {
                     .enumerate()
                     .map(|(i, e)| PatchEntry {
                         sequence: i as u64,
-                        bundle: Ok(e.bundle.clone()),
+                        bundle: e
+                            .bundle
+                            .clone()
+                            .try_into()
+                            .map_err(|_| cyphr_net::EntryDefect::BadBlobEncoding),
                     })
                     .collect()
             })
@@ -555,7 +559,7 @@ struct HeldFork {
     /// The two commit ids.
     commits: [String; 2],
     /// The commit the record does not follow.
-    rival: WireBundle,
+    rival: CommitWire,
     /// When the store first held the rival, if it recorded it.
     first_seen: i64,
     /// Set once a chain continued past one branch.
@@ -756,7 +760,11 @@ async fn pull_round(
     let mut tips = GossipTips::new(peers, &store, system_clock, round.embed.located);
     let report = pull_with(&mut pulled, peers, &store, &mut tips).await;
     let embedded = tips.into_located();
-    let branches = branch_bundles(&pulled, &report, peers, &store).await;
+    let branches = branch_bundles(&pulled, &report, peers, &store)
+        .await
+        .into_iter()
+        .map(CommitWire::into_wire)
+        .collect();
     // Resync proofs (SPEC 15.8 item 2) move no head, so a pull never shows
     // one: the peers' are fetched and offered to the store with the peer's
     // chain as its principal signed it, which verifies each, and the
@@ -775,7 +783,7 @@ async fn pull_round(
         let chain: Vec<WireBundle> = patch
             .entries
             .into_iter()
-            .map_while(|e| e.bundle.ok())
+            .map_while(|e| e.bundle.ok().map(CommitWire::into_wire))
             .collect();
         resyncs.push((pops, chain));
     }
@@ -810,6 +818,7 @@ async fn import_round(round: &Round<'_>, bundle: &ExchangeBundle) -> crate::Resu
     let branches = branch_lines(&report)
         .into_iter()
         .flat_map(|line| line.bundles)
+        .map(CommitWire::into_wire)
         .collect();
     let names = vec![cyphr_net::BUNDLE_PEER.to_owned()];
     settle(
@@ -1269,7 +1278,7 @@ async fn genesis_hint(
         if let Ok(patch) = peer_patch(peer, identity, None, store, system_clock).await
             && let Some(Ok(first)) = patch.entries.into_iter().next().map(|e| e.bundle)
         {
-            return Some(first);
+            return Some(first.into_wire());
         }
     }
     None

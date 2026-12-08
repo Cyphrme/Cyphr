@@ -472,7 +472,7 @@ pub async fn raw_chain(
         .into_iter()
         .map(|entry| RawCommit {
             commit_id: entry.commit.commit_id,
-            bundle: entry.bundle,
+            bundle: entry.bundle.into_wire(),
         })
         .collect())
 }
