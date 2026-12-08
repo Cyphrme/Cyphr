@@ -632,11 +632,6 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         self.apply(vtx)
     }
 
-    /// Get the principal's primary hash algorithm.
-    pub fn principal_hash_alg(&self) -> crate::state::HashAlg {
-        self.principal.hash_alg()
-    }
-
     /// Check whether `tmb` is an active key in this scope's projected
     /// (post-mutation, pre-finalize) state.
     ///
