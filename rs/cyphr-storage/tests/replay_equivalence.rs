@@ -1136,18 +1136,19 @@ impl Signer {
     }
 }
 
-/// Claim: engine ingest applies the order rule: a push's data actions are
-/// recorded before its transactions (SPEC 4.6.2 `actions`), and an action
-/// pushed after a commit, as an action-only bundle, is judged against the
+/// Claim: engine ingest applies the order rule: data actions are bundles of
+/// their own (a commit has no `actions` member, SPEC 4.6.2), one pushed
+/// before a commit is held ahead of it, and an action pushed after a
+/// commit is judged against the
 /// post-commit state: an action signed by the key the commit's own
 /// `key/create` introduced is accepted, the indexed tip is the commit the
 /// writer formed, and replaying the stored chain reaches the writer's PR.
 ///
-/// Turns red if: the leading action is recorded after the commit, or the
+/// Turns red if: the leading action is held after the commit, or the
 /// following action-only bundle is judged against a state without the
 /// commit (its signer is not yet a key: `UnknownKey`).
-/// End-to-end scenario: yes (a commit with a leading action, then an
-/// action-only push, through engine ingest and a stored-chain replay).
+/// End-to-end scenario: yes (an action bundle, a commit, then another
+/// action bundle, through engine ingest and a stored-chain replay).
 #[tokio::test]
 async fn action_after_a_transaction_is_judged_after_the_commit() {
     let golden = signer("golden");
@@ -1169,19 +1170,17 @@ async fn action_after_a_transaction_is_judged_after_the_commit() {
         .key_create(&mut writer, &key_a.key, 1_700_000_100)
         .await;
     let leading = golden.action(&mut writer, 1_700_000_150).await;
-    let with_action = WireBundle {
-        actions: vec![leading],
-        ..golden
-            .key_create(&mut writer, &key_b.key, 1_700_000_200)
-            .await
-    };
+    let leading = WireBundle::actions(vec![leading]);
+    let with_action = golden
+        .key_create(&mut writer, &key_b.key, 1_700_000_200)
+        .await;
     let commit_pr = writer.pr_tagged().expect("pr");
     let after = WireBundle::actions(vec![key_b.action(&mut writer, 1_700_000_250).await]);
 
     let genesis = Genesis::Implicit(golden.key.clone());
     let id = genesis_principal_id(&genesis).expect("id");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
-    for bundle in [genesis_commit, first, with_action, after] {
+    for bundle in [genesis_commit, first, leading, with_action, after] {
         engine
             .submit_commit(&id, Some(genesis.clone()), &bundle)
             .await

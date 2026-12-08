@@ -88,17 +88,26 @@ fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
     }
 }
 
-/// A coz that decodes as a transaction (its signature is never checked
-/// here), so a stored placeholder commit reads back as a commit.
-fn placeholder_coz(now: i64) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
-        "pay": {
-            "alg": "ES256", "now": now, "tmb": "dGh1bWJwcmludA",
-            "typ": "cyphr.me/cyphr/key/create",
-        },
-        "sig": "c2ln",
-    }))
-    .expect("coz json")
+/// A commit that decodes as one (a mutation, then a closing `commit/create`;
+/// no signature is checked here), so a stored placeholder reads back as a
+/// commit.
+fn placeholder_commit(now: i64) -> WireBundle {
+    let coz = |typ: &str, extra: serde_json::Value| {
+        let mut pay = serde_json::json!({
+            "alg": "ES256", "now": now, "tmb": "dGh1bWJwcmludA", "typ": typ,
+        });
+        pay.as_object_mut()
+            .expect("pay object")
+            .extend(extra.as_object().cloned().unwrap_or_default());
+        serde_json::to_vec(&serde_json::json!({ "pay": pay, "sig": "c2ln" })).expect("coz json")
+    };
+    singles(&[
+        coz("cyphr.me/cyphr/key/create", serde_json::json!({})),
+        coz(
+            "cyphr.me/cyphr/commit/create",
+            serde_json::json!({ "arrow": format!("SHA-256:{}", "A".repeat(43)) }),
+        ),
+    ])
 }
 
 /// Backs the sync patch (user-visible: a peer pulls a principal's whole
@@ -109,15 +118,14 @@ fn placeholder_coz(now: i64) -> Vec<u8> {
 async fn ingest_two_then_get_patch_full() {
     let engine = test_engine();
 
-    let blob_0 = placeholder_coz(1000);
-    let blob_1 = placeholder_coz(2000);
+    let (bundle_0, bundle_1) = (placeholder_commit(1000), placeholder_commit(2000));
 
     engine
-        .ingest_metadata(&singles(&[blob_0.as_slice()]), make_meta("alice", 0, 1000))
+        .ingest_metadata(&bundle_0, make_meta("alice", 0, 1000))
         .await
         .expect("first ingest");
     engine
-        .ingest_metadata(&singles(&[blob_1.as_slice()]), make_meta("alice", 1, 2000))
+        .ingest_metadata(&bundle_1, make_meta("alice", 1, 2000))
         .await
         .expect("second ingest");
 
@@ -130,8 +138,8 @@ async fn ingest_two_then_get_patch_full() {
     assert_eq!(patch.entries.len(), 2);
 
     // Verify blob content is fetched correctly.
-    assert_eq!(patch.entries[0].bundle.txs, vec![vec![blob_0.to_vec()]]);
-    assert_eq!(patch.entries[1].bundle.txs, vec![vec![blob_1.to_vec()]]);
+    assert_eq!(patch.entries[0].bundle.txs, bundle_0.txs);
+    assert_eq!(patch.entries[1].bundle.txs, bundle_1.txs);
 
     // Verify ordering.
     assert_eq!(patch.entries[0].commit.sequence, 0);
@@ -153,13 +161,13 @@ async fn get_patch_with_range() {
         .expect("parse anchor digest");
 
     for seq in 0..5u64 {
-        let blob = placeholder_coz(1000 + seq as i64);
+        let bundle = placeholder_commit(1000 + seq as i64);
         let mut meta = make_meta("alice", seq, 1000 + seq as i64);
         if seq == 0 {
             meta.prs = vec![anchor.clone()];
         }
         engine
-            .ingest_metadata(&singles(&[blob.as_slice()]), meta)
+            .ingest_metadata(&bundle, meta)
             .await
             .expect("ingest");
     }

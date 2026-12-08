@@ -911,15 +911,16 @@ async fn an_action_only_write_verifies_each_signature_once() {
     assert_eq!(cyphr::probe::signatures_checked() - before, 3);
 }
 
-/// U3, refusal leaves no trace, with actions: a commit bundle that carries
-/// an action and is refused (a damaged signature) leaves the kept state
+/// U3, refusal leaves no trace, with actions: a commit pushed after an
+/// action bundle and refused (a damaged signature) leaves the kept state
 /// as it was, and the next honest write is served from it.
 #[tokio::test]
 async fn a_refused_bundle_carrying_an_action_costs_no_replay() {
     let (e, _dir) = engine(8, false);
     let mut w = history(&e, 3).await;
-    let (next, mut bundle) = w.toggle("alice", NOW + 100).await.expect("toggle");
-    bundle.actions = vec![action_blob(&kp("key_a"), NOW + 90)];
+    let (next, bundle) = w.toggle("alice", NOW + 100).await.expect("toggle");
+    let action = WireBundle::actions(vec![action_blob(&kp("key_a"), NOW + 90)]);
+    w.submit(&e, &action).await.expect("the action is held");
     let (misses, replayed) = (e.kept_misses(), e.commits_replayed());
     assert!(w.submit(&e, &damaged(bundle.clone())).await.is_err());
     w.submit(&e, &bundle).await.expect("the honest write");
@@ -932,18 +933,19 @@ async fn a_refused_bundle_carrying_an_action_costs_no_replay() {
     assert_eq!(e.kept_state(&w.id).await.expect("kept").action_count(), 1);
 }
 
-/// SPEC 6.2, 6.5: an action gets one verdict whatever envelope carries it.
-/// Carried in the commit that removes its signer (dated before it), or
-/// held alone ahead of that commit, it is out of DT, in a replay of the
-/// store as in the state the engine kept. Turns red if the bundle path
-/// judges it at the tip before the commit and keeps it.
+/// SPEC 6.2, 6.5: an action held ahead of the commit that removes its
+/// signer (the commit dated before it) is out of DT, in a replay of the
+/// store as in the state the engine kept. A commit carries no actions
+/// (SPEC 4.6.2), so it is held as a bundle of its own. Turns red if the
+/// action is judged at the tip before the commit and kept.
 #[tokio::test]
-async fn an_action_in_a_commit_bundle_gets_the_verdict_it_would_alone() {
+async fn an_action_held_ahead_of_its_signers_removal_is_out_of_dt() {
     let (e, _dir) = engine(8, true);
     let mut w = history(&e, 2).await;
-    let (next, mut bundle) = w.toggle("key_a", NOW + 50).await.expect("delete key_a");
-    bundle.actions = vec![action_blob(&kp("key_a"), NOW + 100)];
-    w.submit(&e, &bundle).await.expect("the carrying commit");
+    let (next, bundle) = w.toggle("key_a", NOW + 50).await.expect("delete key_a");
+    let action = WireBundle::actions(vec![action_blob(&kp("key_a"), NOW + 100)]);
+    w.submit(&e, &action).await.expect("the action is held");
+    w.submit(&e, &bundle).await.expect("the removing commit");
     w.adopt(next);
     let cold = e
         .load_principal(&w.id, w.genesis.clone())

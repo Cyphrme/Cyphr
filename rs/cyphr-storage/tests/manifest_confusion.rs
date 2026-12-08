@@ -1198,11 +1198,11 @@ async fn rebuild_quarantines_manifest_not_bound_to_its_blobs() {
     let fx = load_golden("mutations", "transaction_sequence_replay");
     // Genuine coz blobs that no manifest owns, so only the binding check
     // (not the index's digest-conflict check) can refuse the manifest.
-    // They are a genesis commit's `key/create` and `principal/create`,
-    // which disclose a genesis (SPEC 5.1), so the binding check derives
-    // the key they bind and refuses the phantom id.
+    // They are a genesis commit's `key/create`, `principal/create` and
+    // closing `commit/create`, which disclose a genesis (SPEC 5.1), so the
+    // binding check derives the key they bind and refuses the phantom id.
     let mut genuine = Vec::new();
-    for b in raw_blobs(&fx["commits"][0]).iter().take(2) {
+    for b in raw_blobs(&fx["commits"][0]).iter().take(3) {
         let bytes = serde_json::to_vec(b).unwrap();
         genuine.push(
             cyphr_storage::blob::BlobStore::put(e.blob_store(), &bytes)
@@ -1212,9 +1212,11 @@ async fn rebuild_quarantines_manifest_not_bound_to_its_blobs() {
     }
     let phantom = fake_pg(0x70);
     let mut foreign = forged(&phantom, 0, 0x71);
-    let mut second = foreign.cozies[0].clone();
-    second.czd = fake_digest(0x72);
-    foreign.cozies.push(second);
+    for czd in [0x72, 0x73] {
+        let mut more = foreign.cozies[0].clone();
+        more.czd = fake_digest(czd);
+        foreign.cozies.push(more);
+    }
     for (coz, hash) in foreign.cozies.iter_mut().zip(&genuine) {
         coz.blob_hash = *hash;
     }
