@@ -36,7 +36,7 @@ mod common;
 
 use common::{
     build_genesis_push_body, build_genesis_push_body_with, genesis_push_id, get_json,
-    golden_principal_id, keyless_server, load_pool, post_json,
+    golden_principal_id, keyless_server, post_json,
 };
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
@@ -150,7 +150,7 @@ struct World {
 }
 
 async fn world() -> World {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (state, dir) = keyless_server();
     let app = build_router(state.clone());
     let victim = golden_principal_id(&pool).await;

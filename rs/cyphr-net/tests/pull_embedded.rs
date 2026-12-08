@@ -25,7 +25,12 @@ use embedded::*;
 /// End-to-end scenario: yes (real chains, a signed front, the pull step).
 #[tokio::test]
 async fn a_commit_signed_by_an_embedded_key_replays() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let b = b_of(&bob, &carol).await;
     let member = b.genesis_pr();
     let (mut a, mut a_line, a_pg) = a_embedding(&alice, &member).await;
@@ -59,7 +64,12 @@ async fn a_commit_signed_by_an_embedded_key_replays() {
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn a_key_the_embedded_principal_removed_is_refused_as_revoked() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let mut b = b_of(&bob, &carol).await;
     let member = b.genesis_pr();
     let (mut a, mut a_line, a_pg) = a_embedding(&alice, &member).await;
@@ -98,7 +108,14 @@ async fn a_key_the_embedded_principal_removed_is_refused_as_revoked() {
 /// End-to-end scenario: yes (two peers serving rival chains of B).
 #[tokio::test]
 async fn a_forked_embedded_principal_refuses_its_signers() {
-    let (alice, bob, carol, dave, eve, frank) = (kp(), kp(), kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave, eve, frank) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let b = b_of(&bob, &carol).await;
     let member = b.genesis_pr();
     let (mut a, mut a_line, a_pg) = a_embedding(&alice, &member).await;
@@ -151,7 +168,12 @@ async fn a_forked_embedded_principal_refuses_its_signers() {
 /// anchor for, never asks, or lets the commit through.
 #[tokio::test]
 async fn a_pg_only_member_with_no_anchor_fails_closed_unrequested() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let b = b_of(&bob, &carol).await;
     let member = b.pg.to_string();
     let (mut a, mut a_line, a_pg) = a_embedding(&alice, &member).await;
@@ -195,7 +217,12 @@ async fn a_pg_only_member_with_no_anchor_fails_closed_unrequested() {
 /// if a resolver adopts a chain by its PG alone.
 #[tokio::test]
 async fn another_openers_chain_under_the_same_pg_is_not_the_member() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let b = b_of(&bob, &carol).await;
     let (_, impostor, impostor_pg) = genesis_over(&carol, &[&bob]).await;
     assert_eq!(impostor_pg, b.pg, "one key set, one PG");
@@ -234,7 +261,14 @@ async fn another_openers_chain_under_the_same_pg_is_not_the_member() {
 /// if B's refusal reaches a key A's own key set accepts.
 #[tokio::test]
 async fn an_own_key_commit_replays_whatever_the_embedded_principal_shows() {
-    let (alice, bob, carol, dave, eve, frank) = (kp(), kp(), kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave, eve, frank) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let b = b_of(&bob, &carol).await;
     let member = b.genesis_pr();
     // `carol` is A's own key too: alice adds it, then it signs for A.
@@ -299,7 +333,12 @@ async fn an_own_key_commit_replays_whatever_the_embedded_principal_shows() {
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn a_peer_that_locates_the_pr_at_another_chain_authorizes_nothing() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let b = b_of(&bob, &carol).await;
     let (_, impostor, impostor_pg) = genesis_over(&carol, &[&bob]).await;
     assert_eq!(impostor_pg, b.pg, "one key set, one PG");
@@ -345,7 +384,12 @@ async fn a_peer_that_locates_the_pr_at_another_chain_authorizes_nothing() {
 /// B. It turns red if the anchor stops refusing a chain that lacks the PR.
 #[tokio::test]
 async fn a_chain_that_never_held_the_pr_is_not_kept_as_the_member() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let b = b_of(&bob, &carol).await;
     let (_, impostor, impostor_pg) = genesis_over(&carol, &[&bob]).await;
     assert_eq!(impostor_pg, b.pg, "one key set, one PG");
@@ -379,16 +423,6 @@ async fn a_chain_that_never_held_the_pr_is_not_kept_as_the_member() {
     );
 }
 
-/// A key pair of `alg` with its thumbprint.
-fn kp_of(alg: coz::Alg) -> Kp {
-    let kp = alg.generate_keypair();
-    let tmb = kp
-        .alg
-        .compute_thumbprint(&kp.pub_bytes)
-        .expect("thumbprint");
-    Kp { kp, tmb }
-}
-
 /// Claim (SPEC 10.3, 10.7): a member that is a PG names no one chain, so
 /// whichever of the PG's digest variants A spells it by, no chain is kept
 /// as that member. B's key set mixes algorithms, so its PG has two
@@ -408,9 +442,9 @@ fn kp_of(alg: coz::Alg) -> Kp {
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn a_pg_member_in_another_variant_keeps_no_chain() {
-    let (alice, dave) = (kp(), kp());
-    let bob = kp_of(coz::Alg::Ed25519);
-    let carol = kp_of(coz::Alg::ES256);
+    let (alice, dave) = (Kp::generate(), Kp::generate());
+    let bob = Kp::generate_alg(coz::Alg::Ed25519);
+    let carol = Kp::generate_alg(coz::Alg::ES256);
     let b = b_of(&bob, &carol).await;
     let (_, impostor, impostor_pg) = genesis_over(&carol, &[&bob]).await;
     assert_eq!(impostor_pg, b.pg, "one key set, one PG");

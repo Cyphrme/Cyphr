@@ -184,7 +184,7 @@ fn login_signed(
     h: Option<&ChannelBinding>,
 ) -> LoginRequest {
     let mut pay = json!({
-        "alg": by.kp.alg.name(),
+        "alg": by.alg.as_str(),
         "now": T0,
         "tmb": by.tmb.to_b64(),
         "typ": format!("{audience}{}", login::REQUEST_TYP_SUFFIX),
@@ -238,10 +238,10 @@ fn forked_peer(
 /// A genesis commit opened by `opener` over `{opener} + others`: its line
 /// and PG.
 async fn genesis_over(opener: &Kp, others: &[&Kp]) -> (Line, cyphr::PrincipalGenesis) {
-    let mut p = cyphr::Principal::implicit(opener.domain_key(T0))
+    let mut p = cyphr::Principal::implicit(opener.key().with_first_seen(T0))
         .await
         .expect("genesis");
-    let others: Vec<_> = others.iter().map(|k| k.domain_key(T0)).collect();
+    let others: Vec<_> = others.iter().map(|k| k.key().with_first_seen(T0)).collect();
     p.commit_genesis(&opener.signer(), &others, T0, "cyphr.me")
         .await
         .expect("genesis commit");
@@ -262,7 +262,7 @@ fn restart_clock() -> i64 {
 fn new_party(pg: &cyphr::PrincipalGenesis, genesis: &Kp, store: MemPins) -> RelyingParty<MemPins> {
     RelyingParty::new(
         pg,
-        Anchor::GenesisKey(genesis.domain_key(T0)),
+        Anchor::GenesisKey(genesis.key().with_first_seen(T0)),
         config(),
         restart_clock,
         store,
@@ -285,7 +285,7 @@ async fn one_commit(g: &Kp, introduce: &Kp, now: i64) -> Line {
 /// the rival peer does not answer).
 #[tokio::test]
 async fn a_proved_fork_survives_a_restart() {
-    let (g, device, rival_key) = (kp(), kp(), kp());
+    let (g, device, rival_key) = (Kp::generate(), Kp::generate(), Kp::generate());
     let pg = g.pg();
     let honest_peer = Mirror::of(one_commit(&g, &device, T0 + 50).await);
     let rival_peer = Mirror::of(one_commit(&g, &rival_key, T0 + 60).await);
@@ -330,7 +330,7 @@ async fn a_proved_fork_survives_a_restart() {
 /// store holds, so the principal signs in on a view that lost the fork.
 #[tokio::test]
 async fn a_failed_fork_write_does_not_forget_the_fork() {
-    let (g, device, rival_key) = (kp(), kp(), kp());
+    let (g, device, rival_key) = (Kp::generate(), Kp::generate(), Kp::generate());
     let pg = g.pg();
     let honest_peer = Mirror::of(one_commit(&g, &device, T0 + 50).await);
     let rival_peer = Mirror::of(one_commit(&g, &rival_key, T0 + 60).await);
@@ -372,7 +372,13 @@ async fn a_failed_fork_write_does_not_forget_the_fork() {
 /// fork flag that no later resolution clears.
 #[tokio::test]
 async fn a_resolved_fork_is_not_raised_again_after_a_restart() {
-    let (g, device, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, k3, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let c1 = (&device, T0 + 50);
     let standing = grown(&g, &[c1, (&k2, T0 + 60)]).await;
@@ -414,7 +420,13 @@ async fn a_resolved_fork_is_not_raised_again_after_a_restart() {
 /// reads the abandoned branch as the principal's and signs the thief in.
 #[tokio::test]
 async fn a_lost_branch_survives_a_restart() {
-    let (g, device, k2, thief, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, thief, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let c1 = (&device, T0 + 50);
     let abandoned = Mirror::of(grown(&g, &[c1, (&thief, T0 + 61)]).await);
@@ -461,13 +473,13 @@ const RIVALS: usize = 17;
 /// Turns red if the overflow state is a process field a restart clears.
 #[tokio::test]
 async fn the_bounded_budget_refusal_survives_a_restart() {
-    let (g, device) = (kp(), kp());
+    let (g, device) = (Kp::generate(), Kp::generate());
     let pg = g.pg();
     let honest_peer = Mirror::of(one_commit(&g, &device, T0 + 50).await);
     let mut rival_peers = Vec::new();
     for i in 0..RIVALS {
         let at = T0 + 60 + i64::try_from(i).expect("small");
-        rival_peers.push(Mirror::of(one_commit(&g, &kp(), at).await));
+        rival_peers.push(Mirror::of(one_commit(&g, &Kp::generate(), at).await));
     }
     RESTART_CLOCK.store(T0 + 100, Ordering::SeqCst);
 
@@ -506,7 +518,7 @@ async fn verdict_of(names: &[&str], a: &Kp, b: &Kp) -> (Trust, Session) {
     RESTART_CLOCK.store(T0 + 100, Ordering::SeqCst);
     let mut rp = RelyingParty::new(
         &pg,
-        Anchor::GenesisKey(a.domain_key(T0)),
+        Anchor::GenesisKey(a.key().with_first_seen(T0)),
         config(),
         restart_clock,
         MemPins::default(),
@@ -539,7 +551,7 @@ async fn verdict_text(names: &[&str], a: &Kp, b: &Kp) -> (String, String) {
 /// Turns red if `Trust` carries neither the peer URLs nor the anchor.
 #[tokio::test]
 async fn the_verdict_names_its_peers_and_anchor() {
-    let (a, b) = (kp(), kp());
+    let (a, b) = (Kp::generate(), Kp::generate());
     let anchor = format!("SHA-512:{}", a.tmb.to_b64());
     let (trust, session) = verdict_of(&["peer-a.example", "peer-b.example"], &a, &b).await;
     for (what, trust) in [("trust", &trust), ("session", &session.trust)] {
@@ -559,7 +571,7 @@ async fn the_verdict_names_its_peers_and_anchor() {
 /// Turns red if the verdict carries no warning for a lone peer.
 #[tokio::test]
 async fn a_single_peer_verdict_carries_a_warning_and_two_peers_do_not() {
-    let (a, b) = (kp(), kp());
+    let (a, b) = (Kp::generate(), Kp::generate());
     let (one, _) = verdict_of(&["peer-a.example"], &a, &b).await;
     assert!(one.warning.is_some(), "one peer warns: {one:?}");
     let (same, _) = verdict_of(&["peer-a.example", "peer-a.example/"], &a, &b).await;
@@ -578,7 +590,7 @@ async fn a_single_peer_verdict_carries_a_warning_and_two_peers_do_not() {
 /// current or up to date.
 #[tokio::test]
 async fn the_verdict_never_claims_currency() {
-    let (a, b) = (kp(), kp());
+    let (a, b) = (Kp::generate(), Kp::generate());
     let (trust, session) = verdict_text(&["peer-a.example", "peer-b.example"], &a, &b).await;
     for text in [trust, session] {
         let lower = text.to_lowercase();

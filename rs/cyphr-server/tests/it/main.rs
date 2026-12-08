@@ -1,0 +1,66 @@
+//! Integration tests for `cyphr-server`, one binary: each file is a module here so the
+//! suite links once instead of once per file.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod action_quota;
+mod admission_tokens;
+mod adversarial_sweep;
+mod alg_table;
+mod attestation_source;
+mod bundle_quota;
+mod commit_order;
+mod data_actions_setting;
+mod data_dir_layout;
+mod death_set;
+mod extension;
+mod fetch_on_read;
+mod foreign_key_listing;
+mod gossip_actions;
+mod gossip_embedded;
+mod gossip_fork_below_held;
+mod gossip_gate;
+mod gossip_pairs;
+mod gossip_resolution;
+mod gossip_revoked_keys;
+mod http_client;
+mod invite_labelled;
+mod key_generate;
+mod listener_timeouts;
+mod noise_deadline;
+mod ops_backup;
+mod ops_death_restore;
+mod ops_fsync;
+mod ops_missing_store;
+mod ops_restore_identity;
+mod ops_staged_key;
+mod ops_verify;
+mod patch_actions;
+mod peer_chain;
+mod principal_id_canonical;
+mod principal_id_edges;
+mod principal_pages;
+mod push;
+mod push_action_cap;
+mod push_blob_hashes_labelled;
+mod push_identity;
+mod push_quota_alias;
+mod push_signature_flip;
+mod query_envelope;
+mod quota_probe_fault;
+mod rate_limits;
+mod refusal_kind;
+mod rotate;
+mod rotation_finalizer;
+mod server_identity_restart;
+mod shutdown;
+mod spent_invite;
+mod startup_warnings;
+mod storage_ceiling;
+mod tip_attest;
+mod tip_by_pr;
+mod token_exact_bytes;
+mod upstream_cleartext;
+mod version_check;
+mod witness_mode;

@@ -49,6 +49,7 @@ use cyphr::commit_root::CommitTrees;
 use cyphr::eml;
 use cyphr_blob_fjall::storage_fjall::FjallStorage;
 use cyphr_storage::blob::BlobStore;
+use test_fixtures::kit::golden_key_json;
 
 fn load_golden(category: &str, name: &str) -> serde_json::Value {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -62,20 +63,6 @@ fn load_golden(category: &str, name: &str) -> serde_json::Value {
     let content =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {path:?}: {e}"));
     serde_json::from_str(&content).unwrap_or_else(|e| panic!("failed to parse {path:?}: {e}"))
-}
-
-fn golden_key_to_domain(gk: &serde_json::Value) -> cyphr::Key {
-    let alg = gk["alg"].as_str().unwrap();
-    let pub_b64 = gk["pub"].as_str().unwrap();
-    let tmb_b64 = gk["tmb"].as_str().unwrap();
-    let pub_bytes = Base64UrlUnpadded::decode_vec(pub_b64).unwrap();
-    let tmb_bytes = Base64UrlUnpadded::decode_vec(tmb_b64).unwrap();
-    cyphr::Key::new(
-        alg.to_string(),
-        coz::Thumbprint::from_bytes(tmb_bytes),
-        pub_bytes,
-    )
-    .expect("key binds its tmb")
 }
 
 fn canonicalize(val: &mut serde_json::Value) {
@@ -122,7 +109,7 @@ async fn apply_golden_commit<S: eml::Storage>(
             && let Some(ks) = keys
             && key_idx < ks.len()
         {
-            new_key = Some(golden_key_to_domain(&ks[key_idx]));
+            new_key = Some(golden_key_json(&ks[key_idx]));
             key_idx += 1;
         }
 
@@ -163,7 +150,7 @@ fn finalize_commit_rejects_mismatched_orphan_leaf() {
         "fixture must have at least 3 commits to exercise this test"
     );
 
-    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
+    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("db");
@@ -233,7 +220,7 @@ fn principal_commit_tree_survives_disk_drop_and_reload() {
         "fixture must have at least 2 commits to exercise this test"
     );
 
-    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
+    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("db");
@@ -347,7 +334,7 @@ fn principal_replay_survives_disk_drop_and_reload() {
         "fixture must have at least 3 commits to exercise this test"
     );
 
-    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
+    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
     let genesis = Genesis::Disclosed(keys);
     let principal_id =
         cyphr_storage::engine::genesis_principal_id(&genesis).expect("genesis-derived id");

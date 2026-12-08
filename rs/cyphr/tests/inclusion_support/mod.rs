@@ -7,52 +7,23 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use coz::digest::Digest;
 use coz::sha2::{Sha256, Sha384, Sha512};
-use cyphr::signer::SoftwareSigner;
 use cyphr::{HashAlg, Key, KeyOpening, Principal, PrincipalState};
 use serde_json::json;
+pub use test_fixtures::kit::Kp;
+use test_fixtures::kit::b64;
 
 pub const T: i64 = 1_700_000_000;
 pub const AUTH: &str = "cyphr.me";
-
-pub struct Kp {
-    pub alg: String,
-    pub pubb: Vec<u8>,
-    pub prv: Vec<u8>,
-    pub tmb: coz::Thumbprint,
-}
-
-pub fn kp(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
 
 /// The `i`th key of a generated principal. The genesis key is ES256
 /// (SHA-256); every third key after it is Ed25519 (SHA-512), so a principal
 /// of two or more keys carries two hash families.
 pub fn kp_for(i: usize) -> Kp {
-    kp(if i % 3 == 1 {
+    Kp::generate_alg(if i % 3 == 1 {
         coz::Alg::Ed25519
     } else {
         coz::Alg::ES256
     })
-}
-
-pub fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-pub fn signer(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
-fn b64(bytes: &[u8]) -> String {
-    Base64UrlUnpadded::encode_string(bytes)
 }
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
@@ -72,7 +43,7 @@ async fn commit(p: &mut Principal, fin: &Kp, cozies: Vec<(Signed, Option<Key>)>,
         scope.verify_and_apply(&pay, &sig, czd, key).expect("apply");
     }
     scope
-        .finalize_with_software(&signer(fin), now, AUTH)
+        .finalize_with_software(&fin.signer(), now, AUTH)
         .await
         .expect("commit");
 }
@@ -103,9 +74,9 @@ fn nonce_id(level: u8, i: usize) -> String {
 
 pub async fn world(spec: Spec) -> World {
     let ks: Vec<Kp> = (0..spec.keys).map(kp_for).collect();
-    let others: Vec<Key> = ks[1..].iter().map(key_of).collect();
-    let mut p = Principal::implicit(key_of(&ks[0])).await.expect("implicit");
-    p.commit_genesis(&signer(&ks[0]), &others, T, AUTH)
+    let others: Vec<Key> = ks[1..].iter().map(Kp::key).collect();
+    let mut p = Principal::implicit(ks[0].key()).await.expect("implicit");
+    p.commit_genesis(&ks[0].signer(), &others, T, AUTH)
         .await
         .expect("genesis commit");
     let by = &ks[0];
@@ -150,7 +121,7 @@ pub async fn world(spec: Spec) -> World {
             .verify_and_apply(&v, &sig, czd, None)
             .expect("ds/create");
         scope
-            .finalize_with_software(&signer(by), now + 1, AUTH)
+            .finalize_with_software(&by.signer(), now + 1, AUTH)
             .await
             .expect("commit");
     }
@@ -163,7 +134,7 @@ pub async fn add_key(p: &mut Principal, by: &Kp, new: &Kp, claimed_first_seen: i
     let pay = json!({"alg": by.alg, "id": b64(new.tmb.as_bytes()), "now": now,
                      "tmb": b64(by.tmb.as_bytes()), "typ": format!("{AUTH}/cyphr/key/create")});
     let coz = sign(by, pay);
-    let key = key_of(new).with_first_seen(claimed_first_seen);
+    let key = new.key().with_first_seen(claimed_first_seen);
     commit(p, by, vec![(coz, Some(key))], now).await;
 }
 

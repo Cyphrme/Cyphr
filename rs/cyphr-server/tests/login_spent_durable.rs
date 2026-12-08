@@ -12,38 +12,30 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{envelope_payload, load_pool, post_json, push_body};
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use common::{envelope_payload, post_json, push_body};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::{Kp, wall_clock};
 
 const AUDIENCE: &str = "cyphr.me";
 
-fn wall_clock() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_secs() as i64
-}
-
 /// A challenge-flow login body signed by `golden`, dated now.
 fn login_body(pool: &test_fixtures::Pool, pg: &str, challenge: &serde_json::Value) -> String {
-    let signer = pool.get("golden").expect("golden in pool");
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("signer prv b64");
-    let pub_key = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub b64");
+    let signer = Kp::of(pool, "golden");
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
     pay.now = Some(wall_clock());
-    pay.tmb = Some(signer.compute_tmb().expect("signer tmb"));
+    pay.tmb = Some(signer.tmb.clone());
     pay.typ = Some(format!("{AUDIENCE}/user/login/request/create"));
     pay.extra.insert("pg".into(), pg.into());
     pay.extra
         .insert("challenge".into(), challenge["pay"]["nonce"].clone());
 
     let pay_bytes = serde_json::to_vec(&pay).expect("pay serializes");
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, &prv, &pub_key).expect("sign login");
+    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
     serde_json::to_string(&cyphr_net::login::LoginRequest {
         coz: coz::CozJson {
             pay: serde_json::to_value(&pay).expect("pay value"),
@@ -84,7 +76,7 @@ async fn push_principal(state: &Arc<AppState>, pool: &test_fixtures::Pool) -> St
         .expect("genesis");
     let blobs = test_fixtures::bundle::genesis_bundle(
         &mut principal,
-        pool.get("golden").expect("golden in pool"),
+        &Kp::of(pool, "golden"),
         &[key("key_a")],
         1_700_000_000,
     )
@@ -116,7 +108,7 @@ fn config() -> (ServerConfig, tempfile::TempDir) {
 #[tokio::test]
 async fn spent_challenge_stays_spent_after_restart() {
     let (config, _dir) = config();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
 
     let first = open(&config);
     let pg = push_principal(&first, &pool).await;
@@ -146,7 +138,7 @@ async fn spent_challenge_stays_spent_after_restart() {
 #[tokio::test]
 async fn fresh_challenge_logs_in_after_restart() {
     let (config, _dir) = config();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
 
     let first = open(&config);
     let pg = push_principal(&first, &pool).await;

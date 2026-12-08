@@ -328,9 +328,14 @@ async fn rebuild_from_scratch_drops_entries_no_manifest_backs() {
         .unwrap();
     let alice =
         genesis_principal_id(&crate::Genesis::Implicit(pool_key_to_domain(golden))).unwrap();
-    let blobs = test_fixtures::bundle::genesis_bundle(&mut principal, golden, &[], 1000)
-        .await
-        .unwrap();
+    let blobs = test_fixtures::bundle::genesis_bundle(
+        &mut principal,
+        &test_fixtures::kit::Kp::of(&pool, "golden"),
+        &[],
+        1000,
+    )
+    .await
+    .unwrap();
     engine
         .submit_commit(&alice, None, &blobs)
         .await

@@ -376,11 +376,11 @@ async fn an_answer_that_rotates_its_key_is_kept_like_one_that_does_not() {
     let j = rig.line(2, 2, NOW + 100).await;
     let x = rig.line(1, 1, NOW + 110).await;
     let y = rig.line(1, 1, NOW + 111).await;
-    let k2 = fresh_kp();
+    let k2 = Kp::generate();
     let mut o3 = rig.states[2].fork().await.expect("fork");
     create_key(&mut o3, &rig.golden, &k2, NOW + 120).await;
     let mut o4 = o3.fork().await.expect("fork");
-    create_key(&mut o4, &k2, &fresh_kp(), NOW + 121).await;
+    create_key(&mut o4, &k2, &Kp::generate(), NOW + 121).await;
 
     let h = rig.fed(2).await;
     for p in [&j[0], &j[1]] {

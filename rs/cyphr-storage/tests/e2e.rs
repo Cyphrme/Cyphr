@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use cyphr::StateDigest;
 use cyphr_storage::{CommitEntry, Genesis, LoadError, export_commits, load_principal_from_commits};
+use test_fixtures::kit::golden_key;
 use test_fixtures::{Generator, GoldenKey, Intent, Pool};
 
 // ============================================================================
@@ -29,33 +30,15 @@ fn e2e_intents_dir() -> PathBuf {
     tests_dir().join("e2e")
 }
 
-#[allow(dead_code)]
-fn load_pool() -> Pool {
-    let path = tests_dir().join("keys").join("pool.toml");
-    Pool::load(&path).expect("failed to load pool.toml")
-}
-
 /// Load e2e intents from a TOML file.
 fn load_e2e_intents(filename: &str) -> Intent {
     let path = e2e_intents_dir().join(filename);
     Intent::load(&path).unwrap_or_else(|e| panic!("failed to load {:?}: {}", path, e))
 }
 
-/// Convert GoldenKey to cyphr::Key.
-fn golden_key_to_domain(gk: &GoldenKey) -> cyphr::Key {
-    use coz::Thumbprint;
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-
-    let pub_bytes = Base64UrlUnpadded::decode_vec(&gk.pub_key).expect("invalid pub base64");
-    let tmb_bytes = Base64UrlUnpadded::decode_vec(&gk.tmb).expect("invalid tmb base64");
-
-    cyphr::Key::new(gk.alg.clone(), Thumbprint::from_bytes(tmb_bytes), pub_bytes)
-        .expect("key binds its tmb")
-}
-
 /// Convert Golden.genesis_keys to Genesis enum.
 fn make_genesis(genesis_keys: &[GoldenKey]) -> Genesis {
-    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
+    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key).collect();
 
     if keys.len() == 1 {
         Genesis::Implicit(keys.into_iter().next().unwrap())
@@ -216,7 +199,7 @@ async fn run_e2e_round_trip(pool: &Pool, test: &test_fixtures::intent::TestInten
 /// Data-driven e2e test: loads intents, generates at runtime, verifies round-trip.
 #[tokio::test]
 async fn e2e_dynamic_round_trip() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let intent = load_e2e_intents("round_trip.toml");
 
     for test in &intent.test {
@@ -372,7 +355,7 @@ async fn run_e2e_error_test(pool: &Pool, test: &test_fixtures::intent::TestInten
 /// Data-driven e2e test: loads error intents and verifies expected errors.
 #[tokio::test]
 async fn e2e_dynamic_error_conditions() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let intent = load_e2e_intents("error_conditions.toml");
 
     for test in &intent.test {
@@ -383,7 +366,7 @@ async fn e2e_dynamic_error_conditions() {
 /// Data-driven e2e test: loads the dynamic feature matrix and executes happy & error paths.
 #[tokio::test]
 async fn e2e_dynamic_features_matrix() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let intent = load_e2e_intents("e2e_features.toml");
     let mut happy_count = 0;
     let mut error_count = 0;
@@ -456,7 +439,7 @@ async fn run_e2e_genesis_test(pool: &Pool, test: &test_fixtures::intent::TestInt
 /// Data-driven e2e test: loads genesis intents and verifies state.
 #[tokio::test]
 async fn e2e_dynamic_genesis_load() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let intent = load_e2e_intents("genesis_load.toml");
 
     for test in &intent.test {
@@ -471,7 +454,7 @@ async fn e2e_dynamic_genesis_load() {
 /// Data-driven e2e test: loads edge case intents and verifies round-trip.
 #[tokio::test]
 async fn e2e_dynamic_edge_cases() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let intent = load_e2e_intents("edge_cases.toml");
 
     for test in &intent.test {
@@ -497,7 +480,7 @@ async fn e2e_multihash_round_trip() {
     use cyphr::state::compute_pr;
     use cyphr::{Component, StateTrees};
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let intent = load_e2e_intents("multihash_coherence.toml");
 
     for test in &intent.test {

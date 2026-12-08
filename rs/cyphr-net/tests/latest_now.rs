@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{Chain, kp};
+use common::{Chain, Kp};
 use cyphr_net::{Anchor, Record, verify_patch_body};
 use proptest::prelude::*;
 
@@ -20,7 +20,7 @@ fn clock() -> i64 {
 /// second commit, with a data action dated `action_now` served in
 /// the second entry (before its transaction); `None` serves no action.
 async fn record_with(action_now: Option<i64>) -> Record {
-    let (g, k1) = (kp(), kp());
+    let (g, k1) = (Kp::generate(), Kp::generate());
     let pg = g.pg();
     let mut chain = Chain::new(&g).await;
     let action = match action_now {
@@ -34,7 +34,7 @@ async fn record_with(action_now: Option<i64>) -> Record {
     let patch = verify_patch_body(&body, &pg, None).expect("the patch verifies");
     Record::from_entries(
         &pg,
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         clock,
         &patch.entries,
         &patch.actions,

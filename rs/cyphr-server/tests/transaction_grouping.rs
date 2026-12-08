@@ -16,7 +16,6 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::StatusCode;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::{Commit, Principal};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, PeerChain, Request};
 use cyphr_server::build_router;
@@ -24,25 +23,18 @@ use cyphr_server::config::ServerConfig;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use test_fixtures::kit::{Kp, b64};
 use tower::ServiceExt;
 
 mod common;
 
-use common::{get_json, keyless_server, load_pool, post_json};
+use common::{get_json, keyless_server, post_json};
 
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
 
 fn typ(kind: &str) -> String {
     format!("{AUTHORITY}/cyphr/{kind}")
-}
-
-fn pool_key(name: &str) -> test_fixtures::PoolKey {
-    load_pool().get(name).expect("pool key").clone()
-}
-
-fn b64(bytes: &[u8]) -> String {
-    Base64UrlUnpadded::encode_string(bytes)
 }
 
 /// One coz of a transaction: `signer` signs `kind` naming `target` by `id`.
@@ -62,33 +54,33 @@ async fn author(p: &mut Principal, txs: &[Vec<Coz<'_>>], closer: &str) -> Result
     for tx in txs {
         let mut verified = Vec::new();
         for coz in tx {
-            let signer = pool_key(coz.signer);
-            let target = pool_key(coz.target);
+            let signer = Kp::pool(coz.signer);
+            let target = Kp::pool(coz.target);
             let pay = serde_json::to_vec(&json!({
                 "alg": signer.alg,
-                "id": target.compute_tmb_b64().expect("tmb"),
+                "id": target.tmb.to_b64(),
                 "now": T,
-                "tmb": signer.compute_tmb_b64().expect("tmb"),
+                "tmb": signer.tmb.to_b64(),
                 "typ": typ(coz.kind),
             }))
             .expect("pay");
-            let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_deref().expect("prv")).unwrap();
-            let pubk = Base64UrlUnpadded::decode_vec(&signer.pub_key).unwrap();
-            let (sig, cad) = coz::sign_json(&pay, &signer.alg, &prv, &pubk).expect("sign");
+            let prv = signer.prv();
+            let pubk = &signer.pubb;
+            let (sig, cad) = coz::sign_json(&pay, &signer.alg, prv, pubk).expect("sign");
             let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
             let introduces = cyphr::parsed_coz::typ::is_key_introducing(&typ(coz.kind));
-            let new_key = introduces.then(|| target.key().expect("key").with_first_seen(T));
+            let new_key = introduces.then(|| target.key().with_first_seen(T));
             verified.push(cyphr::parsed_coz::verify_coz(
                 &pay,
                 &sig,
-                &signer.key().expect("key"),
+                &signer.key(),
                 czd,
                 new_key,
             )?);
         }
         scope.apply_tx(verified)?;
     }
-    let closer = pool_key(closer).software_signer().expect("signer");
+    let closer = Kp::pool(closer).signer();
     scope.finalize_with_software(&closer, T, AUTHORITY).await?;
     Ok(())
 }
@@ -162,11 +154,9 @@ fn sha256(parts: &[&[u8]]) -> Vec<u8> {
 /// adding `key_a`: the state the SPEC 4 example is signed on. Returns it
 /// with the two commits' push bundles.
 async fn two_key_principal() -> (Principal, cyphr::PrincipalGenesis, Vec<Value>) {
-    let golden = pool_key("golden");
-    let mut p = Principal::implicit(golden.key().expect("key"))
-        .await
-        .expect("implicit");
-    p.commit_genesis(&golden.software_signer().unwrap(), &[], T, AUTHORITY)
+    let golden = Kp::pool("golden");
+    let mut p = Principal::implicit(golden.key()).await.expect("implicit");
+    p.commit_genesis(&golden.signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis commit");
     let pg = p.pg().expect("pg").clone();
@@ -310,7 +300,7 @@ async fn grouped_transaction_end_to_end() {
     assert_eq!(served["commit_id"], json!(expected_tr));
 
     // A client following the server replays the grouped commit.
-    let mut chain = PeerChain::pin(&pg, pool_key("golden").key().unwrap()).await;
+    let mut chain = PeerChain::pin(&pg, Kp::pool("golden").key()).await;
     chain
         .follow(&RouterConnector(app.clone()))
         .await
@@ -339,7 +329,7 @@ async fn grouped_transaction_end_to_end() {
     );
 
     // Replay from the store, export, import.
-    let genesis = cyphr_storage::Genesis::Implicit(pool_key("golden").key().unwrap());
+    let genesis = cyphr_storage::Genesis::Implicit(Kp::pool("golden").key());
     let loaded = restarted
         .engine
         .load_principal(&pg, genesis.clone())
@@ -458,7 +448,7 @@ async fn mixed_typ_transaction_is_refused_by_push_and_import() {
     };
     let mut lines: Vec<_> = setup.iter().map(line).collect();
     lines.push(line(&mixed));
-    let genesis = cyphr_storage::Genesis::Implicit(pool_key("golden").key().unwrap());
+    let genesis = cyphr_storage::Genesis::Implicit(Kp::pool("golden").key());
     let imported = cyphr_storage::load_principal_from_commits(genesis, &lines).await;
     assert!(
         matches!(

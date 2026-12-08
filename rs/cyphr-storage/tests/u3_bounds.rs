@@ -302,29 +302,22 @@ impl cyphr::eml::Storage for Reads {
 /// deleted) at the start, so its log holds a closed algorithm.
 async fn detach_reads(n: usize) -> u64 {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    use cyphr::signer::SoftwareSigner;
     use serde_json::json;
+    use test_fixtures::kit::Kp;
 
-    struct Kp(coz::Alg, String, Vec<u8>, Vec<u8>, coz::Thumbprint);
-    let kp = |alg: coz::Alg| {
-        let k = alg.generate_keypair();
-        let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("tmb");
-        Kp(alg, k.alg.name().to_string(), k.prv_bytes, k.pub_bytes, tmb)
-    };
-    let key = |k: &Kp| cyphr::Key::new(k.1.clone(), k.4.clone(), k.3.clone()).expect("key");
     let (owner, paired, spare) = (
-        kp(coz::Alg::Ed25519),
-        kp(coz::Alg::ES256),
-        kp(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::Ed25519),
     );
     let b64 = |t: &coz::Thumbprint| Base64UrlUnpadded::encode_string(t.as_bytes());
 
     let storage = Reads::default();
     let reads = storage.reads.clone();
-    let mut p = cyphr::Principal::open(key(&owner), storage)
+    let mut p = cyphr::Principal::open(owner.key(), storage)
         .await
         .expect("open");
-    let signer = SoftwareSigner::new(&owner.1, &owner.2, &owner.3, &owner.4);
+    let signer = owner.signer();
     p.commit_genesis(&signer, &[], 1_700_000_000, "cyphr.me")
         .await
         .expect("genesis");
@@ -340,22 +333,21 @@ async fn detach_reads(n: usize) -> u64 {
         .collect();
     for (i, (typ, id)) in steps.into_iter().enumerate() {
         let now = 1_700_000_010 + 10 * i as i64;
-        let mut pay = json!({"alg": owner.1, "id": b64(&id.4), "now": now, "tmb": b64(&owner.4),
+        let mut pay = json!({"alg": owner.alg, "id": b64(&id.tmb), "now": now, "tmb": b64(&owner.tmb),
                              "typ": format!("cyphr.me/cyphr/key/{typ}")});
         pay.as_object_mut().expect("object").sort_keys();
         let v = serde_json::to_vec(&pay).expect("pay");
-        let (sig, cad) = coz::sign_json(&v, &owner.1, &owner.2, &owner.3).expect("sign");
-        let czd = coz::czd_for_alg(&cad, &sig, &owner.1).expect("czd");
+        let (sig, cad) = coz::sign_json(&v, &owner.alg, &owner.prv, &owner.pubb).expect("sign");
+        let czd = coz::czd_for_alg(&cad, &sig, &owner.alg).expect("czd");
         let mut scope = p.begin_commit();
         scope
-            .verify_and_apply(&v, &sig, czd, (typ == "create").then(|| key(id)))
+            .verify_and_apply(&v, &sig, czd, (typ == "create").then(|| id.key()))
             .expect("apply");
         scope
             .finalize_with_software(&signer, now + 1, "cyphr.me")
             .await
             .expect("commit");
     }
-    let _ = (&owner.0, &spare.0);
     let before = reads.load(std::sync::atomic::Ordering::Relaxed);
     let _detached = p.detach().await.expect("detach");
     reads.load(std::sync::atomic::Ordering::Relaxed) - before

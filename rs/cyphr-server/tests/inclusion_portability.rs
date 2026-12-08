@@ -24,12 +24,13 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::state::TaggedDigest;
 use cyphr::{Key, KeyOpening, MultihashDigest, PrincipalRoot, verify_key_inclusion};
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 mod common;
 
 use common::{
     attestor_server, build_genesis_push_body, genesis_pushed_principal, get_json,
-    golden_principal_id, load_pool, post_json,
+    golden_principal_id, post_json,
 };
 
 const NOW: i64 = 1_700_100_000;
@@ -47,7 +48,7 @@ struct Fixture {
 async fn fixture() -> Fixture {
     let (state, identity, _dir) = attestor_server().await;
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
 
     let (status, body) = post_json(
@@ -60,7 +61,7 @@ async fn fixture() -> Fixture {
 
     // Prover: the owner discloses an opening of one of its keys.
     let mut owner = genesis_pushed_principal(&pool, "golden", "key_a", NOW).await;
-    let key = pool.get("key_a").expect("key_a").key().expect("key");
+    let key = Kp::of(&pool, "key_a").key();
     let key_pr = owner.pr().0.algorithms().next().expect("a family");
     let opening = owner.key_opening(key.tmb(), key_pr).await.expect("opening");
 
@@ -74,7 +75,7 @@ async fn fixture() -> Fixture {
     let coz = &tip["statement"]["coz"];
     Fixture {
         key,
-        stranger: pool.get("alice").expect("alice").key().expect("key"),
+        stranger: Kp::of(&pool, "alice").key(),
         opening,
         tip_pay: coz["pay"].clone(),
         tip_sig: Base64UrlUnpadded::decode_vec(coz["sig"].as_str().expect("sig")).expect("sig b64"),

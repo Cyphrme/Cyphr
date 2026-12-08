@@ -11,7 +11,6 @@
 //! rule applied to what the engine ended up holding, whatever the order,
 //! and a rebuild from the blobs must answer as the live engine does.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
 use cyphr_storage::Genesis;
@@ -19,42 +18,11 @@ use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::{Consensus, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
 use proptest::prelude::*;
+use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_400_000;
 
 type Engine = StorageEngine<MemoryBlobStore, MemoryIndexer>;
-
-struct Kp {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp(name: &str) -> Kp {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    let pool = test_fixtures::Pool::load(&path).expect("pool.toml");
-    let pk = pool.get(name).expect("pool key");
-    Kp {
-        alg: pk.alg.clone(),
-        prv: pk
-            .prv
-            .as_ref()
-            .map(|p| Base64UrlUnpadded::decode_vec(p).expect("prv b64"))
-            .unwrap_or_default(),
-        pubb: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn signer_of(k: &Kp) -> cyphr::signer::SoftwareSigner {
-    cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
 
 /// `signer` creates `new` at `now` and finalizes the commit itself.
 async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i64) {
@@ -67,10 +35,10 @@ async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i64) {
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_of(new)))
+        .verify_and_apply(&pay, &sig, czd, Some(new.key()))
         .expect("apply");
     scope
-        .finalize_with_software(&signer_of(signer), now, "cyphr.me")
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -93,13 +61,13 @@ struct World {
 }
 
 async fn world(parents: &[usize], signers: &[usize]) -> World {
-    let keys: Vec<Kp> = SIGNERS.iter().map(|n| kp(n)).collect();
-    let genesis = Genesis::Disclosed(keys.iter().map(key_of).collect());
-    let mut p = cyphr::Principal::implicit(key_of(&keys[0]))
+    let keys: Vec<Kp> = SIGNERS.iter().map(|n| Kp::pool(n)).collect();
+    let genesis = Genesis::Disclosed(keys.iter().map(Kp::key).collect());
+    let mut p = cyphr::Principal::implicit(keys[0].key())
         .await
         .expect("genesis");
-    let others: Vec<cyphr::Key> = keys[1..].iter().map(key_of).collect();
-    p.commit_genesis(&signer_of(&keys[0]), &others, NOW, "cyphr.me")
+    let others: Vec<cyphr::Key> = keys[1..].iter().map(Kp::key).collect();
+    p.commit_genesis(&keys[0].signer(), &others, NOW, "cyphr.me")
         .await
         .expect("genesis commit");
     let mut nodes = vec![p];
@@ -111,7 +79,7 @@ async fn world(parents: &[usize], signers: &[usize]) -> World {
         create_key(
             &mut p,
             &keys[signers[i]],
-            &kp(CREATED[at]),
+            &Kp::pool(CREATED[at]),
             NOW + 10 + i as i64,
         )
         .await;
@@ -336,15 +304,15 @@ async fn one_extension_resolves_and_the_abandoned_branch_reopens_it() {
 /// A genesis commit of the shared keys, signed by `first` (the others
 /// follow in key order), at `now`.
 async fn genesis_commit(first: usize, now: i64) -> cyphr::Principal {
-    let keys: Vec<Kp> = SIGNERS.iter().map(|n| kp(n)).collect();
-    let mut p = cyphr::Principal::implicit(key_of(&keys[first]))
+    let keys: Vec<Kp> = SIGNERS.iter().map(|n| Kp::pool(n)).collect();
+    let mut p = cyphr::Principal::implicit(keys[first].key())
         .await
         .expect("genesis");
     let others: Vec<cyphr::Key> = (0..keys.len())
         .filter(|&i| i != first)
-        .map(|i| key_of(&keys[i]))
+        .map(|i| keys[i].key())
         .collect();
-    p.commit_genesis(&signer_of(&keys[first]), &others, now, "cyphr.me")
+    p.commit_genesis(&keys[first].signer(), &others, now, "cyphr.me")
         .await
         .expect("genesis commit");
     p
@@ -399,17 +367,17 @@ async fn distinct_genesis_commits_have_distinct_principal_roots() {
 async fn two_genesis_commits_are_a_contest_like_any_other() {
     let a = genesis_commit(0, NOW).await;
     let b = genesis_commit(0, NOW + 7).await;
-    let keys: Vec<Kp> = SIGNERS.iter().map(|n| kp(n)).collect();
+    let keys: Vec<Kp> = SIGNERS.iter().map(|n| Kp::pool(n)).collect();
     let mut a1 = a.fork().await.expect("fork");
-    create_key(&mut a1, &keys[0], &kp(CREATED[0]), NOW + 20).await;
+    create_key(&mut a1, &keys[0], &Kp::pool(CREATED[0]), NOW + 20).await;
     let mut b1 = b.fork().await.expect("fork");
-    create_key(&mut b1, &keys[0], &kp(CREATED[1]), NOW + 21).await;
+    create_key(&mut b1, &keys[0], &Kp::pool(CREATED[1]), NOW + 21).await;
     let mut b2 = b1.fork().await.expect("fork");
-    create_key(&mut b2, &keys[0], &kp(CREATED[2]), NOW + 22).await;
+    create_key(&mut b2, &keys[0], &Kp::pool(CREATED[2]), NOW + 22).await;
 
     let bundle = |p: &cyphr::Principal| WireBundle::of_commit(p.commits().last().expect("commit"));
     let id = test_fixtures::bundle::genesis_id(&bundle(&a)).expect("genesis id");
-    let genesis = Genesis::Disclosed(keys.iter().map(key_of).collect());
+    let genesis = Genesis::Disclosed(keys.iter().map(Kp::key).collect());
     let e = engine();
     let push = |p: &cyphr::Principal| {
         let (e, id, genesis, b) = (&e, id.clone(), genesis.clone(), bundle(p));

@@ -63,7 +63,13 @@ const JUNK: usize = 256;
 /// fork stands as `Forked`.
 #[tokio::test]
 async fn a_rival_only_proof_does_not_mask_the_genesis_proof_on_one_root() {
-    let (g, device, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, k3, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let f = fork(&g, &device, &k2, &k3, &k4).await;
     set_clock(T0 + 100);
@@ -106,7 +112,13 @@ async fn a_rival_only_proof_does_not_mask_the_genesis_proof_on_one_root() {
 /// as standing (`Forked`).
 #[tokio::test]
 async fn both_signers_proofs_on_one_root_survive_a_restart() {
-    let (g, device, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, k3, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let f = fork(&g, &device, &k2, &k3, &k4).await;
     set_clock(T0 + 100);
@@ -145,7 +157,14 @@ async fn both_signers_proofs_on_one_root_survive_a_restart() {
 /// deciding proof is cut and the fork stands as `Forked`.
 #[tokio::test]
 async fn junk_in_one_answer_does_not_cut_the_deciding_proof() {
-    let (g, device, k2, k3, k4, noise) = (kp(), kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, k3, k4, noise) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let f = fork(&g, &device, &k2, &k3, &k4).await;
     set_clock(T0 + 100);
@@ -174,7 +193,14 @@ async fn junk_in_one_answer_does_not_cut_the_deciding_proof() {
 /// `Forked`.
 #[tokio::test]
 async fn junk_in_earlier_refreshes_does_not_crowd_out_the_deciding_proof() {
-    let (g, device, k2, k3, k4, noise) = (kp(), kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, k3, k4, noise) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let f = fork(&g, &device, &k2, &k3, &k4).await;
     set_clock(T0 + 100);
@@ -208,7 +234,13 @@ async fn junk_in_earlier_refreshes_does_not_crowd_out_the_deciding_proof() {
 /// and is never cleared.
 #[tokio::test]
 async fn a_bad_signature_on_a_kept_branch_does_not_refuse_for_good() {
-    let (g, device, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, k3, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let f = fork(&g, &device, &k2, &k3, &k4).await;
     set_clock(T0 + 100);

@@ -13,36 +13,37 @@ use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
 use cyphr_net::HttpConnector;
 use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::Kp;
 
 mod common;
 
-use common::{attestor_server, get_json, load_pool, post_json};
+use common::{attestor_server, get_json, post_json};
 
 const T: i64 = 1_700_700_000;
 
 /// `golden` signs `fields` plus its own `alg` and `tmb`: (pay, sig, czd).
 fn golden_signs(fields: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-    let pool = load_pool();
-    let g = pool.get("golden").expect("golden");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
     let mut fields = fields;
     fields["alg"] = g.alg.clone().into();
-    fields["tmb"] = g.compute_tmb_b64().expect("tmb").into();
+    fields["tmb"] = g.tmb.to_b64().into();
     if let Some(obj) = fields.as_object_mut() {
         obj.sort_keys();
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(g.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub b64");
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
+    let prv = g.prv();
+    let pubb = &g.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     (pay, sig, czd)
 }
 
 /// `golden` creates the pool key `name` over `p` at `now`; the commit's bundle.
 async fn key_commit(p: &mut cyphr::Principal, name: &str, now: i64) -> WireBundle {
-    let pool = load_pool();
-    let g = pool.get("golden").expect("golden");
-    let key = pool.get(name).expect("pool key").key().expect("key");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
+    let key = Kp::of(&pool, name).key();
     let (pay, sig, czd) = golden_signs(serde_json::json!({
         "id": key.tmb().to_b64(), "now": now, "typ": "cyphr.me/cyphr/key/create"
     }));
@@ -51,7 +52,7 @@ async fn key_commit(p: &mut cyphr::Principal, name: &str, now: i64) -> WireBundl
         .verify_and_apply(&pay, &sig, czd, Some(key))
         .expect("applies");
     scope
-        .finalize_with_software(&g.software_signer().expect("signer"), now, "cyphr.me")
+        .finalize_with_software(&g.signer(), now, "cyphr.me")
         .await
         .expect("finalizes");
     WireBundle::of_commit(p.commits().last().expect("a commit"))
@@ -126,12 +127,10 @@ struct Fork {
 }
 
 async fn fork() -> Fork {
-    let pool = load_pool();
-    let g = pool.get("golden").expect("golden");
-    let mut chain = cyphr::Principal::implicit(g.key().expect("golden"))
-        .await
-        .expect("implicit");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut chain, g, &[], T)
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
+    let mut chain = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut chain, &g, &[], T)
         .await
         .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");
@@ -267,16 +266,16 @@ async fn a_gossiping_peer_in_error_reaches_active_on_the_asserted_tip() {
 
 /// `name`'s PoP asserting the tip `tip`, as `/resync` takes it.
 fn pop_by(name: &str, tip: &cyphr::Principal, now: i64) -> serde_json::Value {
-    let pool = load_pool();
-    let k = pool.get(name).expect("pool key");
+    let pool = test_fixtures::Pool::load_default();
+    let k = Kp::of(&pool, name);
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": k.alg, "id": tip.pr_tagged().expect("pr"), "now": now,
-        "tmb": k.compute_tmb_b64().expect("tmb"), "typ": "cyphr.me/cyphr/resync/create",
+        "tmb": k.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create",
     }))
     .expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(k.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&k.pub_key).expect("pub b64");
-    let (sig, _) = coz::sign_json(&pay, &k.alg, &prv, &pubb).expect("sign");
+    let prv = k.prv();
+    let pubb = &k.pubb;
+    let (sig, _) = coz::sign_json(&pay, &k.alg, prv, pubb).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),

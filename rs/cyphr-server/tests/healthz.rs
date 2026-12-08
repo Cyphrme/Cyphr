@@ -24,7 +24,7 @@ use tower::ServiceExt;
 
 mod common;
 
-use common::{build_genesis_push_body, golden_principal_id, keyless_server, load_pool, post_json};
+use common::{build_genesis_push_body, golden_principal_id, keyless_server, post_json};
 
 async fn get_raw(app: &Router, uri: &str) -> (StatusCode, HeaderMap, String) {
     let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
@@ -48,7 +48,7 @@ async fn healthz_answers_200_on_a_healthy_peer_that_holds_data() {
     let (state, _dir) = keyless_server();
     let app = build_app_router(state).expect("router");
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
     let (push, _) = post_json(
         app.clone(),

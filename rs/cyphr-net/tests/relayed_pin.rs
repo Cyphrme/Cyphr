@@ -10,7 +10,7 @@ mod common;
 #[path = "common/gossip.rs"]
 mod gossip;
 
-use common::{Chain, GenesisMirror, kp};
+use common::{Chain, GenesisMirror, Kp};
 use cyphr_net::gossip::{PeerAddr, PinnedPeer, pin};
 use cyphr_net::{Anchor, PeerStanding, Record, pull};
 use gossip::{MemPins, Rig, Signed, rig_clock};
@@ -34,7 +34,7 @@ fn failed(report: &cyphr_net::PullReport, url: &str) -> Option<String> {
 /// the relay contributes a head.
 #[tokio::test]
 async fn a_second_url_for_a_principal_in_the_pull_fails() {
-    let g = kp();
+    let g = Kp::generate();
     let chain = Chain::new(&g).await;
     let inner = GenesisMirror::of(&chain);
     let honest = Rig::new("https://honest.example", &inner).await;
@@ -54,8 +54,8 @@ async fn a_second_url_for_a_principal_in_the_pull_fails() {
     };
     let honest_first = ["https://honest.example", "https://relay.example"];
     for [kept, dropped] in [honest_first, [honest_first[1], honest_first[0]]] {
-        let mut record =
-            Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
+        let mut record = Record::new(&g.pg(), Anchor::GenesisKey(g.key().with_first_seen(T0)))
+            .with_clock(rig_clock);
         let mut peers = vec![honest.as_peer(), via_relay()];
         if kept != honest_first[0] {
             peers.reverse();
@@ -82,7 +82,7 @@ async fn a_second_url_for_a_principal_in_the_pull_fails() {
 /// Turns red if two peers with one principal both stand.
 #[tokio::test]
 async fn the_peers_that_stand_have_distinct_principals() {
-    let g = kp();
+    let g = Kp::generate();
     let chain = Chain::new(&g).await;
     let inner = GenesisMirror::of(&chain);
     let pins = MemPins::default();
@@ -98,7 +98,7 @@ async fn the_peers_that_stand_have_distinct_principals() {
     .expect("pins");
 
     let mut record =
-        Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
+        Record::new(&g.pg(), Anchor::GenesisKey(g.key().with_first_seen(T0))).with_clock(rig_clock);
     let report = pull(
         &mut record,
         &[

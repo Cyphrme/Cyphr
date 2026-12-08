@@ -14,7 +14,7 @@ mod gossip;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use common::{Chain, GenesisMirror, Kp, kp, naked_revoke, sign_as};
+use common::{Chain, GenesisMirror, Kp, naked_revoke, sign_as};
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer};
 use cyphr_net::{Anchor, Refusal, RelyingParty, RpConfig};
 use gossip::{MemPins, Rig};
@@ -48,7 +48,7 @@ fn config() -> RpConfig {
 /// The challenge-flow login by `by`, dated `now`.
 fn login_at(by: &Kp, challenge: &coz::CozJson, now: i64) -> LoginRequest {
     let pay = json!({
-        "alg": by.kp.alg.name(),
+        "alg": by.alg.as_str(),
         "now": now,
         "tmb": by.tmb.to_b64(),
         "typ": format!("{AUDIENCE}{}", login::REQUEST_TYP_SUFFIX),
@@ -72,14 +72,14 @@ fn login_at(by: &Kp, challenge: &coz::CozJson, now: i64) -> LoginRequest {
 /// revoke is not what ends the key's logins.
 #[tokio::test]
 async fn once_a_revoke_is_held_every_login_by_the_key_is_refused() {
-    let g = kp();
+    let g = Kp::generate();
     let chain = Chain::new(&g).await;
     let mut mirror = GenesisMirror::of(&chain);
 
     CLOCK.store(CUTOFF, Ordering::SeqCst);
     let mut rp = RelyingParty::new(
         &g.pg(),
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         clock,
         MemPins::default(),

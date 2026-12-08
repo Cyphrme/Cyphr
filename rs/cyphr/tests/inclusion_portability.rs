@@ -58,7 +58,7 @@ fn assert_refused(what: &str, key: &cyphr::Key, pr: &PrincipalRoot, op: &cyphr::
 #[tokio::test]
 async fn key_inclusion_bridge_rejects_spliced_hops_that_individually_verify() {
     let (mut a, mut b) = (world(ROLES).await, world(ROLES).await);
-    let (key_a, key_b) = (key_of(&a.ks[1]), key_of(&b.ks[1]));
+    let (key_a, key_b) = (a.ks[1].key(), b.ks[1].key());
     let alg = HashAlg::Sha256;
     let (oa, ob) = (
         a.p.key_opening(&a.ks[1].tmb, alg).await,
@@ -99,7 +99,7 @@ async fn key_inclusion_bridge_rejects_spliced_hops_that_individually_verify() {
 async fn key_inclusion_rejects_forged_leaf_at_real_position() {
     let mut w = world(PLAIN).await;
     let alg = HashAlg::Sha256;
-    let (real, other, stranger) = (key_of(&w.ks[1]), key_of(&w.ks[2]), key_of(&kp_for(9)));
+    let (real, other, stranger) = (w.ks[1].key(), w.ks[2].key(), kp_for(9).key());
     let honest = w.p.key_opening(real.tmb(), alg).await.expect("opening");
     assert_eq!(verify_key_inclusion(&real, w.p.pr(), &honest), Ok(()));
     let at = honest.kt[0]
@@ -134,7 +134,7 @@ async fn stripped_variant_never_verifies() {
     let mut two = world(Spec { keys: 2, ..PLAIN }).await;
     let one = world(Spec { keys: 1, ..PLAIN }).await;
     let (sha256, sha512) = (HashAlg::Sha256, HashAlg::Sha512);
-    let key = key_of(&two.ks[1]);
+    let key = two.ks[1].key();
     let o512 = two
         .p
         .key_opening(key.tmb(), sha512)
@@ -194,7 +194,7 @@ async fn stripped_variant_never_verifies() {
 async fn key_inclusion_rejects_thumbprint_of_inactive_key() {
     let mut w = world(Spec { keys: 3, ..PLAIN }).await;
     let (gone, revoked) = (2, 1);
-    let (key_gone, key_revoked) = (key_of(&w.ks[gone]), key_of(&w.ks[revoked]));
+    let (key_gone, key_revoked) = (w.ks[gone].key(), w.ks[revoked].key());
     let before = w.p.pr().clone();
     let held = openings(&mut w.p, key_gone.tmb()).await;
     for op in &held {
@@ -247,7 +247,7 @@ async fn key_inclusion_rejects_thumbprint_of_inactive_key() {
 #[tokio::test]
 async fn two_step_verification_rejects_wrong_index() {
     let mut w = world(ROLES).await;
-    let key = key_of(&w.ks[1]);
+    let key = w.ks[1].key();
     for op in openings(&mut w.p, key.tmb()).await {
         assert_eq!(verify_key_inclusion(&key, w.p.pr(), &op), Ok(()));
         type Pick = fn(&mut cyphr::KeyOpening) -> &mut List;
@@ -286,7 +286,7 @@ async fn two_step_verification_rejects_wrong_index() {
 #[tokio::test]
 async fn key_inclusion_verifies_through_genesis_promotion_chain() {
     let k = kp_for(0);
-    let mut p = Principal::implicit(key_of(&k)).await.expect("implicit");
+    let mut p = Principal::implicit(k.key()).await.expect("implicit");
     let alg = HashAlg::Sha256;
     let tmb = k.tmb.as_bytes().to_vec();
     for root in [
@@ -308,7 +308,7 @@ async fn key_inclusion_verifies_through_genesis_promotion_chain() {
         (std::slice::from_ref(&one), &one, &one, &one),
         "every list holds the one digest"
     );
-    assert_eq!(verify_key_inclusion(&key_of(&k), p.pr(), &op), Ok(()));
+    assert_eq!(verify_key_inclusion(&k.key(), p.pr(), &op), Ok(()));
 }
 
 /// Property: a certificate carries, for each family of the pinned Principal

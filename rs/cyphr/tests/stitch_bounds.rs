@@ -8,40 +8,14 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::proof::{Anchor, Certificate, Claim, verify};
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Key, Principal};
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
 /// More than any count the first implementation capped.
 const MANY: usize = 257;
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn signer(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
 
 fn tmb(k: &Kp) -> String {
     Base64UrlUnpadded::encode_string(k.tmb.as_bytes())
@@ -87,9 +61,12 @@ enum Shape {
 /// data-free commits by the new key to leave a tip: the PR carries
 /// `MANY` nonce cells from the first commit on.
 async fn chain(shape: Shape, label: &str) -> Principal {
-    let (a, b) = (kp(coz::Alg::Ed25519), kp(coz::Alg::ES256));
-    let mut p = Principal::implicit(key_of(&a)).await.expect("open");
-    p.commit_genesis(&signer(&a), &[], T, AUTHORITY)
+    let (a, b) = (
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+    );
+    let mut p = Principal::implicit(a.key()).await.expect("open");
+    p.commit_genesis(&a.signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis");
     let now = T + 10;
@@ -105,11 +82,11 @@ async fn chain(shape: Shape, label: &str) -> Principal {
             }
         },
     }
-    let replace = verified(&scope, &a, "key/replace", tmb(&b), now, Some(key_of(&b)));
+    let replace = verified(&scope, &a, "key/replace", tmb(&b), now, Some(b.key()));
     scope.apply(replace).expect("replace");
     // The replace retires `a`, so the key it introduced closes the commit.
     scope
-        .finalize_with_software(&signer(&b), now + 1, AUTHORITY)
+        .finalize_with_software(&b.signer(), now + 1, AUTHORITY)
         .await
         .expect("commit");
     for k in 0..2 {
@@ -118,7 +95,7 @@ async fn chain(shape: Shape, label: &str) -> Principal {
         let n = verified(&scope, &b, "nonce/create", id, now + 20 + k as i64, None);
         scope.apply(n).expect("a nonce");
         scope
-            .finalize_with_software(&signer(&b), now + 21 + k as i64, AUTHORITY)
+            .finalize_with_software(&b.signer(), now + 21 + k as i64, AUTHORITY)
             .await
             .expect("commit");
     }
@@ -157,7 +134,7 @@ async fn proves_and_verifies(shape: Shape, label: &str) {
     }
     // And an extension across the same commit, from the genesis alone.
     let holder = {
-        let a = kp(coz::Alg::Ed25519);
+        let a = Kp::generate_alg(coz::Alg::Ed25519);
         let _ = a;
         p.fork().await.expect("fork")
     };
@@ -218,13 +195,13 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
     let v = serde_json::to_vec(&pay).expect("pay");
     let (sig, cad) = coz::sign_json(&v, &by.alg, &by.prv, &by.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
-    let side = (typ != "delete").then(|| key_of(id));
+    let side = (typ != "delete").then(|| id.key());
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&v, &sig, czd, side).expect("apply");
     // A replace retires its signer, so the key it introduced closes the commit.
     let closer = if typ == "replace" { id } else { by };
     scope
-        .finalize_with_software(&signer(closer), now + 1, AUTHORITY)
+        .finalize_with_software(&closer.signer(), now + 1, AUTHORITY)
         .await
         .expect("commit");
 }
@@ -234,12 +211,12 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
 /// them (the Principal Tree stays the same size, and the epoch's family
 /// closes only at the change: the spare is out by then).
 async fn epochs(n: usize, k: usize) -> Principal {
-    let mut era = vec![kp(EPOCHS[0])];
-    let mut p = Principal::implicit(key_of(&era[0])).await.expect("open");
-    p.commit_genesis(&signer(&era[0]), &[], T, AUTHORITY)
+    let mut era = vec![Kp::generate_alg(EPOCHS[0])];
+    let mut p = Principal::implicit(era[0].key()).await.expect("open");
+    p.commit_genesis(&era[0].signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis");
-    let mut spare = kp(EPOCHS[0]);
+    let mut spare = Kp::generate_alg(EPOCHS[0]);
     let mut spare_in = false;
     let mut changes = 0;
     for i in 1..n {
@@ -247,10 +224,10 @@ async fn epochs(n: usize, k: usize) -> Principal {
         let now = T + 10 * i as i64;
         let by = era.last().expect("an era");
         if due && !spare_in {
-            let next = kp(EPOCHS[changes + 1]);
+            let next = Kp::generate_alg(EPOCHS[changes + 1]);
             commit_key(&mut p, by, "replace", &next, now).await;
             era.push(next);
-            spare = kp(EPOCHS[changes + 1]);
+            spare = Kp::generate_alg(EPOCHS[changes + 1]);
             changes += 1;
         } else {
             let typ = if spare_in { "delete" } else { "create" };

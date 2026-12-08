@@ -121,7 +121,7 @@ struct HttpResponse {
 /// the PG that genesis derives, SPEC 5.1). Distinct genesis keys are distinct
 /// new-principal residency facts; `now` does not distinguish principals.
 async fn genesis_body(genesis_name: &str, now: i64) -> String {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id = common::genesis_push_id(&pool, genesis_name, "key_a").await;
     common::build_genesis_push_body_with(&pool, genesis_name, "key_a", &principal_id, now).await
 }

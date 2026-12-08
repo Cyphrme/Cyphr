@@ -12,38 +12,8 @@
 //! - `commit_scope_records_to_own_principal_*` (green guard): the fix must not detach a commit
 //!   scope from the principal it was opened on.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::{Error, Key, Principal};
-use test_fixtures::Pool;
-
-struct Signer {
-    alg: String,
-    prv: Vec<u8>,
-    pub_key: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn signer(name: &str) -> Signer {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    let pool = Pool::load(&path).expect("pool.toml loads");
-    let pk = pool
-        .get(name)
-        .unwrap_or_else(|| panic!("pool key {name} missing"));
-    Signer {
-        alg: pk.alg.clone(),
-        prv: Base64UrlUnpadded::decode_vec(pk.prv.as_ref().expect("pool key has prv"))
-            .expect("prv base64"),
-        pub_key: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub base64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn domain_key(s: &Signer) -> Key {
-    Key::new(s.alg.clone(), s.tmb.clone(), s.pub_key.clone())
-        .expect("key binds its tmb")
-        .with_first_seen(1_700_000_000)
-}
+use test_fixtures::kit::{Kp, block_on};
 
 /// `p` with its genesis committed (SPEC 5.1: a commit chain begins with the
 /// genesis key's `key/create` of itself, the `principal/create` and the
@@ -51,28 +21,22 @@ fn domain_key(s: &Signer) -> Key {
 /// each of `others` after itself.
 async fn genesis_of<S: cyphr::eml::Storage>(
     mut p: Principal<S>,
-    k: &Signer,
+    k: &Kp,
     others: &[Key],
 ) -> Principal<S> {
-    p.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pub_key, &k.tmb),
-        others,
-        1,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    p.commit_genesis(&k.signer(), others, 1, "cyphr.me")
+        .await
+        .expect("genesis commit");
     p
 }
 
 type Wire = Vec<(Vec<u8>, Vec<u8>, coz::Czd)>;
 
-fn delete_pay(signer: &Signer, target: &Signer, now: i64) -> (Vec<u8>, Vec<u8>, coz::Czd) {
+fn delete_pay(signer: &Kp, target: &Kp, now: i64) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let pay = serde_json::json!({"alg": signer.alg, "tmb": signer.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/delete", "id": target.tmb.to_b64(), "now": now});
     let bytes = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) =
-        coz::sign_json(&bytes, &signer.alg, &signer.prv, &signer.pub_key).expect("sign");
+    let (sig, cad) = coz::sign_json(&bytes, &signer.alg, &signer.prv, &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     (bytes, sig, czd)
 }
@@ -81,24 +45,15 @@ fn delete_pay(signer: &Signer, target: &Signer, now: i64) -> (Vec<u8>, Vec<u8>, 
 /// as a peer would receive them, or the finalize error.
 async fn delete_commit<S: eml::Storage>(
     p: &mut Principal<S>,
-    signer: &Signer,
-    target: &Signer,
+    signer: &Kp,
+    target: &Kp,
     now: i64,
 ) -> Result<Wire, Error> {
     let (b, s, c) = delete_pay(signer, target, now);
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&b, &s, c, None)?;
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(
-                &signer.alg,
-                &signer.prv,
-                &signer.pub_key,
-                &signer.tmb,
-            ),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await?;
     Ok(p.commits()
         .last()
@@ -129,12 +84,12 @@ async fn replay(p: &mut Principal, wire: &Wire) -> Result<String, Error> {
 // ancestor plus the commit's cozies, or one that accepts the second branch on top of the first.
 #[tokio::test]
 async fn fork_branches_verify_from_fresh_ancestors() {
-    let (g, a) = (signer("golden"), signer("key_a"));
+    let (g, a) = (Kp::pool("golden"), Kp::pool("key_a"));
     let fresh = async || {
         genesis_of(
-            Principal::implicit(domain_key(&g)).await.expect("ancestor"),
+            Principal::implicit(g.key()).await.expect("ancestor"),
             &g,
-            &[domain_key(&a)],
+            &[a.key()],
         )
         .await
     };
@@ -208,11 +163,11 @@ mod clone_independence {
             take in 1usize..=3,
         ) {
             block_on(async move {
-            let golden = signer("golden");
-            let key_a = signer("key_a");
-            let targets: Vec<Signer> = order[..take].iter().map(|n| signer(n)).collect();
-            let mut keys = vec![domain_key(&golden), domain_key(&key_a)];
-            keys.extend(["alice", "bob"].iter().map(|n| domain_key(&signer(n))));
+            let golden = Kp::pool("golden");
+            let key_a = Kp::pool("key_a");
+            let targets: Vec<Kp> = order[..take].iter().map(|n| Kp::pool(n)).collect();
+            let mut keys = vec![golden.key(), key_a.key()];
+            keys.extend(["alice", "bob"].iter().map(|n| Kp::pool(n).key()));
             let ancestor = genesis_of(
                 Principal::implicit(keys[0].clone()).await.expect("ancestor"),
                 &golden,
@@ -314,11 +269,11 @@ mod clone_independence {
 // End-to-end scenario: yes (build, sign, finalize, observe).
 #[tokio::test]
 async fn commit_scope_records_to_own_principal_memory_and_durable() {
-    let (golden, key_a) = (signer("golden"), signer("key_a"));
-    let others = [domain_key(&key_a)];
+    let (golden, key_a) = (Kp::pool("golden"), Kp::pool("key_a"));
+    let others = [key_a.key()];
 
     let mut mem = genesis_of(
-        Principal::implicit(domain_key(&golden))
+        Principal::implicit(golden.key())
             .await
             .expect("memory principal"),
         &golden,
@@ -328,7 +283,7 @@ async fn commit_scope_records_to_own_principal_memory_and_durable() {
     let dir = tempfile::tempdir().expect("tempdir");
     let storage = storage_fjall::FjallStorage::open(dir.path()).expect("open fjall");
     let mut disk = genesis_of(
-        Principal::open(domain_key(&golden), storage)
+        Principal::open(golden.key(), storage)
             .await
             .expect("durable principal"),
         &golden,
@@ -375,13 +330,4 @@ async fn commit_scope_records_to_own_principal_memory_and_durable() {
         format!("{:?}", disk.pr()),
         "same ancestor and commit give the same PR regardless of storage"
     );
-}
-
-/// Drive one proptest case's async body: `proptest!` bodies are
-/// synchronous, so each case runs on its own current-thread runtime.
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("tokio runtime")
-        .block_on(f)
 }

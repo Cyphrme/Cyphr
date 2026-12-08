@@ -30,6 +30,7 @@ use cyphr_storage::index::{
     MemoryIndexer, PrincipalSummary, TipState,
 };
 use proptest::prelude::*;
+use test_fixtures::kit::Kp;
 
 const T0: i64 = 1_700_000_000;
 
@@ -430,55 +431,19 @@ fn count(log: &[Ev], of: Ev) -> usize {
     log.iter().filter(|e| **e == of).count()
 }
 
-struct Kp {
-    kp: coz::KeyPair,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp
-        .alg
-        .compute_thumbprint(&kp.pub_bytes)
-        .expect("ed25519 thumbprint");
-    Kp { kp, tmb }
-}
-
-impl Kp {
-    fn signer(&self) -> cyphr::signer::SoftwareSigner {
-        cyphr::signer::SoftwareSigner::new(
-            self.kp.alg.name(),
-            &self.kp.prv_bytes,
-            &self.kp.pub_bytes,
-            &self.tmb,
-        )
-    }
-
-    fn key(&self, first_seen: i64) -> cyphr::Key {
-        cyphr::Key::new(
-            self.kp.alg.name().to_string(),
-            self.tmb.clone(),
-            self.kp.pub_bytes.clone(),
-        )
-        .expect("key binds its tmb")
-        .with_first_seen(first_seen)
-    }
-}
-
 /// `signer` creates `new` and finalizes a commit on `state`.
 async fn create_on(state: &mut Principal, signer: &Kp, new: &Kp, now: i64) -> WireBundle {
-    let alg = signer.kp.alg.name();
+    let alg = &signer.alg;
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": alg, "id": new.tmb.to_b64(), "now": now,
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create",
     }))
     .expect("pay");
-    let (sig, cad) =
-        coz::sign_json(&pay, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     let mut scope = state.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(new.key(now)))
+        .verify_and_apply(&pay, &sig, czd, Some(new.key().with_first_seen(now)))
         .expect("apply");
     scope
         .finalize_with_software(&signer.signer(), now, "cyphr.me")
@@ -502,8 +467,8 @@ struct Line {
 
 impl Line {
     async fn new() -> Self {
-        let signer = kp();
-        let key = signer.key(T0);
+        let signer = Kp::generate();
+        let key = signer.key().with_first_seen(T0);
         let mut state = Principal::implicit(key.clone()).await.expect("genesis");
         state
             .commit_genesis(&signer.signer(), &[], T0, "cyphr.me")
@@ -531,7 +496,7 @@ impl Line {
         let mut out = Vec::new();
         for _ in 0..n {
             let now = self.tick();
-            let bundle = create_on(&mut state, &self.signer, &kp(), now).await;
+            let bundle = create_on(&mut state, &self.signer, &Kp::generate(), now).await;
             out.push((bundle, state.fork().await.expect("fork")));
         }
         out
@@ -763,14 +728,13 @@ async fn signed(e: &Engine, id: &cyphr::PrincipalGenesis) -> (Option<(String, u6
 
 /// A signed action coz (`{pay, sig}`) by `signer`.
 fn action_blob(signer: &Kp, n: usize, m: u8, now: i64) -> Vec<u8> {
-    let alg = signer.kp.alg.name();
+    let alg = &signer.alg;
     let pay = serde_json::json!({
         "alg": alg, "msg": format!("{n}-{m}"), "now": now,
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/comment/create",
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) =
-        coz::sign_json(&bytes, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, alg, &signer.prv, &signer.pubb).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig),
     }))
@@ -778,18 +742,18 @@ fn action_blob(signer: &Kp, n: usize, m: u8, now: i64) -> Vec<u8> {
 }
 
 fn revoke_evidence() -> serde_json::Value {
-    let k = kp();
-    let alg = k.kp.alg.name();
+    let k = Kp::generate();
+    let alg = &k.alg;
     let pay = serde_json::json!({
         "alg": alg, "now": T0, "rvk": T0, "tmb": k.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/revoke"
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, alg, &k.kp.prv_bytes, &k.kp.pub_bytes).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, alg, &k.prv, &k.pubb).expect("sign");
     serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
-        "keys": [{"alg": alg, "pub": Base64UrlUnpadded::encode_string(&k.kp.pub_bytes)}],
+        "keys": [{"alg": alg, "pub": Base64UrlUnpadded::encode_string(&k.pubb)}],
     })
 }
 

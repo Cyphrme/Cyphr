@@ -18,14 +18,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::http::StatusCode;
 use clap::Parser;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::{AdmissionConfig, Cli, ConfigError, ServerConfig, ServerMode};
 use cyphr_server::{build_app_router, build_router};
+use test_fixtures::kit::Kp;
 
 mod common;
 
 use common::{
-    attestor_server, build_genesis_push_body, get_json, golden_principal_id, load_pool, post_json,
+    attestor_server, build_genesis_push_body, get_json, golden_principal_id, post_json,
     sign_key_create_commit,
 };
 
@@ -258,7 +258,7 @@ async fn well_formed_unknown_pr_still_syncs_once_per_request() {
 async fn repeated_tip_get_does_not_replay_history() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state.clone());
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = golden_principal_id(&pool).await;
     let (s, b) = post_json(
         app.clone(),
@@ -295,7 +295,7 @@ async fn repeated_tip_get_does_not_replay_history() {
 async fn tip_after_new_commit_is_never_stale() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state.clone());
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = golden_principal_id(&pool).await;
     let uri = format!("/tip?pg={pid}");
     let (s, b) = post_json(
@@ -308,17 +308,8 @@ async fn tip_after_new_commit_is_never_stale() {
     let (_, first) = get_json(app.clone(), &uri).await;
     assert_eq!(first["payload"]["commit_count"], 1);
 
-    let golden = pool.get("golden").unwrap();
-    let genesis = || {
-        cyphr_storage::Genesis::Implicit(
-            cyphr::Key::new(
-                golden.alg.clone(),
-                golden.compute_tmb().unwrap(),
-                Base64UrlUnpadded::decode_vec(&golden.pub_key).unwrap(),
-            )
-            .unwrap(),
-        )
-    };
+    let golden = Kp::of(&pool, "golden");
+    let genesis = || cyphr_storage::Genesis::Implicit(golden.key());
     let stored = state
         .engine
         .load_principal(&pid, genesis())

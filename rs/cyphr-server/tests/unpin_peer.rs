@@ -19,6 +19,7 @@ use cyphr_net::{ChannelBinding, ConnectError, Connector, Request};
 use cyphr_server::config::{Cli, resolve_config};
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::kit::wall_clock;
 use tower::ServiceExt;
 
 #[path = "../../cyphr-net/tests/common/mod.rs"]
@@ -30,8 +31,7 @@ mod server_common;
 
 use gossip::Signed;
 use server_common::{
-    build_genesis_push_body, build_second_commit_push_body, golden_principal_id, load_pool,
-    post_json,
+    build_genesis_push_body, build_second_commit_push_body, golden_principal_id, post_json,
 };
 
 const T0: i64 = 1_700_000_000;
@@ -97,16 +97,6 @@ async fn serve(switch: Arc<Switch>) -> String {
         let _ = axum::serve(listener, app).await;
     });
     format!("http://{addr}")
-}
-
-fn wall_clock() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("after the epoch")
-            .as_secs(),
-    )
-    .expect("fits")
 }
 
 async fn keyless_holding(dir: &std::path::Path, bodies: &[String]) -> (Arc<AppState>, Router) {
@@ -178,7 +168,7 @@ async fn tip(state: &AppState, id: &PrincipalGenesis) -> Option<String> {
 /// red if no command removes the pin.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unpin_lets_a_peer_that_changed_principal_be_pinned_anew() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
     let genesis_only = build_genesis_push_body(&pool, &id, T0).await;
     let both = build_second_commit_push_body(&pool, &id, T0, T0 + 10).await;

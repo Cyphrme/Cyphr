@@ -17,7 +17,7 @@ mod common;
 #[path = "common/gossip.rs"]
 mod gossip;
 
-use common::{Chain, Kp, Pipe, kp, naked_revoke, sign_as, subject};
+use common::{Chain, Kp, Pipe, naked_revoke, sign_as, subject};
 use cyphr_net::{Anchor, PeerChain, PeerFailure, Record, verify_patch_body};
 use gossip::MemPins;
 use serde_json::json;
@@ -42,7 +42,7 @@ fn clock() -> i64 {
 fn tip_dated(signer: &Kp, now: i64) -> serde_json::Value {
     let (pg, _) = subject();
     let pay = json!({
-        "alg": signer.kp.alg.name(),
+        "alg": signer.alg.as_str(),
         "now": now,
         "tmb": signer.tmb.to_b64(),
         "typ": "cyphr-server/receipt/tip",
@@ -66,11 +66,11 @@ fn tip_dated(signer: &Kp, now: i64) -> serde_json::Value {
 /// Turns red if a statement dated before the cutoff still verifies.
 #[tokio::test]
 async fn a_revoked_peer_key_signs_nothing_whatever_its_date() {
-    let (g, k1) = (kp(), kp());
+    let (g, k1) = (Kp::generate(), Kp::generate());
     let mut chain = Chain::new(&g).await;
     let add = chain.commit(&k1, T0 + 100).await;
     let pipe = Pipe::new(chain.patch(&[add]));
-    let mut held = PeerChain::pin(&chain.pg(), g.domain_key(T0))
+    let mut held = PeerChain::pin(&chain.pg(), g.key().with_first_seen(T0))
         .await
         .with_clock(clock);
     held.follow(&pipe).await.expect("follow");
@@ -100,7 +100,7 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
-    let (g, k1, k2) = (kp(), kp(), kp());
+    let (g, k1, k2) = (Kp::generate(), Kp::generate(), Kp::generate());
     let pg = g.pg();
     let mut chain = Chain::new(&g).await;
     let one = chain.commit(&k1, T0 + 100).await;
@@ -111,7 +111,7 @@ async fn rig() -> Rig {
     let patch = verify_patch_body(&body, &pg, None).expect("the patch verifies");
     let record = Record::from_entries(
         &pg,
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         clock,
         &patch.entries,
         &patch.actions,
@@ -130,7 +130,7 @@ fn proof(by: &Kp, naming: &str, now: i64) -> serde_json::Value {
     sign_as(
         by,
         json!({
-            "alg": by.kp.alg.name(),
+            "alg": by.alg.as_str(),
             "id": naming,
             "now": now,
             "tmb": by.tmb.to_b64(),

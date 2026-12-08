@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use cyphr_scenarios::Harness;
 use cyphr_scenarios::capability::{Capability, Probe};
 use cyphr_scenarios::faults::{Link, Schedule};
+use test_fixtures::kit::Kp;
 
 async fn get_server(
     h: &Harness,
@@ -383,13 +384,13 @@ fn harness_evidence_reads_must_be_2xx_with_items() {
 fn keyed() -> (String, String, String, Vec<u8>) {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
+    let kp = Kp::generate_alg(coz::Alg::Ed25519);
+    let tmb = kp.tmb.clone();
     (
-        kp.alg.name().to_owned(),
-        Base64UrlUnpadded::encode_string(&kp.pub_bytes),
+        kp.alg.as_str().to_owned(),
+        Base64UrlUnpadded::encode_string(&kp.pubb),
         Base64UrlUnpadded::encode_string(tmb.as_bytes()),
-        kp.prv_bytes.clone(),
+        kp.prv.clone(),
     )
 }
 
@@ -532,30 +533,8 @@ async fn harness_evidence_items_are_verified_offline() {
     assert!(ok(&unknown).await.is_err(), "unknown peer");
 }
 
-/// A signing key outside any pool.
-struct Signer {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn signer() -> Signer {
-    let g = coz::Alg::Ed25519.generate_keypair();
-    Signer {
-        alg: g.alg.name().to_owned(),
-        prv: g.prv_bytes.clone(),
-        pubb: g.pub_bytes.clone(),
-        tmb: g.alg.compute_thumbprint(&g.pub_bytes).expect("tmb"),
-    }
-}
-
-fn key_of(k: &Signer) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
 /// `by` creates `new` at `now` and finalizes the commit.
-async fn create_key(p: &mut cyphr::Principal, by: &Signer, new: &Signer, now: i64) {
+async fn create_key(p: &mut cyphr::Principal, by: &Kp, new: &Kp, now: i64) {
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": by.alg, "id": new.tmb.to_b64(), "now": now,
         "tmb": by.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
@@ -565,14 +544,15 @@ async fn create_key(p: &mut cyphr::Principal, by: &Signer, new: &Signer, now: i6
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_of(new)))
+        .verify_and_apply(
+            &pay,
+            &sig,
+            czd,
+            Some(new.key().with_first_seen(1_700_000_000)),
+        )
         .expect("apply");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(&by.alg, &by.prv, &by.pubb, &by.tmb),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&by.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -601,21 +581,21 @@ async fn harness_oracle_verifies_a_served_fork_end_to_end() {
     use cyphr_scenarios::oracle::Expect;
 
     let h = Harness::start(&["p1"]).await.expect("start peer");
-    let (g, k1, k2, k3) = (signer(), signer(), signer(), signer());
-    let mut base = cyphr::Principal::implicit(key_of(&g))
+    let (g, k1, k2, k3) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
+    let mut base = cyphr::Principal::implicit(g.key().with_first_seen(1_700_000_000))
         .await
         .expect("genesis");
     // A single-key genesis: the id is the genesis key's thumbprint under
     // its own hash (Ed25519: SHA-512), labelled.
     let id = format!("SHA-512:{}", g.tmb.to_b64());
-    base.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(&g.alg, &g.prv, &g.pubb, &g.tmb),
-        &[],
-        1_700_099_999,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    base.commit_genesis(&g.signer(), &[], 1_700_099_999, "cyphr.me")
+        .await
+        .expect("genesis commit");
     create_key(&mut base, &g, &k1, 1_700_100_000).await;
     let (mut first, mut rival) = (
         base.fork().await.expect("fork"),
@@ -729,20 +709,8 @@ fn harness_failing_scenario_keeps_peer_logs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-impl Signer {
-    fn key(&self) -> cyphr::Key {
-        cyphr::Key::new(self.alg.clone(), self.tmb.clone(), self.pubb.clone())
-            .expect("key binds its tmb")
-            .with_first_seen(1_700_000_000)
-    }
-
-    fn software(&self) -> cyphr::signer::SoftwareSigner {
-        cyphr::signer::SoftwareSigner::new(&self.alg, &self.prv, &self.pubb, &self.tmb)
-    }
-}
-
 /// `by` creates `new` over `p` at `now`, a commit `by` finalizes itself.
-async fn create_commit(p: &mut cyphr::Principal, by: &Signer, new: &Signer, now: i64) {
+async fn create_commit(p: &mut cyphr::Principal, by: &Kp, new: &Kp, now: i64) {
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": by.alg, "id": new.tmb.to_b64(), "now": now,
         "tmb": by.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create",
@@ -752,10 +720,15 @@ async fn create_commit(p: &mut cyphr::Principal, by: &Signer, new: &Signer, now:
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(new.key()))
+        .verify_and_apply(
+            &pay,
+            &sig,
+            czd,
+            Some(new.key().with_first_seen(1_700_000_000)),
+        )
         .expect("apply");
     scope
-        .finalize_with_software(&by.software(), now, "cyphr.me")
+        .finalize_with_software(&by.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -795,14 +768,16 @@ async fn harness_oracle_refuses_an_error_verdict_that_is_not_the_forks() {
     ])
     .await;
 
-    let k = signer();
-    let mut cur = cyphr::Principal::implicit(k.key()).await.expect("genesis");
-    cur.commit_genesis(&k.software(), &[], 1_700_000_000, "cyphr.me")
+    let k = Kp::generate();
+    let mut cur = cyphr::Principal::implicit(k.key().with_first_seen(1_700_000_000))
+        .await
+        .expect("genesis");
+    cur.commit_genesis(&k.signer(), &[], 1_700_000_000, "cyphr.me")
         .await
         .expect("genesis commit");
     let mut states = vec![cur.fork().await.expect("fork")];
     for i in 1..5 {
-        create_commit(&mut cur, &k, &signer(), 1_700_000_000 + i).await;
+        create_commit(&mut cur, &k, &Kp::generate(), 1_700_000_000 + i).await;
         states.push(cur.fork().await.expect("fork"));
     }
     let id = format!("SHA-512:{}", k.tmb.to_b64());
@@ -814,7 +789,7 @@ async fn harness_oracle_refuses_an_error_verdict_that_is_not_the_forks() {
         let mut p = states[over].fork().await.expect("fork");
         let mut out = Vec::new();
         for i in 0..n {
-            create_commit(&mut p, &k, &signer(), now + i).await;
+            create_commit(&mut p, &k, &Kp::generate(), now + i).await;
             out.push(bundle(&p));
         }
         out

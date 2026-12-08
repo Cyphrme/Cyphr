@@ -15,7 +15,7 @@ mod gossip;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use common::{Chain, GenesisMirror, Kp, kp};
+use common::{Chain, GenesisMirror, Kp};
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer, TIMESTAMP_WINDOW_SECS};
 use cyphr_net::{Anchor, Refusal, RelyingParty, RpConfig};
 use gossip::{MemPins, Rig};
@@ -51,7 +51,7 @@ async fn current(g: &Kp) -> RelyingParty<MemPins> {
     let mirror = GenesisMirror::of(&chain);
     let mut rp = RelyingParty::new(
         &g.pg(),
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         clock,
         MemPins::default(),
@@ -82,7 +82,7 @@ async fn timestamp_login(by: &Kp, audience: &str, now: i64) -> LoginRequest {
 async fn a_timestamp_login_signs_in_exactly_within_the_window() {
     let _clock = CLOCK_USERS.lock().await;
     CLOCK.store(T0 + 100, Ordering::SeqCst);
-    let g = kp();
+    let g = Kp::generate();
     let mut rp = current(&g).await;
     let w = TIMESTAMP_WINDOW_SECS;
     for skew in [-3_600, -w - 1, -w, -1, 0, 1, w - 1, w, w + 1, 3_600] {
@@ -104,7 +104,7 @@ async fn a_timestamp_login_signs_in_exactly_within_the_window() {
         rp.sign_in(&wrong_audience).await,
         Err(Refusal::AudienceMismatch)
     );
-    let stranger = kp();
+    let stranger = Kp::generate();
     let mut impostor = timestamp_login(&stranger, AUDIENCE, clock()).await;
     impostor.coz.pay["pg"] = g.pg().to_string().into();
     assert!(
@@ -122,7 +122,7 @@ async fn a_timestamp_login_signs_in_exactly_within_the_window() {
 async fn a_timestamp_login_is_refused_past_its_window() {
     let _clock = CLOCK_USERS.lock().await;
     CLOCK.store(T0 + 100, Ordering::SeqCst);
-    let g = kp();
+    let g = Kp::generate();
     let mut rp = current(&g).await;
     let request = timestamp_login(&g, AUDIENCE, clock()).await;
     rp.sign_in(&request)

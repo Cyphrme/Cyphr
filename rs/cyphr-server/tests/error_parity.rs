@@ -6,12 +6,12 @@ mod common;
 use axum::http::StatusCode;
 use common::{
     attestor_server, build_genesis_push_body, build_second_commit_push_body, golden_principal_id,
-    load_pool, post_json,
+    post_json,
 };
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::{StoredCoz, WireError};
 use cyphr_server::build_router;
 use cyphr_storage::{CommitEntry, Genesis, LoadError, load_principal_from_commits};
+use test_fixtures::kit::Kp;
 
 /// The second commit's `key/create`, edited by `defect`, pushed to a server
 /// holding the genesis and imported from stored commits. Returns the replay
@@ -25,7 +25,7 @@ async fn refusals(
     serde_json::Value,
     Result<cyphr::Principal, LoadError>,
 ) {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state);
@@ -49,13 +49,8 @@ async fn refusals(
     let replayed = StoredCoz::from_wire(&defective);
     let (status, reply) = post_json(app, "/push", body.to_string()).await;
 
-    let golden = pool.get("golden").expect("golden key");
-    let genesis = cyphr::Key::new(
-        golden.alg.clone(),
-        golden.compute_tmb().expect("tmb"),
-        Base64UrlUnpadded::decode_vec(&golden.pub_key).expect("pub"),
-    )
-    .expect("genesis key");
+    let golden = Kp::of(&pool, "golden");
+    let genesis = golden.key();
     // The whole commit, closed, so the one defect is the coz's.
     let txs = body["txs"]
         .as_array()

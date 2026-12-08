@@ -104,7 +104,9 @@ impl Connector for Peer {
 
 /// A after its genesis, with `members` in its KT (`cyphr/AT/KT/nonce/create`).
 async fn a_embedding(alice: &Kp, members: &[&str]) -> Principal {
-    let mut a = Principal::implicit(alice.domain_key(T0)).await.expect("A");
+    let mut a = Principal::implicit(alice.key().with_first_seen(T0))
+        .await
+        .expect("A");
     a.commit_genesis(&alice.signer(), &[], T0, "cyphr.me")
         .await
         .expect("A genesis");
@@ -127,13 +129,12 @@ async fn signed_commit(
     now: i64,
 ) -> cyphr::error::Result<()> {
     let pay = serde_json::to_vec(&json!({
-        "alg": signer.kp.alg.name(), "id": id, "now": now,
+        "alg": signer.alg.as_str(), "id": id, "now": now,
         "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
     }))
     .expect("pay");
-    let alg = signer.kp.alg.name();
-    let (sig, cad) =
-        coz::sign_json(&pay, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+    let alg = signer.alg.as_str();
+    let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     let mut scope = a.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
@@ -146,7 +147,15 @@ async fn signed_commit(
 /// `carol` (a key of B) adds `new` to A.
 async fn carol_adds(a: &mut Principal, carol: &Kp, new: &Kp, now: i64) -> cyphr::error::Result<()> {
     let id = new.tmb.to_b64();
-    signed_commit(a, carol, "key/create", &id, Some(new.domain_key(now)), now).await
+    signed_commit(
+        a,
+        carol,
+        "key/create",
+        &id,
+        Some(new.key().with_first_seen(now)),
+        now,
+    )
+    .await
 }
 
 /// Claim (SPEC 10.3, 10.7): an embedded PR is followed by default, through
@@ -162,7 +171,12 @@ async fn carol_adds(a: &mut Principal, carol: &Kp, new: &Kp, now: i64) -> cyphr:
 /// End-to-end scenario: yes (two peers, one down, real chains).
 #[tokio::test]
 async fn gossip_follow_reports_pull_ages_and_authorizes_b() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (line, _) = b_line(&bob, &carol).await;
     let member = line.prs[0].clone();
     let pg = line.pg.clone();
@@ -174,7 +188,8 @@ async fn gossip_follow_reports_pull_ages_and_authorizes_b() {
     down_rig.front.date(clock());
     up_rig.front.date(clock());
     let peers = [down_rig.as_peer(), up_rig.as_peer()];
-    let record = Record::new(&pg, Anchor::GenesisKey(bob.domain_key(T0))).with_clock(clock);
+    let record =
+        Record::new(&pg, Anchor::GenesisKey(bob.key().with_first_seen(T0))).with_clock(clock);
     let mut tips = GossipTips::new(&peers, &pins, clock, cyphr_net::DEFAULT_MAX_LOCATED)
         .follow(&member, record);
 
@@ -231,7 +246,12 @@ impl TipSource for Counting {
 /// fake source driving the core).
 #[tokio::test]
 async fn pinned_and_opaque_digests_are_never_retrieved() {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (line, mut b) = b_line(&bob, &carol).await;
     let member = line.prs[0].clone();
     let opaque = digest(0x5A);

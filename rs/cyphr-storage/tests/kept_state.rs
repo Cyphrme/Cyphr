@@ -23,47 +23,11 @@ use cyphr_storage::blob::MemoryBlobStore;
 use cyphr_storage::engine::StorageEngine;
 use cyphr_storage::index::MemoryIndexer;
 use proptest::prelude::*;
+use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_300_000;
 
 type Engine = StorageEngine<MemoryBlobStore, MemoryIndexer, FjallStorage>;
-
-struct Kp {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn load_pool() -> test_fixtures::Pool {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("pool.toml")
-}
-
-fn kp(name: &str) -> Kp {
-    let pool = load_pool();
-    let pk = pool.get(name).expect("pool key");
-    Kp {
-        alg: pk.alg.clone(),
-        // Keys that are only ever created (never sign) may be public-only.
-        prv: pk
-            .prv
-            .as_ref()
-            .map(|p| Base64UrlUnpadded::decode_vec(p).expect("prv b64"))
-            .unwrap_or_default(),
-        pubb: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn signer_of(k: &Kp) -> cyphr::signer::SoftwareSigner {
-    cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
 
 /// `signer` applies `pay` (optionally introducing `sidecar`) as a commit of
 /// its own at `now`. False if the principal refuses it, leaving `p` as it
@@ -96,7 +60,7 @@ async fn try_apply_closed_by(
         return false;
     }
     scope
-        .finalize_with_software(&signer_of(closer), now, "cyphr.me")
+        .finalize_with_software(&closer.signer(), now, "cyphr.me")
         .await
         .is_ok()
 }
@@ -195,18 +159,18 @@ struct World {
 
 impl World {
     async fn new() -> Self {
-        let (golden, key_a) = (kp("golden"), kp("key_a"));
-        let mut shadow = cyphr::Principal::implicit(key_of(&golden))
+        let (golden, key_a) = (Kp::pool("golden"), Kp::pool("key_a"));
+        let mut shadow = cyphr::Principal::implicit(golden.key())
             .await
             .expect("genesis");
         shadow
-            .commit_genesis(&signer_of(&golden), &[key_of(&key_a)], NOW, "cyphr.me")
+            .commit_genesis(&golden.signer(), &[key_a.key()], NOW, "cyphr.me")
             .await
             .expect("genesis commit");
         let id = test_fixtures::bundle::genesis_id(&bundle_at(&shadow, 0)).expect("id");
         Self {
             id,
-            genesis: Genesis::Disclosed(vec![key_of(&golden), key_of(&key_a)]),
+            genesis: Genesis::Disclosed(vec![golden.key(), key_a.key()]),
             shadow,
             golden,
         }
@@ -223,7 +187,7 @@ impl World {
     /// is not), on a copy of the shadow chain; adopt it with
     /// [`Self::adopt`] once an engine accepted it.
     async fn toggle(&self, name: &str, now: i64) -> Option<(cyphr::Principal, WireBundle)> {
-        let k = kp(name);
+        let k = Kp::pool(name);
         let mut next = self.shadow.fork().await.expect("fork");
         let created = if self.shadow.is_key_active(&k.tmb) {
             try_apply(
@@ -239,7 +203,7 @@ impl World {
                 &mut next,
                 &self.golden,
                 pay("key/create", &self.golden, Some(&k), now),
-                Some(key_of(&k)),
+                Some(k.key()),
                 now,
             )
             .await
@@ -420,13 +384,13 @@ async fn run(ops: Vec<Op>) {
         w.submit(e, &w.last()).await.expect("genesis commit");
     }
     let mut rival = w.shadow.fork().await.expect("fork");
-    let key = kp("alice");
+    let key = Kp::pool("alice");
     assert!(
         try_apply(
             &mut rival,
             &w.golden,
             pay("key/create", &w.golden, Some(&key), NOW + 1),
-            Some(key_of(&key)),
+            Some(key.key()),
             NOW + 1
         )
         .await
@@ -442,7 +406,7 @@ async fn run(ops: Vec<Op>) {
             Op::Rival if w.shadow.commits().count() < 2 => continue,
             Op::Rival => (bundle_at(&rival, 1), None),
             Op::Act(k, off) => (
-                WireBundle::actions(vec![action_blob(&kp(ACTORS[k]), now + off)]),
+                WireBundle::actions(vec![action_blob(&Kp::pool(ACTORS[k]), now + off)]),
                 None,
             ),
             Op::Damage => (damaged(w.last()), None),
@@ -452,7 +416,7 @@ async fn run(ops: Vec<Op>) {
             },
             Op::Revoke(k) => {
                 // Received between this op's time and the next's.
-                let evidence = naked_revoke(&kp(REVOKED[k]), now);
+                let evidence = naked_revoke(&Kp::pool(REVOKED[k]), now);
                 for e in [&kept, &cold] {
                     e.record_revoke_json(&evidence, now + 5)
                         .await
@@ -560,7 +524,7 @@ async fn a_naked_revoke_leaves_every_kept_state_kept() {
     let (e, _dir) = engine(8, false);
     let mut w = history(&e, 3).await;
     for (i, name) in ["bob", "key_a"].into_iter().enumerate() {
-        e.record_revoke_json(&naked_revoke(&kp(name), NOW + 110), NOW + 115)
+        e.record_revoke_json(&naked_revoke(&Kp::pool(name), NOW + 110), NOW + 115)
             .await
             .expect("revoke");
         assert!(
@@ -580,7 +544,7 @@ async fn a_naked_revoke_leaves_every_kept_state_kept() {
             "the write after a revoke of {name} replayed the chain"
         );
     }
-    let by_key_a = |now| WireBundle::actions(vec![action_blob(&kp("key_a"), now)]);
+    let by_key_a = |now| WireBundle::actions(vec![action_blob(&Kp::pool("key_a"), now)]);
     assert!(
         w.submit(&e, &by_key_a(NOW + 115)).await.is_err(),
         "an action dated at the cutoff is refused"
@@ -670,23 +634,23 @@ async fn a_refused_bundle_that_is_no_rival_reads_no_more_as_history_grows() {
 /// of signers, and the stranger's key is still none of them.
 #[tokio::test]
 async fn a_strangers_key_buys_no_read_of_a_victims_history() {
-    let alice = kp("alice");
-    let mut stranger = cyphr::Principal::implicit(key_of(&alice))
+    let alice = Kp::pool("alice");
+    let mut stranger = cyphr::Principal::implicit(alice.key())
         .await
         .expect("genesis");
     stranger
-        .commit_genesis(&signer_of(&alice), &[key_of(&kp("bob"))], NOW, "cyphr.me")
+        .commit_genesis(&alice.signer(), &[Kp::pool("bob").key()], NOW, "cyphr.me")
         .await
         .expect("genesis commit");
     let own = bundle_at(&stranger, 0);
     let own_id = test_fixtures::bundle::genesis_id(&own).expect("id");
-    let carol = kp("carol");
+    let carol = Kp::pool("carol");
     assert!(
         try_apply(
             &mut stranger,
             &alice,
             pay("key/create", &alice, Some(&carol), NOW + 1_000),
-            Some(key_of(&carol)),
+            Some(carol.key()),
             NOW + 1_000,
         )
         .await
@@ -701,7 +665,7 @@ async fn a_strangers_key_buys_no_read_of_a_victims_history() {
         // same position. The engine reads a held fork from its depth down,
         // so a rival at the head keeps that read independent of `n`.
         let mut w = history(&e, n - 1).await;
-        let (key_a, diana) = (kp("key_a"), kp("diana_es384"));
+        let (key_a, diana) = (Kp::pool("key_a"), Kp::pool("diana_es384"));
         let mut rival = w.shadow.fork().await.expect("fork");
         assert!(
             try_apply_closed_by(
@@ -709,7 +673,7 @@ async fn a_strangers_key_buys_no_read_of_a_victims_history() {
                 &key_a,
                 &diana,
                 pay("key/replace", &key_a, Some(&diana), NOW + 10 * n as i64 - 5),
-                Some(key_of(&diana)),
+                Some(diana.key()),
                 NOW + 10 * n as i64 - 5,
             )
             .await
@@ -814,7 +778,7 @@ fn action_blob(k: &Kp, now: i64) -> Vec<u8> {
 async fn a_held_action_then_a_commit_that_removes_its_signer_before_it() {
     let (e, _dir) = engine(8, true);
     let mut w = history(&e, 2).await;
-    let action = WireBundle::actions(vec![action_blob(&kp("key_a"), NOW + 100)]);
+    let action = WireBundle::actions(vec![action_blob(&Kp::pool("key_a"), NOW + 100)]);
     w.submit(&e, &action).await.expect("the action is held");
     let (next, bundle) = w.toggle("key_a", NOW + 50).await.expect("delete key_a");
     w.submit(&e, &bundle).await.expect("the removing commit");
@@ -849,10 +813,10 @@ async fn a_held_action_sent_again_after_its_signer_was_retired_is_a_no_op() {
     ] {
         let (e, _dir) = engine(8, true);
         let mut w = history(&e, 2).await;
-        let action = WireBundle::actions(vec![action_blob(&kp("key_a"), NOW + 100)]);
+        let action = WireBundle::actions(vec![action_blob(&Kp::pool("key_a"), NOW + 100)]);
         w.submit(&e, &action).await.expect("the action is held");
         if revoked {
-            let evidence = naked_revoke(&kp("key_a"), NOW + 100);
+            let evidence = naked_revoke(&Kp::pool("key_a"), NOW + 100);
             e.record_revoke_json(&evidence, NOW + 120)
                 .await
                 .expect("revoke");
@@ -876,7 +840,7 @@ async fn an_action_only_write_is_served_from_the_kept_state() {
     let (e, _dir) = engine(8, false);
     let mut w = history(&e, 3).await;
     let (hits, misses, replayed) = (e.kept_hits(), e.kept_misses(), e.commits_replayed());
-    let action = WireBundle::actions(vec![action_blob(&kp("key_a"), NOW + 100)]);
+    let action = WireBundle::actions(vec![action_blob(&Kp::pool("key_a"), NOW + 100)]);
     w.submit(&e, &action).await.expect("the action is held");
     let (next, bundle) = w.toggle("alice", NOW + 110).await.expect("toggle");
     w.submit(&e, &bundle).await.expect("a commit after it");
@@ -902,9 +866,9 @@ async fn an_action_only_write_verifies_each_signature_once() {
     let (e, _dir) = engine(8, false);
     let w = history(&e, 2).await;
     let actions = WireBundle::actions(vec![
-        action_blob(&kp("key_a"), NOW + 100),
-        action_blob(&kp("key_a"), NOW + 101),
-        action_blob(&kp("golden"), NOW + 102),
+        action_blob(&Kp::pool("key_a"), NOW + 100),
+        action_blob(&Kp::pool("key_a"), NOW + 101),
+        action_blob(&Kp::pool("golden"), NOW + 102),
     ]);
     let before = cyphr::probe::signatures_checked();
     w.submit(&e, &actions).await.expect("the actions are held");
@@ -921,7 +885,7 @@ async fn a_refused_commit_leaves_held_actions_and_costs_no_replay() {
     let (e, _dir) = engine(8, false);
     let mut w = history(&e, 3).await;
     let (next, bundle) = w.toggle("alice", NOW + 100).await.expect("toggle");
-    let action = WireBundle::actions(vec![action_blob(&kp("key_a"), NOW + 90)]);
+    let action = WireBundle::actions(vec![action_blob(&Kp::pool("key_a"), NOW + 90)]);
     w.submit(&e, &action).await.expect("the action is held");
     let (misses, replayed) = (e.kept_misses(), e.commits_replayed());
     assert!(w.submit(&e, &damaged(bundle.clone())).await.is_err());
@@ -945,7 +909,7 @@ async fn an_action_held_ahead_of_its_signers_removal_is_out_of_dt() {
     let (e, _dir) = engine(8, true);
     let mut w = history(&e, 2).await;
     let (next, bundle) = w.toggle("key_a", NOW + 50).await.expect("delete key_a");
-    let action = WireBundle::actions(vec![action_blob(&kp("key_a"), NOW + 100)]);
+    let action = WireBundle::actions(vec![action_blob(&Kp::pool("key_a"), NOW + 100)]);
     w.submit(&e, &action).await.expect("the action is held");
     w.submit(&e, &bundle).await.expect("the removing commit");
     w.adopt(next);
@@ -978,14 +942,14 @@ async fn an_errored_refusal_of_actions_leaves_the_kept_state_unchanged() {
         try_apply(
             &mut rival,
             &w.golden,
-            pay("key/create", &w.golden, Some(&kp("alice")), NOW + 11),
-            Some(key_of(&kp("alice"))),
+            pay("key/create", &w.golden, Some(&Kp::pool("alice")), NOW + 11),
+            Some(Kp::pool("alice").key()),
             NOW + 11
         )
         .await
     );
     assert!(w.submit(&e, &bundle_at(&rival, 1)).await.is_err());
-    let action = WireBundle::actions(vec![action_blob(&kp("key_a"), NOW + 100)]);
+    let action = WireBundle::actions(vec![action_blob(&Kp::pool("key_a"), NOW + 100)]);
     assert!(
         w.submit(&e, &action).await.is_err(),
         "refused while in Error"

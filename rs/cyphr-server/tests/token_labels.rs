@@ -24,11 +24,12 @@ use cyphr_server::config::ServerConfig;
 use cyphr_server::transport::serve_noise;
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::kit::Kp;
 use tower::ServiceExt;
 
 mod common;
 
-use common::{get_json, load_pool, post_json, push_body, write_signing_key};
+use common::{get_json, post_json, push_body, write_signing_key};
 
 const AUDIENCE: &str = "cyphr.me";
 const ES256_KEY: &str = "golden";
@@ -64,14 +65,14 @@ async fn rig(keys: &[&'static str]) -> Rig {
     common::establish_server_principal(&mut state, &key_path).await;
     let state = Arc::new(state);
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let mut pgs = Vec::new();
     for name in keys {
-        let key = pool.get(name).expect("key in pool");
-        let mut principal = cyphr::Principal::implicit(key.key().expect("pool key"))
+        let key = Kp::of(&pool, name);
+        let mut principal = cyphr::Principal::implicit(key.key())
             .await
             .expect("genesis");
-        let blobs = test_fixtures::bundle::genesis_bundle(&mut principal, key, &[], 1_700_000_000)
+        let blobs = test_fixtures::bundle::genesis_bundle(&mut principal, &key, &[], 1_700_000_000)
             .await
             .expect("genesis commit");
         let pg = test_fixtures::bundle::genesis_id(&blobs).expect("PG");
@@ -104,7 +105,7 @@ fn now() -> i64 {
 }
 
 fn signer(name: &str) -> SoftwareSigner {
-    load_pool()
+    test_fixtures::Pool::load_default()
         .get(name)
         .expect("key in pool")
         .software_signer()
@@ -178,7 +179,7 @@ async fn http_session(state: &Arc<AppState>, token: String) -> (StatusCode, serd
 async fn the_login_key_claim_is_labelled_in_the_keys_hash_family() {
     let rig = rig(&[ES256_KEY, ED25519_KEY]).await;
     for (name, label, width) in [(ES256_KEY, "SHA-256", 32), (ED25519_KEY, "SHA-512", 64)] {
-        let tmb = load_pool()
+        let tmb = test_fixtures::Pool::load_default()
             .get(name)
             .expect("key")
             .compute_tmb()
@@ -204,12 +205,12 @@ async fn the_login_key_claim_is_labelled_in_the_keys_hash_family() {
 async fn a_bare_or_misdirected_login_key_claim_is_refused() {
     let rig = rig(&[ES256_KEY]).await;
     let token = http_token(&rig, ES256_KEY).await;
-    let tmb = load_pool()
+    let tmb = test_fixtures::Pool::load_default()
         .get(ES256_KEY)
         .expect("key")
         .compute_tmb()
         .expect("tmb");
-    let other = load_pool()
+    let other = test_fixtures::Pool::load_default()
         .get(ED25519_KEY)
         .expect("key")
         .compute_tmb()

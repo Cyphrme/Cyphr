@@ -13,19 +13,12 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{envelope_payload, load_pool, post_json, push_body};
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use common::{envelope_payload, post_json, push_body};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::{Kp, wall_clock};
 
 const AUDIENCE: &str = "cyphr.me";
-
-fn wall_clock() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_secs() as i64
-}
 
 /// A keyed server serving logins for `AUDIENCE`, with `golden`'s principal
 /// pushed; returns the state and the principal id.
@@ -41,12 +34,12 @@ async fn server_with_principal() -> (Arc<AppState>, String) {
     std::mem::forget(dir);
     let state = Arc::new(common::app_state(config).expect("open AppState"));
 
-    let pool = load_pool();
-    let golden = pool.get("golden").expect("golden in pool");
-    let mut principal = cyphr::Principal::implicit(golden.key().expect("pool key"))
+    let pool = test_fixtures::Pool::load_default();
+    let golden = Kp::of(&pool, "golden");
+    let mut principal = cyphr::Principal::implicit(golden.key())
         .await
         .expect("genesis");
-    let blobs = test_fixtures::bundle::genesis_bundle(&mut principal, golden, &[], 1_700_000_000)
+    let blobs = test_fixtures::bundle::genesis_bundle(&mut principal, &golden, &[], 1_700_000_000)
         .await
         .expect("genesis commit");
     let pg = test_fixtures::bundle::genesis_id(&blobs).expect("PG");
@@ -62,21 +55,20 @@ async fn real_login_token(state: &Arc<AppState>, pg: &str) -> String {
     assert_eq!(status, StatusCode::OK, "challenge issued: {doc:?}");
     let challenge = envelope_payload(&doc)["challenge"].clone();
 
-    let pool = load_pool();
-    let signer = pool.get("golden").expect("golden in pool");
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("signer prv b64");
-    let pub_key = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub b64");
+    let pool = test_fixtures::Pool::load_default();
+    let signer = Kp::of(&pool, "golden");
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
     pay.now = Some(wall_clock());
-    pay.tmb = Some(signer.compute_tmb().expect("signer tmb"));
+    pay.tmb = Some(signer.tmb.clone());
     pay.typ = Some(format!("{AUDIENCE}/user/login/request/create"));
     pay.extra.insert("pg".into(), pg.into());
     pay.extra
         .insert("challenge".into(), challenge["pay"]["nonce"].clone());
     let pay_bytes = serde_json::to_vec(&pay).expect("pay serializes");
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, &prv, &pub_key).expect("sign login");
+    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
     let body = serde_json::to_string(&cyphr_net::login::LoginRequest {
         coz: coz::CozJson {
             pay: serde_json::to_value(&pay).expect("pay value"),
@@ -98,7 +90,7 @@ async fn real_login_token(state: &Arc<AppState>, pg: &str) -> String {
 /// as given (`None` omits it).
 fn server_signed(state: &AppState, pg: &str, aud: Option<&str>) -> String {
     let identity = state.identity().expect("keyed server");
-    let golden = load_pool()
+    let golden = test_fixtures::Pool::load_default()
         .get("golden")
         .expect("golden in pool")
         .key()

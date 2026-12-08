@@ -12,6 +12,8 @@
 //! item by item.
 #![allow(dead_code)]
 
+use test_fixtures::kit::{Kp, b64, golden_key_json};
+
 pub mod multi;
 pub mod ops;
 
@@ -21,7 +23,6 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use coz::Thumbprint;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
@@ -149,26 +150,9 @@ pub fn load_golden(category: &str, name: &str) -> serde_json::Value {
     serde_json::from_str(&content).unwrap_or_else(|e| panic!("failed to parse {path:?}: {e}"))
 }
 
-/// Convert a golden fixture's key JSON to a domain `cyphr::Key`.
-pub fn golden_key_to_domain(gk: &serde_json::Value) -> cyphr::Key {
-    let alg = gk["alg"].as_str().unwrap();
-    let pub_b64 = gk["pub"].as_str().unwrap();
-    let tmb_b64 = gk["tmb"].as_str().unwrap();
-
-    let pub_bytes = Base64UrlUnpadded::decode_vec(pub_b64).unwrap();
-    let tmb_bytes = Base64UrlUnpadded::decode_vec(tmb_b64).unwrap();
-
-    cyphr::Key::new(
-        alg.to_string(),
-        Thumbprint::from_bytes(tmb_bytes),
-        pub_bytes,
-    )
-    .expect("key binds its tmb")
-}
-
 /// Build genesis from a golden fixture's `genesis_keys` array.
 pub fn make_genesis(genesis_keys: &[serde_json::Value]) -> cyphr_storage::Genesis {
-    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
+    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
     if keys.len() == 1 {
         cyphr_storage::Genesis::Implicit(keys.into_iter().next().unwrap())
     } else {
@@ -283,17 +267,6 @@ pub async fn bootstrap_principal(
     }
 }
 
-/// Load the shared cryptographic key pool backing the golden fixtures.
-pub fn load_pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("failed to load pool.toml")
-}
-
 /// Sign a fresh "add `new_key_name`" commit onto `principal`, signed by
 /// `signer_name` (must have a known private key in `pool`). Returns the new
 /// commit's wire bundle, ready for `submit_commit`.
@@ -308,11 +281,11 @@ pub async fn sign_key_create_commit(
     new_key_name: &str,
     now: i64,
 ) -> WireBundle {
-    let signer = pool.get(signer_name).expect("signer key in pool");
-    let new_key = pool.get(new_key_name).expect("new key in pool");
+    let signer = Kp::of(pool, signer_name);
+    let new_key = Kp::of(pool, new_key_name);
 
-    let signer_tmb_b64 = signer.compute_tmb_b64().expect("signer tmb");
-    let new_tmb_b64 = new_key.compute_tmb_b64().expect("new key tmb");
+    let signer_tmb_b64 = signer.tmb.to_b64();
+    let new_tmb_b64 = new_key.tmb.to_b64();
 
     // Field order is alphabetical, matching `canonicalize_value`'s
     // `sort_keys()` byte-for-byte -- the server re-canonicalizes before
@@ -327,11 +300,9 @@ pub async fn sign_key_create_commit(
     });
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
-    let signer_prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("valid signer prv base64");
-    let signer_pub =
-        Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("valid signer pub base64");
-    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, &signer_prv, &signer_pub)
+    let signer_prv = signer.prv();
+    let signer_pub = &signer.pubb;
+    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, signer_prv, signer_pub)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
 
@@ -340,7 +311,7 @@ pub async fn sign_key_create_commit(
         coz::Thumbprint::from_bytes(
             Base64UrlUnpadded::decode_vec(&new_tmb_b64).expect("valid new key tmb base64"),
         ),
-        Base64UrlUnpadded::decode_vec(&new_key.pub_key).expect("valid new key pub base64"),
+        new_key.pubb,
     )
     .expect("key binds its tmb")
     .with_first_seen(now);
@@ -350,15 +321,8 @@ pub async fn sign_key_create_commit(
         .verify_and_apply(&pay_vec, &sig_bytes, czd, Some(new_cyphr_key))
         .expect("key/create should verify against the starting principal state");
 
-    let signer_tmb = coz::Thumbprint::from_bytes(
-        Base64UrlUnpadded::decode_vec(&signer_tmb_b64).expect("valid signer tmb base64"),
-    );
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(&signer.alg, &signer_prv, &signer_pub, &signer_tmb),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .expect("commit should finalize");
 
@@ -397,7 +361,7 @@ async fn genesis_push(
         .expect("genesis");
     let bundle = test_fixtures::bundle::genesis_bundle(
         &mut principal,
-        pool.get(genesis_name).expect("genesis key in pool"),
+        &Kp::of(pool, genesis_name),
         &[key(new_key_name)],
         now,
     )
@@ -563,27 +527,27 @@ pub async fn key_commit_by(
     name: &str,
     now: i64,
 ) -> WireBundle {
-    let pool = load_pool();
-    let s = pool.get(signer).expect("signer");
-    let key = pool.get(name).expect("pool key").key().expect("key");
+    let pool = test_fixtures::Pool::load_default();
+    let s = Kp::of(&pool, signer);
+    let key = Kp::of(&pool, name).key();
     let mut pay = serde_json::json!({
         "alg": s.alg, "id": key.tmb().to_b64(), "now": now,
-        "tmb": s.compute_tmb_b64().expect("tmb"), "typ": "cyphr.me/cyphr/key/create"
+        "tmb": s.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
     });
     if let Some(obj) = pay.as_object_mut() {
         obj.sort_keys();
     }
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(s.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&s.pub_key).expect("pub b64");
-    let (sig, cad) = coz::sign_json(&pay, &s.alg, &prv, &pubb).expect("sign");
+    let prv = s.prv();
+    let pubb = &s.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &s.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &s.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
         .verify_and_apply(&pay, &sig, czd, Some(key))
         .expect("applies");
     scope
-        .finalize_with_software(&s.software_signer().expect("signer"), now, "cyphr.me")
+        .finalize_with_software(&s.signer(), now, "cyphr.me")
         .await
         .expect("finalizes");
     WireBundle::of_commit(p.commits().last().expect("a commit"))
@@ -591,20 +555,20 @@ pub async fn key_commit_by(
 
 /// `eve`'s self-signed naked revoke (SPEC 6.4) as of `rvk`: `{pay, sig, keys}`.
 pub fn eve_revoke(rvk: i64) -> serde_json::Value {
-    let pool = load_pool();
-    let e = pool.get("eve_ed25519").expect("eve");
+    let pool = test_fixtures::Pool::load_default();
+    let e = Kp::of(&pool, "eve_ed25519");
     let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": e.alg, "now": rvk, "rvk": rvk, "tmb": e.compute_tmb_b64().expect("tmb"),
+        "alg": e.alg, "now": rvk, "rvk": rvk, "tmb": e.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(e.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&e.pub_key).expect("pub b64");
-    let (sig, _) = coz::sign_json(&pay, &e.alg, &prv, &pubb).expect("sign");
+    let prv = e.prv();
+    let pubb = &e.pubb;
+    let (sig, _) = coz::sign_json(&pay, &e.alg, prv, pubb).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
-        "keys": [{"alg": e.alg, "pub": e.pub_key}],
+        "keys": [{"alg": e.alg, "pub": b64(&e.pubb)}],
     })
 }
 
@@ -620,7 +584,7 @@ pub fn plain_gossip(url: impl Into<String>) -> cyphr_server::config::GossipConfi
 /// The labelled spelling (`ALG:digest`) of the pool key `name`'s thumbprint,
 /// as `/revoked` takes one: labelled by the key's own hash algorithm.
 pub fn labelled_pool_key(name: &str) -> String {
-    load_pool()
+    test_fixtures::Pool::load_default()
         .get(name)
         .expect("a pool key")
         .key()

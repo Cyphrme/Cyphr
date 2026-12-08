@@ -13,45 +13,33 @@ use cyphr_server::config::ServerConfig;
 
 mod common;
 use common::{get_json, keyless_server, post_json, write_signing_key};
+use test_fixtures::kit::Kp;
 
 const NOW: i64 = 1_700_000_000;
 
-fn key_of(kp: &coz::KeyPair) -> cyphr::Key {
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
-    cyphr::Key::new(kp.alg.name().to_string(), tmb, kp.pub_bytes.clone()).expect("key")
-}
-
-fn signer_of(kp: &coz::KeyPair) -> cyphr::signer::SoftwareSigner {
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
-    cyphr::signer::SoftwareSigner::new(kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes, &tmb)
-}
-
 /// A `principal/create` signed by `kp` naming `id`, as a wire coz plus the
 /// pieces `verify_and_apply` takes.
-fn principal_create(
-    kp: &coz::KeyPair,
-    id: &cyphr::PrincipalGenesis,
-) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
+fn principal_create(kp: &Kp, id: &cyphr::PrincipalGenesis) -> (Vec<u8>, Vec<u8>, coz::Czd) {
+    let tmb = &kp.tmb;
     let mut pay = serde_json::json!({
-        "alg": kp.alg.name(), "id": id.to_string(), "now": NOW, "tmb": tmb.to_b64(),
+        "alg": kp.alg, "id": id.to_string(), "now": NOW, "tmb": tmb.to_b64(),
         "typ": "cyphr.me/cyphr/principal/create",
     });
     pay.as_object_mut().unwrap().sort_keys();
     let pay = serde_json::to_vec(&pay).unwrap();
-    let (sig, cad) = coz::sign_json(&pay, kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes).unwrap();
-    let czd = coz::czd_for_alg(&cad, &sig, kp.alg.name()).unwrap();
+    let (sig, cad) = coz::sign_json(&pay, &kp.alg, &kp.prv, &kp.pubb).unwrap();
+    let czd = coz::czd_for_alg(&cad, &sig, &kp.alg).unwrap();
     (pay, sig, czd)
 }
 
 /// The genesis commit of `kps` (the first is the genesis key) as wire
 /// blobs, and the PG it establishes.
-async fn genesis_bundle(kps: &[coz::KeyPair]) -> (cyphr::PrincipalGenesis, Vec<Vec<u8>>) {
-    let mut p = cyphr::Principal::implicit(key_of(&kps[0]))
+async fn genesis_bundle(kps: &[Kp]) -> (cyphr::PrincipalGenesis, Vec<Vec<u8>>) {
+    let mut p = cyphr::Principal::implicit(kps[0].key())
         .await
         .expect("genesis");
-    let others: Vec<cyphr::Key> = kps[1..].iter().map(key_of).collect();
-    let signer = signer_of(&kps[0]);
+    let others: Vec<cyphr::Key> = kps[1..].iter().map(Kp::key).collect();
+    let signer = kps[0].signer();
     let mut scope = p.begin_commit();
     let creates = scope
         .create_genesis_keys(&signer, &others, NOW, "cyphr.me")
@@ -70,7 +58,7 @@ async fn genesis_bundle(kps: &[coz::KeyPair]) -> (cyphr::PrincipalGenesis, Vec<V
     // Each key/create carries the key it creates for `push_blobs` to move
     // into the bundle's `keys` (the creates name the genesis key, then each
     // other key, in order).
-    let created = std::iter::once(key_of(&kps[0])).chain(others.iter().cloned());
+    let created = std::iter::once(kps[0].key()).chain(others.iter().cloned());
     let mut blobs: Vec<Vec<u8>> = creates
         .iter()
         .zip(created)
@@ -118,8 +106,8 @@ fn typ_suffix(blob: &[u8]) -> String {
 #[tokio::test]
 async fn multi_key_explicit_genesis_is_pushed_and_replayed_from_blobs() {
     let kps = [
-        coz::Alg::ES256.generate_keypair(),
-        coz::Alg::Ed25519.generate_keypair(),
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::Ed25519),
     ];
     let (pg, blobs) = genesis_bundle(&kps).await;
     let typs: Vec<String> = blobs.iter().map(|b| typ_suffix(b)).collect();
@@ -154,7 +142,7 @@ async fn multi_key_explicit_genesis_is_pushed_and_replayed_from_blobs() {
         .engine
         .load_principal(
             &pg,
-            cyphr_storage::Genesis::Disclosed(kps.iter().map(key_of).collect()),
+            cyphr_storage::Genesis::Disclosed(kps.iter().map(Kp::key).collect()),
         )
         .await
         .expect("storage replays the genesis");
@@ -197,14 +185,14 @@ async fn multi_key_explicit_genesis_is_pushed_and_replayed_from_blobs() {
 #[tokio::test]
 async fn genesis_omitting_a_key_create_is_refused() {
     let kps = [
-        coz::Alg::ES256.generate_keypair(),
-        coz::Alg::ES256.generate_keypair(),
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES256),
     ];
 
     // Core: no key/create at all, the old two-coz genesis, naming the PG
     // the full genesis reaches.
     let (pg, _) = genesis_bundle(&kps).await;
-    let mut p = cyphr::Principal::implicit(key_of(&kps[0])).await.unwrap();
+    let mut p = cyphr::Principal::implicit(kps[0].key()).await.unwrap();
     let (pay, sig, czd) = principal_create(&kps[0], &pg);
     let mut scope = p.begin_commit();
     let refused = scope.verify_and_apply(&pay, &sig, czd, None);
@@ -287,16 +275,16 @@ async fn rebuild_replays_the_server_principal_and_the_server_signs_after() {
 
 /// A `key/create` of `target` signed by `kp`, as a wire coz plus the pieces
 /// `verify_and_apply` takes.
-fn key_create(kp: &coz::KeyPair, target: &cyphr::Key) -> (Vec<u8>, Vec<u8>, coz::Czd, Vec<u8>) {
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
+fn key_create(kp: &Kp, target: &cyphr::Key) -> (Vec<u8>, Vec<u8>, coz::Czd, Vec<u8>) {
+    let tmb = &kp.tmb;
     let mut pay = serde_json::json!({
-        "alg": kp.alg.name(), "id": target.tmb().to_b64(), "now": NOW, "tmb": tmb.to_b64(),
+        "alg": kp.alg, "id": target.tmb().to_b64(), "now": NOW, "tmb": tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/create",
     });
     pay.as_object_mut().unwrap().sort_keys();
     let bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, cad) = coz::sign_json(&bytes, kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes).unwrap();
-    let czd = coz::czd_for_alg(&cad, &sig, kp.alg.name()).unwrap();
+    let (sig, cad) = coz::sign_json(&bytes, &kp.alg, &kp.prv, &kp.pubb).unwrap();
+    let czd = coz::czd_for_alg(&cad, &sig, &kp.alg).unwrap();
     let blob = serde_json::to_vec(&serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -321,11 +309,11 @@ fn key_create(kp: &coz::KeyPair, target: &cyphr::Key) -> (Vec<u8>, Vec<u8>, coz:
 #[tokio::test]
 async fn a_created_genesis_key_may_create_the_next() {
     let kps = [
-        coz::Alg::ES256.generate_keypair(),
-        coz::Alg::ES256.generate_keypair(),
-        coz::Alg::ES256.generate_keypair(),
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES256),
     ];
-    let keys: Vec<cyphr::Key> = kps.iter().map(key_of).collect();
+    let keys: Vec<cyphr::Key> = kps.iter().map(Kp::key).collect();
     let mut p = cyphr::Principal::implicit(keys[0].clone())
         .await
         .expect("genesis");
@@ -348,7 +336,7 @@ async fn a_created_genesis_key_may_create_the_next() {
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("principal/create after every key/create");
     let commit = scope
-        .finalize_with_software(&signer_of(&kps[0]), NOW, "cyphr.me")
+        .finalize_with_software(&kps[0].signer(), NOW, "cyphr.me")
         .await
         .expect("genesis commit");
     let cc = serde_json::to_vec(commit.commit_tx().0[0].raw()).unwrap();
@@ -375,9 +363,9 @@ async fn a_created_genesis_key_may_create_the_next() {
 /// accepted, as it was before every chain had to begin with a genesis.
 #[tokio::test]
 async fn a_first_commit_without_principal_create_is_refused() {
-    let kp = coz::Alg::ES256.generate_keypair();
-    let key = key_of(&kp);
-    let signer = signer_of(&kp);
+    let kp = Kp::generate_alg(coz::Alg::ES256);
+    let key = kp.key();
+    let signer = kp.signer();
     let mut p = cyphr::Principal::implicit(key.clone())
         .await
         .expect("implicit");

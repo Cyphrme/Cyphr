@@ -13,41 +13,40 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::build_app_router;
 use cyphr_server::config::{GossipConfig, ServerConfig};
 use test_fixtures::Pool;
+use test_fixtures::kit::{Kp, b64};
 use tokio::net::TcpListener;
 
 mod common;
 
-use common::{
-    build_genesis_push_body, golden_principal_id, load_pool, post_json, write_signing_key,
-};
+use common::{build_genesis_push_body, golden_principal_id, post_json, write_signing_key};
 
 const NOW: i64 = 1_700_000_000;
 
 /// A correctly signed registration envelope, so the only reason the route
 /// can refuse it is that the route is gone.
 fn signed_register_create(pool: &Pool, principal_id: &str, witness_url: &str) -> String {
-    let signer = pool.get("golden").expect("golden key in pool");
+    let signer = Kp::of(pool, "golden");
     let pay = serde_json::json!({
         "alg": signer.alg,
         "id": witness_url,
         "now": NOW,
         "principal_id": principal_id,
-        "tmb": signer.compute_tmb_b64().expect("tmb"),
+        "tmb": signer.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/witness/register/create",
     });
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("prv")).expect("prv b64");
-    let pub_key = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("pub b64");
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
     let (sig, _cad) = coz::sign_json(
         &serde_json::to_vec(&pay).unwrap(),
         &signer.alg,
-        &prv,
-        &pub_key,
+        prv,
+        pub_key,
     )
     .expect("signing supported");
     serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
-        "keys": [{ "alg": signer.alg, "pub": signer.pub_key }],
+        "keys": [{ "alg": signer.alg, "pub": b64(&signer.pubb) }],
     })
     .to_string()
 }
@@ -77,7 +76,7 @@ async fn register_route_is_gone_and_push_never_dials_out() {
     common::establish_server_principal(&mut state, &key_path).await;
     let app = build_app_router(Arc::new(state)).expect("router");
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = golden_principal_id(&pool).await;
 
     let (reg_status, _) = post_json(

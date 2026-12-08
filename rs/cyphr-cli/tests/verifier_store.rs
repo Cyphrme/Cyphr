@@ -22,7 +22,7 @@ mod store_conformance;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use common::{Chain, kp, naked_revoke};
+use common::{Chain, Kp, naked_revoke};
 use cyphr_net::gossip::{PinError, VerifierStore};
 use cyphr_net::{Anchor, ExchangeBundle, Record, import_bundle, verify_patch_body};
 use disk_store::{Adapter, Disk, Eng, Held};
@@ -73,7 +73,7 @@ async fn record_and_revoke_bundle(g: &common::Kp) -> (Record, ExchangeBundle) {
     let patch = verify_patch_body(&chain.patch(&[]), &g.pg(), None).expect("the patch verifies");
     let record = Record::from_entries(
         &g.pg(),
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         rig_clock,
         &patch.entries,
         &patch.actions,
@@ -91,7 +91,7 @@ async fn record_and_revoke_bundle(g: &common::Kp) -> (Record, ExchangeBundle) {
 /// `authorizes` loads them first; the readers answer from what was loaded).
 #[tokio::test]
 async fn a_revoke_in_a_bundle_is_honoured_after_the_cutoffs_are_loaded() {
-    let g = kp();
+    let g = Kp::generate();
     let (mut importer, bundle) = record_and_revoke_bundle(&g).await;
     let store = Held::<CliStore>::fresh();
     let report = import_bundle(&mut importer, &bundle, &store)
@@ -119,7 +119,7 @@ async fn a_revoke_in_a_bundle_is_honoured_after_the_cutoffs_are_loaded() {
 /// import reports the fault, and the store holds no cutoff for the key.
 #[tokio::test]
 async fn a_failed_store_write_is_an_error_and_notes_no_cutoff() {
-    let g = kp();
+    let g = Kp::generate();
     let (mut importer, bundle) = record_and_revoke_bundle(&g).await;
     let store = Held::<CliStore>::fresh();
     store

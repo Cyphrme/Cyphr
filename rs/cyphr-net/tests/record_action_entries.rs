@@ -21,12 +21,11 @@ use embedded::*;
 /// A data action signed by `by`, as the wire blob an entry carries.
 fn action_blob(by: &Kp, now: i64) -> String {
     let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": by.kp.alg.name(), "now": now,
+        "alg": by.alg.as_str(), "now": now,
         "tmb": by.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
     }))
     .expect("pay json");
-    let (sig, _) =
-        coz::sign_json(&pay, by.kp.alg.name(), &by.kp.prv_bytes, &by.kp.pub_bytes).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, by.alg.as_str(), &by.prv, &by.pubb).expect("sign");
     let coz = serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -89,7 +88,7 @@ fn is_rider_at(refused: &Result<Vec<Held>, PeerFailure>, at: usize) -> bool {
 /// rider.
 #[tokio::test]
 async fn an_action_only_entry_does_not_shift_a_commits_bundle() {
-    let (alice, bob, dave) = (kp(), kp(), kp());
+    let (alice, bob, dave) = (Kp::generate(), Kp::generate(), Kp::generate());
     let (line, pg) = chain(&alice, &[(&alice, &bob), (&bob, &dave)]).await;
 
     let plain = pulled(&line, &pg, &alice).await.expect("control: it pulls");
@@ -135,7 +134,7 @@ async fn verdict(line: &Line, pg: &cyphr::PrincipalGenesis, alice: &Kp) -> Conse
 /// reads Error.
 #[tokio::test]
 async fn an_action_only_entry_cannot_make_a_post_fork_key_extend() {
-    let (alice, ka, dave) = (kp(), kp(), kp());
+    let (alice, ka, dave) = (Kp::generate(), Kp::generate(), Kp::generate());
     let (line, pg) = chain(&alice, &[(&alice, &ka), (&ka, &dave)]).await;
     assert_eq!(
         verdict(&line, &pg, &alice).await,
@@ -181,7 +180,7 @@ async fn settled_by(
 /// commit names its two transaction signers and settles the fork.
 #[tokio::test]
 async fn a_riding_action_does_not_name_the_settling_key() {
-    let keys = (kp(), kp(), kp());
+    let keys = (Kp::generate(), Kp::generate(), Kp::generate());
     let (plain_signed, plain_kept, plain_by) =
         settled_by(&keys, false).await.expect("control: it pulls");
     assert_eq!(
@@ -202,7 +201,7 @@ async fn a_riding_action_does_not_name_the_settling_key() {
 /// The attacker's child e and its extension f are held beside the record's
 /// chain.
 async fn two_extended(riding: bool) -> Result<Consensus, PeerFailure> {
-    let (alice, bob, dave) = (kp(), kp(), kp());
+    let (alice, bob, dave) = (Kp::generate(), Kp::generate(), Kp::generate());
     let (mut line, pg) = chain(&alice, &[(&alice, &bob), (&alice, &dave)]).await;
     if riding {
         line.entries[2].insert(0, action_blob(&bob, T0 + 15));
@@ -283,7 +282,7 @@ fn verdict_over(mut commits: Vec<Held>, alice: &Kp) -> Consensus {
 /// Error. Control: the replayed record reads Active.
 #[tokio::test]
 async fn a_resumed_record_reads_the_fork_inputs_below_its_state() {
-    let (alice, bob, dave) = (kp(), kp(), kp());
+    let (alice, bob, dave) = (Kp::generate(), Kp::generate(), Kp::generate());
     let (line, pg) = chain(&alice, &[(&alice, &bob), (&bob, &dave)]).await;
     let peers = [Peer::serving(&[(&pg, &line)])];
     let (full, ..) = pull_a(&peers, &pg, &alice).await;

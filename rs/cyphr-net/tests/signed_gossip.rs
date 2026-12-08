@@ -13,7 +13,7 @@ mod common;
 #[path = "common/gossip.rs"]
 mod gossip;
 
-use common::{Chain, GenesisMirror, kp};
+use common::{Chain, GenesisMirror, Kp};
 use cyphr_net::{Anchor, PeerStanding, Record, peer_heads, pull};
 use gossip::{Rig, rig_clock};
 
@@ -27,13 +27,13 @@ const T0: i64 = 1_700_000_000;
 /// standing other than `Failed`, or the control is not pulled.
 #[tokio::test]
 async fn an_unsigned_peer_answer_is_refused_for_the_round() {
-    let g = kp();
+    let g = Kp::generate();
     let chain = Chain::new(&g).await;
     let mirror = GenesisMirror::of(&chain);
     let rig = Rig::new("unsigned", &mirror).await;
 
     let mut signed =
-        Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
+        Record::new(&g.pg(), Anchor::GenesisKey(g.key().with_first_seen(T0))).with_clock(rig_clock);
     pull(&mut signed, &[rig.as_peer()], &rig.pins).await;
     assert!(
         signed.tip().is_some(),
@@ -42,7 +42,7 @@ async fn an_unsigned_peer_answer_is_refused_for_the_round() {
 
     rig.front.withhold(true);
     let mut record =
-        Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
+        Record::new(&g.pg(), Anchor::GenesisKey(g.key().with_first_seen(T0))).with_clock(rig_clock);
     let report = pull(&mut record, &[rig.as_peer()], &rig.pins).await;
     let standing = &report.peers[0].standing;
     assert!(
@@ -65,7 +65,7 @@ async fn an_unsigned_peer_answer_is_refused_for_the_round() {
 /// control is not attested.
 #[tokio::test]
 async fn unsigned_branch_heads_are_not_a_value() {
-    let g = kp();
+    let g = Kp::generate();
     let chain = Chain::new(&g).await;
     let mirror = GenesisMirror::of(&chain);
     let rig = Rig::new("heads", &mirror).await;

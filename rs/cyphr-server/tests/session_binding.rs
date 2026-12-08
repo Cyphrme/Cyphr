@@ -20,13 +20,14 @@ use cyphr_server::config::ServerConfig;
 use cyphr_server::transport::serve_noise;
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::kit::Kp;
 use tower::ServiceExt;
 
 mod common;
 
 use common::{
     build_genesis_push_body, build_second_commit_push_body, get_json, golden_principal_id,
-    load_pool, post_json, write_signing_key,
+    post_json, write_signing_key,
 };
 
 const AUDIENCE: &str = "cyphr.me";
@@ -62,13 +63,7 @@ impl Connector for RouterConnector {
 }
 
 fn golden_signer() -> SoftwareSigner {
-    let key = load_pool().get(GOLDEN_KEY).expect("key in pool").clone();
-    SoftwareSigner::new(
-        &key.alg,
-        &Base64UrlUnpadded::decode_vec(key.prv.as_ref().expect("prv")).expect("prv b64"),
-        &Base64UrlUnpadded::decode_vec(&key.pub_key).expect("pub b64"),
-        &key.compute_tmb().expect("tmb"),
-    )
+    Kp::pool(GOLDEN_KEY).signer()
 }
 
 /// A keyed, bootstrapped server that also serves logins for `AUDIENCE`,
@@ -106,7 +101,7 @@ async fn server_with(
     let state = Arc::new(state);
 
     let app = build_router(state.clone());
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pr = golden_principal_id(&pool).await;
     let body = build_genesis_push_body(&pool, &pr, 1_700_000_000).await;
     let (status, resp) = post_json(app, "/push", body).await;
@@ -135,10 +130,10 @@ async fn session(
 /// A fresh Level 1 principal (a key that is its own principal) and its
 /// signer: whoever dials a server needs no account to authenticate.
 fn fresh_level_one() -> (cyphr::PrincipalGenesis, SoftwareSigner) {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
-    let signer = SoftwareSigner::new(kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes, &tmb);
-    let key = cyphr::Key::new(kp.alg.name().to_string(), tmb, kp.pub_bytes.clone())
+    let kp = Kp::generate_alg(coz::Alg::Ed25519);
+    let tmb = kp.tmb.clone();
+    let signer = kp.signer();
+    let key = cyphr::Key::new(kp.alg.as_str().to_string(), tmb, kp.pubb.clone())
         .expect("key binds its tmb");
     let id = cyphr_storage::engine::genesis_principal_id(&cyphr_storage::Genesis::Implicit(key))
         .expect("a Level 1 key derives an id");
@@ -195,14 +190,14 @@ fn login_body_with(
     h: Option<&[u8]>,
     extra: &[(&str, &str)],
 ) -> String {
-    let pool = load_pool();
-    let key = pool.get(GOLDEN_KEY).expect("golden in pool");
-    let prv = Base64UrlUnpadded::decode_vec(key.prv.as_ref().expect("prv")).expect("prv");
-    let public = Base64UrlUnpadded::decode_vec(&key.pub_key).expect("pub");
+    let pool = test_fixtures::Pool::load_default();
+    let key = Kp::of(&pool, GOLDEN_KEY);
+    let prv = key.prv();
+    let public = &key.pubb;
     let mut pay = coz::Pay::new();
     pay.alg = Some(key.alg.clone());
     pay.now = Some(now());
-    pay.tmb = Some(key.compute_tmb().expect("tmb"));
+    pay.tmb = Some(key.tmb.clone());
     pay.typ = Some(format!("{AUDIENCE}/user/login/request/create"));
     pay.extra
         .insert("pg".to_string(), serde_json::Value::String(pr.to_string()));
@@ -219,7 +214,7 @@ fn login_body_with(
         );
     }
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &key.alg, &prv, &public).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, &key.alg, prv, public).expect("sign");
     serde_json::to_string(&coz::CozJson {
         pay: serde_json::to_value(&pay).expect("pay value"),
         sig,
@@ -404,7 +399,7 @@ async fn push_over_noise_takes_the_sessions_own_token() {
     let (state, addr, pr, _dir) = server().await;
     let (mine, my_token) = native_login(&state, addr, &pr).await;
     let (_theirs, their_token) = native_login(&state, addr, &pr).await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let base = build_second_commit_push_body(&pool, &pr, 1_700_000_000, 1_700_000_100).await;
     let push = |token: &str| {
         let mut body: serde_json::Value = serde_json::from_str(&base).expect("push body");

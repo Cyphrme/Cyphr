@@ -21,7 +21,7 @@ use gossip::MemPins;
 /// fields, so a restart forgets them.
 #[tokio::test]
 async fn a_redeemed_challenge_is_refused_after_a_restart() {
-    let (g, device) = (kp(), kp());
+    let (g, device) = (Kp::generate(), Kp::generate());
     let pg = g.pg();
     let mirror = Mirror::of(grown(&g, &[(&device, T0 + 50)]).await);
     set_clock(T0 + 100);
@@ -56,7 +56,7 @@ async fn a_redeemed_challenge_is_refused_after_a_restart() {
 /// holds more than the relying party reads back and sign-in is `Forked`.
 #[tokio::test]
 async fn junk_proofs_across_restarts_do_not_refuse_sign_in() {
-    let (g, device, junker) = (kp(), kp(), kp());
+    let (g, device, junker) = (Kp::generate(), Kp::generate(), Kp::generate());
     let pg = g.pg();
     set_clock(T0 + 100);
 

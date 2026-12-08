@@ -30,7 +30,7 @@ fn edited(bytes: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
 async fn exported(g: &Kp, k1: &Kp) -> (ExchangeBundle, Record) {
     let mut chain = Chain::new(g).await;
     let c1 = chain.commit(k1, T0 + 100).await;
-    let anchor = || Anchor::GenesisKey(g.domain_key(T0));
+    let anchor = || Anchor::GenesisKey(g.key().with_first_seen(T0));
     let full = verify_patch_body(&chain.patch(&[c1]), &g.pg(), None).expect("the patch verifies");
     let sender = Record::from_entries(&g.pg(), anchor(), rig_clock, &full.entries, &full.actions)
         .await
@@ -75,7 +75,7 @@ async fn believed(bundle: &ExchangeBundle, receiver: &mut Record, k1: &Kp) -> (b
 /// alteration's.
 #[tokio::test]
 async fn the_unaltered_bundle_is_imported() {
-    let (g, k1) = (kp(), kp());
+    let (g, k1) = (Kp::generate(), Kp::generate());
     let (mut bundle, mut receiver) = exported(&g, &k1).await;
     let coz = introducing(&mut bundle);
     *coz = edited(coz, |_| {});
@@ -92,7 +92,7 @@ async fn the_unaltered_bundle_is_imported() {
 /// check always passes.
 #[tokio::test]
 async fn a_bundle_with_an_invalid_signature_is_refused() {
-    let (g, k1) = (kp(), kp());
+    let (g, k1) = (Kp::generate(), Kp::generate());
     let (mut bundle, mut receiver) = exported(&g, &k1).await;
     let coz = introducing(&mut bundle);
     *coz = edited(coz, |c| {
@@ -112,7 +112,7 @@ async fn a_bundle_with_an_invalid_signature_is_refused() {
 /// Pin for the signer-is-a-chain-key check on an imported coz.
 #[tokio::test]
 async fn a_bundle_signed_by_a_stranger_is_refused() {
-    let (g, k1, stranger) = (kp(), kp(), kp());
+    let (g, k1, stranger) = (Kp::generate(), Kp::generate(), Kp::generate());
     let (mut bundle, mut receiver) = exported(&g, &k1).await;
     let coz = introducing(&mut bundle);
     *coz = edited(coz, |c| {
@@ -120,13 +120,8 @@ async fn a_bundle_signed_by_a_stranger_is_refused() {
         pay.insert("tmb".to_owned(), stranger.tmb.to_b64().into());
         pay.sort_keys();
         let pay = serde_json::to_vec(&c["pay"]).expect("pay json");
-        let (sig, _) = coz::sign_json(
-            &pay,
-            stranger.kp.alg.name(),
-            &stranger.kp.prv_bytes,
-            &stranger.kp.pub_bytes,
-        )
-        .expect("sign");
+        let (sig, _) = coz::sign_json(&pay, stranger.alg.as_str(), &stranger.prv, &stranger.pubb)
+            .expect("sign");
         c["sig"] = Base64UrlUnpadded::encode_string(&sig).into();
     });
     let (failed, commits, authorized) = believed(&bundle, &mut receiver, &k1).await;
@@ -141,7 +136,7 @@ async fn a_bundle_signed_by_a_stranger_is_refused() {
 /// Pin for the signature check over the pay actually presented.
 #[tokio::test]
 async fn a_bundle_altered_after_signing_is_refused() {
-    let (g, k1) = (kp(), kp());
+    let (g, k1) = (Kp::generate(), Kp::generate());
     let (mut bundle, mut receiver) = exported(&g, &k1).await;
     let coz = introducing(&mut bundle);
     *coz = edited(coz, |c| {

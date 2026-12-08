@@ -31,17 +31,6 @@ mod common;
 // integration-test crate and cannot be imported here)
 // ========================================================================
 
-/// Load the shared cryptographic key pool backing the golden fixtures.
-fn load_pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("failed to load pool.toml")
-}
-
 /// An `AppState` with a temporary database and NO signing identity -- the
 /// keyless deployment shape this matrix exercises throughout.
 fn keyless_state() -> Arc<AppState> {
@@ -119,7 +108,7 @@ async fn post_json(app: axum::Router, uri: &str, body: String) -> (StatusCode, s
 /// identity configured, and never claims an attestation it cannot make.
 #[tokio::test]
 async fn keyless_push_tip_patch_entity_round_trip_is_honestly_unsigned() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     // The id the genesis commit derives: its PG (SPEC 5.1).
     let principal_id_derived = common::golden_principal_id(&pool).await;
     let principal_id = &principal_id_derived;

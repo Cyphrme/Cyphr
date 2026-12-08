@@ -21,12 +21,12 @@
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::Principal;
-use cyphr::signer::SoftwareSigner;
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 mod common;
 
-use common::{envelope_payload, get_json, keyless_server, load_pool, post_json};
+use common::{envelope_payload, get_json, keyless_server, post_json};
 
 /// Every `now` in the chain; equal values keep the timestamp rule from being
 /// what refuses the replay.
@@ -48,48 +48,34 @@ struct Tx {
 
 /// `golden` signs `typ` (`key/create` or `key/delete`) over pool key `target`.
 fn golden_tx(pool: &test_fixtures::Pool, typ: &str, target: &str, with_key: bool) -> Tx {
-    let g = pool.get("golden").expect("golden");
-    let t = pool.get(target).expect("target");
+    let g = Kp::of(pool, "golden");
+    let t = Kp::of(pool, target);
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": g.alg,
-        "id": t.compute_tmb_b64().expect("tmb"),
+        "id": t.tmb.to_b64(),
         "now": T,
-        "tmb": g.compute_tmb_b64().expect("tmb"),
+        "tmb": g.tmb.to_b64(),
         "typ": typ,
     }))
     .expect("pay");
-    let prv = Base64UrlUnpadded::decode_vec(g.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub b64");
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
+    let prv = g.prv();
+    let pubb = &g.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
-    let key = with_key.then(|| {
-        cyphr::Key::new(
-            t.alg.clone(),
-            t.compute_tmb().expect("tmb"),
-            Base64UrlUnpadded::decode_vec(&t.pub_key).expect("pub b64"),
-        )
-        .expect("key binds its tmb")
-        .with_first_seen(T)
-    });
+    let key = with_key.then(|| t.key().with_first_seen(T));
     Tx { pay, sig, czd, key }
 }
 
 /// Apply `tx` to `p` as one commit signed by `golden`, returning the commit's
 /// wire blobs (the key sidecar embedded on the key-introducing coz).
 async fn commit_blobs(p: &mut Principal, pool: &test_fixtures::Pool, tx: &Tx) -> Vec<Vec<u8>> {
-    let g = pool.get("golden").expect("golden");
-    let prv = Base64UrlUnpadded::decode_vec(g.prv.as_ref().expect("prv")).expect("prv b64");
-    let pubb = Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub b64");
+    let g = Kp::of(pool, "golden");
     let mut scope = p.begin_commit();
     scope
         .verify_and_apply(&tx.pay, &tx.sig, tx.czd.clone(), tx.key.clone())
         .expect("fixture tx applies on the base");
     scope
-        .finalize_with_software(
-            &SoftwareSigner::new(&g.alg, &prv, &pubb, &g.compute_tmb().expect("tmb")),
-            T,
-            "cyphr.me",
-        )
+        .finalize_with_software(&g.signer(), T, "cyphr.me")
         .await
         .expect("finalize");
 
@@ -133,18 +119,13 @@ struct Chain {
 }
 
 async fn build_chain(pool: &test_fixtures::Pool) -> Chain {
-    let g = pool.get("golden").expect("golden");
-    let genesis_key = cyphr::Key::new(
-        g.alg.clone(),
-        g.compute_tmb().expect("tmb"),
-        Base64UrlUnpadded::decode_vec(&g.pub_key).expect("pub b64"),
-    )
-    .expect("key binds its tmb");
+    let g = Kp::of(pool, "golden");
+    let genesis_key = g.key();
     let mut p = Principal::implicit(genesis_key)
         .await
         .expect("implicit genesis");
     let id = p.pr_id().expect("PG");
-    let genesis_blobs = test_fixtures::bundle::genesis_bundle(&mut p, g, &[], T)
+    let genesis_blobs = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");
 
@@ -188,7 +169,7 @@ async fn build_chain(pool: &test_fixtures::Pool) -> Chain {
 /// `InvalidInput` message. End to end: yes.
 #[tokio::test]
 async fn push_refuses_a_replayed_transaction_coz_and_keeps_the_chain() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let chain = build_chain(&pool).await;
     let id = chain.id.clone();
 

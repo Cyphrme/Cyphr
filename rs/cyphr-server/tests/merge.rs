@@ -17,15 +17,15 @@
 
 use axum::Router;
 use axum::http::StatusCode;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr::{Error, Key, MergeStatus, Principal, PrincipalGenesis, merge_status};
 use cyphr_server::build_router;
 use serde_json::{Value, json};
+use test_fixtures::kit::Kp;
 
 mod common;
 
-use common::{attestor_server, get_json, load_pool, post_json};
+use common::{attestor_server, get_json, post_json};
 
 const MERGE_TYP: &str = "cyphr.me/cyphr/principal/merge";
 const ACK_TYP: &str = "cyphr.me/cyphr/principal/merge-ack";
@@ -34,10 +34,7 @@ const ACK_TYP: &str = "cyphr.me/cyphr/principal/merge-ack";
 /// that authors (and verifies) each commit before it goes on the wire.
 struct Peer {
     name: String,
-    alg: String,
-    prv: Vec<u8>,
-    pub_key: Vec<u8>,
-    tmb: coz::Thumbprint,
+    kp: Kp,
     principal: Principal,
     /// The server-side id, the PG (SPEC 3.1, 5.1): set once the genesis
     /// commit is authored.
@@ -46,19 +43,14 @@ struct Peer {
 
 impl Peer {
     async fn new(name: &str) -> Self {
-        let pool = load_pool();
-        let pk = pool.get(name).expect("pool key");
-        let prv = Base64UrlUnpadded::decode_vec(pk.prv.as_ref().expect("prv")).expect("prv b64");
-        let pub_key = Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64");
-        let tmb = pk.compute_tmb().expect("tmb");
-        let key = Key::new(pk.alg.clone(), tmb.clone(), pub_key.clone()).expect("key binds tmb");
+        let pool = test_fixtures::Pool::load_default();
+        let kp = Kp::of(&pool, name);
         Self {
             name: name.to_owned(),
-            alg: pk.alg.clone(),
-            prv,
-            pub_key,
-            tmb,
-            principal: Principal::implicit(key).await.expect("implicit genesis"),
+            principal: Principal::implicit(kp.key())
+                .await
+                .expect("implicit genesis"),
+            kp,
             id: None,
         }
     }
@@ -82,16 +74,17 @@ impl Peer {
         let sorted: std::collections::BTreeMap<_, _> =
             pay.as_object().expect("pay object").iter().collect();
         let bytes = serde_json::to_vec(&sorted).expect("pay json");
-        let (sig, cad) = coz::sign_json(&bytes, &self.alg, &self.prv, &self.pub_key).expect("sign");
-        let czd = coz::czd_for_alg(&cad, &sig, &self.alg).expect("czd");
+        let (sig, cad) =
+            coz::sign_json(&bytes, &self.kp.alg, &self.kp.prv, &self.kp.pubb).expect("sign");
+        let czd = coz::czd_for_alg(&cad, &sig, &self.kp.alg).expect("czd");
         (bytes, sig, czd)
     }
 
     fn pay(&self, typ: &str, fields: Value, now: i64) -> Value {
         let mut pay = json!({
-            "alg": self.alg,
+            "alg": self.kp.alg,
             "now": now,
-            "tmb": self.tmb.to_b64(),
+            "tmb": self.kp.tmb.to_b64(),
             "typ": typ,
         });
         pay.as_object_mut()
@@ -101,10 +94,10 @@ impl Peer {
     }
 
     fn key_create(&self, new_key: &str, now: i64) -> (Value, Option<Key>) {
-        let pool = load_pool();
-        let nk = pool.get(new_key).expect("new key in pool");
-        let nk_pub = Base64UrlUnpadded::decode_vec(&nk.pub_key).expect("pub b64");
-        let tmb = nk.compute_tmb().expect("tmb");
+        let pool = test_fixtures::Pool::load_default();
+        let nk = Kp::of(&pool, new_key);
+        let nk_pub = nk.pubb.clone();
+        let tmb = nk.tmb.clone();
         let key = Key::new(nk.alg.clone(), tmb.clone(), nk_pub)
             .expect("key binds tmb")
             .with_first_seen(now);
@@ -155,8 +148,7 @@ impl Peer {
             .iter()
             .map(|(p, k)| (self.sign(p), k.clone()))
             .collect();
-        let signer =
-            cyphr::signer::SoftwareSigner::new(&self.alg, &self.prv, &self.pub_key, &self.tmb);
+        let signer = self.kp.signer();
         let genesis = self.id.is_none();
         let mut scope = self.principal.begin_commit();
         if genesis {
@@ -196,10 +188,7 @@ impl Peer {
     async fn fork(&self) -> Self {
         Self {
             name: self.name.clone(),
-            alg: self.alg.clone(),
-            prv: self.prv.clone(),
-            pub_key: self.pub_key.clone(),
-            tmb: self.tmb.clone(),
+            kp: self.kp.clone(),
             principal: self.principal.fork().await.expect("fork"),
             id: self.id.clone(),
         }

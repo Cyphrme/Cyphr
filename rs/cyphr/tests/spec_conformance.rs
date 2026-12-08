@@ -10,55 +10,24 @@
 //! behavioural defect and goes green when the named fix lands.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Key, Principal};
 use serde_json::json;
+use test_fixtures::kit::{Kp, block_on, wall_clock};
 
 const T: i64 = 1_700_000_000;
 
 /// 2^53 - 1, the largest integer in range for `rvk` and `now`.
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
 
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let k = coz::Alg::Ed25519.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
-fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
 /// `p` with its genesis committed (SPEC 5.1: a commit chain begins with the
 /// genesis key's `key/create` of itself, the `principal/create` and the
 /// `commit/create`), signed by its genesis key `k`, which creates
 /// each of `others` after itself.
 async fn genesis_of(mut p: Principal, k: &Kp, others: &[Key]) -> Principal {
-    p.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb),
-        others,
-        1,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    p.commit_genesis(&k.signer(), others, 1, "cyphr.me")
+        .await
+        .expect("genesis commit");
     p
-}
-
-fn b64(t: &coz::Thumbprint) -> String {
-    Base64UrlUnpadded::encode_string(t.as_bytes())
 }
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
@@ -76,17 +45,17 @@ fn sign(k: &Kp, mut pay: serde_json::Value) -> Signed {
 }
 
 fn key_create_pay(signer: &Kp, id: &coz::Thumbprint, now: i64) -> serde_json::Value {
-    json!({"alg": signer.alg, "id": b64(id), "now": now, "tmb": b64(&signer.tmb),
+    json!({"alg": signer.alg, "id": id.to_b64(), "now": now, "tmb": signer.tmb.to_b64(),
            "typ": "cyphr.me/cyphr/key/create"})
 }
 
 fn key_delete_pay(signer: &Kp, id: &coz::Thumbprint, now: i64) -> serde_json::Value {
-    json!({"alg": signer.alg, "id": b64(id), "now": now, "tmb": b64(&signer.tmb),
+    json!({"alg": signer.alg, "id": id.to_b64(), "now": now, "tmb": signer.tmb.to_b64(),
            "typ": "cyphr.me/cyphr/key/delete"})
 }
 
 fn revoke_pay(k: &Kp, now: i64, rvk: serde_json::Value) -> serde_json::Value {
-    json!({"alg": k.alg, "now": now, "rvk": rvk, "tmb": b64(&k.tmb),
+    json!({"alg": k.alg, "now": now, "rvk": rvk, "tmb": k.tmb.to_b64(),
            "typ": "cyphr.me/cyphr/key/revoke"})
 }
 
@@ -99,10 +68,6 @@ fn snapshot(p: &Principal) -> (cyphr::PrincipalRoot, usize, usize, usize) {
         p.action_count(),
         p.commits().count(),
     )
-}
-
-fn software(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
 }
 
 /// One finalized commit by `signer` applying a single signed coz plus an
@@ -118,7 +83,7 @@ async fn commit_one(
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
     scope
-        .finalize_with_software(&software(signer), now, "cyphr.me")
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .map(|_| ())
 }
@@ -137,7 +102,7 @@ async fn commit_one_closed_by(
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
     scope
-        .finalize_with_software(&software(closer), now, "cyphr.me")
+        .finalize_with_software(&closer.signer(), now, "cyphr.me")
         .await
         .map(|_| ())
 }
@@ -145,11 +110,11 @@ async fn commit_one_closed_by(
 /// Two-key principal `{a, b}` (a two-key genesis), the shape every
 /// lifecycle and revoke scenario below starts from.
 async fn two_key_principal() -> (Principal, Kp, Kp) {
-    let (a, b) = (kp(), kp());
+    let (a, b) = (Kp::generate(), Kp::generate());
     let p = genesis_of(
-        Principal::implicit(key_of(&a)).await.expect("genesis"),
+        Principal::implicit(a.key()).await.expect("genesis"),
         &a,
-        &[key_of(&b)],
+        &[b.key()],
     )
     .await;
     (p, a, b)
@@ -162,9 +127,9 @@ async fn two_key_principal() -> (Principal, Kp, Kp) {
 /// Apply a `key/create` missing exactly `missing`; `Ok` means it was
 /// accepted and finalized.
 async fn create_missing_field(missing: &str) -> cyphr::error::Result<()> {
-    let (g, k2) = (kp(), kp());
+    let (g, k2) = (Kp::generate(), Kp::generate());
     let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
+        Principal::implicit(g.key()).await.expect("genesis"),
         &g,
         &[],
     )
@@ -172,7 +137,7 @@ async fn create_missing_field(missing: &str) -> cyphr::error::Result<()> {
     let before = snapshot(&p);
     let mut pay = key_create_pay(&g, &k2.tmb, T);
     pay.as_object_mut().expect("object").remove(missing);
-    let r = commit_one(&mut p, &g, sign(&g, pay), Some(key_of(&k2)), T + 1).await;
+    let r = commit_one(&mut p, &g, sign(&g, pay), Some(k2.key()), T + 1).await;
     if r.is_err() {
         assert_eq!(
             before,
@@ -198,9 +163,9 @@ async fn s2_3_1_coz_missing_tmb_now_or_typ_is_rejected() {
             "a coz without `{missing}` was accepted and finalized"
         );
     }
-    let (g, k2) = (kp(), kp());
+    let (g, k2) = (Kp::generate(), Kp::generate());
     let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
+        Principal::implicit(g.key()).await.expect("genesis"),
         &g,
         &[],
     )
@@ -209,7 +174,7 @@ async fn s2_3_1_coz_missing_tmb_now_or_typ_is_rejected() {
         &mut p,
         &g,
         sign(&g, key_create_pay(&g, &k2.tmb, T)),
-        Some(key_of(&k2)),
+        Some(k2.key()),
         T + 1,
     )
     .await
@@ -245,13 +210,13 @@ async fn s2_3_1_coz_missing_alg_is_rejected() {
 #[tokio::test]
 async fn s2_3_2_inactive_key_cannot_authorize_its_own_admission() {
     let (mut p, a, _b) = two_key_principal().await;
-    let outsider = kp();
+    let outsider = Kp::generate();
     let before = snapshot(&p);
     let r = commit_one(
         &mut p,
         &outsider,
         sign(&outsider, key_create_pay(&outsider, &outsider.tmb, T)),
-        Some(key_of(&outsider)),
+        Some(outsider.key()),
         T + 1,
     )
     .await;
@@ -265,7 +230,7 @@ async fn s2_3_2_inactive_key_cannot_authorize_its_own_admission() {
         &mut p,
         &a,
         sign(&a, key_create_pay(&a, &outsider.tmb, T + 2)),
-        Some(key_of(&outsider)),
+        Some(outsider.key()),
         T + 3,
     )
     .await
@@ -279,7 +244,7 @@ async fn s2_3_2_inactive_key_cannot_authorize_its_own_admission() {
 
 fn lifecycle_pay(signer: &Kp, p: &Principal, suffix: &str, now: i64) -> serde_json::Value {
     json!({"alg": signer.alg, "id": p.pr_tagged().expect("pr"), "now": now,
-           "tmb": b64(&signer.tmb), "typ": format!("cyphr.me/cyphr/{suffix}")})
+           "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{suffix}")})
 }
 
 /// Backs SPEC 2.3.2 ("a frozen principal rejects mutations") and 11.2
@@ -304,12 +269,12 @@ async fn s11_2_frozen_principal_rejects_key_mutations() {
 
     let mut accepted = vec![];
     let (mut p, a, _) = frozen().await;
-    let k3 = kp();
+    let k3 = Kp::generate();
     if commit_one(
         &mut p,
         &a,
         sign(&a, key_create_pay(&a, &k3.tmb, T + 2)),
-        Some(key_of(&k3)),
+        Some(k3.key()),
         T + 3,
     )
     .await
@@ -331,16 +296,16 @@ async fn s11_2_frozen_principal_rejects_key_mutations() {
         accepted.push("key/delete");
     }
     let (mut p, a, _) = frozen().await;
-    let k4 = kp();
+    let k4 = Kp::generate();
     if commit_one(
         &mut p,
         &a,
         sign(
             &a,
-            json!({"alg": a.alg, "id": b64(&k4.tmb), "now": T + 2, "tmb": b64(&a.tmb),
+            json!({"alg": a.alg, "id": k4.tmb.to_b64(), "now": T + 2, "tmb": a.tmb.to_b64(),
                    "typ": "cyphr.me/cyphr/key/replace"}),
         ),
-        Some(key_of(&k4)),
+        Some(k4.key()),
         T + 3,
     )
     .await
@@ -371,12 +336,12 @@ async fn s11_2_frozen_principal_rejects_key_mutations() {
     commit_one(&mut p, &a, thaw, None, T + 3)
         .await
         .expect("control: freeze/delete thaws");
-    let k3 = kp();
+    let k3 = Kp::generate();
     commit_one(
         &mut p,
         &a,
         sign(&a, key_create_pay(&a, &k3.tmb, T + 4)),
-        Some(key_of(&k3)),
+        Some(k3.key()),
         T + 5,
     )
     .await
@@ -399,7 +364,7 @@ async fn frozen_principal_rejects_data_actions_until_thawed() {
     let action = |k: &Kp, now: i64| {
         sign(
             k,
-            json!({"alg": k.alg, "msg": "hello", "now": now, "tmb": b64(&k.tmb),
+            json!({"alg": k.alg, "msg": "hello", "now": now, "tmb": k.tmb.to_b64(),
                    "typ": "cyphr.me/comment/create"}),
         )
     };
@@ -534,7 +499,7 @@ async fn s6_4_revoke_now_must_be_a_positive_bounded_integer() {
     // The in-range control sits at the verifier clock, not at 2^53 - 1: the
     // future-timestamp bound (SPEC 15.9) refuses that value as a message from
     // the future, which the `now` bound tests pin separately.
-    revoke_outcome(|b| revoke_pay(b, unix_now(), json!(1)))
+    revoke_outcome(|b| revoke_pay(b, wall_clock(), json!(1)))
         .await
         .expect("control: now at the verifier clock is in range");
     assert!(
@@ -559,7 +524,7 @@ async fn s6_4_one_key_cannot_revoke_another() {
     let before = snapshot(&p);
 
     let mut names_a = revoke_pay(&b, T, json!(T));
-    names_a["id"] = json!(b64(&a.tmb));
+    names_a["id"] = json!(a.tmb.to_b64());
     let r1 = commit_one(&mut p, &b, sign(&b, names_a), None, T + 1).await;
     assert!(r1.is_err(), "b revoked a through `id`: {r1:?}");
 
@@ -593,9 +558,9 @@ async fn s6_4_one_key_cannot_revoke_another() {
 // @docket: rv-intra-commit-shape :: scripts/docket-run rv-intra-commit-shape
 #[tokio::test]
 async fn s4_6_commit_coz_must_be_last_in_txs() {
-    let (g, k2) = (kp(), kp());
+    let (g, k2) = (Kp::generate(), Kp::generate());
     let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
+        Principal::implicit(g.key()).await.expect("genesis"),
         &g,
         &[],
     )
@@ -604,7 +569,7 @@ async fn s4_6_commit_coz_must_be_last_in_txs() {
     let arrow = format!("SHA-512:{}", Base64UrlUnpadded::encode_string(&[7u8; 64]));
     let finalizer = sign(
         &g,
-        json!({"alg": g.alg, "arrow": arrow, "now": T, "tmb": b64(&g.tmb),
+        json!({"alg": g.alg, "arrow": arrow, "now": T, "tmb": g.tmb.to_b64(),
                "typ": "cyphr.me/cyphr/commit/create"}),
     );
     let mut scope = p.begin_commit();
@@ -614,7 +579,7 @@ async fn s4_6_commit_coz_must_be_last_in_txs() {
         .expect("finalizer coz applies");
     let (pay, sig, czd) = sign(&g, key_create_pay(&g, &k2.tmb, T));
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_of(&k2)))
+        .verify_and_apply(&pay, &sig, czd, Some(k2.key()))
         .expect("key/create applies");
     let r = scope.finalize().await.map(|_| ());
     assert!(
@@ -637,14 +602,14 @@ async fn s4_6_commit_coz_must_be_last_in_txs() {
 #[tokio::test]
 async fn an_arrow_on_a_non_commit_create_coz_is_refused() {
     let (mut p, a, _) = two_key_principal().await;
-    let k3 = kp();
+    let k3 = Kp::generate();
     let before = snapshot(&p);
     let arrow = format!("SHA-512:{}", Base64UrlUnpadded::encode_string(&[7u8; 64]));
     let mut pay = key_create_pay(&a, &k3.tmb, T);
     pay["arrow"] = json!(arrow);
     let (pay, sig, czd) = sign(&a, pay);
     let mut scope = p.begin_commit();
-    let r = scope.verify_and_apply(&pay, &sig, czd, Some(key_of(&k3)));
+    let r = scope.verify_and_apply(&pay, &sig, czd, Some(k3.key()));
     assert!(
         matches!(r, Err(Error::MalformedPayload)),
         "a key/create carrying `arrow` was accepted: {r:?}"
@@ -662,7 +627,7 @@ async fn an_arrow_on_a_non_commit_create_coz_is_refused() {
 #[tokio::test]
 async fn a_transaction_typ_is_not_a_data_action() {
     let (mut p, a, _) = two_key_principal().await;
-    let k3 = kp();
+    let k3 = Kp::generate();
     let before = snapshot(&p);
     let (pay, sig, czd) = sign(&a, key_create_pay(&a, &k3.tmb, T));
     let r = p.verify_and_record_action(&pay, &sig, czd.clone()).await;
@@ -671,7 +636,7 @@ async fn a_transaction_typ_is_not_a_data_action() {
         "a key/create was recorded as a data action: {r:?}"
     );
     assert_eq!(before, snapshot(&p), "a refused action changed state");
-    commit_one(&mut p, &a, (pay, sig, czd), Some(key_of(&k3)), T + 1)
+    commit_one(&mut p, &a, (pay, sig, czd), Some(k3.key()), T + 1)
         .await
         .expect("the key/create still applies as a transaction");
     assert!(p.is_key_active(&k3.tmb));
@@ -685,9 +650,11 @@ async fn a_transaction_typ_is_not_a_data_action() {
 #[tokio::test]
 async fn a_key_create_refuses_an_already_revoked_key() {
     let (mut p, a, _) = two_key_principal().await;
-    let k3 = kp();
+    let k3 = Kp::generate();
     let before = snapshot(&p);
-    let revoked = key_of(&k3).with_revocation(cyphr::key::Revocation { rvk: T, by: None });
+    let revoked = k3
+        .key()
+        .with_revocation(cyphr::key::Revocation { rvk: T, by: None });
     let r = commit_one(
         &mut p,
         &a,
@@ -709,9 +676,11 @@ async fn a_key_create_refuses_an_already_revoked_key() {
 #[tokio::test]
 async fn a_key_replace_refuses_an_already_revoked_key() {
     let (mut p, a, _) = two_key_principal().await;
-    let k3 = kp();
+    let k3 = Kp::generate();
     let before = snapshot(&p);
-    let revoked = key_of(&k3).with_revocation(cyphr::key::Revocation { rvk: T, by: None });
+    let revoked = k3
+        .key()
+        .with_revocation(cyphr::key::Revocation { rvk: T, by: None });
     let mut pay = key_create_pay(&a, &k3.tmb, T);
     pay["typ"] = json!("cyphr.me/cyphr/key/replace");
     let r = commit_one(&mut p, &a, sign(&a, pay), Some(revoked), T + 1).await;
@@ -736,9 +705,9 @@ async fn a_key_replace_refuses_an_already_revoked_key() {
 // @docket: rv-key-material :: scripts/docket-run rv-key-material
 #[tokio::test]
 async fn s2_2_13_key_create_without_revealed_pub_is_rejected() {
-    let (g, k2) = (kp(), kp());
+    let (g, k2) = (Kp::generate(), Kp::generate());
     let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
+        Principal::implicit(g.key()).await.expect("genesis"),
         &g,
         &[],
     )
@@ -771,7 +740,7 @@ async fn add_key_commit(p: &mut Principal, signer: &Kp, new: &Kp, now: i64) -> V
         p,
         signer,
         sign(signer, key_create_pay(signer, &new.tmb, now)),
-        Some(key_of(new)),
+        Some(new.key()),
         now + 1,
     )
     .await
@@ -805,13 +774,13 @@ async fn add_key_commit(p: &mut Principal, signer: &Kp, new: &Kp, now: i64) -> V
 // @docket: sc-l2828 :: scripts/docket-run sc-l2828
 #[tokio::test]
 async fn s2_3_2_second_commit_on_a_stale_pre_is_rejected() {
-    let (a, b) = (kp(), kp());
-    let (k3, k4) = (kp(), kp());
+    let (a, b) = (Kp::generate(), Kp::generate());
+    let (k3, k4) = (Kp::generate(), Kp::generate());
     let ancestor = async || {
         genesis_of(
-            Principal::implicit(key_of(&a)).await.expect("ancestor"),
+            Principal::implicit(a.key()).await.expect("ancestor"),
             &a,
-            &[key_of(&b)],
+            &[b.key()],
         )
         .await
     };
@@ -822,7 +791,7 @@ async fn s2_3_2_second_commit_on_a_stale_pre_is_rejected() {
     let replay = async |p: &mut Principal, wire: &[Signed], new: &Kp| -> cyphr::error::Result<()> {
         let mut scope = p.begin_commit();
         for (i, (pay, sig, czd)) in wire.iter().enumerate() {
-            let sidecar = (i == 0).then(|| key_of(new));
+            let sidecar = (i == 0).then(|| new.key());
             scope.verify_and_apply(pay, sig, czd.clone(), sidecar)?;
         }
         scope.finalize().await.map(|_| ())
@@ -865,11 +834,11 @@ async fn s2_3_2_second_commit_on_a_stale_pre_is_rejected() {
 /// scenario reaches 257 keys more cheaply.
 #[tokio::test]
 async fn s4_key_tree_supports_more_than_256_keys() {
-    let a = kp();
+    let a = Kp::generate();
     let genesis = async |others: usize| {
-        let others: Vec<Key> = (0..others).map(|_| key_of(&kp())).collect();
+        let others: Vec<Key> = (0..others).map(|_| Kp::generate().key()).collect();
         genesis_of(
-            Principal::implicit(key_of(&a)).await.expect("principal"),
+            Principal::implicit(a.key()).await.expect("principal"),
             &a,
             &others,
         )
@@ -893,9 +862,9 @@ async fn s4_key_tree_supports_more_than_256_keys() {
 /// `s4_key_tree_supports_more_than_256_keys` red above.
 #[tokio::test]
 async fn key_tree_arity_growth_past_256_and_delete_restores_the_key_root() {
-    let a = kp();
-    let mut keys = vec![key_of(&a)];
-    keys.extend((1..256).map(|_| key_of(&kp())));
+    let a = Kp::generate();
+    let mut keys = vec![a.key()];
+    keys.extend((1..256).map(|_| Kp::generate().key()));
     let mut p = genesis_of(
         Principal::implicit(keys[0].clone())
             .await
@@ -905,14 +874,14 @@ async fn key_tree_arity_growth_past_256_and_delete_restores_the_key_root() {
     )
     .await;
     let mut roots = vec![p.key_root().expect("live KR").clone()];
-    let extra: Vec<Kp> = (0..3).map(|_| kp()).collect();
+    let extra: Vec<Kp> = (0..3).map(|_| Kp::generate()).collect();
     for (i, k) in extra.iter().enumerate() {
         let now = T + i as i64;
         commit_one(
             &mut p,
             &a,
             sign(&a, key_create_pay(&a, &k.tmb, now)),
-            Some(key_of(k)),
+            Some(k.key()),
             now,
         )
         .await
@@ -1356,12 +1325,12 @@ fn map_rows_resolve_and_agree_with_their_tests() {
 /// transaction coz is applied a second time. End to end: yes.
 #[tokio::test]
 async fn s7_6_transaction_coz_reuse_by_the_same_principal_is_rejected() {
-    let (a, b, k3) = (kp(), kp(), kp());
+    let (a, b, k3) = (Kp::generate(), Kp::generate(), Kp::generate());
     let build = async || {
         let mut p = genesis_of(
-            Principal::implicit(key_of(&a)).await.expect("genesis"),
+            Principal::implicit(a.key()).await.expect("genesis"),
             &a,
-            &[key_of(&b)],
+            &[b.key()],
         )
         .await;
         let d = sign(&a, key_delete_pay(&a, &k3.tmb, T));
@@ -1369,7 +1338,7 @@ async fn s7_6_transaction_coz_reuse_by_the_same_principal_is_rejected() {
             &mut p,
             &a,
             sign(&a, key_create_pay(&a, &k3.tmb, T)),
-            Some(key_of(&k3)),
+            Some(k3.key()),
             T,
         )
         .await
@@ -1381,7 +1350,7 @@ async fn s7_6_transaction_coz_reuse_by_the_same_principal_is_rejected() {
             &mut p,
             &b,
             sign(&b, key_create_pay(&b, &k3.tmb, T)),
-            Some(key_of(&k3)),
+            Some(k3.key()),
             T,
         )
         .await
@@ -1422,9 +1391,9 @@ async fn s7_6_transaction_coz_reuse_by_the_same_principal_is_rejected() {
 /// what rejects a replay. Returns the principal, D and the keys.
 async fn reuse_fixture(a: &Kp, b: &Kp, k3: &Kp, d_signer: &Kp) -> (Principal, Signed) {
     let mut p = genesis_of(
-        Principal::implicit(key_of(a)).await.expect("genesis"),
+        Principal::implicit(a.key()).await.expect("genesis"),
         a,
-        &[key_of(b)],
+        &[b.key()],
     )
     .await;
     let d = sign(d_signer, key_delete_pay(d_signer, &k3.tmb, T));
@@ -1432,7 +1401,7 @@ async fn reuse_fixture(a: &Kp, b: &Kp, k3: &Kp, d_signer: &Kp) -> (Principal, Si
         &mut p,
         a,
         sign(a, key_create_pay(a, &k3.tmb, T)),
-        Some(key_of(k3)),
+        Some(k3.key()),
         T,
     )
     .await
@@ -1444,7 +1413,7 @@ async fn reuse_fixture(a: &Kp, b: &Kp, k3: &Kp, d_signer: &Kp) -> (Principal, Si
         &mut p,
         b,
         sign(b, key_create_pay(b, &k3.tmb, T)),
-        Some(key_of(k3)),
+        Some(k3.key()),
         T,
     )
     .await
@@ -1483,19 +1452,24 @@ fn assert_coz_reuse(r: cyphr::error::Result<()>) {
 // @docket: rv-no-coz-reuse :: scripts/docket-run rv-no-coz-reuse
 #[tokio::test]
 async fn s7_6_reuse_is_typed_and_scoped_to_one_principal() {
-    let (a, b, c3, k3) = (kp(), kp(), kp(), kp());
+    let (a, b, c3, k3) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (mut p, d) = reuse_fixture(&a, &b, &k3, &a).await;
 
     // Control: a different principal (extra genesis key, so a different PR)
     // applying the very same cozes C and D is not rejected.
     let c = sign(&a, key_create_pay(&a, &k3.tmb, T));
     let mut other = genesis_of(
-        Principal::implicit(key_of(&a)).await.expect("other"),
+        Principal::implicit(a.key()).await.expect("other"),
         &a,
-        &[key_of(&b), key_of(&c3)],
+        &[b.key(), c3.key()],
     )
     .await;
-    commit_one(&mut other, &a, c, Some(key_of(&k3)), T)
+    commit_one(&mut other, &a, c, Some(k3.key()), T)
         .await
         .expect("other: C accepted");
     commit_one(&mut other, &a, d.clone(), None, T)
@@ -1533,9 +1507,9 @@ async fn s7_6_reuse_is_typed_and_scoped_to_one_principal() {
 #[tokio::test]
 async fn multihash_replay_of_an_es384_signed_coz_is_reuse() {
     let (a, b, k3) = (
-        kp_alg(coz::Alg::ES256),
-        kp_alg(coz::Alg::ES384),
-        kp_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES384),
+        Kp::generate_alg(coz::Alg::ES256),
     );
     let (mut p, d) = reuse_fixture(&a, &b, &k3, &b).await;
     assert_eq!(d.2.as_bytes().len(), 48, "premise: D's czd is SHA-384 wide");
@@ -1556,11 +1530,14 @@ async fn multihash_replay_of_an_es384_signed_coz_is_reuse() {
 /// end: yes.
 #[tokio::test]
 async fn every_active_algorithms_cr_variant_advances_with_every_commit() {
-    let (a, b) = (kp_alg(coz::Alg::ES256), kp_alg(coz::Alg::ES384));
+    let (a, b) = (
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES384),
+    );
     let mut p = genesis_of(
-        Principal::implicit(key_of(&a)).await.expect("genesis"),
+        Principal::implicit(a.key()).await.expect("genesis"),
         &a,
-        &[key_of(&b)],
+        &[b.key()],
     )
     .await;
     let cr_variants = |p: &Principal| {
@@ -1570,12 +1547,12 @@ async fn every_active_algorithms_cr_variant_advances_with_every_commit() {
     };
     let mut prev = cr_variants(&p);
     for step in 0..3 {
-        let k = kp_alg(coz::Alg::ES256);
+        let k = Kp::generate_alg(coz::Alg::ES256);
         commit_one(
             &mut p,
             &a,
             sign(&a, key_create_pay(&a, &k.tmb, T)),
-            Some(key_of(&k)),
+            Some(k.key()),
             T,
         )
         .await
@@ -1597,16 +1574,6 @@ async fn every_active_algorithms_cr_variant_advances_with_every_commit() {
 // SPEC 15.9 (line 2834): future-dated messages are rejected
 // ============================================================================
 
-fn unix_now() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock after epoch")
-            .as_secs(),
-    )
-    .expect("fits i64")
-}
-
 /// Backs SPEC 15.9: "comparing now to witness time on receipt and rejecting
 /// outside +-360 s default tolerance ... and rejecting future-dated
 /// messages." Scenario, with a default `Principal`: a data action and a
@@ -1617,18 +1584,18 @@ fn unix_now() -> i64 {
 /// End to end: yes.
 #[tokio::test]
 async fn s15_9_future_dated_message_is_rejected_by_default() {
-    let now = unix_now();
+    let now = wall_clock();
     let outcome = async |at: i64| {
-        let (g, k2) = (kp(), kp());
+        let (g, k2) = (Kp::generate(), Kp::generate());
         let mut p = genesis_of(
-            Principal::implicit(key_of(&g)).await.expect("genesis"),
+            Principal::implicit(g.key()).await.expect("genesis"),
             &g,
             &[],
         )
         .await;
         let (pay, sig, czd) = sign(
             &g,
-            json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/data/x"}),
+            json!({"alg": g.alg, "now": at, "tmb": g.tmb.to_b64(), "typ": "cyphr.me/data/x"}),
         );
         let action = p
             .verify_and_record_action(&pay, &sig, czd)
@@ -1638,7 +1605,7 @@ async fn s15_9_future_dated_message_is_rejected_by_default() {
             &mut p,
             &g,
             sign(&g, key_create_pay(&g, &k2.tmb, at)),
-            Some(key_of(&k2)),
+            Some(k2.key()),
             at,
         )
         .await;
@@ -1669,16 +1636,16 @@ async fn s15_9_future_dated_message_is_rejected_by_default() {
 /// Apply the same `now` through both entry paths (a data action and a
 /// `key/create` commit) on a default `Principal`, returning each outcome.
 async fn now_outcomes(at: i64) -> (cyphr::error::Result<()>, cyphr::error::Result<()>) {
-    let (g, k2) = (kp(), kp());
+    let (g, k2) = (Kp::generate(), Kp::generate());
     let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
+        Principal::implicit(g.key()).await.expect("genesis"),
         &g,
         &[],
     )
     .await;
     let (pay, sig, czd) = sign(
         &g,
-        json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/data/x"}),
+        json!({"alg": g.alg, "now": at, "tmb": g.tmb.to_b64(), "typ": "cyphr.me/data/x"}),
     );
     let action = p
         .verify_and_record_action(&pay, &sig, czd)
@@ -1688,7 +1655,7 @@ async fn now_outcomes(at: i64) -> (cyphr::error::Result<()>, cyphr::error::Resul
         &mut p,
         &g,
         sign(&g, key_create_pay(&g, &k2.tmb, at)),
-        Some(key_of(&k2)),
+        Some(k2.key()),
         at,
     );
     (action, create.await)
@@ -1702,7 +1669,7 @@ async fn now_outcomes(at: i64) -> (cyphr::error::Result<()>, cyphr::error::Resul
 /// Unit-level on purpose: the window edge has no cheaper scenario.
 #[tokio::test]
 async fn now_bound_inside_the_drift_window_is_accepted() {
-    let now = unix_now();
+    let now = wall_clock();
     for (label, at) in [
         ("at the clock", now),
         ("an hour behind", now - 3_600),
@@ -1737,13 +1704,13 @@ fn non_canonical_alias(s: &str) -> String {
 // @docket: sc-l119 :: scripts/docket-run sc-l119
 #[tokio::test]
 async fn s2_2_2_non_canonical_b64ut_is_rejected() {
-    let (g, k2) = (kp(), kp());
-    let canonical = b64(&k2.tmb);
+    let (g, k2) = (Kp::generate(), Kp::generate());
+    let canonical = k2.tmb.to_b64();
     let alias = non_canonical_alias(&canonical);
     assert_ne!(alias, canonical, "premise: the alias differs");
 
     let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
+        Principal::implicit(g.key()).await.expect("genesis"),
         &g,
         &[],
     )
@@ -1751,14 +1718,14 @@ async fn s2_2_2_non_canonical_b64ut_is_rejected() {
     let mut pay = key_create_pay(&g, &k2.tmb, T);
     pay["id"] = json!(alias);
     let before = snapshot(&p);
-    let r = commit_one(&mut p, &g, sign(&g, pay), Some(key_of(&k2)), T + 1).await;
+    let r = commit_one(&mut p, &g, sign(&g, pay), Some(k2.key()), T + 1).await;
     assert!(r.is_err(), "a non-canonical id was accepted: {r:?}");
     assert_eq!(before, snapshot(&p));
     commit_one(
         &mut p,
         &g,
         sign(&g, key_create_pay(&g, &k2.tmb, T)),
-        Some(key_of(&k2)),
+        Some(k2.key()),
         T + 1,
     )
     .await
@@ -1778,27 +1745,27 @@ async fn s2_2_2_non_canonical_b64ut_is_rejected() {
 // @docket: rv-genesis-immutable :: scripts/docket-run rv-genesis-immutable
 #[tokio::test]
 async fn s2_3_2_no_operation_changes_the_principal_genesis() {
-    let (a, b) = (kp(), kp());
-    let mut p = Principal::implicit(key_of(&a)).await.expect("genesis");
+    let (a, b) = (Kp::generate(), Kp::generate());
+    let mut p = Principal::implicit(a.key()).await.expect("genesis");
     let mut scope = p.begin_commit();
     scope
-        .create_genesis_keys(&software(&a), &[key_of(&b)], T, "cyphr.me")
+        .create_genesis_keys(&a.signer(), &[b.key()], T, "cyphr.me")
         .await
         .expect("genesis key/creates");
     let establish = json!({"alg": a.alg, "id": scope.genesis_id().await.expect("id"), "now": T,
-                           "tmb": b64(&a.tmb), "typ": "cyphr.me/cyphr/principal/create"});
+                           "tmb": a.tmb.to_b64(), "typ": "cyphr.me/cyphr/principal/create"});
     let (pay, sig, czd) = sign(&a, establish);
     scope
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("principal/create establishes PG");
     scope
-        .finalize_with_software(&software(&a), T, "cyphr.me")
+        .finalize_with_software(&a.signer(), T, "cyphr.me")
         .await
         .expect("genesis commit");
     let pg = format!("{:?}", p.pg());
     assert_ne!(pg, "None", "premise: principal/create records a PG");
     let again = json!({"alg": a.alg, "id": p.pr_tagged().expect("pr"), "now": T,
-                       "tmb": b64(&a.tmb), "typ": "cyphr.me/cyphr/principal/create"});
+                       "tmb": a.tmb.to_b64(), "typ": "cyphr.me/cyphr/principal/create"});
     let before = snapshot(&p);
     let r = commit_one(&mut p, &a, sign(&a, again), None, T).await;
     assert!(
@@ -1811,23 +1778,23 @@ async fn s2_3_2_no_operation_changes_the_principal_genesis() {
         "a refused second principal/create changed the PG"
     );
     assert_eq!(before, snapshot(&p));
-    let (k3, k4) = (kp(), kp());
+    let (k3, k4) = (Kp::generate(), Kp::generate());
     // Each step is closed by a key still active after it.
     let steps: Vec<(&str, Signed, Option<Key>, &Kp)> = vec![
         (
             "key/create",
             sign(&a, key_create_pay(&a, &k3.tmb, T)),
-            Some(key_of(&k3)),
+            Some(k3.key()),
             &a,
         ),
         (
             "key/replace",
             sign(
                 &a,
-                json!({"alg": a.alg, "id": b64(&k4.tmb), "now": T, "tmb": b64(&a.tmb),
+                json!({"alg": a.alg, "id": k4.tmb.to_b64(), "now": T, "tmb": a.tmb.to_b64(),
                        "typ": "cyphr.me/cyphr/key/replace"}),
             ),
-            Some(key_of(&k4)),
+            Some(k4.key()),
             &k4,
         ),
         (
@@ -1868,7 +1835,7 @@ async fn s7_7_fork_create_does_not_create_a_principal() {
     let (mut p, a, _b) = two_key_principal().await;
     let before = snapshot(&p);
     let pay = json!({"alg": a.alg, "fork_pr": p.pr_tagged().expect("pr"), "now": T,
-                     "tmb": b64(&a.tmb), "typ": "cyphr.me/cyphr/principal/fork/create"});
+                     "tmb": a.tmb.to_b64(), "typ": "cyphr.me/cyphr/principal/fork/create"});
     let r = commit_one(&mut p, &a, sign(&a, pay), None, T).await;
     assert!(r.is_err(), "principal/fork/create was applied: {r:?}");
     assert_eq!(before, snapshot(&p));
@@ -1887,9 +1854,9 @@ async fn s7_7_fork_create_does_not_create_a_principal() {
 // @docket: sc-l1869 :: scripts/docket-run sc-l1869
 #[tokio::test]
 async fn s11_2_dead_principal_accepts_no_transaction_or_action() {
-    let (g, k2) = (kp(), kp());
+    let (g, k2) = (Kp::generate(), Kp::generate());
     let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
+        Principal::implicit(g.key()).await.expect("genesis"),
         &g,
         &[],
     )
@@ -1901,14 +1868,14 @@ async fn s11_2_dead_principal_accepts_no_transaction_or_action() {
         &mut p,
         &g,
         sign(&g, key_create_pay(&g, &k2.tmb, T + 1)),
-        Some(key_of(&k2)),
+        Some(k2.key()),
         T + 2,
     )
     .await;
     assert!(r.is_err(), "a dead principal took a key/create: {r:?}");
     let (pay, sig, czd) = sign(
         &g,
-        json!({"alg": g.alg, "now": T + 1, "tmb": b64(&g.tmb), "typ": "cyphr.me/data/x"}),
+        json!({"alg": g.alg, "now": T + 1, "tmb": g.tmb.to_b64(), "typ": "cyphr.me/data/x"}),
     );
     let r = p.verify_and_record_action(&pay, &sig, czd).await;
     assert!(r.is_err(), "a dead principal took a data action: {r:?}");
@@ -1930,13 +1897,13 @@ async fn s11_2_dead_principal_accepts_no_transaction_or_action() {
 #[tokio::test]
 async fn s19_5_failed_commit_leaves_no_partial_state() {
     let (mut p, a, _b) = two_key_principal().await;
-    let (k3, ghost) = (kp(), kp());
+    let (k3, ghost) = (Kp::generate(), Kp::generate());
     let before = snapshot(&p);
     {
         let mut scope = p.begin_commit();
         let (pay, sig, czd) = sign(&a, key_create_pay(&a, &k3.tmb, T));
         scope
-            .verify_and_apply(&pay, &sig, czd, Some(key_of(&k3)))
+            .verify_and_apply(&pay, &sig, czd, Some(k3.key()))
             .expect("first tx applies");
         let (pay, sig, czd) = sign(&a, key_delete_pay(&a, &ghost.tmb, T));
         assert!(
@@ -1953,7 +1920,7 @@ async fn s19_5_failed_commit_leaves_no_partial_state() {
         &mut p,
         &a,
         sign(&a, key_create_pay(&a, &k3.tmb, T)),
-        Some(key_of(&k3)),
+        Some(k3.key()),
         T,
     )
     .await
@@ -1978,18 +1945,18 @@ async fn s4_1_transaction_cozies_must_share_one_typ() {
         cyphr::parsed_coz::verify_coz(&pay, &sig, &key, czd, sidecar).expect("verifies")
     };
     let (mut p, a, b) = two_key_principal().await;
-    let (k3, k4) = (kp(), kp());
+    let (k3, k4) = (Kp::generate(), Kp::generate());
     let same = vec![
         verified(
             &p,
             sign(&a, key_create_pay(&a, &k3.tmb, T)),
-            Some(key_of(&k3)),
+            Some(k3.key()),
             &a,
         ),
         verified(
             &p,
             sign(&a, key_create_pay(&a, &k4.tmb, T)),
-            Some(key_of(&k4)),
+            Some(k4.key()),
             &a,
         ),
     ];
@@ -1997,12 +1964,12 @@ async fn s4_1_transaction_cozies_must_share_one_typ() {
         .apply_tx(same)
         .expect("control: a same-typ transaction applies");
 
-    let k5 = kp();
+    let k5 = Kp::generate();
     let mixed = vec![
         verified(
             &p,
             sign(&a, key_create_pay(&a, &k5.tmb, T)),
-            Some(key_of(&k5)),
+            Some(k5.key()),
             &a,
         ),
         verified(&p, sign(&a, key_delete_pay(&a, &b.tmb, T)), None, &a),
@@ -2028,17 +1995,6 @@ async fn s4_1_transaction_cozies_must_share_one_typ() {
 
 use proptest::prelude::*;
 
-fn kp_alg(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
 
@@ -2057,14 +2013,14 @@ proptest! {
         block_on(async move {
         let keys: Vec<Kp> = algs
             .iter()
-            .map(|&ed| kp_alg(if ed { coz::Alg::Ed25519 } else { coz::Alg::ES256 }))
+            .map(|&ed| Kp::generate_alg(if ed { coz::Alg::Ed25519 } else { coz::Alg::ES256 }))
             .collect();
-        let mut p = genesis_of(Principal::implicit(key_of(&keys[0])).await.expect("genesis"), &keys[0], &[]).await;
+        let mut p = genesis_of(Principal::implicit(keys[0].key()).await.expect("genesis"), &keys[0], &[]).await;
         let mut wire: Vec<String> = vec![];
         for (i, k) in keys.iter().enumerate().skip(1) {
             let now = T + i64::try_from(i).expect("small");
             let coz = sign(&keys[0], key_create_pay(&keys[0], &k.tmb, now));
-            commit_one(&mut p, &keys[0], coz, Some(key_of(k)), now).await.expect("honest commit");
+            commit_one(&mut p, &keys[0], coz, Some(k.key()), now).await.expect("honest commit");
         }
         for c in p.commits() {
             for vc in c.all_cozies() {
@@ -2109,7 +2065,7 @@ async fn s3_1_last_key_ends_with_a_naked_revoke_and_a_dead_principal_records_no_
     let action = |k: &Kp, now: i64| {
         sign(
             k,
-            json!({"alg": k.alg, "msg": "hello", "now": now, "tmb": b64(&k.tmb),
+            json!({"alg": k.alg, "msg": "hello", "now": now, "tmb": k.tmb.to_b64(),
                    "typ": "cyphr.me/comment/create"}),
         )
     };
@@ -2134,9 +2090,9 @@ async fn s3_1_last_key_ends_with_a_naked_revoke_and_a_dead_principal_records_no_
         .await
         .expect("control: the surviving key still records actions");
 
-    let g = kp();
+    let g = Kp::generate();
     let mut p = genesis_of(
-        Principal::implicit(key_of(&g)).await.expect("genesis"),
+        Principal::implicit(g.key()).await.expect("genesis"),
         &g,
         &[],
     )
@@ -2198,16 +2154,16 @@ async fn s10_2_nonce_bit_length_must_match_the_declared_algorithm() {
         sign(
             g,
             json!({"alg": g.alg, "id": format!("{label}:{}", Base64UrlUnpadded::encode_string(n)),
-                   "now": now, "tmb": b64(&g.tmb), "typ": format!("cyphr.me/{path}/nonce/create")}),
+                   "now": now, "tmb": g.tmb.to_b64(), "typ": format!("cyphr.me/{path}/nonce/create")}),
         )
     };
 
     let mut accepted = vec![];
     for (alg, label, n) in algs {
         for path in paths {
-            let g = kp_alg(alg);
+            let g = Kp::generate_alg(alg);
             let mut ok = genesis_of(
-                Principal::implicit(key_of(&g)).await.expect("genesis"),
+                Principal::implicit(g.key()).await.expect("genesis"),
                 &g,
                 &[],
             )
@@ -2231,7 +2187,7 @@ async fn s10_2_nonce_bit_length_must_match_the_declared_algorithm() {
             widths.dedup();
             for w in widths {
                 let mut p = genesis_of(
-                    Principal::implicit(key_of(&g)).await.expect("genesis"),
+                    Principal::implicit(g.key()).await.expect("genesis"),
                     &g,
                     &[],
                 )
@@ -2274,13 +2230,4 @@ async fn s6_4_revoke_now_upper_bound_is_inclusive() {
             .is_err(),
         "a revoke at now = 2^53 was accepted"
     );
-}
-
-/// Drive one proptest case's async body: `proptest!` bodies are
-/// synchronous, so each case runs on its own current-thread runtime.
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("tokio runtime")
-        .block_on(f)
 }

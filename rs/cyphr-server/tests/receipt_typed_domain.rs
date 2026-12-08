@@ -40,15 +40,7 @@ use cyphr::{HashAlg, PrincipalGenesis};
 use cyphr_server::auth::ServerIdentity;
 use cyphr_server::receipt::{self, Roots, TipReport};
 use proptest::prelude::*;
-
-/// Drive a receipt constructor from a synchronous `proptest!` body, which
-/// has no runtime of its own.
-fn block_on<F: std::future::Future>(fut: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("build a current-thread runtime")
-        .block_on(fut)
-}
+use test_fixtures::kit::block_on;
 
 // ========================================================================
 // Fixture helpers

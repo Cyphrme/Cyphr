@@ -156,7 +156,8 @@ impl Connector for Fake {
 
 /// A record of `held`, filled by one pull from a peer that serves it.
 async fn record_of(pg: &cyphr::PrincipalGenesis, g: &Kp, held: &Line) -> Record {
-    let mut rec = Record::new(pg, Anchor::GenesisKey(g.domain_key(T0))).with_clock(CLOCK);
+    let mut rec =
+        Record::new(pg, Anchor::GenesisKey(g.key().with_first_seen(T0))).with_clock(CLOCK);
     let source = Fake::new(held);
     let rig = Rig::new("source", &source).await;
     rig.front.date(clock());
@@ -177,7 +178,13 @@ async fn record_of(pg: &cyphr::PrincipalGenesis, g: &Kp, held: &Line) -> Record 
 /// End-to-end scenario: yes (real chains over a carrier that plays peers).
 #[tokio::test]
 async fn whenever_a_peer_is_idle_a_full_pull_adds_nothing() {
-    let (g, k1, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, k1, k2, k3, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let (c1, c2, c3) = ((&k1, T0 + 100), (&k2, T0 + 200), (&k3, T0 + 300));
     let held = line(&g, &[c1, c2]).await;

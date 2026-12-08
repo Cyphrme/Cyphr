@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Chain, Kp, kp};
+use common::{Chain, Kp};
 use cyphr::PrincipalGenesis;
 use cyphr::resync::Resync;
 use cyphr::revoke::Cutoff;
@@ -192,7 +192,13 @@ struct Lines {
 }
 
 async fn lines() -> Lines {
-    let (g, d, e, f, h) = (kp(), kp(), kp(), kp(), kp());
+    let (g, d, e, f, h) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let mut base = Chain::new(&g).await;
     let add = base.commit(&d, T0 + 100).await;
     let held = base.patch(std::slice::from_ref(&add));
@@ -270,7 +276,7 @@ async fn a_rollback_racing_an_advance_is_refused_over_pin() {
 
         let honest = Host::new(&l.g, l.full.clone());
         let mut evil = Host::new(&l.g, l.prefix.clone());
-        evil.signer = l.d.duplicate();
+        evil.signer = l.d.clone();
         let winner = if honest_first { A } else { B };
         let (a, b) = pin_race(&gate, winner, (&honest, A), (&evil, B)).await;
         let (honest_out, evil_out) = if honest_first { (&a, &b) } else { (&b, &a) };

@@ -45,6 +45,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+test-fixtures = { path = "../test-fixtures" }
 tokio = { workspace = true, features = [
   "rt",
   "macros",

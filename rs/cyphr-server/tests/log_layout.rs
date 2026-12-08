@@ -16,7 +16,7 @@ use cyphr_server::config::ServerConfig;
 
 mod common;
 
-use common::{build_genesis_push_body_with, genesis_push_id, load_pool, post_json};
+use common::{build_genesis_push_body_with, genesis_push_id, post_json};
 
 /// Distinct pool keys that can each be the genesis of their own principal.
 const GENESIS_KEYS: [&str; 6] = [
@@ -31,7 +31,7 @@ const GENESIS_KEYS: [&str; 6] = [
 /// A fresh server over `data_dir` with the first `principals` of
 /// [`GENESIS_KEYS`] pushed, then dropped.
 async fn serve_and_push(data_dir: &Path, principals: usize) {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let state = std::sync::Arc::new(
         common::app_state(ServerConfig {
             data_dir: data_dir.to_path_buf(),

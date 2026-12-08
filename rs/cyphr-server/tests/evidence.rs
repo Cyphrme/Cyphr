@@ -15,40 +15,15 @@ use cyphr_server::auth::ServerIdentity;
 use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::{AppState, build_router};
 use tempfile::TempDir;
+use test_fixtures::kit::Kp;
 
 mod common;
 
 use common::{
-    envelope_payload, get_json, golden_principal_id, keyed_appstate, load_pool, post_json,
-    write_signing_key,
+    envelope_payload, get_json, golden_principal_id, keyed_appstate, post_json, write_signing_key,
 };
 
 const NOW: i64 = 1_700_100_000;
-
-struct Kp {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp(pool: &test_fixtures::Pool, name: &str) -> Kp {
-    let pk = pool.get(name).expect("pool key");
-    Kp {
-        alg: pk.alg.clone(),
-        prv: pk
-            .prv
-            .as_ref()
-            .map(|p| Base64UrlUnpadded::decode_vec(p).expect("prv b64"))
-            .unwrap_or_default(),
-        pubb: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
 
 /// Apply `pay` signed by `signer` (optionally introducing `sidecar`) and
 /// finalize the commit with `finalizer`.
@@ -68,16 +43,7 @@ async fn apply(
         .verify_and_apply(&pay, &sig, czd, sidecar)
         .expect("apply");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(
-                &finalizer.alg,
-                &finalizer.prv,
-                &finalizer.pubb,
-                &finalizer.tmb,
-            ),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&finalizer.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -89,29 +55,19 @@ async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i64) {
         "alg": signer.alg, "id": new.tmb.to_b64(), "now": now,
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
     });
-    apply(p, signer, signer, pay, Some(key_of(new)), now).await;
+    apply(p, signer, signer, pay, Some(new.key()), now).await;
 }
 
 /// A principal over the genesis `keys` (the first signs) after its genesis
 /// commit (SPEC 5.1) at `now`.
 async fn genesis_commit(keys: &[&Kp], now: i64) -> cyphr::Principal {
-    let mut p = cyphr::Principal::implicit(key_of(keys[0]))
+    let mut p = cyphr::Principal::implicit(keys[0].key())
         .await
         .expect("genesis");
-    let others: Vec<cyphr::Key> = keys[1..].iter().map(|k| key_of(k)).collect();
-    p.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(
-            &keys[0].alg,
-            &keys[0].prv,
-            &keys[0].pubb,
-            &keys[0].tmb,
-        ),
-        &others,
-        now,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    let others: Vec<cyphr::Key> = keys[1..].iter().map(|k| k.key()).collect();
+    p.commit_genesis(&keys[0].signer(), &others, now, "cyphr.me")
+        .await
+        .expect("genesis commit");
     p
 }
 
@@ -178,8 +134,8 @@ struct Pr {
 }
 
 async fn principal() -> Pr {
-    let pool = load_pool();
-    let (g, a) = (kp(&pool, "golden"), kp(&pool, "key_a"));
+    let pool = test_fixtures::Pool::load_default();
+    let (g, a) = (Kp::of(&pool, "golden"), Kp::of(&pool, "key_a"));
     let base = genesis_commit(&[&g, &a], NOW).await;
     let id = golden_principal_id(&pool).await;
     Pr { id, g, a, base }
@@ -189,7 +145,7 @@ impl Pr {
     /// The principal before its genesis commit: what a client replays the
     /// fetched chain onto.
     async fn genesis(&self) -> cyphr::Principal {
-        cyphr::Principal::implicit(key_of(&self.g))
+        cyphr::Principal::implicit(self.g.key())
             .await
             .expect("genesis")
     }
@@ -203,7 +159,13 @@ impl Pr {
     /// The principal after a second commit by `signer` creating `new`.
     async fn extend(&self, signer: &Kp, new: &str, now: i64) -> cyphr::Principal {
         let mut p = self.base.fork().await.expect("fork");
-        create_key(&mut p, signer, &kp(&load_pool(), new), now).await;
+        create_key(
+            &mut p,
+            signer,
+            &Kp::of(&test_fixtures::Pool::load_default(), new),
+            now,
+        )
+        .await;
         p
     }
 
@@ -244,7 +206,7 @@ async fn fork_evidence_is_served_and_verified_offline() {
     let pr = principal().await;
     let (state, _dir) = common::keyless_server();
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
 
     assert_eq!(pr.push_commit(&app, &pr.base, 0).await, StatusCode::CREATED);
     assert!(
@@ -289,7 +251,7 @@ async fn fork_evidence_is_served_and_verified_offline() {
     ));
     // A replay from a genesis that does not derive the principal proves
     // nothing about it.
-    let wrong_genesis = cyphr::Principal::implicit(key_of(&kp(&pool, "key_a")))
+    let wrong_genesis = cyphr::Principal::implicit(Kp::of(&pool, "key_a").key())
         .await
         .expect("genesis");
     assert!(matches!(
@@ -404,7 +366,7 @@ async fn slots_one_key_cannot_crowd_out_another() {
     let pr = principal().await;
     let (state, _dir) = common::keyless_server();
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     assert_eq!(pr.push_commit(&app, &pr.base, 0).await, StatusCode::CREATED);
 
     // golden: the first rival takes the position; two more are kept (and
@@ -431,7 +393,7 @@ async fn slots_one_key_cannot_crowd_out_another() {
 
     // key_a, another key active at the same pre, still gets its slot: its
     // rival is retained, answered as the rival it is (409).
-    let key_a = kp(&pool, "key_a");
+    let key_a = Kp::of(&pool, "key_a");
     let theirs = pr.extend(&key_a, "diana_es384", NOW + 50).await;
     assert_eq!(pr.push_commit(&app, &theirs, 1).await, StatusCode::CONFLICT);
     let items = evidence_items(&app, &pr.id).await;
@@ -472,7 +434,13 @@ async fn signing_is_unchanged_by_held_evidence() {
     // Error, whose statement is a held one (SPEC 15.5, 13.6) and not this
     // tip report.
     let mut longer = canonical.fork().await.expect("fork");
-    create_key(&mut longer, &pr.g, &kp(&load_pool(), "carol"), NOW + 2).await;
+    create_key(
+        &mut longer,
+        &pr.g,
+        &Kp::of(&test_fixtures::Pool::load_default(), "carol"),
+        NOW + 2,
+    )
+    .await;
     assert_eq!(pr.push_commit(&app, &longer, 2).await, StatusCode::CREATED);
 
     let before = tip_of(&app, &pr.id).await;
@@ -527,8 +495,8 @@ async fn genesis_fork_is_evidence_at_height_zero() {
         .expect("a fork at the first position");
     // With no held commit, a genesis that is not this principal's is still
     // refused as such, not as a rival that fails to replay.
-    let pool = load_pool();
-    let wrong_genesis = cyphr::Principal::implicit(key_of(&kp(&pool, "key_a")))
+    let pool = test_fixtures::Pool::load_default();
+    let wrong_genesis = cyphr::Principal::implicit(Kp::of(&pool, "key_a").key())
         .await
         .expect("genesis");
     assert!(matches!(
@@ -543,10 +511,8 @@ async fn genesis_fork_is_evidence_at_height_zero() {
 /// labelled. Two nonces on one key give two principals with one genesis key
 /// and different PGs (SPEC 5.1: "a nonce embedding for a unique PG").
 async fn nonce_genesis(g: &Kp, nonce: u8, now: i64) -> (cyphr::Principal, cyphr::PrincipalGenesis) {
-    let signer = cyphr::signer::SoftwareSigner::new(&g.alg, &g.prv, &g.pubb, &g.tmb);
-    let mut p = cyphr::Principal::implicit(key_of(g))
-        .await
-        .expect("genesis");
+    let signer = g.signer();
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     let mut scope = p.begin_commit();
     scope
         .create_genesis_keys(&signer, &[], now, "cyphr.me")
@@ -590,14 +556,10 @@ async fn nonce_genesis(g: &Kp, nonce: u8, now: i64) -> (cyphr::Principal, cyphr:
 /// principal. End-to-end scenario: yes.
 #[tokio::test]
 async fn a_nonce_siblings_fork_is_not_evidence_against_the_other() {
-    let pool = load_pool();
-    let g = kp(&pool, "golden");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
     let (_, honest_pg) = nonce_genesis(&g, 1, NOW).await;
-    let genesis = async || {
-        cyphr::Principal::implicit(key_of(&g))
-            .await
-            .expect("genesis")
-    };
+    let genesis = async || cyphr::Principal::implicit(g.key()).await.expect("genesis");
     let relabel = |item: &serde_json::Value| {
         let mut item = item.clone();
         item["pg"] = serde_json::json!(honest_pg.to_string());
@@ -614,9 +576,9 @@ async fn a_nonce_siblings_fork_is_not_evidence_against_the_other() {
         StatusCode::CREATED
     );
     let mut canonical = sibling.fork().await.expect("fork");
-    create_key(&mut canonical, &g, &kp(&pool, "key_b"), NOW + 1).await;
+    create_key(&mut canonical, &g, &Kp::of(&pool, "key_b"), NOW + 1).await;
     let mut rival = sibling.fork().await.expect("fork");
-    create_key(&mut rival, &g, &kp(&pool, "alice"), NOW + 2).await;
+    create_key(&mut rival, &g, &Kp::of(&pool, "alice"), NOW + 2).await;
     assert_eq!(
         push(&app, wire(&canonical, 1, &sibling_pg)).await.0,
         StatusCode::CREATED

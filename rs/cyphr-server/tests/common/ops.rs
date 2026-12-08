@@ -10,7 +10,7 @@ use cyphr_server::config::ServerConfig;
 
 use super::{
     build_genesis_push_body, build_genesis_push_body_with, build_second_commit_push_body,
-    genesis_push_id, golden_principal_id, load_pool, post_json,
+    genesis_push_id, golden_principal_id, post_json,
 };
 
 pub fn config_at(data: &Path) -> ServerConfig {
@@ -33,7 +33,7 @@ pub async fn push_all(data: &Path, bodies: Vec<String>) {
 
 /// The standard principal's id and its two push bodies.
 pub async fn golden_chain() -> (cyphr::PrincipalGenesis, String, String) {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pr = golden_principal_id(&pool).await;
     let first = build_genesis_push_body(&pool, &pr, 1_700_000_000).await;
     let second = build_second_commit_push_body(&pool, &pr, 1_700_000_000, 1_700_000_100).await;
@@ -42,7 +42,7 @@ pub async fn golden_chain() -> (cyphr::PrincipalGenesis, String, String) {
 
 /// A second principal's id and its genesis push body.
 pub async fn alice_chain() -> (cyphr::PrincipalGenesis, String) {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = genesis_push_id(&pool, "alice", "bob").await;
     let body = build_genesis_push_body_with(&pool, "alice", "bob", &id, 1_700_000_000).await;
     (id, body)

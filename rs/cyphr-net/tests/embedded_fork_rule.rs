@@ -18,7 +18,12 @@ use embedded::*;
 /// The record's commits for A, then a rival to A's embedding commit that
 /// nothing extends, read through the fork rule.
 async fn verdict_with(extender_is_carol: bool) -> (bool, Consensus) {
-    let (alice, bob, carol, dave) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let b = b_of(&bob, &carol).await;
     let member = b.genesis_pr();
     let (mut a, mut line, a_pg) = a_embedding(&alice, &member).await;
@@ -66,7 +71,13 @@ async fn an_embedded_signed_commit_does_not_extend_at_a_fork() {
 /// state where she was no direct key, so it never extends; a relying party
 /// reading `carol` at the tip would take her for A's own and let it extend.
 async fn late_direct_verdict() -> (bool, Consensus) {
-    let (alice, bob, carol, dave, frank) = (kp(), kp(), kp(), kp(), kp());
+    let (alice, bob, carol, dave, frank) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let b = b_of(&bob, &carol).await;
     let member = b.genesis_pr();
     let (mut a, mut line, a_pg) = a_embedding(&alice, &member).await;

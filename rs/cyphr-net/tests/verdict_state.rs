@@ -19,7 +19,7 @@ mod common;
 #[path = "common/gossip.rs"]
 mod gossip;
 
-use common::{Chain, GenesisMirror, Kp, kp, naked_revoke, sign_as, subject};
+use common::{Chain, GenesisMirror, Kp, naked_revoke, sign_as, subject};
 use cyphr::resync::{Resync, parse_resync};
 use cyphr::revoke::Cutoff;
 use cyphr_net::gossip::{PeerAddr, PinError, PinnedPeer, VerifierStore, pin};
@@ -48,12 +48,12 @@ fn addr() -> PeerAddr {
 
 /// A host whose signing key is `d`, a key of its principal.
 async fn host_signed_by_d() -> (Host, Kp) {
-    let (g, d) = (kp(), kp());
+    let (g, d) = (Kp::generate(), Kp::generate());
     let mut chain = Chain::new(&g).await;
     let add = chain.commit(&d, T0 + 100).await;
     let mut host = Host::new(&g, chain.patch(&[add]));
-    host.signer = d.duplicate();
-    host.tip_signer = d.duplicate();
+    host.signer = d.clone();
+    host.tip_signer = d.clone();
     (host, d)
 }
 
@@ -94,7 +94,7 @@ async fn a_peer_key_with_a_noted_revoke_does_not_pin() {
 #[tokio::test]
 async fn a_peer_key_with_a_noted_revoke_signs_no_heads() {
     let (mut host, d) = host_signed_by_d().await;
-    host.signer = host.genesis.duplicate();
+    host.signer = host.genesis.clone();
     let store = MemPins::default();
     let peer = pin(&addr(), &host, &store, fixed_clock)
         .await
@@ -160,11 +160,11 @@ impl<C: Connector + Sync> Connector for Revoking<'_, C> {
 /// revoke is never read.
 #[tokio::test]
 async fn a_pull_learns_a_peer_keys_published_revoke() {
-    let g = kp();
+    let g = Kp::generate();
     let chain = Chain::new(&g).await;
     let inner = GenesisMirror::of(&chain);
     let rig = Rig::new(URL, &inner).await;
-    let peer_key = rig.front.signer().duplicate();
+    let peer_key = rig.front.signer().clone();
     let front = Revoking {
         inner: &rig.front,
         revoke: naked_revoke(&peer_key, 1_700_000_100),
@@ -174,7 +174,7 @@ async fn a_pull_learns_a_peer_keys_published_revoke() {
         connector: &front,
     }];
     let mut record =
-        Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
+        Record::new(&g.pg(), Anchor::GenesisKey(g.key().with_first_seen(T0))).with_clock(rig_clock);
 
     pull(&mut record, &peers, &rig.pins).await;
     assert_eq!(
@@ -203,7 +203,7 @@ fn proof(by: &Kp, naming: &str, now: i64) -> serde_json::Value {
     sign_as(
         by,
         json!({
-            "alg": by.kp.alg.name(),
+            "alg": by.alg.as_str(),
             "id": naming,
             "now": now,
             "tmb": by.tmb.to_b64(),
@@ -218,7 +218,7 @@ async fn record_over(chain: &Chain<'_>, g: &Kp, blobs: &[Vec<String>]) -> Record
     let patch = verify_patch_body(&body, &g.pg(), None).expect("the patch verifies");
     Record::from_entries(
         &g.pg(),
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         clock,
         &patch.entries,
         &patch.actions,
@@ -236,7 +236,7 @@ async fn record_over(chain: &Chain<'_>, g: &Kp, blobs: &[Vec<String>]) -> Record
 /// refuses what the node had accepted.
 #[tokio::test]
 async fn an_accepted_proof_survives_a_restart() {
-    let (g, k1, k2) = (kp(), kp(), kp());
+    let (g, k1, k2) = (Kp::generate(), Kp::generate(), Kp::generate());
     let mut chain = Chain::new(&g).await;
     let one = chain.commit(&k1, T0 + 100).await;
     let pr_one = chain.principal.pr_tagged().expect("pr");

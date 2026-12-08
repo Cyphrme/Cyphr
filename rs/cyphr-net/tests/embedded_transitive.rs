@@ -29,7 +29,13 @@ struct World {
 }
 
 async fn world(by_pg: bool, dan_commits: usize) -> World {
-    let (alice, bob, carol, eve, dan) = (kp(), kp(), kp(), kp(), kp());
+    let (alice, bob, carol, eve, dan) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let c = genesis_over(&eve, &[&dan]).await;
     let named = if by_pg {
         c.2.to_string()
@@ -65,7 +71,7 @@ async fn world(by_pg: bool, dan_commits: usize) -> World {
     a.reveal_embedded(&member, Tracking::Pin(Box::new(stand_in.pin(T0 + 15))))
         .expect("reveal B");
     for i in 0..dan_commits {
-        let new = kp();
+        let new = Kp::generate();
         add_key(
             &mut a,
             &mut a_line,
@@ -175,14 +181,14 @@ fn asks_for(peer: &Peer, pg: &PrincipalGenesis, prs: &[String]) -> usize {
 async fn a_member_is_pulled_once_however_many_commits_pass_through_it() {
     let mut counts = Vec::new();
     for commits in [2usize, 8] {
-        let (alice, bob, carol) = (kp(), kp(), kp());
+        let (alice, bob, carol) = (Kp::generate(), Kp::generate(), Kp::generate());
         let b = b_of(&bob, &carol).await;
         let member = b.genesis_pr();
         let (mut a, mut a_line, a_pg) = a_embedding(&alice, &member).await;
         a.reveal_embedded(&member, Tracking::Pin(Box::new(b.pin(T0 + 15))))
             .expect("reveal B");
         for i in 0..commits {
-            let new = kp();
+            let new = Kp::generate();
             add_key(
                 &mut a,
                 &mut a_line,
@@ -210,11 +216,11 @@ async fn width(members: usize) -> (usize, bool) {
 
 /// [`width`] with the round allowed to locate only `max_located` members.
 async fn width_capped(members: usize, max_located: usize) -> (usize, bool) {
-    let alice = kp();
+    let alice = Kp::generate();
     let (mut a, mut a_line, a_pg) = genesis_over(&alice, &[]).await;
     let mut served: Vec<(PrincipalGenesis, Line)> = Vec::new();
     for i in 0..members {
-        let opener = kp();
+        let opener = Kp::generate();
         let (_, line, pg) = genesis_over(&opener, &[]).await;
         let pr = line.prs[0].clone();
         step(
@@ -236,7 +242,8 @@ async fn width_capped(members: usize, max_located: usize) -> (usize, bool) {
     let pins = MemPins::default();
     let rigs = rigs(&peers, &pins).await;
     let pinned: Vec<_> = rigs.iter().map(Rig::as_peer).collect();
-    let mut record = Record::new(&a_pg, Anchor::GenesisKey(alice.domain_key(T0))).with_clock(clock);
+    let mut record =
+        Record::new(&a_pg, Anchor::GenesisKey(alice.key().with_first_seen(T0))).with_clock(clock);
     let mut tips = GossipTips::new(&pinned, &pins, clock, max_located);
     pull_with(&mut record, &pinned, &pins, &mut tips).await;
     let asked = peers[0]

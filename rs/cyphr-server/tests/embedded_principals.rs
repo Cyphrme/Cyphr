@@ -8,12 +8,13 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use cyphr_server::build_router;
 use cyphr_server::config::ServerConfig;
+use test_fixtures::kit::Kp;
 
 mod common;
 
 use common::{
     build_bundle, envelope_payload, fixture_principal_id, get_json, keyless_server, load_golden,
-    load_pool, post_json, push_body,
+    post_json, push_body,
 };
 
 /// The tip payload minus the response's own clock.
@@ -133,10 +134,9 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
         assert_eq!(status, StatusCode::CREATED, "{body:?}");
     }
 
-    let pool = load_pool();
-    let alice = pool.get("alice").expect("alice");
-    let d = |s: &str| Base64UrlUnpadded::decode_vec(s).expect("b64");
-    let (prv, pubb) = (d(alice.prv.as_ref().expect("prv")), d(&alice.pub_key));
+    let pool = test_fixtures::Pool::load_default();
+    let alice = Kp::of(&pool, "alice");
+    let (prv, pubb) = (alice.prv(), &alice.pubb);
     let absent = pool
         .get("key_a")
         .expect("key_a")
@@ -144,21 +144,21 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
         .expect("tmb");
     let pay = serde_json::json!({
         "alg": alice.alg, "id": absent.to_b64(), "now": 1_700_000_003,
-        "tmb": alice.compute_tmb().expect("tmb").to_b64(),
+        "tmb": alice.tmb.clone().to_b64(),
         "typ": "cyphr.me/cyphr/key/delete",
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &alice.alg, &prv, &pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, &alice.alg, prv, pubb).expect("sign");
     let coz = serde_json::json!({ "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig) });
     let blob = serde_json::to_vec(&coz).expect("coz");
     // The commit is closed, so the refusal pinned is the delete's.
     let closing = serde_json::json!({
         "alg": alice.alg, "arrow": format!("SHA-256:{}", "A".repeat(43)), "now": 1_700_000_003,
-        "tmb": alice.compute_tmb().expect("tmb").to_b64(),
+        "tmb": alice.tmb.clone().to_b64(),
         "typ": "cyphr.me/cyphr/commit/create",
     });
     let closing_bytes = serde_json::to_vec(&closing).expect("pay");
-    let (closing_sig, _) = coz::sign_json(&closing_bytes, &alice.alg, &prv, &pubb).expect("sign");
+    let (closing_sig, _) = coz::sign_json(&closing_bytes, &alice.alg, prv, pubb).expect("sign");
     let closer = serde_json::to_vec(&serde_json::json!({
         "pay": closing, "sig": Base64UrlUnpadded::encode_string(&closing_sig),
     }))
@@ -211,12 +211,8 @@ async fn max_embed_visits_bounds_admission_through_members() {
         let app = build_router(state);
         for (member, lines) in &members {
             for line in lines {
-                let (status, body) = post_json(
-                    app.clone(),
-                    "/push",
-                    push_body(member, &build_bundle(line)),
-                )
-                .await;
+                let (status, body) =
+                    post_json(app.clone(), "/push", push_body(member, &build_bundle(line))).await;
                 assert_eq!(status, StatusCode::CREATED, "member: {body:?}");
             }
         }

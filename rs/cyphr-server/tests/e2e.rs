@@ -14,13 +14,14 @@
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 mod common;
 
 use common::{
     bootstrap_principal, build_bundle, build_genesis_push_body, envelope_payload,
     fixture_principal_id, get_json, golden_principal_id, implicit_principal_id, keyless_server,
-    load_golden, load_pool, make_genesis, post_json, sign_key_create_commit,
+    load_golden, make_genesis, post_json, sign_key_create_commit,
 };
 
 // ========================================================================
@@ -261,7 +262,7 @@ async fn submit_commit_concurrent_same_principal_serializes_and_conflicts() {
     let principal_id = &principal_id;
 
     let (state, _dir) = keyless_server();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
 
     let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
     let commits = fixture["commits"].as_array().unwrap();
@@ -440,7 +441,7 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
         }
     }
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let signers = ["golden", "alice", "bob", "carol"];
     let new_key = |signer: &str| -> &'static str {
         ["key_a", "key_b", "alice", "bob"]
@@ -449,15 +450,8 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
             .expect("a key other than the signer")
     };
     let genesis_of = |signer: &str| {
-        let key = pool.get(signer).expect("signer key in pool");
-        cyphr_storage::Genesis::Implicit(
-            cyphr::Key::new(
-                key.alg.clone(),
-                key.compute_tmb().expect("signer tmb"),
-                Base64UrlUnpadded::decode_vec(&key.pub_key).expect("signer pub b64"),
-            )
-            .expect("key binds its tmb"),
-        )
+        let key = Kp::of(&pool, signer);
+        cyphr_storage::Genesis::Implicit(key.key())
     };
     let principal_ids: Vec<cyphr::PrincipalGenesis> = signers
         .iter()
@@ -495,7 +489,7 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
         // Commit 0 is the principal's genesis commit (SPEC 5.1).
         let commit0 = test_fixtures::bundle::genesis_bundle(
             &mut principal,
-            pool.get(signer).expect("signer key in pool"),
+            &Kp::of(&pool, signer),
             &[],
             1_700_000_100,
         )
@@ -608,7 +602,7 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
 /// the genesis key's own.
 #[tokio::test]
 async fn push_new_principal_happy_path() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let now = 1_700_000_000;
     let principal_id = golden_principal_id(&pool).await;
     let body: serde_json::Value =

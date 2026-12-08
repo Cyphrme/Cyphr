@@ -2,19 +2,15 @@
 //! tests. Not a test file itself.
 #![allow(dead_code)]
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::eml::Hasher as _;
 use cyphr::proof::{Anchor, Certificate, Claim, ProofError, Root, verify};
-use cyphr::signer::SoftwareSigner;
-use cyphr::{HashAlg, Key, MaltHasher, Principal};
+use cyphr::{HashAlg, MaltHasher, Principal};
 use serde_json::{Value, json};
+use test_fixtures::kit::Kp;
+pub use test_fixtures::kit::b64;
 
 pub const T: i64 = 1_700_000_000;
 pub const AUTHORITY: &str = "cyphr.me";
-
-pub fn b64(b: &[u8]) -> String {
-    Base64UrlUnpadded::encode_string(b)
-}
 
 /// A principal of `n` commits: the genesis, then `n - 1` `key/create`
 /// commits by the genesis key. Single-algorithm (ES256, SHA-256) unless
@@ -27,10 +23,10 @@ pub async fn principal(n: usize, multi: bool) -> Principal {
     } else {
         coz::Alg::ES256
     };
-    let k = first.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    let key = Key::new(k.alg.name().to_string(), tmb.clone(), k.pub_bytes.clone()).expect("key");
-    let s = SoftwareSigner::new(k.alg.name(), &k.prv_bytes, &k.pub_bytes, &tmb);
+    let k = Kp::generate_alg(first);
+    let tmb = k.tmb.clone();
+    let key = k.key();
+    let s = k.signer();
     let mut p = Principal::implicit(key).await.expect("principal");
     p.commit_genesis(&s, &[], T, AUTHORITY)
         .await
@@ -41,24 +37,15 @@ pub async fn principal(n: usize, multi: bool) -> Principal {
         } else {
             coz::Alg::ES256
         };
-        let nk = alg.generate_keypair();
-        let ntmb = nk
-            .alg
-            .compute_thumbprint(&nk.pub_bytes)
-            .expect("thumbprint");
-        let nkey = Key::new(
-            nk.alg.name().to_string(),
-            ntmb.clone(),
-            nk.pub_bytes.clone(),
-        )
-        .expect("key");
-        let mut pay = json!({"alg": k.alg.name(), "id": b64(ntmb.as_bytes()), "now": T + 10 * i,
+        let nk = Kp::generate_alg(alg);
+        let ntmb = nk.tmb.clone();
+        let nkey = nk.key();
+        let mut pay = json!({"alg": k.alg.as_str(), "id": b64(ntmb.as_bytes()), "now": T + 10 * i,
             "tmb": b64(tmb.as_bytes()), "typ": format!("{AUTHORITY}/cyphr/key/create")});
         pay.as_object_mut().expect("object").sort_keys();
         let v = serde_json::to_vec(&pay).expect("pay");
-        let (sig, cad) =
-            coz::sign_json(&v, k.alg.name(), &k.prv_bytes, &k.pub_bytes).expect("sign");
-        let czd = coz::czd_for_alg(&cad, &sig, k.alg.name()).expect("czd");
+        let (sig, cad) = coz::sign_json(&v, k.alg.as_str(), &k.prv, &k.pubb).expect("sign");
+        let czd = coz::czd_for_alg(&cad, &sig, k.alg.as_str()).expect("czd");
         let mut scope = p.begin_commit();
         scope
             .verify_and_apply(&v, &sig, czd, Some(nkey))
@@ -124,30 +111,15 @@ pub fn is_refusal(r: &Result<(), ProofError>) -> bool {
     matches!(r, Err(ProofError::Refuted(_) | ProofError::Malformed(_)))
 }
 
-pub struct Kp {
-    pub alg: String,
-    pub pubb: Vec<u8>,
-    pub prv: Vec<u8>,
-    pub tmb: coz::Thumbprint,
-}
-
 pub fn kp(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
+    let k = Kp::generate_alg(alg);
+    let tmb = k.tmb.clone();
     Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
+        alg: k.alg.as_str().to_string(),
+        pubb: k.pubb,
+        prv: k.prv,
         tmb,
     }
-}
-
-pub fn key_of(k: &Kp) -> Key {
-    Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-pub fn signer(k: &Kp) -> SoftwareSigner {
-    SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
 }
 
 /// One commit by `by`: `typ` (`create` or `replace`) of `id`. A replace
@@ -162,11 +134,11 @@ pub async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&v, &sig, czd, (typ != "delete").then(|| key_of(id)))
+        .verify_and_apply(&v, &sig, czd, (typ != "delete").then(|| id.key()))
         .expect("stage");
     let closer = if typ == "replace" { id } else { by };
     scope
-        .finalize_with_software(&signer(closer), now + 1, AUTHORITY)
+        .finalize_with_software(&closer.signer(), now + 1, AUTHORITY)
         .await
         .expect("commit");
 }
@@ -184,7 +156,7 @@ pub async fn commit_nonce(p: &mut Principal, by: &Kp, seed: u8, now: i64) {
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&v, &sig, czd, None).expect("nonce");
     scope
-        .finalize_with_software(&signer(by), now + 1, AUTHORITY)
+        .finalize_with_software(&by.signer(), now + 1, AUTHORITY)
         .await
         .expect("commit");
 }
@@ -195,8 +167,8 @@ pub async fn commit_nonce(p: &mut Principal, by: &Kp, seed: u8, now: i64) {
 /// the first era is a member only through a stitch across the replace.
 pub async fn replaced(pre: usize, post: usize) -> Principal {
     let (a, b) = (kp(coz::Alg::Ed25519), kp(coz::Alg::ES256));
-    let mut p = Principal::implicit(key_of(&a)).await.expect("principal");
-    p.commit_genesis(&signer(&a), &[], T, AUTHORITY)
+    let mut p = Principal::implicit(a.key()).await.expect("principal");
+    p.commit_genesis(&a.signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis");
     let mut now = T;
@@ -282,8 +254,8 @@ pub async fn replaced_twice(pre: usize, mid: usize, post: usize) -> Principal {
         kp(coz::Alg::ES256),
         kp(coz::Alg::ES384),
     );
-    let mut p = Principal::implicit(key_of(&a)).await.expect("principal");
-    p.commit_genesis(&signer(&a), &[], T, AUTHORITY)
+    let mut p = Principal::implicit(a.key()).await.expect("principal");
+    p.commit_genesis(&a.signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis");
     let mut now = T;
@@ -372,8 +344,8 @@ pub fn restretched(
 /// null (`run` is 4) and the log ends at a second re-adding commit.
 pub async fn gapped(before: usize, run: usize, mixed: bool) -> Principal {
     let (a, b) = (kp(coz::Alg::ES256), kp(coz::Alg::Ed25519));
-    let mut p = Principal::implicit(key_of(&a)).await.expect("principal");
-    p.commit_genesis(&signer(&a), &[], T, AUTHORITY)
+    let mut p = Principal::implicit(a.key()).await.expect("principal");
+    p.commit_genesis(&a.signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis");
     let mut now = T;
@@ -416,10 +388,8 @@ pub fn alg_of(k: u8) -> coz::Alg {
 /// held), by the oldest key held.
 pub async fn history(ops: &[(u8, u8)]) -> Principal {
     let first = kp(alg_of(ops.first().map_or(0, |o| o.1)));
-    let mut p = Principal::implicit(key_of(&first))
-        .await
-        .expect("principal");
-    p.commit_genesis(&signer(&first), &[], T, AUTHORITY)
+    let mut p = Principal::implicit(first.key()).await.expect("principal");
+    p.commit_genesis(&first.signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis");
     let mut held: Vec<Kp> = vec![first];
@@ -455,8 +425,8 @@ pub async fn history(ops: &[(u8, u8)]) -> Principal {
 /// (the second and the fourth), each ended by a commit that re-adds the family.
 pub async fn gapped_twice() -> Principal {
     let (a, b) = (kp(coz::Alg::ES256), kp(coz::Alg::Ed25519));
-    let mut p = Principal::implicit(key_of(&a)).await.expect("principal");
-    p.commit_genesis(&signer(&a), &[], T, AUTHORITY)
+    let mut p = Principal::implicit(a.key()).await.expect("principal");
+    p.commit_genesis(&a.signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis");
     let mut now = T;

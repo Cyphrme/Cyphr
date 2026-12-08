@@ -21,6 +21,7 @@ use std::time::Duration;
 use cyphr_scenarios::actions::*;
 use cyphr_scenarios::oracle::Expect;
 use cyphr_scenarios::{Capability, Harness};
+use test_fixtures::kit::Kp;
 
 const CONVERGE: Duration = Duration::from_secs(20);
 const CAPS: &[Capability] = &[
@@ -277,39 +278,15 @@ async fn raw_tip(h: &Harness, peer: &str, pr: &Principal) -> Option<serde_json::
     resp.json::<serde_json::Value>().await.ok()
 }
 
-/// A signing key outside any pool.
-struct K {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn fresh_k() -> K {
-    let g = coz::Alg::Ed25519.generate_keypair();
-    let tmb = g.alg.compute_thumbprint(&g.pub_bytes).expect("tmb");
-    K {
-        alg: g.alg.name().to_owned(),
-        prv: g.prv_bytes.clone(),
-        pubb: g.pub_bytes.clone(),
-        tmb,
-    }
-}
-
 const T: i64 = 1_700_000_000;
 
-fn key_of(k: &K) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone())
-        .expect("key binds its tmb")
-        .with_first_seen(T)
-}
-
-fn signer_of(k: &K) -> cyphr::signer::SoftwareSigner {
-    cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
 /// `by` creates `new` over `p` at `now`; the commit's wire bundle.
-async fn create(p: &mut cyphr::Principal, by: &K, new: &K, now: i64) -> cyphr::replay::WireBundle {
+async fn create(
+    p: &mut cyphr::Principal,
+    by: &Kp,
+    new: &Kp,
+    now: i64,
+) -> cyphr::replay::WireBundle {
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": by.alg, "id": new.tmb.to_b64(), "now": now,
         "tmb": by.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create",
@@ -319,10 +296,10 @@ async fn create(p: &mut cyphr::Principal, by: &K, new: &K, now: i64) -> cyphr::r
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_of(new)))
+        .verify_and_apply(&pay, &sig, czd, Some(new.key().with_first_seen(T)))
         .expect("apply");
     scope
-        .finalize_with_software(&signer_of(by), now, "cyphr.me")
+        .finalize_with_software(&by.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
     cyphr::replay::WireBundle::of_commit(p.commits().last().expect("commit"))
@@ -363,11 +340,11 @@ async fn a_thief_prefilling_the_shared_keys_quota_cannot_keep_a_server_active() 
     let all = ["p1", "p2", "p3"];
 
     // One key K: the genesis key, which every line below is signed by.
-    let k = fresh_k();
-    let mut cur = cyphr::Principal::implicit(key_of(&k))
+    let k = Kp::generate();
+    let mut cur = cyphr::Principal::implicit(k.key().with_first_seen(T))
         .await
         .expect("genesis");
-    cur.commit_genesis(&signer_of(&k), &[], T, "cyphr.me")
+    cur.commit_genesis(&k.signer(), &[], T, "cyphr.me")
         .await
         .expect("genesis commit");
     let mut chain = vec![cur.fork().await.expect("fork")];
@@ -375,7 +352,7 @@ async fn a_thief_prefilling_the_shared_keys_quota_cannot_keep_a_server_active() 
         cur.commits().last().expect("commit"),
     )];
     for i in 1..3 {
-        bundles.push(create(&mut cur, &k, &fresh_k(), T + i).await);
+        bundles.push(create(&mut cur, &k, &Kp::generate(), T + i).await);
         chain.push(cur.fork().await.expect("fork"));
     }
     let id = format!("SHA-512:{}", k.tmb.to_b64());
@@ -384,7 +361,7 @@ async fn a_thief_prefilling_the_shared_keys_quota_cannot_keep_a_server_active() 
         let mut p = chain[over].fork().await.expect("fork");
         let mut out = Vec::new();
         for i in 0..n {
-            out.push(create(&mut p, &k, &fresh_k(), now + i as i64).await);
+            out.push(create(&mut p, &k, &Kp::generate(), now + i as i64).await);
         }
         out
     };

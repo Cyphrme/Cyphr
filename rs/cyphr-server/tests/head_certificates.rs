@@ -11,12 +11,12 @@ use axum::http::StatusCode;
 use cyphr::proof::{Anchor, Certificate, Claim, Root, verify};
 use cyphr::replay::WireBundle;
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 mod common;
 
 use common::{
-    attestor_server, build_genesis_push_body, get_json, key_commit_by, load_pool, post_json,
-    push_body,
+    attestor_server, build_genesis_push_body, get_json, key_commit_by, post_json, push_body,
 };
 
 const NOW: i64 = 1_700_000_000;
@@ -25,7 +25,7 @@ const NOW: i64 = 1_700_000_000;
 async fn tip_root_and_proof_answers_have_the_shapes_and_verify() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = common::golden_principal_id(&pool).await;
     let (status, body) = post_json(
         app.clone(),
@@ -35,18 +35,13 @@ async fn tip_root_and_proof_answers_have_the_shapes_and_verify() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "genesis push: {body:?}");
 
-    let golden = pool.get("golden").expect("golden");
-    let mut p = cyphr::Principal::implicit(golden.key().expect("key"))
+    let golden = Kp::of(&pool, "golden");
+    let mut p = cyphr::Principal::implicit(golden.key())
         .await
         .expect("genesis");
-    test_fixtures::bundle::genesis_bundle(
-        &mut p,
-        golden,
-        &[pool.get("key_a").expect("key_a").key().expect("key")],
-        NOW,
-    )
-    .await
-    .expect("genesis commit");
+    test_fixtures::bundle::genesis_bundle(&mut p, &golden, &[Kp::of(&pool, "key_a").key()], NOW)
+        .await
+        .expect("genesis commit");
     let holder = p.fork().await.expect("fork"); // the one commit a holder has
     for (i, name) in ["key_b", "alice"].into_iter().enumerate() {
         let bundle = key_commit_by(&mut p, "golden", name, NOW + 1 + i as i64).await;

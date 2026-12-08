@@ -10,10 +10,10 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{envelope_payload, load_pool, post_json, push_body};
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use common::{envelope_payload, post_json, push_body};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::Kp;
 
 const AUDIENCE: &str = "cyphr.me";
 /// When the principal's genesis commit, holding both keys, is dated.
@@ -40,22 +40,21 @@ fn login_body(
     challenge: &serde_json::Value,
     now: i64,
 ) -> String {
-    let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("signer prv b64");
-    let pub_key = Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("signer pub b64");
+    let signer = Kp::of(pool, signer_name);
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
     pay.now = Some(now);
-    pay.tmb = Some(signer.compute_tmb().expect("signer tmb"));
+    pay.tmb = Some(signer.tmb.clone());
     pay.typ = Some(format!("{AUDIENCE}/user/login/request/create"));
     pay.extra.insert("pg".into(), pg.into());
     pay.extra
         .insert("challenge".into(), challenge["pay"]["nonce"].clone());
 
     let pay_bytes = serde_json::to_vec(&pay).expect("pay serializes");
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, &prv, &pub_key).expect("sign login");
+    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
     serde_json::to_string(&cyphr_net::login::LoginRequest {
         coz: coz::CozJson {
             pay: serde_json::to_value(&pay).expect("pay value"),
@@ -80,7 +79,7 @@ async fn principal_with_two_keys(state: &Arc<AppState>, pool: &test_fixtures::Po
         .expect("genesis");
     let blobs = test_fixtures::bundle::genesis_bundle(
         &mut principal,
-        pool.get("golden").expect("golden in pool"),
+        &Kp::of(pool, "golden"),
         &[key("key_a")],
         T_GENESIS,
     )
@@ -125,7 +124,7 @@ async fn log_in(
 #[tokio::test]
 async fn login_dated_before_the_key_existed_is_judged_at_server_time() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pg = principal_with_two_keys(&state, &pool).await;
 
     let (status, json) = log_in(&state, &pool, "key_a", &pg, T_GENESIS - 1).await;
@@ -141,7 +140,7 @@ async fn login_dated_before_the_key_existed_is_judged_at_server_time() {
 #[tokio::test]
 async fn active_key_logs_in_with_a_current_now() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pg = principal_with_two_keys(&state, &pool).await;
 
     let (status, json) = log_in(&state, &pool, "key_a", &pg, T_GENESIS + 1).await;

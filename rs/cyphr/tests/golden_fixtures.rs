@@ -44,11 +44,6 @@ fn parse_alg_digest(s: &str) -> Option<(String, String)> {
     Some((alg.to_string(), digest.to_string()))
 }
 
-fn load_pool() -> Pool {
-    let path = tests_dir().join("keys").join("pool.toml");
-    Pool::load(&path).expect("failed to load pool.toml")
-}
-
 /// Convert a pool key to a domain key. An unsupported algorithm or key
 /// material the checked `Key` constructor refuses is the genesis error the
 /// vector may declare.
@@ -649,7 +644,7 @@ async fn pin_embedded_peer(pool: &Pool, peer: &GoldenPeer, name: &str, principal
 }
 
 async fn run_golden_dir(subdir: &str) {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let dir = golden_dir().join(subdir);
 
     // A category with no directory has had its vectors renamed or never
@@ -884,7 +879,10 @@ async fn a_flipped_signature_byte_fails_the_naked_revoke_vector() {
 
     // A spawned task, so a panic in the loader comes back as an error.
     async fn replay(path: PathBuf) -> Result<(), tokio::task::JoinError> {
-        tokio::spawn(async move { run_golden_test(&path, &load_pool()).await }).await
+        tokio::spawn(
+            async move { run_golden_test(&path, &test_fixtures::Pool::load_default()).await },
+        )
+        .await
     }
     replay(good).await.expect("the untouched vector replays");
     assert!(

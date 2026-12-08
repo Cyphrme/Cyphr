@@ -15,7 +15,7 @@ mod gossip;
 
 use std::time::Duration;
 
-use common::{Chain, GenesisMirror, Kp, kp, naked_revoke, sign_as};
+use common::{Chain, GenesisMirror, Kp, naked_revoke, sign_as};
 use cyphr::revoke::Cutoff;
 use cyphr_net::gossip::VerifierStore;
 use cyphr_net::login::{self, LoginRequest, SoftwareIssuer};
@@ -46,7 +46,7 @@ fn config() -> RpConfig {
 
 fn login_by(by: &Kp, challenge: &coz::CozJson) -> LoginRequest {
     let pay = json!({
-        "alg": by.kp.alg.name(),
+        "alg": by.alg.as_str(),
         "now": rig_clock(),
         "tmb": by.tmb.to_b64(),
         "typ": format!("{AUDIENCE}{}", login::REQUEST_TYP_SUFFIX),
@@ -70,7 +70,7 @@ async fn restarted_login(g: &Kp, mirror: &GenesisMirror, store: &MemPins) -> Res
     .await;
     let mut rp = RelyingParty::new(
         &g.pg(),
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         rig_clock,
         store.clone(),
@@ -89,7 +89,7 @@ async fn restarted_login(g: &Kp, mirror: &GenesisMirror, store: &MemPins) -> Res
 /// restarted node signs in a key it had learned was revoked.
 #[tokio::test]
 async fn a_revoke_learned_by_a_pull_refuses_the_key_after_a_restart() {
-    let g = kp();
+    let g = Kp::generate();
     let chain = Chain::new(&g).await;
     let plain = GenesisMirror::of(&chain);
     restarted_login(&g, &plain, &MemPins::default())
@@ -107,7 +107,7 @@ async fn a_revoke_learned_by_a_pull_refuses_the_key_after_a_restart() {
     .await;
     let mut first = RelyingParty::new(
         &g.pg(),
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         rig_clock,
         store.clone(),
@@ -132,13 +132,13 @@ async fn a_revoke_learned_by_a_pull_refuses_the_key_after_a_restart() {
 /// Turns red if the import notes the revoke in memory only.
 #[tokio::test]
 async fn a_revoke_imported_from_a_bundle_refuses_the_key_after_a_restart() {
-    let g = kp();
+    let g = Kp::generate();
     let chain = Chain::new(&g).await;
     let body = chain.patch(&[]);
     let patch = verify_patch_body(&body, &g.pg(), None).expect("the patch verifies");
     let exporter = Record::from_entries(
         &g.pg(),
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         rig_clock,
         &patch.entries,
         &patch.actions,
@@ -149,7 +149,7 @@ async fn a_revoke_imported_from_a_bundle_refuses_the_key_after_a_restart() {
 
     let store = MemPins::default();
     let mut importer =
-        Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
+        Record::new(&g.pg(), Anchor::GenesisKey(g.key().with_first_seen(T0))).with_clock(rig_clock);
     let report = import_bundle(&mut importer, &bundle, &store)
         .await
         .expect("a healthy store imports");

@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{Kp, kp, sign_as, subject};
+use common::{Kp, sign_as, subject};
 use cyphr_net::transport::{BindStatement, Role, assemble_statement, statement_pay};
 use cyphr_net::{
     HELD_REPORT_TYP, PatchFailure, PeerKey, verify_authenticated_envelope, verify_held_envelope,
@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 
 fn peer_key(k: &Kp) -> PeerKey {
     PeerKey {
-        alg: k.kp.alg.name().to_owned(),
-        pub_key: k.kp.pub_bytes.clone(),
+        alg: k.alg.as_str().to_owned(),
+        pub_key: k.pubb.clone(),
     }
 }
 
@@ -28,7 +28,7 @@ fn peer_key(k: &Kp) -> PeerKey {
 /// signing key.
 fn bind_statement(signer: &Kp, named: &Kp) -> BindStatement {
     let pay = statement_pay(
-        signer.kp.alg.name(),
+        signer.alg.as_str(),
         &named.tmb,
         &signer.pg(),
         Role::Responder,
@@ -36,19 +36,14 @@ fn bind_statement(signer: &Kp, named: &Kp) -> BindStatement {
         1_700_000_000,
     )
     .expect("pay");
-    let (sig, _) = coz::sign_json(
-        &pay,
-        signer.kp.alg.name(),
-        &signer.kp.prv_bytes,
-        &signer.kp.pub_bytes,
-    )
-    .expect("sign");
+    let (sig, _) =
+        coz::sign_json(&pay, signer.alg.as_str(), &signer.prv, &signer.pubb).expect("sign");
     let bytes = assemble_statement(&pay, &sig, None).expect("assemble");
     BindStatement::parse(&bytes).expect("a well-formed statement")
 }
 
 fn core_key(k: &Kp) -> cyphr::Key {
-    k.domain_key(1_700_000_000)
+    k.key().with_first_seen(1_700_000_000)
 }
 
 /// Claim: a transport statement verifies under a key only when its `tmb`
@@ -58,7 +53,7 @@ fn core_key(k: &Kp) -> cyphr::Key {
 /// under the signer's key.
 #[test]
 fn a_binding_statement_must_name_the_key_that_signed_it() {
-    let (signer, other) = (kp(), kp());
+    let (signer, other) = (Kp::generate(), Kp::generate());
     bind_statement(&signer, &signer)
         .verify(&core_key(&signer))
         .expect("control: honest statement verifies");
@@ -73,7 +68,7 @@ fn a_binding_statement_must_name_the_key_that_signed_it() {
 fn signed_report(signer: &Kp, named: &Kp, typ: &str) -> Value {
     let (pg, _) = subject();
     let pay = json!({
-        "alg": signer.kp.alg.name(),
+        "alg": signer.alg.as_str(),
         "now": 1_700_000_500,
         "tmb": named.tmb.to_b64(),
         "typ": typ,
@@ -99,7 +94,7 @@ fn signed_report(signer: &Kp, named: &Kp, typ: &str) -> Value {
 /// under the signer's key.
 #[test]
 fn a_held_report_must_name_the_key_that_signed_it() {
-    let (signer, other) = (kp(), kp());
+    let (signer, other) = (Kp::generate(), Kp::generate());
     let (pg, _) = subject();
 
     let honest = signed_report(&signer, &signer, HELD_REPORT_TYP);
@@ -118,7 +113,7 @@ fn a_held_report_must_name_the_key_that_signed_it() {
 /// accepted under the signer's key.
 #[test]
 fn a_tip_report_must_name_the_key_that_signed_it() {
-    let (signer, other) = (kp(), kp());
+    let (signer, other) = (Kp::generate(), Kp::generate());
     let (pg, _) = subject();
     let tip = common::tip_envelope(&signer);
     verify_authenticated_envelope(&tip, &peer_key(&signer), &pg)

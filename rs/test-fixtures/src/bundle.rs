@@ -4,7 +4,8 @@
 
 use cyphr::replay::WireBundle;
 
-use crate::{Error, PoolKey};
+use crate::Error;
+use crate::kit::Kp;
 
 /// Commit `principal`'s genesis signed by its genesis key `genesis`,
 /// creating each of `others` after it (SPEC 5.1-5.3), and return the
@@ -15,20 +16,19 @@ use crate::{Error, PoolKey};
 /// # Errors
 ///
 /// `Generation` if the core refuses the genesis (e.g. `genesis` is not the
-/// principal's genesis key) or the commit does not export; as
-/// [`PoolKey::software_signer`] otherwise.
+/// principal's genesis key) or the commit does not export.
 pub async fn genesis_bundle(
     principal: &mut cyphr::Principal,
-    genesis: &PoolKey,
+    genesis: &Kp,
     others: &[cyphr::Key],
     now: i64,
 ) -> Result<WireBundle, Error> {
     let failed = |reason: String| Error::Generation {
-        name: genesis.name.clone(),
+        name: genesis.tmb.to_b64(),
         reason,
     };
     principal
-        .commit_genesis(&genesis.software_signer()?, others, now, "cyphr.me")
+        .commit_genesis(&genesis.signer(), others, now, "cyphr.me")
         .await
         .map_err(|e| failed(format!("genesis commit: {e}")))?;
     last_commit_bundle(principal).map_err(failed)

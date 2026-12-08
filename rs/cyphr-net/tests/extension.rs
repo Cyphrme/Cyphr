@@ -80,8 +80,8 @@ fn hashes(ext: &ExtensionOffer) -> usize {
 /// (1 -> 25 takes 8).
 #[tokio::test]
 async fn an_honest_extension_verifies_with_a_logarithmic_proof() {
-    let g = kp();
-    let keys: Vec<Kp> = (0..LONGEST).map(|_| kp()).collect();
+    let g = Kp::generate();
+    let keys: Vec<Kp> = (0..LONGEST).map(|_| Kp::generate()).collect();
     let (chain, at_size) = grown(&g, &keys, &[], LONGEST).await;
     let new = &chain.principal;
     let m = size_of(new);
@@ -103,9 +103,9 @@ async fn an_honest_extension_verifies_with_a_logarithmic_proof() {
 /// never reported as an extension.
 #[tokio::test]
 async fn a_forked_pair_fails_exactly_past_the_shared_prefix() {
-    let g = kp();
-    let keys: Vec<Kp> = (0..LONGEST).map(|_| kp()).collect();
-    let rival: Vec<Kp> = (0..LONGEST).map(|_| kp()).collect();
+    let g = Kp::generate();
+    let keys: Vec<Kp> = (0..LONGEST).map(|_| Kp::generate()).collect();
+    let rival: Vec<Kp> = (0..LONGEST).map(|_| Kp::generate()).collect();
     for shared in [0, 1, 5, 11] {
         let (a, a_at) = grown(&g, &keys, &rival, LONGEST).await;
         let (b, _) = grown(&g, &keys, &rival, shared).await;
@@ -139,8 +139,8 @@ async fn a_forked_pair_fails_exactly_past_the_shared_prefix() {
 /// `confirm_extension` holds it to the replayed log as well.
 #[tokio::test]
 async fn heads_come_from_outside_the_certificate() {
-    let g = kp();
-    let keys: Vec<Kp> = (0..8).map(|_| kp()).collect();
+    let g = Kp::generate();
+    let keys: Vec<Kp> = (0..8).map(|_| Kp::generate()).collect();
     let (chain, at_size) = grown(&g, &keys, &[], 8).await;
     let held = &at_size[3];
     let ext = offer(&chain.principal, size_of(held)).await;
@@ -207,8 +207,8 @@ async fn heads_come_from_outside_the_certificate() {
 /// hashing.
 #[tokio::test]
 async fn a_malformed_wire_certificate_fails_closed() {
-    let g = kp();
-    let keys: Vec<Kp> = (0..8).map(|_| kp()).collect();
+    let g = Kp::generate();
+    let keys: Vec<Kp> = (0..8).map(|_| Kp::generate()).collect();
     let (chain, at_size) = grown(&g, &keys, &[], 8).await;
     let ext = offer(&chain.principal, size_of(&at_size[3])).await;
     let good = json!({ "certificate": ext.certificate });
@@ -263,8 +263,8 @@ async fn a_malformed_wire_certificate_fails_closed() {
 /// stood at, which locating a fork needs: each commit keeps its own.
 #[tokio::test]
 async fn a_detached_holder_has_its_root_at_every_size() {
-    let g = kp();
-    let keys: Vec<Kp> = (0..9).map(|_| kp()).collect();
+    let g = Kp::generate();
+    let keys: Vec<Kp> = (0..9).map(|_| Kp::generate()).collect();
     let (chain, _) = grown(&g, &keys, &[], 9).await;
     let whole = &chain.principal;
     let detached = whole

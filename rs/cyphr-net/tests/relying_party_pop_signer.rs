@@ -52,7 +52,13 @@ async fn sign_in_result(
 /// if a proof by a key the named branch introduced is allowed to select it.
 #[tokio::test]
 async fn a_rival_only_signers_proof_does_not_pick_the_fork() {
-    let (g, device, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, k3, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let f = fork(&g, &device, &k2, &k3, &k4).await;
     set_clock(T0 + 100);
@@ -90,7 +96,13 @@ async fn a_rival_only_signers_proof_does_not_pick_the_fork() {
 /// refuses as `LostBranch` or `Forked`.
 #[tokio::test]
 async fn a_rival_only_signers_proof_does_not_undo_a_resolved_fork() {
-    let (g, device, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, k3, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let f = fork(&g, &device, &k2, &k3, &k4).await;
     set_clock(T0 + 100);
@@ -123,7 +135,13 @@ async fn a_rival_only_signers_proof_does_not_undo_a_resolved_fork() {
 /// restarted party reads the extended standing line as the principal's.
 #[tokio::test]
 async fn an_accepted_proof_still_decides_the_fork_after_a_restart() {
-    let (g, device, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, k3, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let f = fork(&g, &device, &k2, &k3, &k4).await;
     set_clock(T0 + 100);
@@ -163,9 +181,14 @@ async fn an_accepted_proof_still_decides_the_fork_after_a_restart() {
 /// line, abandoned by that proof, signs in.
 #[tokio::test]
 async fn relayed_proofs_on_old_roots_do_not_crowd_out_the_deciding_one() {
-    let (g, k2, k3, k4) = (kp(), kp(), kp(), kp());
+    let (g, k2, k3, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
-    let keys: Vec<Kp> = (0..64).map(|_| kp()).collect();
+    let keys: Vec<Kp> = (0..64).map(|_| Kp::generate()).collect();
     let chain: Vec<(&Kp, i64)> = keys.iter().zip(T0 + 10..).collect();
     fn line<'a>(chain: &[(&'a Kp, i64)], tail: &[(&'a Kp, i64)]) -> Vec<(&'a Kp, i64)> {
         chain.iter().chain(tail).copied().collect()
@@ -220,9 +243,14 @@ async fn relayed_proofs_on_old_roots_do_not_crowd_out_the_deciding_one() {
 /// line's key in.
 #[tokio::test]
 async fn a_bearing_proof_that_does_not_fit_refuses_across_a_restart() {
-    let (g, device, k2, k3) = (kp(), kp(), kp(), kp());
+    let (g, device, k2, k3) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
-    let keys: Vec<Kp> = (0..70).map(|_| kp()).collect();
+    let keys: Vec<Kp> = (0..70).map(|_| Kp::generate()).collect();
     let mut tail: Vec<(&Kp, i64)> = vec![(&device, T0 + 5), (&k2, T0 + 6)];
     tail.extend(keys.iter().zip(T0 + 8..));
     let standing = grown(&g, &tail).await;
