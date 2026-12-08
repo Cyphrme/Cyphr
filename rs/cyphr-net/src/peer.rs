@@ -36,7 +36,7 @@ use cyphr::eml::MemoryStorage;
 use cyphr::parsed_coz::CozHeader;
 use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{Bundle, BundleId, CommitWire, WireBundle, WireError, replay_held};
-use cyphr::revoke::Cutoff;
+use cyphr::revoke::{Cutoff, NakedRevoke, RevokeFailure, verify_naked_revoke};
 use cyphr::state::TaggedDigest;
 use cyphr::{Key, Principal, PrincipalGenesis};
 use serde::Deserialize as _;
@@ -48,7 +48,6 @@ use crate::patch::{
     verify_authenticated_envelope,
 };
 use crate::report::TipReport;
-use crate::revoke::{NakedRevoke, RevokeFailure, verify_naked_revoke};
 
 /// The wire version of the response envelope a tip arrives in.
 const ENVELOPE_VERSION: u64 = 1;

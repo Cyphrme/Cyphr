@@ -2,7 +2,7 @@
 
 use coz::Thumbprint;
 use cyphr::PrincipalGenesis;
-use cyphr::revoke::Cutoff;
+use cyphr::revoke::{Cutoff, RevokeFailure, verify_naked_revoke};
 use cyphr::state::TaggedDigest;
 use serde_json::Value;
 
@@ -13,7 +13,6 @@ use super::{PinError, PinnedPeer, VerifierStore};
 use crate::connector::Connector;
 use crate::patch::{PatchFailure, percent_encode_query_value};
 use crate::peer::PeerFailure;
-use crate::revoke::{RevokeFailure, verify_naked_revoke};
 
 /// Keys asked about per `/revoked` request.
 pub(super) const REVOKE_BATCH: usize = 64;
