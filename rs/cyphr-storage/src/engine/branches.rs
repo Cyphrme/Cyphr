@@ -2332,7 +2332,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let key = |e: &ForkEvidence| {
                 (
                     e.sequence,
-                    e.rival.cozies().map(<[u8]>::to_vec).collect::<Vec<_>>(),
+                    e.rival
+                        .wire()
+                        .cozies()
+                        .map(<[u8]>::to_vec)
+                        .collect::<Vec<_>>(),
                 )
             };
             key(a).cmp(&key(b))

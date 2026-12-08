@@ -517,7 +517,7 @@ async fn every_index_of_a_rotated_chain_has_an_inclusion_proof() {
         );
         let claim = Claim::Member {
             index,
-            commit: bundle,
+            commit: bundle.try_into().expect("a commit"),
         };
         for (what, anchor) in [("chain", &chain), ("pin", &pin)] {
             verify(anchor, &cert, head.size, &claim)

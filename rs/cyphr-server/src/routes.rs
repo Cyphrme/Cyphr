@@ -699,7 +699,8 @@ pub async fn proof(
     };
     let (claim, bundle) = match asked {
         ProofClaim::Member(index) => {
-            let bundle = cyphr::replay::WireBundle::of_commit(held(index)?);
+            let bundle = cyphr::replay::CommitWire::of_commit(held(index)?)
+                .map_err(|e| AppError::internal(format!("a held commit is no commit: {e}")))?;
             (
                 cyphr::proof::Claim::Member {
                     index,

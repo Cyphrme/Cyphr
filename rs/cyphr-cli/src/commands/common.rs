@@ -440,7 +440,7 @@ pub fn get_commits_from_engine(
                     auth_root: entry.commit.ar.clone(),
                     sr: entry.commit.sr.clone(),
                     pr: entry.commit.pr.clone(),
-                    ..CommitEntry::from_bundle(&entry.bundle).map_err(crate::Error::Json)?
+                    ..CommitEntry::from_bundle(entry.bundle.wire()).map_err(crate::Error::Json)?
                 })
             })
             .collect()

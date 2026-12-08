@@ -191,7 +191,7 @@ async fn thin_client_end_to_end() {
     let ((cert, one), (_, two)) = (member(1).await, member(2).await);
     let claim = |index: u64, commit: &WireBundle| Claim::Member {
         index,
-        commit: commit.clone(),
+        commit: commit.clone().try_into().expect("a commit"),
     };
     assert_eq!(
         verify(&pin(), &cert, n, &claim(1, &one)),

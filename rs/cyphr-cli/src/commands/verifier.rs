@@ -635,9 +635,8 @@ async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, Vec<HeldRev
         for found in evidence.iter().filter(|e| e.sequence == contest.sequence) {
             let Some(rival) = found
                 .rival
-                .decode()
-                .ok()
-                .and_then(|d| d.commit_id(alg))
+                .decoded()
+                .commit_id(alg)
                 .map(|id| id.to_string())
                 .filter(|id| contest.commits.contains(id))
             else {

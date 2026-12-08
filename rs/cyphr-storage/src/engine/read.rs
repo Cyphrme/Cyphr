@@ -916,7 +916,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         for commit_ref in &chain {
             let (bundle, frame) = self.commit_bundle_framed(principal_id, commit_ref).await?;
             stored.entries.push(replay_entry(
-                &bundle,
+                bundle.wire(),
                 &commit_ref.commit_id,
                 &commit_ref.pr,
             )?);
@@ -1276,7 +1276,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let (entry, pins) = match &h.origin {
                 HeldOrigin::Canonical(c) => {
                     let (bundle, frame) = self.commit_bundle_framed(&id, c).await?;
-                    (replay_entry(&bundle, &c.commit_id, &c.pr)?, frame.embedded)
+                    (
+                        replay_entry(bundle.wire(), &c.commit_id, &c.pr)?,
+                        frame.embedded,
+                    )
                 },
                 HeldOrigin::Retained(r) => {
                     let blobs = self.read_blobs(&r.blobs).await?;
@@ -1379,7 +1382,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             EngineError::NotFound(format!("principal {stored_id} has no stored commits"))
         })?;
         let bundle = self.commit_bundle(stored_id, first_commit).await?;
-        Self::genesis_from_bundle(Some(&bundle))
+        Self::genesis_from_bundle(Some(bundle.wire()))
     }
 
     /// The id under which `principal_id` is stored, if a principal is.

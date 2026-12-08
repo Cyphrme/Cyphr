@@ -138,8 +138,8 @@ async fn ingest_two_then_get_patch_full() {
     assert_eq!(patch.entries.len(), 2);
 
     // Verify blob content is fetched correctly.
-    assert_eq!(patch.entries[0].bundle.txs, bundle_0.txs);
-    assert_eq!(patch.entries[1].bundle.txs, bundle_1.txs);
+    assert_eq!(patch.entries[0].bundle.wire().txs, bundle_0.txs);
+    assert_eq!(patch.entries[1].bundle.wire().txs, bundle_1.txs);
 
     // Verify ordering.
     assert_eq!(patch.entries[0].commit.sequence, 0);
@@ -166,10 +166,7 @@ async fn get_patch_with_range() {
         if seq == 0 {
             meta.prs = vec![anchor.clone()];
         }
-        engine
-            .ingest_metadata(&bundle, meta)
-            .await
-            .expect("ingest");
+        engine.ingest_metadata(&bundle, meta).await.expect("ingest");
     }
 
     let patch = engine

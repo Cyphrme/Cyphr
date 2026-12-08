@@ -405,15 +405,17 @@ async fn data_commit(
     (wire_action, bundle)
 }
 
-/// Backs a-rival-data: a fork whose commits carry data actions is kept like
-/// any other. The canonical branch holds its own action (pushed alone, so
-/// stored at that position); the rival brings its OWN action inline. The
-/// rival must replay from the fork point with its own actions, never the
-/// stored branch's, and be listed at `/branches` and proven at `/evidence`.
+/// Backs a-rival-data: a fork whose commits follow data actions is kept
+/// like any other. Actions are principal-wide (SPEC 4.8.1: held in DT,
+/// chained to nothing), so each branch's action is pushed as a bundle of its
+/// own ahead of its commit, and the rival commit, whose `ds/create` names
+/// the rival's own action, must replay from the fork point whatever actions
+/// the principal holds, and be listed at `/branches` and proven at
+/// `/evidence`.
 ///
-/// Turns red if: the rival is dropped (one branch listed, no evidence), or
-/// it is replayed over the stored branch's action (a state mismatch that
-/// retains nothing). End to end over `/push`, `/branches`, `/evidence`.
+/// Turns red if the rival is dropped (one branch listed, no evidence), or
+/// is replayed against the held actions into a state mismatch that retains
+/// nothing. End to end over `/push`, `/branches`, `/evidence`.
 #[tokio::test]
 async fn rival_with_data() {
     let pool = load_pool();
@@ -1995,9 +1997,9 @@ async fn data_commit_by(
 }
 
 /// The S04 shape with data commits, as the scenario's clients make them:
-/// at this keyed witness the thief's data commit is canonical (its action
-/// pushed alone first, so stored at the fork position), and the owner's
-/// data commit, carrying its own action inline, is retained. After the
+/// at this keyed witness the thief's data commit is canonical and the
+/// owner's data commit is retained, each with its action pushed as a bundle
+/// of its own first (actions are principal-wide, SPEC 4.8.1). After the
 /// stolen key's naked revoke, the owner's `key/delete` of it extends her
 /// retained tip: it promotes her branch, `/tip` answers with it, and the
 /// principal is Active, live and after a rebuild. Turns red if `/tip`
@@ -2066,15 +2068,14 @@ async fn owner_delete_promotes_over_thief_data_chain() {
 }
 
 /// Backs `/patch` matching the server's own replay after a promotion over
-/// a thief's data chain (SPEC 4.8.2, 15.8): the thief's action, pushed
-/// alone at the fork position, is no part of the owner's promoted chain,
-/// so `/patch` does not serve it and a fresh client that replays the
-/// served chain from its genesis commit reaches the PR `/tip` publishes.
+/// a thief's data chain (SPEC 4.8.2, 15.8): `/patch` serves the promoted
+/// chain's commits and every held action bundle (the thief's and the
+/// owner's, which hold no chain position), and a fresh client that replays
+/// them from its genesis commit reaches the PR `/tip` publishes.
 ///
-/// Turns red if: `/patch` serves the displaced action, which the fresh
-/// client records ahead of the owner's older inline action
-/// (`TimestampPast`) and so refuses the peer. End to end over `/push`,
-/// `/patch` and the client's pull replay: yes.
+/// Turns red if the fresh client's replay of the served commits and actions
+/// reaches another PR than `/tip`, or refuses the peer. End to end over
+/// `/push`, `/patch` and the client's pull replay: yes.
 #[tokio::test]
 async fn fresh_client_replays_after_thief_data_promotion() {
     let pool = load_pool();
@@ -3293,7 +3294,7 @@ async fn sync_over_cap(mode: Cap) -> Result<(), cyphr_server::gossip::FetchFault
     {
         wstate
             .engine
-            .submit_commit(&pg, None, &entry.bundle)
+            .submit_commit(&pg, None, entry.bundle.wire())
             .await
             .expect("the witness takes the server principal's chain");
     }

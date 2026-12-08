@@ -2146,9 +2146,12 @@ pub(super) fn is_genesis_bundle(bundle: &WireBundle) -> bool {
 }
 
 /// The digests an action bundle's actions resolve under, held by
-/// `principal_id`: the index entries of [`Indexer`]'s `keep_action`, built by
-/// the one rule a commit's cozies are (`blobs` are the actions' blob hashes,
-/// in bundle order).
+/// `principal_id`: the index entries of [`Indexer`]'s `keep_action`, listed
+/// by the same holder rule as a commit's cozies (`blobs` are the actions'
+/// blob hashes, in bundle order). An action is indexed under its own czd
+/// algorithm, whereas a commit's cozies are indexed under the principal's
+/// primary algorithm only, so for a principal with several active algorithms
+/// the two do not name a digest alike.
 pub(super) fn action_index_entries(
     principal_id: &PrincipalGenesis,
     blobs: &[Blake3Hash],
@@ -2182,9 +2185,8 @@ pub(super) fn decode_bundle(bundle: &WireBundle) -> Result<cyphr::replay::Bundle
     bundle.decode().map_err(|e| match e.error {
         // e.g. `TmbMismatch`: a client-facing protocol refusal, not an
         // infrastructure failure.
-        WireError::Key(p) | WireError::Protocol(p) | WireError::Shape(p) => {
-            EngineError::Protocol(p)
-        },
+        WireError::Key(p) | WireError::Protocol(p) => EngineError::Protocol(p),
+        WireError::Shape(shape) => EngineError::Protocol(shape.into()),
         other => match e.coz {
             Some(i) => EngineError::MalformedBlob(format!("blob {i}: {other}")),
             None => EngineError::MalformedBlob(format!("keys: {other}")),

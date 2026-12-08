@@ -2092,7 +2092,7 @@ async fn replayed_key_create_sidecar_cannot_split_the_czd() {
     let v: serde_json::Value = serde_json::from_slice(&stored).unwrap();
     assert!(v.get("key").is_none(), "a stored coz holds no key: {v}");
     let served = e.get_patch(&aid, None, None).await.unwrap();
-    let keys = &served.entries.last().unwrap().bundle.keys;
+    let keys = &served.entries.last().unwrap().bundle.wire().keys;
     assert_eq!(keys.len(), 1, "{keys:?}");
     assert!(
         keys[0].tag.is_none() && keys[0].now.is_none(),
@@ -2157,7 +2157,7 @@ async fn relayed_commit_create_cannot_carry_a_foreign_key() {
     let v: serde_json::Value = serde_json::from_slice(&stored).unwrap();
     assert!(v.get("key").is_none(), "a foreign key was kept: {v}");
     let served = e.get_patch(&vid, None, None).await.unwrap();
-    let keys = &served.entries.last().unwrap().bundle.keys;
+    let keys = &served.entries.last().unwrap().bundle.wire().keys;
     assert!(
         keys.is_empty(),
         "a foreign key was kept for the commit: {keys:?}"

@@ -911,11 +911,13 @@ async fn an_action_only_write_verifies_each_signature_once() {
     assert_eq!(cyphr::probe::signatures_checked() - before, 3);
 }
 
-/// U3, refusal leaves no trace, with actions: a commit pushed after an
-/// action bundle and refused (a damaged signature) leaves the kept state
-/// as it was, and the next honest write is served from it.
+/// U3, refusal leaves no trace, with held actions: a commit refused (a
+/// damaged signature) after an action bundle was held leaves the kept state
+/// as it was, the held action still held, and the next honest write is
+/// served from it with no replay. Turns red if the refusal drops the action
+/// or makes the next write replay.
 #[tokio::test]
-async fn a_refused_bundle_carrying_an_action_costs_no_replay() {
+async fn a_refused_commit_leaves_held_actions_and_costs_no_replay() {
     let (e, _dir) = engine(8, false);
     let mut w = history(&e, 3).await;
     let (next, bundle) = w.toggle("alice", NOW + 100).await.expect("toggle");

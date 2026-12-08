@@ -2432,23 +2432,22 @@ pub async fn generate(intent: &Intent, pool: &Pool) -> Result<Vec<Golden>, Error
     Generator::new(pool).generate(intent).await
 }
 
-/// Whether the error a vector pins is itself a shape error of the commit
-/// (SPEC 4.1, 4.3, 4.6.2: [`cyphr::replay::check_shape`]'s refusals), so its
-/// failing commit is left as unclosed or mixed as the vector states.
+/// Whether the error a vector pins is itself the refusal of its commit's
+/// closing (SPEC 4.1, 4.3, 4.6.2), so its failing commit is left as unclosed
+/// or mixed as the vector states. A `MalformedPayload` shape error (an arrow
+/// on the wrong coz) is a defect of one coz, which the closed commit holds.
 pub fn pins_shape_error(test: &TestIntent) -> bool {
+    use cyphr::replay::ShapeError;
     test.expected
         .as_ref()
         .and_then(|e| e.error.as_deref())
-        .is_some_and(|name| SHAPE_ERRORS.contains(&name))
+        .is_some_and(|name| {
+            ShapeError::ALL
+                .iter()
+                .filter(|s| **s != ShapeError::MalformedPayload)
+                .any(|s| s.name() == name)
+        })
 }
-
-/// The error names the shape check of a commit raises.
-pub const SHAPE_ERRORS: [&str; 4] = [
-    "EmptyCommit",
-    "MissingCommit",
-    "CommitNotLast",
-    "MixedTransactionTyp",
-];
 
 #[cfg(test)]
 mod tests {
