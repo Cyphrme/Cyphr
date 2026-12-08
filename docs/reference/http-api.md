@@ -113,8 +113,7 @@ only when unbounded (`to` absent).
 
 A principal id taken as input is the labelled spelling, `ALG:digest` (for
 example `SHA-256:<b64>`), and only that: `pg` in a query, `principal_id` in a
-`/push` or `/resync` body, the `pg` of a login, and a pinned peer's `pg` in the
-config. A bare digest is refused with `400` and an error that shows the
+`/push` or `/resync` body, and the `pg` of a login. A bare digest is refused with `400` and an error that shows the
 labelled form (`unlabelled principal id: expected ALG:digest, ...`). Responses
 name a principal by the same labelled id, as the signed statements and the
 login token's subject do.

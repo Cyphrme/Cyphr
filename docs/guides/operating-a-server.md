@@ -138,28 +138,28 @@ up silently. It is the fastest way to get a server that behaves nothing like
 its command line — the TOML-only settings especially, since no flag can
 override them. Pass `--config` explicitly in anything you automate.
 
-| Setting                    | Flag                                            | Environment                      | What it buys                                                                                                                                                                                                                                               |
-| :------------------------- | :---------------------------------------------- | :------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `listen`                   | `--listen`                                      | `CYPHR_LISTEN`                   | Bind address. `:0` picks a free port and reports it on stdout.                                                                                                                                                                                             |
-| `transport_listen`         | `--transport-listen`                            | `CYPHR_TRANSPORT_LISTEN`         | Bind address for the Noise transport, which authenticates both ends as principals. Off when unset; a keyless server refuses it and keeps serving HTTP.                                                                                                     |
-| `data_dir`                 | `--data-dir`                                    | `CYPHR_DATA_DIR`                 | Where every durable store lives. Locked exclusively while running.                                                                                                                                                                                         |
-| `signing_key_path`         | `--signing-key-path`                            | `CYPHR_SIGNING_KEY_PATH`         | The key the server signs receipts and tokens with. Absent means keyless.                                                                                                                                                                                   |
-| `audience`                 | `--audience`                                    | `CYPHR_AUDIENCE`                 | The name clients must sign into. Absent means logins are refused.                                                                                                                                                                                          |
-| `mode`                     | `--mode`                                        | `CYPHR_MODE`                     | `service` (accepts principals' writes; the default) or `witness` (refuses writes, keeps copies and follows its peers).                                                                                                                                     |
-| `log_format`               | `--log-format`                                  | `CYPHR_LOG_FORMAT`               | `pretty` for a terminal, `json` for a log pipeline.                                                                                                                                                                                                        |
-| `session_ttl_secs`         | `--session-ttl-secs`                            | `CYPHR_SESSION_TTL_SECS`         | Lifetime of a login session's bearer token, in seconds. Default 900 (15 minutes), a value outside `1..=3600` is refused at startup. A session is never extended; the user signs in again.                                                                  |
-| `allow_cleartext_upstream` | `--allow-cleartext-upstream`                    | `CYPHR_ALLOW_CLEARTEXT_UPSTREAM` | Lets the server dial a non-loopback upstream (a witness's authority, a gossip peer) over plain `http://`. Off by default, because a tip report or a patch could be rewritten in transit; `https://` and loopback never need it.                            |
-| `accept_data_actions`      | —                                               | —                                | Whether the server accepts data actions (SPEC 16: optional and application-specific). On by default. Off, it takes only the chain and refuses a bundle that carries an action with a named error. **TOML only.**                                           |
-| `[gossip] peers`           | `--gossip-peer` (repeatable or comma-separated) | `CYPHR_GOSSIP_PEERS`             | The peers to pull from, each a base URL or, in TOML, a `{ url, pg }` table. The `pg` is the peer's server principal, so its signed tip reports are checked against that chain; it is **TOML only**. Empty keeps gossip off. A flag replaces the TOML list. |
-| `[gossip] interval_secs`   | `--gossip-interval-secs`                        | `CYPHR_GOSSIP_INTERVAL_SECS`     | Seconds between gossip rounds. Default 60. Every round makes a request per peer, so a short interval costs requests even when nothing changed.                                                                                                             |
-| `[gossip] fetch_on_read`   | `--gossip-fetch-on-read`                        | `CYPHR_GOSSIP_FETCH_ON_READ`     | Whether a read of a principal this server does not hold fetches it from the peers. Unset, the mode decides: on for `witness`, off for `service`.                                                                                                           |
-| `[admission]`              | —                                               | —                                | The gate on new principals. **TOML only.**                                                                                                                                                                                                                 |
-| `[limits]`                 | —                                               | —                                | Rate, body size, commit-count, stored-byte and connection-timeout fences. **TOML only.**                                                                                                                                                                   |
+| Setting                    | Flag                                            | Environment                      | What it buys                                                                                                                                                                                                                    |
+| :------------------------- | :---------------------------------------------- | :------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `listen`                   | `--listen`                                      | `CYPHR_LISTEN`                   | Bind address. `:0` picks a free port and reports it on stdout.                                                                                                                                                                  |
+| `transport_listen`         | `--transport-listen`                            | `CYPHR_TRANSPORT_LISTEN`         | Bind address for the Noise transport, which authenticates both ends as principals. Off when unset; a keyless server refuses it and keeps serving HTTP.                                                                          |
+| `data_dir`                 | `--data-dir`                                    | `CYPHR_DATA_DIR`                 | Where every durable store lives. Locked exclusively while running.                                                                                                                                                              |
+| `signing_key_path`         | `--signing-key-path`                            | `CYPHR_SIGNING_KEY_PATH`         | The key the server signs receipts and tokens with. Absent means keyless.                                                                                                                                                        |
+| `audience`                 | `--audience`                                    | `CYPHR_AUDIENCE`                 | The name clients must sign into. Absent means logins are refused.                                                                                                                                                               |
+| `mode`                     | `--mode`                                        | `CYPHR_MODE`                     | `service` (accepts principals' writes; the default) or `witness` (refuses writes, keeps copies and follows its peers).                                                                                                          |
+| `log_format`               | `--log-format`                                  | `CYPHR_LOG_FORMAT`               | `pretty` for a terminal, `json` for a log pipeline.                                                                                                                                                                             |
+| `session_ttl_secs`         | `--session-ttl-secs`                            | `CYPHR_SESSION_TTL_SECS`         | Lifetime of a login session's bearer token, in seconds. Default 900 (15 minutes), a value outside `1..=3600` is refused at startup. A session is never extended; the user signs in again.                                       |
+| `allow_cleartext_upstream` | `--allow-cleartext-upstream`                    | `CYPHR_ALLOW_CLEARTEXT_UPSTREAM` | Lets the server dial a non-loopback upstream (a witness's authority, a gossip peer) over plain `http://`. Off by default, because a tip report or a patch could be rewritten in transit; `https://` and loopback never need it. |
+| `accept_data_actions`      | —                                               | —                                | Whether the server accepts data actions (SPEC 16: optional and application-specific). On by default. Off, it takes only the chain and refuses a bundle that carries an action with a named error. **TOML only.**                |
+| `[gossip] peers`           | `--gossip-peer` (repeatable or comma-separated) | `CYPHR_GOSSIP_PEERS`             | The peers to pull from, each a base URL. Each is pinned to its server principal the first time it answers, so its signed tip reports are checked against that chain. Empty keeps gossip off. A flag replaces the TOML list.     |
+| `[gossip] interval_secs`   | `--gossip-interval-secs`                        | `CYPHR_GOSSIP_INTERVAL_SECS`     | Seconds between gossip rounds. Default 60. Every round makes a request per peer, so a short interval costs requests even when nothing changed.                                                                                  |
+| `[gossip] fetch_on_read`   | `--gossip-fetch-on-read`                        | `CYPHR_GOSSIP_FETCH_ON_READ`     | Whether a read of a principal this server does not hold fetches it from the peers. Unset, the mode decides: on for `witness`, off for `service`.                                                                                |
+| `[admission]`              | —                                               | —                                | The gate on new principals. **TOML only.**                                                                                                                                                                                      |
+| `[limits]`                 | —                                               | —                                | Rate, body size, commit-count, stored-byte and connection-timeout fences. **TOML only.**                                                                                                                                        |
 
 `accept_data_actions`, `[admission]` and `[limits]` have no flag and no
-environment variable, and a peer's pinned `pg` is TOML only. If you are
+environment variable. If you are
 deploying from a unit file or a container spec that only sets environment,
-the data-action switch, the admission policy, every limit and peer pinning are unreachable — you need a config
+the data-action switch, the admission policy and every limit are unreachable — you need a config
 file on disk. A full one:
 
 ```toml
@@ -797,42 +797,27 @@ peers' tips, and `GET /tip` serves whatever it holds without saying so.
 
 ### Checking a peer's tip reports
 
-By default a peer's answers are taken as the commits they carry, each
-verified; the peer is not asked to sign for them. To have the witness check a
-peer's signed tip report, name the peer's server principal. Read its PG from
-the peer's own discovery endpoint:
+A witness checks a peer's signed tip reports without any configuration
+beyond the peer's URL. Each peer is pinned to its server principal the first
+time it answers (see "Peers are pinned on first use" below), and the witness
+fetches that server principal's chain from the peer, like any other
+principal. It accepts a tip report only if it is signed by a key active in
+that chain and names the principal asked about. It then checks that the tip
+it holds after applying what verified is the one the report attests. If the
+signing key is not in the chain even after one more fetch, the peer's answer
+for that round is refused and nothing from it is applied. The second check
+is what catches truncation and substitution; a signature over the report
+says nothing about a separate list of entries. When the tips differ, the
+witness asks the peer for its branches and evidence, and keeps what verifies
+as proof of a fork.
 
-```sh
-curl -s http://127.0.0.1:3000/server | jq -r .payload.pg
-```
-
-and put it beside the URL in the witness's config file (this has no flag and
-no environment variable):
-
-```toml
-mode = "witness"
-
-[gossip]
-peers = [{ url = "http://127.0.0.1:3000", pg = "SHA-512:..." }]
-```
-
-The witness now fetches that server principal's chain from the peer, like
-any other principal, and accepts a tip report only if it is signed by a key
-active in that chain and names the principal asked about. It then checks that
-the tip it holds after applying what verified is the one the report attests.
-Until the chain is held, or if the signing key is not in it even after one
-more fetch, the peer's answer for that round is refused and nothing from it
-is applied. The second check is what catches truncation and substitution;
-a signature over the report says nothing about a separate list of entries.
-When the tips differ, the witness asks the peer for its branches and
-evidence, and keeps what verifies as proof of a fork.
-
-**What a wrong PG looks like from the outside.** Point a witness at the
-right peer with the wrong `pg` and reads simply fail to find anything: the
-answer is the same `404` a principal that genuinely does not exist gets, and
-the real reason is a `WARN` line in the log naming the peer and why it was
-refused. A mis-pinned witness therefore looks like an empty one. If you run
-witnesses, watch for that warning explicitly; nothing on the wire will tell
+**What a wrong peer looks like from the outside.** Point a witness at a
+URL that answers as a different principal than the one pinned for it and
+reads simply fail to find anything: the answer is the same `404` a principal
+that genuinely does not exist gets, and the real reason is a log line naming
+the peer and why it was refused (see "Peers are pinned on first use"). A
+witness with a refused peer therefore looks like an empty one. If you run
+witnesses, watch for that line explicitly; nothing on the wire will tell
 you.
 
 **One thing the tip check does not close: replay of a genuine response.** It authenticates the pairing of local state and signed report,

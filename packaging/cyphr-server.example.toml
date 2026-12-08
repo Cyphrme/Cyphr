@@ -23,14 +23,14 @@ mode       = "service"        # or "witness": refuses writes, follows its peers
 # cap counts an IPv6 /64 as one address.
 # transport_listen = "127.0.0.1:3100"
 
-# Peers to gossip with, in either mode. An entry is a URL, or a table that
-# also names the Principal Genesis of that peer's server principal (what its
-# GET /server publishes), so its signed tip reports are checked against the
-# keys of that principal's chain. A witness fetches a principal it does not
-# hold from these peers when read; `fetch_on_read` overrides the mode's
-# default (on for a witness, off for a service).
+# Peers to gossip with, in either mode. Each entry is a base URL. A peer is
+# pinned to its server principal (what its GET /server publishes) the first
+# time it answers, and its signed tip reports are checked against the keys of
+# that principal's chain. A witness fetches a principal it does not hold from
+# these peers when read; `fetch_on_read` overrides the mode's default (on for
+# a witness, off for a service).
 # [gossip]
-# peers = ["https://peer.example.com", { url = "https://other.example.com", pg = "SHA-512:..." }]
+# peers = ["https://peer.example.com", "https://other.example.com"]
 # interval_secs = 60
 # fetch_on_read = true
 
