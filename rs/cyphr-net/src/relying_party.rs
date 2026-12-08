@@ -1342,7 +1342,10 @@ mod tests {
         assert_eq!(rp.refusal_over(chain), Some(Refusal::Forked));
     }
 
-    /// An unplaced proof is kept in its canonical form, whatever extra
+    /// The relying party stored and compared unplaced proofs as the sender's
+    /// raw bytes, so members a sender added were persisted and a proof that
+    /// later verified no longer matched its own evidence. An unplaced proof
+    /// is kept in its canonical form, whatever extra
     /// members the sender added, so once it can be verified it is the very
     /// bytes its verification writes ([`VerifiedResync::evidence`]) and
     /// keeps its slot.
