@@ -519,6 +519,9 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
                     cyphr::replay::WireError::Protocol(p)
                     | cyphr::replay::WireError::Header(p)
                     | cyphr::replay::WireError::Key(p) => p,
+                    // A bundle of no coz is no bundle at all, so decode
+                    // names what replay named before the kinds were typed.
+                    cyphr::replay::WireError::EmptyBundle => cyphr::Error::EmptyCommit,
                     other => panic!("{}: line {} is malformed: {other}", fixture.name, ci + 1),
                 }),
             };
