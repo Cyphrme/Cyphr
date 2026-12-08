@@ -314,16 +314,16 @@ fn golden_signs(
     pool: &test_fixtures::Pool,
     mut fields: serde_json::Value,
 ) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-    let g = pool.get("golden").expect("golden");
+    let g = Kp::of(pool, "golden");
     fields["alg"] = g.alg.clone().into();
-    fields["tmb"] = g.compute_tmb_b64().expect("tmb").into();
+    fields["tmb"] = g.tmb.to_b64().into();
     if let Some(obj) = fields.as_object_mut() {
         obj.sort_keys();
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
-    let prv = Kp::from_pool_key(g).prv().to_vec();
-    let pubb = Kp::from_pool_key(g).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
+    let prv = g.prv();
+    let pubb = &g.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     (pay, sig, czd)
 }
@@ -336,7 +336,7 @@ async fn data_commit(
     msg: &str,
     now: i64,
 ) -> (Vec<u8>, cyphr::replay::WireBundle) {
-    let g = pool.get("golden").expect("golden");
+    let g = Kp::of(pool, "golden");
     let (pay, sig, czd) = golden_signs(
         pool,
         serde_json::json!({"msg": msg, "now": now, "typ": "cyphr.me/comment/create"}),
@@ -364,7 +364,7 @@ async fn data_commit(
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("ds/create applies");
     scope
-        .finalize_with_software(&g.software_signer().expect("signer"), now + 1, "cyphr.me")
+        .finalize_with_software(&g.signer(), now + 1, "cyphr.me")
         .await
         .expect("commit finalizes");
     let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("a commit"));

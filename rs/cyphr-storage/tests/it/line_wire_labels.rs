@@ -2,10 +2,10 @@
 //! prohibits, `tx` and `key`, as the wire bundle does, instead of dropping
 //! them and reading the line as one with no transaction or key.
 
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Key, Principal};
 use cyphr_storage::{CommitEntry, export_commits};
 use serde_json::Value;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 
@@ -16,12 +16,12 @@ fn genesis_line() -> Value {
         .build()
         .expect("runtime")
         .block_on(async {
-            let kp = coz::Alg::Ed25519.generate_keypair();
-            let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
-            let key = Key::new(kp.alg.name().to_string(), tmb.clone(), kp.pub_bytes.clone())
-                .expect("key");
+            let kp = Kp::generate_alg(coz::Alg::Ed25519);
+            let tmb = kp.tmb.clone();
+            let key =
+                Key::new(kp.alg.as_str().to_string(), tmb.clone(), kp.pubb.clone()).expect("key");
             let mut p = Principal::implicit(key).await.expect("implicit");
-            let signer = SoftwareSigner::new(kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes, &tmb);
+            let signer = kp.signer();
             p.commit_genesis(&signer, &[], T, "cyphr.me")
                 .await
                 .expect("genesis commit");

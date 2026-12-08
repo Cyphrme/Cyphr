@@ -20,6 +20,7 @@ use cyphr_net::{
 };
 use cyphr_server::gossip::EngineStore;
 use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::Kp;
 
 use crate::common::{get_json, key_commit_by, post_json};
 
@@ -194,7 +195,7 @@ async fn line(
 
 async fn follower(id: &cyphr::PrincipalGenesis, entries: &[&WireBundle]) -> Record {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
+    let g = Kp::of(&pool, "golden");
     let entries: Vec<PatchEntry> = entries
         .iter()
         .enumerate()
@@ -203,15 +204,9 @@ async fn follower(id: &cyphr::PrincipalGenesis, entries: &[&WireBundle]) -> Reco
             bundle: Ok((*b).clone().try_into().expect("a commit bundle")),
         })
         .collect();
-    Record::from_entries(
-        id,
-        Anchor::GenesisKey(g.key().expect("key")),
-        clock,
-        &entries,
-        &[],
-    )
-    .await
-    .expect("record")
+    Record::from_entries(id, Anchor::GenesisKey(g.key()), clock, &entries, &[])
+        .await
+        .expect("record")
 }
 
 struct World {
@@ -226,11 +221,9 @@ struct World {
 /// A server holding the genesis and `peer_line`'s commits.
 async fn world(peer_line: &[&str]) -> (World, Vec<WireBundle>) {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let mut shared = cyphr::Principal::implicit(g.key().expect("golden"))
-        .await
-        .expect("implicit");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut shared, g, &[], T)
+    let g = Kp::of(&pool, "golden");
+    let mut shared = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut shared, &g, &[], T)
         .await
         .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");
@@ -573,11 +566,9 @@ async fn a_forked_peer_cannot_hide_behind_a_fabricated_proof() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unkept_principal_is_replayed_once_for_its_proofs() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let mut shared = cyphr::Principal::implicit(g.key().expect("golden"))
-        .await
-        .expect("implicit");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut shared, g, &[], T)
+    let g = Kp::of(&pool, "golden");
+    let mut shared = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut shared, &g, &[], T)
         .await
         .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");

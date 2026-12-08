@@ -23,10 +23,10 @@ fn pool() -> test_fixtures::Pool {
 /// each: `(store after commit 1, store after commit 2, wire bundles)`.
 async fn chain() -> (MemoryStorage, MemoryStorage, Vec<Bundle>, Key) {
     let pool = pool();
-    let golden = pool.get("golden").expect("golden");
-    let key_a = pool.get("key_a").expect("key_a");
-    let signer = golden.software_signer().expect("signer");
-    let mut p = Principal::open(golden.key().expect("key"), MemoryStorage::new())
+    let golden = Kp::of(&pool, "golden");
+    let key_a = Kp::of(&pool, "key_a");
+    let signer = golden.signer();
+    let mut p = Principal::open(golden.key(), MemoryStorage::new())
         .await
         .expect("open");
     let mut bundles = Vec::new();
@@ -45,39 +45,39 @@ async fn chain() -> (MemoryStorage, MemoryStorage, Vec<Bundle>, Key) {
     p.commit_genesis(&signer, &[], T, AUTHORITY)
         .await
         .expect("genesis");
-    bundles.push(bundle_of(&p, vec![golden.key().expect("key")]));
+    bundles.push(bundle_of(&p, vec![golden.key()]));
     let after_one = snapshot(&p);
 
     let pay = serde_json::json!({
         "alg": golden.alg,
-        "id": key_a.compute_tmb_b64().expect("tmb"),
+        "id": key_a.tmb.to_b64(),
         "now": T + 1,
-        "tmb": golden.compute_tmb_b64().expect("tmb"),
+        "tmb": golden.tmb.to_b64(),
         "typ": format!("{AUTHORITY}/cyphr/key/create"),
     });
-    let (pay, sig, czd) = sign(golden, pay);
+    let (pay, sig, czd) = sign(&golden, pay);
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_a.key().expect("key")))
+        .verify_and_apply(&pay, &sig, czd, Some(key_a.key()))
         .expect("key/create applies");
     scope
         .finalize_with_software(&signer, T + 2, AUTHORITY)
         .await
         .expect("second commit");
-    bundles.push(bundle_of(&p, vec![key_a.key().expect("key")]));
-    (after_one, snapshot(&p), bundles, golden.key().expect("key"))
+    bundles.push(bundle_of(&p, vec![key_a.key()]));
+    (after_one, snapshot(&p), bundles, golden.key())
 }
 
 fn snapshot(p: &Principal<MemoryStorage>) -> MemoryStorage {
     p.commit_trees().storage().clone()
 }
 
-fn sign(k: &test_fixtures::PoolKey, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
+fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     pay.as_object_mut().expect("pay is an object").sort_keys();
     let bytes = serde_json::to_vec(&pay).expect("pay serializes");
-    let prv = Kp::from_pool_key(k).prv().to_vec();
-    let pubk = Kp::from_pool_key(k).pubb;
-    let (sig, cad) = coz::sign_json(&bytes, &k.alg, &prv, &pubk).expect("sign");
+    let prv = k.prv();
+    let pubk = &k.pubb;
+    let (sig, cad) = coz::sign_json(&bytes, &k.alg, prv, pubk).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (bytes, sig, czd)
 }

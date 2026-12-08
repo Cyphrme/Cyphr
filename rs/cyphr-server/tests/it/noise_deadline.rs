@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use cyphr_net::transport::{Channel, Role, assemble_statement, decode_ack, statement_pay};
+use test_fixtures::kit::Kp;
 use test_fixtures::spawn::SpawnTied;
 
 /// A keyed server with the transport on and a one-second request deadline.
@@ -80,8 +81,8 @@ fn start() -> Server {
 /// An authenticated session as a Level 1 principal (its id is its key's
 /// thumbprint; the statement carries the key sidecar).
 async fn authenticated(addr: std::net::SocketAddr) -> Channel<tokio::net::TcpStream> {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
+    let kp = Kp::generate_alg(coz::Alg::Ed25519);
+    let tmb = kp.tmb.clone();
     let pg = cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha512, tmb.as_bytes().to_vec())
         .expect("a digest width");
     let mut channel =
@@ -90,13 +91,11 @@ async fn authenticated(addr: std::net::SocketAddr) -> Channel<tokio::net::TcpStr
             .expect("handshake");
     let h = channel.handshake_hash().to_vec();
     channel.recv_one().await.expect("the server's statement");
-    let alg = kp.alg.name();
+    let alg = kp.alg.as_str();
     let pay = statement_pay(alg, &tmb, &pg, Role::Initiator, &h, 1_700_000_000).expect("pay");
-    let (sig, _) = coz::sign_json(&pay, alg, &kp.prv_bytes, &kp.pub_bytes).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, alg, &kp.prv, &kp.pubb).expect("sign");
     channel
-        .send_one(
-            &assemble_statement(&pay, &sig, Some((alg, &kp.pub_bytes, &tmb))).expect("statement"),
-        )
+        .send_one(&assemble_statement(&pay, &sig, Some((alg, &kp.pubb, &tmb))).expect("statement"))
         .await
         .expect("send the statement");
     decode_ack(&channel.recv_one().await.expect("ack")).expect("the server accepts a Level 1 key");

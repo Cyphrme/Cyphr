@@ -81,8 +81,8 @@ fn pool() -> test_fixtures::Pool {
 /// genesis key's `key/create` of itself, the `principal/create` and the
 /// `commit/create`), signed by its genesis key `k`, which creates
 /// each of `others` after itself.
-async fn genesis_of(mut p: Principal, k: &test_fixtures::PoolKey, others: &[Key]) -> Principal {
-    p.commit_genesis(&Kp::from_pool_key(k).signer(), others, 1, "cyphr.me")
+async fn genesis_of(mut p: Principal, k: &Kp, others: &[Key]) -> Principal {
+    p.commit_genesis(&k.signer(), others, 1, "cyphr.me")
         .await
         .expect("genesis commit");
     p
@@ -100,12 +100,12 @@ struct OpaqueSigner {
 
 impl OpaqueSigner {
     fn from_pool(pool: &test_fixtures::Pool, name: &str) -> Self {
-        let pk = pool.get(name).expect("pool key");
+        let pk = Kp::of(pool, name);
         Self {
             alg: pk.alg.clone(),
-            pub_key: Kp::from_pool_key(pk).pubb,
-            tmb: pk.compute_tmb().expect("tmb"),
-            prv: Kp::from_pool_key(pk).prv().to_vec(),
+            pub_key: pk.pubb.clone(),
+            tmb: pk.tmb.clone(),
+            prv: pk.prv().to_vec(),
         }
     }
 
@@ -242,7 +242,7 @@ fn sign_pay_via<S: Signer>(signer: &S, pay: &serde_json::Value) -> (Vec<u8>, Vec
 fn open_scope<'p, S: Signer>(
     principal: &'p mut Principal,
     signer: &S,
-    target: &test_fixtures::PoolKey,
+    target: &Kp,
 ) -> cyphr::CommitScope<'p> {
     open_scope_at(principal, signer, target, NOW)
 }
@@ -250,12 +250,12 @@ fn open_scope<'p, S: Signer>(
 fn open_scope_at<'p, S: Signer>(
     principal: &'p mut Principal,
     signer: &S,
-    target: &test_fixtures::PoolKey,
+    target: &Kp,
     now: i64,
 ) -> cyphr::CommitScope<'p> {
     let pay = serde_json::json!({
         "alg": signer.alg(),
-        "id": target.compute_tmb_b64().expect("target tmb"),
+        "id": target.tmb.to_b64(),
         "now": now,
         "tmb": signer.tmb().to_b64(),
         "typ": "cyphr.me/cyphr/key/create",
@@ -263,7 +263,7 @@ fn open_scope_at<'p, S: Signer>(
     let (pay_vec, sig, czd) = sign_pay_via(signer, &pay);
     let mut scope = principal.begin_commit();
     scope
-        .verify_and_apply(&pay_vec, &sig, czd, Some(Kp::from_pool_key(target).key()))
+        .verify_and_apply(&pay_vec, &sig, czd, Some(target.key()))
         .expect("mutation applies");
     scope
 }
@@ -321,16 +321,16 @@ async fn opaque_signer_finalizes_commit_with_legacy_bytes() {
     let pool = pool();
     for (name, want_czd, want_sig) in GOLDEN {
         let signer = OpaqueSigner::from_pool(&pool, name);
-        let target = pool.get("key_a").expect("key_a");
+        let target = Kp::of(&pool, "key_a");
         let mut principal = genesis_of(
-            Principal::implicit(Kp::from_pool_key(pool.get(name).expect("genesis")).key())
+            Principal::implicit(Kp::of(&pool, name).key())
                 .await
                 .expect("genesis principal"),
-            pool.get(name).expect("genesis"),
+            &Kp::of(&pool, name),
             &[],
         )
         .await;
-        let scope = open_scope(&mut principal, &signer, target);
+        let scope = open_scope(&mut principal, &signer, &target);
 
         let commit = finalize(scope, &signer).unwrap_or_else(|e| panic!("{name}: finalize: {e}"));
 
@@ -429,17 +429,17 @@ async fn not_send_suspending_signer_finalizes_exactly_once() {
         calls: Rc::clone(&calls),
         seen_cad: Rc::clone(&seen_cad),
     };
-    let target = pool.get("key_a").expect("key_a");
+    let target = Kp::of(&pool, "key_a");
     let mut principal = genesis_of(
-        Principal::implicit(Kp::from_pool_key(pool.get("golden").expect("genesis")).key())
+        Principal::implicit(Kp::of(&pool, "golden").key())
             .await
             .expect("genesis principal"),
-        pool.get("golden").expect("genesis"),
+        &Kp::of(&pool, "golden"),
         &[],
     )
     .await;
     // Mutation signing also goes through the signer; reset the counter after.
-    let scope = open_scope(&mut principal, &signer, target);
+    let scope = open_scope(&mut principal, &signer, &target);
     calls.set(0);
 
     let commit = finalize(scope, &signer).expect("finalize through !Send signer");
@@ -465,16 +465,16 @@ async fn not_send_suspending_signer_finalizes_exactly_once() {
 async fn split_api_works_under_a_futures_executor() {
     let pool = pool();
     let signer = OpaqueSigner::from_pool(&pool, "golden");
-    let target = pool.get("key_a").expect("key_a");
+    let target = Kp::of(&pool, "key_a");
     let mut principal = genesis_of(
-        Principal::implicit(Kp::from_pool_key(pool.get("golden").expect("genesis")).key())
+        Principal::implicit(Kp::of(&pool, "golden").key())
             .await
             .expect("genesis principal"),
-        pool.get("golden").expect("genesis"),
+        &Kp::of(&pool, "golden"),
         &[],
     )
     .await;
-    let mut scope = open_scope(&mut principal, &signer, target);
+    let mut scope = open_scope(&mut principal, &signer, &target);
 
     let prepared = scope
         .prepare_commit(&signer, NOW + 1, AUTHORITY)
@@ -509,18 +509,18 @@ fn assert_no_commit(principal: &Principal, pr_before: &str, what: &str) {
 async fn faulty_finalize_err(pool: &test_fixtures::Pool, name: &str, fault: Fault) -> Error {
     let what = format!("{name}/{fault:?}");
     let good = OpaqueSigner::from_pool(pool, name);
-    let target = pool.get("key_a").expect("key_a");
+    let target = Kp::of(pool, "key_a");
     let mut principal = genesis_of(
-        Principal::implicit(Kp::from_pool_key(pool.get(name).expect("genesis")).key())
+        Principal::implicit(Kp::of(pool, name).key())
             .await
             .expect("genesis principal"),
-        pool.get(name).expect("genesis"),
+        &Kp::of(pool, name),
         &[],
     )
     .await;
     let pr_before = principal.pr_tagged().expect("pr");
     // The mutation is signed by the honest signer; only the commit signer is faulty.
-    let scope = open_scope(&mut principal, &good, target);
+    let scope = open_scope(&mut principal, &good, &target);
     let faulty = FaultySigner { inner: good, fault };
     let result = finalize(scope, &faulty);
     let err = match result {
@@ -604,16 +604,16 @@ async fn high_s_signature_is_rejected_not_normalized() {
     );
 
     // Counterpart: genuine low-S passes through the identical path.
-    let target = pool.get("key_a").expect("key_a");
+    let target = Kp::of(&pool, "key_a");
     let mut principal = genesis_of(
-        Principal::implicit(Kp::from_pool_key(pool.get("golden").expect("genesis")).key())
+        Principal::implicit(Kp::of(&pool, "golden").key())
             .await
             .expect("genesis principal"),
-        pool.get("golden").expect("genesis"),
+        &Kp::of(&pool, "golden"),
         &[],
     )
     .await;
-    let scope = open_scope(&mut principal, &good, target);
+    let scope = open_scope(&mut principal, &good, &target);
     finalize(scope, &good).expect("low-S signature commits");
 }
 
@@ -690,7 +690,7 @@ fn commit_err(
     what: &str,
 ) -> Error {
     let pr_before = principal.pr_tagged().expect("pr");
-    let scope = open_scope(principal, scope_signer, pool.get(target).expect("target"));
+    let scope = open_scope(principal, scope_signer, &Kp::of(pool, target));
     let err = match finalize(scope, commit_signer) {
         Ok(_) => panic!("{what}: commit must not be recorded"),
         Err(e) => e,
@@ -719,10 +719,10 @@ async fn signer_outside_principal_is_unknown_key() {
         let honest = OpaqueSigner::from_pool(&pool, genesis);
         let foreign = OpaqueSigner::from_pool(&pool, outsider);
         let mut principal = genesis_of(
-            Principal::implicit(Kp::from_pool_key(pool.get(genesis).expect("genesis")).key())
+            Principal::implicit(Kp::of(&pool, genesis).key())
                 .await
                 .expect("genesis principal"),
-            pool.get(genesis).expect("genesis"),
+            &Kp::of(&pool, genesis),
             &[],
         )
         .await;
@@ -760,10 +760,10 @@ async fn signer_claiming_anothers_tmb_is_rejected() {
             key: OpaqueSigner::from_pool(&pool, impostor),
         };
         let mut principal = genesis_of(
-            Principal::implicit(Kp::from_pool_key(pool.get(genesis).expect("genesis")).key())
+            Principal::implicit(Kp::of(&pool, genesis).key())
                 .await
                 .expect("genesis principal"),
-            pool.get(genesis).expect("genesis"),
+            &Kp::of(&pool, genesis),
             &[],
         )
         .await;
@@ -791,20 +791,16 @@ async fn revoked_signer_is_key_revoked() {
         let genesis = OpaqueSigner::from_pool(&pool, "golden");
         let revoked = OpaqueSigner::from_pool(&pool, revoked_name);
         let mut principal = genesis_of(
-            Principal::implicit(Kp::from_pool_key(pool.get("golden").expect("genesis")).key())
+            Principal::implicit(Kp::of(&pool, "golden").key())
                 .await
                 .expect("genesis principal"),
-            pool.get("golden").expect("genesis"),
+            &Kp::of(&pool, "golden"),
             &[],
         )
         .await;
 
         // Commit 1: genesis adds the key that will later be revoked.
-        let scope = open_scope(
-            &mut principal,
-            &genesis,
-            pool.get(revoked_name).expect("revoked key"),
-        );
+        let scope = open_scope(&mut principal, &genesis, &Kp::of(&pool, revoked_name));
         finalize(scope, &genesis).expect("commit 1");
         principal
             .pre_revoke_key(revoked.tmb(), 1000)
@@ -813,12 +809,7 @@ async fn revoked_signer_is_key_revoked() {
         // Commit 2: genesis adds another key, but the revoked key tries to close it.
         let pr_before = principal.pr_tagged().expect("pr");
         let commits_before = principal.commits().count();
-        let scope = open_scope_at(
-            &mut principal,
-            &genesis,
-            pool.get("bob").expect("bob"),
-            NOW + 10,
-        );
+        let scope = open_scope_at(&mut principal, &genesis, &Kp::of(&pool, "bob"), NOW + 10);
         let err =
             match poll_with_noop_waker(scope.finalize_with_signer(&revoked, NOW + 11, AUTHORITY)) {
                 Ok(_) => panic!("{what}: revoked key closed a commit"),

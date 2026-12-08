@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use cyphr_net::HttpConnector;
 use cyphr_server::gossip::{Gossip, Peer};
 use cyphr_server::{AppState, build_router};
-use test_fixtures::kit::Kp;
+use test_fixtures::kit::{Kp, b64};
 
 use crate::common::{envelope_payload, get_json, keyless_server, post_json};
 
@@ -86,15 +86,12 @@ async fn revoked_at(app: &axum::Router, key: &str) -> usize {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_idle_pair_replays_nothing_and_still_hears_revokes() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let eve = pool.get("eve_ed25519").expect("eve");
-    let mut owner = cyphr::Principal::implicit(g.key().expect("golden"))
+    let g = Kp::of(&pool, "golden");
+    let eve = Kp::of(&pool, "eve_ed25519");
+    let mut owner = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut owner, &g, &[eve.key()], T)
         .await
-        .expect("implicit");
-    let genesis =
-        test_fixtures::bundle::genesis_bundle(&mut owner, g, &[eve.key().expect("eve")], T)
-            .await
-            .expect("genesis");
+        .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");
     let first = crate::common::key_commit_by(&mut owner, "golden", "key_a", T + 1).await;
 
@@ -199,19 +196,19 @@ async fn an_idle_pair_replays_nothing_and_still_hears_revokes() {
 fn revoke_of(name: &str, rvk: i64) -> serde_json::Value {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
     let pool = test_fixtures::Pool::load_default();
-    let k = pool.get(name).expect("pool key");
+    let k = Kp::of(&pool, name);
     let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": k.alg, "now": rvk, "rvk": rvk, "tmb": k.compute_tmb_b64().expect("tmb"),
+        "alg": k.alg, "now": rvk, "rvk": rvk, "tmb": k.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let prv = Kp::from_pool_key(k).prv().to_vec();
-    let pubb = Kp::from_pool_key(k).pubb;
-    let (sig, _) = coz::sign_json(&pay, &k.alg, &prv, &pubb).expect("sign");
+    let prv = k.prv();
+    let pubb = &k.pubb;
+    let (sig, _) = coz::sign_json(&pay, &k.alg, prv, pubb).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
-        "keys": [{"alg": k.alg, "pub": k.pub_key}],
+        "keys": [{"alg": k.alg, "pub": b64(&k.pubb)}],
     })
 }
 
@@ -231,11 +228,9 @@ fn revoke_of(name: &str, rvk: i64) -> serde_json::Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_added_while_idle_is_probed_for_revokes() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let mut owner = cyphr::Principal::implicit(g.key().expect("golden"))
-        .await
-        .expect("implicit");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut owner, g, &[], T)
+    let g = Kp::of(&pool, "golden");
+    let mut owner = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut owner, &g, &[], T)
         .await
         .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");

@@ -35,11 +35,11 @@ async fn server_with_principal() -> (Arc<AppState>, String) {
     let state = Arc::new(common::app_state(config).expect("open AppState"));
 
     let pool = test_fixtures::Pool::load_default();
-    let golden = pool.get("golden").expect("golden in pool");
-    let mut principal = cyphr::Principal::implicit(golden.key().expect("pool key"))
+    let golden = Kp::of(&pool, "golden");
+    let mut principal = cyphr::Principal::implicit(golden.key())
         .await
         .expect("genesis");
-    let blobs = test_fixtures::bundle::genesis_bundle(&mut principal, golden, &[], 1_700_000_000)
+    let blobs = test_fixtures::bundle::genesis_bundle(&mut principal, &golden, &[], 1_700_000_000)
         .await
         .expect("genesis commit");
     let pg = test_fixtures::bundle::genesis_id(&blobs).expect("PG");
@@ -56,19 +56,19 @@ async fn real_login_token(state: &Arc<AppState>, pg: &str) -> String {
     let challenge = envelope_payload(&doc)["challenge"].clone();
 
     let pool = test_fixtures::Pool::load_default();
-    let signer = pool.get("golden").expect("golden in pool");
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_key = Kp::from_pool_key(signer).pubb;
+    let signer = Kp::of(&pool, "golden");
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
     pay.now = Some(wall_clock());
-    pay.tmb = Some(signer.compute_tmb().expect("signer tmb"));
+    pay.tmb = Some(signer.tmb.clone());
     pay.typ = Some(format!("{AUDIENCE}/user/login/request/create"));
     pay.extra.insert("pg".into(), pg.into());
     pay.extra
         .insert("challenge".into(), challenge["pay"]["nonce"].clone());
     let pay_bytes = serde_json::to_vec(&pay).expect("pay serializes");
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, &prv, &pub_key).expect("sign login");
+    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
     let body = serde_json::to_string(&cyphr_net::login::LoginRequest {
         coz: coz::CozJson {
             pay: serde_json::to_value(&pay).expect("pay value"),

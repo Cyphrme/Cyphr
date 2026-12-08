@@ -10,6 +10,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::signer::SoftwareSigner;
 use serde_json::{Value, json};
 
+use crate::pool::NumberedKeys;
 use crate::{GoldenKey, Pool, PoolKey};
 
 /// Path to the committed key pool, `tests/keys/pool.toml` at the repo root.
@@ -67,13 +68,23 @@ impl Kp {
         )
     }
 
+    /// Numbered key `#n` of `keys`.
+    ///
+    /// # Panics
+    ///
+    /// If the key cannot be derived.
+    #[must_use]
+    pub fn numbered(keys: &NumberedKeys, n: u32) -> Self {
+        Self::from_pool_key(&keys.key(n).expect("numbered key derives"))
+    }
+
     /// A pool key's raw halves (an absent private half reads as empty).
     ///
     /// # Panics
     ///
     /// If a half is not base64url or the thumbprint cannot be computed.
     #[must_use]
-    pub fn from_pool_key(pk: &PoolKey) -> Self {
+    fn from_pool_key(pk: &PoolKey) -> Self {
         Self {
             alg: pk.alg.clone(),
             pubb: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),

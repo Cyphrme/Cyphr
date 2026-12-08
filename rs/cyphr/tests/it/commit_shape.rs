@@ -20,12 +20,12 @@ const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
 
 fn kp() -> Kp {
-    let k = coz::Alg::ES256.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
+    let k = Kp::generate_alg(coz::Alg::ES256);
+    let tmb = k.tmb.clone();
     Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
+        alg: k.alg.as_str().to_string(),
+        pubb: k.pubb,
+        prv: k.prv,
         tmb,
     }
 }

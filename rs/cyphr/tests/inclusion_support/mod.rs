@@ -15,22 +15,11 @@ use test_fixtures::kit::b64;
 pub const T: i64 = 1_700_000_000;
 pub const AUTH: &str = "cyphr.me";
 
-pub fn kp(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
 /// The `i`th key of a generated principal. The genesis key is ES256
 /// (SHA-256); every third key after it is Ed25519 (SHA-512), so a principal
 /// of two or more keys carries two hash families.
 pub fn kp_for(i: usize) -> Kp {
-    kp(if i % 3 == 1 {
+    Kp::generate_alg(if i % 3 == 1 {
         coz::Alg::Ed25519
     } else {
         coz::Alg::ES256

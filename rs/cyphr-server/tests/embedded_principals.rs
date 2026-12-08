@@ -135,11 +135,8 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
     }
 
     let pool = test_fixtures::Pool::load_default();
-    let alice = pool.get("alice").expect("alice");
-    let (prv, pubb) = (
-        Kp::from_pool_key(alice).prv().to_vec(),
-        Kp::from_pool_key(alice).pubb,
-    );
+    let alice = Kp::of(&pool, "alice");
+    let (prv, pubb) = (alice.prv(), &alice.pubb);
     let absent = pool
         .get("key_a")
         .expect("key_a")
@@ -147,21 +144,21 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
         .expect("tmb");
     let pay = serde_json::json!({
         "alg": alice.alg, "id": absent.to_b64(), "now": 1_700_000_003,
-        "tmb": alice.compute_tmb().expect("tmb").to_b64(),
+        "tmb": alice.tmb.clone().to_b64(),
         "typ": "cyphr.me/cyphr/key/delete",
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &alice.alg, &prv, &pubb).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, &alice.alg, prv, pubb).expect("sign");
     let coz = serde_json::json!({ "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig) });
     let blob = serde_json::to_vec(&coz).expect("coz");
     // The commit is closed, so the refusal pinned is the delete's.
     let closing = serde_json::json!({
         "alg": alice.alg, "arrow": format!("SHA-256:{}", "A".repeat(43)), "now": 1_700_000_003,
-        "tmb": alice.compute_tmb().expect("tmb").to_b64(),
+        "tmb": alice.tmb.clone().to_b64(),
         "typ": "cyphr.me/cyphr/commit/create",
     });
     let closing_bytes = serde_json::to_vec(&closing).expect("pay");
-    let (closing_sig, _) = coz::sign_json(&closing_bytes, &alice.alg, &prv, &pubb).expect("sign");
+    let (closing_sig, _) = coz::sign_json(&closing_bytes, &alice.alg, prv, pubb).expect("sign");
     let closer = serde_json::to_vec(&serde_json::json!({
         "pay": closing, "sig": Base64UrlUnpadded::encode_string(&closing_sig),
     }))

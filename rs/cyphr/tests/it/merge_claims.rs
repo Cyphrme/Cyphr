@@ -57,12 +57,12 @@ impl Peer {
 
     /// An ordinary commit, so the peer holds one more PR than before.
     async fn advance(&mut self, now: i64) {
-        let k = coz::Alg::Ed25519.generate_keypair();
-        let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
+        let k = Kp::generate_alg(coz::Alg::Ed25519);
+        let tmb = k.tmb.clone();
         let pay = json!({"alg": self.kp.alg, "id": Base64UrlUnpadded::encode_string(tmb.as_bytes()),
             "now": now, "tmb": Base64UrlUnpadded::encode_string(self.kp.tmb.as_bytes()),
             "typ": "cyphr.me/cyphr/key/create"});
-        let key = Key::new(k.alg.name().to_string(), tmb, k.pub_bytes).expect("key binds its tmb");
+        let key = Key::new(k.alg.as_str().to_string(), tmb, k.pubb).expect("key binds its tmb");
         self.commit(pay, Some(key), now)
             .await
             .expect("an ordinary commit advances the peer");

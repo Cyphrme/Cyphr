@@ -11,71 +11,39 @@
 //!   change the PR it signed.
 
 use cyphr::{Error, Key, Principal};
-use test_fixtures::Pool;
 use test_fixtures::kit::Kp;
-
-struct Signer {
-    alg: String,
-    prv: Vec<u8>,
-    pub_key: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn signer(name: &str) -> Signer {
-    let pool = Pool::load_default();
-    let pk = pool
-        .get(name)
-        .unwrap_or_else(|| panic!("pool key {name} missing"));
-    Signer {
-        alg: pk.alg.clone(),
-        prv: Kp::from_pool_key(pk).prv().to_vec(),
-        pub_key: Kp::from_pool_key(pk).pubb,
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn domain_key(s: &Signer) -> Key {
-    Key::new(s.alg.clone(), s.tmb.clone(), s.pub_key.clone())
-        .expect("key binds its tmb")
-        .with_first_seen(1_700_000_000)
-}
 
 /// `p` with its genesis committed (SPEC 5.1: a commit chain begins with the
 /// genesis key's `key/create` of itself, the `principal/create` and the
 /// `commit/create`), signed by its genesis key `k`, which creates
 /// each of `others` after itself.
-async fn genesis_of(mut p: Principal, k: &Signer, others: &[Key]) -> Principal {
-    p.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pub_key, &k.tmb),
-        others,
-        1,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+async fn genesis_of(mut p: Principal, k: &Kp, others: &[Key]) -> Principal {
+    p.commit_genesis(&k.signer(), others, 1, "cyphr.me")
+        .await
+        .expect("genesis commit");
     p
 }
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
 
-fn sign_with_cad(s: &Signer, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Cad) {
+fn sign_with_cad(s: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Cad) {
     let bytes = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&bytes, &s.alg, &s.prv, &s.pub_key).expect("sign_json");
+    let (sig, cad) = coz::sign_json(&bytes, &s.alg, &s.prv, &s.pubb).expect("sign_json");
     (bytes, sig, cad)
 }
 
-fn sign(s: &Signer, pay: serde_json::Value) -> Signed {
+fn sign(s: &Kp, pay: serde_json::Value) -> Signed {
     let (bytes, sig, cad) = sign_with_cad(s, pay);
     let czd = coz::czd_for_alg(&cad, &sig, &s.alg).expect("czd");
     (bytes, sig, czd)
 }
 
-fn action_pay(s: &Signer, now: i64, msg: &str) -> serde_json::Value {
+fn action_pay(s: &Kp, now: i64, msg: &str) -> serde_json::Value {
     serde_json::json!({"alg": s.alg, "tmb": s.tmb.to_b64(),
         "typ": "cyphr.me/comment/create", "now": now, "msg": msg})
 }
 
-fn action(s: &Signer, now: i64, msg: &str) -> Signed {
+fn action(s: &Kp, now: i64, msg: &str) -> Signed {
     sign(s, action_pay(s, now, msg))
 }
 
@@ -139,9 +107,9 @@ fn replace_s(sig: &[u8], s: &[u8]) -> Vec<u8> {
 // @docket: rv-sig-verifies :: scripts/docket-run rv-sig-verifies
 #[tokio::test]
 async fn es256_high_s_signature_is_rejected() {
-    let key = signer("key_a");
+    let key = Kp::pool("key_a");
     assert_eq!(key.alg, "ES256", "fixture precondition");
-    let golden = signer("golden");
+    let golden = Kp::pool("golden");
     let (pay, sig, cad) = sign_with_cad(&key, action_pay(&key, 1_700_000_010, "malleable"));
     let s = &sig[32..64];
     let s_arr: [u8; 32] = s.try_into().expect("32-byte s");
@@ -154,11 +122,9 @@ async fn es256_high_s_signature_is_rejected() {
     };
 
     let mut p = genesis_of(
-        Principal::implicit(domain_key(&golden))
-            .await
-            .expect("principal"),
+        Principal::implicit(golden.key()).await.expect("principal"),
         &golden,
-        &[domain_key(&key)],
+        &[key.key()],
     )
     .await;
 
@@ -185,9 +151,9 @@ async fn es256_high_s_signature_is_rejected() {
 // feature, or any verifier that reduces s mod L before checking.
 #[tokio::test]
 async fn ed25519_non_canonical_s_is_rejected() {
-    let key = signer("eve_ed25519");
+    let key = Kp::pool("eve_ed25519");
     assert_eq!(key.alg, "Ed25519", "fixture precondition");
-    let golden = signer("golden");
+    let golden = Kp::pool("golden");
     let (pay, sig, cad) = sign_with_cad(&key, action_pay(&key, 1_700_000_010, "malleable"));
     let czd = coz::czd_for_alg(&cad, &sig, &key.alg).expect("czd");
     let s = &sig[32..64];
@@ -195,11 +161,9 @@ async fn ed25519_non_canonical_s_is_rejected() {
     assert_ne!(bumped.as_slice(), s, "s + L differs from s");
 
     let mut p = genesis_of(
-        Principal::implicit(domain_key(&golden))
-            .await
-            .expect("principal"),
+        Principal::implicit(golden.key()).await.expect("principal"),
         &golden,
-        &[domain_key(&key)],
+        &[key.key()],
     )
     .await;
 
@@ -226,7 +190,7 @@ async fn ed25519_non_canonical_s_is_rejected() {
 
 /// The `ds/create` (SPEC 4.8.2) golden signs at t=100 to include DR, `id`
 /// being the DT root of the scope it is applied in.
-async fn ds_create(golden: &Signer, scope: &mut cyphr::CommitScope<'_>) -> Signed {
+async fn ds_create(golden: &Kp, scope: &mut cyphr::CommitScope<'_>) -> Signed {
     let id = scope
         .data_tree_id()
         .await
@@ -242,13 +206,11 @@ async fn ds_create(golden: &Signer, scope: &mut cyphr::CommitScope<'_>) -> Signe
 /// Principal {golden, key_a}; key_a signs a genuine action at t=10; at
 /// t=100 golden includes it into DR (`ds/create`) and deletes key_a in one
 /// commit. Returns the principal with key_a deleted.
-async fn principal_with_deleted_key(golden: &Signer, key_a: &Signer) -> Principal {
+async fn principal_with_deleted_key(golden: &Kp, key_a: &Kp) -> Principal {
     let mut p = genesis_of(
-        Principal::implicit(domain_key(golden))
-            .await
-            .expect("principal"),
+        Principal::implicit(golden.key()).await.expect("principal"),
         golden,
-        &[domain_key(key_a)],
+        &[key_a.key()],
     )
     .await;
     record(&mut p, action(key_a, 1_700_000_010, "genuine"))
@@ -268,16 +230,7 @@ async fn principal_with_deleted_key(golden: &Signer, key_a: &Signer) -> Principa
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("delete applies");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(
-                &golden.alg,
-                &golden.prv,
-                &golden.pub_key,
-                &golden.tmb,
-            ),
-            1_700_000_100,
-            "cyphr.me",
-        )
+        .finalize_with_software(&golden.signer(), 1_700_000_100, "cyphr.me")
         .await
         .expect("delete commit finalizes");
     assert!(!p.is_key_active(&key_a.tmb), "key_a deleted");
@@ -292,7 +245,7 @@ async fn principal_with_deleted_key(golden: &Signer, key_a: &Signer) -> Principa
 // checking the signer against the key set at the tip instead of at the action's `now`.
 #[tokio::test]
 async fn deleted_key_action_dated_inside_old_active_period_is_accepted() {
-    let (golden, key_a) = (signer("golden"), signer("key_a"));
+    let (golden, key_a) = (Kp::pool("golden"), Kp::pool("key_a"));
     let mut p = principal_with_deleted_key(&golden, &key_a).await;
     // The genuine pre-delete action is still recorded after the delete.
     let count = p.action_count();
@@ -313,7 +266,7 @@ async fn deleted_key_action_dated_inside_old_active_period_is_accepted() {
 // @docket: rv-key-active-gate :: scripts/docket-run rv-key-active-gate
 #[tokio::test]
 async fn deleted_key_action_dated_after_delete_is_rejected() {
-    let (golden, key_a) = (signer("golden"), signer("key_a"));
+    let (golden, key_a) = (Kp::pool("golden"), Kp::pool("key_a"));
     let mut p = principal_with_deleted_key(&golden, &key_a).await;
     let r = record(&mut p, action(&key_a, 1_700_000_200, "after delete")).await;
     assert!(
@@ -330,18 +283,16 @@ async fn deleted_key_action_dated_after_delete_is_rejected() {
 // @docket: rv-state-recomputed :: scripts/docket-run rv-state-recomputed
 #[tokio::test]
 async fn forged_action_spliced_before_delete_commit_leaves_pr() {
-    let (golden, key_a) = (signer("golden"), signer("key_a"));
+    let (golden, key_a) = (Kp::pool("golden"), Kp::pool("key_a"));
     let honest = principal_with_deleted_key(&golden, &key_a).await;
     let cozies = honest.commits().last().expect("delete commit").all_cozies();
 
     // Control: an honest replay without the forged action finalizes, so the
     // failure below comes only from the spliced action.
     let mut honest_replay = genesis_of(
-        Principal::implicit(domain_key(&golden))
-            .await
-            .expect("principal"),
+        Principal::implicit(golden.key()).await.expect("principal"),
         &golden,
-        &[domain_key(&key_a)],
+        &[key_a.key()],
     )
     .await;
     record(&mut honest_replay, action(&key_a, 1_700_000_010, "genuine"))
@@ -361,11 +312,9 @@ async fn forged_action_spliced_before_delete_commit_leaves_pr() {
     // Replayer: the same genesis and genuine action, plus a forged action
     // dated inside key_a's active period, inserted before the delete commit.
     let mut p = genesis_of(
-        Principal::implicit(domain_key(&golden))
-            .await
-            .expect("principal"),
+        Principal::implicit(golden.key()).await.expect("principal"),
         &golden,
-        &[domain_key(&key_a)],
+        &[key_a.key()],
     )
     .await;
     record(&mut p, action(&key_a, 1_700_000_010, "genuine"))
@@ -397,13 +346,11 @@ async fn forged_action_spliced_before_delete_commit_leaves_pr() {
 }
 
 /// Principal {golden, key_a} after its genesis commit at t=1.
-async fn principal_with_key_a(golden: &Signer, key_a: &Signer) -> Principal {
+async fn principal_with_key_a(golden: &Kp, key_a: &Kp) -> Principal {
     genesis_of(
-        Principal::implicit(domain_key(golden))
-            .await
-            .expect("principal"),
+        Principal::implicit(golden.key()).await.expect("principal"),
         golden,
-        &[domain_key(key_a)],
+        &[key_a.key()],
     )
     .await
 }
@@ -415,7 +362,7 @@ async fn principal_with_key_a(golden: &Signer, key_a: &Signer) -> Principal {
 // dated before it.
 #[tokio::test]
 async fn naked_revoke_takes_effect_from_its_own_now() {
-    let (golden, key_a) = (signer("golden"), signer("key_a"));
+    let (golden, key_a) = (Kp::pool("golden"), Kp::pool("key_a"));
     let mut p = principal_with_key_a(&golden, &key_a).await;
     p.note_naked_revoke(&key_a.tmb, 1_700_000_100);
     let before = record(&mut p, action(&key_a, 1_700_000_050, "before the revoke")).await;
@@ -436,7 +383,7 @@ async fn naked_revoke_takes_effect_from_its_own_now() {
 // t=150. Mutation that turns this red: judging a data action's signer at the tip.
 #[tokio::test]
 async fn revoked_key_signature_dated_before_its_revoke_verifies() {
-    let (golden, key_a) = (signer("golden"), signer("key_a"));
+    let (golden, key_a) = (Kp::pool("golden"), Kp::pool("key_a"));
     let mut p = principal_with_key_a(&golden, &key_a).await;
     let (pay, sig, czd) = sign(
         &key_a,
@@ -448,16 +395,7 @@ async fn revoked_key_signature_dated_before_its_revoke_verifies() {
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("revoke applies");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(
-                &golden.alg,
-                &golden.prv,
-                &golden.pub_key,
-                &golden.tmb,
-            ),
-            1_700_000_100,
-            "cyphr.me",
-        )
+        .finalize_with_software(&golden.signer(), 1_700_000_100, "cyphr.me")
         .await
         .expect("revoke commit finalizes");
     let past = record(&mut p, action(&key_a, 1_700_000_050, "before the revoke")).await;

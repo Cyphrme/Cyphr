@@ -14,17 +14,6 @@ use test_fixtures::kit::{Kp, b64};
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
 
-fn kp(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
 fn nonce(i: usize) -> String {
     let mut seed = [0u8; 32];
     seed[..8].copy_from_slice(&(i as u64 + 1).to_be_bytes());
@@ -163,7 +152,7 @@ fn op_strategy() -> impl Strategy<Value = Vec<Option<usize>>> {
 // (one arrow, two commit ids), which lets any observer mint a second "rival" for an honest commit.
 #[tokio::test]
 async fn regrouped_commit_is_refused_or_has_the_same_id() {
-    let k = kp(coz::Alg::Ed25519);
+    let k = Kp::generate_alg(coz::Alg::Ed25519);
     let base = holder(&k).await;
     let wire = honest(&base, &k, &[None, None]).await;
     assert_eq!(wire.txs.len(), 3, "two nonce transactions and the commit");
@@ -194,7 +183,7 @@ proptest! {
             .build()
             .expect("runtime");
         rt.block_on(async {
-            let k = kp(coz::Alg::Ed25519);
+            let k = Kp::generate_alg(coz::Alg::Ed25519);
             let base = holder(&k).await;
             let wire = honest(&base, &k, &ops).await;
             let mut admitted = 0;
@@ -216,7 +205,7 @@ proptest! {
 // minting the commit form whose regrouping shares its TMR.
 #[tokio::test]
 async fn builder_refuses_a_lone_grouped_mutation_transaction() {
-    let k = kp(coz::Alg::Ed25519);
+    let k = Kp::generate_alg(coz::Alg::Ed25519);
     let base = holder(&k).await;
     let cozies = || {
         (0..2)
@@ -256,7 +245,7 @@ async fn builder_refuses_a_lone_grouped_mutation_transaction() {
 // (its TX is outside the arrow, so the extra coz would give the commit a second TR).
 #[tokio::test]
 async fn commit_transaction_holds_only_the_commit_create() {
-    let k = kp(coz::Alg::Ed25519);
+    let k = Kp::generate_alg(coz::Alg::Ed25519);
     let base = holder(&k).await;
     let wire = honest(&base, &k, &[None, None]).await;
     admit(&base, &wire).await.expect("the honest commit");
@@ -358,7 +347,7 @@ fn malleate(alg: &str, wire: &WireBundle, tx: usize, i: usize) -> WireBundle {
 #[tokio::test]
 async fn malleated_signature_is_refused_or_has_the_same_id() {
     for alg in [coz::Alg::ES256, coz::Alg::ES384, coz::Alg::Ed25519] {
-        let k = kp(alg);
+        let k = Kp::generate_alg(alg);
         let base = holder(&k).await;
         let wire = honest(&base, &k, &[None, None]).await;
         let original = admit(&base, &wire).await.expect("the honest commit");
@@ -386,7 +375,7 @@ async fn malleated_signature_is_refused_or_has_the_same_id() {
 #[tokio::test]
 async fn one_signed_genesis_admits_exactly_one_grouping() {
     for extra in 0..=3 {
-        let k = kp(coz::Alg::Ed25519);
+        let k = Kp::generate_alg(coz::Alg::Ed25519);
         let others: Vec<Key> = (0..extra).map(|i| side_key(i).key()).collect();
         let mut p = Principal::implicit(k.key()).await.expect("open");
         p.commit_genesis(&k.signer(), &others, T, AUTHORITY)

@@ -14,6 +14,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::parsed_coz::compute_czd;
 use cyphr::replay::{StoredCoz, WireBundle};
 use cyphr::{HashAlg, Principal};
+use test_fixtures::kit::Kp;
 
 fn keypair() -> coz::KeyPair {
     coz::Alg::from_str("ES256")
@@ -87,12 +88,10 @@ fn an_object_form_coz_is_accepted_and_keeps_the_received_pay_bytes() {
 #[tokio::test]
 async fn decode_encode_decode_is_the_identity_on_coz_bytes_and_commit_id() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let key_a = pool.get("key_a").expect("key_a").key().expect("key");
-    let mut p = Principal::implicit(g.key().expect("key"))
-        .await
-        .expect("implicit");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, g, &[key_a], 1_700_000_000)
+    let g = Kp::of(&pool, "golden");
+    let key_a = Kp::of(&pool, "key_a").key();
+    let mut p = Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[key_a], 1_700_000_000)
         .await
         .expect("genesis");
     let id = genesis

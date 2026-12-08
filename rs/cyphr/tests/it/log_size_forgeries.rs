@@ -19,10 +19,9 @@
 use cyphr::eml::Hasher as _;
 use cyphr::proof::{Anchor, Certificate, Claim, ProofError, Root, verify};
 use cyphr::replay::WireBundle;
-use cyphr::signer::SoftwareSigner;
-use cyphr::{HashAlg, Key, MaltHasher, Principal};
+use cyphr::{HashAlg, MaltHasher, Principal};
 use serde_json::{Value, json};
-use test_fixtures::kit::b64;
+use test_fixtures::kit::{Kp, b64};
 
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
@@ -30,26 +29,24 @@ const AUTHORITY: &str = "cyphr.me";
 /// An ES256 principal (so SHA-256 throughout) of four commits: the genesis,
 /// then three `key/create` commits of one mutation transaction each.
 async fn principal_of_four() -> Principal {
-    let k = coz::Alg::ES256.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    let key = Key::new(k.alg.name().to_string(), tmb.clone(), k.pub_bytes.clone()).expect("key");
-    let s = SoftwareSigner::new(k.alg.name(), &k.prv_bytes, &k.pub_bytes, &tmb);
+    let k = Kp::generate_alg(coz::Alg::ES256);
+    let tmb = k.tmb.clone();
+    let key = k.key();
+    let s = k.signer();
     let mut p = Principal::implicit(key).await.expect("principal");
     p.commit_genesis(&s, &[], T, AUTHORITY)
         .await
         .expect("genesis");
     for i in 1..4i64 {
-        let n = coz::Alg::ES256.generate_keypair();
-        let ntmb = n.alg.compute_thumbprint(&n.pub_bytes).expect("thumbprint");
-        let nkey =
-            Key::new(n.alg.name().to_string(), ntmb.clone(), n.pub_bytes.clone()).expect("key");
-        let mut pay = json!({"alg": k.alg.name(), "id": b64(ntmb.as_bytes()), "now": T + 10 * i,
+        let n = Kp::generate_alg(coz::Alg::ES256);
+        let ntmb = n.tmb.clone();
+        let nkey = n.key();
+        let mut pay = json!({"alg": k.alg.as_str(), "id": b64(ntmb.as_bytes()), "now": T + 10 * i,
             "tmb": b64(tmb.as_bytes()), "typ": format!("{AUTHORITY}/cyphr/key/create")});
         pay.as_object_mut().expect("object").sort_keys();
         let v = serde_json::to_vec(&pay).expect("pay");
-        let (sig, cad) =
-            coz::sign_json(&v, k.alg.name(), &k.prv_bytes, &k.pub_bytes).expect("sign");
-        let czd = coz::czd_for_alg(&cad, &sig, k.alg.name()).expect("czd");
+        let (sig, cad) = coz::sign_json(&v, k.alg.as_str(), &k.prv, &k.pubb).expect("sign");
+        let czd = coz::czd_for_alg(&cad, &sig, k.alg.as_str()).expect("czd");
         let mut scope = p.begin_commit();
         scope
             .verify_and_apply(&v, &sig, czd, Some(nkey))

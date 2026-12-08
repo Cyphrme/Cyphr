@@ -457,10 +457,10 @@ fn login_body(
     challenge: Option<&str>,
     now: i64,
 ) -> String {
-    let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_key = Kp::from_pool_key(signer).pubb;
-    let tmb = signer.compute_tmb().expect("signer tmb");
+    let signer = Kp::of(pool, signer_name);
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
+    let tmb = signer.tmb.clone();
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
@@ -477,7 +477,7 @@ fn login_body(
     }
 
     let pay_bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, &prv, &pub_key).expect("sign login");
+    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
     serde_json::to_string(&coz::CozJson {
         pay: serde_json::to_value(&pay).unwrap(),
         sig,

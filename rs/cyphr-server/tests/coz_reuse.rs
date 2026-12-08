@@ -21,7 +21,6 @@
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::Principal;
-use cyphr::signer::SoftwareSigner;
 use cyphr_server::build_router;
 use test_fixtures::kit::Kp;
 
@@ -49,40 +48,34 @@ struct Tx {
 
 /// `golden` signs `typ` (`key/create` or `key/delete`) over pool key `target`.
 fn golden_tx(pool: &test_fixtures::Pool, typ: &str, target: &str, with_key: bool) -> Tx {
-    let g = pool.get("golden").expect("golden");
-    let t = pool.get(target).expect("target");
+    let g = Kp::of(pool, "golden");
+    let t = Kp::of(pool, target);
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": g.alg,
-        "id": t.compute_tmb_b64().expect("tmb"),
+        "id": t.tmb.to_b64(),
         "now": T,
-        "tmb": g.compute_tmb_b64().expect("tmb"),
+        "tmb": g.tmb.to_b64(),
         "typ": typ,
     }))
     .expect("pay");
-    let prv = Kp::from_pool_key(g).prv().to_vec();
-    let pubb = Kp::from_pool_key(g).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
+    let prv = g.prv();
+    let pubb = &g.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
-    let key = with_key.then(|| Kp::from_pool_key(t).key().with_first_seen(T));
+    let key = with_key.then(|| t.key().with_first_seen(T));
     Tx { pay, sig, czd, key }
 }
 
 /// Apply `tx` to `p` as one commit signed by `golden`, returning the commit's
 /// wire blobs (the key sidecar embedded on the key-introducing coz).
 async fn commit_blobs(p: &mut Principal, pool: &test_fixtures::Pool, tx: &Tx) -> Vec<Vec<u8>> {
-    let g = pool.get("golden").expect("golden");
-    let prv = Kp::from_pool_key(g).prv().to_vec();
-    let pubb = Kp::from_pool_key(g).pubb;
+    let g = Kp::of(pool, "golden");
     let mut scope = p.begin_commit();
     scope
         .verify_and_apply(&tx.pay, &tx.sig, tx.czd.clone(), tx.key.clone())
         .expect("fixture tx applies on the base");
     scope
-        .finalize_with_software(
-            &SoftwareSigner::new(&g.alg, &prv, &pubb, &g.compute_tmb().expect("tmb")),
-            T,
-            "cyphr.me",
-        )
+        .finalize_with_software(&g.signer(), T, "cyphr.me")
         .await
         .expect("finalize");
 
@@ -126,13 +119,13 @@ struct Chain {
 }
 
 async fn build_chain(pool: &test_fixtures::Pool) -> Chain {
-    let g = pool.get("golden").expect("golden");
-    let genesis_key = Kp::from_pool_key(g).key();
+    let g = Kp::of(pool, "golden");
+    let genesis_key = g.key();
     let mut p = Principal::implicit(genesis_key)
         .await
         .expect("implicit genesis");
     let id = p.pr_id().expect("PG");
-    let genesis_blobs = test_fixtures::bundle::genesis_bundle(&mut p, g, &[], T)
+    let genesis_blobs = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");
 

@@ -25,26 +25,20 @@ fn pool() -> test_fixtures::Pool {
 
 /// One commit of `author` in which `golden` creates (or deletes) `name`,
 /// as the bundle a replay takes.
-async fn commit(
-    author: &mut Principal,
-    golden: &test_fixtures::PoolKey,
-    typ: &str,
-    name: &test_fixtures::PoolKey,
-    now: i64,
-) -> Bundle {
+async fn commit(author: &mut Principal, golden: &Kp, typ: &str, name: &Kp, now: i64) -> Bundle {
     let mut pay = serde_json::json!({
-        "alg": golden.alg, "id": name.compute_tmb_b64().expect("tmb"), "now": now,
-        "tmb": golden.compute_tmb_b64().expect("tmb"),
+        "alg": golden.alg, "id": name.tmb.to_b64(), "now": now,
+        "tmb": golden.tmb.to_b64(),
         "typ": format!("{AUTHORITY}/cyphr/key/{typ}"),
     });
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Kp::from_pool_key(golden).prv().to_vec();
-    let pubk = Kp::from_pool_key(golden).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &golden.alg, &prv, &pubk).expect("sign");
+    let prv = golden.prv();
+    let pubk = &golden.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &golden.alg, prv, pubk).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     let introduced: Vec<Key> = if typ == "create" {
-        vec![name.key().expect("key")]
+        vec![name.key()]
     } else {
         Vec::new()
     };
@@ -53,11 +47,7 @@ async fn commit(
         .verify_and_apply(&pay, &sig, czd, introduced.first().cloned())
         .expect("applies");
     let commit = scope
-        .finalize_with_software(
-            &golden.software_signer().expect("signer"),
-            now + 1,
-            AUTHORITY,
-        )
+        .finalize_with_software(&golden.signer(), now + 1, AUTHORITY)
         .await
         .expect("finalizes");
     let txs: Vec<Vec<StoredCoz>> = commit
@@ -74,44 +64,37 @@ async fn commit(
 }
 
 async fn genesis(pool: &test_fixtures::Pool) -> Principal {
-    let golden = pool.get("golden").expect("golden");
-    let mut p = Principal::implicit(golden.key().expect("key"))
+    let golden = Kp::of(pool, "golden");
+    let mut p = Principal::implicit(golden.key()).await.expect("open");
+    let key_a = Kp::of(pool, "key_a").key();
+    p.commit_genesis(&golden.signer(), &[key_a], T, AUTHORITY)
         .await
-        .expect("open");
-    let key_a = pool.get("key_a").expect("key_a").key().expect("key");
-    p.commit_genesis(
-        &golden.software_signer().expect("signer"),
-        &[key_a],
-        T,
-        AUTHORITY,
-    )
-    .await
-    .expect("genesis commit");
+        .expect("genesis commit");
     p
 }
 
 #[tokio::test]
 async fn a_naked_revoke_taken_in_before_a_commit_leaves_the_state_a_replay_builds() {
     let pool = pool();
-    let golden = pool.get("golden").expect("golden");
-    let key_a = pool.get("key_a").expect("key_a");
-    let tmb_a = key_a.compute_tmb().expect("tmb");
+    let golden = Kp::of(&pool, "golden");
+    let key_a = Kp::of(&pool, "key_a");
+    let tmb_a = key_a.tmb.clone();
 
     // The commits, authored once: `key_a` stays in the Key Tree throughout.
     let mut author = genesis(&pool).await;
     let first = commit(
         &mut author,
-        golden,
+        &golden,
         "create",
-        pool.get("alice").expect("alice"),
+        &Kp::of(&pool, "alice"),
         T + 10,
     )
     .await;
     let second = commit(
         &mut author,
-        golden,
+        &golden,
         "create",
-        pool.get("bob").expect("bob"),
+        &Kp::of(&pool, "bob"),
         T + 30,
     )
     .await;

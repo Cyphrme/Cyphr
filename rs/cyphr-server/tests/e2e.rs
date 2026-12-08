@@ -450,8 +450,8 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
             .expect("a key other than the signer")
     };
     let genesis_of = |signer: &str| {
-        let key = pool.get(signer).expect("signer key in pool");
-        cyphr_storage::Genesis::Implicit(Kp::from_pool_key(key).key())
+        let key = Kp::of(&pool, signer);
+        cyphr_storage::Genesis::Implicit(key.key())
     };
     let principal_ids: Vec<cyphr::PrincipalGenesis> = signers
         .iter()
@@ -489,7 +489,7 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
         // Commit 0 is the principal's genesis commit (SPEC 5.1).
         let commit0 = test_fixtures::bundle::genesis_bundle(
             &mut principal,
-            pool.get(signer).expect("signer key in pool"),
+            &Kp::of(&pool, signer),
             &[],
             1_700_000_100,
         )

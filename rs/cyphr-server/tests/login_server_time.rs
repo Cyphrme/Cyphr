@@ -40,21 +40,21 @@ fn login_body(
     challenge: &serde_json::Value,
     now: i64,
 ) -> String {
-    let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_key = Kp::from_pool_key(signer).pubb;
+    let signer = Kp::of(pool, signer_name);
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
     pay.now = Some(now);
-    pay.tmb = Some(signer.compute_tmb().expect("signer tmb"));
+    pay.tmb = Some(signer.tmb.clone());
     pay.typ = Some(format!("{AUDIENCE}/user/login/request/create"));
     pay.extra.insert("pg".into(), pg.into());
     pay.extra
         .insert("challenge".into(), challenge["pay"]["nonce"].clone());
 
     let pay_bytes = serde_json::to_vec(&pay).expect("pay serializes");
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, &prv, &pub_key).expect("sign login");
+    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
     serde_json::to_string(&cyphr_net::login::LoginRequest {
         coz: coz::CozJson {
             pay: serde_json::to_value(&pay).expect("pay value"),
@@ -79,7 +79,7 @@ async fn principal_with_two_keys(state: &Arc<AppState>, pool: &test_fixtures::Po
         .expect("genesis");
     let blobs = test_fixtures::bundle::genesis_bundle(
         &mut principal,
-        pool.get("golden").expect("golden in pool"),
+        &Kp::of(pool, "golden"),
         &[key("key_a")],
         T_GENESIS,
     )

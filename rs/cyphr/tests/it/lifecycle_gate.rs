@@ -24,24 +24,24 @@ fn pool() -> test_fixtures::Pool {
 }
 
 /// One commit of `golden` applying a lifecycle coz over `p`'s own root.
-async fn lifecycle(p: &mut Principal, golden: &test_fixtures::PoolKey, suffix: &str, now: i64) {
+async fn lifecycle(p: &mut Principal, golden: &Kp, suffix: &str, now: i64) {
     let mut pay = serde_json::json!({
         "alg": golden.alg, "id": p.pr_tagged().expect("pr"), "now": now,
-        "tmb": golden.compute_tmb_b64().expect("tmb"),
+        "tmb": golden.tmb.to_b64(),
         "typ": format!("cyphr.me/cyphr/{suffix}"),
     });
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Kp::from_pool_key(golden).prv().to_vec();
-    let pubk = Kp::from_pool_key(golden).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &golden.alg, &prv, &pubk).expect("sign");
+    let prv = golden.prv();
+    let pubk = &golden.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &golden.alg, prv, pubk).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
         .verify_and_apply(&pay, &sig, czd, None)
         .unwrap_or_else(|e| panic!("{suffix} applies: {e:?}"));
     scope
-        .finalize_with_software(&golden.software_signer().expect("signer"), now, "cyphr.me")
+        .finalize_with_software(&golden.signer(), now, "cyphr.me")
         .await
         .unwrap_or_else(|e| panic!("{suffix} commits: {e:?}"));
 }
@@ -70,38 +70,31 @@ fn authorize_golden(p: &Principal, tmb: &coz::Thumbprint, now: i64) -> Result<()
 #[tokio::test]
 async fn the_gate_is_open_exactly_while_active() {
     let pool = pool();
-    let golden = pool.get("golden").expect("golden");
-    let tmb = golden.compute_tmb().expect("tmb");
-    let mut p = Principal::implicit(golden.key().expect("key"))
-        .await
-        .expect("open");
+    let golden = Kp::of(&pool, "golden");
+    let tmb = golden.tmb.clone();
+    let mut p = Principal::implicit(golden.key()).await.expect("open");
     assert!(
         matches!(authorize_golden(&p, &tmb, T), Err(Error::GenesisIncomplete)),
         "before the genesis commit"
     );
-    p.commit_genesis(
-        &golden.software_signer().expect("signer"),
-        &[],
-        T,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+    p.commit_genesis(&golden.signer(), &[], T, "cyphr.me")
+        .await
+        .expect("genesis commit");
     assert_gate_matches_state(&p, LifecycleState::Active);
     assert!(authorize_golden(&p, &tmb, T + 5).is_ok());
 
-    lifecycle(&mut p, golden, "freeze/create", T + 10).await;
+    lifecycle(&mut p, &golden, "freeze/create", T + 10).await;
     assert_gate_matches_state(&p, LifecycleState::Frozen);
     assert!(matches!(
         authorize_golden(&p, &tmb, T + 11),
         Err(Error::Frozen)
     ));
 
-    lifecycle(&mut p, golden, "freeze/delete", T + 20).await;
+    lifecycle(&mut p, &golden, "freeze/delete", T + 20).await;
     assert_gate_matches_state(&p, LifecycleState::Active);
     assert!(authorize_golden(&p, &tmb, T + 21).is_ok());
 
-    lifecycle(&mut p, golden, "principal/delete", T + 30).await;
+    lifecycle(&mut p, &golden, "principal/delete", T + 30).await;
     assert_gate_matches_state(&p, LifecycleState::Deleted);
     assert!(matches!(
         authorize_golden(&p, &tmb, T + 31),
@@ -119,17 +112,10 @@ fn gate<S: eml::Storage>(p: &Principal<S>) -> Result<(), Error> {
 #[tokio::test]
 async fn the_gate_is_callable_for_any_storage() {
     let pool = pool();
-    let golden = pool.get("golden").expect("golden");
-    let mut p = Principal::implicit(golden.key().expect("key"))
+    let golden = Kp::of(&pool, "golden");
+    let mut p = Principal::implicit(golden.key()).await.expect("open");
+    p.commit_genesis(&golden.signer(), &[], T, "cyphr.me")
         .await
-        .expect("open");
-    p.commit_genesis(
-        &golden.software_signer().expect("signer"),
-        &[],
-        T,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+        .expect("genesis commit");
     assert!(gate(&p).is_ok());
 }

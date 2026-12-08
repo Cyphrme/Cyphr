@@ -24,6 +24,7 @@ use cyphr_server::config::ServerConfig;
 use cyphr_server::transport::serve_noise;
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::kit::Kp;
 use tower::ServiceExt;
 
 mod common;
@@ -67,11 +68,11 @@ async fn rig(keys: &[&'static str]) -> Rig {
     let pool = test_fixtures::Pool::load_default();
     let mut pgs = Vec::new();
     for name in keys {
-        let key = pool.get(name).expect("key in pool");
-        let mut principal = cyphr::Principal::implicit(key.key().expect("pool key"))
+        let key = Kp::of(&pool, name);
+        let mut principal = cyphr::Principal::implicit(key.key())
             .await
             .expect("genesis");
-        let blobs = test_fixtures::bundle::genesis_bundle(&mut principal, key, &[], 1_700_000_000)
+        let blobs = test_fixtures::bundle::genesis_bundle(&mut principal, &key, &[], 1_700_000_000)
             .await
             .expect("genesis commit");
         let pg = test_fixtures::bundle::genesis_id(&blobs).expect("PG");

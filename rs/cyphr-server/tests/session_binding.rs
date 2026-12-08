@@ -63,16 +63,7 @@ impl Connector for RouterConnector {
 }
 
 fn golden_signer() -> SoftwareSigner {
-    let key = test_fixtures::Pool::load_default()
-        .get(GOLDEN_KEY)
-        .expect("key in pool")
-        .clone();
-    SoftwareSigner::new(
-        &key.alg,
-        Kp::from_pool_key(&key).prv(),
-        &Kp::from_pool_key(&key).pubb,
-        &key.compute_tmb().expect("tmb"),
-    )
+    Kp::pool(GOLDEN_KEY).signer()
 }
 
 /// A keyed, bootstrapped server that also serves logins for `AUDIENCE`,
@@ -139,10 +130,10 @@ async fn session(
 /// A fresh Level 1 principal (a key that is its own principal) and its
 /// signer: whoever dials a server needs no account to authenticate.
 fn fresh_level_one() -> (cyphr::PrincipalGenesis, SoftwareSigner) {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
-    let signer = SoftwareSigner::new(kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes, &tmb);
-    let key = cyphr::Key::new(kp.alg.name().to_string(), tmb, kp.pub_bytes.clone())
+    let kp = Kp::generate_alg(coz::Alg::Ed25519);
+    let tmb = kp.tmb.clone();
+    let signer = kp.signer();
+    let key = cyphr::Key::new(kp.alg.as_str().to_string(), tmb, kp.pubb.clone())
         .expect("key binds its tmb");
     let id = cyphr_storage::engine::genesis_principal_id(&cyphr_storage::Genesis::Implicit(key))
         .expect("a Level 1 key derives an id");
@@ -200,13 +191,13 @@ fn login_body_with(
     extra: &[(&str, &str)],
 ) -> String {
     let pool = test_fixtures::Pool::load_default();
-    let key = pool.get(GOLDEN_KEY).expect("golden in pool");
-    let prv = Kp::from_pool_key(key).prv().to_vec();
-    let public = Kp::from_pool_key(key).pubb;
+    let key = Kp::of(&pool, GOLDEN_KEY);
+    let prv = key.prv();
+    let public = &key.pubb;
     let mut pay = coz::Pay::new();
     pay.alg = Some(key.alg.clone());
     pay.now = Some(now());
-    pay.tmb = Some(key.compute_tmb().expect("tmb"));
+    pay.tmb = Some(key.tmb.clone());
     pay.typ = Some(format!("{AUDIENCE}/user/login/request/create"));
     pay.extra
         .insert("pg".to_string(), serde_json::Value::String(pr.to_string()));
@@ -223,7 +214,7 @@ fn login_body_with(
         );
     }
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &key.alg, &prv, &public).expect("sign");
+    let (sig, _) = coz::sign_json(&bytes, &key.alg, prv, public).expect("sign");
     serde_json::to_string(&coz::CozJson {
         pay: serde_json::to_value(&pay).expect("pay value"),
         sig,

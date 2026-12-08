@@ -12,6 +12,7 @@
 
 use axum::http::StatusCode;
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 use crate::common::{attestor_server, build_genesis_push_body, get_json, post_json};
 
@@ -35,13 +36,13 @@ async fn tip_read_during_pushes_never_500s() {
 
     // The whole chain is built up front, so the pushes below land as fast
     // as the server takes them.
-    let mut p = cyphr::Principal::implicit(pool.get("golden").expect("golden").key().expect("key"))
+    let mut p = cyphr::Principal::implicit(Kp::of(&pool, "golden").key())
         .await
         .expect("genesis");
     test_fixtures::bundle::genesis_bundle(
         &mut p,
-        pool.get("golden").expect("golden"),
-        &[pool.get("key_a").expect("key_a").key().expect("key")],
+        &Kp::of(&pool, "golden"),
+        &[Kp::of(&pool, "key_a").key()],
         GENESIS_NOW,
     )
     .await

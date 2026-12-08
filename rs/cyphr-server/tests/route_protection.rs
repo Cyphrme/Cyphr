@@ -15,7 +15,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
-use test_fixtures::kit::{Kp, golden_key_json};
+use test_fixtures::kit::{Kp, b64, golden_key_json};
 use tower::ServiceExt;
 
 mod common;
@@ -73,11 +73,11 @@ async fn sign_key_create_commit<S: eml::Storage>(
     new_key_name: &str,
     now: i64,
 ) -> (Vec<Vec<u8>>, cyphr_storage::CommitEntry) {
-    let signer = pool.get(signer_name).expect("signer key in pool");
-    let new_key = pool.get(new_key_name).expect("new key in pool");
+    let signer = Kp::of(pool, signer_name);
+    let new_key = Kp::of(pool, new_key_name);
 
-    let signer_tmb_b64 = signer.compute_tmb_b64().expect("signer tmb");
-    let new_tmb_b64 = new_key.compute_tmb_b64().expect("new key tmb");
+    let signer_tmb_b64 = signer.tmb.to_b64();
+    let new_tmb_b64 = new_key.tmb.to_b64();
 
     let pay_value = serde_json::json!({
         "alg": signer.alg,
@@ -88,9 +88,9 @@ async fn sign_key_create_commit<S: eml::Storage>(
     });
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
-    let signer_prv = Kp::from_pool_key(signer).prv().to_vec();
-    let signer_pub = Kp::from_pool_key(signer).pubb;
-    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, &signer_prv, &signer_pub)
+    let signer_prv = signer.prv();
+    let signer_pub = &signer.pubb;
+    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, signer_prv, signer_pub)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
 
@@ -99,7 +99,7 @@ async fn sign_key_create_commit<S: eml::Storage>(
         coz::Thumbprint::from_bytes(
             Base64UrlUnpadded::decode_vec(&new_tmb_b64).expect("valid new key tmb base64"),
         ),
-        Kp::from_pool_key(new_key).pubb,
+        new_key.pubb,
     )
     .expect("key binds its tmb")
     .with_first_seen(now);
@@ -109,15 +109,8 @@ async fn sign_key_create_commit<S: eml::Storage>(
         .verify_and_apply(&pay_vec, &sig_bytes, czd, Some(new_cyphr_key))
         .expect("key/create should verify against the starting principal state");
 
-    let signer_tmb = coz::Thumbprint::from_bytes(
-        Base64UrlUnpadded::decode_vec(&signer_tmb_b64).expect("valid signer tmb base64"),
-    );
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(&signer.alg, &signer_prv, &signer_pub, &signer_tmb),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .expect("commit should finalize");
 
@@ -521,20 +514,20 @@ fn state_with_login() -> Arc<AppState> {
 /// A signed timestamp-flow login body for `signer_name` claiming `pr`.
 /// Mirrors `tests/login.rs::login_body` (a separate integration crate).
 fn login_body(pool: &test_fixtures::Pool, signer_name: &str, pr: &str) -> String {
-    let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_key = Kp::from_pool_key(signer).pubb;
+    let signer = Kp::of(pool, signer_name);
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
     pay.now = Some(real_now());
-    pay.tmb = Some(signer.compute_tmb().expect("signer tmb"));
+    pay.tmb = Some(signer.tmb.clone());
     pay.typ = Some(format!("{AUDIENCE}/user/login/request/create"));
     pay.extra
         .insert("pg".to_string(), serde_json::Value::String(pr.into()));
 
     let pay_bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, &prv, &pub_key).expect("sign login");
+    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
     serde_json::to_string(&coz::CozJson {
         pay: serde_json::to_value(&pay).unwrap(),
         sig,
@@ -574,11 +567,9 @@ async fn login_token(
 async fn login_and_a_token_check_replay_nothing_of_a_kept_principal() {
     let state = state_with_login();
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let mut p = cyphr::Principal::implicit(g.key().expect("golden"))
-        .await
-        .expect("implicit");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, g, &[], 1_700_000_000)
+    let g = Kp::of(&pool, "golden");
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], 1_700_000_000)
         .await
         .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");
@@ -614,8 +605,8 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
     signer_name: &str,
     rvk: i64,
 ) -> Vec<Vec<u8>> {
-    let signer = pool.get(signer_name).expect("signer key in pool");
-    let signer_tmb_b64 = signer.compute_tmb_b64().expect("signer tmb");
+    let signer = Kp::of(pool, signer_name);
+    let signer_tmb_b64 = signer.tmb.to_b64();
     let pay_vec = serde_json::to_vec(&serde_json::json!({
         "alg": signer.alg,
         "now": rvk,
@@ -625,9 +616,9 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
     }))
     .unwrap();
 
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_key = Kp::from_pool_key(signer).pubb;
-    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv, &pub_key).expect("sign revoke");
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
+    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, prv, pub_key).expect("sign revoke");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
 
     let mut scope = principal.begin_commit();
@@ -636,18 +627,9 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
         .expect("key/revoke verifies against the starting principal");
     // The revoked key signs nothing after its revoke: `golden`, still active,
     // closes the commit.
-    let closer = pool.get("golden").expect("golden key in pool");
-    let closer_prv = Kp::from_pool_key(closer).prv().to_vec();
-    let closer_pub = Kp::from_pool_key(closer).pubb;
-    let tmb = coz::Thumbprint::from_bytes(
-        Base64UrlUnpadded::decode_vec(&closer.compute_tmb_b64().expect("closer tmb")).unwrap(),
-    );
+    let closer = Kp::of(pool, "golden");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(&closer.alg, &closer_prv, &closer_pub, &tmb),
-            rvk,
-            "cyphr.me",
-        )
+        .finalize_with_software(&closer.signer(), rvk, "cyphr.me")
         .await
         .expect("commit finalizes");
 
@@ -756,7 +738,7 @@ async fn bearer_refuses_server_signed_non_token() {
     let mut pay = coz::Pay::new();
     pay.alg = Some(identity.alg().name().to_string());
     pay.now = Some(real_now());
-    pay.tmb = Some(pool.get("golden").unwrap().compute_tmb().unwrap());
+    pay.tmb = Some(Kp::of(&pool, "golden").tmb);
     pay.typ = Some("cyphr-server/auth/not-a-token".to_string());
     pay.extra
         .insert("pg".to_string(), serde_json::Value::String(pid.to_string()));
@@ -854,22 +836,22 @@ async fn token_key_absent_or_missing_is_refused_at_push() {
 /// POST a self-signed naked revoke (SPEC 6.4) of pool key `name`, which
 /// discloses its own key, to `/revoke`. Mirrors `tests/naked_revoke.rs`.
 async fn naked_revoke(state: &Arc<AppState>, pool: &test_fixtures::Pool, name: &str) {
-    let key = pool.get(name).expect("key in pool");
+    let key = Kp::of(pool, name);
     let pay = serde_json::json!({
         "alg": key.alg,
         "now": 1_700_000_300,
         "rvk": 1_700_000_300,
-        "tmb": key.compute_tmb_b64().expect("tmb"),
+        "tmb": key.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/revoke",
     });
-    let prv = Kp::from_pool_key(key).prv().to_vec();
-    let pub_key = Kp::from_pool_key(key).pubb;
+    let prv = key.prv();
+    let pub_key = &key.pubb;
     let (sig, _cad) =
-        coz::sign_json(&serde_json::to_vec(&pay).unwrap(), &key.alg, &prv, &pub_key).unwrap();
+        coz::sign_json(&serde_json::to_vec(&pay).unwrap(), &key.alg, prv, pub_key).unwrap();
     let body = serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
-        "keys": [{ "alg": key.alg, "pub": key.pub_key }],
+        "keys": [{ "alg": key.alg, "pub": b64(&key.pubb) }],
     });
     let req = Request::builder()
         .method("POST")

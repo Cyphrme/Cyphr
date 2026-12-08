@@ -69,14 +69,10 @@ async fn build(
     let mut p = cyphr::Principal::implicit(keys[0].clone())
         .await
         .expect("genesis");
-    let blobs = test_fixtures::bundle::genesis_bundle(
-        &mut p,
-        pool.get("golden").expect("golden"),
-        &keys[1..],
-        NOW,
-    )
-    .await
-    .expect("genesis commit");
+    let blobs =
+        test_fixtures::bundle::genesis_bundle(&mut p, &Kp::of(pool, "golden"), &keys[1..], NOW)
+            .await
+            .expect("genesis commit");
     let id = test_fixtures::bundle::genesis_id(&blobs).expect("genesis id");
     for (n, name) in later.iter().enumerate() {
         commit_key_create(&mut p, &g, &Kp::of(pool, name), NOW + 1 + n as i64).await;

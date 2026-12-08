@@ -32,14 +32,14 @@ struct Chain {
 impl Chain {
     async fn new() -> Self {
         let pool = pool();
-        let golden = pool.get("golden").expect("golden");
-        let key_a = pool.get("key_a").expect("key_a").key().expect("key_a");
-        let mut p = cyphr::Principal::implicit(golden.key().expect("golden"))
+        let golden = Kp::of(&pool, "golden");
+        let key_a = Kp::of(&pool, "key_a").key();
+        let mut p = cyphr::Principal::implicit(golden.key())
             .await
             .expect("implicit");
         let g = test_fixtures::bundle::genesis_bundle(
             &mut p,
-            golden,
+            &golden,
             std::slice::from_ref(&key_a),
             NOW,
         )
@@ -47,9 +47,9 @@ impl Chain {
         .expect("genesis");
         let id = test_fixtures::bundle::genesis_id(&g).expect("genesis id");
 
-        let prv = Kp::from_pool_key(golden).prv().to_vec();
-        let pubb = Kp::from_pool_key(golden).pubb;
-        let tmb = golden.compute_tmb().expect("tmb");
+        let prv = golden.prv();
+        let pubb = &golden.pubb;
+        let tmb = golden.tmb.clone();
         let mut scope = p.begin_commit();
         for i in 0u8..2 {
             let pay = serde_json::to_vec(&serde_json::json!({
@@ -57,23 +57,19 @@ impl Chain {
                 "now": NOW + 10, "tmb": tmb.to_b64(), "typ": "cyphr.me/cyphr/nonce/create"
             }))
             .expect("pay");
-            let (sig, cad) = coz::sign_json(&pay, &golden.alg, &prv, &pubb).expect("sign");
+            let (sig, cad) = coz::sign_json(&pay, &golden.alg, prv, pubb).expect("sign");
             let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
             scope
                 .verify_and_apply(&pay, &sig, czd, None)
                 .expect("nonce");
         }
         scope
-            .finalize_with_software(
-                &golden.software_signer().expect("signer"),
-                NOW + 11,
-                "cyphr.me",
-            )
+            .finalize_with_software(&golden.signer(), NOW + 11, "cyphr.me")
             .await
             .expect("commit");
         Self {
             id,
-            genesis: Genesis::Disclosed(vec![golden.key().expect("golden"), key_a]),
+            genesis: Genesis::Disclosed(vec![golden.key(), key_a]),
             g,
             honest: test_fixtures::bundle::last_commit_bundle(&p).expect("bundle"),
         }

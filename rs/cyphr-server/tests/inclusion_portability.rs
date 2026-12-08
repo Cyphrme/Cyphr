@@ -24,6 +24,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::state::TaggedDigest;
 use cyphr::{Key, KeyOpening, MultihashDigest, PrincipalRoot, verify_key_inclusion};
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 mod common;
 
@@ -60,7 +61,7 @@ async fn fixture() -> Fixture {
 
     // Prover: the owner discloses an opening of one of its keys.
     let mut owner = genesis_pushed_principal(&pool, "golden", "key_a", NOW).await;
-    let key = pool.get("key_a").expect("key_a").key().expect("key");
+    let key = Kp::of(&pool, "key_a").key();
     let key_pr = owner.pr().0.algorithms().next().expect("a family");
     let opening = owner.key_opening(key.tmb(), key_pr).await.expect("opening");
 
@@ -74,7 +75,7 @@ async fn fixture() -> Fixture {
     let coz = &tip["statement"]["coz"];
     Fixture {
         key,
-        stranger: pool.get("alice").expect("alice").key().expect("key"),
+        stranger: Kp::of(&pool, "alice").key(),
         opening,
         tip_pay: coz["pay"].clone(),
         tip_sig: Base64UrlUnpadded::decode_vec(coz["sig"].as_str().expect("sig")).expect("sig b64"),

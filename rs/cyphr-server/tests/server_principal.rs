@@ -18,6 +18,7 @@ use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::config::ServerConfig;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::StorageEngine;
+use test_fixtures::kit::Kp;
 
 mod common;
 
@@ -69,16 +70,13 @@ fn tmb_of(kp: &coz::KeyPair) -> coz::Thumbprint {
 /// shape the server principal itself is created in.
 #[tokio::test]
 async fn single_key_explicit_genesis_establishes_pg() {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let alg = kp.alg.name().to_string();
-    let tmb = kp
-        .alg
-        .compute_thumbprint(&kp.pub_bytes)
-        .expect("thumbprint for server key");
+    let kp = Kp::generate();
+    let alg = kp.alg.clone();
+    let tmb = kp.tmb.clone();
     let tmb_b64 = Base64UrlUnpadded::encode_string(tmb.as_bytes());
 
     let genesis_key =
-        cyphr::Key::new(alg.clone(), tmb.clone(), kp.pub_bytes.clone()).expect("key binds its tmb");
+        cyphr::Key::new(alg.clone(), tmb.clone(), kp.pubb.clone()).expect("key binds its tmb");
     let genesis = Genesis::Disclosed(vec![genesis_key.clone()]);
 
     // Client-side: build the principal and derive its PG, which for a
@@ -101,18 +99,12 @@ async fn single_key_explicit_genesis_establishes_pg() {
     let mut pc_pay = pc_pay;
     pc_pay.as_object_mut().unwrap().sort_keys();
     let pc_pay_bytes = serde_json::to_vec(&pc_pay).unwrap();
-    let (pc_sig, pc_cad) =
-        coz::sign_json(&pc_pay_bytes, &alg, &kp.prv_bytes, &kp.pub_bytes).expect("sign pc");
+    let (pc_sig, pc_cad) = coz::sign_json(&pc_pay_bytes, &alg, &kp.prv, &kp.pubb).expect("sign pc");
     let pc_czd = coz::czd_for_alg(&pc_cad, &pc_sig, &alg).expect("czd pc");
 
     let mut scope = client.begin_commit();
     let kc_blob = scope
-        .create_genesis_keys(
-            &cyphr::signer::SoftwareSigner::new(&alg, &kp.prv_bytes, &kp.pub_bytes, &tmb),
-            &[],
-            now,
-            "cyphr.me",
-        )
+        .create_genesis_keys(&kp.signer(), &[], now, "cyphr.me")
         .await
         .expect("the genesis key creates itself (SPEC 5.2 TX0)")
         .first()
@@ -122,11 +114,7 @@ async fn single_key_explicit_genesis_establishes_pg() {
         .verify_and_apply(&pc_pay_bytes, &pc_sig, pc_czd, None)
         .expect("principal/create applies to single-key explicit genesis");
     let commit = scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(&alg, &kp.prv_bytes, &kp.pub_bytes, &tmb),
-            now + 1,
-            "cyphr.me",
-        )
+        .finalize_with_software(&kp.signer(), now + 1, "cyphr.me")
         .await
         .expect("genesis commit finalizes");
 

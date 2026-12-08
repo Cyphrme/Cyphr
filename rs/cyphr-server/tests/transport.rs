@@ -38,7 +38,7 @@ use cyphr_net::{
 use cyphr_server::transport::{AuthenticatedPeer, ServeError, serve_noise, serve_noise_with};
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
-use test_fixtures::kit::Kp;
+use test_fixtures::kit::{Kp, b64};
 use test_fixtures::spawn::SpawnTied;
 use tower::ServiceExt;
 
@@ -140,8 +140,8 @@ async fn push_client_principal(app: &Router) -> cyphr::PrincipalGenesis {
 /// A pool key behind the `Signer` interface. No key is stored anywhere.
 fn pool_signer(name: &str) -> SoftwareSigner {
     let pool = test_fixtures::Pool::load_default();
-    let key = pool.get(name).expect("key in pool");
-    Kp::from_pool_key(key).signer()
+    let key = Kp::of(&pool, name);
+    key.signer()
 }
 
 /// The test-supplied Level 1 client key: the pool's `golden` key.
@@ -159,8 +159,8 @@ async fn self_revoke_commit_blobs(
     at: i64,
 ) -> Vec<Vec<u8>> {
     let pool = test_fixtures::Pool::load_default();
-    let key = pool.get(signer_name).expect("key in pool");
-    let tmb = key.compute_tmb_b64().expect("tmb");
+    let key = Kp::of(&pool, signer_name);
+    let tmb = key.tmb.to_b64();
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": key.alg,
         "now": at,
@@ -169,9 +169,9 @@ async fn self_revoke_commit_blobs(
         "typ": "cyphr.me/cyphr/key/revoke",
     }))
     .expect("pay json");
-    let prv = Kp::from_pool_key(key).prv().to_vec();
-    let pub_key = Kp::from_pool_key(key).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &key.alg, &prv, &pub_key).expect("sign");
+    let prv = key.prv();
+    let pub_key = &key.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &key.alg, prv, pub_key).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &key.alg).expect("czd");
 
     let mut scope = principal.begin_commit();
@@ -180,20 +180,9 @@ async fn self_revoke_commit_blobs(
         .expect("the self-revoke verifies against the principal");
     // The revoked key signs nothing after its revoke: `golden`, still
     // active, closes the commit.
-    let closer = pool.get("golden").expect("golden in pool");
-    let closer_prv = Kp::from_pool_key(closer).prv().to_vec();
-    let closer_pub = Kp::from_pool_key(closer).pubb;
+    let closer = Kp::of(&pool, "golden");
     scope
-        .finalize_with_software(
-            &SoftwareSigner::new(
-                &closer.alg,
-                &closer_prv,
-                &closer_pub,
-                &closer.compute_tmb().expect("tmb"),
-            ),
-            at,
-            "cyphr.me",
-        )
+        .finalize_with_software(&closer.signer(), at, "cyphr.me")
         .await
         .expect("the commit finalizes");
     let entries = cyphr_storage::export_commits(&principal).expect("export the commit");
@@ -323,17 +312,9 @@ async fn initiator_key_outside_the_principal_chain_is_refused() {
         .await
         .expect("the control session is served");
 
-    let stranger = coz::Alg::Ed25519.generate_keypair();
-    let tmb = stranger
-        .alg
-        .compute_thumbprint(&stranger.pub_bytes)
-        .expect("tmb");
-    let signer = SoftwareSigner::new(
-        stranger.alg.name(),
-        &stranger.prv_bytes,
-        &stranger.pub_bytes,
-        &tmb,
-    );
+    let stranger = Kp::generate();
+    let _tmb = stranger.tmb.clone();
+    let signer = stranger.signer();
 
     // The server may refuse before or after the client's connect returns;
     // either way no response body may come back.
@@ -372,13 +353,14 @@ async fn initiator_claiming_a_chain_key_without_its_signature_is_refused() {
         .expect("the control session is served");
 
     let pool = test_fixtures::Pool::load_default();
-    let golden = pool.get("golden").expect("golden in pool");
-    let thief = coz::Alg::Ed25519.generate_keypair();
+    let golden = Kp::of(&pool, "golden");
+    let thief = Kp::generate();
+    // Deliberately malformed: the thief signs under the golden key's thumbprint.
     let forged = SoftwareSigner::new(
-        thief.alg.name(),
-        &thief.prv_bytes,
-        &thief.pub_bytes,
-        &golden.compute_tmb().expect("golden tmb"),
+        thief.alg.as_str(),
+        &thief.prv,
+        &thief.pubb,
+        &golden.tmb.clone(),
     );
     let outcome = match NoiseConnector::connect(addr, &mut held, &forged, &own_principal).await {
         Err(_) => Err(()),
@@ -708,7 +690,7 @@ async fn serve_starts_the_transport_only_for_a_keyed_server() {
 /// read and not judged: these tests are about the server's verdict.
 struct Claim<'a> {
     /// The key that signs.
-    signer: &'a coz::KeyPair,
+    signer: &'a Kp,
     /// The thumbprint and principal the pay claims.
     tmb: &'a coz::Thumbprint,
     pg: &'a cyphr::PrincipalGenesis,
@@ -721,10 +703,9 @@ async fn initiate_with(addr: SocketAddr, claim: Claim<'_>) -> Result<(), Transpo
     let mut channel = Channel::initiate(stream).await?;
     let h = channel.handshake_hash().to_vec();
     channel.recv_one().await?;
-    let alg = claim.signer.alg.name();
+    let alg = claim.signer.alg.as_str();
     let pay = statement_pay(alg, claim.tmb, claim.pg, Role::Initiator, &h, 1_700_000_000)?;
-    let (sig, _) =
-        coz::sign_json(&pay, alg, &claim.signer.prv_bytes, &claim.signer.pub_bytes).expect("sign");
+    let (sig, _) = coz::sign_json(&pay, alg, &claim.signer.prv, &claim.signer.pubb).expect("sign");
     channel
         .send_one(&assemble_statement(&pay, &sig, claim.sidecar)?)
         .await?;
@@ -742,9 +723,9 @@ fn level_one_id(tmb: &coz::Thumbprint) -> cyphr::PrincipalGenesis {
     cyphr::PrincipalGenesis::from_digest(alg, tmb.as_bytes().to_vec()).expect("a digest width")
 }
 
-fn fresh_key() -> (coz::KeyPair, coz::Thumbprint) {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
+fn fresh_key() -> (Kp, coz::Thumbprint) {
+    let kp = Kp::generate_alg(coz::Alg::Ed25519);
+    let tmb = kp.tmb.clone();
     (kp, tmb)
 }
 
@@ -773,7 +754,7 @@ async fn level_one_initiator_authenticates_by_its_sidecar_and_forgeries_are_refu
 
     // Positive: through the shipped connector, which always sends the sidecar.
     let (kp, tmb) = fresh_key();
-    let signer = SoftwareSigner::new(kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes, &tmb);
+    let signer = kp.signer();
     let conn = NoiseConnector::connect(addr, &mut held, &signer, &level_one_id(&tmb))
         .await
         .expect("a Level 1 principal authenticates by its sidecar");
@@ -787,7 +768,7 @@ async fn level_one_initiator_authenticates_by_its_sidecar_and_forgeries_are_refu
         signer: &kp,
         tmb: &tmb,
         pg: &level_one_id(&tmb),
-        sidecar: Some((kp.alg.name(), &kp.pub_bytes, &tmb)),
+        sidecar: Some((kp.alg.as_str(), &kp.pubb, &tmb)),
     };
     initiate_with(addr, honest)
         .await
@@ -800,7 +781,7 @@ async fn level_one_initiator_authenticates_by_its_sidecar_and_forgeries_are_refu
         signer: &kp,
         tmb: &false_tmb,
         pg: &level_one_id(&false_tmb),
-        sidecar: Some((kp.alg.name(), &kp.pub_bytes, &false_tmb)),
+        sidecar: Some((kp.alg.as_str(), &kp.pubb, &false_tmb)),
     };
     refused(
         initiate_with(addr, lying).await,
@@ -814,7 +795,7 @@ async fn level_one_initiator_authenticates_by_its_sidecar_and_forgeries_are_refu
         signer: &kp,
         tmb: &tmb,
         pg: &level_one_id(&tmb),
-        sidecar: Some((kp.alg.name(), &kp.pub_bytes, &false_tmb)),
+        sidecar: Some((kp.alg.as_str(), &kp.pubb, &false_tmb)),
     };
     refused(
         initiate_with(addr, mislabelled).await,
@@ -828,7 +809,7 @@ async fn level_one_initiator_authenticates_by_its_sidecar_and_forgeries_are_refu
         signer: &kp,
         tmb: &tmb,
         pg: &level_one_id(&tmb),
-        sidecar: Some((other.alg.name(), &other.pub_bytes, &other_tmb)),
+        sidecar: Some((other.alg.as_str(), &other.pubb, &other_tmb)),
     };
     refused(
         initiate_with(addr, swapped).await,
@@ -841,7 +822,7 @@ async fn level_one_initiator_authenticates_by_its_sidecar_and_forgeries_are_refu
         signer: &kp,
         tmb: &tmb,
         pg: &level_one_id(&other_tmb),
-        sidecar: Some((kp.alg.name(), &kp.pub_bytes, &tmb)),
+        sidecar: Some((kp.alg.as_str(), &kp.pubb, &tmb)),
     };
     refused(
         initiate_with(addr, borrowed).await,
@@ -871,8 +852,8 @@ async fn a_refused_initiator_fails_at_connect_with_its_reason() {
     let (mut held, ..) = pinned_and_followed(&app).await;
     let addr = start_noise(state).await;
 
-    let (kp, tmb) = fresh_key();
-    let stranger = SoftwareSigner::new(kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes, &tmb);
+    let (kp, _) = fresh_key();
+    let stranger = kp.signer();
     let err = NoiseConnector::connect(addr, &mut held, &stranger, &own_principal)
         .await
         .err()
@@ -902,27 +883,27 @@ async fn a_naked_revoked_initiator_key_is_refused() {
         .expect("key_a opens a session before the revoke");
 
     let pool = test_fixtures::Pool::load_default();
-    let key_a = pool.get("key_a").expect("key_a");
-    let prv = Kp::from_pool_key(key_a).prv().to_vec();
-    let pub_key = Kp::from_pool_key(key_a).pubb;
+    let key_a = Kp::of(&pool, "key_a");
+    let prv = key_a.prv();
+    let pub_key = &key_a.pubb;
     let pay = serde_json::json!({
         "alg": key_a.alg,
         "now": 1_700_000_000,
         "rvk": 1_700_000_000,
-        "tmb": key_a.compute_tmb_b64().expect("tmb"),
+        "tmb": key_a.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/revoke",
     });
     let (sig, _) = coz::sign_json(
         &serde_json::to_vec(&pay).expect("pay"),
         &key_a.alg,
-        &prv,
-        &pub_key,
+        prv,
+        pub_key,
     )
     .expect("sign");
     let body = serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
-        "keys": [{ "alg": key_a.alg, "pub": key_a.pub_key }],
+        "keys": [{ "alg": key_a.alg, "pub": b64(&key_a.pubb) }],
     });
     let (status, resp) = post_json(app.clone(), "/revoke", body.to_string()).await;
     assert!(
@@ -941,9 +922,9 @@ async fn a_naked_revoked_initiator_key_is_refused() {
 }
 
 /// A naked revoke (SPEC 6.4) of `kp`'s key, self-signed, disclosing `disclosed`.
-fn naked_revoke_body(kp: &coz::KeyPair, tmb: &coz::Thumbprint, disclosed: &coz::KeyPair) -> String {
+fn naked_revoke_body(kp: &Kp, tmb: &coz::Thumbprint, disclosed: &Kp) -> String {
     let pay = serde_json::json!({
-        "alg": kp.alg.name(),
+        "alg": kp.alg.as_str(),
         "now": 1_700_000_000,
         "rvk": 1_700_000_000,
         "tmb": tmb.to_b64(),
@@ -951,17 +932,17 @@ fn naked_revoke_body(kp: &coz::KeyPair, tmb: &coz::Thumbprint, disclosed: &coz::
     });
     let (sig, _) = coz::sign_json(
         &serde_json::to_vec(&pay).expect("pay"),
-        kp.alg.name(),
-        &kp.prv_bytes,
-        &kp.pub_bytes,
+        kp.alg.as_str(),
+        &kp.prv,
+        &kp.pubb,
     )
     .expect("sign");
     serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
         "keys": [{
-            "alg": disclosed.alg.name(),
-            "pub": Base64UrlUnpadded::encode_string(&disclosed.pub_bytes),
+            "alg": disclosed.alg.as_str(),
+            "pub": Base64UrlUnpadded::encode_string(&disclosed.pubb),
         }],
     })
     .to_string()
@@ -988,7 +969,7 @@ async fn a_never_pushed_level_one_key_can_be_naked_revoked() {
     let addr = start_noise(state).await;
 
     let (kp, tmb) = fresh_key();
-    let signer = SoftwareSigner::new(kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes, &tmb);
+    let signer = kp.signer();
     NoiseConnector::connect(addr, &mut held, &signer, &level_one_id(&tmb))
         .await
         .expect("control: the Level 1 key opens a session before the revoke");
@@ -1040,9 +1021,9 @@ async fn attestor_with(
 /// A Level 1 session: a fresh key is its own principal, so it needs no
 /// registration and costs nothing to mint.
 async fn level_one_session(addr: SocketAddr, held: &mut PeerChain) -> NoiseConnector {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
-    let signer = SoftwareSigner::new(kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes, &tmb);
+    let kp = Kp::generate_alg(coz::Alg::Ed25519);
+    let tmb = kp.tmb.clone();
+    let signer = kp.signer();
     NoiseConnector::connect(addr, held, &signer, &level_one_id(&tmb))
         .await
         .expect("a Level 1 session")
@@ -1193,7 +1174,7 @@ where
     let mut channel = Channel::initiate(stream).await.expect("handshake");
     let h = channel.handshake_hash().to_vec();
     channel.recv_one().await.expect("the responder statement");
-    let alg = kp.alg.name();
+    let alg = kp.alg.as_str();
     let pay = statement_pay(
         alg,
         &tmb,
@@ -1203,8 +1184,8 @@ where
         1_700_000_000,
     )
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, alg, &kp.prv_bytes, &kp.pub_bytes).expect("sign");
-    let sidecar = Some((alg, kp.pub_bytes.as_slice(), &tmb));
+    let (sig, _) = coz::sign_json(&pay, alg, &kp.prv, &kp.pubb).expect("sign");
+    let sidecar = Some((alg, kp.pubb.as_slice(), &tmb));
     channel
         .send_one(&assemble_statement(&pay, &sig, sidecar).expect("statement"))
         .await

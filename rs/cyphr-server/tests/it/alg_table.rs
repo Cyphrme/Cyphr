@@ -104,8 +104,8 @@ async fn pay_of_unsupported_alg_is_unknown_alg_on_push_import_and_replay() {
     );
 
     let pool = test_fixtures::Pool::load_default();
-    let golden = pool.get("golden").expect("golden key");
-    let genesis = Kp::from_pool_key(golden).key();
+    let golden = Kp::of(&pool, "golden");
+    let genesis = golden.key();
     let entry = CommitEntry {
         txs: vec![vec![serde_json::value::to_raw_value(&coz).expect("coz")]],
         commit_id: "SHA-256:c".into(),

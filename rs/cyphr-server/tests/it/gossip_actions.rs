@@ -30,17 +30,17 @@ const T: i64 = 1_700_500_000;
 
 /// A data action signed by the pool's `golden` key.
 fn action_blob(pool: &test_fixtures::Pool, msg: &str) -> Vec<u8> {
-    let g = pool.get("golden").expect("golden");
+    let g = Kp::of(pool, "golden");
     let mut pay = serde_json::json!({
         "alg": g.alg, "msg": msg, "now": T + 5,
-        "tmb": g.compute_tmb_b64().expect("tmb"),
+        "tmb": g.tmb.to_b64(),
         "typ": "cyphr.me/comment/create",
     });
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Kp::from_pool_key(g).prv().to_vec();
-    let pubb = Kp::from_pool_key(g).pubb;
-    let (sig, _) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
+    let prv = g.prv();
+    let pubb = &g.pubb;
+    let (sig, _) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -93,11 +93,9 @@ async fn held_actions(app: &axum::Router, id: &cyphr::PrincipalGenesis) -> usize
 #[tokio::test(flavor = "multi_thread")]
 async fn data_actions_reach_this_server_with_the_next_commit_by_gossip() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let mut owner = cyphr::Principal::implicit(g.key().expect("golden"))
-        .await
-        .expect("implicit");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut owner, g, &[], T)
+    let g = Kp::of(&pool, "golden");
+    let mut owner = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut owner, &g, &[], T)
         .await
         .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");

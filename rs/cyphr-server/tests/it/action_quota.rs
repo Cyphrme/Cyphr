@@ -10,17 +10,17 @@ const T: i64 = 1_700_500_000;
 
 /// A distinct data action (the message tells them apart) signed by `golden`.
 fn action_blob(pool: &test_fixtures::Pool, msg: &str) -> Vec<u8> {
-    let g = pool.get("golden").expect("golden");
+    let g = Kp::of(pool, "golden");
     let mut pay = serde_json::json!({
         "alg": g.alg, "msg": msg, "now": T + 5,
-        "tmb": g.compute_tmb_b64().expect("tmb"),
+        "tmb": g.tmb.to_b64(),
         "typ": "cyphr.me/comment/create",
     });
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Kp::from_pool_key(g).prv().to_vec();
-    let pubb = Kp::from_pool_key(g).pubb;
-    let (sig, _) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
+    let prv = g.prv();
+    let pubb = &g.pubb;
+    let (sig, _) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),

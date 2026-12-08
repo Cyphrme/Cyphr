@@ -25,16 +25,16 @@ fn golden_signs(
     pool: &test_fixtures::Pool,
     mut fields: serde_json::Value,
 ) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-    let g = pool.get("golden").expect("golden");
+    let g = Kp::of(pool, "golden");
     fields["alg"] = g.alg.clone().into();
-    fields["tmb"] = g.compute_tmb_b64().expect("tmb").into();
+    fields["tmb"] = g.tmb.to_b64().into();
     if let Some(obj) = fields.as_object_mut() {
         obj.sort_keys();
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
-    let prv = Kp::from_pool_key(g).prv().to_vec();
-    let pubb = Kp::from_pool_key(g).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
+    let prv = g.prv();
+    let pubb = &g.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     (pay, sig, czd)
 }
@@ -81,12 +81,12 @@ fn entry_line(entry: &serde_json::Value) -> CommitEntry {
 #[tokio::test]
 async fn fresh_client_replays_a_chain_holding_a_ds_create() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let mut p = Principal::implicit(g.key().expect("golden key"))
+    let g = Kp::of(&pool, "golden");
+    let mut p = Principal::implicit(g.key())
         .await
         .expect("implicit genesis");
     let id = p.pr_id().expect("PG");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, g, &[], T)
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");
     let (state, _dir) = keyless_server();
@@ -126,7 +126,7 @@ async fn fresh_client_replays_a_chain_holding_a_ds_create() {
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("ds/create applies");
     scope
-        .finalize_with_software(&g.software_signer().expect("signer"), T + 2, "cyphr.me")
+        .finalize_with_software(&g.signer(), T + 2, "cyphr.me")
         .await
         .expect("commit finalizes");
     let bundle = WireBundle::of_commit(p.commits().last().expect("a commit"));
@@ -155,7 +155,7 @@ async fn fresh_client_replays_a_chain_holding_a_ds_create() {
         }
         lines.push(entry_line(entry));
     }
-    let key = g.key().expect("golden key");
+    let key = g.key();
     let fresh = load_principal_from_commits(Genesis::Implicit(key), &lines)
         .await
         .expect("a fresh client replays the served chain");
@@ -177,12 +177,12 @@ async fn principal_on_server(
     test_fixtures::Pool,
 ) {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let mut p = Principal::implicit(g.key().expect("golden key"))
+    let g = Kp::of(&pool, "golden");
+    let mut p = Principal::implicit(g.key())
         .await
         .expect("implicit genesis");
     let id = p.pr_id().expect("PG");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, g, &[], T)
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");
     let (state, dir) = keyless_server();
@@ -240,7 +240,7 @@ async fn action_only_push_before_genesis_is_refused() {
 #[tokio::test]
 async fn action_only_push_of_recorded_actions_stores_nothing() {
     let (app, mut p, id, pool) = principal_on_server(true).await;
-    let g = pool.get("golden").expect("golden");
+    let g = Kp::of(&pool, "golden");
     let (pay, sig, czd) = golden_signs(
         &pool,
         serde_json::json!({"msg": "once", "now": T + 1, "typ": "cyphr.me/comment/create"}),
@@ -272,7 +272,7 @@ async fn action_only_push_of_recorded_actions_stores_nothing() {
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("ds/create applies");
     scope
-        .finalize_with_software(&g.software_signer().expect("signer"), T + 2, "cyphr.me")
+        .finalize_with_software(&g.signer(), T + 2, "cyphr.me")
         .await
         .expect("commit finalizes");
     let bundle = WireBundle::of_commit(p.commits().last().expect("a commit"));

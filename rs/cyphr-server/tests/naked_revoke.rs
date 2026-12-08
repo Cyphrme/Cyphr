@@ -54,7 +54,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use test_fixtures::kit::Kp;
+use test_fixtures::kit::{Kp, b64};
 
 /// The engine's `note_revoke` fed the JSON envelope these tests
 /// build, parsed by the core's own reader first, as a route does.
@@ -156,13 +156,13 @@ async fn bootstrap_golden_key_a(state: &Arc<AppState>, pool: &Pool) -> Principal
 
 /// Sign `pay` with pool key `signer_name` and return the base64url signature.
 fn sign_pay(pool: &Pool, signer_name: &str, pay: &serde_json::Value) -> String {
-    let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
+    let signer = Kp::of(pool, signer_name);
+    let prv = signer.prv();
     let pay_vec = serde_json::to_vec(pay).expect("serialize pay");
     // Below `coz::sign_json`, which refuses an out-of-range `rvk`: tests
     // here sign malformed pays so the verifier's refusal is what they pin.
     let (sig, _cad) =
-        test_fixtures::sign_unchecked(&signer.alg, &prv, &pay_vec).expect("signing supported");
+        test_fixtures::sign_unchecked(&signer.alg, prv, &pay_vec).expect("signing supported");
     Base64UrlUnpadded::encode_string(&sig)
 }
 
@@ -170,8 +170,8 @@ fn sign_pay(pool: &Pool, signer_name: &str, pay: &serde_json::Value) -> String {
 /// REQUIRED `keys` field of a disclosed-key naked revoke, in the wire shape the
 /// server parses (`pub` is the base64url public key).
 fn disclosed_key(pool: &Pool, name: &str) -> serde_json::Value {
-    let k = pool.get(name).expect("disclosed key in pool");
-    serde_json::json!({ "alg": k.alg, "pub": k.pub_key })
+    let k = Kp::of(pool, name);
+    serde_json::json!({ "alg": k.alg, "pub": b64(&k.pubb) })
 }
 
 /// Wrap a custom `pay` signed by `signer_name` as a bare `{pay, sig}` body --
@@ -213,7 +213,7 @@ fn revoke_body(
     disclosed: Option<&str>,
     rvk: serde_json::Value,
 ) -> serde_json::Value {
-    let signer = pool.get(signer_name).expect("signer in pool");
+    let signer = Kp::of(pool, signer_name);
     let pay = serde_json::json!({
         "alg": signer.alg,
         "now": rvk,
@@ -298,10 +298,10 @@ fn now_secs() -> i64 {
 /// A signed timestamp-flow login body for `signer_name` claiming principal
 /// `claimed_pr`, naming `AUDIENCE`.
 fn login_body(pool: &Pool, signer_name: &str, claimed_pr: &str, now: i64) -> String {
-    let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_key = Kp::from_pool_key(signer).pubb;
-    let tmb = signer.compute_tmb().expect("signer tmb");
+    let signer = Kp::of(pool, signer_name);
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
+    let tmb = signer.tmb.clone();
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
@@ -314,7 +314,7 @@ fn login_body(pool: &Pool, signer_name: &str, claimed_pr: &str, now: i64) -> Str
     );
 
     let pay_bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, &prv, &pub_key).expect("sign login");
+    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
     serde_json::to_string(&coz::CozJson {
         pay: serde_json::to_value(&pay).unwrap(),
         sig,
@@ -662,12 +662,12 @@ async fn rejects_wrong_typ() {
     let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
-    let signer = pool.get("key_a").expect("key_a");
+    let signer = Kp::of(&pool, "key_a");
     let pay = serde_json::json!({
         "alg": signer.alg,
         "now": RVK,
         "rvk": RVK,
-        "tmb": signer.compute_tmb_b64().expect("tmb"),
+        "tmb": signer.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/create",
     });
     let coz = sign_coz_disclosed(&pool, "key_a", pay, "key_a");
@@ -1178,7 +1178,7 @@ async fn golden_naked_revoke_vector_is_accepted() {
     );
     assert_eq!(
         coz["keys"][0]["pub"].as_str(),
-        Some(pool.get("key_a").expect("key_a").pub_key.as_str()),
+        Some(b64(&Kp::of(&pool, "key_a").pubb).as_str()),
         "the golden fixture must disclose key_a's real public key"
     );
 
@@ -1217,7 +1217,7 @@ async fn poison_index_directly(
     victim_tmb_b64: &str,
     attacker_key_name: &str,
 ) {
-    let attacker = pool.get(attacker_key_name).expect("attacker key in pool");
+    let attacker = Kp::of(pool, attacker_key_name);
     let poison = IndexableCommit {
         pg: Vec::new(),
         manifest: None,
@@ -1256,7 +1256,7 @@ async fn poison_index_directly(
         keys: vec![cyphr_storage::index::PublicKeyInfo {
             thumbprint: victim_tmb_b64.to_string(),
             algorithm: attacker.alg.clone(),
-            public_key: attacker.pub_key.clone(),
+            public_key: b64(&attacker.pubb),
         }],
     };
     state
@@ -1289,7 +1289,7 @@ async fn poison_genesis_push_body(
 ) -> String {
     let attacker_pid = common::genesis_push_id(pool, genesis_name, victim_key_name).await;
     let victim_tmb = tmb_b64(pool, victim_key_name);
-    let attacker = pool.get(attacker_key_name).expect("attacker key in pool");
+    let attacker = Kp::of(pool, attacker_key_name);
     let key = |name: &str| {
         pool.get(name)
             .expect("key in pool")
@@ -1316,7 +1316,7 @@ async fn poison_genesis_push_body(
     let mut swapped = 0;
     for entry in &mut bundle.keys {
         if entry.tmb == victim_tmb {
-            entry.pub_key = attacker.pub_key.clone();
+            entry.pub_key = b64(&attacker.pubb);
             swapped += 1;
         }
     }
@@ -1434,7 +1434,7 @@ async fn oversize_naked_revoke_is_rejected() {
     let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
-    let signer = pool.get("key_a").expect("key_a");
+    let signer = Kp::of(&pool, "key_a");
     // Pad well past RVK_MAX_SIZE (but far under any default transport limit),
     // so the body exceeds the bound at both the payload and the wire level.
     let pad = "A".repeat(coz::RVK_MAX_SIZE * 2);
@@ -1506,7 +1506,7 @@ async fn the_first_accepted_revoke_stands() {
 /// A self-revoke of `key_a` whose payload carries `extra` fields and no
 /// `now`, signed and disclosed by `key_a`.
 fn revoke_without_now(pool: &Pool, extra: serde_json::Value) -> serde_json::Value {
-    let signer = pool.get("key_a").expect("key_a");
+    let signer = Kp::of(pool, "key_a");
     let mut pay = serde_json::json!({
         "alg": signer.alg,
         "rvk": RVK,
@@ -1650,7 +1650,7 @@ fn state_with_ceiling_one() -> (Arc<AppState>, TempDir) {
 /// thumbprint, as a gossip or witness-sync caller hands them over.
 fn revoke_of(pool: &Pool, name: &str) -> (coz::Thumbprint, serde_json::Value) {
     let body = self_revoke_coz(pool, name, serde_json::json!(RVK));
-    let tmb = pool.get(name).expect("key").compute_tmb().expect("tmb");
+    let tmb = Kp::of(pool, name).tmb;
     (tmb, body)
 }
 

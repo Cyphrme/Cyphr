@@ -36,26 +36,23 @@ fn pool() -> test_fixtures::Pool {
 /// values give distinct commits at one position.
 async fn create_key(p: &mut cyphr::Principal, signer: &str, new: &str, now: i64) {
     let pool = pool();
-    let (s, n) = (
-        pool.get(signer).expect("signer"),
-        pool.get(new).expect("new"),
-    );
-    let tmb = s.compute_tmb().expect("tmb");
+    let (s, n) = (&Kp::of(&pool, signer), &Kp::of(&pool, new));
+    let tmb = s.tmb.clone();
     let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": s.alg, "id": n.compute_tmb().expect("tmb").to_b64(), "now": now,
+        "alg": s.alg, "id": n.tmb.clone().to_b64(), "now": now,
         "tmb": tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
     }))
     .expect("pay");
-    let prv = Kp::from_pool_key(s).prv().to_vec();
-    let pubb = Kp::from_pool_key(s).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &s.alg, &prv, &pubb).expect("sign");
+    let prv = s.prv();
+    let pubb = &s.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &s.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &s.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(n.key().expect("key")))
+        .verify_and_apply(&pay, &sig, czd, Some(n.key()))
         .expect("apply");
     scope
-        .finalize_with_software(&s.software_signer().expect("signer"), now, "cyphr.me")
+        .finalize_with_software(&s.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -82,14 +79,14 @@ struct Scenario {
 impl Scenario {
     async fn new() -> Self {
         let pool = pool();
-        let golden = pool.get("golden").expect("golden");
-        let key_a = pool.get("key_a").expect("key_a").key().expect("key_a");
-        let mut base = cyphr::Principal::implicit(golden.key().expect("golden"))
+        let golden = Kp::of(&pool, "golden");
+        let key_a = Kp::of(&pool, "key_a").key();
+        let mut base = cyphr::Principal::implicit(golden.key())
             .await
             .expect("implicit");
         let g = test_fixtures::bundle::genesis_bundle(
             &mut base,
-            golden,
+            &golden,
             std::slice::from_ref(&key_a),
             NOW,
         )
@@ -108,7 +105,7 @@ impl Scenario {
 
         Self {
             id,
-            genesis: Genesis::Disclosed(vec![golden.key().expect("golden"), key_a]),
+            genesis: Genesis::Disclosed(vec![golden.key(), key_a]),
             g,
             a: last(&a),
             b: last(&b),

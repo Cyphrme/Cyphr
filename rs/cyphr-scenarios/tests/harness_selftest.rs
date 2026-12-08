@@ -384,13 +384,13 @@ fn harness_evidence_reads_must_be_2xx_with_items() {
 fn keyed() -> (String, String, String, Vec<u8>) {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
+    let kp = Kp::generate_alg(coz::Alg::Ed25519);
+    let tmb = kp.tmb.clone();
     (
-        kp.alg.name().to_owned(),
-        Base64UrlUnpadded::encode_string(&kp.pub_bytes),
+        kp.alg.as_str().to_owned(),
+        Base64UrlUnpadded::encode_string(&kp.pubb),
         Base64UrlUnpadded::encode_string(tmb.as_bytes()),
-        kp.prv_bytes.clone(),
+        kp.prv.clone(),
     )
 }
 

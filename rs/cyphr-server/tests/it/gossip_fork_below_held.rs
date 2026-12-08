@@ -13,6 +13,7 @@ use cyphr::replay::WireBundle;
 use cyphr_net::HttpConnector;
 use cyphr_server::gossip::{Gossip, Peer};
 use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::Kp;
 
 use crate::common::{key_commit_by, post_json};
 
@@ -71,11 +72,9 @@ async fn verdict(state: &Arc<AppState>, id: &cyphr::PrincipalGenesis) -> (bool, 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_peer_in_error_below_the_held_commits_is_still_compared() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let mut chain = cyphr::Principal::implicit(g.key().expect("golden"))
-        .await
-        .expect("implicit");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut chain, g, &[], T)
+    let g = Kp::of(&pool, "golden");
+    let mut chain = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut chain, &g, &[], T)
         .await
         .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");

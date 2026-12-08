@@ -21,17 +21,6 @@ use test_fixtures::kit::Kp;
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
 
-fn kp(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
 fn at(k: usize) -> i64 {
     T + 10 * k as i64
 }
@@ -149,7 +138,10 @@ async fn single_with(
 
 /// `pre + post + 2` commits, the replace at index `pre + 1`.
 async fn single(pre: usize, post: usize) -> Principal {
-    let (a, b) = (kp(coz::Alg::Ed25519), kp(coz::Alg::ES256));
+    let (a, b) = (
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+    );
     single_with((&a, &b), (0, pre, post), None).await
 }
 
@@ -157,9 +149,9 @@ async fn single(pre: usize, post: usize) -> Principal {
 /// commits, two data commits in each era after the genesis.
 async fn double() -> (Principal, Kp) {
     let (a, b, c) = (
-        kp(coz::Alg::Ed25519),
-        kp(coz::Alg::ES256),
-        kp(coz::Alg::ES384),
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES384),
     );
     let mut p = genesis(&a).await;
     for k in 1..=2 {
@@ -182,10 +174,10 @@ async fn double() -> (Principal, Kp) {
 /// both families.
 async fn resume() -> Principal {
     let (a0, b0, a1, b1) = (
-        kp(coz::Alg::Ed25519),
-        kp(coz::Alg::ES256),
-        kp(coz::Alg::Ed25519),
-        kp(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
     );
     let mut p = genesis(&a0).await;
     commit_key(&mut p, &a0, "create", &b0, at(1)).await;
@@ -210,9 +202,9 @@ fn tr_of(p: &Principal, i: u64) -> &cyphr::TransactionRoot {
 /// (3) and A (4), and signs two data commits: seven commits, tip B alone.
 async fn three_families() -> Principal {
     let (a, c, b) = (
-        kp(coz::Alg::Ed25519),
-        kp(coz::Alg::ES384),
-        kp(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES384),
+        Kp::generate_alg(coz::Alg::ES256),
     );
     let mut p = genesis(&a).await;
     commit_key(&mut p, &a, "create", &c, at(1)).await;
@@ -316,7 +308,7 @@ async fn case_two() -> Principal {
 /// commit 3, `PR_2 = {SHA-256, SHA-384}`), which retires both: tip SHA-512.
 async fn case_three() -> Principal {
     let Embedded { mut a, alice, eve } = embedded().await;
-    let (diana, fresh) = (Kp::pool("diana_es384"), kp(coz::Alg::Ed25519));
+    let (diana, fresh) = (Kp::pool("diana_es384"), Kp::generate_alg(coz::Alg::Ed25519));
     commit_as(
         &mut a,
         &alice,
@@ -375,9 +367,9 @@ fn pre_algs(p: &Principal, before: usize) -> Vec<HashAlg> {
 /// stitch at the multi-coz commit.
 async fn multi_coz(grouped: bool) -> Principal {
     let (a, b, c) = (
-        kp(coz::Alg::Ed25519),
-        kp(coz::Alg::ES256),
-        kp(coz::Alg::ES384),
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES384),
     );
     let mut p = genesis(&a).await;
     let tmb = |k: &Kp| Base64UrlUnpadded::encode_string(k.tmb.as_bytes());
@@ -431,7 +423,10 @@ async fn multi_coz(grouped: bool) -> Principal {
 /// A one-commit chain after genesis (`key/create` of an ES256 key) and
 /// its honest wire bundle, with the keys.
 async fn one_commit() -> (Kp, cyphr::replay::WireBundle) {
-    let (a, b) = (kp(coz::Alg::Ed25519), kp(coz::Alg::ES256));
+    let (a, b) = (
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+    );
     let mut x = genesis(&a).await;
     commit_key(&mut x, &a, "create", &b, at(1)).await;
     (
@@ -452,7 +447,10 @@ fn blob(by: &Kp, mut pay: serde_json::Value) -> Vec<u8> {
 /// `n` commits with the rotation late (at `n - 4`), so a scan of history
 /// before the stitch is as long as the chain.
 async fn late(n: usize) -> Principal {
-    let (a, b) = (kp(coz::Alg::Ed25519), kp(coz::Alg::ES256));
+    let (a, b) = (
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+    );
     let p = single_with((&a, &b), (0, n - 5, 3), None).await;
     assert_eq!(p.commit_count(), n);
     p
@@ -476,7 +474,10 @@ fn log2_ceil(n: usize) -> u64 {
 /// `n` commits with the replace as the last one (index `n - 1`): every
 /// probe of a bisection below it crosses exactly one stitch, at any n.
 async fn replace_last(n: usize) -> Principal {
-    let (a, b) = (kp(coz::Alg::Ed25519), kp(coz::Alg::ES256));
+    let (a, b) = (
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+    );
     let p = single_with((&a, &b), (0, n - 2, 0), None).await;
     assert_eq!(p.commit_count(), n);
     p
@@ -488,9 +489,9 @@ async fn replace_last(n: usize) -> Principal {
 /// last epoch is as long as the chain.
 async fn long_last_epoch(n: usize) -> Principal {
     let (a, b, c) = (
-        kp(coz::Alg::Ed25519),
-        kp(coz::Alg::ES256),
-        kp(coz::Alg::ES384),
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES384),
     );
     let mut p = genesis(&a).await;
     data_commit(&mut p, &a, at(1)).await;
@@ -526,7 +527,10 @@ async fn commit_nonce_id(p: &mut Principal, by: &Kp, id: &str, now: i64) {
 /// data commits. The stitch at the replace (commit 2) opens `PR_1`, whose
 /// cells are `[SR, CR, N]`.
 async fn nonce_chain(n: &[u8]) -> Principal {
-    let (a, b) = (kp(coz::Alg::Ed25519), kp(coz::Alg::ES256));
+    let (a, b) = (
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+    );
     let mut p = genesis(&a).await;
     let id = format!("SHA-512:{}", Base64UrlUnpadded::encode_string(n));
     commit_nonce_id(&mut p, &a, &id, at(1)).await;
@@ -655,7 +659,10 @@ fn n_of(p: &Principal) -> u64 {
 }
 
 fn keys() -> (Kp, Kp) {
-    (kp(coz::Alg::Ed25519), kp(coz::Alg::ES256))
+    (
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+    )
 }
 
 /// The first `m` commits of a chain by `a` alone: genesis and data
@@ -850,7 +857,7 @@ async fn a_commit_in_a_closed_familys_gap_is_provable() {
 
 #[tokio::test]
 async fn without_a_rotation_there_is_no_stitch() {
-    let a = kp(coz::Alg::Ed25519);
+    let a = Kp::generate_alg(coz::Alg::Ed25519);
     let p = prefix(&a, 8).await;
     for i in 0..8u64 {
         let w = cert_m(&p, i).await;
@@ -1421,7 +1428,7 @@ async fn a_two_component_arrow_is_not_misread() {
     for i in 1..8 {
         check(&normal, i);
     }
-    let a = kp(coz::Alg::Ed25519);
+    let a = Kp::generate_alg(coz::Alg::Ed25519);
     // A commit with no mutation is refused, so a null TMR cannot occur.
     let mut p = prefix(&a, 2).await;
     let scope = p.begin_commit();
@@ -1535,7 +1542,7 @@ async fn a_commit_transaction_of_several_cozies_is_refused_at_admission() {
 // carrying the arrow. This pins that (no choice between the two is made).
 #[tokio::test]
 async fn first_and_last_of_the_commit_transaction_coincide_on_every_admitted_commit() {
-    let a = kp(coz::Alg::Ed25519);
+    let a = Kp::generate_alg(coz::Alg::Ed25519);
     let mut g = Principal::implicit(a.key()).await.expect("open");
     let cozies = g
         .commit_genesis(&a.signer(), &[], T, AUTHORITY)
@@ -1787,7 +1794,7 @@ fn edit_lists(w: &mut Wire, i: usize, f: impl FnOnce(&mut Lists)) {
 async fn a_repartitioned_pt_opening_forges_nothing() {
     // The forger's two leaves: the transaction root of a commit of another
     // chain (which it will present as index 0), and a filler. N is their root.
-    let y = prefix(&kp(coz::Alg::Ed25519), 3).await;
+    let y = prefix(&Kp::generate_alg(coz::Alg::Ed25519), 3).await;
     let l0 = y
         .commit_at(1)
         .expect("commit")
@@ -2084,10 +2091,10 @@ async fn an_opened_pr_that_differs_from_a_pin_is_refused() {
 // the tip.
 #[tokio::test]
 async fn a_chain_with_many_epoch_flips_round_trips_and_verifies() {
-    let mut keys = vec![kp(coz::Alg::Ed25519)];
+    let mut keys = vec![Kp::generate_alg(coz::Alg::Ed25519)];
     let mut p = genesis(&keys[0]).await;
     for i in 1..=140usize {
-        let next = kp(if i % 2 == 1 {
+        let next = Kp::generate_alg(if i % 2 == 1 {
             coz::Alg::ES256
         } else {
             coz::Alg::ES384

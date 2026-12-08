@@ -11,7 +11,7 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::revoke::{RevokeFailure, verify_naked_revoke};
 use serde_json::{Value, json};
-use test_fixtures::kit::Kp;
+use test_fixtures::kit::{Kp, b64};
 
 fn pool() -> test_fixtures::Pool {
     test_fixtures::Pool::load_default()
@@ -21,11 +21,11 @@ fn pool() -> test_fixtures::Pool {
 /// carries (`None` leaves the field out). The signature covers that pay.
 fn envelope(alg: Option<&str>) -> Value {
     let pool = pool();
-    let golden = pool.get("golden").expect("golden");
+    let golden = Kp::of(&pool, "golden");
     let mut pay = json!({
         "now": 1_700_000_000,
         "rvk": 1_700_000_000,
-        "tmb": golden.compute_tmb_b64().expect("tmb"),
+        "tmb": golden.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/revoke",
     });
     if let Some(alg) = alg {
@@ -33,13 +33,13 @@ fn envelope(alg: Option<&str>) -> Value {
     }
     pay.as_object_mut().expect("object").sort_keys();
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let prv = Kp::from_pool_key(golden).prv().to_vec();
-    let public = Kp::from_pool_key(golden).pubb;
-    let (sig, _) = coz::sign_json(&bytes, &golden.alg, &prv, &public).expect("sign");
+    let prv = golden.prv();
+    let public = &golden.pubb;
+    let (sig, _) = coz::sign_json(&bytes, &golden.alg, prv, public).expect("sign");
     json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
-        "keys": [{"alg": golden.alg, "pub": golden.pub_key}],
+        "keys": [{"alg": golden.alg, "pub": b64(&golden.pubb)}],
     })
 }
 

@@ -24,6 +24,7 @@ use cyphr_index_fjall::FjallIndexer;
 use cyphr_server::config::ServerConfig;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, BlobStoreError};
 use cyphr_storage::engine::{COMMIT_MANIFEST_PREFIX, LogFactory, StorageEngine};
+use test_fixtures::kit::Kp;
 
 const GENESIS_NOW: i64 = 1_700_000_000;
 
@@ -215,13 +216,13 @@ async fn eml_leaves(db: &fjall::Database, principal_id: &cyphr::PrincipalGenesis
 /// then `alice`), each wire-ready.
 async fn chain(pool: &test_fixtures::Pool) -> (cyphr::PrincipalGenesis, [WireBundle; 3]) {
     let id = crate::common::golden_principal_id(pool).await;
-    let mut p = cyphr::Principal::implicit(pool.get("golden").expect("golden").key().expect("key"))
+    let mut p = cyphr::Principal::implicit(Kp::of(pool, "golden").key())
         .await
         .expect("genesis");
     let genesis = test_fixtures::bundle::genesis_bundle(
         &mut p,
-        pool.get("golden").expect("golden"),
-        &[pool.get("key_a").expect("key_a").key().expect("key")],
+        &Kp::of(pool, "golden"),
+        &[Kp::of(pool, "key_a").key()],
         GENESIS_NOW,
     )
     .await

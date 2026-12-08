@@ -14,30 +14,25 @@ use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::Genesis;
 use cyphr_storage::engine::StorageEngine;
-use test_fixtures::kit::Kp;
+use test_fixtures::kit::{Kp, b64};
 
-fn pool_key_json(pk: &test_fixtures::PoolKey) -> serde_json::Value {
+fn pool_key_json(pk: &Kp) -> serde_json::Value {
     serde_json::json!({
         "alg": pk.alg,
-        "pub": pk.pub_key,
-        "tmb": pk.compute_tmb_b64().expect("pool tmb b64"),
+        "pub": b64(&pk.pubb),
+        "tmb": pk.tmb.to_b64(),
     })
 }
 
-fn sign_pay(pk: &test_fixtures::PoolKey, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>) {
+fn sign_pay(pk: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>) {
     let mut pay = pay;
     pay.as_object_mut().expect("pay object").sort_keys();
     let pay_vec = serde_json::to_vec(&pay).expect("serialize pay");
 
-    let prv_bytes = Base64UrlUnpadded::decode_vec(
-        pk.prv
-            .as_ref()
-            .unwrap_or_else(|| panic!("pool key '{}' has no private key material", pk.name)),
-    )
-    .expect("pool prv base64");
-    let pub_bytes = Kp::from_pool_key(pk).pubb;
+    let prv_bytes = pk.prv();
+    let pub_bytes = &pk.pubb;
 
-    let (sig, _cad) = coz::sign_json(&pay_vec, &pk.alg, &prv_bytes, &pub_bytes).expect("sign_json");
+    let (sig, _cad) = coz::sign_json(&pay_vec, &pk.alg, prv_bytes, pub_bytes).expect("sign_json");
     (pay_vec, sig)
 }
 
@@ -70,18 +65,14 @@ fn commit_tx_raw_blob(commit: &cyphr::commit::Commit, n: usize) -> Vec<u8> {
 #[tokio::test]
 async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
     let pool = test_fixtures::Pool::load_default();
-    let key_a = pool.get("golden").expect("pool key golden");
-    let key_b = pool.get("alice").expect("pool key alice");
-    let key_c = pool.get("bob").expect("pool key bob");
+    let key_a = Kp::of(&pool, "golden");
+    let key_b = Kp::of(&pool, "alice");
+    let key_c = Kp::of(&pool, "bob");
 
     let now = 1_700_000_000i64;
-    let a_tmb_b64 = key_a.compute_tmb_b64().expect("golden tmb b64");
-    let tmb_a = key_a.compute_tmb().expect("golden tmb");
+    let a_tmb_b64 = key_a.tmb.to_b64();
 
-    let genesis_domain_keys = vec![
-        Kp::from_pool_key(key_a).key(),
-        Kp::from_pool_key(key_b).key(),
-    ];
+    let genesis_domain_keys = vec![key_a.key(), key_b.key()];
     let genesis = Genesis::Disclosed(genesis_domain_keys.clone());
     let genesis_keys_entries: Vec<cyphr_storage::KeyEntry> = genesis_domain_keys
         .iter()
@@ -93,12 +84,7 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
         .expect("client genesis");
     let mut scope1 = client.begin_commit();
     let genesis_creates: Vec<Vec<u8>> = scope1
-        .create_genesis_keys(
-            &Kp::from_pool_key(key_a).signer(),
-            &genesis_domain_keys[1..],
-            now,
-            "cyphr.me",
-        )
+        .create_genesis_keys(&key_a.signer(), &genesis_domain_keys[1..], now, "cyphr.me")
         .await
         .expect("genesis key/creates (SPEC 7.7 Example 1)")
         .iter()
@@ -115,7 +101,7 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
         "tmb": a_tmb_b64,
         "typ": "cyphr.me/cyphr/principal/create",
     });
-    let (pc_pay_bytes, pc_sig) = sign_pay(key_a, pc_pay);
+    let (pc_pay_bytes, pc_sig) = sign_pay(&key_a, pc_pay);
     let pc_blob = raw_blob(&pc_pay_bytes, &pc_sig, None);
     let pc_czd = {
         let cad = coz::canonical_hash_for_alg(&pc_pay_bytes, &key_a.alg, None).expect("cad");
@@ -126,15 +112,8 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
         .verify_and_apply(&pc_pay_bytes, &pc_sig, pc_czd, None)
         .expect("principal/create should apply to a fresh multi-key genesis (client side)");
 
-    let prv_a = Kp::from_pool_key(key_a).prv().to_vec();
-    let pub_a = Kp::from_pool_key(key_a).pubb;
-
     let commit1 = scope1
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(&key_a.alg, &prv_a, &pub_a, &tmb_a),
-            now + 1,
-            "cyphr.me",
-        )
+        .finalize_with_software(&key_a.signer(), now + 1, "cyphr.me")
         .await
         .expect("genesis commit should finalize (client side)");
     assert_eq!(
@@ -183,12 +162,12 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
 
     let kc_pay = serde_json::json!({
         "alg": key_a.alg,
-        "id": key_c.compute_tmb_b64().expect("bob tmb b64"),
+        "id": key_c.tmb.to_b64(),
         "now": now + 2,
         "tmb": a_tmb_b64,
         "typ": "cyphr.me/cyphr/key/create",
     });
-    let (kc_pay_bytes, kc_sig) = sign_pay(key_a, kc_pay);
+    let (kc_pay_bytes, kc_sig) = sign_pay(&key_a, kc_pay);
     let kc_blob = raw_blob(&kc_pay_bytes, &kc_sig, None);
     let kc_czd = {
         let cad = coz::canonical_hash_for_alg(&kc_pay_bytes, &key_a.alg, None).expect("cad");
@@ -197,19 +176,10 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
 
     let mut scope2 = client.begin_commit();
     scope2
-        .verify_and_apply(
-            &kc_pay_bytes,
-            &kc_sig,
-            kc_czd,
-            Some(Kp::from_pool_key(key_c).key()),
-        )
+        .verify_and_apply(&kc_pay_bytes, &kc_sig, kc_czd, Some(key_c.key()))
         .expect("key/create mutation should apply to the second commit (client side)");
     let commit2 = scope2
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(&key_a.alg, &prv_a, &pub_a, &tmb_a),
-            now + 3,
-            "cyphr.me",
-        )
+        .finalize_with_software(&key_a.signer(), now + 3, "cyphr.me")
         .await
         .expect("second commit should finalize (client side)");
     let cc2_blob = commit_tx_raw_blob(commit2, 0);
@@ -220,7 +190,7 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
             Some(genesis),
             &cyphr::replay::WireBundle {
                 txs: vec![vec![kc_blob], vec![cc2_blob]],
-                keys: vec![serde_json::from_value(pool_key_json(key_c)).expect("key entry")],
+                keys: vec![serde_json::from_value(pool_key_json(&key_c)).expect("key entry")],
                 ..Default::default()
             },
         )

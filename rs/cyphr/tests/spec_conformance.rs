@@ -1507,9 +1507,9 @@ async fn s7_6_reuse_is_typed_and_scoped_to_one_principal() {
 #[tokio::test]
 async fn multihash_replay_of_an_es384_signed_coz_is_reuse() {
     let (a, b, k3) = (
-        kp_alg(coz::Alg::ES256),
-        kp_alg(coz::Alg::ES384),
-        kp_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES384),
+        Kp::generate_alg(coz::Alg::ES256),
     );
     let (mut p, d) = reuse_fixture(&a, &b, &k3, &b).await;
     assert_eq!(d.2.as_bytes().len(), 48, "premise: D's czd is SHA-384 wide");
@@ -1530,7 +1530,10 @@ async fn multihash_replay_of_an_es384_signed_coz_is_reuse() {
 /// end: yes.
 #[tokio::test]
 async fn every_active_algorithms_cr_variant_advances_with_every_commit() {
-    let (a, b) = (kp_alg(coz::Alg::ES256), kp_alg(coz::Alg::ES384));
+    let (a, b) = (
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES384),
+    );
     let mut p = genesis_of(
         Principal::implicit(a.key()).await.expect("genesis"),
         &a,
@@ -1544,7 +1547,7 @@ async fn every_active_algorithms_cr_variant_advances_with_every_commit() {
     };
     let mut prev = cr_variants(&p);
     for step in 0..3 {
-        let k = kp_alg(coz::Alg::ES256);
+        let k = Kp::generate_alg(coz::Alg::ES256);
         commit_one(
             &mut p,
             &a,
@@ -1992,17 +1995,6 @@ async fn s4_1_transaction_cozies_must_share_one_typ() {
 
 use proptest::prelude::*;
 
-fn kp_alg(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
 
@@ -2021,7 +2013,7 @@ proptest! {
         block_on(async move {
         let keys: Vec<Kp> = algs
             .iter()
-            .map(|&ed| kp_alg(if ed { coz::Alg::Ed25519 } else { coz::Alg::ES256 }))
+            .map(|&ed| Kp::generate_alg(if ed { coz::Alg::Ed25519 } else { coz::Alg::ES256 }))
             .collect();
         let mut p = genesis_of(Principal::implicit(keys[0].key()).await.expect("genesis"), &keys[0], &[]).await;
         let mut wire: Vec<String> = vec![];
@@ -2169,7 +2161,7 @@ async fn s10_2_nonce_bit_length_must_match_the_declared_algorithm() {
     let mut accepted = vec![];
     for (alg, label, n) in algs {
         for path in paths {
-            let g = kp_alg(alg);
+            let g = Kp::generate_alg(alg);
             let mut ok = genesis_of(
                 Principal::implicit(g.key()).await.expect("genesis"),
                 &g,

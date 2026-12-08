@@ -1051,38 +1051,24 @@ async fn quarantine_is_written_before_the_index_is_cleared() {
     );
 }
 
-/// A pool key that signs: its domain key and raw key material.
+/// A pool key that signs, with its domain key.
 struct Signer {
     key: cyphr::Key,
-    alg: String,
-    prv: Vec<u8>,
-    pub_key: Vec<u8>,
+    kp: Kp,
 }
 
 fn signer(name: &str) -> Signer {
-    let pool = test_fixtures::Pool::load_default();
-    let pk = pool.get(name).expect("pool key");
-    let decode = |v: &str| Base64UrlUnpadded::decode_vec(v).expect("base64url");
-    let pub_key = decode(&pk.pub_key);
-    Signer {
-        key: cyphr::Key::new(
-            pk.alg.clone(),
-            pk.compute_tmb().expect("tmb"),
-            pub_key.clone(),
-        )
-        .expect("key binds its tmb"),
-        alg: pk.alg.clone(),
-        prv: Kp::from_pool_key(pk).prv().to_vec(),
-        pub_key,
-    }
+    let kp = Kp::pool(name);
+    Signer { key: kp.key(), kp }
 }
 
 impl Signer {
     /// Sign `pay` (fields already in canonical, sorted order).
     fn sign(&self, pay: &serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
         let bytes = serde_json::to_vec(pay).expect("pay json");
-        let (sig, cad) = coz::sign_json(&bytes, &self.alg, &self.prv, &self.pub_key).expect("sign");
-        let czd = coz::czd_for_alg(&cad, &sig, &self.alg).expect("czd");
+        let (sig, cad) =
+            coz::sign_json(&bytes, &self.kp.alg, &self.kp.prv, &self.kp.pubb).expect("sign");
+        let czd = coz::czd_for_alg(&cad, &sig, &self.kp.alg).expect("czd");
         (bytes, sig, czd)
     }
 
@@ -1096,7 +1082,7 @@ impl Signer {
     /// Record a data action on `writer`; returns its wire blob.
     async fn action(&self, writer: &mut cyphr::Principal, now: i64) -> Vec<u8> {
         let pay = serde_json::json!({
-            "alg": self.alg, "now": now, "tmb": self.key.tmb().to_b64(),
+            "alg": self.kp.alg, "now": now, "tmb": self.key.tmb().to_b64(),
             "typ": "cyphr.me/app/post/create",
         });
         let (bytes, sig, czd) = self.sign(&pay);
@@ -1116,7 +1102,7 @@ impl Signer {
         now: i64,
     ) -> WireBundle {
         let pay = serde_json::json!({
-            "alg": self.alg, "id": new.tmb().to_b64(), "now": now,
+            "alg": self.kp.alg, "id": new.tmb().to_b64(), "now": now,
             "tmb": self.key.tmb().to_b64(), "typ": "cyphr.me/cyphr/key/create",
         });
         let (bytes, sig, czd) = self.sign(&pay);
@@ -1124,8 +1110,7 @@ impl Signer {
         scope
             .verify_and_apply(&bytes, &sig, czd, Some(new.clone().with_first_seen(now)))
             .expect("key/create applies");
-        let signer =
-            cyphr::signer::SoftwareSigner::new(&self.alg, &self.prv, &self.pub_key, self.key.tmb());
+        let signer = self.kp.signer();
         let commit = scope
             .finalize_with_software(&signer, now, "cyphr.me")
             .await
@@ -1158,7 +1143,7 @@ async fn action_after_a_transaction_is_judged_after_the_commit() {
     let pool = test_fixtures::Pool::load_default();
     let genesis_commit = test_fixtures::bundle::genesis_bundle(
         &mut writer,
-        pool.get("golden").expect("golden"),
+        &Kp::of(&pool, "golden"),
         &[],
         1_700_000_050,
     )
@@ -1236,8 +1221,7 @@ async fn genesis_order_is_read_alike_by_ingest_and_the_scratch_rebuild() {
         .await
         .expect("genesis");
     let mut txs = Vec::new();
-    let software =
-        |s: &Signer| cyphr::signer::SoftwareSigner::new(&s.alg, &s.prv, &s.pub_key, s.key.tmb());
+    let software = |s: &Signer| s.kp.signer();
     let mut scope = writer.begin_commit();
     for (by, new) in [
         (&golden, &golden.key),
@@ -1245,7 +1229,7 @@ async fn genesis_order_is_read_alike_by_ingest_and_the_scratch_rebuild() {
         (&alice, &key_a.key),
     ] {
         let pay = serde_json::json!({
-            "alg": by.alg, "id": new.tmb().to_b64(), "now": now,
+            "alg": by.kp.alg, "id": new.tmb().to_b64(), "now": now,
             "tmb": by.key.tmb().to_b64(), "typ": "cyphr.me/cyphr/key/create",
         });
         let (bytes, sig, czd) = by.sign(&pay);
@@ -1323,15 +1307,14 @@ impl Signer {
             .expect("DR")
             .expect("DT holds an action");
         let pay = serde_json::json!({
-            "alg": self.alg, "id": id, "now": now,
+            "alg": self.kp.alg, "id": id, "now": now,
             "tmb": self.key.tmb().to_b64(), "typ": "cyphr.me/cyphr/ds/create",
         });
         let (bytes, sig, czd) = self.sign(&pay);
         scope
             .verify_and_apply(&bytes, &sig, czd, None)
             .expect("ds/create applies");
-        let signer =
-            cyphr::signer::SoftwareSigner::new(&self.alg, &self.prv, &self.pub_key, self.key.tmb());
+        let signer = self.kp.signer();
         let commit = scope
             .finalize_with_software(&signer, now, "cyphr.me")
             .await
@@ -1342,7 +1325,7 @@ impl Signer {
     /// A data action's wire blob, not recorded anywhere.
     fn unrecorded_action(&self, now: i64, msg: &str) -> Vec<u8> {
         let pay = serde_json::json!({
-            "alg": self.alg, "msg": msg, "now": now, "tmb": self.key.tmb().to_b64(),
+            "alg": self.kp.alg, "msg": msg, "now": now, "tmb": self.key.tmb().to_b64(),
             "typ": "cyphr.me/app/post/create",
         });
         self.blob(&pay)
@@ -1393,14 +1376,10 @@ async fn actions_pushed_alone_replay_alike_on_every_path() {
     let mut writer = cyphr::Principal::implicit(golden.key.clone())
         .await
         .expect("genesis");
-    let genesis_commit = test_fixtures::bundle::genesis_bundle(
-        &mut writer,
-        pool.get("golden").expect("golden"),
-        &[],
-        t,
-    )
-    .await
-    .expect("genesis commit");
+    let genesis_commit =
+        test_fixtures::bundle::genesis_bundle(&mut writer, &Kp::of(&pool, "golden"), &[], t)
+            .await
+            .expect("genesis commit");
     // Two actions travel in one bundle, the later one first.
     let (early, late) = (
         golden.unrecorded_action(t + 10, "early"),
@@ -1508,14 +1487,10 @@ async fn forged_actions_are_quarantined_by_the_scratch_rebuild() {
     let mut writer = cyphr::Principal::implicit(golden.key.clone())
         .await
         .expect("genesis");
-    let genesis_commit = test_fixtures::bundle::genesis_bundle(
-        &mut writer,
-        pool.get("golden").expect("golden"),
-        &[],
-        t,
-    )
-    .await
-    .expect("genesis commit");
+    let genesis_commit =
+        test_fixtures::bundle::genesis_bundle(&mut writer, &Kp::of(&pool, "golden"), &[], t)
+            .await
+            .expect("genesis commit");
     let genesis = Genesis::Implicit(golden.key.clone());
     let id = genesis_principal_id(&genesis).expect("id");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
@@ -1628,14 +1603,10 @@ async fn action_manifest_with_a_transaction_is_malformed() {
     let mut writer = cyphr::Principal::implicit(golden.key.clone())
         .await
         .expect("genesis");
-    let genesis_commit = test_fixtures::bundle::genesis_bundle(
-        &mut writer,
-        pool.get("golden").expect("golden"),
-        &[],
-        t,
-    )
-    .await
-    .expect("genesis commit");
+    let genesis_commit =
+        test_fixtures::bundle::genesis_bundle(&mut writer, &Kp::of(&pool, "golden"), &[], t)
+            .await
+            .expect("genesis commit");
     let genesis = Genesis::Implicit(golden.key.clone());
     let id = genesis_principal_id(&genesis).expect("id");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
@@ -1714,14 +1685,10 @@ async fn actions_at_one_position_rebuild_in_now_order() {
         let mut writer = cyphr::Principal::implicit(golden.key.clone())
             .await
             .expect("genesis");
-        let commit = test_fixtures::bundle::genesis_bundle(
-            &mut writer,
-            pool.get("golden").expect("golden"),
-            &[],
-            t,
-        )
-        .await
-        .expect("genesis commit");
+        let commit =
+            test_fixtures::bundle::genesis_bundle(&mut writer, &Kp::of(&pool, "golden"), &[], t)
+                .await
+                .expect("genesis commit");
         (writer, commit)
     };
 
@@ -1852,7 +1819,7 @@ async fn stored_actions_are_judged_at_their_own_now() {
     let pool = test_fixtures::Pool::load_default();
     let genesis_commit = test_fixtures::bundle::genesis_bundle(
         &mut writer,
-        pool.get("golden").expect("golden"),
+        &Kp::of(&pool, "golden"),
         &[],
         1_700_000_050,
     )
@@ -1863,7 +1830,7 @@ async fn stored_actions_are_judged_at_their_own_now() {
         .await;
     let delete = {
         let pay = serde_json::json!({
-            "alg": golden.alg, "id": key_a.key.tmb().to_b64(), "now": 1_700_000_300,
+            "alg": golden.kp.alg, "id": key_a.key.tmb().to_b64(), "now": 1_700_000_300,
             "tmb": golden.key.tmb().to_b64(), "typ": "cyphr.me/cyphr/key/delete",
         });
         let (bytes, sig, czd) = golden.sign(&pay);
@@ -1871,12 +1838,7 @@ async fn stored_actions_are_judged_at_their_own_now() {
         scope
             .verify_and_apply(&bytes, &sig, czd, None)
             .expect("key/delete applies");
-        let signer = cyphr::signer::SoftwareSigner::new(
-            &golden.alg,
-            &golden.prv,
-            &golden.pub_key,
-            golden.key.tmb(),
-        );
+        let signer = golden.kp.signer();
         let commit = scope
             .finalize_with_software(&signer, 1_700_000_300, "cyphr.me")
             .await
@@ -1891,7 +1853,7 @@ async fn stored_actions_are_judged_at_their_own_now() {
         push(&engine, &id, &genesis, &bundle).await;
     }
     let revoke_pay = serde_json::json!({
-        "alg": golden.alg, "now": 1_700_000_500, "rvk": 1_700_000_500,
+        "alg": golden.kp.alg, "now": 1_700_000_500, "rvk": 1_700_000_500,
         "tmb": golden.key.tmb().to_b64(), "typ": "cyphr.me/cyphr/key/revoke",
     });
     let (_, sig, _) = golden.sign(&revoke_pay);
@@ -1901,7 +1863,7 @@ async fn stored_actions_are_judged_at_their_own_now() {
             &serde_json::json!({
             "pay": revoke_pay,
             "sig": Base64UrlUnpadded::encode_string(&sig),
-            "keys": [{"alg": golden.alg, "pub": Base64UrlUnpadded::encode_string(&golden.pub_key),
+            "keys": [{"alg": golden.kp.alg, "pub": Base64UrlUnpadded::encode_string(&golden.kp.pubb),
                     "tmb": golden.key.tmb().to_b64()}],
             }),
             1_700_000_500,
@@ -1976,7 +1938,7 @@ async fn an_action_whose_signer_a_later_commit_removed_is_ignored() {
     let pool = test_fixtures::Pool::load_default();
     let genesis_commit = test_fixtures::bundle::genesis_bundle(
         &mut writer,
-        pool.get("golden").expect("golden"),
+        &Kp::of(&pool, "golden"),
         &[],
         1_700_000_050,
     )
@@ -1988,7 +1950,7 @@ async fn an_action_whose_signer_a_later_commit_removed_is_ignored() {
     let action = key_a.unrecorded_action(1_700_000_400, "accepted, then out of period");
     let delete = {
         let pay = serde_json::json!({
-            "alg": golden.alg, "id": key_a.key.tmb().to_b64(), "now": 1_700_000_300,
+            "alg": golden.kp.alg, "id": key_a.key.tmb().to_b64(), "now": 1_700_000_300,
             "tmb": golden.key.tmb().to_b64(), "typ": "cyphr.me/cyphr/key/delete",
         });
         let (bytes, sig, czd) = golden.sign(&pay);
@@ -1996,12 +1958,7 @@ async fn an_action_whose_signer_a_later_commit_removed_is_ignored() {
         scope
             .verify_and_apply(&bytes, &sig, czd, None)
             .expect("key/delete applies");
-        let signer = cyphr::signer::SoftwareSigner::new(
-            &golden.alg,
-            &golden.prv,
-            &golden.pub_key,
-            golden.key.tmb(),
-        );
+        let signer = golden.kp.signer();
         let commit = scope
             .finalize_with_software(&signer, 1_700_000_300, "cyphr.me")
             .await
@@ -2053,7 +2010,7 @@ async fn a_revoke_rejudges_no_held_action() {
     let pool = test_fixtures::Pool::load_default();
     let genesis_commit = test_fixtures::bundle::genesis_bundle(
         &mut writer,
-        pool.get("golden").expect("golden"),
+        &Kp::of(&pool, "golden"),
         &[],
         1_700_000_050,
     )
@@ -2074,7 +2031,7 @@ async fn a_revoke_rejudges_no_held_action() {
         .expect("admitted: no revoke is held yet");
 
     let revoke_pay = serde_json::json!({
-        "alg": golden.alg, "now": 1_700_000_500, "rvk": 1,
+        "alg": golden.kp.alg, "now": 1_700_000_500, "rvk": 1,
         "tmb": golden.key.tmb().to_b64(), "typ": "cyphr.me/cyphr/key/revoke",
     });
     let (_, sig, _) = golden.sign(&revoke_pay);
@@ -2083,7 +2040,7 @@ async fn a_revoke_rejudges_no_held_action() {
             &serde_json::json!({
                 "pay": revoke_pay,
                 "sig": Base64UrlUnpadded::encode_string(&sig),
-                "keys": [{"alg": golden.alg, "pub": Base64UrlUnpadded::encode_string(&golden.pub_key)}],
+                "keys": [{"alg": golden.kp.alg, "pub": Base64UrlUnpadded::encode_string(&golden.kp.pubb)}],
             }),
             1_700_000_500,
         )

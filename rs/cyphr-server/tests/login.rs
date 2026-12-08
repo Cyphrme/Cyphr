@@ -19,7 +19,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
-use test_fixtures::kit::{Kp, golden_key_json};
+use test_fixtures::kit::{Kp, b64, golden_key_json};
 use tower::ServiceExt;
 
 /// A push body: `principal_id` and `bundle` in the wire form (SPEC 4.6.2).
@@ -164,10 +164,10 @@ fn login_body(
     challenge: Option<&serde_json::Value>,
     now: i64,
 ) -> String {
-    let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_key = Kp::from_pool_key(signer).pubb;
-    let tmb = signer.compute_tmb().expect("signer tmb");
+    let signer = Kp::of(pool, signer_name);
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
+    let tmb = signer.tmb.clone();
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
@@ -184,7 +184,7 @@ fn login_body(
     }
 
     let pay_bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, &prv, &pub_key).expect("sign login");
+    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
     serde_json::to_string(&cyphr_server_login_request(
         coz::CozJson {
             pay: serde_json::to_value(&pay).unwrap(),
@@ -236,7 +236,7 @@ async fn bootstrap_active_labelled(
         .expect("genesis");
     let blobs = test_fixtures::bundle::genesis_bundle(
         &mut principal,
-        pool.get(genesis_name).expect("genesis key in pool"),
+        &Kp::of(pool, genesis_name),
         &[key(add_key)],
         1_700_000_000,
     )
@@ -303,8 +303,8 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
     signer_name: &str,
     rvk: i64,
 ) -> cyphr::replay::WireBundle {
-    let signer = pool.get(signer_name).expect("signer key in pool");
-    let signer_tmb_b64 = signer.compute_tmb_b64().expect("signer tmb");
+    let signer = Kp::of(pool, signer_name);
+    let signer_tmb_b64 = signer.tmb.to_b64();
 
     let pay_value = serde_json::json!({
         "alg": signer.alg,
@@ -315,9 +315,9 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
     });
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
-    let signer_prv = Kp::from_pool_key(signer).prv().to_vec();
-    let signer_pub = Kp::from_pool_key(signer).pubb;
-    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, &signer_prv, &signer_pub)
+    let signer_prv = signer.prv();
+    let signer_pub = &signer.pubb;
+    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, signer_prv, signer_pub)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
 
@@ -328,19 +328,9 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
 
     // The revoked key signs nothing after its revoke: `golden`, still active,
     // closes the commit.
-    let closer = pool.get("golden").expect("golden key in pool");
-    let closer_prv = Kp::from_pool_key(closer).prv().to_vec();
-    let closer_pub = Kp::from_pool_key(closer).pubb;
-    let closer_tmb = coz::Thumbprint::from_bytes(
-        Base64UrlUnpadded::decode_vec(&closer.compute_tmb_b64().expect("closer tmb"))
-            .expect("valid closer tmb base64"),
-    );
+    let closer = Kp::of(pool, "golden");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(&closer.alg, &closer_prv, &closer_pub, &closer_tmb),
-            rvk,
-            "cyphr.me",
-        )
+        .finalize_with_software(&closer.signer(), rvk, "cyphr.me")
         .await
         .expect("commit should finalize");
 
@@ -498,7 +488,7 @@ async fn save_note(
 #[tokio::test]
 async fn a_service_policy_grants_and_its_route_requires_a_permission() {
     let pool = test_fixtures::Pool::load_default();
-    let writer = pool.get("golden").unwrap().compute_tmb().unwrap();
+    let writer = Kp::of(&pool, "golden").tmb;
     let state = Arc::new(login_app_state().with_login_policy(Arc::new(NotesPolicy { writer })));
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
@@ -980,7 +970,7 @@ async fn create_key_push(
     now: i64,
     id: &cyphr::PrincipalGenesis,
 ) -> String {
-    let signer = pool.get(signer_name).expect("signer in pool");
+    let signer = Kp::of(pool, signer_name);
     let new = pool
         .get(new_key)
         .expect("new key in pool")
@@ -990,29 +980,20 @@ async fn create_key_push(
         "alg": signer.alg,
         "id": new.tmb().to_b64(),
         "now": now,
-        "tmb": signer.compute_tmb_b64().expect("signer tmb"),
+        "tmb": signer.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/create",
     }))
     .expect("pay");
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_key = Kp::from_pool_key(signer).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &prv, &pub_key).expect("sign");
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, prv, pub_key).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = principal.begin_commit();
     scope
         .verify_and_apply(&pay, &sig, czd, Some(new))
         .expect("key/create applies");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(
-                &signer.alg,
-                &prv,
-                &pub_key,
-                &signer.compute_tmb().expect("signer tmb"),
-            ),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
     let bundle = test_fixtures::bundle::last_commit_bundle(principal).expect("bundle");
@@ -1031,13 +1012,13 @@ async fn login_rejects_errored_principal() {
     let app = build_router(state.clone());
     let (golden, eve) = ("golden", "eve_ed25519");
 
-    let key = |name: &str| pool.get(name).expect("key in pool").key().expect("key");
+    let key = |name: &str| Kp::of(&pool, name).key();
     let mut shared = cyphr::Principal::implicit(key(golden))
         .await
         .expect("genesis");
     let genesis = test_fixtures::bundle::genesis_bundle(
         &mut shared,
-        pool.get(golden).expect("golden"),
+        &Kp::of(&pool, golden),
         &[key(eve)],
         1_700_000_000,
     )
@@ -1243,14 +1224,14 @@ fn login_body_typ(
     challenge: Option<&serde_json::Value>,
     now: i64,
 ) -> String {
-    let signer = pool.get(signer_name).expect("signer in pool");
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_key = Kp::from_pool_key(signer).pubb;
+    let signer = Kp::of(pool, signer_name);
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
     pay.now = Some(now);
-    pay.tmb = Some(signer.compute_tmb().expect("signer tmb"));
+    pay.tmb = Some(signer.tmb.clone());
     pay.typ = Some(typ.to_string());
     pay.extra
         .insert("pg".to_string(), serde_json::Value::String(pr.into()));
@@ -1259,7 +1240,7 @@ fn login_body_typ(
             .insert("challenge".to_string(), c["pay"]["nonce"].clone());
     }
     let pay_bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, &prv, &pub_key).expect("sign");
+    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign");
     serde_json::to_string(&cyphr_server_login_request(
         coz::CozJson {
             pay: serde_json::to_value(&pay).unwrap(),
@@ -1426,7 +1407,7 @@ async fn login_role_is_not_interchangeable_with_other_statements() {
 
     // A login presented as a naked revoke (with the key disclosed so only
     // the typ can stop it).
-    let golden = pool.get("golden").unwrap();
+    let golden = Kp::of(&pool, "golden");
     let mut login: serde_json::Value = serde_json::from_str(&login_body_typ(
         &pool,
         "golden",
@@ -1439,7 +1420,7 @@ async fn login_role_is_not_interchangeable_with_other_statements() {
     login["pay"]["rvk"] = serde_json::json!(now_secs());
     login.as_object_mut().unwrap().insert(
         "key".to_string(),
-        serde_json::json!({ "alg": golden.alg, "pub": golden.pub_key }),
+        serde_json::json!({ "alg": golden.alg, "pub": b64(&golden.pubb) }),
     );
     let (status, json) = post_json(build_router(state.clone()), "/revoke", login.to_string()).await;
     assert!(

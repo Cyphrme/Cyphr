@@ -54,17 +54,17 @@ const T: i64 = 1_700_500_000;
 /// `golden` signs `fields` plus its own `alg` and `tmb`: (pay, sig, czd).
 fn golden_signs(fields: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
+    let g = Kp::of(&pool, "golden");
     let mut fields = fields;
     fields["alg"] = g.alg.clone().into();
-    fields["tmb"] = g.compute_tmb_b64().expect("tmb").into();
+    fields["tmb"] = g.tmb.to_b64().into();
     if let Some(obj) = fields.as_object_mut() {
         obj.sort_keys();
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
-    let prv = Kp::from_pool_key(g).prv().to_vec();
-    let pubb = Kp::from_pool_key(g).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
+    let prv = g.prv();
+    let pubb = &g.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     (pay, sig, czd)
 }
@@ -79,14 +79,14 @@ async fn commit(
     now: i64,
 ) -> WireBundle {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
+    let g = Kp::of(&pool, "golden");
     let (pay, sig, czd) = golden_signs(serde_json::json!({"id": id, "now": now, "typ": typ}));
     let mut scope = p.begin_commit();
     scope
         .verify_and_apply(&pay, &sig, czd, key)
         .expect("applies");
     scope
-        .finalize_with_software(&g.software_signer().expect("signer"), now, "cyphr.me")
+        .finalize_with_software(&g.signer(), now, "cyphr.me")
         .await
         .expect("finalizes");
     WireBundle::of_commit(p.commits().last().expect("a commit"))
@@ -193,11 +193,9 @@ async fn serve(state: &Arc<AppState>) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn one_round_takes_a_peers_resolution() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let mut shared = cyphr::Principal::implicit(g.key().expect("golden"))
-        .await
-        .expect("implicit");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut shared, g, &[], T)
+    let g = Kp::of(&pool, "golden");
+    let mut shared = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut shared, &g, &[], T)
         .await
         .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");
@@ -311,15 +309,12 @@ async fn dead_key_fixture_at(
     cyphr::Principal,
 ) {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let eve = pool.get("eve_ed25519").expect("eve");
-    let mut shared = cyphr::Principal::implicit(g.key().expect("golden"))
+    let g = Kp::of(&pool, "golden");
+    let eve = Kp::of(&pool, "eve_ed25519");
+    let mut shared = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut shared, &g, &[eve.key()], t0)
         .await
-        .expect("implicit");
-    let genesis =
-        test_fixtures::bundle::genesis_bundle(&mut shared, g, &[eve.key().expect("eve")], t0)
-            .await
-            .expect("genesis");
+        .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");
     let mut owner = shared.fork().await.expect("fork");
     let x = crate::common::key_commit_by(&mut owner, "golden", "key_a", t0 + 1).await;
@@ -485,12 +480,10 @@ async fn a_lagging_peer_catches_up_through_pre_revoke_commits() {
 async fn honest_rotation_syncs_after_a_later_revoke() {
     let (genesis, id, ..) = dead_key_fixture().await;
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let eve = pool.get("eve_ed25519").expect("eve");
-    let mut p = cyphr::Principal::implicit(g.key().expect("golden"))
-        .await
-        .expect("implicit");
-    let again = test_fixtures::bundle::genesis_bundle(&mut p, g, &[eve.key().expect("eve")], T)
+    let g = Kp::of(&pool, "golden");
+    let eve = Kp::of(&pool, "eve_ed25519");
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let again = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[eve.key()], T)
         .await
         .expect("genesis");
     assert_eq!(again, genesis, "one genesis");

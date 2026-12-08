@@ -26,26 +26,20 @@ fn pool() -> test_fixtures::Pool {
 
 /// One commit of `author` in which `golden` creates (or deletes) `name`,
 /// as the bundle a replay takes.
-async fn commit(
-    author: &mut Principal,
-    golden: &test_fixtures::PoolKey,
-    typ: &str,
-    name: &test_fixtures::PoolKey,
-    now: i64,
-) -> Bundle {
+async fn commit(author: &mut Principal, golden: &Kp, typ: &str, name: &Kp, now: i64) -> Bundle {
     let mut pay = serde_json::json!({
-        "alg": golden.alg, "id": name.compute_tmb_b64().expect("tmb"), "now": now,
-        "tmb": golden.compute_tmb_b64().expect("tmb"),
+        "alg": golden.alg, "id": name.tmb.to_b64(), "now": now,
+        "tmb": golden.tmb.to_b64(),
         "typ": format!("{AUTHORITY}/cyphr/key/{typ}"),
     });
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Kp::from_pool_key(golden).prv().to_vec();
-    let pubk = Kp::from_pool_key(golden).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &golden.alg, &prv, &pubk).expect("sign");
+    let prv = golden.prv();
+    let pubk = &golden.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &golden.alg, prv, pubk).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     let introduced: Vec<Key> = if typ == "create" {
-        vec![name.key().expect("key")]
+        vec![name.key()]
     } else {
         Vec::new()
     };
@@ -54,11 +48,7 @@ async fn commit(
         .verify_and_apply(&pay, &sig, czd, introduced.first().cloned())
         .expect("applies");
     let commit = scope
-        .finalize_with_software(
-            &golden.software_signer().expect("signer"),
-            now + 1,
-            AUTHORITY,
-        )
+        .finalize_with_software(&golden.signer(), now + 1, AUTHORITY)
         .await
         .expect("finalizes");
     let txs: Vec<Vec<StoredCoz>> = commit
@@ -75,31 +65,24 @@ async fn commit(
 }
 
 async fn genesis(pool: &test_fixtures::Pool) -> Principal {
-    let golden = pool.get("golden").expect("golden");
-    let mut p = Principal::implicit(golden.key().expect("key"))
+    let golden = Kp::of(pool, "golden");
+    let mut p = Principal::implicit(golden.key()).await.expect("open");
+    let key_a = Kp::of(pool, "key_a").key();
+    p.commit_genesis(&golden.signer(), &[key_a], T, AUTHORITY)
         .await
-        .expect("open");
-    let key_a = pool.get("key_a").expect("key_a").key().expect("key");
-    p.commit_genesis(
-        &golden.software_signer().expect("signer"),
-        &[key_a],
-        T,
-        AUTHORITY,
-    )
-    .await
-    .expect("genesis commit");
+        .expect("genesis commit");
     p
 }
 
 #[tokio::test]
 async fn a_detached_principal_derives_the_roots_of_the_original_at_every_prefix() {
     let pool = pool();
-    let golden = pool.get("golden").expect("golden");
+    let golden = Kp::of(&pool, "golden");
     let mut author = genesis(&pool).await;
     let mut bundles = Vec::new();
     for (name, at) in [("alice", 10), ("bob", 20), ("carol", 30)] {
-        let named = pool.get(name).expect("pool key");
-        bundles.push(commit(&mut author, golden, "create", named, T + at).await);
+        let named = Kp::of(&pool, name);
+        bundles.push(commit(&mut author, &golden, "create", &named, T + at).await);
     }
 
     let mut whole = genesis(&pool).await;

@@ -49,8 +49,8 @@ async fn refusals(
     let replayed = StoredCoz::from_wire(&defective);
     let (status, reply) = post_json(app, "/push", body.to_string()).await;
 
-    let golden = pool.get("golden").expect("golden key");
-    let genesis = Kp::from_pool_key(golden).key();
+    let golden = Kp::of(&pool, "golden");
+    let genesis = golden.key();
     // The whole commit, closed, so the one defect is the coz's.
     let txs = body["txs"]
         .as_array()

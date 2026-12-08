@@ -100,11 +100,7 @@ impl<'a> Chain<'a> {
             .verify_and_apply(&pay, &sig, czd, Some(introduce.key().with_first_seen(now)))
             .expect("key/create applies");
         scope
-            .finalize_with_software(
-                &cyphr::signer::SoftwareSigner::new(g.alg.as_str(), &g.prv, &g.pubb, &g.tmb),
-                now,
-                "cyphr.me",
-            )
+            .finalize_with_software(&g.signer(), now, "cyphr.me")
             .await
             .expect("commit finalizes");
 
@@ -160,11 +156,7 @@ impl Chain<'_> {
             .verify_and_apply(&pay, &sig, czd, None)
             .expect("self-revoke applies");
         scope
-            .finalize_with_software(
-                &cyphr::signer::SoftwareSigner::new(g.alg.as_str(), &g.prv, &g.pubb, &g.tmb),
-                now,
-                "cyphr.me",
-            )
+            .finalize_with_software(&g.signer(), now, "cyphr.me")
             .await
             .expect("commit finalizes");
         self.principal

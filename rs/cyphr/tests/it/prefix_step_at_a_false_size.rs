@@ -7,30 +7,29 @@
 //! so the refusal is the path's, not a shape refusal.
 use cyphr::eml::Hasher as _;
 use cyphr::proof::{Anchor, Cause, Certificate, Claim, ProofError, Root, verify};
-use cyphr::signer::SoftwareSigner;
-use cyphr::{HashAlg, Key, MaltHasher, Principal};
+use cyphr::{HashAlg, MaltHasher, Principal};
 use serde_json::{Value, json};
-use test_fixtures::kit::b64;
+use test_fixtures::kit::{Kp, b64};
 
 const T: i64 = 1_700_000_000;
 #[tokio::test]
 async fn a_genuine_commit_at_a_false_size_by_a_prefix_step_is_refused() {
-    let k = coz::Alg::ES256.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).unwrap();
-    let key = Key::new(k.alg.name().to_string(), tmb.clone(), k.pub_bytes.clone()).unwrap();
-    let s = SoftwareSigner::new(k.alg.name(), &k.prv_bytes, &k.pub_bytes, &tmb);
+    let k = Kp::generate_alg(coz::Alg::ES256);
+    let tmb = k.tmb.clone();
+    let key = k.key();
+    let s = k.signer();
     let mut p = Principal::implicit(key).await.unwrap();
     p.commit_genesis(&s, &[], T, "cyphr.me").await.unwrap();
     for i in 1..4i64 {
-        let n = coz::Alg::ES256.generate_keypair();
-        let ntmb = n.alg.compute_thumbprint(&n.pub_bytes).unwrap();
-        let nkey = Key::new(n.alg.name().to_string(), ntmb.clone(), n.pub_bytes.clone()).unwrap();
-        let mut pay = json!({"alg": k.alg.name(), "id": b64(ntmb.as_bytes()), "now": T + 10 * i,
+        let n = Kp::generate_alg(coz::Alg::ES256);
+        let ntmb = n.tmb.clone();
+        let nkey = n.key();
+        let mut pay = json!({"alg": k.alg.as_str(), "id": b64(ntmb.as_bytes()), "now": T + 10 * i,
             "tmb": b64(tmb.as_bytes()), "typ": "cyphr.me/cyphr/key/create"});
         pay.as_object_mut().unwrap().sort_keys();
         let v = serde_json::to_vec(&pay).unwrap();
-        let (sig, cad) = coz::sign_json(&v, k.alg.name(), &k.prv_bytes, &k.pub_bytes).unwrap();
-        let czd = coz::czd_for_alg(&cad, &sig, k.alg.name()).unwrap();
+        let (sig, cad) = coz::sign_json(&v, k.alg.as_str(), &k.prv, &k.pubb).unwrap();
+        let czd = coz::czd_for_alg(&cad, &sig, k.alg.as_str()).unwrap();
         let mut scope = p.begin_commit();
         scope.verify_and_apply(&v, &sig, czd, Some(nkey)).unwrap();
         scope

@@ -14,7 +14,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::{HashAlg, PrincipalGenesis};
 use cyphr_server::build_router;
 use cyphr_storage::{Genesis, load_principal_from_commits};
-use test_fixtures::kit::Kp;
+use test_fixtures::kit::{Kp, b64};
 
 use crate::common::{
     attestor_server, build_genesis_push_body, get_json, golden_principal_id, keyless_server,
@@ -146,10 +146,10 @@ async fn push_refuses_substituted_key_sidecar() {
     let app = build_router(state);
     let pool = test_fixtures::Pool::load_default();
     let id = derived_id(&pool).await;
-    let attacker_pub = pool.get("key_b").expect("key_b in pool").pub_key.clone();
+    let attacker_pub = &b64(&Kp::of(&pool, "key_b").pubb);
 
     let honest = build_genesis_push_body(&pool, &id, NOW).await;
-    let forged = substitute_sidecar_pub(&honest, &attacker_pub);
+    let forged = substitute_sidecar_pub(&honest, attacker_pub);
     assert_ne!(honest, forged, "premise: the body was altered");
 
     let (status, body) = post_json(app.clone(), "/push", forged).await;
@@ -174,48 +174,34 @@ async fn push_refuses_substituted_key_sidecar() {
 /// Honest history: the genesis commit of `golden` (SPEC 5.1), then golden
 /// `key/create` key_a.
 async fn honest_history(pool: &test_fixtures::Pool) -> cyphr::Principal {
-    let golden = pool.get("golden").expect("golden");
-    let key_a = pool.get("key_a").expect("key_a");
-    let dom = |pk: &test_fixtures::PoolKey| Kp::from_pool_key(pk).key();
+    let golden = Kp::of(pool, "golden");
+    let key_a = Kp::of(pool, "key_a");
+    let dom = |pk: &Kp| pk.key();
     let _b64d = |s: &str| Base64UrlUnpadded::decode_vec(s).expect("b64");
-    let mut p = cyphr::Principal::implicit(dom(golden))
+    let mut p = cyphr::Principal::implicit(dom(&golden))
         .await
         .expect("genesis");
-    p.commit_genesis(
-        &golden.software_signer().expect("golden signer"),
-        &[],
-        NOW,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
-    let g_prv = Kp::from_pool_key(golden).prv().to_vec();
-    let g_pub = Kp::from_pool_key(golden).pubb;
+    p.commit_genesis(&golden.signer(), &[], NOW, "cyphr.me")
+        .await
+        .expect("genesis commit");
+    let g_prv = golden.prv();
+    let g_pub = &golden.pubb;
     let pay = serde_json::json!({
         "alg": golden.alg,
-        "id": key_a.compute_tmb_b64().expect("tmb"),
+        "id": key_a.tmb.to_b64(),
         "now": NOW,
-        "tmb": golden.compute_tmb_b64().expect("tmb"),
+        "tmb": golden.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/create",
     });
     let pay_vec = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay_vec, &golden.alg, &g_prv, &g_pub).expect("sign");
+    let (sig, cad) = coz::sign_json(&pay_vec, &golden.alg, g_prv, g_pub).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay_vec, &sig, czd, Some(dom(key_a)))
+        .verify_and_apply(&pay_vec, &sig, czd, Some(dom(&key_a)))
         .expect("honest key/create");
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(
-                &golden.alg,
-                &g_prv,
-                &g_pub,
-                &golden.compute_tmb().expect("tmb"),
-            ),
-            NOW + 1,
-            "cyphr.me",
-        )
+        .finalize_with_software(&golden.signer(), NOW + 1, "cyphr.me")
         .await
         .expect("finalize");
 
@@ -227,24 +213,24 @@ async fn honest_history(pool: &test_fixtures::Pool) -> cyphr::Principal {
 #[tokio::test]
 async fn replay_refuses_substituted_key_sidecar() {
     let pool = test_fixtures::Pool::load_default();
-    let golden = pool.get("golden").expect("golden");
-    let key_a = pool.get("key_a").expect("key_a");
-    let attacker_pub = pool.get("key_b").expect("key_b").pub_key.clone();
+    let golden = Kp::of(&pool, "golden");
+    let key_a = Kp::of(&pool, "key_a");
+    let attacker_pub = &b64(&Kp::of(&pool, "key_b").pubb);
 
-    let dom = |pk: &test_fixtures::PoolKey| Kp::from_pool_key(pk).key();
+    let dom = |pk: &Kp| pk.key();
 
     let p = honest_history(&pool).await;
     let honest = cyphr_storage::export_commits(&p).expect("export");
-    load_principal_from_commits(Genesis::Implicit(dom(golden)), &honest)
+    load_principal_from_commits(Genesis::Implicit(dom(&golden)), &honest)
         .await
         .expect("control: honest history replays");
 
     // Commit 0 is the genesis commit; commit 1 is the key_a `key/create`.
     let mut forged = honest.clone();
-    assert_eq!(forged[1].keys[0].tmb, key_a.compute_tmb_b64().expect("tmb"));
-    forged[1].keys[0].pub_key = attacker_pub;
+    assert_eq!(forged[1].keys[0].tmb, key_a.tmb.to_b64());
+    forged[1].keys[0].pub_key = attacker_pub.clone();
     assert!(
-        load_principal_from_commits(Genesis::Implicit(dom(golden)), &forged)
+        load_principal_from_commits(Genesis::Implicit(dom(&golden)), &forged)
             .await
             .is_err(),
         "replay accepted a stored key whose pub does not hash to its tmb"

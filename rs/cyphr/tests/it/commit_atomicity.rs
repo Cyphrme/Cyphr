@@ -169,26 +169,22 @@ fn pool() -> test_fixtures::Pool {
 }
 
 /// Sign `pay` (sorted, the form the signature covers) with pool key `k`.
-fn sign(k: &test_fixtures::PoolKey, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
+fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     pay.as_object_mut().expect("pay is an object").sort_keys();
     let bytes = serde_json::to_vec(&pay).expect("pay serializes");
-    let prv = Kp::from_pool_key(k).prv().to_vec();
-    let pubk = Kp::from_pool_key(k).pubb;
-    let (sig, cad) = coz::sign_json(&bytes, &k.alg, &prv, &pubk).expect("sign");
+    let prv = k.prv();
+    let pubk = &k.pubb;
+    let (sig, cad) = coz::sign_json(&bytes, &k.alg, prv, pubk).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (bytes, sig, czd)
 }
 
-fn key_create(
-    by: &test_fixtures::PoolKey,
-    new: &test_fixtures::PoolKey,
-    now: i64,
-) -> serde_json::Value {
+fn key_create(by: &Kp, new: &Kp, now: i64) -> serde_json::Value {
     serde_json::json!({
         "alg": by.alg,
-        "id": new.compute_tmb_b64().expect("tmb"),
+        "id": new.tmb.to_b64(),
         "now": now,
-        "tmb": by.compute_tmb_b64().expect("tmb"),
+        "tmb": by.tmb.to_b64(),
         "typ": format!("{AUTHORITY}/cyphr/key/create"),
     })
 }
@@ -199,23 +195,13 @@ async fn genesis(
     pool: &test_fixtures::Pool,
     others: &[&str],
 ) -> (Principal<Recording>, Arc<Probe>) {
-    let golden = pool.get("golden").expect("golden");
+    let golden = Kp::of(pool, "golden");
     let (storage, probe) = recording();
-    let mut p = Principal::open(golden.key().expect("key"), storage)
+    let mut p = Principal::open(golden.key(), storage).await.expect("open");
+    let others: Vec<Key> = others.iter().map(|n| Kp::of(pool, n).key()).collect();
+    p.commit_genesis(&golden.signer(), &others, T, AUTHORITY)
         .await
-        .expect("open");
-    let others: Vec<Key> = others
-        .iter()
-        .map(|n| pool.get(n).expect("pool key").key().expect("key"))
-        .collect();
-    p.commit_genesis(
-        &golden.software_signer().expect("signer"),
-        &others,
-        T,
-        AUTHORITY,
-    )
-    .await
-    .expect("genesis commits");
+        .expect("genesis commits");
     (p, probe)
 }
 
@@ -246,32 +232,25 @@ fn observed(p: &Principal<Recording>) -> (String, usize, u64) {
 #[tokio::test]
 async fn refused_bundle_writes_nothing() {
     let pool = pool();
-    let golden = pool.get("golden").expect("golden");
-    let key_a = pool.get("key_a").expect("key_a");
-    let key_b = pool.get("key_b").expect("key_b");
+    let golden = Kp::of(&pool, "golden");
+    let key_a = Kp::of(&pool, "key_a");
+    let key_b = Kp::of(&pool, "key_b");
     let (mut p, probe) = genesis(&pool, &[]).await;
 
     // The commit's cozies, signed on a copy so the principal itself is
     // reached only by the replay under test.
-    let mut author = Principal::implicit(golden.key().expect("key"))
-        .await
-        .expect("author");
+    let mut author = Principal::implicit(golden.key()).await.expect("author");
     author
-        .commit_genesis(
-            &golden.software_signer().expect("signer"),
-            &[],
-            T,
-            AUTHORITY,
-        )
+        .commit_genesis(&golden.signer(), &[], T, AUTHORITY)
         .await
         .expect("author genesis");
-    let (pay, sig, czd) = sign(golden, key_create(golden, key_a, T + 1));
+    let (pay, sig, czd) = sign(&golden, key_create(&golden, &key_a, T + 1));
     let mut scope = author.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_a.key().expect("key")))
+        .verify_and_apply(&pay, &sig, czd, Some(key_a.key()))
         .expect("key/create applies");
     let commit = scope
-        .finalize_with_software(&golden.software_signer().expect("signer"), T + 2, AUTHORITY)
+        .finalize_with_software(&golden.signer(), T + 2, AUTHORITY)
         .await
         .expect("commit finalizes");
     let stored = |vc: &cyphr::parsed_coz::VerifiedCoz| {
@@ -281,7 +260,7 @@ async fn refused_bundle_writes_nothing() {
         .transactions()
         .map(|tx| tx.0.iter().map(stored).collect())
         .collect();
-    let keys = vec![key_a.key().expect("key")];
+    let keys = vec![key_a.key()];
     // Control: the commit alone replays on a fresh principal.
     let (mut control, _) = genesis(&pool, &[]).await;
     let whole = Bundle::new(Vec::new(), txs.clone(), keys.clone()).expect("bundle");
@@ -289,7 +268,7 @@ async fn refused_bundle_writes_nothing() {
         .await
         .expect("control: the commit replays");
 
-    let (bpay, mut bsig, _) = sign(golden, key_create(golden, key_b, T + 1));
+    let (bpay, mut bsig, _) = sign(&golden, key_create(&golden, &key_b, T + 1));
     bsig[0] ^= 0x01;
     let closing = txs.pop().expect("commit/create");
     txs.push(vec![StoredCoz::new(&bpay, bsig).expect("stored coz")]);
@@ -320,17 +299,17 @@ async fn refused_bundle_writes_nothing() {
 #[tokio::test]
 async fn guard_bad_commit_signature_writes_nothing() {
     let pool = pool();
-    let golden = pool.get("golden").expect("golden");
-    let key_a = pool.get("key_a").expect("key_a");
+    let golden = Kp::of(&pool, "golden");
+    let key_a = Kp::of(&pool, "key_a");
     let (mut p, probe) = genesis(&pool, &[]).await;
     let before = observed(&p);
     let writes = probe.writes();
 
-    let signer = golden.software_signer().expect("signer");
-    let (pay, sig, czd) = sign(golden, key_create(golden, key_a, T + 1));
+    let signer = golden.signer();
+    let (pay, sig, czd) = sign(&golden, key_create(&golden, &key_a, T + 1));
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_a.key().expect("key")))
+        .verify_and_apply(&pay, &sig, czd, Some(key_a.key()))
         .expect("key/create applies");
     let prepared = scope
         .prepare_commit(&signer, T + 2, AUTHORITY)
@@ -367,23 +346,16 @@ async fn guard_bad_commit_signature_writes_nothing() {
 #[tokio::test]
 async fn apply_fails_leaves_no_algorithm_or_leaf() {
     let pool = pool();
-    let golden = pool.get("golden").expect("golden");
+    let golden = Kp::of(&pool, "golden");
     let (storage, probe) = recording();
-    let mut p = Principal::open(golden.key().expect("key"), storage)
-        .await
-        .expect("open");
+    let mut p = Principal::open(golden.key(), storage).await.expect("open");
     probe.fail_appends.store(true, Ordering::SeqCst);
     // Opening wrote the genesis key's trees; the commit is what must write
     // nothing more.
     let opened = probe.writes();
 
     let r = p
-        .commit_genesis(
-            &golden.software_signer().expect("signer"),
-            &[],
-            T,
-            AUTHORITY,
-        )
+        .commit_genesis(&golden.signer(), &[], T, AUTHORITY)
         .await
         .map(|_| ());
     assert!(matches!(r, Err(Error::Storage(_))), "got {r:?}");
@@ -419,9 +391,9 @@ async fn apply_fails_leaves_no_algorithm_or_leaf() {
 async fn cancel_at_every_await_point_leaves_nothing() {
     const PEND: usize = 3;
     let pool = pool();
-    let golden = pool.get("golden").expect("golden");
-    let key_a = pool.get("key_a").expect("key_a");
-    let signer = golden.software_signer().expect("signer");
+    let golden = Kp::of(&pool, "golden");
+    let key_a = Kp::of(&pool, "key_a");
+    let signer = golden.signer();
 
     let mut completed_at = None;
     for polls in 0..=PEND + 2 {
@@ -429,12 +401,12 @@ async fn cancel_at_every_await_point_leaves_nothing() {
         probe.pend.store(PEND, Ordering::SeqCst);
         let before = observed(&p);
         let writes = probe.writes();
-        let (pay, sig, czd) = sign(golden, key_create(golden, key_a, T + 1));
+        let (pay, sig, czd) = sign(&golden, key_create(&golden, &key_a, T + 1));
 
         let done = {
             let mut scope = p.begin_commit();
             scope
-                .verify_and_apply(&pay, &sig, czd, Some(key_a.key().expect("key")))
+                .verify_and_apply(&pay, &sig, czd, Some(key_a.key()))
                 .expect("key/create applies");
             let mut fut = std::pin::pin!(scope.finalize_with_software(&signer, T + 2, AUTHORITY));
             let mut cx = Context::from_waker(std::task::Waker::noop());
@@ -492,23 +464,20 @@ async fn cancel_at_every_await_point_leaves_nothing() {
 async fn a_dropped_commit_leaves_no_staging_behind() {
     use cyphr::verify_key_inclusion;
     let pool = pool();
-    let golden = pool.get("golden").expect("golden");
-    let (key_a, key_b) = (
-        pool.get("key_a").expect("key_a"),
-        pool.get("key_b").expect("key_b"),
-    );
-    let signer = golden.software_signer().expect("signer");
+    let golden = Kp::of(&pool, "golden");
+    let (key_a, key_b) = (&Kp::of(&pool, "key_a"), &Kp::of(&pool, "key_b"));
+    let signer = golden.signer();
 
     for polls in 0..=12 {
         let (mut p, probe) = genesis(&pool, &[]).await;
         probe.pend_reads.store(2, Ordering::SeqCst);
         probe.pend.store(2, Ordering::SeqCst);
-        let (pay, sig, czd) = sign(golden, key_create(golden, key_a, T + 1));
+        let (pay, sig, czd) = sign(&golden, key_create(&golden, key_a, T + 1));
         let mut done = false;
         {
             let mut scope = p.begin_commit();
             scope
-                .verify_and_apply(&pay, &sig, czd, Some(key_a.key().expect("key")))
+                .verify_and_apply(&pay, &sig, czd, Some(key_a.key()))
                 .expect("key/create applies");
             let mut fut = std::pin::pin!(scope.finalize_with_software(&signer, T + 2, AUTHORITY));
             let mut cx = Context::from_waker(std::task::Waker::noop());
@@ -522,10 +491,10 @@ async fn a_dropped_commit_leaves_no_staging_behind() {
         probe.pend_reads.store(0, Ordering::SeqCst);
         probe.pend.store(0, Ordering::SeqCst);
 
-        let (pay, sig, czd) = sign(golden, key_create(golden, key_b, T + 10));
+        let (pay, sig, czd) = sign(&golden, key_create(&golden, key_b, T + 10));
         let mut scope = p.begin_commit();
         scope
-            .verify_and_apply(&pay, &sig, czd, Some(key_b.key().expect("key")))
+            .verify_and_apply(&pay, &sig, czd, Some(key_b.key()))
             .expect("key/create applies");
         scope
             .finalize_with_software(&signer, T + 11, AUTHORITY)
@@ -535,7 +504,7 @@ async fn a_dropped_commit_leaves_no_staging_behind() {
         let pr = p.pr().clone();
         if !done {
             for alg in pr.0.algorithms() {
-                let opened = p.key_opening(key_a.key().expect("key").tmb(), alg).await;
+                let opened = p.key_opening(key_a.key().tmb(), alg).await;
                 assert!(
                     matches!(opened, Err(cyphr::Error::UnknownKey)),
                     "dropped after {polls} polls: a key of the dropped commit is in the stored \
@@ -543,8 +512,8 @@ async fn a_dropped_commit_leaves_no_staging_behind() {
                 );
             }
         }
-        for k in [golden, key_b] {
-            let key = k.key().expect("key");
+        for k in [&golden, key_b] {
+            let key = k.key();
             for alg in pr.0.algorithms() {
                 let opening = p.key_opening(key.tmb(), alg).await.expect("opening");
                 assert_eq!(

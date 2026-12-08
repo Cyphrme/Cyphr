@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use serde_json::Value;
 use test_fixtures::Pool;
+use test_fixtures::kit::Kp;
 
 fn tests_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -134,10 +135,7 @@ fn every_vector_is_closed_by_its_named_finalizer_and_states_its_refusal() {
 /// The Key Root a vector expects, over the pool keys `names`, as the
 /// protocol builds it from thumbprints.
 fn expected_kr(pool: &Pool, names: &[&str]) -> String {
-    let keys: Vec<cyphr::Key> = names
-        .iter()
-        .map(|n| pool.get(n).expect("pool key").key().expect("key"))
-        .collect();
+    let keys: Vec<cyphr::Key> = names.iter().map(|n| Kp::of(pool, n).key()).collect();
     let alg = keys[0].hash_alg();
     // SPEC 3.7: sort, promote a lone digest, otherwise hash the concatenation.
     let mut leaves: Vec<Vec<u8>> = keys.iter().map(|k| k.tmb().as_bytes().to_vec()).collect();

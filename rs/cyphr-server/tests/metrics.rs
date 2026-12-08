@@ -22,6 +22,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use cyphr_server::build_app_router;
 use http_body_util::BodyExt;
+use test_fixtures::kit::{Kp, b64};
 use tower::ServiceExt;
 
 mod common;
@@ -189,7 +190,7 @@ async fn metrics_carry_no_identifier_and_bounded_labels() {
     let app = build_app_router(state).expect("router");
     let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
-    let golden = pool.get("golden").expect("golden key");
+    let golden = Kp::of(&pool, "golden");
     let marker = "LEAKMARKER-8f3a1c";
 
     assert_eq!(
@@ -224,7 +225,7 @@ async fn metrics_carry_no_identifier_and_bounded_labels() {
     let id_text = id.to_string();
     // The digest part is a substring of every spelling of the id.
     let id_digest = id_text.split_once(':').expect("labelled id").1;
-    for secret in [id_digest, golden.pub_key.as_str(), marker] {
+    for secret in [id_digest, b64(&golden.pubb).as_str(), marker] {
         assert!(
             !text.contains(secret),
             "exposition leaks {secret:?}:\n{text}"

@@ -14,17 +14,6 @@ use test_fixtures::kit::Kp;
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
 
-fn kp(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
 /// One commit by `by`: `typ` (`create`/`delete`) of `id`.
 async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
     let b64 = |t: &coz::Thumbprint| Base64UrlUnpadded::encode_string(t.as_bytes());
@@ -100,9 +89,12 @@ enum Copy {
 }
 
 async fn first_disagreement(with_data: bool, copy: Copy) -> Option<(usize, String, String)> {
-    let owner = kp(coz::Alg::Ed25519);
-    let (first, again) = (kp(coz::Alg::ES256), kp(coz::Alg::ES256));
-    let spare = kp(coz::Alg::Ed25519);
+    let owner = Kp::generate_alg(coz::Alg::Ed25519);
+    let (first, again) = (
+        Kp::generate_alg(coz::Alg::ES256),
+        Kp::generate_alg(coz::Alg::ES256),
+    );
+    let spare = Kp::generate_alg(coz::Alg::Ed25519);
     let mut built = genesis(&owner).await;
     commit_key(&mut built, &owner, "create", &first, T + 10).await;
     commit_key(&mut built, &owner, "delete", &first, T + 20).await;

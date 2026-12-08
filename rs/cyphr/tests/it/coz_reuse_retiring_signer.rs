@@ -4,7 +4,6 @@
 //! depend on the signer still being active, or a re-push of a held
 //! signer-retiring commit is refused as `UnknownKey` instead.
 
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Error, Principal};
 use test_fixtures::kit::Kp;
 
@@ -21,18 +20,18 @@ struct Signed {
 }
 
 /// `signer` signs `typ` over `target`.
-fn sign(signer: &test_fixtures::PoolKey, typ: &str, target: &test_fixtures::PoolKey) -> Signed {
+fn sign(signer: &Kp, typ: &str, target: &Kp) -> Signed {
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": signer.alg,
-        "id": target.compute_tmb_b64().expect("tmb"),
+        "id": target.tmb.to_b64(),
         "now": T,
-        "tmb": signer.compute_tmb_b64().expect("tmb"),
+        "tmb": signer.tmb.to_b64(),
         "typ": typ,
     }))
     .expect("pay");
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
-    let pubb = Kp::from_pool_key(signer).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &prv, &pubb).expect("sign");
+    let prv = signer.prv();
+    let pubb = &signer.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     Signed { pay, sig, czd }
 }
@@ -43,17 +42,15 @@ fn sign(signer: &test_fixtures::PoolKey, typ: &str, target: &test_fixtures::Pool
 #[tokio::test]
 async fn reinclusion_of_a_signer_retiring_coz_is_coz_reuse() {
     let pool = pool();
-    let golden = pool.get("golden").expect("golden");
-    let key_a = pool.get("key_a").expect("key_a");
-    let mut p = Principal::implicit(golden.key().expect("pool key"))
-        .await
-        .expect("genesis");
-    test_fixtures::bundle::genesis_bundle(&mut p, golden, &[], T)
+    let golden = Kp::of(&pool, "golden");
+    let key_a = Kp::of(&pool, "key_a");
+    let mut p = Principal::implicit(golden.key()).await.expect("genesis");
+    test_fixtures::bundle::genesis_bundle(&mut p, &golden, &[], T)
         .await
         .expect("genesis commit");
 
-    let replace = sign(golden, "cyphr.me/cyphr/key/replace", key_a);
-    let sidecar = key_a.key().expect("pool key").with_first_seen(T);
+    let replace = sign(&golden, "cyphr.me/cyphr/key/replace", &key_a);
+    let sidecar = key_a.key().with_first_seen(T);
     let mut scope = p.begin_commit();
     scope
         .verify_and_apply(
@@ -63,14 +60,8 @@ async fn reinclusion_of_a_signer_retiring_coz_is_coz_reuse() {
             Some(sidecar.clone()),
         )
         .expect("first inclusion");
-    let prv = Kp::from_pool_key(key_a).prv().to_vec();
-    let pubb = Kp::from_pool_key(key_a).pubb;
     scope
-        .finalize_with_software(
-            &SoftwareSigner::new(&key_a.alg, &prv, &pubb, &key_a.compute_tmb().expect("tmb")),
-            T,
-            "cyphr.me",
-        )
+        .finalize_with_software(&key_a.signer(), T, "cyphr.me")
         .await
         .expect("finalize");
     let (pr, count) = (p.pr().clone(), p.commits().count());
@@ -95,7 +86,7 @@ async fn reinclusion_of_a_signer_retiring_coz_is_coz_reuse() {
             &replace.pay,
             &replace.sig,
             replace.czd.clone(),
-            Some(key_a.key().expect("pool key").with_first_seen(T)),
+            Some(key_a.key().with_first_seen(T)),
         )
         .await
         .expect_err("re-inclusion must be refused");

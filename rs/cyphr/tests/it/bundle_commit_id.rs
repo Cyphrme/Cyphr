@@ -90,42 +90,31 @@ fn a_bundle_names_every_golden_commit() {
 #[tokio::test]
 async fn a_bundle_names_a_commit_in_each_algorithm_of_a_two_hash_principal() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let diana = pool.get("diana_es384").expect("diana");
-    let mut p = Principal::implicit(g.key().expect("key"))
+    let g = Kp::of(&pool, "golden");
+    let diana = Kp::of(&pool, "diana_es384");
+    let mut p = Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[diana.key()], 1_700_000_000)
         .await
-        .expect("implicit");
-    let genesis = test_fixtures::bundle::genesis_bundle(
-        &mut p,
-        g,
-        &[diana.key().expect("diana key")],
-        1_700_000_000,
-    )
-    .await
-    .expect("genesis");
+        .expect("genesis");
     let mut bundles = vec![genesis];
-    let key_a = pool.get("key_a").expect("key_a").key().expect("key");
+    let key_a = Kp::of(&pool, "key_a").key();
     let pay = serde_json::json!({
         "alg": g.alg, "id": key_a.tmb().to_b64(), "now": 1_700_000_100_i64,
-        "tmb": g.compute_tmb_b64().expect("tmb"), "typ": "cyphr.me/cyphr/key/create"
+        "tmb": g.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
     });
     let mut pay = pay;
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Kp::from_pool_key(g).prv().to_vec();
-    let pubb = Kp::from_pool_key(g).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
+    let prv = g.prv();
+    let pubb = &g.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
         .verify_and_apply(&pay, &sig, czd, Some(key_a))
         .expect("apply");
     scope
-        .finalize_with_software(
-            &g.software_signer().expect("signer"),
-            1_700_000_100,
-            "cyphr.me",
-        )
+        .finalize_with_software(&g.signer(), 1_700_000_100, "cyphr.me")
         .await
         .expect("finalize");
     bundles.push(WireBundle::of_commit(p.commits().last().expect("commit")));

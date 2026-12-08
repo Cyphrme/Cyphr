@@ -15,41 +15,17 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::Principal;
 use cyphr::replay::{WireBundle, replay_held};
-use cyphr::signer::SoftwareSigner;
 use proptest::prelude::*;
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 
-struct K {
-    kp: coz::KeyPair,
-    tmb: coz::Thumbprint,
-}
-
-fn k() -> K {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
-    K { kp, tmb }
-}
-
-fn key(k: &K) -> cyphr::Key {
-    cyphr::Key::new(
-        k.kp.alg.name().to_string(),
-        k.tmb.clone(),
-        k.kp.pub_bytes.clone(),
-    )
-    .expect("key")
-}
-
-fn signer(k: &K) -> SoftwareSigner {
-    SoftwareSigner::new(k.kp.alg.name(), &k.kp.prv_bytes, &k.kp.pub_bytes, &k.tmb)
-}
-
-fn sign(k: &K, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
+fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay bytes");
-    let alg = k.kp.alg.name();
-    let (sig, cad) = coz::sign_json(&v, alg, &k.kp.prv_bytes, &k.kp.pub_bytes).expect("sign");
+    let alg = k.alg.as_str();
+    let (sig, cad) = coz::sign_json(&v, alg, &k.prv, &k.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     (v, sig, czd)
 }
@@ -61,10 +37,10 @@ struct Act {
     czd: coz::Czd,
 }
 
-fn act(k: &K, now: i64) -> Act {
+fn act(k: &Kp, now: i64) -> Act {
     let (pay, sig, czd) = sign(
         k,
-        json!({"alg": k.kp.alg.name(), "now": now, "tmb": Base64UrlUnpadded::encode_string(k.tmb.as_bytes()),
+        json!({"alg": k.alg.as_str(), "now": now, "tmb": Base64UrlUnpadded::encode_string(k.tmb.as_bytes()),
                "typ": "cyphr.me/data/x"}),
     );
     Act { pay, sig, czd }
@@ -84,13 +60,13 @@ impl Act {
 /// `sidecar`), dated `now`. False if the principal refuses it.
 async fn commit(
     p: &mut Principal,
-    by: &K,
+    by: &Kp,
     typ: &str,
     id: Option<String>,
     sidecar: Option<cyphr::Key>,
     now: i64,
 ) -> bool {
-    let mut pay = json!({"alg": by.kp.alg.name(), "now": now,
+    let mut pay = json!({"alg": by.alg, "now": now,
         "tmb": Base64UrlUnpadded::encode_string(by.tmb.as_bytes()),
         "typ": format!("cyphr.me/cyphr/{typ}")});
     if let Some(id) = id {
@@ -102,39 +78,39 @@ async fn commit(
         return false;
     }
     scope
-        .finalize_with_software(&signer(by), now, "cyphr.me")
+        .finalize_with_software(&by.signer(), now, "cyphr.me")
         .await
         .is_ok()
 }
 
-async fn delete_key(p: &mut Principal, by: &K, victim: &K, now: i64) -> bool {
+async fn delete_key(p: &mut Principal, by: &Kp, victim: &Kp, now: i64) -> bool {
     commit(p, by, "key/delete", Some(victim.tmb.to_b64()), None, now).await
 }
 
-async fn create_key(p: &mut Principal, by: &K, new: &K, now: i64) -> bool {
+async fn create_key(p: &mut Principal, by: &Kp, new: &Kp, now: i64) -> bool {
     commit(
         p,
         by,
         "key/create",
         Some(new.tmb.to_b64()),
-        Some(key(new)),
+        Some(new.key()),
         now,
     )
     .await
 }
 
 /// A principal of genesis keys `g` and `a`, committed at `T`.
-async fn genesis(g: &K, a: &K) -> Principal {
-    let mut p = Principal::implicit(key(g)).await.expect("implicit");
-    p.commit_genesis(&signer(g), &[key(a)], T, "cyphr.me")
+async fn genesis(g: &Kp, a: &Kp) -> Principal {
+    let mut p = Principal::implicit(g.key()).await.expect("implicit");
+    p.commit_genesis(&g.signer(), &[a.key()], T, "cyphr.me")
         .await
         .expect("genesis commit");
     p
 }
 
 /// What a restart does: every commit of `p`, then each held action.
-async fn rebuilt(g: &K, p: &Principal, held: &[&Act]) -> Principal {
-    let mut r = Principal::implicit(key(g)).await.expect("implicit");
+async fn rebuilt(g: &Kp, p: &Principal, held: &[&Act]) -> Principal {
+    let mut r = Principal::implicit(g.key()).await.expect("implicit");
     for c in p.commits() {
         let bundle = WireBundle::of_commit(c);
         replay_held(&mut r, &bundle.decode().expect("decode"))
@@ -172,7 +148,7 @@ fn czds(acts: &[&Act]) -> Vec<String> {
 }
 
 /// The live principal and the rebuilt one agree on DT and on every root.
-async fn assert_rebuilt_equals_live(g: &K, p: &Principal, held: &[&Act], what: &str) {
+async fn assert_rebuilt_equals_live(g: &Kp, p: &Principal, held: &[&Act], what: &str) {
     let r = rebuilt(g, p, held).await;
     assert_eq!(dt(p), dt(&r), "{what}: DT, live against rebuilt");
     assert_eq!(p.pr(), r.pr(), "{what}: PR");
@@ -185,7 +161,7 @@ async fn assert_rebuilt_equals_live(g: &K, p: &Principal, held: &[&Act], what: &
 /// as it is in a rebuild that applies the commit first.
 #[tokio::test]
 async fn a_commit_dated_before_a_held_action_removes_it_in_either_order() {
-    let (g, a) = (k(), k());
+    let (g, a) = (Kp::generate(), Kp::generate());
     let late = act(&a, T + 100);
 
     // Arrival order 1: the action, then the commit.
@@ -210,7 +186,7 @@ async fn a_commit_dated_before_a_held_action_removes_it_in_either_order() {
 /// the re-add restores the key at its `now`, and out in between.
 #[tokio::test]
 async fn a_readded_key_restores_the_action_the_delete_voided() {
-    let (g, a) = (k(), k());
+    let (g, a) = (Kp::generate(), Kp::generate());
     let late = act(&a, T + 100);
     let mut p = genesis(&g, &a).await;
     p.verify_and_record_action(&late.pay, &late.sig, late.czd.clone())
@@ -228,7 +204,7 @@ async fn a_readded_key_restores_the_action_the_delete_voided() {
 /// the action's czd (singleton promotion) once the re-add restores it.
 #[tokio::test]
 async fn the_data_root_a_signer_would_name_follows_the_view() {
-    let (g, a) = (k(), k());
+    let (g, a) = (Kp::generate(), Kp::generate());
     let late = act(&a, T + 100);
     let mut p = genesis(&g, &a).await;
     p.verify_and_record_action(&late.pay, &late.sig, late.czd.clone())
@@ -254,7 +230,7 @@ async fn the_data_root_a_signer_would_name_follows_the_view() {
 /// own `now` (see the tests above).
 #[tokio::test]
 async fn a_new_action_is_refused_on_a_frozen_or_deleted_principal_whatever_its_now() {
-    let (g, a) = (k(), k());
+    let (g, a) = (Kp::generate(), Kp::generate());
     let backdated = act(&g, T + 10);
     let mut p = genesis(&g, &a).await;
     let id = p.pr_tagged().expect("pr");
@@ -281,7 +257,7 @@ async fn a_new_action_is_refused_on_a_frozen_or_deleted_principal_whatever_its_n
 /// equals the one where it arrived first.
 #[tokio::test]
 async fn an_action_dated_before_a_held_commit_counts() {
-    let (g, a) = (k(), k());
+    let (g, a) = (Kp::generate(), Kp::generate());
     let early = act(&g, T + 10);
     let mut p = genesis(&g, &a).await;
     assert!(delete_key(&mut p, &g, &a, T + 50).await);
@@ -299,7 +275,7 @@ async fn an_action_dated_before_a_held_commit_counts() {
 /// Forge #213: a signature dated exactly at a removal is judged after it, in every arrival order.
 #[tokio::test]
 async fn an_action_dated_at_its_signers_removal_is_ignored_in_either_order() {
-    let (g, a) = (k(), k());
+    let (g, a) = (Kp::generate(), Kp::generate());
     let tie = act(&a, T + 50);
     let mut p = genesis(&g, &a).await;
     p.verify_and_record_action(&tie.pay, &tie.sig, tie.czd.clone())
@@ -317,7 +293,7 @@ async fn an_action_dated_at_its_signers_removal_is_ignored_in_either_order() {
 /// ones outside; a principal delete (T+120) voids what is dated after it.
 #[tokio::test]
 async fn freeze_thaw_and_delete_judge_each_action_at_its_own_now() {
-    let (g, a) = (k(), k());
+    let (g, a) = (Kp::generate(), Kp::generate());
     let (before, inside, outside, after_delete) = (
         act(&g, T + 30),
         act(&g, T + 60),
@@ -378,7 +354,7 @@ fn scripts() -> impl Strategy<Value = Script> {
 
 /// The chain of `script` over `keys` (genesis `keys[0]`, `keys[1]` from the
 /// genesis commit, `keys[2]` created later), and the commits that applied.
-async fn build(keys: &[K], script: &Script) -> (Principal, Vec<(usize, bool, i64)>) {
+async fn build(keys: &[Kp], script: &Script) -> (Principal, Vec<(usize, bool, i64)>) {
     let mut p = genesis(&keys[0], &keys[1]).await;
     let mut applied = Vec::new();
     for &(i, create, at) in &script.commits {
@@ -406,8 +382,8 @@ fn counts(applied: &[(usize, bool, i64)], i: usize, now: i64) -> bool {
 
 /// A principal of the first `n` commits of `p`, then every action of
 /// `held` whose key it has seen: what a restart or a peer does.
-async fn replayed(keys: &[K], p: &Principal, n: usize, held: &[(usize, i64, Act)]) -> Principal {
-    let mut r = Principal::implicit(key(&keys[0])).await.expect("implicit");
+async fn replayed(keys: &[Kp], p: &Principal, n: usize, held: &[(usize, i64, Act)]) -> Principal {
+    let mut r = Principal::implicit(keys[0].key()).await.expect("implicit");
     for c in p.commits().take(n) {
         let bundle = WireBundle::of_commit(c);
         replay_held(&mut r, &bundle.decode().expect("decode"))
@@ -438,7 +414,7 @@ proptest! {
             .build()
             .expect("runtime")
             .block_on(async {
-                let keys = [k(), k(), k()];
+                let keys = [Kp::generate(), Kp::generate(), Kp::generate()];
                 let (chain, applied) = build(&keys, &script).await;
                 let held: Vec<(usize, i64, Act)> = script
                     .actions

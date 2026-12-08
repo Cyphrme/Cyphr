@@ -7,6 +7,7 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::Key;
+use test_fixtures::kit::{Kp, b64};
 
 /// `(tag, tmb, pub, prv)` of SPEC 20.1, 20.1.1 and 20.1.2, all ES256.
 const GOLDEN_KEYS: [(&str, &str, &str, &str); 3] = [
@@ -60,9 +61,9 @@ fn the_spec_golden_keys_have_their_published_thumbprints() {
     }
 
     let pool = test_fixtures::Pool::load_default();
-    let golden = pool.get("golden").expect("the pool's golden key");
+    let golden = Kp::of(&pool, "golden");
     let (_, tmb, pub_b64, prv_b64) = GOLDEN_KEYS[0];
-    assert_eq!(golden.compute_tmb_b64().expect("tmb"), tmb);
-    assert_eq!(golden.pub_key, pub_b64);
-    assert_eq!(golden.prv.as_deref(), Some(prv_b64));
+    assert_eq!(golden.tmb.to_b64(), tmb);
+    assert_eq!(b64(&golden.pubb), pub_b64);
+    assert_eq!(b64(golden.prv()), prv_b64);
 }

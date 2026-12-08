@@ -5,7 +5,6 @@
 //! the key is never found as the server, and never makes the boot ambiguous.
 
 use axum::http::StatusCode;
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
 use cyphr_server::auth::ServerIdentity;
@@ -28,33 +27,26 @@ async fn golden_adds(
     server: &ServerIdentity,
     now: i64,
 ) -> WireBundle {
-    let signer = pool.get("golden").expect("golden");
+    let signer = Kp::of(pool, "golden");
     let new_key = server.signing_key().expect("a key").with_first_seen(now);
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": signer.alg,
         "id": new_key.tmb().to_b64(),
         "now": now,
-        "tmb": signer.compute_tmb_b64().expect("tmb"),
+        "tmb": signer.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/create",
     }))
     .expect("pay");
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
-    let pubb = Kp::from_pool_key(signer).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, &prv, &pubb).expect("sign");
+    let prv = signer.prv();
+    let pubb = &signer.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = principal.begin_commit();
     scope
         .verify_and_apply(&pay, &sig, czd, Some(new_key))
         .expect("applies");
-    let tmb = coz::Thumbprint::from_bytes(
-        Base64UrlUnpadded::decode_vec(&signer.compute_tmb_b64().expect("tmb")).expect("tmb"),
-    );
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(&signer.alg, &prv, &pubb, &tmb),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .expect("finalizes");
     test_fixtures::bundle::last_commit_bundle(&principal).expect("bundle")

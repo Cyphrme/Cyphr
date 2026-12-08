@@ -13,7 +13,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::build_app_router;
 use cyphr_server::config::{GossipConfig, ServerConfig};
 use test_fixtures::Pool;
-use test_fixtures::kit::Kp;
+use test_fixtures::kit::{Kp, b64};
 use tokio::net::TcpListener;
 
 mod common;
@@ -25,28 +25,28 @@ const NOW: i64 = 1_700_000_000;
 /// A correctly signed registration envelope, so the only reason the route
 /// can refuse it is that the route is gone.
 fn signed_register_create(pool: &Pool, principal_id: &str, witness_url: &str) -> String {
-    let signer = pool.get("golden").expect("golden key in pool");
+    let signer = Kp::of(pool, "golden");
     let pay = serde_json::json!({
         "alg": signer.alg,
         "id": witness_url,
         "now": NOW,
         "principal_id": principal_id,
-        "tmb": signer.compute_tmb_b64().expect("tmb"),
+        "tmb": signer.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/witness/register/create",
     });
-    let prv = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_key = Kp::from_pool_key(signer).pubb;
+    let prv = signer.prv();
+    let pub_key = &signer.pubb;
     let (sig, _cad) = coz::sign_json(
         &serde_json::to_vec(&pay).unwrap(),
         &signer.alg,
-        &prv,
-        &pub_key,
+        prv,
+        pub_key,
     )
     .expect("signing supported");
     serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
-        "keys": [{ "alg": signer.alg, "pub": signer.pub_key }],
+        "keys": [{ "alg": signer.alg, "pub": b64(&signer.pubb) }],
     })
     .to_string()
 }

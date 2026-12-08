@@ -32,19 +32,10 @@ use test_fixtures::kit::Kp;
 const T: i64 = 1_700_000_000;
 const KEYS: usize = 4;
 
-fn kp(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
 fn keys(n: usize) -> Vec<Kp> {
-    (0..n).map(|_| kp(coz::Alg::Ed25519)).collect()
+    (0..n)
+        .map(|_| Kp::generate_alg(coz::Alg::Ed25519))
+        .collect()
 }
 
 /// The pay as signed and stored: members sorted, compact.
@@ -303,7 +294,7 @@ async fn a_stranger_has_no_signers() {
     for alg in [coz::Alg::Ed25519, coz::Alg::ES256] {
         let ks = keys(KEYS);
         let tip = genesis(&ks).await;
-        let stranger = kp(alg);
+        let stranger = Kp::generate_alg(alg);
         let b = Bundle::new(
             vec![],
             vec![

@@ -18,17 +18,6 @@ use test_fixtures::kit::Kp;
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
 
-fn kp(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
 fn at(k: usize) -> i64 {
     T + 10 * k as i64
 }
@@ -130,7 +119,10 @@ fn czds(cert: &Value) -> Vec<(usize, usize, usize)> {
 /// certificate that crosses the algorithm boundary, which is what opens a
 /// commit's transactions and so carries czds.
 async fn certified() -> ((), Anchor<'static>, Claim, Value) {
-    let (a, b) = (kp(coz::Alg::Ed25519), kp(coz::Alg::ES256));
+    let (a, b) = (
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+    );
     let mut p = genesis(&a).await;
     data_commit(&mut p, &a, at(1)).await;
     commit_key(&mut p, &a, "replace", &b, at(2)).await;

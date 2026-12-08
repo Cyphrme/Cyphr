@@ -17,17 +17,6 @@ const AUTHORITY: &str = "cyphr.me";
 /// More than any count the first implementation capped.
 const MANY: usize = 257;
 
-fn kp(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
 fn tmb(k: &Kp) -> String {
     Base64UrlUnpadded::encode_string(k.tmb.as_bytes())
 }
@@ -72,7 +61,10 @@ enum Shape {
 /// data-free commits by the new key to leave a tip: the PR carries
 /// `MANY` nonce cells from the first commit on.
 async fn chain(shape: Shape, label: &str) -> Principal {
-    let (a, b) = (kp(coz::Alg::Ed25519), kp(coz::Alg::ES256));
+    let (a, b) = (
+        Kp::generate_alg(coz::Alg::Ed25519),
+        Kp::generate_alg(coz::Alg::ES256),
+    );
     let mut p = Principal::implicit(a.key()).await.expect("open");
     p.commit_genesis(&a.signer(), &[], T, AUTHORITY)
         .await
@@ -142,7 +134,7 @@ async fn proves_and_verifies(shape: Shape, label: &str) {
     }
     // And an extension across the same commit, from the genesis alone.
     let holder = {
-        let a = kp(coz::Alg::Ed25519);
+        let a = Kp::generate_alg(coz::Alg::Ed25519);
         let _ = a;
         p.fork().await.expect("fork")
     };
@@ -219,12 +211,12 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
 /// them (the Principal Tree stays the same size, and the epoch's family
 /// closes only at the change: the spare is out by then).
 async fn epochs(n: usize, k: usize) -> Principal {
-    let mut era = vec![kp(EPOCHS[0])];
+    let mut era = vec![Kp::generate_alg(EPOCHS[0])];
     let mut p = Principal::implicit(era[0].key()).await.expect("open");
     p.commit_genesis(&era[0].signer(), &[], T, AUTHORITY)
         .await
         .expect("genesis");
-    let mut spare = kp(EPOCHS[0]);
+    let mut spare = Kp::generate_alg(EPOCHS[0]);
     let mut spare_in = false;
     let mut changes = 0;
     for i in 1..n {
@@ -232,10 +224,10 @@ async fn epochs(n: usize, k: usize) -> Principal {
         let now = T + 10 * i as i64;
         let by = era.last().expect("an era");
         if due && !spare_in {
-            let next = kp(EPOCHS[changes + 1]);
+            let next = Kp::generate_alg(EPOCHS[changes + 1]);
             commit_key(&mut p, by, "replace", &next, now).await;
             era.push(next);
-            spare = kp(EPOCHS[changes + 1]);
+            spare = Kp::generate_alg(EPOCHS[changes + 1]);
             changes += 1;
         } else {
             let typ = if spare_in { "delete" } else { "create" };

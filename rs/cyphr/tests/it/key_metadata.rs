@@ -3,7 +3,9 @@
 //! coz the key signed, whether it signed a commit or a data action. The
 //! golden vectors compare roots and counts, not per-key metadata.
 
-use crate::inclusion_support::{Spec, T, add_key, hold_action, kp, world};
+use test_fixtures::kit::Kp;
+
+use crate::inclusion_support::{Spec, T, add_key, hold_action, world};
 
 fn spec() -> Spec {
     Spec {
@@ -20,7 +22,7 @@ fn spec() -> Spec {
 #[tokio::test]
 async fn key_add_sets_first_seen_from_tx_now() {
     let mut w = world(spec()).await;
-    let new = kp(coz::Alg::ES256);
+    let new = Kp::generate_alg(coz::Alg::ES256);
     add_key(&mut w.p, &w.ks[0], &new, 0, T + 10).await;
     assert_eq!(w.p.get_key(&new.tmb).expect("added").first_seen(), T + 10);
 }
@@ -34,7 +36,7 @@ async fn last_used_follows_the_signers_latest_coz() {
     let tmb = w.ks[0].tmb.clone();
     assert_eq!(w.p.get_key(&tmb).expect("genesis key").last_used(), Some(T));
 
-    let new = kp(coz::Alg::ES256);
+    let new = Kp::generate_alg(coz::Alg::ES256);
     add_key(&mut w.p, &w.ks[0], &new, 0, T + 10).await;
     assert_eq!(w.p.get_key(&tmb).expect("key").last_used(), Some(T + 10));
 

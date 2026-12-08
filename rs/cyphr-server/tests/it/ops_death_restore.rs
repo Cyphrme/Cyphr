@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::build_router;
 use test_fixtures::Pool;
-use test_fixtures::kit::Kp;
+use test_fixtures::kit::{Kp, b64};
 
 use crate::common::ops::*;
 
@@ -43,22 +43,22 @@ fn text(o: &Output) -> String {
 /// `data`; the store is closed again on return.
 async fn naked_revoke(data: &Path, key_file: &Path, pool: &Pool, name: &str) {
     let state = Arc::new(crate::common::keyed_appstate(data, key_file));
-    let k = pool.get(name).expect("pool key");
+    let k = Kp::of(pool, name);
     let pay = serde_json::json!({
-        "alg": k.alg, "now": *NOW, "rvk": *NOW, "tmb": k.compute_tmb_b64().expect("tmb"),
+        "alg": k.alg, "now": *NOW, "rvk": *NOW, "tmb": k.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/revoke",
     });
     let (sig, _) = coz::sign_json(
         &serde_json::to_vec(&pay).expect("pay"),
         &k.alg,
-        Kp::from_pool_key(k).prv(),
-        &Kp::from_pool_key(k).pubb,
+        k.prv(),
+        &k.pubb,
     )
     .expect("sign revoke");
     let revoke = serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
-        "keys": [{"alg": k.alg, "pub": k.pub_key}],
+        "keys": [{"alg": k.alg, "pub": b64(&k.pubb)}],
     });
     let (status, json) =
         crate::common::post_json(build_router(state), "/revoke", revoke.to_string()).await;

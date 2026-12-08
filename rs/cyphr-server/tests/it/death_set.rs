@@ -25,8 +25,8 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::{AppState, build_router};
-use test_fixtures::kit::Kp;
-use test_fixtures::{Pool, PoolKey};
+use test_fixtures::Pool;
+use test_fixtures::kit::{Kp, b64};
 
 /// Every commit here is dated a minute ahead of the wall clock (inside the
 /// push window, SPEC 15.9), so the revoke this server receives now, whose
@@ -61,23 +61,18 @@ async fn server_with_key_a_dead(pool: &Pool) -> (Arc<AppState>, tempfile::TempDi
         "bootstrap golden+key_a: {json:?}"
     );
 
-    let k = pool.get("key_a").expect("key_a");
-    let tmb = k.compute_tmb_b64().expect("tmb");
+    let k = Kp::of(pool, "key_a");
+    let tmb = k.tmb.to_b64();
     let pay = serde_json::json!({
         "alg": k.alg, "now": *NOW, "rvk": *NOW, "tmb": tmb,
         "typ": "cyphr.me/cyphr/key/revoke",
     });
-    let (sig, _) = coz::sign_json(
-        &serde_json::to_vec(&pay).unwrap(),
-        &k.alg,
-        Kp::from_pool_key(k).prv(),
-        &Kp::from_pool_key(k).pubb,
-    )
-    .expect("sign revoke");
+    let (sig, _) = coz::sign_json(&serde_json::to_vec(&pay).unwrap(), &k.alg, k.prv(), &k.pubb)
+        .expect("sign revoke");
     let revoke = serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
-        "keys": [{"alg": k.alg, "pub": k.pub_key}],
+        "keys": [{"alg": k.alg, "pub": b64(&k.pubb)}],
     });
     let (status, json) =
         crate::common::post_json(build_router(state.clone()), "/revoke", revoke.to_string()).await;
@@ -93,44 +88,28 @@ async fn server_with_key_a_dead(pool: &Pool) -> (Arc<AppState>, tempfile::TempDi
 /// blobs (the introduced key embedded on its coz).
 async fn intro_commit(
     principal: &mut cyphr::Principal,
-    signer: &PoolKey,
-    target: &PoolKey,
+    signer: &Kp,
+    target: &Kp,
     typ: &str,
 ) -> Vec<Vec<u8>> {
-    let signer_tmb = signer.compute_tmb_b64().expect("signer tmb");
+    let signer_tmb = signer.tmb.to_b64();
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": signer.alg,
-        "id": target.compute_tmb_b64().expect("target tmb"),
+        "id": target.tmb.to_b64(),
         "now": *NOW,
         "tmb": signer_tmb,
         "typ": typ,
     }))
     .unwrap();
-    let (sig, cad) = coz::sign_json(
-        &pay,
-        &signer.alg,
-        Kp::from_pool_key(signer).prv(),
-        &Kp::from_pool_key(signer).pubb,
-    )
-    .expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
 
     let mut scope = principal.begin_commit();
     scope
-        .verify_and_apply(
-            &pay,
-            &sig,
-            czd,
-            Some(
-                target
-                    .key()
-                    .expect("key binds its tmb")
-                    .with_first_seen(*NOW),
-            ),
-        )
+        .verify_and_apply(&pay, &sig, czd, Some(target.key().with_first_seen(*NOW)))
         .expect("the introduction is valid against the starting principal");
     scope
-        .finalize_with_software(&Kp::from_pool_key(signer).signer(), *NOW, "cyphr.me")
+        .finalize_with_software(&signer.signer(), *NOW, "cyphr.me")
         .await
         .expect("finalize");
 
@@ -175,8 +154,8 @@ async fn genesis_push(
     target: &str,
     typ: &str,
 ) -> (String, cyphr::PrincipalGenesis, cyphr::Principal) {
-    let g = pool.get(genesis).expect("genesis key");
-    let t = pool.get(target).expect("target key");
+    let g = Kp::of(pool, genesis);
+    let t = Kp::of(pool, target);
     let wire = |cozies: Vec<serde_json::Value>| -> Vec<Vec<u8>> {
         cozies
             .iter()
@@ -184,34 +163,20 @@ async fn genesis_push(
             .collect()
     };
     if typ == CREATE {
-        let mut p = cyphr::Principal::implicit(g.key().expect("key binds its tmb"))
+        let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
+        p.commit_genesis(&g.signer(), &[t.key()], *NOW, "cyphr.me")
             .await
-            .expect("genesis");
-        p.commit_genesis(
-            &Kp::from_pool_key(g).signer(),
-            &[t.key().expect("key binds its tmb")],
-            *NOW,
-            "cyphr.me",
-        )
-        .await
-        .expect("genesis commit");
+            .expect("genesis commit");
         let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("genesis"));
         let pid = test_fixtures::bundle::genesis_id(&bundle).expect("PG");
         return (crate::common::push_body(&pid, &bundle), pid, p);
     }
 
-    let r = pool.get(REPLACER).expect("replacer key");
-    let mut p = cyphr::Principal::implicit(g.key().expect("key binds its tmb"))
-        .await
-        .expect("genesis");
+    let r = Kp::of(pool, REPLACER);
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     let mut scope = p.begin_commit();
     let mut cozies: Vec<serde_json::Value> = scope
-        .create_genesis_keys(
-            &Kp::from_pool_key(g).signer(),
-            &[r.key().expect("key binds its tmb")],
-            *NOW,
-            "cyphr.me",
-        )
+        .create_genesis_keys(&g.signer(), &[r.key()], *NOW, "cyphr.me")
         .await
         .expect("genesis key/creates")
         .iter()
@@ -219,46 +184,32 @@ async fn genesis_push(
         .collect();
     // Each key/create carries the key it creates for `push_blobs` to move
     // into the bundle's `keys`.
-    for (coz, key) in cozies.iter_mut().zip([
-        g.key().expect("key binds its tmb"),
-        r.key().expect("key binds its tmb"),
-    ]) {
+    for (coz, key) in cozies.iter_mut().zip([g.key(), r.key()]) {
         coz["key"] = serde_json::to_value(cyphr_storage::KeyEntry::of(&key)).unwrap();
     }
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": r.alg,
-        "id": t.compute_tmb_b64().expect("target tmb"),
+        "id": t.tmb.to_b64(),
         "now": *NOW,
-        "tmb": r.compute_tmb_b64().expect("replacer tmb"),
+        "tmb": r.tmb.to_b64(),
         "typ": typ,
     }))
     .unwrap();
-    let (sig, cad) = coz::sign_json(
-        &pay,
-        &r.alg,
-        Kp::from_pool_key(r).prv(),
-        &Kp::from_pool_key(r).pubb,
-    )
-    .expect("sign");
+    let (sig, cad) = coz::sign_json(&pay, &r.alg, r.prv(), &r.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &r.alg).expect("czd");
     scope
-        .verify_and_apply(
-            &pay,
-            &sig,
-            czd,
-            Some(t.key().expect("key binds its tmb").with_first_seen(*NOW)),
-        )
+        .verify_and_apply(&pay, &sig, czd, Some(t.key().with_first_seen(*NOW)))
         .expect("the replace is valid in the genesis commit");
     cozies.push(serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).unwrap(),
         "sig": Base64UrlUnpadded::encode_string(&sig),
-        "key": {"alg": t.alg, "pub": t.pub_key, "tmb": t.compute_tmb_b64().unwrap()},
+        "key": {"alg": t.alg, "pub": b64(&t.pubb), "tmb": t.tmb.to_b64()},
     }));
     let pid = scope.genesis_id().await.expect("PG");
     cozies.push(
         serde_json::from_str(
             scope
-                .create_principal(&Kp::from_pool_key(g).signer(), *NOW, "cyphr.me")
+                .create_principal(&g.signer(), *NOW, "cyphr.me")
                 .await
                 .expect("principal/create")
                 .get(),
@@ -266,7 +217,7 @@ async fn genesis_push(
         .expect("coz json"),
     );
     let commit = scope
-        .finalize_with_software(&Kp::from_pool_key(g).signer(), *NOW, "cyphr.me")
+        .finalize_with_software(&g.signer(), *NOW, "cyphr.me")
         .await
         .expect("finalize");
     cozies.push(
@@ -324,8 +275,8 @@ async fn assert_dead_key_cannot_sign(
     let before = state.engine.get_tip(pid).await.unwrap().expect("tip");
     let blobs = intro_commit(
         &mut principal,
-        pool.get("key_a").unwrap(),
-        pool.get("diana_es384").unwrap(),
+        &Kp::of(pool, "key_a"),
+        &Kp::of(pool, "diana_es384"),
         CREATE,
     )
     .await;
@@ -378,8 +329,8 @@ async fn dead_key_introduced_by_create_in_an_existing_principal_cannot_sign() {
     );
     let blobs = intro_commit(
         &mut bob,
-        pool.get("bob").unwrap(),
-        pool.get("key_a").unwrap(),
+        &Kp::of(&pool, "bob"),
+        &Kp::of(&pool, "key_a"),
         CREATE,
     )
     .await;

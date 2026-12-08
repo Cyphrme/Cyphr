@@ -15,6 +15,7 @@ use std::time::Duration;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::auth::ServerIdentity;
 use cyphr_server::auth::principal::{ServerPrincipal, ServerPrincipalError};
+use test_fixtures::kit::{Kp, b64};
 use test_fixtures::spawn::SpawnTied;
 
 use crate::common::ops::*;
@@ -290,12 +291,12 @@ async fn a_key_active_in_two_principals_is_ambiguous() {
         ],
     )
     .await;
-    let k = pool.get("key_a").expect("key_a");
+    let k = Kp::of(&pool, "key_a");
     let key_file: PathBuf = dir.path().join("signing-key.json");
     std::fs::write(
         &key_file,
         serde_json::json!({
-            "alg": k.alg, "pub_key": k.pub_key, "v": 1, "prv_key": k.prv.as_ref().expect("prv"),
+            "alg": k.alg, "pub_key": b64(&k.pubb), "v": 1, "prv_key": b64(k.prv()),
         })
         .to_string(),
     )

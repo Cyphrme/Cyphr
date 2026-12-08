@@ -17,11 +17,6 @@ use cyphr_storage::index::MemoryIndexer;
 use cyphr_storage::{Genesis, KeyEntry};
 use test_fixtures::kit::Kp;
 
-fn pool_key(name: &str) -> test_fixtures::PoolKey {
-    let pool = test_fixtures::Pool::load_default();
-    pool.get(name).expect("pool key").clone()
-}
-
 fn raw_blob(pay: &[u8], sig: &[u8]) -> Vec<u8> {
     let pay: serde_json::Value = serde_json::from_slice(pay).expect("pay json");
     serde_json::to_vec(&serde_json::json!({
@@ -33,17 +28,13 @@ fn raw_blob(pay: &[u8], sig: &[u8]) -> Vec<u8> {
 
 #[tokio::test]
 async fn a_mixed_algorithm_genesis_is_claimed_by_any_of_its_variants() {
-    let key_a = pool_key("golden");
-    let key_b = pool_key("eve_ed25519");
+    let key_a = Kp::pool("golden");
+    let key_b = Kp::pool("eve_ed25519");
     let now = 1_700_000_000i64;
-    let keys = vec![
-        Kp::from_pool_key(&key_a).key(),
-        Kp::from_pool_key(&key_b).key(),
-    ];
-    let prv_a = Kp::from_pool_key(&key_a).prv().to_vec();
-    let pub_a = Kp::from_pool_key(&key_a).pubb;
-    let tmb_a = key_a.compute_tmb().expect("tmb");
-    let signer = cyphr::signer::SoftwareSigner::new(&key_a.alg, &prv_a, &pub_a, &tmb_a);
+    let keys = vec![key_a.key(), key_b.key()];
+    let prv_a = key_a.prv();
+    let pub_a = &key_a.pubb;
+    let signer = key_a.signer();
 
     let mut client = cyphr::Principal::implicit(keys[0].clone())
         .await
@@ -61,12 +52,12 @@ async fn a_mixed_algorithm_genesis_is_claimed_by_any_of_its_variants() {
         "alg": key_a.alg,
         "id": &first_variant,
         "now": now,
-        "tmb": key_a.compute_tmb_b64().expect("tmb"),
+        "tmb": key_a.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/principal/create",
     }))
     .expect("pay");
     let cad = coz::canonical_hash_for_alg(&pc_pay, &key_a.alg, None).expect("cad");
-    let sig = coz::sign_json(&pc_pay, &key_a.alg, &prv_a, &pub_a)
+    let sig = coz::sign_json(&pc_pay, &key_a.alg, prv_a, pub_a)
         .expect("sign")
         .0;
     let czd = coz::czd_for_alg(&cad, &sig, &key_a.alg).expect("czd");

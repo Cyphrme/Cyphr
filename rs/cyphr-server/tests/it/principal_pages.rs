@@ -17,6 +17,7 @@ use cyphr_net::HttpConnector;
 use cyphr_server::config::ServerConfig;
 use cyphr_server::gossip::{Gossip, Peer};
 use cyphr_server::{build_router, ops};
+use test_fixtures::kit::Kp;
 use test_fixtures::pool::NumberedKeys;
 
 use crate::common::{post_json, push_body};
@@ -63,17 +64,14 @@ async fn a_round_and_a_backup_visit_every_principal_past_one_page() {
     let app = build_router(state.clone());
     let mut ids = BTreeSet::new();
     for n in 0..PRINCIPALS {
-        let (first, second) = (
-            keys.key(2 * n).expect("key"),
-            keys.key(2 * n + 1).expect("key"),
-        );
-        let mut principal = cyphr::Principal::implicit(first.key().expect("key"))
+        let (first, second) = (Kp::numbered(&keys, 2 * n), Kp::numbered(&keys, 2 * n + 1));
+        let mut principal = cyphr::Principal::implicit(first.key())
             .await
             .expect("implicit");
         let bundle = test_fixtures::bundle::genesis_bundle(
             &mut principal,
             &first,
-            &[second.key().expect("key")],
+            &[second.key()],
             T + i64::from(n),
         )
         .await

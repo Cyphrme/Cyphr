@@ -308,8 +308,8 @@ async fn tip_after_new_commit_is_never_stale() {
     let (_, first) = get_json(app.clone(), &uri).await;
     assert_eq!(first["payload"]["commit_count"], 1);
 
-    let golden = pool.get("golden").unwrap();
-    let genesis = || cyphr_storage::Genesis::Implicit(Kp::from_pool_key(golden).key());
+    let golden = Kp::of(&pool, "golden");
+    let genesis = || cyphr_storage::Genesis::Implicit(golden.key());
     let stored = state
         .engine
         .load_principal(&pid, genesis())

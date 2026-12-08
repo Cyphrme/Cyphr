@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use cyphr::proof::{Anchor, Certificate, Claim, Root, verify};
 use cyphr::replay::WireBundle;
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 mod common;
 
@@ -34,18 +35,13 @@ async fn tip_root_and_proof_answers_have_the_shapes_and_verify() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "genesis push: {body:?}");
 
-    let golden = pool.get("golden").expect("golden");
-    let mut p = cyphr::Principal::implicit(golden.key().expect("key"))
+    let golden = Kp::of(&pool, "golden");
+    let mut p = cyphr::Principal::implicit(golden.key())
         .await
         .expect("genesis");
-    test_fixtures::bundle::genesis_bundle(
-        &mut p,
-        golden,
-        &[pool.get("key_a").expect("key_a").key().expect("key")],
-        NOW,
-    )
-    .await
-    .expect("genesis commit");
+    test_fixtures::bundle::genesis_bundle(&mut p, &golden, &[Kp::of(&pool, "key_a").key()], NOW)
+        .await
+        .expect("genesis commit");
     let holder = p.fork().await.expect("fork"); // the one commit a holder has
     for (i, name) in ["key_b", "alice"].into_iter().enumerate() {
         let bundle = key_commit_by(&mut p, "golden", name, NOW + 1 + i as i64).await;

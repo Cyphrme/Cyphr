@@ -7,8 +7,9 @@ mod inclusion_support;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::HashAlg;
 use cyphr::state::StateDigest;
-use inclusion_support::{AUTH, Spec, T, add_key, hold_action, kp, kp_for, revoke_key, world};
+use inclusion_support::{AUTH, Spec, T, add_key, hold_action, kp_for, revoke_key, world};
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 fn spec(keys: usize) -> Spec {
     Spec {
@@ -91,7 +92,7 @@ async fn abandoned_commit_scope_does_not_leak_state() {
     let (pr, sr, keys) = (w.p.pr().clone(), w.p.sr().cloned(), w.p.active_key_count());
 
     {
-        let new = kp(coz::Alg::ES256);
+        let new = Kp::generate_alg(coz::Alg::ES256);
         let by = &w.ks[0];
         let mut pay = json!({"alg": by.alg, "id": Base64UrlUnpadded::encode_string(new.tmb.as_bytes()),
                              "now": T + 10, "tmb": Base64UrlUnpadded::encode_string(by.tmb.as_bytes()),

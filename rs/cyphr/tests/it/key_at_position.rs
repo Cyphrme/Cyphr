@@ -27,12 +27,12 @@ const CREATABLE: usize = 4;
 fn keys() -> Vec<Kp> {
     (0..KEYS)
         .map(|_| {
-            let k = coz::Alg::Ed25519.generate_keypair();
-            let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
+            let k = Kp::generate_alg(coz::Alg::Ed25519);
+            let tmb = k.tmb.clone();
             Kp {
-                alg: k.alg.name().to_string(),
-                pubb: k.pub_bytes,
-                prv: k.prv_bytes,
+                alg: k.alg.as_str().to_string(),
+                pubb: k.pubb,
+                prv: k.prv,
                 tmb,
             }
         })

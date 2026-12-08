@@ -8,9 +8,9 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::{BundleWireError, WireBundle, WireError};
-use cyphr::signer::SoftwareSigner;
 use cyphr::{Key, Principal};
 use serde_json::{Value, json};
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 
@@ -21,12 +21,12 @@ fn genesis_json() -> Value {
         .build()
         .expect("runtime")
         .block_on(async {
-            let kp = coz::Alg::Ed25519.generate_keypair();
-            let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
-            let key = Key::new(kp.alg.name().to_string(), tmb.clone(), kp.pub_bytes.clone())
-                .expect("key");
+            let kp = Kp::generate_alg(coz::Alg::Ed25519);
+            let tmb = kp.tmb.clone();
+            let key =
+                Key::new(kp.alg.as_str().to_string(), tmb.clone(), kp.pubb.clone()).expect("key");
             let mut p = Principal::implicit(key).await.expect("implicit");
-            let signer = SoftwareSigner::new(kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes, &tmb);
+            let signer = kp.signer();
             p.commit_genesis(&signer, &[], T, "cyphr.me")
                 .await
                 .expect("genesis commit");
@@ -92,9 +92,9 @@ fn the_singular_tx_and_key_labels_are_refused() {
 
 /// A signed coz of `typ` as the SPEC 4.6.2 object, bytes as received.
 fn coz_of(typ: &str, now: i64) -> Vec<u8> {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp.alg.compute_thumbprint(&kp.pub_bytes).expect("tmb");
-    let mut pay = json!({"alg": kp.alg.name(), "now": now, "typ": typ,
+    let kp = Kp::generate_alg(coz::Alg::Ed25519);
+    let tmb = kp.tmb.clone();
+    let mut pay = json!({"alg": kp.alg.as_str(), "now": now, "typ": typ,
         "tmb": Base64UrlUnpadded::encode_string(tmb.as_bytes()),
         "id": Base64UrlUnpadded::encode_string(tmb.as_bytes())});
     if typ.ends_with("commit/create") {
@@ -102,7 +102,7 @@ fn coz_of(typ: &str, now: i64) -> Vec<u8> {
     }
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay bytes");
-    let (sig, _) = coz::sign_json(&v, kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes).expect("sign");
+    let (sig, _) = coz::sign_json(&v, kp.alg.as_str(), &kp.prv, &kp.pubb).expect("sign");
     serde_json::to_vec(&json!({"pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig)}))
         .expect("blob")
 }

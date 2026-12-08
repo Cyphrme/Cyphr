@@ -25,17 +25,17 @@ const T: i64 = 1_700_600_000;
 /// `golden` signs `fields` plus its own `alg` and `tmb`: (pay, sig, czd).
 fn golden_signs(fields: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
+    let g = Kp::of(&pool, "golden");
     let mut fields = fields;
     fields["alg"] = g.alg.clone().into();
-    fields["tmb"] = g.compute_tmb_b64().expect("tmb").into();
+    fields["tmb"] = g.tmb.to_b64().into();
     if let Some(obj) = fields.as_object_mut() {
         obj.sort_keys();
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
-    let prv = Kp::from_pool_key(g).prv().to_vec();
-    let pubb = Kp::from_pool_key(g).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
+    let prv = g.prv();
+    let pubb = &g.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     (pay, sig, czd)
 }
@@ -44,8 +44,8 @@ fn golden_signs(fields: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
 /// bundle. Every commit here is signed by that one key.
 async fn key_commit(p: &mut cyphr::Principal, name: &str, now: i64) -> WireBundle {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let key = pool.get(name).expect("pool key").key().expect("key");
+    let g = Kp::of(&pool, "golden");
+    let key = Kp::of(&pool, name).key();
     let (pay, sig, czd) = golden_signs(serde_json::json!({
         "id": key.tmb().to_b64(), "now": now, "typ": "cyphr.me/cyphr/key/create"
     }));
@@ -54,7 +54,7 @@ async fn key_commit(p: &mut cyphr::Principal, name: &str, now: i64) -> WireBundl
         .verify_and_apply(&pay, &sig, czd, Some(key))
         .expect("applies");
     scope
-        .finalize_with_software(&g.software_signer().expect("signer"), now, "cyphr.me")
+        .finalize_with_software(&g.signer(), now, "cyphr.me")
         .await
         .expect("finalizes");
     WireBundle::of_commit(p.commits().last().expect("a commit"))
@@ -115,11 +115,9 @@ async fn verdict(
 #[tokio::test(flavor = "multi_thread")]
 async fn two_refused_roots_each_travel_with_their_own_extension() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let mut chain = cyphr::Principal::implicit(g.key().expect("golden"))
-        .await
-        .expect("implicit");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut chain, g, &[], T)
+    let g = Kp::of(&pool, "golden");
+    let mut chain = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut chain, &g, &[], T)
         .await
         .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");

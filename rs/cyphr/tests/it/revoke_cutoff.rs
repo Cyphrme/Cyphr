@@ -18,6 +18,7 @@
 use cyphr::revoke::Cutoff;
 use cyphr::{Error, Principal};
 use proptest::prelude::*;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 
@@ -52,20 +53,13 @@ fn pool() -> test_fixtures::Pool {
 
 /// A principal whose genesis commit at `T` holds `key_a`.
 async fn principal(pool: &test_fixtures::Pool) -> (Principal, coz::Thumbprint) {
-    let golden = pool.get("golden").expect("golden");
-    let key_a = pool.get("key_a").expect("key_a");
-    let mut p = Principal::implicit(golden.key().expect("key"))
+    let golden = Kp::of(pool, "golden");
+    let key_a = Kp::of(pool, "key_a");
+    let mut p = Principal::implicit(golden.key()).await.expect("open");
+    p.commit_genesis(&golden.signer(), &[key_a.key()], T, "cyphr.me")
         .await
-        .expect("open");
-    p.commit_genesis(
-        &golden.software_signer().expect("signer"),
-        &[key_a.key().expect("key")],
-        T,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
-    (p, key_a.compute_tmb().expect("tmb"))
+        .expect("genesis commit");
+    (p, key_a.tmb.clone())
 }
 
 #[tokio::test]

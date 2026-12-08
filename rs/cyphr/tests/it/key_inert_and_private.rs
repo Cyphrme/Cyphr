@@ -16,17 +16,6 @@ use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 
-fn kp(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
 fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
@@ -144,7 +133,7 @@ proptest! {
     /// reads the tag.
     #[test]
     fn a_tag_changes_no_root_and_no_verdict(tags in [tag(), tag(), tag()]) {
-        let ks = [kp(coz::Alg::Ed25519), kp(coz::Alg::Ed25519), kp(coz::Alg::Ed25519)];
+        let ks: [Kp; 3] = std::array::from_fn(|_| Kp::generate_alg(coz::Alg::Ed25519));
         let (tagged, plain) = runtime().block_on(async {
             (
                 observed(&principal(&ks, &tags).await, &ks),
@@ -171,7 +160,7 @@ fn carries(text: &str, prv: &[u8]) -> bool {
 /// as hex, so the property below cannot pass vacuously.
 #[test]
 fn the_scanner_finds_a_private_key_where_one_is_carried() {
-    let k = kp(coz::Alg::Ed25519);
+    let k = Kp::generate_alg(coz::Alg::Ed25519);
     let [b, h] = needles(&k.prv);
     assert!(carries(&format!(r#"{{"prv":"{b}"}}"#), &k.prv));
     assert!(carries(&format!("tag {h} tag"), &k.prv));
@@ -197,7 +186,7 @@ proptest! {
         ]),
         tags in [tag(), tag(), tag()],
     ) {
-        let ks = [kp(alg), kp(alg), kp(alg)];
+        let ks = [Kp::generate_alg(alg), Kp::generate_alg(alg), Kp::generate_alg(alg)];
         let (p, wire) = runtime().block_on(async {
             let p = principal(&ks, &tags).await;
             let mut wire = Vec::new();

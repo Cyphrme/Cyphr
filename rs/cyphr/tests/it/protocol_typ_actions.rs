@@ -14,10 +14,10 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::parsed_coz::typ::is_transaction;
 use cyphr::replay::{WireBundle, replay_bundle};
-use cyphr::signer::SoftwareSigner;
-use cyphr::{Error, Key, Principal};
+use cyphr::{Error, Principal};
 use proptest::prelude::*;
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 const T: i64 = 1_700_000_000;
 
@@ -27,36 +27,11 @@ const WITNESS: [&str; 2] = [
     "cyphr/witness/register/delete",
 ];
 
-struct K {
-    kp: coz::KeyPair,
-    tmb: coz::Thumbprint,
-}
-
-fn k() -> K {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp
-        .alg
-        .compute_thumbprint(&kp.pub_bytes)
-        .expect("thumbprint");
-    K { kp, tmb }
-}
-
-impl K {
-    fn key(&self) -> Key {
-        Key::new(
-            self.kp.alg.name().to_string(),
-            self.tmb.clone(),
-            self.kp.pub_bytes.clone(),
-        )
-        .expect("key binds its tmb")
-    }
-}
-
 /// A principal whose genesis, signed by a fresh key, is committed.
-async fn principal() -> (Principal, K) {
-    let g = k();
+async fn principal() -> (Principal, Kp) {
+    let g = Kp::generate();
     let mut p = Principal::implicit(g.key()).await.expect("implicit");
-    let signer = SoftwareSigner::new(g.kp.alg.name(), &g.kp.prv_bytes, &g.kp.pub_bytes, &g.tmb);
+    let signer = g.signer();
     p.commit_genesis(&signer, &[], T, "cyphr.me")
         .await
         .expect("genesis commit");
@@ -75,13 +50,13 @@ fn snapshot(p: &Principal) -> (cyphr::PrincipalRoot, usize, usize, usize) {
 }
 
 /// A validly signed action of `typ` by `g`: its pay, signature, czd.
-fn signed(g: &K, typ: &str) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-    let mut pay = json!({"alg": g.kp.alg.name(), "now": T + 10,
+fn signed(g: &Kp, typ: &str) -> (Vec<u8>, Vec<u8>, coz::Czd) {
+    let mut pay = json!({"alg": g.alg.as_str(), "now": T + 10,
         "tmb": Base64UrlUnpadded::encode_string(g.tmb.as_bytes()), "typ": typ});
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay bytes");
-    let alg = g.kp.alg.name();
-    let (sig, cad) = coz::sign_json(&v, alg, &g.kp.prv_bytes, &g.kp.pub_bytes).expect("sign");
+    let alg = g.alg.as_str();
+    let (sig, cad) = coz::sign_json(&v, alg, &g.prv, &g.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     (v, sig, czd)
 }

@@ -172,17 +172,12 @@ fn arrow_pool() -> test_fixtures::Pool {
     test_fixtures::Pool::load_default()
 }
 
-fn arrow_pool_key<'p>(pool: &'p test_fixtures::Pool, name: &str) -> &'p test_fixtures::PoolKey {
-    pool.get(name)
-        .unwrap_or_else(|| panic!("pool key '{}' not found", name))
-}
-
 /// `p` with its genesis committed (SPEC 5.1: a commit chain begins with the
 /// genesis key's `key/create` of itself, the `principal/create` and the
 /// `commit/create`), signed by its genesis key `k`, which creates
 /// each of `others` after itself.
-async fn genesis_of(mut p: Principal, k: &test_fixtures::PoolKey, others: &[Key]) -> Principal {
-    p.commit_genesis(&Kp::from_pool_key(k).signer(), others, 1, "cyphr.me")
+async fn genesis_of(mut p: Principal, k: &Kp, others: &[Key]) -> Principal {
+    p.commit_genesis(&k.signer(), others, 1, "cyphr.me")
         .await
         .expect("genesis commit");
     p
@@ -190,12 +185,12 @@ async fn genesis_of(mut p: Principal, k: &test_fixtures::PoolKey, others: &[Key]
 
 /// Build and sign a real `key/create` mutation coz adding `target` under `signer`.
 fn arrow_signed_key_create(
-    signer: &test_fixtures::PoolKey,
+    signer: &Kp,
     signer_tmb_b64: &str,
-    target: &test_fixtures::PoolKey,
+    target: &Kp,
     now: i64,
 ) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-    let target_tmb_b64 = target.compute_tmb_b64().expect("target tmb b64");
+    let target_tmb_b64 = target.tmb.to_b64();
 
     let mut pay = serde_json::Map::new();
     pay.insert("alg".to_string(), serde_json::json!(signer.alg));
@@ -210,9 +205,9 @@ fn arrow_signed_key_create(
     pay_obj.as_object_mut().expect("object").sort_keys();
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/create pay");
 
-    let prv_bytes = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_bytes = Kp::from_pool_key(signer).pubb;
-    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
+    let prv_bytes = signer.prv();
+    let pub_bytes = &signer.pubb;
+    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, prv_bytes, pub_bytes)
         .expect("sign_json should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
         .expect("czd_for_alg should support pool algorithm");
@@ -224,7 +219,7 @@ fn arrow_signed_key_create(
 /// (via `finalize_with_software`, elsewhere) and, here, for deliberately
 /// tampered values driven through the real signature-verification path.
 fn arrow_signed_commit_create(
-    signer: &test_fixtures::PoolKey,
+    signer: &Kp,
     signer_tmb_b64: &str,
     arrow_tagged: &str,
     now: i64,
@@ -242,9 +237,9 @@ fn arrow_signed_commit_create(
     pay_obj.as_object_mut().expect("object").sort_keys();
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize commit/create pay");
 
-    let prv_bytes = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_bytes = Kp::from_pool_key(signer).pubb;
-    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
+    let prv_bytes = signer.prv();
+    let pub_bytes = &signer.pubb;
+    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, prv_bytes, pub_bytes)
         .expect("sign_json should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
         .expect("czd_for_alg should support pool algorithm");
@@ -255,7 +250,7 @@ fn arrow_signed_commit_create(
 /// `id_tagged` (the pre-genesis Auth State digest, `alg:base64digest`) —
 /// the coz that transitions a Nascent multi-key principal to Established.
 fn arrow_signed_principal_create(
-    signer: &test_fixtures::PoolKey,
+    signer: &Kp,
     signer_tmb_b64: &str,
     id_tagged: &str,
     now: i64,
@@ -273,9 +268,9 @@ fn arrow_signed_principal_create(
     pay_obj.as_object_mut().expect("object").sort_keys();
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize principal/create pay");
 
-    let prv_bytes = Kp::from_pool_key(signer).prv().to_vec();
-    let pub_bytes = Kp::from_pool_key(signer).pubb;
-    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
+    let prv_bytes = signer.prv();
+    let pub_bytes = &signer.pubb;
+    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, prv_bytes, pub_bytes)
         .expect("sign_json should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
         .expect("czd_for_alg should support pool algorithm");
@@ -323,38 +318,35 @@ proptest! {
         block_on(async move {
         let pool = arrow_pool();
         let (genesis_name, signer_alg) = ARROW_GENESIS_CHOICES[genesis_idx];
-        let genesis = arrow_pool_key(&pool, genesis_name);
-        let signer_tmb_b64 = genesis.compute_tmb_b64().expect("genesis tmb b64");
-        let genesis_tmb = genesis.compute_tmb().expect("genesis tmb");
+        let genesis = Kp::of(&pool, genesis_name);
+        let signer_tmb_b64 = genesis.tmb.to_b64();
         let now = 1_700_000_000i64;
 
         // Two independently-constructed principals from byte-identical
         // genesis material, kept in lockstep by replaying the SAME signed
         // mutation bytes onto both (never re-signed — ECDSA signing is
         // randomized per call, so re-signing would desync their state).
-        let mut principal_a = genesis_of(Principal::implicit(Kp::from_pool_key(genesis).key()).await.expect("genesis a"), genesis, &[]).await;
-        let mut principal_b = genesis_of(Principal::implicit(Kp::from_pool_key(genesis).key()).await.expect("genesis b"), genesis, &[]).await;
+        let mut principal_a = genesis_of(Principal::implicit(genesis.key()).await.expect("genesis a"), &genesis, &[]).await;
+        let mut principal_b = genesis_of(Principal::implicit(genesis.key()).await.expect("genesis b"), &genesis, &[]).await;
         let mut scope_a = principal_a.begin_commit();
         let mut scope_b = principal_b.begin_commit();
 
         for target_name in ARROW_TARGET_KEYS.iter().take(mutation_count) {
-            let target = arrow_pool_key(&pool, target_name);
-            let (pay, sig, czd) = arrow_signed_key_create(genesis, &signer_tmb_b64, target, now);
+            let target = Kp::of(&pool, target_name);
+            let (pay, sig, czd) = arrow_signed_key_create(&genesis, &signer_tmb_b64, &target, now);
             scope_a
-                .verify_and_apply(&pay, &sig, czd.clone(), Some(Kp::from_pool_key(target).key()))
+                .verify_and_apply(&pay, &sig, czd.clone(), Some(target.key()))
                 .expect("mutation should apply to scope_a");
             scope_b
-                .verify_and_apply(&pay, &sig, czd, Some(Kp::from_pool_key(target).key()))
+                .verify_and_apply(&pay, &sig, czd, Some(target.key()))
                 .expect("mutation should apply to scope_b");
         }
 
         // scope_a finalizes for real to learn the genuine arrow; scope_b
         // stays pending (same projected state) so matches_arrow can be
         // exercised against it directly.
-        let prv_bytes = Kp::from_pool_key(genesis).prv().to_vec();
-        let pub_bytes = Kp::from_pool_key(genesis).pubb;
         let commit = scope_a
-            .finalize_with_software(&cyphr::signer::SoftwareSigner::new(&genesis.alg, &prv_bytes, &pub_bytes, &genesis_tmb), now + 1, "cyphr.me")
+            .finalize_with_software(&genesis.signer(), now + 1, "cyphr.me")
             .await.expect("finalize_with_software should succeed for a genuine commit");
         let genuine_arrow = commit
             .commit_tx()
@@ -387,31 +379,28 @@ proptest! {
         block_on(async move {
         let pool = arrow_pool();
         let (genesis_name, _signer_alg) = ARROW_GENESIS_CHOICES[genesis_idx];
-        let genesis = arrow_pool_key(&pool, genesis_name);
-        let signer_tmb_b64 = genesis.compute_tmb_b64().expect("genesis tmb b64");
-        let genesis_tmb = genesis.compute_tmb().expect("genesis tmb");
+        let genesis = Kp::of(&pool, genesis_name);
+        let signer_tmb_b64 = genesis.tmb.to_b64();
         let now = 1_700_000_000i64;
 
-        let mut principal_a = genesis_of(Principal::implicit(Kp::from_pool_key(genesis).key()).await.expect("genesis a"), genesis, &[]).await;
-        let mut principal_b = genesis_of(Principal::implicit(Kp::from_pool_key(genesis).key()).await.expect("genesis b"), genesis, &[]).await;
+        let mut principal_a = genesis_of(Principal::implicit(genesis.key()).await.expect("genesis a"), &genesis, &[]).await;
+        let mut principal_b = genesis_of(Principal::implicit(genesis.key()).await.expect("genesis b"), &genesis, &[]).await;
         let mut scope_a = principal_a.begin_commit();
         let mut scope_b = principal_b.begin_commit();
 
         for target_name in ARROW_TARGET_KEYS.iter().take(mutation_count) {
-            let target = arrow_pool_key(&pool, target_name);
-            let (pay, sig, czd) = arrow_signed_key_create(genesis, &signer_tmb_b64, target, now);
+            let target = Kp::of(&pool, target_name);
+            let (pay, sig, czd) = arrow_signed_key_create(&genesis, &signer_tmb_b64, &target, now);
             scope_a
-                .verify_and_apply(&pay, &sig, czd.clone(), Some(Kp::from_pool_key(target).key()))
+                .verify_and_apply(&pay, &sig, czd.clone(), Some(target.key()))
                 .expect("mutation should apply to scope_a");
             scope_b
-                .verify_and_apply(&pay, &sig, czd, Some(Kp::from_pool_key(target).key()))
+                .verify_and_apply(&pay, &sig, czd, Some(target.key()))
                 .expect("mutation should apply to scope_b");
         }
 
-        let prv_bytes = Kp::from_pool_key(genesis).prv().to_vec();
-        let pub_bytes = Kp::from_pool_key(genesis).pubb;
         let commit = scope_a
-            .finalize_with_software(&cyphr::signer::SoftwareSigner::new(&genesis.alg, &prv_bytes, &pub_bytes, &genesis_tmb), now + 1, "cyphr.me")
+            .finalize_with_software(&genesis.signer(), now + 1, "cyphr.me")
             .await.expect("finalize_with_software should succeed for a genuine commit");
         let genuine_arrow = commit
             .commit_tx()
@@ -449,34 +438,31 @@ proptest! {
         block_on(async move {
         let pool = arrow_pool();
         let (genesis_name, signer_alg) = ARROW_GENESIS_CHOICES[genesis_idx];
-        let genesis = arrow_pool_key(&pool, genesis_name);
-        let signer_tmb_b64 = genesis.compute_tmb_b64().expect("genesis tmb b64");
-        let genesis_tmb = genesis.compute_tmb().expect("genesis tmb");
+        let genesis = Kp::of(&pool, genesis_name);
+        let signer_tmb_b64 = genesis.tmb.to_b64();
         let now = 1_700_000_000i64;
-        let target = arrow_pool_key(&pool, ARROW_TARGET_KEYS[0]);
+        let target = Kp::of(&pool, ARROW_TARGET_KEYS[0]);
 
         // One signed mutation coz, built once and replayed byte-identical
         // onto both the reference and test principals below.
         let (mutation_pay, mutation_sig, mutation_czd) =
-            arrow_signed_key_create(genesis, &signer_tmb_b64, target, now);
+            arrow_signed_key_create(&genesis, &signer_tmb_b64, &target, now);
 
         // Reference principal: learn the genuine arrow for this exact
         // mutation, so the tamper is a real single-byte flip of a value
         // that would otherwise be accepted — not arbitrary noise.
-        let mut principal_ref = genesis_of(Principal::implicit(Kp::from_pool_key(genesis).key()).await.expect("genesis ref"), genesis, &[]).await;
+        let mut principal_ref = genesis_of(Principal::implicit(genesis.key()).await.expect("genesis ref"), &genesis, &[]).await;
         let mut scope_ref = principal_ref.begin_commit();
         scope_ref
             .verify_and_apply(
                 &mutation_pay,
                 &mutation_sig,
                 mutation_czd.clone(),
-                Some(Kp::from_pool_key(target).key()),
+                Some(target.key()),
             )
             .expect("mutation should apply to reference scope");
-        let prv_bytes = Kp::from_pool_key(genesis).prv().to_vec();
-        let pub_bytes = Kp::from_pool_key(genesis).pubb;
         let commit = scope_ref
-            .finalize_with_software(&cyphr::signer::SoftwareSigner::new(&genesis.alg, &prv_bytes, &pub_bytes, &genesis_tmb), now + 1, "cyphr.me")
+            .finalize_with_software(&genesis.signer(), now + 1, "cyphr.me")
             .await.expect("finalize_with_software should succeed for a genuine commit");
         let genuine_arrow = commit
             .commit_tx()
@@ -495,19 +481,19 @@ proptest! {
         // Test principal: byte-identical mutation replay, then a REAL
         // signed commit/create coz carrying the tampered arrow, through
         // the actual write path (verify_and_apply, then finalize()).
-        let mut principal = genesis_of(Principal::implicit(Kp::from_pool_key(genesis).key()).await.expect("genesis test"), genesis, &[]).await;
+        let mut principal = genesis_of(Principal::implicit(genesis.key()).await.expect("genesis test"), &genesis, &[]).await;
         let mut scope = principal.begin_commit();
         scope
             .verify_and_apply(
                 &mutation_pay,
                 &mutation_sig,
                 mutation_czd,
-                Some(Kp::from_pool_key(target).key()),
+                Some(target.key()),
             )
             .expect("mutation should apply to test scope");
 
         let (commit_pay, commit_sig, commit_czd) =
-            arrow_signed_commit_create(genesis, &signer_tmb_b64, &tampered_tagged, now + 1);
+            arrow_signed_commit_create(&genesis, &signer_tmb_b64, &tampered_tagged, now + 1);
         scope
             .verify_and_apply(&commit_pay, &commit_sig, commit_czd, None)
             .expect("a real signature over a well-formed (if tampered) payload must verify");
@@ -534,17 +520,14 @@ proptest! {
 #[tokio::test]
 async fn test_explicit_multi_key_genesis_second_commit_succeeds() {
     let pool = arrow_pool();
-    let key_a = arrow_pool_key(&pool, "golden");
-    let key_b = arrow_pool_key(&pool, "eve_ed25519");
-    let key_c = arrow_pool_key(&pool, "bob");
+    let key_a = Kp::of(&pool, "golden");
+    let key_b = Kp::of(&pool, "eve_ed25519");
+    let key_c = Kp::of(&pool, "bob");
 
-    let a_tmb_b64 = key_a.compute_tmb_b64().expect("golden tmb b64");
-    let tmb_a = key_a.compute_tmb().expect("golden tmb");
-    let prv_a = Kp::from_pool_key(key_a).prv().to_vec();
-    let pub_a = Kp::from_pool_key(key_a).pubb;
+    let a_tmb_b64 = key_a.tmb.to_b64();
     let now = 1_700_000_000i64;
 
-    let mut principal = Principal::implicit(Kp::from_pool_key(key_a).key())
+    let mut principal = Principal::implicit(key_a.key())
         .await
         .expect("genesis key construction");
     assert!(
@@ -555,28 +538,19 @@ async fn test_explicit_multi_key_genesis_second_commit_succeeds() {
     // ---- Commit #1: principal/create, establishing PG. ----
     let mut scope1 = principal.begin_commit();
     scope1
-        .create_genesis_keys(
-            &cyphr::signer::SoftwareSigner::new("ES256", &prv_a, &pub_a, &tmb_a),
-            &[Kp::from_pool_key(key_b).key()],
-            now,
-            "cyphr.me",
-        )
+        .create_genesis_keys(&key_a.signer(), &[key_b.key()], now, "cyphr.me")
         .await
         .expect("genesis key/creates");
     // The future SR after both creates, promoted to PR with no CR/DR —
     // exactly what `principal/create`'s `id` field must carry per SPEC §5.1.
     let id_tagged = scope1.genesis_id().await.expect("genesis id");
     let (pc_pay, pc_sig, pc_czd) =
-        arrow_signed_principal_create(key_a, &a_tmb_b64, &id_tagged.to_string(), now);
+        arrow_signed_principal_create(&key_a, &a_tmb_b64, &id_tagged.to_string(), now);
     scope1
         .verify_and_apply(&pc_pay, &pc_sig, pc_czd, None)
         .expect("principal/create should apply to a fresh multi-key genesis");
     scope1
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new("ES256", &prv_a, &pub_a, &tmb_a),
-            now + 1,
-            "cyphr.me",
-        )
+        .finalize_with_software(&key_a.signer(), now + 1, "cyphr.me")
         .await
         .expect("genesis commit should finalize");
 
@@ -586,22 +560,13 @@ async fn test_explicit_multi_key_genesis_second_commit_succeeds() {
     );
 
     // ---- Commit #2: an ordinary mutation signed on top of the now-Established principal. ----
-    let (kc_pay, kc_sig, kc_czd) = arrow_signed_key_create(key_a, &a_tmb_b64, key_c, now + 2);
+    let (kc_pay, kc_sig, kc_czd) = arrow_signed_key_create(&key_a, &a_tmb_b64, &key_c, now + 2);
     let mut scope2 = principal.begin_commit();
     scope2
-        .verify_and_apply(
-            &kc_pay,
-            &kc_sig,
-            kc_czd,
-            Some(Kp::from_pool_key(key_c).key()),
-        )
+        .verify_and_apply(&kc_pay, &kc_sig, kc_czd, Some(key_c.key()))
         .expect("key/create mutation should apply to the second commit");
     scope2
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new("ES256", &prv_a, &pub_a, &tmb_a),
-            now + 3,
-            "cyphr.me",
-        )
+        .finalize_with_software(&key_a.signer(), now + 3, "cyphr.me")
         .await
         .expect(
             "a second commit signed on top of a fresh multi-key established genesis must finalize \
@@ -629,23 +594,22 @@ proptest! {
     ) {
         block_on(async move {
         let pool = arrow_pool();
-        let golden = arrow_pool_key(&pool, "golden");
-        let signer = arrow_pool_key(&pool, signer_name);
+        let golden = Kp::of(&pool, "golden");
+        let signer = Kp::of(&pool, signer_name);
         let mut p = genesis_of(
-            Principal::implicit(Kp::from_pool_key(golden).key()).await.expect("principal"),
-            golden,
-            &[Kp::from_pool_key(signer).key()],
+            Principal::implicit(golden.key()).await.expect("principal"),
+            &golden,
+            &[signer.key()],
         ).await;
 
         let pay = serde_json::to_vec(&serde_json::json!({
             "alg": signer.alg,
-            "tmb": signer.compute_tmb_b64().expect("tmb"),
+            "tmb": signer.tmb.to_b64(),
             "typ": "cyphr.me/comment/create",
             "now": 1_700_000_000 + now_offset,
             "msg": msg,
         })).expect("serialize action");
-        let kp = Kp::from_pool_key(signer);
-        let (sig, cad) = coz::sign_json(&pay, &kp.alg, kp.prv(), &kp.pubb).expect("sign");
+        let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
 
         let pr_once = p.verify_and_record_action(&pay, &sig, czd.clone()).await.expect("first apply").clone();

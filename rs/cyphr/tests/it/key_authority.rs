@@ -23,41 +23,30 @@ fn pool() -> test_fixtures::Pool {
 
 /// Genesis with `key_a` at `T`, then `golden` deletes `key_a` at `T + 10`.
 async fn principal(pool: &test_fixtures::Pool) -> Principal {
-    let golden = pool.get("golden").expect("golden");
-    let key_a = pool.get("key_a").expect("key_a");
-    let mut p = Principal::implicit(golden.key().expect("key"))
+    let golden = Kp::of(pool, "golden");
+    let key_a = Kp::of(pool, "key_a");
+    let mut p = Principal::implicit(golden.key()).await.expect("open");
+    p.commit_genesis(&golden.signer(), &[key_a.key()], T, "cyphr.me")
         .await
-        .expect("open");
-    p.commit_genesis(
-        &golden.software_signer().expect("signer"),
-        &[key_a.key().expect("key")],
-        T,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+        .expect("genesis commit");
 
     let mut pay = serde_json::json!({
-        "alg": golden.alg, "id": key_a.compute_tmb_b64().expect("tmb"), "now": T + 10,
-        "tmb": golden.compute_tmb_b64().expect("tmb"),
+        "alg": golden.alg, "id": key_a.tmb.to_b64(), "now": T + 10,
+        "tmb": golden.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/delete",
     });
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let prv = Kp::from_pool_key(golden).prv().to_vec();
-    let pubk = Kp::from_pool_key(golden).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &golden.alg, &prv, &pubk).expect("sign");
+    let prv = golden.prv();
+    let pubk = &golden.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &golden.alg, prv, pubk).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("key/delete applies");
     scope
-        .finalize_with_software(
-            &golden.software_signer().expect("signer"),
-            T + 10,
-            "cyphr.me",
-        )
+        .finalize_with_software(&golden.signer(), T + 10, "cyphr.me")
         .await
         .expect("commit");
     p

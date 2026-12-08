@@ -4,10 +4,10 @@
 //! timestamp window. Each is a one-defect regression pin.
 
 use cyphr::error::Error;
-use cyphr::signer::SoftwareSigner;
 use cyphr::state::{HASH_ALGS, HashAlg, TaggedDigest, hash_alg_from_str};
 use cyphr::{Key, Principal};
 use serde_json::json;
+use test_fixtures::kit::Kp;
 
 /// Claim: `TaggedDigest::new` accepts a digest exactly when its length is
 /// its algorithm's width (SPEC 2.2.1), for every algorithm and every length
@@ -60,10 +60,10 @@ fn es512_hashes_with_sha512() {
         assert_eq!(hash_alg_from_str(alg).expect(alg), want, "{alg}");
     }
 
-    let k = coz::Alg::ES512.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
+    let k = Kp::generate_alg(coz::Alg::ES512);
+    let tmb = k.tmb.clone();
     assert_eq!(tmb.as_bytes().len(), 64, "an ES512 thumbprint is SHA-512");
-    let key = Key::new("ES512".to_string(), tmb.clone(), k.pub_bytes).expect("key binds its tmb");
+    let key = Key::new("ES512".to_string(), tmb.clone(), k.pubb).expect("key binds its tmb");
     assert_eq!(key.tmb(), &tmb);
     assert_eq!(key.hash_alg(), HashAlg::Sha512);
 }
@@ -79,24 +79,24 @@ fn es512_hashes_with_sha512() {
 /// becomes `now < 0`.
 #[tokio::test]
 async fn an_action_outside_the_timestamp_window_is_refused() {
-    let k = coz::Alg::Ed25519.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    let key = Key::new(k.alg.name().to_string(), tmb.clone(), k.pub_bytes.clone())
+    let k = Kp::generate_alg(coz::Alg::Ed25519);
+    let tmb = k.tmb.clone();
+    let key = Key::new(k.alg.as_str().to_string(), tmb.clone(), k.pubb.clone())
         .expect("key binds its tmb");
     let mut p = Principal::implicit(key).await.expect("implicit");
-    let signer = SoftwareSigner::new(k.alg.name(), &k.prv_bytes, &k.pub_bytes, &tmb);
+    let signer = k.signer();
     p.commit_genesis(&signer, &[], 1, "cyphr.me")
         .await
         .expect("genesis commit");
 
     let act = async |p: &mut Principal, now: i64| {
-        let mut pay = json!({"alg": k.alg.name(), "now": now, "tmb": tmb.to_b64(),
+        let mut pay = json!({"alg": k.alg.as_str(), "now": now, "tmb": tmb.to_b64(),
                              "typ": "cyphr.me/data/x"});
         pay.as_object_mut().expect("pay object").sort_keys();
         let bytes = serde_json::to_vec(&pay).expect("pay");
-        let (sig, cad) = coz::sign_json(&bytes, k.alg.name(), &k.prv_bytes, &k.pub_bytes)
+        let (sig, cad) = coz::sign_json(&bytes, k.alg.as_str(), &k.prv, &k.pubb)
             .unwrap_or_else(|| panic!("sign now={now}"));
-        let czd = coz::czd_for_alg(&cad, &sig, k.alg.name()).expect("czd");
+        let czd = coz::czd_for_alg(&cad, &sig, k.alg.as_str()).expect("czd");
         p.verify_and_record_action(&bytes, &sig, czd)
             .await
             .map(|_| ())

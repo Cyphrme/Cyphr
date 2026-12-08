@@ -29,65 +29,35 @@ use cyphr::lifecycle::LifecycleState;
 use cyphr::state::HashAlg;
 use cyphr::{Error, Key, MergeStatus, ParsedCoz, Principal, merge_status};
 use serde_json::{Value, json};
-use test_fixtures::Pool;
 use test_fixtures::kit::Kp;
 
 const MERGE_TYP: &str = "cyphr.me/cyphr/principal/merge";
 const ACK_TYP: &str = "cyphr.me/cyphr/principal/merge-ack";
 const NOW: i64 = 1_700_000_000;
 
-struct Signer {
-    alg: String,
-    prv: Vec<u8>,
-    pub_key: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn signer(name: &str) -> Signer {
-    let pool = Pool::load_default();
-    let pk = pool
-        .get(name)
-        .unwrap_or_else(|| panic!("pool key {name} missing"));
-    Signer {
-        alg: pk.alg.clone(),
-        prv: Kp::from_pool_key(pk).prv().to_vec(),
-        pub_key: Kp::from_pool_key(pk).pubb,
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
 /// `p` with its genesis committed (SPEC 5.1: a commit chain begins with the
 /// genesis key's `key/create` of itself, the `principal/create` and the
 /// `commit/create`), signed by its genesis key `k`, which creates
 /// each of `others` after itself.
-async fn genesis_of(mut p: Principal, k: &Signer, others: &[Key]) -> Principal {
-    p.commit_genesis(
-        &cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pub_key, &k.tmb),
-        others,
-        1,
-        "cyphr.me",
-    )
-    .await
-    .expect("genesis commit");
+async fn genesis_of(mut p: Principal, k: &Kp, others: &[Key]) -> Principal {
+    p.commit_genesis(&k.signer(), others, 1, "cyphr.me")
+        .await
+        .expect("genesis commit");
     p
 }
 
 /// One principal under test: an implicit-genesis principal and its key.
 struct Peer {
-    signer: Signer,
+    signer: Kp,
     principal: Principal,
 }
 
 impl Peer {
     async fn new(name: &str) -> Self {
-        let signer = signer(name);
-        let key = Key::new(
-            signer.alg.clone(),
-            signer.tmb.clone(),
-            signer.pub_key.clone(),
-        )
-        .expect("key binds its tmb")
-        .with_first_seen(NOW);
+        let signer = Kp::pool(name);
+        let key = Key::new(signer.alg.clone(), signer.tmb.clone(), signer.pubb.clone())
+            .expect("key binds its tmb")
+            .with_first_seen(NOW);
         let principal = genesis_of(
             Principal::implicit(key).await.expect("implicit genesis"),
             &signer,
@@ -116,7 +86,7 @@ impl Peer {
             &bytes,
             &self.signer.alg,
             &self.signer.prv,
-            &self.signer.pub_key,
+            &self.signer.pubb,
         )
         .expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &self.signer.alg).expect("czd");
@@ -144,16 +114,7 @@ impl Peer {
             scope.verify_and_apply(&bytes, &sig, czd, key)?;
         }
         scope
-            .finalize_with_software(
-                &cyphr::signer::SoftwareSigner::new(
-                    &self.signer.alg,
-                    &self.signer.prv,
-                    &self.signer.pub_key,
-                    &self.signer.tmb,
-                ),
-                now,
-                "cyphr.me",
-            )
+            .finalize_with_software(&self.signer.signer(), now, "cyphr.me")
             .await?;
         Ok(())
     }
@@ -398,7 +359,7 @@ async fn an_ack_may_name_an_earlier_pr_of_the_target() {
     let stranger = Peer::new("carol").await;
 
     let advance = async |p: &mut Peer| {
-        let k = signer("key_a");
+        let k = Kp::pool("key_a");
         let pay = json!({
             "alg": p.signer.alg,
             "id": k.tmb.to_b64(),
@@ -406,7 +367,7 @@ async fn an_ack_may_name_an_earlier_pr_of_the_target() {
             "tmb": p.signer.tmb.to_b64(),
             "typ": "cyphr.me/cyphr/key/create",
         });
-        let key = Key::new(k.alg.clone(), k.tmb.clone(), k.pub_key.clone())
+        let key = Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone())
             .expect("key binds its tmb")
             .with_first_seen(NOW + 5);
         p.commit_with_keys(vec![(pay, Some(key))], NOW + 5).await
@@ -532,7 +493,7 @@ async fn an_ack_differing_only_in_merge_from_does_not_merge() {
     let carol = Peer::new("carol").await;
     let mut alice = Peer::new("alice").await;
     let old = alice.pr();
-    let k = signer("key_a");
+    let k = Kp::pool("key_a");
     let key_pay = json!({
         "alg": alice.signer.alg,
         "id": k.tmb.to_b64(),
@@ -540,7 +501,7 @@ async fn an_ack_differing_only_in_merge_from_does_not_merge() {
         "tmb": alice.signer.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/create",
     });
-    let key = Key::new(k.alg.clone(), k.tmb.clone(), k.pub_key.clone())
+    let key = Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone())
         .expect("key binds its tmb")
         .with_first_seen(NOW + 5);
     alice

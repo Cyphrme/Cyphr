@@ -51,16 +51,16 @@ impl Signed {
 
 /// `golden` signs `fields` plus its own `alg` and `tmb`.
 fn golden_signs(pool: &test_fixtures::Pool, mut fields: serde_json::Value) -> Signed {
-    let g = pool.get("golden").expect("golden");
+    let g = Kp::of(pool, "golden");
     fields["alg"] = g.alg.clone().into();
-    fields["tmb"] = g.compute_tmb_b64().expect("tmb").into();
+    fields["tmb"] = g.tmb.to_b64().into();
     if let Some(obj) = fields.as_object_mut() {
         obj.sort_keys();
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
-    let prv = Kp::from_pool_key(g).prv().to_vec();
-    let pubb = Kp::from_pool_key(g).pubb;
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, &prv, &pubb).expect("sign");
+    let prv = g.prv();
+    let pubb = &g.pubb;
+    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     Signed {
         pay,
@@ -85,16 +85,16 @@ fn ds_create(pool: &test_fixtures::Pool, id: &str, now: i64) -> Signed {
 }
 
 fn key_create(pool: &test_fixtures::Pool, target: &str, now: i64) -> Signed {
-    let t = pool.get(target).expect("target");
+    let t = Kp::of(pool, target);
     let mut tx = golden_signs(
         pool,
         serde_json::json!({
-            "id": t.compute_tmb_b64().expect("tmb"),
+            "id": t.tmb.to_b64(),
             "now": now,
             "typ": "cyphr.me/cyphr/key/create",
         }),
     );
-    tx.key = Some(t.key().expect("pool key").with_first_seen(now));
+    tx.key = Some(t.key().with_first_seen(now));
     tx
 }
 
@@ -146,14 +146,14 @@ async fn bundle(
             .expect("action records");
     }
     let txs = txs(p).await;
-    let g = pool.get("golden").expect("golden");
+    let g = Kp::of(pool, "golden");
     let mut scope = p.begin_commit();
     for tx in &txs {
         scope
             .verify_and_apply(&tx.pay, &tx.sig, tx.czd.clone(), tx.key.clone())
             .expect("transaction applies");
     }
-    let signer = g.software_signer().expect("signer");
+    let signer = g.signer();
     finalize(scope, &signer, now).await;
 
     let commit = WireBundle::of_commit(p.commits().last().expect("a commit"));
@@ -194,12 +194,12 @@ fn body(principal_id: &PrincipalGenesis, bundle: &WireBundle) -> String {
 #[tokio::test]
 async fn data_root_enters_pr_only_by_a_signed_ds_create() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let mut p = Principal::implicit(g.key().expect("golden key"))
+    let g = Kp::of(&pool, "golden");
+    let mut p = Principal::implicit(g.key())
         .await
         .expect("implicit genesis");
     let id = p.pr_id().expect("PG");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, g, &[], T)
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");
 
@@ -302,12 +302,12 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
 #[tokio::test]
 async fn a_push_with_a_rider_is_answered_400() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let mut p = Principal::implicit(g.key().expect("golden key"))
+    let g = Kp::of(&pool, "golden");
+    let mut p = Principal::implicit(g.key())
         .await
         .expect("implicit genesis");
     let id = p.pr_id().expect("PG");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, g, &[], T)
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");
     let (state, _dir) = keyless_server();

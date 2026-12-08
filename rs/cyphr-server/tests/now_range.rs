@@ -154,8 +154,8 @@ async fn now_bound_range_ceiling_holds_for_a_runaway_clock() {
 /// `now` keeps the bundle monotone, so the only defect left in it is the
 /// probed value (and the stale arrow described in the module docs).
 fn retimed(pool: &test_fixtures::Pool, body: &str, now: i64) -> String {
-    let golden = pool.get("golden").expect("golden in pool");
-    let prv = Kp::from_pool_key(golden).prv().to_vec();
+    let golden = Kp::of(pool, "golden");
+    let prv = golden.prv();
 
     let mut json: serde_json::Value = serde_json::from_str(body).expect("push body is JSON");
     let cozies = json["txs"]
@@ -169,7 +169,7 @@ fn retimed(pool: &test_fixtures::Pool, body: &str, now: i64) -> String {
         let pay = serde_json::to_vec(&coz["pay"]).expect("serialize pay");
         // Below `coz::sign_json`, which refuses the out-of-range `now`s this
         // probes; the verifier's range rule is what refuses them here.
-        let (sig, _cad) = test_fixtures::sign_unchecked(&golden.alg, &prv, &pay).expect("sign");
+        let (sig, _cad) = test_fixtures::sign_unchecked(&golden.alg, prv, &pay).expect("sign");
         coz["sig"] = serde_json::json!(Base64UrlUnpadded::encode_string(&sig));
     }
     json.to_string()

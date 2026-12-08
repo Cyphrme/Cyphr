@@ -469,11 +469,11 @@ async fn append_key_create(
     new_key_name: &str,
     now: i64,
 ) -> Vec<Vec<u8>> {
-    let signer = pool.get(signer_name).expect("signer key in pool");
-    let new_key = pool.get(new_key_name).expect("new key in pool");
+    let signer = Kp::of(pool, signer_name);
+    let new_key = Kp::of(pool, new_key_name);
 
-    let signer_tmb_b64 = signer.compute_tmb_b64().expect("signer tmb");
-    let new_tmb_b64 = new_key.compute_tmb_b64().expect("new key tmb");
+    let signer_tmb_b64 = signer.tmb.to_b64();
+    let new_tmb_b64 = new_key.tmb.to_b64();
 
     // Alphabetical field order matches `canonicalize_value`'s `sort_keys()`.
     let pay_value = serde_json::json!({
@@ -485,9 +485,9 @@ async fn append_key_create(
     });
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
-    let signer_prv = Kp::from_pool_key(signer).prv().to_vec();
-    let signer_pub = Kp::from_pool_key(signer).pubb;
-    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, &signer_prv, &signer_pub)
+    let signer_prv = signer.prv();
+    let signer_pub = &signer.pubb;
+    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, signer_prv, signer_pub)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
 
@@ -496,7 +496,7 @@ async fn append_key_create(
         coz::Thumbprint::from_bytes(
             Base64UrlUnpadded::decode_vec(&new_tmb_b64).expect("valid new key tmb base64"),
         ),
-        Kp::from_pool_key(new_key).pubb,
+        new_key.pubb,
     )
     .expect("key binds its tmb")
     .with_first_seen(now);
@@ -505,15 +505,8 @@ async fn append_key_create(
     scope
         .verify_and_apply(&pay_vec, &sig_bytes, czd, Some(new_cyphr_key))
         .expect("key/create verifies against the current principal state");
-    let signer_tmb = coz::Thumbprint::from_bytes(
-        Base64UrlUnpadded::decode_vec(&signer_tmb_b64).expect("valid signer tmb base64"),
-    );
     scope
-        .finalize_with_software(
-            &cyphr::signer::SoftwareSigner::new(&signer.alg, &signer_prv, &signer_pub, &signer_tmb),
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .expect("commit finalizes");
 
@@ -1627,7 +1620,7 @@ async fn build_chained_push_bodies(
         .expect("genesis");
     let c0 = test_fixtures::bundle::genesis_bundle(
         &mut principal,
-        pool.get("golden").expect("golden key"),
+        &Kp::of(pool, "golden"),
         &[key(key_names[0])],
         now,
     )
@@ -2269,18 +2262,16 @@ async fn sync_converges_and_refuses_tampered_or_missigned() {
 #[tokio::test]
 async fn witness_refuses_a_dead_keys_tip_commit() {
     let pool = test_fixtures::Pool::load_default();
-    let g = pool.get("golden").expect("golden");
-    let eve = pool.get("eve_ed25519").expect("eve");
+    let g = Kp::of(&pool, "golden");
+    let eve = Kp::of(&pool, "eve_ed25519");
     let t = 1_700_000_000;
     let ahead = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_secs() as i64
         + 60;
-    let mut p = cyphr::Principal::implicit(g.key().expect("golden"))
-        .await
-        .expect("implicit");
-    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, g, &[eve.key().expect("eve")], t)
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("implicit");
+    let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[eve.key()], t)
         .await
         .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("genesis id");

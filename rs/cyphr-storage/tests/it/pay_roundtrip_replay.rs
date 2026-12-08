@@ -36,19 +36,19 @@ struct Chain {
 
 async fn chain() -> Chain {
     let pool = test_fixtures::Pool::load_default();
-    let golden = pool.get("golden").expect("golden");
-    let key_a = pool.get("key_a").expect("key_a").key().expect("key_a");
-    let mut p = cyphr::Principal::implicit(golden.key().expect("golden"))
+    let golden = Kp::of(&pool, "golden");
+    let key_a = Kp::of(&pool, "key_a").key();
+    let mut p = cyphr::Principal::implicit(golden.key())
         .await
         .expect("implicit");
     let g =
-        test_fixtures::bundle::genesis_bundle(&mut p, golden, std::slice::from_ref(&key_a), NOW)
+        test_fixtures::bundle::genesis_bundle(&mut p, &golden, std::slice::from_ref(&key_a), NOW)
             .await
             .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&g).expect("genesis id");
-    let prv = Kp::from_pool_key(golden).prv().to_vec();
-    let pubb = Kp::from_pool_key(golden).pubb;
-    let tmb = golden.compute_tmb().expect("tmb");
+    let prv = golden.prv();
+    let pubb = &golden.pubb;
+    let tmb = golden.tmb.clone();
     let mut scope = p.begin_commit();
     let mut pays: Vec<String> = Vec::new();
     for i in 0u8..2 {
@@ -60,7 +60,7 @@ async fn chain() -> Chain {
             Base64UrlUnpadded::encode_string(&[i + 1; 32]),
             golden.alg
         );
-        let (sig, cad) = coz::sign_json(pay.as_bytes(), &golden.alg, &prv, &pubb).expect("sign");
+        let (sig, cad) = coz::sign_json(pay.as_bytes(), &golden.alg, prv, pubb).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
         scope
             .verify_and_apply(pay.as_bytes(), &sig, czd, None)
@@ -68,11 +68,7 @@ async fn chain() -> Chain {
         pays.push(pay);
     }
     scope
-        .finalize_with_software(
-            &golden.software_signer().expect("signer"),
-            NOW + 11,
-            "cyphr.me",
-        )
+        .finalize_with_software(&golden.signer(), NOW + 11, "cyphr.me")
         .await
         .expect("commit");
     let pay = format!(
@@ -81,7 +77,7 @@ async fn chain() -> Chain {
         NOW + 12,
         golden.alg
     );
-    let (sig, cad) = coz::sign_json(pay.as_bytes(), &golden.alg, &prv, &pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(pay.as_bytes(), &golden.alg, prv, pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     p.verify_and_record_action(pay.as_bytes(), &sig, czd)
         .await
@@ -98,7 +94,7 @@ async fn chain() -> Chain {
     };
     Chain {
         id,
-        genesis: Genesis::Disclosed(vec![golden.key().expect("golden"), key_a]),
+        genesis: Genesis::Disclosed(vec![golden.key(), key_a]),
         g,
         commit: test_fixtures::bundle::last_commit_bundle(&p).expect("bundle"),
         exported: line_with(|l| !l.txs.is_empty()),

@@ -4,8 +4,7 @@
 
 use cyphr::eml::Hasher as _;
 use cyphr::proof::{Anchor, Certificate, Claim, ProofError, Root, verify};
-use cyphr::signer::SoftwareSigner;
-use cyphr::{HashAlg, Key, MaltHasher, Principal};
+use cyphr::{HashAlg, MaltHasher, Principal};
 use serde_json::{Value, json};
 use test_fixtures::kit::Kp;
 pub use test_fixtures::kit::b64;
@@ -24,10 +23,10 @@ pub async fn principal(n: usize, multi: bool) -> Principal {
     } else {
         coz::Alg::ES256
     };
-    let k = first.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    let key = Key::new(k.alg.name().to_string(), tmb.clone(), k.pub_bytes.clone()).expect("key");
-    let s = SoftwareSigner::new(k.alg.name(), &k.prv_bytes, &k.pub_bytes, &tmb);
+    let k = Kp::generate_alg(first);
+    let tmb = k.tmb.clone();
+    let key = k.key();
+    let s = k.signer();
     let mut p = Principal::implicit(key).await.expect("principal");
     p.commit_genesis(&s, &[], T, AUTHORITY)
         .await
@@ -38,24 +37,15 @@ pub async fn principal(n: usize, multi: bool) -> Principal {
         } else {
             coz::Alg::ES256
         };
-        let nk = alg.generate_keypair();
-        let ntmb = nk
-            .alg
-            .compute_thumbprint(&nk.pub_bytes)
-            .expect("thumbprint");
-        let nkey = Key::new(
-            nk.alg.name().to_string(),
-            ntmb.clone(),
-            nk.pub_bytes.clone(),
-        )
-        .expect("key");
-        let mut pay = json!({"alg": k.alg.name(), "id": b64(ntmb.as_bytes()), "now": T + 10 * i,
+        let nk = Kp::generate_alg(alg);
+        let ntmb = nk.tmb.clone();
+        let nkey = nk.key();
+        let mut pay = json!({"alg": k.alg.as_str(), "id": b64(ntmb.as_bytes()), "now": T + 10 * i,
             "tmb": b64(tmb.as_bytes()), "typ": format!("{AUTHORITY}/cyphr/key/create")});
         pay.as_object_mut().expect("object").sort_keys();
         let v = serde_json::to_vec(&pay).expect("pay");
-        let (sig, cad) =
-            coz::sign_json(&v, k.alg.name(), &k.prv_bytes, &k.pub_bytes).expect("sign");
-        let czd = coz::czd_for_alg(&cad, &sig, k.alg.name()).expect("czd");
+        let (sig, cad) = coz::sign_json(&v, k.alg.as_str(), &k.prv, &k.pubb).expect("sign");
+        let czd = coz::czd_for_alg(&cad, &sig, k.alg.as_str()).expect("czd");
         let mut scope = p.begin_commit();
         scope
             .verify_and_apply(&v, &sig, czd, Some(nkey))
@@ -122,12 +112,12 @@ pub fn is_refusal(r: &Result<(), ProofError>) -> bool {
 }
 
 pub fn kp(alg: coz::Alg) -> Kp {
-    let k = alg.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
+    let k = Kp::generate_alg(alg);
+    let tmb = k.tmb.clone();
     Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
+        alg: k.alg.as_str().to_string(),
+        pubb: k.pubb,
+        prv: k.prv,
         tmb,
     }
 }

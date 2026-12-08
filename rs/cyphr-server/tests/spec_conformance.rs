@@ -13,7 +13,7 @@
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::build_router;
-use test_fixtures::kit::block_on;
+use test_fixtures::kit::{Kp, block_on};
 
 mod common;
 
@@ -193,48 +193,36 @@ proptest! {
         algs in proptest::collection::vec(any::<bool>(), 2..5),
     ) {
         block_on(async move {
-        let gen_key = |ed: bool| {
-            let k = if ed { coz::Alg::Ed25519 } else { coz::Alg::ES256 }.generate_keypair();
-            let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-            (k, tmb)
-        };
-        let key_of = |k: &coz::KeyPair, tmb: &coz::Thumbprint| cyphr::Key::new(k.alg.name().to_string(), tmb.clone(), k.pub_bytes.clone()).expect("key binds its tmb");
-        let keys: Vec<_> = algs.iter().map(|&ed| gen_key(ed)).collect();
-        let (g, gtmb) = &keys[0];
-        let mut p = cyphr::Principal::implicit(key_of(g, gtmb)).await.expect("genesis");
-        let g_signer =
-            cyphr::signer::SoftwareSigner::new(g.alg.name(), &g.prv_bytes, &g.pub_bytes, gtmb);
-        p.commit_genesis(&g_signer, &[], 1_700_000_000, "cyphr.me").await.expect("genesis commit");
-        for (i, (k, tmb)) in keys.iter().enumerate().skip(1) {
+        let keys: Vec<Kp> = algs
+            .iter()
+            .map(|&ed| Kp::generate_alg(if ed { coz::Alg::Ed25519 } else { coz::Alg::ES256 }))
+            .collect();
+        let g = &keys[0];
+        let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
+        p.commit_genesis(&g.signer(), &[], 1_700_000_000, "cyphr.me").await.expect("genesis commit");
+        for (i, k) in keys.iter().enumerate().skip(1) {
             let now = 1_700_000_000 + i64::try_from(i).expect("small");
             let pay = serde_json::json!({
-                "alg": g.alg.name(), "id": Base64UrlUnpadded::encode_string(tmb.as_bytes()),
-                "now": now, "tmb": Base64UrlUnpadded::encode_string(gtmb.as_bytes()),
+                "alg": g.alg, "id": Base64UrlUnpadded::encode_string(k.tmb.as_bytes()),
+                "now": now, "tmb": Base64UrlUnpadded::encode_string(g.tmb.as_bytes()),
                 "typ": "cyphr.me/cyphr/key/create",
             });
             let bytes = serde_json::to_vec(&pay).expect("pay");
-            let (sig, cad) = coz::sign_json(&bytes, g.alg.name(), &g.prv_bytes, &g.pub_bytes)
-                .expect("sign");
-            let czd = coz::czd_for_alg(&cad, &sig, g.alg.name()).expect("czd");
+            let (sig, cad) = coz::sign_json(&bytes, &g.alg, g.prv(), &g.pubb).expect("sign");
+            let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
             let mut scope = p.begin_commit();
-            scope.verify_and_apply(&bytes, &sig, czd, Some(key_of(k, tmb))).expect("apply");
-            let signer =
-                cyphr::signer::SoftwareSigner::new(g.alg.name(), &g.prv_bytes, &g.pub_bytes, gtmb);
+            scope.verify_and_apply(&bytes, &sig, czd, Some(k.key())).expect("apply");
             scope
-                .finalize_with_software(
-                    &signer,
-                    now,
-                    "cyphr.me",
-                )
+                .finalize_with_software(&g.signer(), now, "cyphr.me")
                 .await.expect("finalize");
         }
         let exported = serde_json::to_string(&cyphr_storage::export_commits(&p).expect("export"))
             .expect("serialize");
-        prop_assert!(exported.contains(&Base64UrlUnpadded::encode_string(keys[1].1.as_bytes())),
+        prop_assert!(exported.contains(&Base64UrlUnpadded::encode_string(keys[1].tmb.as_bytes())),
             "premise: sidecars are in the export");
-        for (k, _) in &keys {
-            let b64 = Base64UrlUnpadded::encode_string(&k.prv_bytes);
-            let hex: String = k.prv_bytes.iter().map(|b| format!("{b:02x}")).collect();
+        for k in &keys {
+            let b64 = Base64UrlUnpadded::encode_string(k.prv());
+            let hex: String = k.prv().iter().map(|b| format!("{b:02x}")).collect();
             prop_assert!(!exported.contains(&b64) && !exported.contains(&hex),
                 "an exported commit carries a private component");
         }
