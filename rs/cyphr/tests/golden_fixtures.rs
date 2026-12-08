@@ -778,6 +778,16 @@ async fn test_golden_embedding() {
     run_golden_dir("embedding").await;
 }
 
+/// Numbered-key vectors (SPEC 4, n-arity): 256, 257 and 300 genesis keys,
+/// and a delete back to 256, replayed through the core to the expected
+/// roots. `test-fixtures` only compares the committed fields to each other;
+/// this is what recomputes them. Red if the fold past 256 keys, or the
+/// roots a numbered-key genesis yields, drift from the corpus.
+#[tokio::test]
+async fn test_golden_numbered_keys() {
+    run_golden_dir("numbered_keys").await;
+}
+
 // ============================================================================
 // The naked-revoke vector (SPEC 6.4)
 // ============================================================================
