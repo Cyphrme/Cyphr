@@ -213,7 +213,7 @@ pub fn party_with(
 ) -> RelyingParty<MemPins> {
     RelyingParty::new(
         pg,
-        Anchor::GenesisKey(genesis.domain_key(T0)),
+        Anchor::GenesisKey(genesis.key().with_first_seen(T0)),
         config,
         restart_clock,
         store,
@@ -231,7 +231,7 @@ pub fn new_party(
 /// A login signed by `by` answering `challenge`, dated at the clock.
 pub fn login(by: &Kp, pg: &cyphr::PrincipalGenesis, challenge: &coz::CozJson) -> LoginRequest {
     let pay = json!({
-        "alg": by.kp.alg.name(),
+        "alg": by.alg.as_str(),
         "now": restart_clock(),
         "tmb": by.tmb.to_b64(),
         "typ": format!("{AUDIENCE}{}", login::REQUEST_TYP_SUFFIX),
@@ -249,7 +249,7 @@ pub fn resync_by(by: &Kp, pr: &str, now: i64) -> Value {
     sign_as(
         by,
         json!({
-            "alg": by.kp.alg.name(),
+            "alg": by.alg.as_str(),
             "id": pr,
             "now": now,
             "tmb": by.tmb.to_b64(),

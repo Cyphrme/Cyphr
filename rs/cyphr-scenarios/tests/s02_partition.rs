@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use cyphr_scenarios::actions::*;
 use cyphr_scenarios::oracle::Expect;
 use cyphr_scenarios::{Capability, Harness};
+use test_fixtures::kit::wall_clock;
 
 const CONVERGE: Duration = Duration::from_secs(20);
 
@@ -84,7 +85,7 @@ async fn s02_partition() {
         Ok(bob.verdict(&pr, &["p2"]).await?.freshness.age >= Duration::from_secs(1))
     })
     .await;
-    let read_at = unix_now();
+    let read_at = wall_clock();
     let during = h.ok(bob.verdict(&pr, &["p2"]).await);
     assert_eq!(during.tip, before, "Bob can only see P2's old tip");
     assert!(
@@ -102,7 +103,7 @@ async fn s02_partition() {
     // Bob loses P2 as well and asks both peers: P2 is reported unreachable
     // since it last answered him (the read above), and the tip is P1's.
     h.proxy.partition("bob", "p2");
-    let cut_at = unix_now();
+    let cut_at = wall_clock();
     let both = h.ok(bob.verdict(&pr, &["p1", "p2"]).await);
     assert_eq!(both.tip, tip, "the newest verified tip, from P1");
     assert_eq!(both.peers, ["p1"], "only P1 answered");
@@ -135,10 +136,4 @@ async fn s02_partition() {
         .await;
     assert_eq!(after.standing, Standing::Active);
     assert!(after.evidence.is_empty(), "a strict prefix is not evidence");
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
 }

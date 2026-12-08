@@ -24,11 +24,12 @@ use cyphr_server::config::ServerConfig;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use test_fixtures::kit::b64;
 use tower::ServiceExt;
 
 mod common;
 
-use common::{get_json, keyless_server, load_pool, post_json};
+use common::{get_json, keyless_server, post_json};
 
 const T: i64 = 1_700_000_000;
 const AUTHORITY: &str = "cyphr.me";
@@ -38,11 +39,10 @@ fn typ(kind: &str) -> String {
 }
 
 fn pool_key(name: &str) -> test_fixtures::PoolKey {
-    load_pool().get(name).expect("pool key").clone()
-}
-
-fn b64(bytes: &[u8]) -> String {
-    Base64UrlUnpadded::encode_string(bytes)
+    test_fixtures::Pool::load_default()
+        .get(name)
+        .expect("pool key")
+        .clone()
 }
 
 /// One coz of a transaction: `signer` signs `kind` naming `target` by `id`.

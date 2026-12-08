@@ -13,9 +13,7 @@ use cyphr_server::build_router;
 
 mod common;
 
-use common::{
-    attestor_server, build_genesis_push_body, get_json, golden_principal_id, load_pool, post_json,
-};
+use common::{attestor_server, build_genesis_push_body, get_json, golden_principal_id, post_json};
 
 /// A client-supplied, well-formed labelled id that is not the one the
 /// genesis commit derives: the shape of #168's repro now that a malformed
@@ -56,7 +54,7 @@ async fn push_never_reports_failure_for_a_write_that_landed() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state);
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let now = 1_700_100_000;
     let push_body = build_genesis_push_body(&pool, &non_canonical_principal_id(), now).await;
 
@@ -111,7 +109,7 @@ async fn push_with_canonical_principal_id_is_accepted_and_receipted() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state);
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     // SPEC 3.1, 5.1: the id is the genesis commit's PG, not a free choice.
     let principal_id = golden_principal_id(&pool).await;
     let now = 1_700_100_100;

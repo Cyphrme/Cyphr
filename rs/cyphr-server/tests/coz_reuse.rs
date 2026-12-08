@@ -26,7 +26,7 @@ use cyphr_server::build_router;
 
 mod common;
 
-use common::{envelope_payload, get_json, keyless_server, load_pool, post_json};
+use common::{envelope_payload, get_json, keyless_server, post_json};
 
 /// Every `now` in the chain; equal values keep the timestamp rule from being
 /// what refuses the replay.
@@ -188,7 +188,7 @@ async fn build_chain(pool: &test_fixtures::Pool) -> Chain {
 /// `InvalidInput` message. End to end: yes.
 #[tokio::test]
 async fn push_refuses_a_replayed_transaction_coz_and_keeps_the_chain() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let chain = build_chain(&pool).await;
     let id = chain.id.clone();
 

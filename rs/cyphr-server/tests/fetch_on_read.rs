@@ -15,7 +15,7 @@ use cyphr_server::config::{GossipConfig, ServerConfig};
 
 mod common;
 
-use common::{build_genesis_push_body_with, genesis_push_id, get_json, load_pool, post_json};
+use common::{build_genesis_push_body_with, genesis_push_id, get_json, post_json};
 
 const T: i64 = 1_700_000_000;
 
@@ -35,7 +35,7 @@ fn tip_target(id: &cyphr::PrincipalGenesis) -> String {
 /// a read of a held principal reaches the peer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_asks_the_peers_on_a_miss_and_never_for_a_principal_it_holds() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let held = genesis_push_id(&pool, "golden", "key_a").await;
     let missing = genesis_push_id(&pool, "alice", "bob").await;
     let held_body = build_genesis_push_body_with(&pool, "golden", "key_a", &held, T).await;

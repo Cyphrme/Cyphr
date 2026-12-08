@@ -17,7 +17,7 @@ use cyphr_storage::{CommitEntry, Genesis, load_principal_from_commits};
 
 mod common;
 
-use common::{envelope_payload, get_json, keyless_server, load_pool, post_json};
+use common::{envelope_payload, get_json, keyless_server, post_json};
 
 const T: i64 = 1_700_000_000;
 
@@ -81,7 +81,7 @@ fn entry_line(entry: &serde_json::Value) -> CommitEntry {
 /// `ds/create` (empty DT) or reaches a different PR. End to end: yes.
 #[tokio::test]
 async fn fresh_client_replays_a_chain_holding_a_ds_create() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut p = Principal::implicit(g.key().expect("golden key"))
         .await
@@ -172,7 +172,7 @@ async fn principal_on_server(
     cyphr::PrincipalGenesis,
     test_fixtures::Pool,
 ) {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut p = Principal::implicit(g.key().expect("golden key"))
         .await

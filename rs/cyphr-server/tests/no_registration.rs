@@ -17,9 +17,7 @@ use tokio::net::TcpListener;
 
 mod common;
 
-use common::{
-    build_genesis_push_body, golden_principal_id, load_pool, post_json, write_signing_key,
-};
+use common::{build_genesis_push_body, golden_principal_id, post_json, write_signing_key};
 
 const NOW: i64 = 1_700_000_000;
 
@@ -77,7 +75,7 @@ async fn register_route_is_gone_and_push_never_dials_out() {
     common::establish_server_principal(&mut state, &key_path).await;
     let app = build_app_router(Arc::new(state)).expect("router");
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = golden_principal_id(&pool).await;
 
     let (reg_status, _) = post_json(

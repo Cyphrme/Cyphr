@@ -50,7 +50,7 @@ async fn a_bundle_of_several_actions_counts_one_and_the_count_survives_a_rebuild
     )
     .expect("config");
     let server = common::multi::Instance::from_config_file(&config, tmp).await;
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = common::golden_principal_id(&pool).await;
     let (status, reply) = server
         .post(

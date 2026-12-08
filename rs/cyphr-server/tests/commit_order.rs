@@ -275,7 +275,7 @@ async fn push_through_server(
 /// yes (signed commits, the server's stack, then the server over HTTP).
 #[tokio::test]
 async fn manifest_failure_leaves_no_eml_leaf_or_index_entry() {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (id, [genesis, second, _]) = chain(&pool).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let config = ServerConfig {
@@ -323,7 +323,7 @@ async fn manifest_failure_leaves_no_eml_leaf_or_index_entry() {
 /// reads that count). End-to-end scenario: yes.
 #[tokio::test]
 async fn eml_failure_after_manifest_is_repaired_by_the_next_load() {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (id, [genesis, second, third]) = chain(&pool).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let config = ServerConfig {
@@ -382,7 +382,7 @@ async fn eml_failure_after_manifest_is_repaired_by_the_next_load() {
 /// scenario: yes (signed commits through the server's own stack).
 #[tokio::test]
 async fn proof_read_after_an_eml_failure_repairs_the_log() {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (id, [genesis, second, _]) = chain(&pool).await;
 
     let healthy_dir = tempfile::tempdir().expect("tempdir");

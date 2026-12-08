@@ -25,7 +25,7 @@ use cyphr_server::{AppState, build_router};
 
 mod common;
 
-use common::{envelope_payload, get_json, load_pool, post_json};
+use common::{envelope_payload, get_json, post_json};
 
 const T: i64 = 1_700_500_000;
 
@@ -93,7 +93,7 @@ async fn held_actions(app: &axum::Router, id: &cyphr::PrincipalGenesis) -> usize
 
 #[tokio::test(flavor = "multi_thread")]
 async fn data_actions_reach_this_server_with_the_next_commit_by_gossip() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut owner = cyphr::Principal::implicit(g.key().expect("golden"))
         .await

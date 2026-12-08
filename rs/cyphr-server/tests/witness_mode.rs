@@ -30,7 +30,7 @@ use cyphr_storage::index::{DeriveToken, IndexableCommit, IndexerWrite};
 
 mod common;
 
-use common::{attestor_server, build_genesis_push_body, get_json, load_pool, post_json};
+use common::{attestor_server, build_genesis_push_body, get_json, post_json};
 
 /// The id a `/tip` response reports for `principal_id`: its labelled form.
 fn reported_id(principal_id: &cyphr::PrincipalGenesis) -> String {
@@ -61,7 +61,7 @@ async fn all_write_routes_refused() {
     let state = Arc::new(common::app_state(config).expect("AppState initialization"));
     let app = build_app_router(state.clone()).expect("app router initialization");
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let push_body = build_genesis_push_body(
         &pool,
         &common::golden_principal_id(&pool).await,
@@ -147,8 +147,9 @@ async fn syncs_from_authority() {
         .url()
         .expect("authority TCP URL must be available");
 
-    let pool = load_pool();
-    let principal_id_owned = common::golden_principal_id(&load_pool()).await;
+    let pool = test_fixtures::Pool::load_default();
+    let principal_id_owned =
+        common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let principal_id = &principal_id_owned;
     let now = 1_700_000_000;
     let push_body = build_genesis_push_body(&pool, principal_id, now).await;
@@ -220,8 +221,9 @@ async fn rejects_unverifiable_delta() {
         .url()
         .expect("authority TCP URL must be available");
 
-    let pool = load_pool();
-    let principal_id_owned = common::golden_principal_id(&load_pool()).await;
+    let pool = test_fixtures::Pool::load_default();
+    let principal_id_owned =
+        common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let principal_id = &principal_id_owned;
     let now = 1_700_000_000;
 
@@ -729,7 +731,7 @@ async fn authority_with_genesis(
     instance.bind_tcp().await.expect("bind authority TCP");
     let url = instance.url().expect("authority TCP URL");
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (status, body) = post_json(
         app.clone(),
         "/push",
@@ -767,7 +769,7 @@ async fn authority_with_two_commits(
     instance.bind_tcp().await.expect("bind authority TCP");
     let url = instance.url().expect("authority TCP URL");
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (genesis_body, second_body) = build_two_commit_push_bodies(&pool, principal_id, now).await;
     let (s0, b0) = post_json(app.clone(), "/push", genesis_body).await;
     assert_eq!(s0, StatusCode::CREATED, "genesis push: {b0:?}");
@@ -843,7 +845,7 @@ async fn witness_pinned(authority: &RunningAuthority, url: &str) -> (Arc<AppStat
 #[tokio::test]
 async fn sync_recovers_after_bad_entry() {
     let now = 1_700_000_000;
-    let principal = common::golden_principal_id(&load_pool()).await;
+    let principal = common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_genesis(&principal, now).await;
 
     let bad_pr = principal.clone();
@@ -918,7 +920,7 @@ async fn sync_recovers_after_bad_entry() {
 #[tokio::test]
 async fn sync_recovers_after_unverifiable_entry() {
     let now = 1_700_000_000;
-    let principal = common::golden_principal_id(&load_pool()).await;
+    let principal = common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_genesis(&principal, now).await;
 
     let (proxy_url, _proxy) = spawn_patch_proxy(
@@ -998,7 +1000,7 @@ async fn sync_recovers_after_unverifiable_entry() {
 #[tokio::test]
 async fn patch_truncated_entries_rejected() {
     let now = 1_700_000_000;
-    let principal = common::golden_principal_id(&load_pool()).await;
+    let principal = common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
 
     let (proxy_url, _proxy) = spawn_patch_proxy(
@@ -1074,7 +1076,7 @@ async fn genuine_entries_and_identity(
 ) {
     let (state, identity, dir) = attestor_server().await;
     let app = build_app_router(state.clone()).expect("authority router");
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (status, body) = post_json(
         app.clone(),
         "/push",
@@ -1131,7 +1133,7 @@ async fn genuine_entries_and_identity(
 #[tokio::test]
 async fn witness_rejects_malformed_report_at_ingestion() {
     let now = 1_700_000_000;
-    let principal = common::golden_principal_id(&load_pool()).await;
+    let principal = common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let (_, _real_report, identity, auth_dir, authority_state) =
         genuine_entries_and_identity(&principal, now).await;
 
@@ -1243,7 +1245,7 @@ async fn witness_rejects_malformed_report_at_ingestion() {
 #[tokio::test]
 async fn authenticated_channel_accepts_genuine_authority() {
     let now = 1_700_000_000;
-    let principal = common::golden_principal_id(&load_pool()).await;
+    let principal = common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_genesis(&principal, now).await;
 
     let (witness_state, witness_app) = witness_for(authority.pinned()).await;
@@ -1340,7 +1342,7 @@ async fn spawn_query_rewriting_proxy(
 #[tokio::test]
 async fn cross_principal_substitution_rejected() {
     let now = 1_700_000_000;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     // Distinct genesis keys (`alice` vs `golden`) give genuinely distinct
     // genesis-derived ids.
     let principal_a = common::genesis_push_id(&pool, "alice", "bob").await;
@@ -1397,7 +1399,7 @@ async fn cross_principal_substitution_rejected() {
 #[tokio::test]
 async fn decoy_top_entry_withholding_rejected() {
     let now = 1_700_000_000;
-    let principal = common::golden_principal_id(&load_pool()).await;
+    let principal = common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
 
     let (proxy_url, _proxy) = spawn_patch_proxy(
@@ -1451,7 +1453,7 @@ async fn decoy_top_entry_withholding_rejected() {
 #[tokio::test]
 async fn empty_entries_with_advanced_report_rejected() {
     let now = 1_700_000_000;
-    let principal = common::golden_principal_id(&load_pool()).await;
+    let principal = common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
 
     let (proxy_url, _proxy) = spawn_patch_proxy(
@@ -1487,7 +1489,7 @@ async fn empty_entries_with_advanced_report_rejected() {
 #[tokio::test]
 async fn request_side_from_rewrite_withholding_rejected() {
     let now = 1_700_000_000;
-    let principal = common::golden_principal_id(&load_pool()).await;
+    let principal = common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
 
     // The authority's own current tip PR digest -- a legitimately resolving
@@ -1547,7 +1549,7 @@ async fn request_side_from_rewrite_withholding_rejected() {
 #[tokio::test]
 async fn stripped_statement_fails_closed_when_configured() {
     let now = 1_700_000_000;
-    let principal = common::golden_principal_id(&load_pool()).await;
+    let principal = common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
 
     let (proxy_url, _proxy) = spawn_patch_proxy(
@@ -1718,8 +1720,9 @@ async fn spawn_observing_patch_proxy(
 /// the legacy path also resumes correctly, just by sequence.
 #[tokio::test]
 async fn sync_resumes_from_digest_anchor() {
-    let pool = load_pool();
-    let principal_id_owned = common::golden_principal_id(&load_pool()).await;
+    let pool = test_fixtures::Pool::load_default();
+    let principal_id_owned =
+        common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let principal_id = &principal_id_owned;
     let now = 1_700_100_000;
     let bodies = build_chained_push_bodies(&pool, principal_id, now, &["key_a", "key_b"]).await;
@@ -1813,8 +1816,9 @@ async fn sync_resumes_from_digest_anchor() {
 /// claiming the identical position -- MUST NOT resolve to that same tail.
 #[tokio::test]
 async fn fork_shares_sequence_rejected_by_digest_anchor() {
-    let pool = load_pool();
-    let principal_id_owned = common::golden_principal_id(&load_pool()).await;
+    let pool = test_fixtures::Pool::load_default();
+    let principal_id_owned =
+        common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let principal_id = &principal_id_owned;
     // The fork lives on a SEPARATE authority and shares the canonical genesis
     // (hence the genesis-derived id); it diverges only at sequence 1.
@@ -1939,8 +1943,9 @@ async fn fork_shares_sequence_rejected_by_digest_anchor() {
 /// since a tagged digest string fails to parse there today.
 #[tokio::test]
 async fn sequence_only_anchor_does_not_resume() {
-    let pool = load_pool();
-    let principal_id_owned = common::golden_principal_id(&load_pool()).await;
+    let pool = test_fixtures::Pool::load_default();
+    let principal_id_owned =
+        common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let principal_id = &principal_id_owned;
     let now = 1_700_300_000;
 
@@ -2010,8 +2015,9 @@ async fn sequence_only_anchor_does_not_resume() {
 /// Requiring the JSON envelope shape is what's actually RED today.
 #[tokio::test]
 async fn anchor_digest_rejects_malformed() {
-    let pool = load_pool();
-    let principal_id_owned = common::golden_principal_id(&load_pool()).await;
+    let pool = test_fixtures::Pool::load_default();
+    let principal_id_owned =
+        common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let principal_id = &principal_id_owned;
     let now = 1_700_400_000;
 
@@ -2069,7 +2075,7 @@ async fn anchor_digest_rejects_malformed() {
 #[tokio::test]
 async fn patch_bounded_to_is_unsigned_on_attestor() {
     let now = 1_700_500_000;
-    let principal = common::golden_principal_id(&load_pool()).await;
+    let principal = common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
 
     let (unbounded_status, unbounded) = get_json(
@@ -2128,7 +2134,7 @@ async fn patch_bounded_to_is_unsigned_on_attestor() {
 #[tokio::test]
 async fn sync_converges_and_refuses_tampered_or_missigned() {
     let now = 1_700_000_000;
-    let principal = common::golden_principal_id(&load_pool()).await;
+    let principal = common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
     let authority_tip = authority
         .instance
@@ -2213,7 +2219,12 @@ async fn sync_converges_and_refuses_tampered_or_missigned() {
     let (status, body) = post_json(
         other_app.clone(),
         "/push",
-        build_genesis_push_body(&load_pool(), &principal, 1_700_000_000).await,
+        build_genesis_push_body(
+            &test_fixtures::Pool::load_default(),
+            &principal,
+            1_700_000_000,
+        )
+        .await,
     )
     .await;
     assert_eq!(
@@ -2252,7 +2263,7 @@ async fn sync_converges_and_refuses_tampered_or_missigned() {
 /// cutoff.
 #[tokio::test]
 async fn witness_refuses_a_dead_keys_tip_commit() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let eve = pool.get("eve_ed25519").expect("eve");
     let t = 1_700_000_000;

@@ -11,7 +11,7 @@ mod common;
 
 use common::{
     build_genesis_push_body, build_second_commit_push_body, envelope_payload, get_json,
-    golden_principal_id, keyless_server, load_pool, post_json,
+    golden_principal_id, keyless_server, post_json,
 };
 
 const GENESIS_NOW: i64 = 1_700_000_000;
@@ -35,7 +35,7 @@ fn enc(id: &str) -> String {
 async fn tip_locates_a_principal_by_a_root_it_held() {
     let (state, _dir) = keyless_server();
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
 
     let push = |body: String| {

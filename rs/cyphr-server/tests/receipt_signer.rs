@@ -20,7 +20,7 @@ use cyphr_server::receipt::{ReceiptError, ReceiptSigner, Roots, commit_receipt};
 mod common;
 
 use common::{
-    build_genesis_push_body, get_json, golden_principal_id, keyed_appstate, load_pool, post_json,
+    build_genesis_push_body, get_json, golden_principal_id, keyed_appstate, post_json,
     write_signing_key,
 };
 
@@ -88,7 +88,7 @@ async fn attestor_with(
 #[tokio::test]
 async fn failing_signer_leaves_a_committed_push_answered_201_unsigned() {
     let (app, _state, _dir) = attestor_with(true).await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pr = golden_principal_id(&pool).await;
 
     let (status, push) = post_json(
@@ -122,7 +122,7 @@ async fn failing_signer_leaves_a_committed_push_answered_201_unsigned() {
 #[tokio::test]
 async fn failing_signer_leaves_a_tip_answered_200_unsigned() {
     let (app, _state, _dir) = attestor_with(true).await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pr = golden_principal_id(&pool).await;
     let (status, push) = post_json(
         app.clone(),
@@ -154,7 +154,7 @@ async fn failing_signer_leaves_a_tip_answered_200_unsigned() {
 #[tokio::test]
 async fn working_injected_signer_still_signs_the_push() {
     let (app, _state, _dir) = attestor_with(false).await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pr = golden_principal_id(&pool).await;
     let (status, push) = post_json(
         app,

@@ -182,7 +182,7 @@ fn login_signed(
     h: Option<&ChannelBinding>,
 ) -> LoginRequest {
     let mut pay = json!({
-        "alg": by.kp.alg.name(),
+        "alg": by.alg.as_str(),
         "now": T0,
         "tmb": by.tmb.to_b64(),
         "typ": format!("{audience}{}", login::REQUEST_TYP_SUFFIX),
@@ -201,10 +201,10 @@ fn login_signed(
 /// A genesis commit opened by `opener` over `{opener} + others`: its line
 /// and PG.
 async fn genesis_over(opener: &Kp, others: &[&Kp]) -> (Line, cyphr::PrincipalGenesis) {
-    let mut p = cyphr::Principal::implicit(opener.domain_key(T0))
+    let mut p = cyphr::Principal::implicit(opener.key().with_first_seen(T0))
         .await
         .expect("genesis");
-    let others: Vec<_> = others.iter().map(|k| k.domain_key(T0)).collect();
+    let others: Vec<_> = others.iter().map(|k| k.key().with_first_seen(T0)).collect();
     p.commit_genesis(&opener.signer(), &others, T0, "cyphr.me")
         .await
         .expect("genesis commit");
@@ -235,7 +235,7 @@ fn pin_clock() -> i64 {
 /// End-to-end scenario: yes (real chains over a carrier that plays peers).
 #[tokio::test]
 async fn pin_decides_which_chain_the_relying_party_trusts() {
-    let (a, b) = (kp(), kp());
+    let (a, b) = (Kp::generate(), Kp::generate());
     let (by_a, pg) = genesis_over(&a, &[&b]).await;
     let (by_b, pg_b) = genesis_over(&b, &[&a]).await;
     assert_eq!(pg, pg_b, "one key set, one PG");
@@ -263,7 +263,7 @@ async fn pin_decides_which_chain_the_relying_party_trusts() {
 
     let mut rp = RelyingParty::new(
         &pg,
-        Anchor::GenesisKey(a.domain_key(T0)),
+        Anchor::GenesisKey(a.key().with_first_seen(T0)),
         config(),
         pin_clock,
         MemPins::default(),
@@ -344,7 +344,7 @@ fn life_clock() -> i64 {
 /// End-to-end scenario: yes (real chains, a removal replayed by pull).
 #[tokio::test]
 async fn session_ends_on_stale_view_and_on_replayed_removal() {
-    let (g, device) = (kp(), kp());
+    let (g, device) = (Kp::generate(), Kp::generate());
     let pg = g.pg();
     let mut chain = Chain::new(&g).await;
     let mut line = Line::of(&chain);
@@ -355,7 +355,7 @@ async fn session_ends_on_stale_view_and_on_replayed_removal() {
 
     let mut rp = RelyingParty::new(
         &pg,
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         life_clock,
         MemPins::default(),
@@ -421,7 +421,7 @@ fn ttl_clock() -> i64 {
 /// End-to-end scenario: yes (a real chain, pulls through the lifetime).
 #[tokio::test]
 async fn a_session_ends_at_its_lifetime_with_a_current_view() {
-    let (g, device) = (kp(), kp());
+    let (g, device) = (Kp::generate(), Kp::generate());
     let pg = g.pg();
     let mut chain = Chain::new(&g).await;
     let mut line = Line::of(&chain);
@@ -431,7 +431,7 @@ async fn a_session_ends_at_its_lifetime_with_a_current_view() {
     TTL_CLOCK.store(T0 + 100, Ordering::SeqCst);
     let mut rp = RelyingParty::new(
         &pg,
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         ttl_clock,
         MemPins::default(),
@@ -480,7 +480,7 @@ fn sweep_clock() -> i64 {
 /// End-to-end scenario: yes (a real chain and two sign-ins).
 #[tokio::test]
 async fn an_expired_session_is_swept_at_the_next_sign_in() {
-    let (g, device) = (kp(), kp());
+    let (g, device) = (Kp::generate(), Kp::generate());
     let pg = g.pg();
     let mut chain = Chain::new(&g).await;
     let mut line = Line::of(&chain);
@@ -490,7 +490,7 @@ async fn an_expired_session_is_swept_at_the_next_sign_in() {
     SWEEP_CLOCK.store(T0 + 100, Ordering::SeqCst);
     let mut rp = RelyingParty::new(
         &pg,
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         sweep_clock,
         MemPins::default(),
@@ -536,7 +536,7 @@ fn anchor_clock() -> i64 {
 /// End-to-end scenario: yes (real chain over a carrier that plays a peer).
 #[tokio::test]
 async fn anchor_is_reported_and_subject_is_the_replayed_pg() {
-    let (a, b) = (kp(), kp());
+    let (a, b) = (Kp::generate(), Kp::generate());
     let (line, pg) = genesis_over(&a, &[&b]).await;
     assert_ne!(
         pg.to_string(),
@@ -548,7 +548,7 @@ async fn anchor_is_reported_and_subject_is_the_replayed_pg() {
 
     let mut rp = RelyingParty::new(
         &pg,
-        Anchor::GenesisKey(a.domain_key(T0)),
+        Anchor::GenesisKey(a.key().with_first_seen(T0)),
         config(),
         anchor_clock,
         MemPins::default(),
@@ -616,14 +616,14 @@ fn login_committing(
 /// End-to-end scenario: yes (real chain, three sign-ins, two channels).
 #[tokio::test]
 async fn login_commits_to_its_channel_and_the_token_stays_on_it() {
-    let g = kp();
+    let g = Kp::generate();
     let pg = g.pg();
     let chain = Chain::new(&g).await;
     let mirror = Mirror::of(Line::of(&chain));
     BIND_CLOCK.store(T0 + 100, Ordering::SeqCst);
     let mut rp = RelyingParty::new(
         &pg,
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         bind_clock,
         MemPins::default(),
@@ -710,7 +710,7 @@ fn fork_clock() -> i64 {
 /// rival peer does not answer).
 #[tokio::test]
 async fn proved_fork_survives_a_pull_the_rival_peer_misses() {
-    let (g, device, rival_key) = (kp(), kp(), kp());
+    let (g, device, rival_key) = (Kp::generate(), Kp::generate(), Kp::generate());
     let pg = g.pg();
     let mut honest = Chain::new(&g).await;
     let mut honest_line = Line::of(&honest);
@@ -726,7 +726,7 @@ async fn proved_fork_survives_a_pull_the_rival_peer_misses() {
 
     let mut rp = RelyingParty::new(
         &pg,
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         fork_clock,
         MemPins::default(),
@@ -807,7 +807,13 @@ fn forked_peer(
 /// then with one branch extended).
 #[tokio::test]
 async fn a_relying_party_signs_in_after_the_fork_it_proved_is_resolved() {
-    let (g, device, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, k3, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let c1 = (&device, T0 + 50);
     let standing = grown(&g, &[c1, (&k2, T0 + 60)]).await;
@@ -818,7 +824,7 @@ async fn a_relying_party_signs_in_after_the_fork_it_proved_is_resolved() {
 
     let mut rp = RelyingParty::new(
         &pg,
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         resolved_clock,
         MemPins::default(),
@@ -861,7 +867,13 @@ fn lost_clock() -> i64 {
 /// another peer's extended chain then abandons).
 #[tokio::test]
 async fn a_relying_party_on_the_lost_branch_refuses_its_own_branchs_keys() {
-    let (g, device, k2, thief, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, thief, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let c1 = (&device, T0 + 50);
     let abandoned = grown(&g, &[c1, (&thief, T0 + 61)]).await;
@@ -870,7 +882,7 @@ async fn a_relying_party_on_the_lost_branch_refuses_its_own_branchs_keys() {
 
     let mut rp = RelyingParty::new(
         &pg,
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         lost_clock,
         MemPins::default(),
@@ -996,7 +1008,13 @@ fn located_clock() -> i64 {
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn a_lost_branch_is_refused_when_the_fork_is_located_by_proofs() {
-    let (g, device, k2, thief, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, thief, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
     let c1 = (&device, T0 + 50);
     let (abandoned, abandoned_log) = grown_proving(&g, &[c1, (&thief, T0 + 61)]).await;
@@ -1013,7 +1031,7 @@ async fn a_lost_branch_is_refused_when_the_fork_is_located_by_proofs() {
 
     let mut rp = RelyingParty::new(
         &pg,
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         located_clock,
         MemPins::default(),
@@ -1047,16 +1065,6 @@ async fn a_lost_branch_is_refused_when_the_fork_is_located_by_proofs() {
     );
 }
 
-/// A key of `alg`, in the shape the fixtures use.
-fn kp_of(alg: coz::Alg) -> Kp {
-    let kp = alg.generate_keypair();
-    let tmb = kp
-        .alg
-        .compute_thumbprint(&kp.pub_bytes)
-        .expect("thumbprint");
-    Kp { kp, tmb }
-}
-
 /// One commit of `p`: `by` signs `typ` (`create` or `replace`) of `target`.
 async fn commit_key(
     p: &mut cyphr::Principal<cyphr::eml::MemoryStorage>,
@@ -1066,19 +1074,18 @@ async fn commit_key(
     now: i64,
 ) -> Vec<String> {
     let pay = serde_json::to_vec(&json!({
-        "alg": by.kp.alg.name(),
+        "alg": by.alg.as_str(),
         "id": target.tmb.to_b64(),
         "now": now,
         "tmb": by.tmb.to_b64(),
         "typ": format!("cyphr.me/cyphr/key/{typ}"),
     }))
     .expect("pay");
-    let (sig, cad) =
-        coz::sign_json(&pay, by.kp.alg.name(), &by.kp.prv_bytes, &by.kp.pub_bytes).expect("sign");
-    let czd = coz::czd_for_alg(&cad, &sig, by.kp.alg.name()).expect("czd");
+    let (sig, cad) = coz::sign_json(&pay, by.alg.as_str(), &by.prv, &by.pubb).expect("sign");
+    let czd = coz::czd_for_alg(&cad, &sig, by.alg.as_str()).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(target.domain_key(now)))
+        .verify_and_apply(&pay, &sig, czd, Some(target.key().with_first_seen(now)))
         .expect("applies");
     // A replace retires its signer, so the key it introduces closes the commit.
     let closer = if typ == "replace" { target } else { by };
@@ -1125,9 +1132,9 @@ async fn rotated(
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn a_fork_across_a_rotation_is_located_on_the_proof_path() {
-    let (g, h) = (kp(), kp_of(coz::Alg::ES256));
-    let ours: Vec<Kp> = (0..4).map(|_| kp()).collect();
-    let theirs: Vec<Kp> = (0..6).map(|_| kp()).collect();
+    let (g, h) = (Kp::generate(), Kp::generate_alg(coz::Alg::ES256));
+    let ours: Vec<Kp> = (0..4).map(|_| Kp::generate()).collect();
+    let theirs: Vec<Kp> = (0..6).map(|_| Kp::generate()).collect();
     let (held_line, held_log) = rotated(&g, &h, &timed(&ours)).await;
     let (rival_line, rival_log) = rotated(&g, &h, &timed(&theirs)).await;
     LOCATED_CLOCK.store(T0 + 100, Ordering::SeqCst);
@@ -1142,7 +1149,7 @@ async fn a_fork_across_a_rotation_is_located_on_the_proof_path() {
 
     let mut rp = RelyingParty::new(
         &g.pg(),
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         config(),
         located_clock,
         MemPins::default(),

@@ -13,10 +13,11 @@ use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::StateDigest;
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 mod common;
 
-use common::{envelope_payload, get_json, keyless_server, load_pool, post_json};
+use common::{envelope_payload, get_json, keyless_server, post_json};
 
 const NOW: i64 = 1_700_100_000;
 
@@ -27,10 +28,8 @@ async fn two_variant_principal(
     pool: &test_fixtures::Pool,
     now: i64,
 ) -> (cyphr::Principal, String, String) {
-    let (g, d) = (kp(pool, "golden"), kp(pool, "diana_es384"));
-    let mut p = cyphr::Principal::implicit(key_of(&g))
-        .await
-        .expect("genesis");
+    let (g, d) = (Kp::of(pool, "golden"), Kp::of(pool, "diana_es384"));
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     genesis_commit(&mut p, &g, vec![key_create(&g, &d, now)], now).await;
     let (sha256, sha384) = sha256_and_sha384_ids(&p);
     (p, sha256, sha384)
@@ -81,16 +80,23 @@ async fn tip(app: axum::Router, id: &str) -> (StatusCode, serde_json::Value) {
 async fn alias_spelling_cannot_fork_a_stored_principal() {
     let (state, _dir) = keyless_server();
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (owner, sha256, sha384) = two_variant_principal(&pool, NOW).await;
     let (mut rival, rival_256, _) = two_variant_principal(&pool, NOW + 5).await;
     assert_eq!(
         sha256, rival_256,
         "premise: one PG whatever the genesis `now`"
     );
-    let a = kp(&pool, "key_a");
-    let (parts, sidecar) = key_create(&kp(&pool, "golden"), &a, NOW + 10);
-    commit_one(&mut rival, &kp(&pool, "golden"), parts, sidecar, NOW + 10).await;
+    let a = Kp::of(&pool, "key_a");
+    let (parts, sidecar) = key_create(&Kp::of(&pool, "golden"), &a, NOW + 10);
+    commit_one(
+        &mut rival,
+        &Kp::of(&pool, "golden"),
+        parts,
+        sidecar,
+        NOW + 10,
+    )
+    .await;
 
     let (status, body) = post_json(app.clone(), "/push", wire(&owner, 0, &sha256)).await;
     assert_eq!(status, StatusCode::CREATED, "{body:?}");
@@ -113,41 +119,11 @@ async fn alias_spelling_cannot_fork_a_stored_principal() {
     assert_eq!(by_256, by_384, "both variants must read one chain");
 }
 
-struct Kp {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp(pool: &test_fixtures::Pool, name: &str) -> Kp {
-    let pk = pool.get(name).expect("pool key");
-    Kp {
-        alg: pk.alg.clone(),
-        // key_b is only ever a sidecar here, so it may be public-only.
-        prv: pk
-            .prv
-            .as_ref()
-            .map(|p| Base64UrlUnpadded::decode_vec(p).expect("prv b64"))
-            .unwrap_or_default(),
-        pubb: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
 fn sign(k: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let bytes = serde_json::to_vec(&pay).expect("pay");
     let (sig, cad) = coz::sign_json(&bytes, &k.alg, &k.prv, &k.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (bytes, sig, czd)
-}
-
-fn signer_of(k: &Kp) -> cyphr::signer::SoftwareSigner {
-    cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
 }
 
 /// A signed transaction and the key it discloses, if any.
@@ -157,7 +133,7 @@ type Tx = ((Vec<u8>, Vec<u8>, coz::Czd), Option<cyphr::Key>);
 /// creates itself, then `extra` is applied (key/creates of further keys, a
 /// nonce, all signed by `g`), then `principal/create` and `commit/create`.
 async fn genesis_commit(p: &mut cyphr::Principal, g: &Kp, extra: Vec<Tx>, now: i64) {
-    let signer = signer_of(g);
+    let signer = g.signer();
     let mut scope = p.begin_commit();
     scope
         .create_genesis_keys(&signer, &[], now, "cyphr.me")
@@ -192,7 +168,7 @@ async fn commit_one(
         .verify_and_apply(&pay, &sig, czd, sidecar)
         .expect("apply");
     scope
-        .finalize_with_software(&signer_of(finalizer), now, "cyphr.me")
+        .finalize_with_software(&finalizer.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -205,7 +181,7 @@ fn key_create(signer: &Kp, new: &Kp, now: i64) -> Tx {
             serde_json::json!({"alg": signer.alg, "id": new.tmb.to_b64(), "now": now,
                                "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"}),
         ),
-        Some(key_of(new)),
+        Some(new.key()),
     )
 }
 
@@ -227,16 +203,18 @@ fn wire(p: &cyphr::Principal, i: usize, id: &str) -> String {
 /// revoked key then commits (201). End to end: yes.
 #[tokio::test]
 async fn revoked_key_cannot_commit_through_the_alias_spelling() {
-    let pool = load_pool();
-    let (g, a, b) = (kp(&pool, "golden"), kp(&pool, "key_a"), kp(&pool, "key_b"));
-    let d = kp(&pool, "diana_es384");
+    let pool = test_fixtures::Pool::load_default();
+    let (g, a, b) = (
+        Kp::of(&pool, "golden"),
+        Kp::of(&pool, "key_a"),
+        Kp::of(&pool, "key_b"),
+    );
+    let d = Kp::of(&pool, "diana_es384");
 
     // Owner: the genesis commit in which golden creates itself, diana (so
     // the PG has two variants) and key_a; then golden self-revokes, the
     // commit finalized by key_a.
-    let mut owner = cyphr::Principal::implicit(key_of(&g))
-        .await
-        .expect("genesis");
+    let mut owner = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     genesis_commit(
         &mut owner,
         &g,
@@ -269,9 +247,7 @@ async fn revoked_key_cannot_commit_through_the_alias_spelling() {
 
     // The attacker holds the revoked golden key and builds its own
     // continuation of the public genesis, adding key_b.
-    let mut attacker = cyphr::Principal::implicit(key_of(&g))
-        .await
-        .expect("genesis");
+    let mut attacker = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     genesis_commit(
         &mut attacker,
         &g,
@@ -327,14 +303,12 @@ async fn revoked_key_cannot_commit_through_the_alias_spelling() {
 /// push under the PG is refused with 400. End to end: yes.
 #[tokio::test]
 async fn principal_with_keys_before_create_is_pushable_under_its_pg() {
-    let pool = load_pool();
-    let (g, a) = (kp(&pool, "golden"), kp(&pool, "key_a"));
+    let pool = test_fixtures::Pool::load_default();
+    let (g, a) = (Kp::of(&pool, "golden"), Kp::of(&pool, "key_a"));
 
     // genesis(golden): golden creates itself, then key_a, then
     // principal/create, whose `id` is the PR over both keys.
-    let mut p = cyphr::Principal::implicit(key_of(&g))
-        .await
-        .expect("genesis");
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     genesis_commit(&mut p, &g, vec![key_create(&g, &a, NOW)], NOW).await;
     let pg = p
         .pg()
@@ -402,15 +376,13 @@ fn without_now(mut v: serde_json::Value) -> serde_json::Value {
 /// if a label the PG lacks is accepted. End to end: yes.
 #[tokio::test]
 async fn variant_labels_and_bare_digests_address_one_principal() {
-    let pool = load_pool();
-    let (g, a) = (kp(&pool, "golden"), kp(&pool, "key_a"));
-    let (d, e) = (kp(&pool, "diana_es384"), kp(&pool, "eve_ed25519"));
+    let pool = test_fixtures::Pool::load_default();
+    let (g, a) = (Kp::of(&pool, "golden"), Kp::of(&pool, "key_a"));
+    let (d, e) = (Kp::of(&pool, "diana_es384"), Kp::of(&pool, "eve_ed25519"));
 
     // Commit 0 is the genesis: golden (ES256) creates itself, diana (ES384)
     // and eve (Ed25519), then principal/create; commit 1 adds key_a.
-    let mut p = cyphr::Principal::implicit(key_of(&g))
-        .await
-        .expect("genesis");
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     genesis_commit(
         &mut p,
         &g,
@@ -530,9 +502,13 @@ async fn variant_labels_and_bare_digests_address_one_principal() {
 /// principal (200) or accepts its push (201). End to end: yes.
 #[tokio::test]
 async fn historical_pr_is_not_an_alias() {
-    let pool = load_pool();
-    let (g, a, b) = (kp(&pool, "golden"), kp(&pool, "key_a"), kp(&pool, "key_b"));
-    let (d, e) = (kp(&pool, "diana_es384"), kp(&pool, "eve_ed25519"));
+    let pool = test_fixtures::Pool::load_default();
+    let (g, a, b) = (
+        Kp::of(&pool, "golden"),
+        Kp::of(&pool, "key_a"),
+        Kp::of(&pool, "key_b"),
+    );
+    let (d, e) = (Kp::of(&pool, "diana_es384"), Kp::of(&pool, "eve_ed25519"));
     let tagged_pr = |p: &cyphr::Principal| {
         p.pr()
             .as_multihash()
@@ -543,9 +519,7 @@ async fn historical_pr_is_not_an_alias() {
 
     // Commit 0 is the genesis (golden creates itself, diana and eve, then
     // principal/create); commit 1 adds key_a; commit 2 adds key_b.
-    let mut p = cyphr::Principal::implicit(key_of(&g))
-        .await
-        .expect("genesis");
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     genesis_commit(
         &mut p,
         &g,
@@ -608,11 +582,9 @@ async fn historical_pr_is_not_an_alias() {
 /// an attestation. End to end: yes.
 #[tokio::test]
 async fn attestor_server_accepts_a_push_under_the_pg() {
-    let pool = load_pool();
-    let (g, a) = (kp(&pool, "golden"), kp(&pool, "key_a"));
-    let mut p = cyphr::Principal::implicit(key_of(&g))
-        .await
-        .expect("genesis");
+    let pool = test_fixtures::Pool::load_default();
+    let (g, a) = (Kp::of(&pool, "golden"), Kp::of(&pool, "key_a"));
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     genesis_commit(&mut p, &g, vec![key_create(&g, &a, NOW)], NOW).await;
     let pg = p
         .pg()
@@ -645,12 +617,10 @@ async fn attestor_server_accepts_a_push_under_the_pg() {
 /// a stored principal. End to end: yes.
 #[tokio::test]
 async fn first_commit_under_its_own_post_commit_pr_is_refused_cleanly() {
-    let pool = load_pool();
-    let g = kp(&pool, "golden");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
     let genesis_id = implicit_spellings(&pool).1;
-    let mut p = cyphr::Principal::implicit(key_of(&g))
-        .await
-        .expect("genesis");
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     genesis_commit(&mut p, &g, Vec::new(), NOW).await;
     let post = p
         .pr()
@@ -684,9 +654,7 @@ async fn first_commit_under_its_own_post_commit_pr_is_refused_cleanly() {
 /// form), which the nonce makes unique (SPEC 5.1 step 3 and "a nonce
 /// embedding for a unique PG").
 async fn nonce_principal(g: &Kp, nonce: u8) -> (cyphr::Principal, String) {
-    let mut p = cyphr::Principal::implicit(key_of(g))
-        .await
-        .expect("genesis");
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     let nonce_create = sign(
         g,
         serde_json::json!({
@@ -719,8 +687,8 @@ async fn nonce_principal(g: &Kp, nonce: u8) -> (cyphr::Principal, String) {
 /// end: yes.
 #[tokio::test]
 async fn bare_tmb_never_resolves_to_a_nonce_principal() {
-    let pool = load_pool();
-    let g = kp(&pool, "golden");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
     let (n, pg) = nonce_principal(&g, 0x11).await;
     let (bare, labelled) = implicit_spellings(&pool);
     let (state, _dir) = keyless_server();
@@ -754,12 +722,10 @@ async fn bare_tmb_never_resolves_to_a_nonce_principal() {
 #[tokio::test]
 async fn key_id_resolves_to_the_no_nonce_principal_beside_a_nonce_sibling() {
     for nonce_first in [true, false] {
-        let pool = load_pool();
-        let g = kp(&pool, "golden");
+        let pool = test_fixtures::Pool::load_default();
+        let g = Kp::of(&pool, "golden");
         let (n, pg) = nonce_principal(&g, 0x22).await;
-        let mut plain = cyphr::Principal::implicit(key_of(&g))
-            .await
-            .expect("genesis");
+        let mut plain = cyphr::Principal::implicit(g.key()).await.expect("genesis");
         genesis_commit(&mut plain, &g, Vec::new(), NOW).await;
         let plain_pr_0 = plain
             .pr()

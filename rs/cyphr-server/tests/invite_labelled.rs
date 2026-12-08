@@ -105,7 +105,7 @@ fn issued_token_lines_are_labelled_sha256() {
 fn genesis_body_for(name: &str, now: i64) -> impl std::future::Future<Output = String> {
     let name = name.to_string();
     async move {
-        let pool = common::load_pool();
+        let pool = test_fixtures::Pool::load_default();
         let id = common::genesis_push_id(&pool, &name, "key_a").await;
         common::build_genesis_push_body_with(&pool, &name, "key_a", &id, now).await
     }

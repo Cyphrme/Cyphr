@@ -9,8 +9,7 @@ use cyphr_server::build_router;
 mod common;
 
 use common::{
-    build_genesis_push_body, envelope_payload, golden_principal_id, keyless_server, load_pool,
-    post_json,
+    build_genesis_push_body, envelope_payload, golden_principal_id, keyless_server, post_json,
 };
 
 /// The one place the label spelling lives.
@@ -22,7 +21,7 @@ const LABEL: &str = "BLAKE3";
 /// `AppState`, one push (about a second).
 #[tokio::test]
 async fn push_blob_hashes_are_labelled() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id = golden_principal_id(&pool).await;
     let body = build_genesis_push_body(&pool, &principal_id, 1_700_000_000).await;
     let (state, _dir) = keyless_server();

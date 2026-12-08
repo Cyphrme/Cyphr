@@ -13,7 +13,7 @@ mod common;
 #[path = "common/gossip.rs"]
 mod gossip;
 
-use common::{Chain, kp, subject};
+use common::{Chain, Kp, subject};
 use cyphr_net::gossip::{PeerAddr, PinError, PinnedPeer, pin};
 use cyphr_net::{PeerFailure, peer_heads};
 use gossip::{CLOCK_AT, Host, MemPins, fixed_clock};
@@ -26,7 +26,7 @@ const URL: &str = "https://p.example";
 /// peer is pinned on a statement at the lower edge of the window, so a head
 /// anywhere in the window is not earlier than the stored date.
 async fn heads_dated(at: Option<i64>) -> Result<(), PeerFailure> {
-    let (g, d) = (kp(), kp());
+    let (g, d) = (Kp::generate(), Kp::generate());
     let mut chain = Chain::new(&g).await;
     let add = chain.commit(&d, T0 + 100).await;
     let host = Host::new(&g, chain.patch(&[add]));

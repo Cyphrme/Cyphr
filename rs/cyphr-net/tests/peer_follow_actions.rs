@@ -34,7 +34,7 @@ async fn history(g: &Kp, order: &[bool]) -> History {
     for (i, is_commit) in order.iter().enumerate() {
         let now = T + 100 + 10 * i64::try_from(i).expect("small");
         if *is_commit {
-            commits.push(peer.commit(&kp(), now).await);
+            commits.push(peer.commit(&Kp::generate(), now).await);
         } else {
             actions.push(peer.action("cyphr.me/app/post/create", now).await);
         }
@@ -107,11 +107,11 @@ proptest! {
     #[test]
     fn honest_action_placement_follows_and_refollows(order in orders()) {
         runtime().block_on(async {
-            let g = kp();
+            let g = Kp::generate();
             let h = history(&g, &order).await;
             let k = h.commits.len();
             let pipe = Pipe::new(payload_form(&h, &h.commits));
-            let mut held = PeerChain::pin(&h.peer_pg, g.domain_key(T)).await;
+            let mut held = PeerChain::pin(&h.peer_pg, g.key().with_first_seen(T)).await;
             let first = held.follow(&pipe).await;
             prop_assert!(first.is_ok(), "first follow of {:?}: {:?}", order, first);
             let tip = held.held_tip().expect("tip");
@@ -133,11 +133,11 @@ proptest! {
     #[test]
     fn a_peer_that_grows_after_serving_actions_is_followed(order in orders()) {
         runtime().block_on(async {
-            let g = kp();
+            let g = Kp::generate();
             let h = history(&g, &order).await;
             let k = h.commits.len();
             let pipe = Pipe::new(payload_form(&h, &h.commits[..1]));
-            let mut held = PeerChain::pin(&h.peer_pg, g.domain_key(T)).await;
+            let mut held = PeerChain::pin(&h.peer_pg, g.key().with_first_seen(T)).await;
             // The actions were made at any point, so the early patch may be
             // judged only at its own commits: a refusal here is not the
             // property, the growth below is.
@@ -160,15 +160,15 @@ proptest! {
     #[test]
     fn an_action_only_entry_is_refused_not_followed(order in orders()) {
         runtime().block_on(async {
-            let g = kp();
+            let g = Kp::generate();
             let h = history(&g, &order).await;
             let k = h.commits.len();
-            let mut held = PeerChain::pin(&h.peer_pg, g.domain_key(T)).await;
+            let mut held = PeerChain::pin(&h.peer_pg, g.key().with_first_seen(T)).await;
             let followed = held.follow(&Pipe::new(payload_form(&h, &h.commits))).await;
             prop_assert!(followed.is_ok(), "actions member of {:?}: {:?}", order, followed);
             prop_assert_eq!(held.held_tip().expect("tip").commits, k + 1);
 
-            let mut entered = PeerChain::pin(&h.peer_pg, g.domain_key(T)).await;
+            let mut entered = PeerChain::pin(&h.peer_pg, g.key().with_first_seen(T)).await;
             let refused = entered.follow(&Pipe::new(entry_form(&h))).await;
             if h.actions.is_empty() {
                 prop_assert!(refused.is_ok(), "no action, no entry to refuse: {:?}", refused);
@@ -198,13 +198,13 @@ proptest! {
 /// letting a rewritten action through.
 #[tokio::test]
 async fn a_rewritten_served_action_is_a_fork() {
-    let g = kp();
+    let g = Kp::generate();
     let h = history(&g, &[true, false]).await;
     let mut peer = Chain::new(&g).await;
-    let _ = peer.commit(&kp(), T + 100).await;
+    let _ = peer.commit(&Kp::generate(), T + 100).await;
     let rewrite = peer.action("cyphr.me/app/post/create", T + 999).await;
     let pipe = Pipe::new(payload_form(&h, &h.commits));
-    let mut held = PeerChain::pin(&h.peer_pg, g.domain_key(T)).await;
+    let mut held = PeerChain::pin(&h.peer_pg, g.key().with_first_seen(T)).await;
     held.follow(&pipe).await.expect("honest history follows");
     let tip = held.held_tip().expect("tip");
 

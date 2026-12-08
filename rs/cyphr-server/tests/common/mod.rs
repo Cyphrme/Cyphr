@@ -12,6 +12,8 @@
 //! item by item.
 #![allow(dead_code)]
 
+use test_fixtures::kit::golden_key_json;
+
 pub mod multi;
 pub mod ops;
 
@@ -21,7 +23,6 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use coz::Thumbprint;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
@@ -149,26 +150,9 @@ pub fn load_golden(category: &str, name: &str) -> serde_json::Value {
     serde_json::from_str(&content).unwrap_or_else(|e| panic!("failed to parse {path:?}: {e}"))
 }
 
-/// Convert a golden fixture's key JSON to a domain `cyphr::Key`.
-pub fn golden_key_to_domain(gk: &serde_json::Value) -> cyphr::Key {
-    let alg = gk["alg"].as_str().unwrap();
-    let pub_b64 = gk["pub"].as_str().unwrap();
-    let tmb_b64 = gk["tmb"].as_str().unwrap();
-
-    let pub_bytes = Base64UrlUnpadded::decode_vec(pub_b64).unwrap();
-    let tmb_bytes = Base64UrlUnpadded::decode_vec(tmb_b64).unwrap();
-
-    cyphr::Key::new(
-        alg.to_string(),
-        Thumbprint::from_bytes(tmb_bytes),
-        pub_bytes,
-    )
-    .expect("key binds its tmb")
-}
-
 /// Build genesis from a golden fixture's `genesis_keys` array.
 pub fn make_genesis(genesis_keys: &[serde_json::Value]) -> cyphr_storage::Genesis {
-    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
+    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
     if keys.len() == 1 {
         cyphr_storage::Genesis::Implicit(keys.into_iter().next().unwrap())
     } else {
@@ -281,17 +265,6 @@ pub async fn bootstrap_principal(
             .await
             .expect("bootstrap submit_commit failed");
     }
-}
-
-/// Load the shared cryptographic key pool backing the golden fixtures.
-pub fn load_pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("failed to load pool.toml")
 }
 
 /// Sign a fresh "add `new_key_name`" commit onto `principal`, signed by
@@ -563,7 +536,7 @@ pub async fn key_commit_by(
     name: &str,
     now: i64,
 ) -> WireBundle {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let s = pool.get(signer).expect("signer");
     let key = pool.get(name).expect("pool key").key().expect("key");
     let mut pay = serde_json::json!({
@@ -591,7 +564,7 @@ pub async fn key_commit_by(
 
 /// `eve`'s self-signed naked revoke (SPEC 6.4) as of `rvk`: `{pay, sig, keys}`.
 pub fn eve_revoke(rvk: i64) -> serde_json::Value {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let e = pool.get("eve_ed25519").expect("eve");
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": e.alg, "now": rvk, "rvk": rvk, "tmb": e.compute_tmb_b64().expect("tmb"),
@@ -620,7 +593,7 @@ pub fn plain_gossip(url: impl Into<String>) -> cyphr_server::config::GossipConfi
 /// The labelled spelling (`ALG:digest`) of the pool key `name`'s thumbprint,
 /// as `/revoked` takes one: labelled by the key's own hash algorithm.
 pub fn labelled_pool_key(name: &str) -> String {
-    load_pool()
+    test_fixtures::Pool::load_default()
         .get(name)
         .expect("a pool key")
         .key()

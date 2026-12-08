@@ -45,7 +45,7 @@ async fn server_with(on: bool) -> (common::multi::Instance, String) {
     )
     .expect("config");
     let server = common::multi::Instance::from_config_file(&config, tmp).await;
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = common::golden_principal_id(&pool).await;
     let genesis = common::build_genesis_push_body(&pool, &id, T).await;
     let (status, reply) = server.post("/push", genesis).await;

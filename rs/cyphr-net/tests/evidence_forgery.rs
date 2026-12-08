@@ -78,7 +78,7 @@ fn item(pg: &str, height: usize, pre: &str, a: Value, b: Value) -> Value {
 }
 
 async fn base(g: &Kp) -> cyphr::Principal<cyphr::eml::MemoryStorage> {
-    cyphr::Principal::implicit(g.domain_key(1_700_000_000))
+    cyphr::Principal::implicit(g.key().with_first_seen(1_700_000_000))
         .await
         .expect("genesis")
 }
@@ -91,8 +91,8 @@ async fn base(g: &Kp) -> cyphr::Principal<cyphr::eml::MemoryStorage> {
 /// commit, so two different bundles compare as two different commits.
 #[tokio::test]
 async fn action_only_side_is_not_fork_evidence() {
-    let g = kp();
-    let (k1, k2) = (kp(), kp());
+    let g = Kp::generate();
+    let (k1, k2) = (Kp::generate(), Kp::generate());
     let mut chain = Chain::new(&g).await;
     let honest = line(&mut chain, &[&k1, &k2]).await;
     let pg = format!("SHA-512:{}", g.tmb.to_b64());
@@ -137,8 +137,8 @@ async fn action_only_side_is_not_fork_evidence() {
 /// commit as an extension of itself.
 #[tokio::test]
 async fn action_only_side_is_not_an_extension() {
-    let g = kp();
-    let keys: Vec<Kp> = (0..4).map(|_| kp()).collect();
+    let g = Kp::generate();
+    let keys: Vec<Kp> = (0..4).map(|_| Kp::generate()).collect();
     let mut canon = Chain::new(&g).await;
     let honest = line(&mut canon, &[&keys[0], &keys[1]]).await;
     let mut rival_chain = Chain::new(&g).await;
@@ -190,8 +190,13 @@ async fn action_only_side_is_not_an_extension() {
 /// holder's": with no commit of the holder's at the height they disagree.
 #[tokio::test]
 async fn rival_bundle_and_id_come_from_one_side() {
-    let g = kp();
-    let (k1, k2, ka, kb) = (kp(), kp(), kp(), kp());
+    let g = Kp::generate();
+    let (k1, k2, ka, kb) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let mut chain = Chain::new(&g).await;
     let honest = line(&mut chain, &[&k1, &k2]).await;
     let mut twin = Chain {

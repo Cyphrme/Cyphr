@@ -8,14 +8,7 @@ use std::sync::{Arc, Mutex};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_server::config::{ServerConfig, ServerMode};
-
-fn unix_now() -> i64 {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
-    i64::try_from(secs).expect("secs")
-}
+use test_fixtures::kit::wall_clock;
 
 /// `statement` (`{pay, sig}`) re-signed by the authority's own key with its
 /// `now` moved to `now`: the statement the authority signed at `now`.
@@ -77,8 +70,8 @@ async fn push(
 async fn witness_refuses_an_hour_old_tip_report() {
     let (astate, _identity, adir) = common::attestor_server().await;
     let app = cyphr_server::build_app_router(astate.clone()).expect("authority router");
-    let pool = common::load_pool();
-    let now = unix_now();
+    let pool = test_fixtures::Pool::load_default();
+    let now = wall_clock();
     let id = common::genesis_push_id(&pool, "golden", "key_a").await;
     let mut p = common::genesis_pushed_principal(&pool, "golden", "key_a", now).await;
     let genesis = WireBundle::of_commit(p.commits().next().expect("genesis"));

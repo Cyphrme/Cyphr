@@ -47,13 +47,13 @@ use cyphr_server::{AppState, build_router};
 
 mod common;
 
-use common::{attested_payload, get_json, keyless_server, load_pool, post_json};
+use common::{attested_payload, get_json, keyless_server, post_json};
 
 const T: i64 = 1_700_500_000;
 
 /// `golden` signs `fields` plus its own `alg` and `tmb`: (pay, sig, czd).
 fn golden_signs(fields: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut fields = fields;
     fields["alg"] = g.alg.clone().into();
@@ -78,7 +78,7 @@ async fn commit(
     key: Option<cyphr::Key>,
     now: i64,
 ) -> WireBundle {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let (pay, sig, czd) = golden_signs(serde_json::json!({"id": id, "now": now, "typ": typ}));
     let mut scope = p.begin_commit();
@@ -93,7 +93,11 @@ async fn commit(
 }
 
 async fn key_commit(p: &mut cyphr::Principal, name: &str, now: i64) -> WireBundle {
-    let key = load_pool().get(name).expect("pool key").key().expect("key");
+    let key = test_fixtures::Pool::load_default()
+        .get(name)
+        .expect("pool key")
+        .key()
+        .expect("key");
     let tmb = key.tmb().to_b64();
     commit(p, "cyphr.me/cyphr/key/create", &tmb, Some(key), now).await
 }
@@ -188,7 +192,7 @@ async fn serve(state: &Arc<AppState>) -> String {
 /// round: yes.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_round_takes_a_peers_resolution() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut shared = cyphr::Principal::implicit(g.key().expect("golden"))
         .await
@@ -306,7 +310,7 @@ async fn dead_key_fixture_at(
     WireBundle,
     cyphr::Principal,
 ) {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let eve = pool.get("eve_ed25519").expect("eve");
     let mut shared = cyphr::Principal::implicit(g.key().expect("golden"))
@@ -476,7 +480,7 @@ async fn a_lagging_peer_catches_up_through_pre_revoke_commits() {
 #[tokio::test(flavor = "multi_thread")]
 async fn honest_rotation_syncs_after_a_later_revoke() {
     let (genesis, id, ..) = dead_key_fixture().await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let eve = pool.get("eve_ed25519").expect("eve");
     let mut p = cyphr::Principal::implicit(g.key().expect("golden"))

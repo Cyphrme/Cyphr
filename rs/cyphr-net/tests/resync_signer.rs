@@ -7,7 +7,7 @@ mod common;
 #[path = "common/gossip.rs"]
 mod gossip;
 
-use common::{Chain, kp, sign_as};
+use common::{Chain, Kp, sign_as};
 use cyphr_net::{Anchor, Record, verify_patch_body};
 use gossip::MemPins;
 use serde_json::json;
@@ -35,7 +35,7 @@ fn clock() -> i64 {
 /// the named state.
 #[tokio::test]
 async fn a_removed_key_cannot_backdate_a_proof_of_a_later_state() {
-    let (g, k1) = (kp(), kp());
+    let (g, k1) = (Kp::generate(), Kp::generate());
     let pg = g.pg();
     let mut chain = Chain::new(&g).await;
     let added = chain.commit(&k1, T0 + 100).await;
@@ -48,7 +48,7 @@ async fn a_removed_key_cannot_backdate_a_proof_of_a_later_state() {
     let patch = verify_patch_body(&body, &pg, None).expect("the patch verifies");
     let record = Record::from_entries(
         &pg,
-        Anchor::GenesisKey(g.domain_key(T0)),
+        Anchor::GenesisKey(g.key().with_first_seen(T0)),
         clock,
         &patch.entries,
         &patch.actions,
@@ -60,7 +60,7 @@ async fn a_removed_key_cannot_backdate_a_proof_of_a_later_state() {
         sign_as(
             &k1,
             json!({
-                "alg": k1.kp.alg.name(),
+                "alg": k1.alg.as_str(),
                 "id": naming,
                 "now": now,
                 "tmb": k1.tmb.to_b64(),

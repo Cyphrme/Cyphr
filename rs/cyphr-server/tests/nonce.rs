@@ -13,44 +13,19 @@ use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::StateDigest;
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 mod common;
 
-use common::{envelope_payload, get_json, keyless_server, load_pool, post_json};
+use common::{envelope_payload, get_json, keyless_server, post_json};
 
 const NOW: i64 = 1_700_100_000;
-
-struct Kp {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp(pool: &test_fixtures::Pool, name: &str) -> Kp {
-    let pk = pool.get(name).expect("pool key");
-    Kp {
-        alg: pk.alg.clone(),
-        prv: Base64UrlUnpadded::decode_vec(pk.prv.as_ref().expect("signing key has prv"))
-            .expect("prv b64"),
-        pubb: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
 
 fn sign(k: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let bytes = serde_json::to_vec(&pay).expect("pay");
     let (sig, cad) = coz::sign_json(&bytes, &k.alg, &k.prv, &k.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (bytes, sig, czd)
-}
-
-fn signer_of(k: &Kp) -> cyphr::signer::SoftwareSigner {
-    cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
 }
 
 /// `g`'s principal: the genesis commit (SPEC 5.1) is `g`'s self
@@ -61,10 +36,10 @@ async fn principal_with_nonce(
     next: &Kp,
     nonce: &[u8; 32],
 ) -> cyphr::error::Result<cyphr::Principal> {
-    let mut p = cyphr::Principal::implicit(key_of(g)).await?;
+    let mut p = cyphr::Principal::implicit(g.key()).await?;
     let mut scope = p.begin_commit();
     scope
-        .create_genesis_keys(&signer_of(g), &[], NOW, "cyphr.me")
+        .create_genesis_keys(&g.signer(), &[], NOW, "cyphr.me")
         .await?;
     let (pay, sig, czd) = sign(
         g,
@@ -76,11 +51,9 @@ async fn principal_with_nonce(
         }),
     );
     scope.verify_and_apply(&pay, &sig, czd, None)?;
+    scope.create_principal(&g.signer(), NOW, "cyphr.me").await?;
     scope
-        .create_principal(&signer_of(g), NOW, "cyphr.me")
-        .await?;
-    scope
-        .finalize_with_software(&signer_of(g), NOW, "cyphr.me")
+        .finalize_with_software(&g.signer(), NOW, "cyphr.me")
         .await?;
 
     let (pay, sig, czd) = sign(
@@ -89,9 +62,9 @@ async fn principal_with_nonce(
                            "tmb": g.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"}),
     );
     let mut scope = p.begin_commit();
-    scope.verify_and_apply(&pay, &sig, czd, Some(key_of(next).with_first_seen(NOW + 1)))?;
+    scope.verify_and_apply(&pay, &sig, czd, Some(next.key().with_first_seen(NOW + 1)))?;
     scope
-        .finalize_with_software(&signer_of(g), NOW + 1, "cyphr.me")
+        .finalize_with_software(&g.signer(), NOW + 1, "cyphr.me")
         .await?;
     Ok(p)
 }
@@ -150,9 +123,9 @@ async fn push(app: &axum::Router, body: String, what: &str) {
 /// other. End to end: yes.
 #[tokio::test]
 async fn two_principals_one_key_each_addressed_by_its_own_pg() {
-    let pool = load_pool();
-    let g = kp(&pool, "golden");
-    let next = kp(&pool, "key_a");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
+    let next = Kp::of(&pool, "key_a");
     let build = async |nonce: &[u8; 32]| {
         principal_with_nonce(&g, &next, nonce)
             .await
@@ -225,9 +198,9 @@ async fn two_principals_one_key_each_addressed_by_its_own_pg() {
 /// yes.
 #[tokio::test]
 async fn identical_nonce_principal_pushed_twice_is_one_principal() {
-    let pool = load_pool();
-    let g = kp(&pool, "golden");
-    let next = kp(&pool, "key_a");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
+    let next = Kp::of(&pool, "key_a");
     let a = principal_with_nonce(&g, &next, &[0x33; 32])
         .await
         .expect("a");

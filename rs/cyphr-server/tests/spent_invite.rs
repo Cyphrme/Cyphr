@@ -65,7 +65,7 @@ fn boot(dir: &Path) -> Server {
 
 /// A genesis push for the principal on `genesis_name`, with the invite token.
 async fn push(server: &Server, genesis_name: &str, now: i64) -> reqwest::StatusCode {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = common::genesis_push_id(&pool, genesis_name, "key_a").await;
     let body = common::build_genesis_push_body_with(&pool, genesis_name, "key_a", &id, now).await;
     reqwest::Client::new()

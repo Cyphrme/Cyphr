@@ -13,19 +13,13 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{envelope_payload, load_pool, post_json, push_body};
+use common::{envelope_payload, post_json, push_body};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::wall_clock;
 
 const AUDIENCE: &str = "cyphr.me";
-
-fn wall_clock() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_secs() as i64
-}
 
 /// A keyed server serving logins for `AUDIENCE`, with `golden`'s principal
 /// pushed; returns the state and the principal id.
@@ -41,7 +35,7 @@ async fn server_with_principal() -> (Arc<AppState>, String) {
     std::mem::forget(dir);
     let state = Arc::new(common::app_state(config).expect("open AppState"));
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let golden = pool.get("golden").expect("golden in pool");
     let mut principal = cyphr::Principal::implicit(golden.key().expect("pool key"))
         .await
@@ -62,7 +56,7 @@ async fn real_login_token(state: &Arc<AppState>, pg: &str) -> String {
     assert_eq!(status, StatusCode::OK, "challenge issued: {doc:?}");
     let challenge = envelope_payload(&doc)["challenge"].clone();
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let signer = pool.get("golden").expect("golden in pool");
     let prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
         .expect("signer prv b64");
@@ -98,7 +92,7 @@ async fn real_login_token(state: &Arc<AppState>, pg: &str) -> String {
 /// as given (`None` omits it).
 fn server_signed(state: &AppState, pg: &str, aud: Option<&str>) -> String {
     let identity = state.identity().expect("keyed server");
-    let golden = load_pool()
+    let golden = test_fixtures::Pool::load_default()
         .get("golden")
         .expect("golden in pool")
         .key()

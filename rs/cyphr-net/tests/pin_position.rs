@@ -18,7 +18,7 @@ mod common;
 #[path = "common/gossip.rs"]
 mod gossip;
 
-use common::{Chain, Kp, kp};
+use common::{Chain, Kp};
 use cyphr_net::gossip::{PeerAddr, PinError, pin};
 use gossip::{CLOCK_AT, Host, MemPins, fixed_clock};
 use proptest::prelude::*;
@@ -48,8 +48,8 @@ async fn history<'a>(g: &'a Kp, adds: &[Kp]) -> (Chain<'a>, Vec<Vec<String>>) {
 /// Turns red if a shorter chain is accepted, or the store moves.
 #[tokio::test]
 async fn a_shorter_chain_than_the_pinned_position_is_rolled_back() {
-    let g = kp();
-    let (chain, blobs) = history(&g, &[kp(), kp()]).await;
+    let g = Kp::generate();
+    let (chain, blobs) = history(&g, &[Kp::generate(), Kp::generate()]).await;
     let host = Host::new(&g, chain.patch(&blobs));
     let store = MemPins::default();
     pin(&addr(), &host, &store, fixed_clock)
@@ -79,8 +79,8 @@ async fn a_shorter_chain_than_the_pinned_position_is_rolled_back() {
 /// Turns red if a different history of the same principal is accepted.
 #[tokio::test]
 async fn a_different_chain_at_the_pinned_height_is_diverged() {
-    let g = kp();
-    let (chain, blobs) = history(&g, &[kp(), kp()]).await;
+    let g = Kp::generate();
+    let (chain, blobs) = history(&g, &[Kp::generate(), Kp::generate()]).await;
     let host = Host::new(&g, chain.patch(&blobs));
     let store = MemPins::default();
     pin(&addr(), &host, &store, fixed_clock)
@@ -89,7 +89,7 @@ async fn a_different_chain_at_the_pinned_height_is_diverged() {
         .expect("pins");
     let held = store.position(URL);
 
-    let (other, other_blobs) = history(&g, &[kp(), kp(), kp()]).await;
+    let (other, other_blobs) = history(&g, &[Kp::generate(), Kp::generate(), Kp::generate()]).await;
     host.serve(other.patch(&other_blobs));
     let err = pin(&addr(), &host, &store, fixed_clock)
         .await
@@ -109,7 +109,7 @@ async fn a_different_chain_at_the_pinned_height_is_diverged() {
 /// Turns red if the revived key's `/server` statement pins.
 #[tokio::test]
 async fn a_revoked_peer_key_is_not_revived_by_dropping_its_revoke() {
-    let (g, d) = (kp(), kp());
+    let (g, d) = (Kp::generate(), Kp::generate());
     let mut chain = Chain::new(&g).await;
     let add = chain.commit(&d, T0 + 100).await;
     let revoke = chain.revoke(&d, T0 + 200).await;
@@ -120,7 +120,7 @@ async fn a_revoked_peer_key_is_not_revived_by_dropping_its_revoke() {
         .map(drop)
         .expect("pinned by the genesis key");
 
-    host.signer = d.duplicate();
+    host.signer = d.clone();
     host.serve(chain.patch(&[add]));
     let err = pin(&addr(), &host, &store, fixed_clock)
         .await
@@ -137,19 +137,19 @@ async fn a_revoked_peer_key_is_not_revived_by_dropping_its_revoke() {
 /// commit removing it.
 #[tokio::test]
 async fn a_removed_genesis_key_is_not_revived_by_a_prefix() {
-    let (g, d) = (kp(), kp());
+    let (g, d) = (Kp::generate(), Kp::generate());
     let mut chain = Chain::new(&g).await;
     let add = chain.commit(&d, T0 + 100).await;
     let removal = chain.revoke_by(&g, &d, T0 + 200).await;
     let mut host = Host::new(&g, chain.patch(&[add.clone(), removal]));
-    host.signer = d.duplicate();
+    host.signer = d.clone();
     let store = MemPins::default();
     pin(&addr(), &host, &store, fixed_clock)
         .await
         .map(drop)
         .expect("pinned by the replacement key");
 
-    host.signer = g.duplicate();
+    host.signer = g.clone();
     for kept in [0, 1] {
         let served = if kept == 0 {
             chain.patch(&[])
@@ -175,8 +175,8 @@ async fn a_removed_genesis_key_is_not_revived_by_a_prefix() {
 /// moved without being recorded.
 #[tokio::test]
 async fn a_store_that_cannot_record_the_position_refuses_the_peer() {
-    let g = kp();
-    let (chain, blobs) = history(&g, &[kp(), kp()]).await;
+    let g = Kp::generate();
+    let (chain, blobs) = history(&g, &[Kp::generate(), Kp::generate()]).await;
     let host = Host::new(&g, chain.patch(&blobs[..1]));
     let store = MemPins::default();
     pin(&addr(), &host, &store, fixed_clock)
@@ -214,8 +214,8 @@ async fn a_store_that_cannot_record_the_position_refuses_the_peer() {
 /// nothing.
 #[tokio::test]
 async fn the_position_belongs_to_the_principal_not_the_url() {
-    let g = kp();
-    let (chain, blobs) = history(&g, &[kp(), kp()]).await;
+    let g = Kp::generate();
+    let (chain, blobs) = history(&g, &[Kp::generate(), Kp::generate()]).await;
     let host = Host::new(&g, chain.patch(&blobs));
     let store = MemPins::default();
     pin(&addr(), &host, &store, fixed_clock)
@@ -248,8 +248,8 @@ async fn the_position_belongs_to_the_principal_not_the_url() {
 /// Turns red if a new URL's first contact is checked against nothing.
 #[tokio::test]
 async fn a_new_url_serving_a_different_chain_is_diverged_on_first_contact() {
-    let g = kp();
-    let (chain, blobs) = history(&g, &[kp(), kp()]).await;
+    let g = Kp::generate();
+    let (chain, blobs) = history(&g, &[Kp::generate(), Kp::generate()]).await;
     let host = Host::new(&g, chain.patch(&blobs));
     let store = MemPins::default();
     pin(&addr(), &host, &store, fixed_clock)
@@ -257,7 +257,7 @@ async fn a_new_url_serving_a_different_chain_is_diverged_on_first_contact() {
         .map(drop)
         .expect("pins");
 
-    let (other, other_blobs) = history(&g, &[kp(), kp()]).await;
+    let (other, other_blobs) = history(&g, &[Kp::generate(), Kp::generate()]).await;
     host.serve(other.patch(&other_blobs));
     let relay = PeerAddr("https://relay.example".into());
     let err = pin(&relay, &host, &store, fixed_clock)
@@ -288,8 +288,8 @@ proptest! {
     ) {
         let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
         rt.block_on(async {
-            let g = kp();
-            let (chain, blobs) = history(&g, &[kp(), kp(), kp()]).await;
+            let g = Kp::generate();
+            let (chain, blobs) = history(&g, &[Kp::generate(), Kp::generate(), Kp::generate()]).await;
             let host = Host::new(&g, chain.patch(&blobs));
             let mut store = MemPins::default();
             let mut held = 0usize;
@@ -319,8 +319,8 @@ proptest! {
 /// Turns red if an older statement is accepted after a newer one.
 #[tokio::test]
 async fn a_statement_older_than_the_last_accepted_is_stale() {
-    let g = kp();
-    let (chain, blobs) = history(&g, &[kp()]).await;
+    let g = Kp::generate();
+    let (chain, blobs) = history(&g, &[Kp::generate()]).await;
     let host = Host::new(&g, chain.patch(&blobs));
     let store = MemPins::default();
     pin(&addr(), &host, &store, fixed_clock)
@@ -369,8 +369,8 @@ async fn a_statement_older_than_the_last_accepted_is_stale() {
 /// by one.
 #[tokio::test]
 async fn a_server_statement_is_taken_exactly_within_the_skew_tolerance() {
-    let g = kp();
-    let (chain, blobs) = history(&g, &[kp()]).await;
+    let g = Kp::generate();
+    let (chain, blobs) = history(&g, &[Kp::generate()]).await;
     for offset in [-360, 360, 0] {
         let host = Host::new(&g, chain.patch(&blobs));
         *host.server_now.lock().expect("now") = Some(CLOCK_AT + offset);

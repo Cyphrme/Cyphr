@@ -48,7 +48,7 @@ use cyphr::{PrincipalGenesis, PrincipalRoot};
 use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
 use proptest::prelude::*;
 
-use crate::common::{Chain, Kp, kp, naked_revoke, sign_as};
+use crate::common::{Chain, Kp, naked_revoke, sign_as};
 
 /// How a store under test is made, restarted and broken.
 pub trait Harness {
@@ -89,7 +89,7 @@ pub struct Positions {
 
 impl Positions {
     pub async fn build() -> Self {
-        let g = kp();
+        let g = Kp::generate();
         let mut tips = Vec::new();
         let mut ids = Vec::new();
         for _ in 0..2 {
@@ -97,7 +97,7 @@ impl Positions {
             let mut line = vec![chain.principal.pr().clone()];
             ids = vec![chain.principal.pr_tagged().expect("pr")];
             for i in 0..4 {
-                chain.commit(&kp(), T0 + 100 * (i + 1)).await;
+                chain.commit(&Kp::generate(), T0 + 100 * (i + 1)).await;
                 line.push(chain.principal.pr().clone());
                 ids.push(chain.principal.pr_tagged().expect("pr"));
             }
@@ -118,7 +118,7 @@ impl Positions {
     /// The genesis key as the principal's state holds it: the key that
     /// signed the proofs.
     pub fn key(&self) -> cyphr::Key {
-        self.g.domain_key(BASE)
+        self.g.key().with_first_seen(BASE)
     }
 
     /// A resync proof the genesis key signed for the tip at `height` on a
@@ -128,7 +128,7 @@ impl Positions {
         let envelope = sign_as(
             &self.g,
             serde_json::json!({
-                "alg": self.g.kp.alg.name(), "id": id, "now": now,
+                "alg": self.g.alg.as_str(), "id": id, "now": now,
                 "tmb": self.g.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create",
             }),
         );
@@ -404,7 +404,7 @@ pub async fn everything_holds_across_a_restart<H: Harness>(h: &H) {
         .expect("advances");
     step(&store, B, &moved).await.expect("advances");
     store.forget(A).await.expect("forgets");
-    let victim = kp();
+    let victim = Kp::generate();
     store
         .note_death(&victim.tmb, Cutoff(BASE), &revoke_envelope(&victim))
         .await
@@ -443,7 +443,7 @@ pub async fn a_fault_is_an_error_never_absence<H: Harness>(h: &H) {
     let (pos, store) = (Positions::build().await, h.fresh());
     let base = pos.at(false, 2, BASE);
     step(&store, A, &base).await.expect("advances");
-    let victim = kp();
+    let victim = Kp::generate();
     let (proof, envelope) = pos.proof(3, BASE);
 
     h.fault(&store, true);
@@ -497,7 +497,7 @@ pub async fn a_fault_is_an_error_never_absence<H: Harness>(h: &H) {
 
 /// (8) the earliest cutoff is kept, per key.
 pub async fn the_earliest_cutoff_is_kept<H: Harness>(h: &H) {
-    let (store, one, two) = (h.fresh(), kp(), kp());
+    let (store, one, two) = (h.fresh(), Kp::generate(), Kp::generate());
     assert_eq!(store.cutoff(&one.tmb).await.expect("reads"), None);
     for (at, kept) in [(300, 300), (500, 300), (100, 100), (100, 100), (200, 100)] {
         store

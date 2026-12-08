@@ -22,7 +22,7 @@ use cyphr_server::build_router;
 
 mod common;
 
-use common::{envelope_payload, get_json, keyless_server, load_pool, post_json};
+use common::{envelope_payload, get_json, keyless_server, post_json};
 
 /// The genesis `now`; every later coz is a little after it.
 const T: i64 = 1_700_000_000;
@@ -192,7 +192,7 @@ fn body(principal_id: &PrincipalGenesis, bundle: &WireBundle) -> String {
 /// of taken from the signed `id` (steps 2, 3). End to end: yes.
 #[tokio::test]
 async fn data_root_enters_pr_only_by_a_signed_ds_create() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut p = Principal::implicit(g.key().expect("golden key"))
         .await
@@ -300,7 +300,7 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
 /// member.
 #[tokio::test]
 async fn a_push_with_a_rider_is_answered_400() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut p = Principal::implicit(g.key().expect("golden key"))
         .await

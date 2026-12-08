@@ -22,54 +22,19 @@
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::build_router;
+use test_fixtures::kit::{Kp, wall_clock};
 
 mod common;
 
 use common::{
     build_genesis_push_body, envelope_payload, get_json, golden_principal_id, keyless_server,
-    load_pool, post_json,
+    post_json,
 };
 
 /// A legitimate, long-past timestamp: the control the probes deviate from.
 const OLD: i64 = 1_700_100_000;
 /// 2^53 - 1, the largest `now` in range (SPEC 6.4).
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
-
-fn wall_clock() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock after epoch")
-            .as_secs(),
-    )
-    .expect("fits i64")
-}
-
-struct Kp {
-    alg: String,
-    pubb: Vec<u8>,
-    prv: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let k = coz::Alg::Ed25519.generate_keypair();
-    let tmb = k.alg.compute_thumbprint(&k.pub_bytes).expect("thumbprint");
-    Kp {
-        alg: k.alg.name().to_string(),
-        pubb: k.pub_bytes,
-        prv: k.prv_bytes,
-        tmb,
-    }
-}
-
-fn key_of(k: &Kp) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn b64(t: &coz::Thumbprint) -> String {
-    Base64UrlUnpadded::encode_string(t.as_bytes())
-}
 
 /// Signed below `coz::sign_json`, which refuses an out-of-range `now`: the
 /// refusal under test is the verifier's, `coz::verify_json` applies the same
@@ -85,9 +50,7 @@ fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
 /// A principal over `g` with its genesis committed now: a data action
 /// needs a principal to record into (SPEC 5.1).
 async fn established(g: &Kp) -> cyphr::Principal {
-    let mut p = cyphr::Principal::implicit(key_of(g))
-        .await
-        .expect("genesis");
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     p.commit_genesis(
         &cyphr::signer::SoftwareSigner::new(&g.alg, &g.prv, &g.pubb, &g.tmb),
         &[],
@@ -102,11 +65,11 @@ async fn established(g: &Kp) -> cyphr::Principal {
 /// Apply the same `now` through both core entry paths (a data action and a
 /// `key/create` commit) on a default `Principal`.
 async fn now_outcomes(at: i64) -> (cyphr::error::Result<()>, cyphr::error::Result<()>) {
-    let (g, k2) = (kp(), kp());
+    let (g, k2) = (Kp::generate(), Kp::generate());
     let mut p = established(&g).await;
     let (pay, sig, czd) = sign(
         &g,
-        serde_json::json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/data/x"}),
+        serde_json::json!({"alg": g.alg, "now": at, "tmb": g.tmb.to_b64(), "typ": "cyphr.me/data/x"}),
     );
     let action = p
         .verify_and_record_action(&pay, &sig, czd)
@@ -115,11 +78,11 @@ async fn now_outcomes(at: i64) -> (cyphr::error::Result<()>, cyphr::error::Resul
     let create = (async || {
         let (pay, sig, czd) = sign(
             &g,
-            serde_json::json!({"alg": g.alg, "id": b64(&k2.tmb), "now": at, "tmb": b64(&g.tmb),
+            serde_json::json!({"alg": g.alg, "id": k2.tmb.to_b64(), "now": at, "tmb": g.tmb.to_b64(),
                                "typ": "cyphr.me/cyphr/key/create"}),
         );
         let mut scope = p.begin_commit();
-        scope.verify_and_apply(&pay, &sig, czd, Some(key_of(&k2)))?;
+        scope.verify_and_apply(&pay, &sig, czd, Some(k2.key()))?;
         scope
             .finalize_with_software(
                 &cyphr::signer::SoftwareSigner::new(&g.alg, &g.prv, &g.pubb, &g.tmb),
@@ -168,12 +131,12 @@ async fn now_bound_far_future_is_refused_on_every_entry_path() {
 #[tokio::test]
 async fn now_bound_range_ceiling_holds_for_a_runaway_clock() {
     let outcome = async |at: i64| {
-        let g = kp();
+        let g = Kp::generate();
         let mut p = established(&g).await;
         p.set_clock(|| i64::MAX);
         let (pay, sig, czd) = sign(
             &g,
-            serde_json::json!({"alg": g.alg, "now": at, "tmb": b64(&g.tmb), "typ": "cyphr.me/data/x"}),
+            serde_json::json!({"alg": g.alg, "now": at, "tmb": g.tmb.to_b64(), "typ": "cyphr.me/data/x"}),
         );
         p.verify_and_record_action(&pay, &sig, czd)
             .await
@@ -268,7 +231,7 @@ async fn assert_refused_for_time(pool: &test_fixtures::Pool, base: &str, now: i6
 /// (HTTP, engine, store).
 #[tokio::test]
 async fn push_refuses_a_now_above_clock_plus_drift() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
     let base = build_genesis_push_body(&pool, &id, OLD).await;
     for (label, now) in [
@@ -290,7 +253,7 @@ async fn push_refuses_a_now_above_clock_plus_drift() {
 /// the far-future case above. End to end: yes.
 #[tokio::test]
 async fn push_refuses_a_now_outside_the_safe_integer_range() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
     let base = build_genesis_push_body(&pool, &id, OLD).await;
     for (label, now) in [("zero", 0_i64), ("negative", -1), ("2^53", MAX_SAFE + 1)] {
@@ -306,7 +269,7 @@ async fn push_refuses_a_now_outside_the_safe_integer_range() {
 /// the fix. End to end: yes.
 #[tokio::test]
 async fn old_dated_history_is_accepted_and_replays() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
     let (state, _dir) = keyless_server();
     let app = build_router(state);

@@ -6,7 +6,7 @@ mod common;
 #[path = "common/gossip.rs"]
 mod gossip;
 
-use common::{Chain, GenesisMirror, kp};
+use common::{Chain, GenesisMirror, Kp};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::gossip::{PeerAddr, PinError, pin};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, EntryDefect, PeerFailure, Request};
@@ -40,10 +40,10 @@ impl<F: Connector + Sync> Connector for Front<'_, F> {
             (Tamper::OwnPatch(body), "/patch") if q.get("pg") == Some(&self.pg) => Ok(body.clone()),
             (Tamper::OtherGenesis, "/server") => {
                 let mut v: serde_json::Value = serde_json::from_slice(&honest).expect("json");
-                let other = kp();
+                let other = Kp::generate();
                 v["payload"]["genesis"] = serde_json::json!({
-                    "alg": other.kp.alg.name(),
-                    "pub": Base64UrlUnpadded::encode_string(&other.kp.pub_bytes),
+                    "alg": other.alg.as_str(),
+                    "pub": Base64UrlUnpadded::encode_string(&other.pubb),
                     "tmb": other.tmb.to_b64(),
                 });
                 Ok(serde_json::to_vec(&v).expect("json"))
@@ -54,7 +54,7 @@ impl<F: Connector + Sync> Connector for Front<'_, F> {
 }
 
 async fn pinned_as(tamper: Tamper) -> PinError {
-    let g = kp();
+    let g = Kp::generate();
     let chain = Chain::new(&g).await;
     let mirror = GenesisMirror::of(&chain);
     let signed = Signed::new(&mirror).await;

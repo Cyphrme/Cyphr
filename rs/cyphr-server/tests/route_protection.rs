@@ -15,6 +15,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::kit::golden_key_json;
 use tower::ServiceExt;
 
 mod common;
@@ -39,26 +40,9 @@ fn load_golden(category: &str, name: &str) -> serde_json::Value {
     serde_json::from_str(&content).unwrap_or_else(|e| panic!("failed to parse {path:?}: {e}"))
 }
 
-/// Convert a golden fixture's key JSON to a domain `cyphr::Key`.
-fn golden_key_to_domain(gk: &serde_json::Value) -> cyphr::Key {
-    let alg = gk["alg"].as_str().unwrap();
-    let pub_b64 = gk["pub"].as_str().unwrap();
-    let tmb_b64 = gk["tmb"].as_str().unwrap();
-
-    let pub_bytes = Base64UrlUnpadded::decode_vec(pub_b64).unwrap();
-    let tmb_bytes = Base64UrlUnpadded::decode_vec(tmb_b64).unwrap();
-
-    cyphr::Key::new(
-        alg.to_string(),
-        coz::Thumbprint::from_bytes(tmb_bytes),
-        pub_bytes,
-    )
-    .expect("key binds its tmb")
-}
-
 /// Build genesis from a golden fixture's `genesis_keys` array.
 fn make_genesis(genesis_keys: &[serde_json::Value]) -> cyphr_storage::Genesis {
-    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
+    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
     if keys.len() == 1 {
         cyphr_storage::Genesis::Implicit(keys.into_iter().next().unwrap())
     } else {
@@ -72,17 +56,6 @@ fn build_bundle(commit: &serde_json::Value) -> cyphr::replay::WireBundle {
     cyphr_storage::CommitEntry::from_json(&commit.to_string())
         .expect("fixture commit line")
         .bundle()
-}
-
-/// Load the shared cryptographic key pool backing the golden fixtures.
-fn load_pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("failed to load pool.toml")
 }
 
 /// Sign a fresh "add `new_key_name`" commit onto `principal`, signed by
@@ -312,7 +285,7 @@ fn real_now() -> i64 {
 /// one principal authorize a push under another's identity.
 #[tokio::test]
 async fn push_with_mismatched_token_pr_rejected() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id = golden_principal_id(&pool).await;
     let principal_id = &principal_id;
     let body = build_genesis_push_body(&pool, principal_id, 1_700_000_000).await;
@@ -353,7 +326,7 @@ async fn push_with_mismatched_token_pr_rejected() {
 /// the admission knob does not block a genuinely matching token.
 #[tokio::test]
 async fn push_with_matching_token_pr_succeeds() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id = golden_principal_id(&pool).await;
     let principal_id = &principal_id;
     let body = build_genesis_push_body(&pool, principal_id, 1_700_000_000).await;
@@ -401,7 +374,7 @@ async fn push_with_matching_token_pr_succeeds() {
 /// server re-derives the principal from for the follow-up push.
 #[tokio::test]
 async fn push_for_existing_principal_with_no_token_succeeds() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id = golden_principal_id(&pool).await;
     let principal_id = &principal_id;
 
@@ -603,7 +576,7 @@ async fn login_token(
 #[tokio::test]
 async fn login_and_a_token_check_replay_nothing_of_a_kept_principal() {
     let state = state_with_login();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut p = cyphr::Principal::implicit(g.key().expect("golden"))
         .await
@@ -699,7 +672,7 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
 /// the surviving `golden`), and the two tokens (revoked key's, survivor's).
 async fn revoked_key_session() -> (Arc<AppState>, String, String, String) {
     let state = state_with_login();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = golden_principal_id(&pool).await;
     let pid = &pid;
 
@@ -779,7 +752,7 @@ async fn token_key_revoked_session_refused_at_push() {
 /// `verify_token` unit test, which cannot see the route. End to end: yes.
 #[tokio::test]
 async fn bearer_refuses_server_signed_non_token() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = golden_principal_id(&pool).await;
     let state = state_with_login();
     let identity = state.identity().unwrap();
@@ -822,7 +795,7 @@ async fn bearer_refuses_server_signed_non_token() {
 #[tokio::test]
 async fn token_key_absent_or_missing_is_refused_at_push() {
     let (state, followup, _revoked, _survivor) = revoked_key_session().await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     // A token's subject is the canonical labelled id.
     let pid = golden_principal_id(&pool).await;
     let identity = state.identity().unwrap();
@@ -925,7 +898,7 @@ async fn naked_revoke(state: &Arc<AppState>, pool: &test_fixtures::Pool, name: &
 #[tokio::test]
 async fn token_key_naked_revoked_session_refused() {
     let state = state_with_login();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = golden_principal_id(&pool).await;
     let pid = &pid;
 

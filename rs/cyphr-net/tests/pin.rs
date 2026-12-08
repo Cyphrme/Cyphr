@@ -16,7 +16,7 @@ mod common;
 #[path = "common/gossip.rs"]
 mod gossip;
 
-use common::{Chain, Kp, kp, sign_as};
+use common::{Chain, Kp, sign_as};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr_net::gossip::{PeerAddr, PinError, pin};
@@ -49,8 +49,8 @@ impl Server {
         let payload = json!({
             "tier": "attestor",
             "genesis": {
-                "alg": g.kp.alg.name(),
-                "pub": Base64UrlUnpadded::encode_string(&g.kp.pub_bytes),
+                "alg": g.alg.as_str(),
+                "pub": Base64UrlUnpadded::encode_string(&g.pubb),
                 "tmb": g.tmb.to_b64(),
                 "first_seen": T0,
             },
@@ -58,7 +58,7 @@ impl Server {
         let statement = match &self.slot {
             Slot::Unsigned => json!({ "kind": "unsigned" }),
             Slot::Signed { signer, pg } => json!({ "kind": "signed", "coz": sign_as(signer, json!({
-                "alg": signer.kp.alg.name(),
+                "alg": signer.alg.as_str(),
                 "now": self.now,
                 "pg": pg.to_string(),
                 "tmb": signer.tmb.to_b64(),
@@ -114,9 +114,9 @@ fn addr() -> PeerAddr {
 /// does not carry the URL and genesis it was pinned to.
 #[tokio::test]
 async fn first_contact_records_the_pin() {
-    let device = kp();
-    let (g, pg, patch) = principal(kp(), &device).await;
-    let signer = g.duplicate();
+    let device = Kp::generate();
+    let (g, pg, patch) = principal(Kp::generate(), &device).await;
+    let signer = g.clone();
     let server = server_for(g, pg.clone(), patch, signer);
     let store = MemPins::default();
     let peer = pin(&addr(), &server, &store, fixed_clock)
@@ -134,10 +134,10 @@ async fn first_contact_records_the_pin() {
 /// key as the identity.
 #[tokio::test]
 async fn the_same_pin_returns_the_peer_across_a_rotation() {
-    let device = kp();
-    let (g, pg, patch) = principal(kp(), &device).await;
-    let by_genesis = g.duplicate();
-    let first = server_for(g.duplicate(), pg.clone(), patch.clone(), by_genesis);
+    let device = Kp::generate();
+    let (g, pg, patch) = principal(Kp::generate(), &device).await;
+    let by_genesis = g.clone();
+    let first = server_for(g.clone(), pg.clone(), patch.clone(), by_genesis);
     let store = MemPins::default();
     pin(&addr(), &first, &store, fixed_clock)
         .await
@@ -159,18 +159,18 @@ async fn the_same_pin_returns_the_peer_across_a_rotation() {
 /// Turns red if it is accepted, re-pins, or names the wrong ids.
 #[tokio::test]
 async fn a_different_principal_is_identity_changed_and_never_repinned() {
-    let device = kp();
-    let (g, pg, patch) = principal(kp(), &device).await;
-    let signer = g.duplicate();
+    let device = Kp::generate();
+    let (g, pg, patch) = principal(Kp::generate(), &device).await;
+    let signer = g.clone();
     let honest = server_for(g, pg.clone(), patch, signer);
     let store = MemPins::default();
     pin(&addr(), &honest, &store, fixed_clock)
         .await
         .expect("first contact");
 
-    let device_b = kp();
-    let (gb, pg_b, patch_b) = principal(kp(), &device_b).await;
-    let signer_b = gb.duplicate();
+    let device_b = Kp::generate();
+    let (gb, pg_b, patch_b) = principal(Kp::generate(), &device_b).await;
+    let signer_b = gb.clone();
     let usurper = server_for(gb, pg_b.clone(), patch_b, signer_b);
     let err = pin(&addr(), &usurper, &store, fixed_clock)
         .await
@@ -197,8 +197,8 @@ async fn a_different_principal_is_identity_changed_and_never_repinned() {
 /// Turns red if an unsigned answer pins anything.
 #[tokio::test]
 async fn an_unsigned_answer_cannot_be_pinned() {
-    let device = kp();
-    let (g, _, patch) = principal(kp(), &device).await;
+    let device = Kp::generate();
+    let (g, _, patch) = principal(Kp::generate(), &device).await;
     let server = Server {
         slot: Slot::Unsigned,
         genesis: g,
@@ -222,9 +222,9 @@ async fn an_unsigned_answer_cannot_be_pinned() {
 /// Turns red if any key signs for a principal it is not in.
 #[tokio::test]
 async fn a_statement_signed_outside_the_chain_is_not_signed_by_it() {
-    let device = kp();
-    let (g, pg, patch) = principal(kp(), &device).await;
-    let server = server_for(g, pg.clone(), patch, kp());
+    let device = Kp::generate();
+    let (g, pg, patch) = principal(Kp::generate(), &device).await;
+    let server = server_for(g, pg.clone(), patch, Kp::generate());
     let store = MemPins::default();
     let err = pin(&addr(), &server, &store, fixed_clock)
         .await
@@ -244,9 +244,9 @@ async fn a_statement_signed_outside_the_chain_is_not_signed_by_it() {
 /// Turns red if the fault is swallowed, or a usurper is pinned over it.
 #[tokio::test]
 async fn a_store_fault_is_an_error_never_no_pin() {
-    let device = kp();
-    let (g, pg, patch) = principal(kp(), &device).await;
-    let signer = g.duplicate();
+    let device = Kp::generate();
+    let (g, pg, patch) = principal(Kp::generate(), &device).await;
+    let signer = g.clone();
     let server = server_for(g, pg.clone(), patch, signer);
     let store = MemPins::default();
     pin(&addr(), &server, &store, fixed_clock)
@@ -303,11 +303,11 @@ async fn an_unreachable_peer_is_unreachable() {
 /// Turns red if the unsigned hint is believed without the re-derivation.
 #[tokio::test]
 async fn a_genesis_hint_that_does_not_derive_the_signed_pg_is_refused() {
-    let device = kp();
-    let (g, pg, patch) = principal(kp(), &device).await;
-    let signer = g.duplicate();
+    let device = Kp::generate();
+    let (g, pg, patch) = principal(Kp::generate(), &device).await;
+    let signer = g.clone();
     let mut server = server_for(g, pg, patch, signer);
-    server.genesis = kp();
+    server.genesis = Kp::generate();
     let store = MemPins::default();
     assert!(pin(&addr(), &server, &store, fixed_clock).await.is_err());
     assert!(store.pg_of(URL).is_none());

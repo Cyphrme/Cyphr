@@ -25,7 +25,7 @@ use cyphr_server::{build_app_router, build_router};
 mod common;
 
 use common::{
-    attestor_server, build_genesis_push_body, get_json, golden_principal_id, load_pool, post_json,
+    attestor_server, build_genesis_push_body, get_json, golden_principal_id, post_json,
     sign_key_create_commit,
 };
 
@@ -258,7 +258,7 @@ async fn well_formed_unknown_pr_still_syncs_once_per_request() {
 async fn repeated_tip_get_does_not_replay_history() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state.clone());
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = golden_principal_id(&pool).await;
     let (s, b) = post_json(
         app.clone(),
@@ -295,7 +295,7 @@ async fn repeated_tip_get_does_not_replay_history() {
 async fn tip_after_new_commit_is_never_stale() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state.clone());
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = golden_principal_id(&pool).await;
     let uri = format!("/tip?pg={pid}");
     let (s, b) = post_json(

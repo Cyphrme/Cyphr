@@ -14,10 +14,10 @@ const T: i64 = 1_700_000_000;
 /// A patch body of genesis and one commit; the commit's entry carries a
 /// data action of the genesis key when `riding`.
 async fn follows(riding: bool) -> Result<(), cyphr_net::PeerFailure> {
-    let g = kp();
+    let g = Kp::generate();
     let mut peer = Chain::new(&g).await;
     let rider = peer.action("cyphr.me/app/post/create", T + 50).await;
-    let commit = peer.commit(&kp(), T + 100).await;
+    let commit = peer.commit(&Kp::generate(), T + 100).await;
     let mut body: Value =
         serde_json::from_slice(&patch_body(&[peer.genesis_commit.clone(), commit]))
             .expect("patch json");
@@ -25,7 +25,7 @@ async fn follows(riding: bool) -> Result<(), cyphr_net::PeerFailure> {
         body["payload"]["entries"][1]["actions"] = json!([blob_object(&rider)]);
     }
     let pipe = Pipe::new(serde_json::to_vec(&body).expect("json"));
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(T)).await;
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(T)).await;
     held.follow(&pipe).await.map(|_| ())
 }
 

@@ -38,7 +38,14 @@ struct World {
 }
 
 async fn world() -> World {
-    let (g, device, k2, k3, k4, k5) = (kp(), kp(), kp(), kp(), kp(), kp());
+    let (g, device, k2, k3, k4, k5) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let c1 = (&device, T0 + 50);
     let standing = grown(&g, &[c1, (&k2, T0 + 60), (&k4, T0 + 70)]).await;
     let shallow = grown(&g, &[c1, (&k3, T0 + 61)]).await;

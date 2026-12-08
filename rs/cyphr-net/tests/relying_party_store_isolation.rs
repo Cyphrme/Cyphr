@@ -20,8 +20,8 @@ use gossip::MemPins;
 /// whole for any principal.
 #[tokio::test]
 async fn a_fork_of_one_principal_does_not_refuse_another() {
-    let (g1, device1, rival_key) = (kp(), kp(), kp());
-    let (g2, device2) = (kp(), kp());
+    let (g1, device1, rival_key) = (Kp::generate(), Kp::generate(), Kp::generate());
+    let (g2, device2) = (Kp::generate(), Kp::generate());
     let (pg1, pg2) = (g1.pg(), g2.pg());
     let honest1 = Mirror::of(grown(&g1, &[(&device1, T0 + 50)]).await);
     let rival1 = Mirror::of(grown(&g1, &[(&rival_key, T0 + 60)]).await);

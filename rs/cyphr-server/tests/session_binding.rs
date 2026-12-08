@@ -26,7 +26,7 @@ mod common;
 
 use common::{
     build_genesis_push_body, build_second_commit_push_body, get_json, golden_principal_id,
-    load_pool, post_json, write_signing_key,
+    post_json, write_signing_key,
 };
 
 const AUDIENCE: &str = "cyphr.me";
@@ -62,7 +62,10 @@ impl Connector for RouterConnector {
 }
 
 fn golden_signer() -> SoftwareSigner {
-    let key = load_pool().get(GOLDEN_KEY).expect("key in pool").clone();
+    let key = test_fixtures::Pool::load_default()
+        .get(GOLDEN_KEY)
+        .expect("key in pool")
+        .clone();
     SoftwareSigner::new(
         &key.alg,
         &Base64UrlUnpadded::decode_vec(key.prv.as_ref().expect("prv")).expect("prv b64"),
@@ -106,7 +109,7 @@ async fn server_with(
     let state = Arc::new(state);
 
     let app = build_router(state.clone());
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pr = golden_principal_id(&pool).await;
     let body = build_genesis_push_body(&pool, &pr, 1_700_000_000).await;
     let (status, resp) = post_json(app, "/push", body).await;
@@ -195,7 +198,7 @@ fn login_body_with(
     h: Option<&[u8]>,
     extra: &[(&str, &str)],
 ) -> String {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let key = pool.get(GOLDEN_KEY).expect("golden in pool");
     let prv = Base64UrlUnpadded::decode_vec(key.prv.as_ref().expect("prv")).expect("prv");
     let public = Base64UrlUnpadded::decode_vec(&key.pub_key).expect("pub");
@@ -404,7 +407,7 @@ async fn push_over_noise_takes_the_sessions_own_token() {
     let (state, addr, pr, _dir) = server().await;
     let (mine, my_token) = native_login(&state, addr, &pr).await;
     let (_theirs, their_token) = native_login(&state, addr, &pr).await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let base = build_second_commit_push_body(&pool, &pr, 1_700_000_000, 1_700_000_100).await;
     let push = |token: &str| {
         let mut body: serde_json::Value = serde_json::from_str(&base).expect("push body");

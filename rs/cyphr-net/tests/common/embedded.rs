@@ -71,10 +71,10 @@ impl Line {
 /// A genesis commit opened by `opener` over `{opener} + others` at `T0`:
 /// its principal, its line, its PG.
 pub async fn genesis_over(opener: &Kp, others: &[&Kp]) -> (Principal, Line, PrincipalGenesis) {
-    let mut p = Principal::implicit(opener.domain_key(T0))
+    let mut p = Principal::implicit(opener.key().with_first_seen(T0))
         .await
         .expect("genesis");
-    let others: Vec<_> = others.iter().map(|k| k.domain_key(T0)).collect();
+    let others: Vec<_> = others.iter().map(|k| k.key().with_first_seen(T0)).collect();
     p.commit_genesis(&opener.signer(), &others, T0, "cyphr.me")
         .await
         .expect("genesis commit");
@@ -95,13 +95,12 @@ pub async fn step(
     now: i64,
 ) -> cyphr::error::Result<()> {
     let pay = serde_json::to_vec(&json!({
-        "alg": signer.kp.alg.name(), "id": id, "now": now,
+        "alg": signer.alg.as_str(), "id": id, "now": now,
         "tmb": signer.tmb.to_b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
     }))
     .expect("pay");
-    let alg = signer.kp.alg.name();
-    let (sig, cad) =
-        coz::sign_json(&pay, alg, &signer.kp.prv_bytes, &signer.kp.pub_bytes).expect("sign");
+    let alg = signer.alg.as_str();
+    let (sig, cad) = coz::sign_json(&pay, alg, &signer.prv, &signer.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&pay, &sig, czd, sidecar)?;
@@ -127,7 +126,7 @@ pub async fn add_key(
         signer,
         "key/create",
         &id,
-        Some(new.domain_key(now)),
+        Some(new.key().with_first_seen(now)),
         now,
     )
     .await
@@ -347,7 +346,8 @@ pub async fn pull_a(peers: &[Peer], a_pg: &PrincipalGenesis, alice: &Kp) -> (Rec
     let pins = MemPins::default();
     let rigs = rigs(peers, &pins).await;
     let pinned: Vec<_> = rigs.iter().map(Rig::as_peer).collect();
-    let mut record = Record::new(a_pg, Anchor::GenesisKey(alice.domain_key(T0))).with_clock(clock);
+    let mut record =
+        Record::new(a_pg, Anchor::GenesisKey(alice.key().with_first_seen(T0))).with_clock(clock);
     let report = pull(&mut record, &pinned, &pins).await;
     (record, report)
 }
@@ -373,7 +373,7 @@ pub async fn pull_a_within(
     let pins = MemPins::default();
     let rigs = rigs(peers, &pins).await;
     let pinned: Vec<_> = rigs.iter().map(Rig::as_peer).collect();
-    let mut record = Record::new(a_pg, Anchor::GenesisKey(alice.domain_key(T0)))
+    let mut record = Record::new(a_pg, Anchor::GenesisKey(alice.key().with_first_seen(T0)))
         .with_clock(clock)
         .with_follow_budget(budget);
     let mut tips = GossipTips::new(&pinned, &pins, clock, cyphr_net::DEFAULT_MAX_LOCATED);

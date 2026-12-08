@@ -16,7 +16,7 @@ mod common;
 
 use common::{
     build_genesis_push_body, genesis_pushed_principal, golden_principal_id, keyed_appstate,
-    load_pool, post_json, push_body, write_signing_key,
+    post_json, push_body, write_signing_key,
 };
 
 const T: i64 = 1_700_000_000;
@@ -67,7 +67,7 @@ async fn push_foreign(
     state: &std::sync::Arc<cyphr_server::AppState>,
     server: &ServerIdentity,
 ) -> PrincipalGenesis {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
     let app = build_router(state.clone());
     let (status, reply) = post_json(

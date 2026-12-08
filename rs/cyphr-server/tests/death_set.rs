@@ -94,11 +94,6 @@ fn pubk(k: &PoolKey) -> Vec<u8> {
     Base64UrlUnpadded::decode_vec(&k.pub_key).expect("pub b64")
 }
 
-fn key_of(k: &PoolKey) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.compute_tmb().expect("tmb"), pubk(k))
-        .expect("key binds its tmb")
-}
-
 /// A commit on `principal`, signed by `signer`, whose one coz is of `typ`
 /// (`key/create` or `key/replace`) and introduces `target`. Returns the wire
 /// blobs (the introduced key embedded on its coz).
@@ -122,7 +117,17 @@ async fn intro_commit(
 
     let mut scope = principal.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_of(target).with_first_seen(*NOW)))
+        .verify_and_apply(
+            &pay,
+            &sig,
+            czd,
+            Some(
+                target
+                    .key()
+                    .expect("key binds its tmb")
+                    .with_first_seen(*NOW),
+            ),
+        )
         .expect("the introduction is valid against the starting principal");
     scope
         .finalize_with_software(
@@ -192,24 +197,34 @@ async fn genesis_push(
             .collect()
     };
     if typ == CREATE {
-        let mut p = cyphr::Principal::implicit(key_of(g))
+        let mut p = cyphr::Principal::implicit(g.key().expect("key binds its tmb"))
             .await
             .expect("genesis");
-        p.commit_genesis(&signer_of(g), &[key_of(t)], *NOW, "cyphr.me")
-            .await
-            .expect("genesis commit");
+        p.commit_genesis(
+            &signer_of(g),
+            &[t.key().expect("key binds its tmb")],
+            *NOW,
+            "cyphr.me",
+        )
+        .await
+        .expect("genesis commit");
         let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("genesis"));
         let pid = test_fixtures::bundle::genesis_id(&bundle).expect("PG");
         return (common::push_body(&pid, &bundle), pid, p);
     }
 
     let r = pool.get(REPLACER).expect("replacer key");
-    let mut p = cyphr::Principal::implicit(key_of(g))
+    let mut p = cyphr::Principal::implicit(g.key().expect("key binds its tmb"))
         .await
         .expect("genesis");
     let mut scope = p.begin_commit();
     let mut cozies: Vec<serde_json::Value> = scope
-        .create_genesis_keys(&signer_of(g), &[key_of(r)], *NOW, "cyphr.me")
+        .create_genesis_keys(
+            &signer_of(g),
+            &[r.key().expect("key binds its tmb")],
+            *NOW,
+            "cyphr.me",
+        )
         .await
         .expect("genesis key/creates")
         .iter()
@@ -217,7 +232,10 @@ async fn genesis_push(
         .collect();
     // Each key/create carries the key it creates for `push_blobs` to move
     // into the bundle's `keys`.
-    for (coz, key) in cozies.iter_mut().zip([key_of(g), key_of(r)]) {
+    for (coz, key) in cozies.iter_mut().zip([
+        g.key().expect("key binds its tmb"),
+        r.key().expect("key binds its tmb"),
+    ]) {
         coz["key"] = serde_json::to_value(cyphr_storage::KeyEntry::of(&key)).unwrap();
     }
     let pay = serde_json::to_vec(&serde_json::json!({
@@ -231,7 +249,12 @@ async fn genesis_push(
     let (sig, cad) = coz::sign_json(&pay, &r.alg, &prv(r), &pubk(r)).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &r.alg).expect("czd");
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_of(t).with_first_seen(*NOW)))
+        .verify_and_apply(
+            &pay,
+            &sig,
+            czd,
+            Some(t.key().expect("key binds its tmb").with_first_seen(*NOW)),
+        )
         .expect("the replace is valid in the genesis commit");
     cozies.push(serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).unwrap(),
@@ -327,7 +350,7 @@ async fn assert_dead_key_cannot_sign(
 /// key's own signature is accepted.
 #[tokio::test]
 async fn dead_key_introduced_by_create_in_a_new_principal_cannot_sign() {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (state, _dir) = server_with_key_a_dead(&pool).await;
     let (body, pid, principal) = genesis_push(&pool, "bob", "key_a", CREATE).await;
     assert_eq!(push(&state, body).await, StatusCode::CREATED);
@@ -339,7 +362,7 @@ async fn dead_key_introduced_by_create_in_a_new_principal_cannot_sign() {
 /// after its cutoff. Turns red if only `key/create` is admitted.
 #[tokio::test]
 async fn dead_key_introduced_by_replace_in_a_new_principal_cannot_sign() {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (state, _dir) = server_with_key_a_dead(&pool).await;
     let (body, pid, principal) = genesis_push(&pool, "alice", "key_a", REPLACE).await;
     assert_eq!(push(&state, body).await, StatusCode::CREATED);
@@ -352,7 +375,7 @@ async fn dead_key_introduced_by_replace_in_a_new_principal_cannot_sign() {
 /// later commit, or the dead key's signature accepted.
 #[tokio::test]
 async fn dead_key_introduced_by_create_in_an_existing_principal_cannot_sign() {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (state, _dir) = server_with_key_a_dead(&pool).await;
     let (first, pid, mut bob) = genesis_push(&pool, "bob", "key_b", CREATE).await;
     assert_eq!(
@@ -381,7 +404,7 @@ async fn dead_key_introduced_by_create_in_an_existing_principal_cannot_sign() {
 /// the gate is lost along with the introduction branch.
 #[tokio::test]
 async fn dead_key_cannot_sign_its_own_genesis() {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (state, _dir) = server_with_key_a_dead(&pool).await;
     let (body, pid, _) = genesis_push(&pool, "key_a", "key_b", CREATE).await;
     let refusal = push_answer(&state, body).await;
@@ -393,7 +416,7 @@ async fn dead_key_cannot_sign_its_own_genesis() {
 /// refusals above could be a gate that refuses every introduction.
 #[tokio::test]
 async fn live_key_is_still_introducible_by_create_and_replace() {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (state, _dir) = server_with_key_a_dead(&pool).await;
     for (genesis, typ) in [("bob", CREATE), ("alice", REPLACE)] {
         let (body, ..) = genesis_push(&pool, genesis, "key_b", typ).await;

@@ -15,7 +15,7 @@ use cyphr_server::build_router;
 
 mod common;
 
-use common::{attestor_server, build_genesis_push_body, get_json, load_pool, post_json};
+use common::{attestor_server, build_genesis_push_body, get_json, post_json};
 
 const GENESIS_NOW: i64 = 1_700_000_000;
 const COMMITS: usize = 30;
@@ -24,7 +24,7 @@ const COMMITS: usize = 30;
 async fn tip_read_during_pushes_never_500s() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = common::golden_principal_id(&pool).await;
 
     let (status, body) = post_json(

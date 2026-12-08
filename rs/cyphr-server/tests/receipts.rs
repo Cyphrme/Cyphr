@@ -27,8 +27,7 @@ mod common;
 
 use common::{
     attestor_server, build_genesis_push_body, build_genesis_push_body_with, envelope_payload,
-    genesis_push_id, get_json, golden_principal_id, keyed_appstate, load_pool, post_json,
-    write_signing_key,
+    genesis_push_id, get_json, golden_principal_id, keyed_appstate, post_json, write_signing_key,
 };
 
 /// Assert `body` carries a signed statement stamped `expected_typ`, whose
@@ -87,7 +86,7 @@ async fn attestor_push_response_carries_signed_commit_receipt() {
     let (state, identity, _dir) = attestor_server().await;
     let app = build_router(state);
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id_owned = golden_principal_id(&pool).await;
     let principal_id = &principal_id_owned;
     let now = 1_700_000_000;
@@ -119,7 +118,7 @@ async fn attestor_tip_response_carries_signed_tip_report() {
     let (state, identity, _dir) = attestor_server().await;
     let app = build_router(state);
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id_owned = golden_principal_id(&pool).await;
     let principal_id = &principal_id_owned;
     let now = 1_700_000_100;
@@ -249,7 +248,7 @@ async fn keyed_but_unbootstrapped_push_and_tip_responses_stay_unsigned() {
         "principal was never bootstrapped"
     );
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id_owned = golden_principal_id(&pool).await;
     let principal_id = &principal_id_owned;
     let now = 1_700_000_300;
@@ -318,7 +317,7 @@ async fn offline_verification_replays_chain_and_verifies_commit_receipt() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state);
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id_owned = golden_principal_id(&pool).await;
     let principal_id = &principal_id_owned;
     let now = 1_700_000_400;
@@ -554,7 +553,7 @@ async fn tip_report_matches_golden_vector() {
 /// `pg` is the labelled id, so no width has to match the signer's.
 #[tokio::test]
 async fn receipt_is_signed_for_an_id_of_any_hash_family() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     for (genesis, second, family) in [
         ("golden", "key_a", "SHA-256"),
         // Keys of two families: the PG holds both variants, the id is the

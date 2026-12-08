@@ -19,7 +19,7 @@ mod common;
 
 use common::{
     attestor_server, build_genesis_push_body, get_json, golden_principal_id, keyless_server,
-    load_pool, post_json,
+    post_json,
 };
 
 const NOW: i64 = 1_700_100_000;
@@ -46,7 +46,7 @@ async fn tip_status(app: axum::Router, id: &PrincipalGenesis) -> StatusCode {
 async fn control_push_under_derived_id_is_accepted() {
     let (state, _dir) = keyless_server();
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = derived_id(&pool).await;
 
     let (status, body) = post_json(
@@ -65,7 +65,7 @@ async fn control_push_under_derived_id_is_accepted() {
 async fn push_refuses_genesis_under_arbitrary_id_keyless() {
     let (state, _dir) = keyless_server();
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     // A well-formed labelled id that is not this genesis's.
     let squat = PrincipalGenesis::from_digest(HashAlg::Sha256, vec![0x62; 32]).expect("id");
 
@@ -93,7 +93,7 @@ async fn push_refuses_genesis_under_arbitrary_id_keyless() {
 async fn push_refuses_genesis_under_wellformed_wrong_id_attestor() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let squat = PrincipalGenesis::from_digest(HashAlg::Sha256, vec![0x61; 32]).expect("id");
     assert_ne!(squat, derived_id(&pool).await, "premise");
 
@@ -145,7 +145,7 @@ fn substitute_sidecar_pub(body: &str, new_pub_b64: &str) -> String {
 async fn push_refuses_substituted_key_sidecar() {
     let (state, _dir) = keyless_server();
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = derived_id(&pool).await;
     let attacker_pub = pool.get("key_b").expect("key_b in pool").pub_key.clone();
 
@@ -234,7 +234,7 @@ async fn honest_history(pool: &test_fixtures::Pool) -> cyphr::Principal {
 /// swapped must fail even though the recorded `pr`/`ar`/`sr` still match (they do not cover `pub`).
 #[tokio::test]
 async fn replay_refuses_substituted_key_sidecar() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let golden = pool.get("golden").expect("golden");
     let key_a = pool.get("key_a").expect("key_a");
     let attacker_pub = pool.get("key_b").expect("key_b").pub_key.clone();

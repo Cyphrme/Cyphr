@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 mod common;
 
-use common::{attestor_server, get_json, load_pool, post_json};
+use common::{attestor_server, get_json, post_json};
 
 const MERGE_TYP: &str = "cyphr.me/cyphr/principal/merge";
 const ACK_TYP: &str = "cyphr.me/cyphr/principal/merge-ack";
@@ -46,7 +46,7 @@ struct Peer {
 
 impl Peer {
     async fn new(name: &str) -> Self {
-        let pool = load_pool();
+        let pool = test_fixtures::Pool::load_default();
         let pk = pool.get(name).expect("pool key");
         let prv = Base64UrlUnpadded::decode_vec(pk.prv.as_ref().expect("prv")).expect("prv b64");
         let pub_key = Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64");
@@ -101,7 +101,7 @@ impl Peer {
     }
 
     fn key_create(&self, new_key: &str, now: i64) -> (Value, Option<Key>) {
-        let pool = load_pool();
+        let pool = test_fixtures::Pool::load_default();
         let nk = pool.get(new_key).expect("new key in pool");
         let nk_pub = Base64UrlUnpadded::decode_vec(&nk.pub_key).expect("pub b64");
         let tmb = nk.compute_tmb().expect("tmb");

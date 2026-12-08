@@ -20,13 +20,13 @@ use cyphr_server::{AppState, build_router};
 
 mod common;
 
-use common::{keyless_server, load_pool, post_json};
+use common::{keyless_server, post_json};
 
 const T: i64 = 1_700_600_000;
 
 /// `golden` signs `fields` plus its own `alg` and `tmb`: (pay, sig, czd).
 fn golden_signs(fields: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut fields = fields;
     fields["alg"] = g.alg.clone().into();
@@ -45,7 +45,7 @@ fn golden_signs(fields: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
 /// `golden` creates the pool key `name` over `p` at `now`; the commit's
 /// bundle. Every commit here is signed by that one key.
 async fn key_commit(p: &mut cyphr::Principal, name: &str, now: i64) -> WireBundle {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let key = pool.get(name).expect("pool key").key().expect("key");
     let (pay, sig, czd) = golden_signs(serde_json::json!({
@@ -116,7 +116,7 @@ async fn verdict(
 /// the contest over C_2.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_refused_roots_each_travel_with_their_own_extension() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut chain = cyphr::Principal::implicit(g.key().expect("golden"))
         .await

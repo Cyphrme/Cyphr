@@ -28,15 +28,15 @@ use cyphr_net::{PeerChain, PeerFailure, PeerLimits};
 /// End-to-end scenario: yes (real chain replayed from a carrier).
 #[tokio::test]
 async fn follow_extends_the_chain_and_statements_verify_against_held_keys() {
-    let g = kp();
-    let k1 = kp();
-    let outsider = kp();
+    let g = Kp::generate();
+    let k1 = Kp::generate();
+    let outsider = Kp::generate();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let pipe = Pipe::new(peer.patch(std::slice::from_ref(&c1)));
     let (pr, _) = subject();
 
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000)).await;
 
     // Before following, the held chain is just the genesis: the later key
     // is unknown and the genesis key's own statements verify.
@@ -77,15 +77,15 @@ async fn follow_extends_the_chain_and_statements_verify_against_held_keys() {
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn never_held_key_stays_refused_after_one_follow() {
-    let g = kp();
-    let k1 = kp();
-    let outsider = kp();
+    let g = Kp::generate();
+    let k1 = Kp::generate();
+    let outsider = Kp::generate();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let pipe = Pipe::new(peer.patch(&[c1]));
     let (pr, _) = subject();
 
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000)).await;
     let refused = held
         .verify_tip_following(&pipe, &tip_envelope(&outsider), &pr)
         .await;
@@ -110,10 +110,10 @@ async fn never_held_key_stays_refused_after_one_follow() {
 /// End-to-end scenario: yes (two diverging histories under one PG).
 #[tokio::test]
 async fn rival_patch_is_a_fork_and_leaves_the_held_chain_unchanged() {
-    let g = kp();
-    let k1 = kp();
-    let k2 = kp();
-    let rival_key = kp();
+    let g = Kp::generate();
+    let k1 = Kp::generate();
+    let k2 = Kp::generate();
+    let rival_key = Kp::generate();
     let mut honest = Chain::new(&g).await;
     let c1 = honest.commit(&k1, 1_700_000_100).await;
     let c2 = honest.commit(&k2, 1_700_000_200).await;
@@ -122,7 +122,7 @@ async fn rival_patch_is_a_fork_and_leaves_the_held_chain_unchanged() {
     let (pr, _) = subject();
 
     let pipe = Pipe::new(honest.patch(std::slice::from_ref(&c1)));
-    let mut held = PeerChain::pin(&honest.pg(), g.domain_key(1_700_000_000)).await;
+    let mut held = PeerChain::pin(&honest.pg(), g.key().with_first_seen(1_700_000_000)).await;
     held.follow(&pipe)
         .await
         .expect("follow to the first commit");
@@ -162,15 +162,15 @@ async fn rival_patch_is_a_fork_and_leaves_the_held_chain_unchanged() {
 /// the pin arguments; the in-server scenario covers the discovered-PG case.
 #[tokio::test]
 async fn pin_naming_another_pg_is_refused() {
-    let g = kp();
-    let k1 = kp();
+    let g = Kp::generate();
+    let k1 = Kp::generate();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let pipe = Pipe::new(peer.patch(&[c1]));
 
     let mut held = PeerChain::pin(
         &digest(5).parse().expect("labelled id"),
-        g.domain_key(1_700_000_000),
+        g.key().with_first_seen(1_700_000_000),
     )
     .await;
     let refused = held.follow(&pipe).await;
@@ -196,9 +196,9 @@ async fn pin_naming_another_pg_is_refused() {
 /// carrier).
 #[tokio::test]
 async fn revoked_key_in_the_held_chain_is_refused() {
-    let g = kp();
-    let k1 = kp();
-    let k2 = kp();
+    let g = Kp::generate();
+    let k1 = Kp::generate();
+    let k2 = Kp::generate();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let c2 = peer.commit(&k2, 1_700_000_200).await;
@@ -206,7 +206,7 @@ async fn revoked_key_in_the_held_chain_is_refused() {
     let (pr, _) = subject();
 
     let pipe = Pipe::new(peer.patch(&[c1.clone(), c2.clone()]));
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000)).await;
     held.follow(&pipe).await.expect("follow before the revoke");
     assert!(held.verify_tip(&tip_envelope(&k1), &pr).is_ok());
 
@@ -229,8 +229,8 @@ async fn revoked_key_in_the_held_chain_is_refused() {
 /// End-to-end scenario: yes (real chain with an action, replayed).
 #[tokio::test]
 async fn data_action_typed_like_a_freeze_follows() {
-    let g = kp();
-    let k1 = kp();
+    let g = Kp::generate();
+    let k1 = Kp::generate();
     let mut peer = Chain::new(&g).await;
     let action = peer
         .action("cyphr.me/app/freeze/status", 1_700_000_050)
@@ -240,7 +240,7 @@ async fn data_action_typed_like_a_freeze_follows() {
     let pipe = Pipe::new(peer.patch(&[c1]));
     let (pr, _) = subject();
 
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000)).await;
     held.follow(&pipe)
         .await
         .expect("a chain with an app/freeze/status action follows");
@@ -256,9 +256,9 @@ async fn data_action_typed_like_a_freeze_follows() {
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn junk_sidecar_on_a_non_introducing_coz_is_ignored() {
-    let g = kp();
-    let k1 = kp();
-    let k2 = kp();
+    let g = Kp::generate();
+    let k1 = Kp::generate();
+    let k2 = Kp::generate();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let mut c2 = peer.commit(&k2, 1_700_000_200).await;
@@ -272,7 +272,7 @@ async fn junk_sidecar_on_a_non_introducing_coz_is_ignored() {
     let pipe = Pipe::new(peer.patch(&[c1, c2]));
     let (pr, _) = subject();
 
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000)).await;
     held.follow(&pipe)
         .await
         .expect("junk on a non-introducing coz is ignored");
@@ -291,10 +291,10 @@ async fn junk_sidecar_on_a_non_introducing_coz_is_ignored() {
 /// End-to-end scenario: yes (real chain with a revocation, replayed).
 #[tokio::test]
 async fn accessors_report_the_held_chain() {
-    let g = kp();
-    let k1 = kp();
-    let k2 = kp();
-    let outsider = kp();
+    let g = Kp::generate();
+    let k1 = Kp::generate();
+    let k2 = Kp::generate();
+    let outsider = Kp::generate();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let c2 = peer.commit(&k2, 1_700_000_200).await;
@@ -302,7 +302,7 @@ async fn accessors_report_the_held_chain() {
     let c3 = peer.revoke(&k1, 1_700_000_300).await;
 
     let pipe = Pipe::new(peer.patch(&[c1.clone(), c2.clone()]));
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000)).await;
     assert_eq!(*held.pg(), peer.pg());
     assert_eq!(held.held_tip().expect("tip").commits, 0);
     assert!(held.active_key(&g.tmb).is_ok());
@@ -343,7 +343,7 @@ impl Chain<'_> {
     async fn tx(&mut self, typ: &str, fields: serde_json::Value, now: i64) -> Vec<String> {
         let g = self.genesis;
         let mut pay = serde_json::json!({
-            "alg": g.kp.alg.name(),
+            "alg": g.alg.as_str(),
             "now": now,
             "tmb": g.tmb.to_b64(),
             "typ": typ,
@@ -353,21 +353,15 @@ impl Chain<'_> {
         // Signed in canonical (sorted) order, the form replay verifies.
         object.sort_keys();
         let pay = serde_json::to_vec(&pay).expect("pay json");
-        let (sig, cad) =
-            coz::sign_json(&pay, g.kp.alg.name(), &g.kp.prv_bytes, &g.kp.pub_bytes).expect("sign");
-        let czd = coz::czd_for_alg(&cad, &sig, g.kp.alg.name()).expect("czd");
+        let (sig, cad) = coz::sign_json(&pay, g.alg.as_str(), &g.prv, &g.pubb).expect("sign");
+        let czd = coz::czd_for_alg(&cad, &sig, g.alg.as_str()).expect("czd");
         let mut scope = self.principal.begin_commit();
         scope
             .verify_and_apply(&pay, &sig, czd, None)
             .expect("transaction applies");
         scope
             .finalize_with_software(
-                &cyphr::signer::SoftwareSigner::new(
-                    g.kp.alg.name(),
-                    &g.kp.prv_bytes,
-                    &g.kp.pub_bytes,
-                    &g.tmb,
-                ),
+                &cyphr::signer::SoftwareSigner::new(g.alg.as_str(), &g.prv, &g.pubb, &g.tmb),
                 now,
                 "cyphr.me",
             )
@@ -396,15 +390,15 @@ impl Chain<'_> {
 /// in a trailing action, replayed from a carrier).
 #[tokio::test]
 async fn trailing_action_rewritten_is_a_fork() {
-    let g = kp();
-    let k1 = kp();
+    let g = Kp::generate();
+    let k1 = Kp::generate();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let first = peer.action("cyphr.me/app/post/create", 1_700_000_200).await;
     let rewrite = peer.action("cyphr.me/app/post/create", 1_700_000_300).await;
 
     let pipe = Pipe::new(peer.patch(&[c1.clone(), vec![first.clone()]]));
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000)).await;
     held.follow(&pipe)
         .await
         .expect("a chain ending in an action-only bundle follows");
@@ -442,8 +436,8 @@ async fn trailing_action_rewritten_is_a_fork() {
 /// from a carrier).
 #[tokio::test]
 async fn merge_and_merge_ack_chain_follows_to_the_peer_pr() {
-    let g = kp();
-    let k1 = kp();
+    let g = Kp::generate();
+    let k1 = Kp::generate();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let foreign = digest(9);
@@ -465,7 +459,7 @@ async fn merge_and_merge_ack_chain_follows_to_the_peer_pr() {
         .await;
 
     let pipe = Pipe::new(peer.patch(&[c1, c2, c3]));
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000)).await;
     held.follow(&pipe)
         .await
         .expect("a chain with merge kinds follows");
@@ -577,9 +571,9 @@ async fn nonce_golden_chains_follow_to_the_recorded_pr() {
 /// action-only bundle, served over a carrier).
 #[tokio::test]
 async fn action_after_a_transaction_is_judged_after_the_commit() {
-    let g = kp();
-    let k1 = kp();
-    let k2 = kp();
+    let g = Kp::generate();
+    let k1 = Kp::generate();
+    let k2 = Kp::generate();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let lead = peer.action("cyphr.me/app/post/create", 1_700_000_150).await;
@@ -591,7 +585,7 @@ async fn action_after_a_transaction_is_judged_after_the_commit() {
     bundle.extend(commit);
 
     let pipe = Pipe::new(peer.patch(&[c1, bundle, vec![trail]]));
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000)).await;
     held.follow(&pipe)
         .await
         .expect("the bundles follow by the order rule");
@@ -622,12 +616,12 @@ async fn hardening_unknown_tmb_flood_fetches_once_per_interval() {
     fn clock() -> i64 {
         NOW.load(std::sync::atomic::Ordering::SeqCst)
     }
-    let (g, k1) = (kp(), kp());
+    let (g, k1) = (Kp::generate(), Kp::generate());
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let pipe = Pipe::new(peer.patch(std::slice::from_ref(&c1)));
     let (pr, _) = subject();
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000))
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000))
         .await
         .with_clock(clock)
         .with_limits(PeerLimits {
@@ -637,7 +631,7 @@ async fn hardening_unknown_tmb_flood_fetches_once_per_interval() {
 
     // The first unknown key follows once and stays refused.
     assert!(matches!(
-        held.verify_tip_following(&pipe, &tip_envelope(&kp()), &pr)
+        held.verify_tip_following(&pipe, &tip_envelope(&Kp::generate()), &pr)
             .await,
         Err(PeerFailure::KeyNotActive { .. })
     ));
@@ -645,7 +639,7 @@ async fn hardening_unknown_tmb_flood_fetches_once_per_interval() {
 
     for _ in 0..50 {
         let refused = held
-            .verify_tip_following(&pipe, &tip_envelope(&kp()), &pr)
+            .verify_tip_following(&pipe, &tip_envelope(&Kp::generate()), &pr)
             .await;
         assert!(
             matches!(refused, Err(PeerFailure::FetchTooSoon { .. })),
@@ -656,7 +650,7 @@ async fn hardening_unknown_tmb_flood_fetches_once_per_interval() {
 
     NOW.store(1_700_001_061, std::sync::atomic::Ordering::SeqCst);
     assert!(matches!(
-        held.verify_tip_following(&pipe, &tip_envelope(&kp()), &pr)
+        held.verify_tip_following(&pipe, &tip_envelope(&Kp::generate()), &pr)
             .await,
         Err(PeerFailure::KeyNotActive { .. })
     ));
@@ -672,12 +666,12 @@ async fn hardening_unknown_tmb_flood_fetches_once_per_interval() {
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn hardening_patch_over_the_cap_is_refused() {
-    let (g, k1, k2) = (kp(), kp(), kp());
+    let (g, k1, k2) = (Kp::generate(), Kp::generate(), Kp::generate());
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let c2 = peer.commit(&k2, 1_700_000_200).await;
     let pipe = Pipe::new(peer.patch(&[c1, c2]));
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000))
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000))
         .await
         .with_limits(PeerLimits {
             min_follow_interval_secs: 0,
@@ -707,12 +701,12 @@ async fn hardening_follow_replays_with_the_injected_clock() {
     fn late() -> i64 {
         1_700_001_000
     }
-    let (g, k1) = (kp(), kp());
+    let (g, k1) = (Kp::generate(), Kp::generate());
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let pipe = Pipe::new(peer.patch(std::slice::from_ref(&c1)));
     let pin = async |clock: cyphr::principal::Clock| {
-        PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000))
+        PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000))
             .await
             .with_clock(clock)
     };
@@ -735,8 +729,8 @@ async fn hardening_follow_replays_with_the_injected_clock() {
 /// member, served over a carrier).
 #[tokio::test]
 async fn a_served_action_its_history_no_longer_authorizes_is_ignored() {
-    let g = kp();
-    let k1 = kp();
+    let g = Kp::generate();
+    let k1 = Kp::generate();
     let mut peer = Chain::new(&g).await;
     let c1 = peer.commit(&k1, 1_700_000_100).await;
     let action = peer
@@ -748,7 +742,7 @@ async fn a_served_action_its_history_no_longer_authorizes_is_ignored() {
         serde_json::from_slice(&peer.patch(&[c1, revoke])).expect("patch json");
     body["payload"]["actions"] = serde_json::json!([{ "blobs": [blob_object(&action)] }]);
     let pipe = Pipe::new(serde_json::to_vec(&body).expect("json"));
-    let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
+    let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000)).await;
     held.follow(&pipe)
         .await
         .expect("the out-of-period action is ignored, not a defect");
@@ -766,16 +760,15 @@ async fn a_served_action_its_history_no_longer_authorizes_is_ignored() {
 async fn lifecycle_commit(peer: &mut Chain<'_>, typ: &str, now: i64) -> Vec<String> {
     let g = peer.genesis;
     let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": g.kp.alg.name(),
+        "alg": g.alg.as_str(),
         "id": peer.principal.pr_tagged().expect("pr"),
         "now": now,
         "tmb": g.tmb.to_b64(),
         "typ": format!("cyphr.me/cyphr/{typ}"),
     }))
     .expect("pay json");
-    let (sig, cad) =
-        coz::sign_json(&pay, g.kp.alg.name(), &g.kp.prv_bytes, &g.kp.pub_bytes).expect("sign");
-    let czd = coz::czd_for_alg(&cad, &sig, g.kp.alg.name()).expect("czd");
+    let (sig, cad) = coz::sign_json(&pay, g.alg.as_str(), &g.prv, &g.pubb).expect("sign");
+    let czd = coz::czd_for_alg(&cad, &sig, g.alg.as_str()).expect("czd");
     let mut scope = peer.principal.begin_commit();
     scope
         .verify_and_apply(&pay, &sig, czd, None)
@@ -800,7 +793,7 @@ async fn lifecycle_commit(peer: &mut Chain<'_>, typ: &str, now: i64) -> Vec<Stri
 #[tokio::test]
 async fn an_action_before_a_freeze_or_delete_follows() {
     for typ in ["freeze/create", "principal/delete"] {
-        let g = kp();
+        let g = Kp::generate();
         let mut peer = Chain::new(&g).await;
         let action = peer.action("cyphr.me/app/post/create", 1_700_000_100).await;
         let closing = lifecycle_commit(&mut peer, typ, 1_700_000_200).await;
@@ -809,7 +802,7 @@ async fn an_action_before_a_freeze_or_delete_follows() {
             serde_json::from_slice(&peer.patch(&[closing])).expect("patch json");
         body["payload"]["actions"] = serde_json::json!([{ "blobs": [blob_object(&action)] }]);
         let pipe = Pipe::new(serde_json::to_vec(&body).expect("json"));
-        let mut held = PeerChain::pin(&peer.pg(), g.domain_key(1_700_000_000)).await;
+        let mut held = PeerChain::pin(&peer.pg(), g.key().with_first_seen(1_700_000_000)).await;
         held.follow(&pipe)
             .await
             .unwrap_or_else(|e| panic!("{typ}: an action taken before it follows: {e:?}"));

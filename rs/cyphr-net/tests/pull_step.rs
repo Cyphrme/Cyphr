@@ -218,33 +218,28 @@ fn fork_item(pg: &cyphr::PrincipalGenesis, a: &Line, b: &Line, height: usize) ->
 
 fn naked_revoke(victim: &Kp, signer: &Kp, rvk: i64) -> Value {
     let pay = json!({
-        "alg": victim.kp.alg.name(),
+        "alg": victim.alg.as_str(),
         "now": rvk,
         "rvk": rvk,
         "tmb": victim.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/revoke",
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(
-        &bytes,
-        signer.kp.alg.name(),
-        &signer.kp.prv_bytes,
-        &signer.kp.pub_bytes,
-    )
-    .expect("sign");
+    let (sig, _) =
+        coz::sign_json(&bytes, signer.alg.as_str(), &signer.prv, &signer.pubb).expect("sign");
     // The envelope discloses the VICTIM's public key, as a real one does.
     json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
         "keys": [{
-            "alg": victim.kp.alg.name(),
-            "pub": Base64UrlUnpadded::encode_string(&victim.kp.pub_bytes),
+            "alg": victim.alg.as_str(),
+            "pub": Base64UrlUnpadded::encode_string(&victim.pubb),
         }],
     })
 }
 
 fn record(pg: &cyphr::PrincipalGenesis, g: &Kp) -> Record {
-    Record::new(pg, Anchor::GenesisKey(g.domain_key(T0))).with_clock(CLOCK)
+    Record::new(pg, Anchor::GenesisKey(g.key().with_first_seen(T0))).with_clock(CLOCK)
 }
 
 /// The peer `name` that serves `fake`, pinned over its signed front, whose
@@ -288,13 +283,19 @@ fn standing<'a>(report: &'a cyphr_net::PullReport, name: &str) -> &'a PeerStandi
 // @docket: arch-behind-is-not-fork :: scripts/docket-run arch-behind-is-not-fork
 #[tokio::test]
 async fn pull_classifies_peers_from_the_own_record() {
-    let (g, other, k1, k2, k3) = (kp(), kp(), kp(), kp(), kp());
+    let (g, other, k1, k2, k3) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (c1, c2, c3) = ((&k1, T0 + 100), (&k2, T0 + 200), (&k3, T0 + 300));
     let pg = g.pg();
     let held = line(&g, &[c1]).await;
     let ahead = line(&g, &[c1, c2, c3]).await;
     let behind = line(&g, &[]).await;
-    let stranger = line(&other, &[c1, c2, c3, (&kp(), T0 + 400)]).await;
+    let stranger = line(&other, &[c1, c2, c3, (&Kp::generate(), T0 + 400)]).await;
 
     let mut rec = record(&pg, &g);
     let first = Fake::new(&pg, &held);
@@ -355,7 +356,12 @@ async fn pull_classifies_peers_from_the_own_record() {
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn pull_reports_a_fork_with_both_commits_and_keeps_the_record() {
-    let (g, k1, k2, k3) = (kp(), kp(), kp(), kp());
+    let (g, k1, k2, k3) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let c1 = (&k1, T0 + 100);
     let pg = g.pg();
     let main = line(&g, &[c1, (&k2, T0 + 200)]).await;
@@ -417,7 +423,7 @@ async fn pull_reports_a_fork_with_both_commits_and_keeps_the_record() {
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn pull_marks_a_key_inactive_from_a_verified_naked_revoke() {
-    let (g, k1) = (kp(), kp());
+    let (g, k1) = (Kp::generate(), Kp::generate());
     let pg = g.pg();
     let main = line(&g, &[(&k1, T0 + 100)]).await;
     let mut rec = record(&pg, &g);
@@ -453,7 +459,7 @@ async fn pull_marks_a_key_inactive_from_a_verified_naked_revoke() {
 /// End-to-end scenario: yes (two pulls over a carrier).
 #[tokio::test]
 async fn record_cutoff_is_its_receipt_and_one_revoke_stands() {
-    let (g, k1) = (kp(), kp());
+    let (g, k1) = (Kp::generate(), Kp::generate());
     let pg = g.pg();
     let main = line(&g, &[(&k1, T0 + 100)]).await;
     let mut rec = record(&pg, &g);
@@ -477,10 +483,10 @@ async fn record_cutoff_is_its_receipt_and_one_revoke_stands() {
 /// A genesis commit opened by `opener` over the key set `{opener} + others`:
 /// its line and PG.
 async fn genesis_over(opener: &Kp, others: &[&Kp]) -> (Line, cyphr::PrincipalGenesis) {
-    let mut p = cyphr::Principal::implicit(opener.domain_key(T0))
+    let mut p = cyphr::Principal::implicit(opener.key().with_first_seen(T0))
         .await
         .expect("genesis");
-    let others: Vec<_> = others.iter().map(|k| k.domain_key(T0)).collect();
+    let others: Vec<_> = others.iter().map(|k| k.key().with_first_seen(T0)).collect();
     p.commit_genesis(&opener.signer(), &others, T0, "cyphr.me")
         .await
         .expect("genesis commit");
@@ -503,7 +509,7 @@ async fn genesis_over(opener: &Kp, others: &[&Kp]) -> (Line, cyphr::PrincipalGen
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn anchor_accepts_the_anchored_opener_and_refuses_the_other() {
-    let (a, b) = (kp(), kp());
+    let (a, b) = (Kp::generate(), Kp::generate());
     let (by_a, pg_a) = genesis_over(&a, &[&b]).await;
     let (by_b, pg_b) = genesis_over(&b, &[&a]).await;
     assert_eq!(pg_a, pg_b, "one key set, one PG");
@@ -511,7 +517,7 @@ async fn anchor_accepts_the_anchored_opener_and_refuses_the_other() {
     let (anchored, impostor) = (Fake::new(&pg_a, &by_a), Fake::new(&pg_a, &by_b));
 
     for anchor in [
-        Anchor::GenesisKey(a.domain_key(T0)),
+        Anchor::GenesisKey(a.key().with_first_seen(T0)),
         Anchor::GenesisCommit(by_a.tip().to_owned()),
     ] {
         let mut rec = Record::new(&pg_a, anchor).with_clock(CLOCK);
@@ -553,11 +559,11 @@ async fn anchor_accepts_the_anchored_opener_and_refuses_the_other() {
 async fn naked_revoked_peer_key_is_refused_from_receipt() {
     let _clock = RECEIPT_CLOCK_USERS.lock().await;
     RECEIPT.store(T0 + 400, Ordering::SeqCst);
-    let (g, k1) = (kp(), kp());
+    let (g, k1) = (Kp::generate(), Kp::generate());
     let mut peer_chain = Chain::new(&g).await;
     let c1 = peer_chain.commit(&k1, T0 + 100).await;
     let pipe = Pipe::new(peer_chain.patch(std::slice::from_ref(&c1)));
-    let mut held = PeerChain::pin(&peer_chain.pg(), g.domain_key(T0))
+    let mut held = PeerChain::pin(&peer_chain.pg(), g.key().with_first_seen(T0))
         .await
         .with_clock(receipt_clock);
     held.follow(&pipe).await.expect("follow");
@@ -572,7 +578,7 @@ async fn naked_revoked_peer_key_is_refused_from_receipt() {
     ];
     let served = fetch_revoked(
         &serving,
-        &[k1.domain_key(T0).tmb_tagged().expect("labelled")],
+        &[k1.key().with_first_seen(T0).tmb_tagged().expect("labelled")],
     )
     .await
     .expect("served revokes");
@@ -611,11 +617,11 @@ async fn naked_revoked_peer_key_is_refused_from_receipt() {
 async fn first_accepted_revoke_sets_the_cutoff() {
     let _clock = RECEIPT_CLOCK_USERS.lock().await;
     RECEIPT.store(T0 + 300, Ordering::SeqCst);
-    let (g, k1) = (kp(), kp());
+    let (g, k1) = (Kp::generate(), Kp::generate());
     let mut peer_chain = Chain::new(&g).await;
     let c1 = peer_chain.commit(&k1, T0 + 100).await;
     let pipe = Pipe::new(peer_chain.patch(std::slice::from_ref(&c1)));
-    let mut held = PeerChain::pin(&peer_chain.pg(), g.domain_key(T0))
+    let mut held = PeerChain::pin(&peer_chain.pg(), g.key().with_first_seen(T0))
         .await
         .with_clock(receipt_clock);
     held.follow(&pipe).await.expect("follow");
@@ -626,7 +632,7 @@ async fn first_accepted_revoke_sets_the_cutoff() {
     serving.revoked = vec![naked_revoke(&k1, &k1, T0 + 50), naked_revoke(&k1, &k1, 1)];
     let served = fetch_revoked(
         &serving,
-        &[k1.domain_key(T0).tmb_tagged().expect("labelled")],
+        &[k1.key().with_first_seen(T0).tmb_tagged().expect("labelled")],
     )
     .await
     .expect("served revokes");
@@ -662,13 +668,14 @@ async fn first_accepted_revoke_sets_the_cutoff() {
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn anchor_refuses_a_sibling_principal_on_the_same_key() {
-    let (a, b, c) = (kp(), kp(), kp());
+    let (a, b, c) = (Kp::generate(), Kp::generate(), Kp::generate());
     let (own, pg_v) = genesis_over(&a, &[&b]).await;
     let (sibling, pg_s) = genesis_over(&a, &[&c]).await;
     assert_ne!(pg_v, pg_s, "one opener, different key sets, different PGs");
 
     let liar = Fake::new(&pg_v, &sibling);
-    let mut rec = Record::new(&pg_v, Anchor::GenesisKey(a.domain_key(T0))).with_clock(CLOCK);
+    let mut rec =
+        Record::new(&pg_v, Anchor::GenesisKey(a.key().with_first_seen(T0))).with_clock(CLOCK);
     let report = pull(&mut rec, &[peer("liar", &liar).await.as_peer()]).await;
     assert!(
         matches!(
@@ -702,7 +709,13 @@ async fn anchor_refuses_a_sibling_principal_on_the_same_key() {
 /// End-to-end scenario: yes (real chains over a carrier that plays peers).
 #[tokio::test]
 async fn a_second_pull_replays_only_what_is_new_and_agrees_with_a_cold_build() {
-    let (g, k1, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, k1, k2, k3, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let grow = [
         (&k1, T0 + 100),
         (&k2, T0 + 200),
@@ -779,7 +792,13 @@ async fn resumed(pg: &cyphr::PrincipalGenesis, held: &Record) -> Record {
 /// End-to-end scenario: yes (real chains over a carrier that plays peers).
 #[tokio::test]
 async fn a_record_resumed_from_a_verified_state_pulls_as_a_replayed_one_does() {
-    let (g, k1, k2, k3, k4) = (kp(), kp(), kp(), kp(), kp());
+    let (g, k1, k2, k3, k4) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let (c1, c2) = ((&k1, T0 + 100), (&k2, T0 + 200));
     let pg = g.pg();
     let short = line(&g, &[c1]).await;
@@ -839,7 +858,12 @@ async fn a_record_resumed_from_a_verified_state_pulls_as_a_replayed_one_does() {
 /// End-to-end scenario: yes (real chains over a carrier that plays peers).
 #[tokio::test]
 async fn held_actions_are_not_replayed_and_the_whole_chain_path_counts_what_it_adds() {
-    let (g, k1, k2, k3) = (kp(), kp(), kp(), kp());
+    let (g, k1, k2, k3) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let pg = g.pg();
 
     let mut chain = Chain::new(&g).await;
@@ -880,7 +904,7 @@ async fn held_actions_are_not_replayed_and_the_whole_chain_path_counts_what_it_a
     pull(&mut rec, &[peer("shallow", &shallow).await.as_peer()]).await;
     assert_eq!(shallow.served("/evidence"), 0);
 
-    let k4 = kp();
+    let k4 = Kp::generate();
     let longer = line(
         &g,
         &[

@@ -11,6 +11,7 @@ use cyphr_server::auth::principal::ServerPrincipal;
 use cyphr_server::config::{ServerConfig, ServerMode};
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::kit::wall_clock;
 use tower::ServiceExt;
 
 // The net crate's fixtures, whose `gossip.rs` expects them as `crate::common`.
@@ -74,16 +75,6 @@ impl Connector for RouterConnector {
         }
         Ok(bytes.to_vec())
     }
-}
-
-fn wall_clock() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("after the epoch")
-            .as_secs(),
-    )
-    .expect("fits")
 }
 
 /// A keyed, bootstrapped server in `mode`.

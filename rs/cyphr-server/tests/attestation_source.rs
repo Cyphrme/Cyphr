@@ -15,7 +15,7 @@ use cyphr_storage::index::{DeriveToken, IndexableCommit, Indexer, IndexerWrite};
 
 mod common;
 
-use common::{attestor_server, build_genesis_push_body, get_json, load_pool, post_json};
+use common::{attestor_server, build_genesis_push_body, get_json, post_json};
 
 /// A corrupt root per principal: the index refuses one digest naming two
 /// principals, so the injected values must differ between them. Keyed on
@@ -87,7 +87,7 @@ async fn corrupt_indexer_tip(
 async fn roots_derive_from_blobs() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state.clone());
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id = common::golden_principal_id(&pool).await;
     let principal_id = &principal_id;
     let now = 1_700_000_000;
@@ -196,7 +196,7 @@ async fn roots_derive_from_blobs() {
 async fn stale_index_fails_attestation() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state.clone());
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id = common::golden_principal_id(&pool).await;
     let principal_id = &principal_id;
     let now = 1_700_000_000;
@@ -268,7 +268,7 @@ async fn stale_index_fails_attestation() {
 async fn failure_is_typed_not_silent() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state.clone());
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id = common::golden_principal_id(&pool).await;
     let principal_id = &principal_id;
     let now = 1_700_000_000;

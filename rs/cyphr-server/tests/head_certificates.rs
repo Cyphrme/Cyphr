@@ -15,8 +15,7 @@ use cyphr_server::build_router;
 mod common;
 
 use common::{
-    attestor_server, build_genesis_push_body, get_json, key_commit_by, load_pool, post_json,
-    push_body,
+    attestor_server, build_genesis_push_body, get_json, key_commit_by, post_json, push_body,
 };
 
 const NOW: i64 = 1_700_000_000;
@@ -25,7 +24,7 @@ const NOW: i64 = 1_700_000_000;
 async fn tip_root_and_proof_answers_have_the_shapes_and_verify() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = common::golden_principal_id(&pool).await;
     let (status, body) = post_json(
         app.clone(),

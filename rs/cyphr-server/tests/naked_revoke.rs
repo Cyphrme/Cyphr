@@ -401,7 +401,7 @@ async fn post_push(state: &Arc<AppState>, body: String) -> (StatusCode, serde_js
 #[tokio::test]
 async fn accepts_valid_self_signed_naked_revoke() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
     let coz = self_revoke_coz(&pool, "key_a", serde_json::json!(RVK));
@@ -443,7 +443,7 @@ async fn accepts_valid_self_signed_naked_revoke() {
 #[tokio::test]
 async fn keyless_revoke_body_is_rejected() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
     let coz = self_revoke_coz_bare(&pool, "key_a", serde_json::json!(RVK));
@@ -461,7 +461,7 @@ async fn keyless_revoke_body_is_rejected() {
 #[tokio::test]
 async fn singular_key_beside_keys_is_rejected() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
     let mut coz = self_revoke_coz(&pool, "key_a", serde_json::json!(RVK));
@@ -484,7 +484,7 @@ async fn singular_key_beside_keys_is_rejected() {
 #[tokio::test]
 async fn forge_disclosing_non_victim_key_is_rejected() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = bootstrap_golden_key_a(&state, &pool).await;
     let pid = &pid;
 
@@ -525,7 +525,7 @@ async fn forge_disclosing_non_victim_key_is_rejected() {
 #[tokio::test]
 async fn forge_disclosing_victim_key_signed_by_other_is_rejected() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = bootstrap_golden_key_a(&state, &pool).await;
     let pid = &pid;
 
@@ -570,7 +570,7 @@ async fn forge_disclosing_victim_key_signed_by_other_is_rejected() {
 #[tokio::test]
 async fn poisoned_index_does_not_block_victims_own_revoke() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
 
     // Victim: a normal principal (golden genesis adds key_a). key_a's real
     // thumbprint V = H(key_a pub) is indexed to key_a's real pub.
@@ -636,7 +636,7 @@ async fn poisoned_index_does_not_block_victims_own_revoke() {
 #[tokio::test]
 async fn rejects_malformed_rvk() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
     let cases = [
@@ -659,7 +659,7 @@ async fn rejects_malformed_rvk() {
 #[tokio::test]
 async fn rejects_wrong_typ() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
     let signer = pool.get("key_a").expect("key_a");
@@ -694,7 +694,7 @@ async fn the_ceiling_never_refuses_a_held_keys_revoke() {
     };
     config.limits.max_dead_keys = std::num::NonZeroU64::MIN;
     let state = Arc::new(common::app_state(config).expect("open keyed AppState"));
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
     let tmb = |name: &str| {
         pool.get(name)
@@ -763,7 +763,7 @@ async fn the_ceiling_never_refuses_a_held_keys_revoke() {
 #[tokio::test]
 async fn accepts_presigned_rvk_one() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
     let coz = self_revoke_coz(&pool, "key_a", serde_json::json!(1));
@@ -782,7 +782,7 @@ async fn accepts_presigned_rvk_one() {
 #[tokio::test]
 async fn idempotent_re_revoke() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
     let first = self_revoke_coz(&pool, "key_a", serde_json::json!(RVK));
@@ -817,7 +817,7 @@ async fn death_record_survives_restart_and_reindex() {
     let dir = tempfile::tempdir().expect("tempdir");
     let key_path = common::write_signing_key(dir.path());
     let data_dir = dir.path().join("data");
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
 
     let state1 = keyed_state_at(&data_dir, &key_path);
     let pid = bootstrap_golden_key_a(&state1, &pool).await;
@@ -868,7 +868,7 @@ async fn death_record_survives_restart_and_reindex() {
 #[tokio::test]
 async fn revoked_key_refused_at_login_sibling_survives() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = bootstrap_golden_key_a(&state, &pool).await;
     let pid = &pid;
 
@@ -913,7 +913,7 @@ async fn revoked_key_refused_at_login_sibling_survives() {
 #[tokio::test]
 async fn revoked_key_refused_at_push() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = common::golden_principal_id(&pool).await;
     let pid = &pid;
     bootstrap_via_push(&state, &pool, pid, "golden", "key_a", RVK).await;
@@ -969,7 +969,7 @@ async fn revoked_key_refused_at_push() {
 #[tokio::test]
 async fn sibling_key_still_pushes_after_revoke() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = common::golden_principal_id(&pool).await;
     let pid = &pid;
     bootstrap_via_push(&state, &pool, pid, "golden", "key_a", RVK).await;
@@ -1020,7 +1020,7 @@ async fn sibling_key_still_pushes_after_revoke() {
 #[tokio::test]
 async fn revoked_key_dead_globally_across_principals() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid1 = common::genesis_push_id(&pool, "golden", "key_a").await;
     let pid2 = common::genesis_push_id(&pool, "bob", "key_a").await;
     let (pid1, pid2) = (&pid1, &pid2);
@@ -1088,7 +1088,7 @@ async fn revoked_key_dead_globally_across_principals() {
 #[tokio::test]
 async fn naked_revoke_does_not_mutate_pr() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = bootstrap_golden_key_a(&state, &pool).await;
     let pid = &pid;
 
@@ -1135,7 +1135,7 @@ async fn tip_roots(state: &Arc<AppState>, pid: &PrincipalGenesis) -> serde_json:
 #[tokio::test]
 async fn keyless_server_accepts_naked_revoke() {
     let (state, _dir) = common::keyless_server();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
     let coz = self_revoke_coz(&pool, "key_a", serde_json::json!(RVK));
@@ -1163,7 +1163,7 @@ async fn keyless_server_accepts_naked_revoke() {
 #[tokio::test]
 async fn golden_naked_revoke_vector_is_accepted() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
     let coz: serde_json::Value =
@@ -1347,7 +1347,7 @@ async fn poison_genesis_push_body(
 #[tokio::test]
 async fn index_poisoning_naked_revoke_forge_is_rejected() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
 
     // Victim: a normal principal (golden genesis adds key_a). key_a's real
     // thumbprint V = H(key_a pub) is indexed to key_a's real pub.
@@ -1431,7 +1431,7 @@ async fn index_poisoning_naked_revoke_forge_is_rejected() {
 #[tokio::test]
 async fn oversize_naked_revoke_is_rejected() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
     let signer = pool.get("key_a").expect("key_a");
@@ -1474,7 +1474,7 @@ async fn oversize_naked_revoke_is_rejected() {
 #[tokio::test]
 async fn the_first_accepted_revoke_stands() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
     let first = self_revoke_coz(&pool, "key_a", serde_json::json!(RVK + 10));
     let (status, json) = post_revoke(&state, first.clone()).await;
@@ -1532,7 +1532,7 @@ async fn revoke_without_now_is_dead_everywhere() {
     let dir = tempfile::tempdir().expect("tempdir");
     let key_path = common::write_signing_key(dir.path());
     let data_dir = dir.path().join("data");
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let state = keyed_state_at(&data_dir, &key_path);
     let pid = common::golden_principal_id(&pool).await;
     let pid = &pid;
@@ -1591,7 +1591,7 @@ async fn revoke_without_now_is_dead_everywhere() {
 #[tokio::test]
 async fn oversize_revoke_is_recorded_nowhere() {
     let (state, _dir) = fresh_keyed_state();
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_golden_key_a(&state, &pool).await;
 
     let over = coz::RVK_MAX_SIZE + 1000;
@@ -1710,7 +1710,7 @@ async fn offer(
 /// death without asking the engine's ceiling.
 #[tokio::test]
 async fn the_ceiling_refuses_past_max_dead_keys_on_every_entry() {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     for entry in ENTRIES {
         let (state, _dir) = state_with_ceiling_one();
         bootstrap_golden_key_a(&state, &pool).await;
@@ -1747,7 +1747,7 @@ async fn the_death_table_does_not_depend_on_order() {
     use cyphr_storage::engine::StorageEngine;
     use cyphr_storage::index::MemoryIndexer;
 
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (tmb, body) = revoke_of(&pool, "alice");
     let bytes = serde_json::to_vec(&body).expect("envelope serializes");
     let cutoffs = [300_i64, 100, 200];

@@ -13,7 +13,7 @@ mod common;
 
 use common::{
     build_bundle, envelope_payload, fixture_principal_id, get_json, keyless_server, load_golden,
-    load_pool, post_json, push_body,
+    post_json, push_body,
 };
 
 /// The tip payload minus the response's own clock.
@@ -133,7 +133,7 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
         assert_eq!(status, StatusCode::CREATED, "{body:?}");
     }
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let alice = pool.get("alice").expect("alice");
     let d = |s: &str| Base64UrlUnpadded::decode_vec(s).expect("b64");
     let (prv, pubb) = (d(alice.prv.as_ref().expect("prv")), d(&alice.pub_key));
@@ -211,12 +211,8 @@ async fn max_embed_visits_bounds_admission_through_members() {
         let app = build_router(state);
         for (member, lines) in &members {
             for line in lines {
-                let (status, body) = post_json(
-                    app.clone(),
-                    "/push",
-                    push_body(member, &build_bundle(line)),
-                )
-                .await;
+                let (status, body) =
+                    post_json(app.clone(), "/push", push_body(member, &build_bundle(line))).await;
                 assert_eq!(status, StatusCode::CREATED, "member: {body:?}");
             }
         }

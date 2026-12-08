@@ -24,7 +24,7 @@ mod common;
 
 use common::{
     build_genesis_push_body, build_second_commit_push_body, get_json, golden_principal_id,
-    keyed_appstate, load_pool, post_json, write_signing_key,
+    keyed_appstate, post_json, write_signing_key,
 };
 
 /// The carrier over the in-process router, counting `/patch` fetches.
@@ -125,13 +125,13 @@ async fn attestor_state() -> (
         .await
         .expect("bootstrap the server principal");
     state.establish(Arc::new(sp)).expect("keyed");
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pr = golden_principal_id(&pool).await;
     (Arc::new(state), identity, dir, pr)
 }
 
 async fn push_golden(app: &Router, pr: &PrincipalGenesis) {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (first, second) = two_commit_bodies(&pool, pr).await;
     for body in [first, second] {
         let (status, resp) = post_json(app.clone(), "/push", body).await;

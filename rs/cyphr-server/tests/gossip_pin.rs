@@ -23,6 +23,7 @@ use cyphr_net::{ChannelBinding, ConnectError, Connector, Request};
 use cyphr_server::config::{Cli, resolve_config};
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::kit::wall_clock;
 use tower::ServiceExt;
 
 #[path = "../../cyphr-net/tests/common/mod.rs"]
@@ -32,11 +33,10 @@ mod gossip;
 #[path = "common/mod.rs"]
 mod server_common;
 
-use common::{Chain, kp};
+use common::{Chain, Kp};
 use gossip::Signed;
 use server_common::{
-    build_genesis_push_body, build_second_commit_push_body, golden_principal_id, load_pool,
-    post_json,
+    build_genesis_push_body, build_second_commit_push_body, golden_principal_id, post_json,
 };
 
 const T0: i64 = 1_700_000_000;
@@ -102,16 +102,6 @@ async fn serve(switch: Arc<Switch>) -> String {
         let _ = axum::serve(listener, app).await;
     });
     format!("http://{addr}")
-}
-
-fn wall_clock() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("after the epoch")
-            .as_secs(),
-    )
-    .expect("fits")
 }
 
 // ---- the error-level log, captured --------------------------------------
@@ -240,7 +230,7 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
     Rig {
         genesis_only: build_genesis_push_body(&pool, &id, T0).await,
@@ -323,14 +313,14 @@ async fn a_peer_serving_a_rolled_back_chain_is_refused_and_nothing_is_ingested()
     let (_, app_a) = keyless_holding(dirs[0].path(), std::slice::from_ref(&r.genesis_only)).await;
     let (_, app_b) =
         keyless_holding(dirs[1].path(), &[r.genesis_only.clone(), r.both.clone()]).await;
-    let (genesis, device) = (kp(), kp());
+    let (genesis, device) = (Kp::generate(), Kp::generate());
     let mut chain = Chain::new(&genesis).await;
     let grown = chain.commit(&device, T0 + 100).await;
     let (long, short) = (chain.patch(&[grown]), chain.patch(&[]));
     let (first, second) = (
         Box::leak(Box::new(Signed::with_own(
             Box::leak(Box::new(RouterConnector(app_a))),
-            genesis.duplicate(),
+            genesis.clone(),
             long,
         ))),
         Box::leak(Box::new(Signed::with_own(

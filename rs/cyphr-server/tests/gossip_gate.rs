@@ -15,7 +15,7 @@ use cyphr_server::{AppState, build_router};
 
 mod common;
 
-use common::{envelope_payload, get_json, keyless_server, load_pool, post_json};
+use common::{envelope_payload, get_json, keyless_server, post_json};
 
 const T: i64 = 1_700_500_000;
 
@@ -86,7 +86,7 @@ async fn revoked_at(app: &axum::Router, key: &str) -> usize {
 /// End to end over two servers on real sockets: yes.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_idle_pair_replays_nothing_and_still_hears_revokes() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let eve = pool.get("eve_ed25519").expect("eve");
     let mut owner = cyphr::Principal::implicit(g.key().expect("golden"))
@@ -199,7 +199,7 @@ async fn an_idle_pair_replays_nothing_and_still_hears_revokes() {
 /// `name`'s self-signed naked revoke (SPEC 6.4) as of `rvk`: `{pay, sig, keys}`.
 fn revoke_of(name: &str, rvk: i64) -> serde_json::Value {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let k = pool.get(name).expect("pool key");
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": k.alg, "now": rvk, "rvk": rvk, "tmb": k.compute_tmb_b64().expect("tmb"),
@@ -231,7 +231,7 @@ fn revoke_of(name: &str, rvk: i64) -> serde_json::Value {
 /// servers on real sockets: yes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_added_while_idle_is_probed_for_revokes() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut owner = cyphr::Principal::implicit(g.key().expect("golden"))
         .await

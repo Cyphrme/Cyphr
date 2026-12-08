@@ -300,7 +300,7 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
     let state = boot(config.clone(), false).await;
     let app = build_app_router(state.clone()).expect("failed to build app router");
 
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id = common::golden_principal_id(&pool).await;
     let push_now = 1_700_000_000;
     let push_body = common::build_genesis_push_body(&pool, &principal_id, push_now).await;

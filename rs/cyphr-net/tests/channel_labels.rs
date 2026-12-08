@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::kp;
+use common::Kp;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::login::{self, LoginRequest, VerifyError};
 use cyphr_net::transport::{
@@ -44,7 +44,7 @@ fn refused_forms() -> Vec<(&'static str, String)> {
 }
 
 async fn signed_login() -> LoginRequest {
-    let signer = kp();
+    let signer = Kp::generate();
     login::sign_request(
         &signer.signer(),
         "cyphr.me",
@@ -104,16 +104,9 @@ async fn a_login_channel_claim_is_labelled_and_a_bare_one_is_malformed() {
 }
 
 fn statement_with_h(h: Option<&str>) -> Vec<u8> {
-    let k = kp();
-    let pay = statement_pay(
-        k.kp.alg.name(),
-        &k.tmb,
-        &k.pg(),
-        Role::Responder,
-        &HASH,
-        NOW,
-    )
-    .expect("pay");
+    let k = Kp::generate();
+    let pay =
+        statement_pay(k.alg.as_str(), &k.tmb, &k.pg(), Role::Responder, &HASH, NOW).expect("pay");
     let pay = match h {
         None => pay,
         Some(h) => {

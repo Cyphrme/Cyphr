@@ -14,8 +14,8 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
 mod common;
 
+use common::build_genesis_push_body;
 use common::multi::MultiServer;
-use common::{build_genesis_push_body, load_pool};
 use cyphr_server::build_app_router;
 
 /// Helper: current wall clock time in Unix seconds.
@@ -56,7 +56,7 @@ async fn two_instances_are_independent() {
     );
 
     // 2. Data & Storage engine isolation: push principal to inst0
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id_derived = common::golden_principal_id(&pool).await;
     let principal_id = &principal_id_derived;
     let now = current_unix_timestamp();
@@ -212,7 +212,7 @@ async fn signed_statements_carry_freshness() {
     let inst = multi.get(0);
     let identity = inst.identity.as_ref().unwrap();
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let principal_id_derived = common::golden_principal_id(&pool).await;
     let principal_id = &principal_id_derived;
     let start_time = current_unix_timestamp();

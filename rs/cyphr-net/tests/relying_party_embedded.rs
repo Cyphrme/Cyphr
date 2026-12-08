@@ -39,7 +39,7 @@ fn config() -> RpConfig {
 /// party's clock.
 fn login_by(by: &Kp, pg: &cyphr::PrincipalGenesis, challenge: &coz::CozJson) -> LoginRequest {
     let pay = json!({
-        "alg": by.kp.alg.name(),
+        "alg": by.alg.as_str(),
         "now": clock(),
         "tmb": by.tmb.to_b64(),
         "typ": format!("{AUDIENCE}{}", login::REQUEST_TYP_SUFFIX),
@@ -61,7 +61,7 @@ async fn refreshed(
     let pins = MemPins::default();
     let mut rp = RelyingParty::new(
         a_pg,
-        Anchor::GenesisKey(alice.domain_key(T0)),
+        Anchor::GenesisKey(alice.key().with_first_seen(T0)),
         config(),
         clock,
         pins.clone(),
@@ -105,7 +105,12 @@ async fn a_with_own_key(
 /// End-to-end scenario: yes.
 #[tokio::test]
 async fn a_key_the_embedded_principal_authorizes_signs_in() {
-    let (alice, bob, carol, frank) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, frank) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let b = b_of(&bob, &carol).await;
     let (line, a_pg) = a_with_own_key(&alice, &frank, &b.genesis_pr()).await;
     let peers = [Peer::serving(&[(&a_pg, &line), (&b.pg, &b.line)])];
@@ -122,7 +127,12 @@ async fn a_key_the_embedded_principal_authorizes_signs_in() {
 /// judged.
 #[tokio::test]
 async fn an_own_key_still_signs_in_beside_an_embedded_principal() {
-    let (alice, bob, carol, frank) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, frank) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let b = b_of(&bob, &carol).await;
     let (line, a_pg) = a_with_own_key(&alice, &frank, &b.genesis_pr()).await;
     let peers = [Peer::serving(&[(&a_pg, &line), (&b.pg, &b.line)])];
@@ -139,7 +149,12 @@ async fn an_own_key_still_signs_in_beside_an_embedded_principal() {
 /// has removed a key still lets it sign in.
 #[tokio::test]
 async fn a_key_the_embedded_principal_removed_does_not_sign_in() {
-    let (alice, bob, carol, frank) = (kp(), kp(), kp(), kp());
+    let (alice, bob, carol, frank) = (
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+        Kp::generate(),
+    );
     let mut b = b_of(&bob, &carol).await;
     b.remove(&carol, &bob, T0 + 15).await;
     let (line, a_pg) = a_with_own_key(&alice, &frank, &b.genesis_pr()).await;

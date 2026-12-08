@@ -45,7 +45,7 @@ mod common;
 
 use common::{
     attestor_server, build_genesis_push_body, get_json, golden_principal_id, keyless_server,
-    load_pool, post_json,
+    post_json,
 };
 
 /// The carrier over the in-process router, used only to follow the server
@@ -128,7 +128,7 @@ async fn pinned_and_followed(app: &Router) -> (PeerChain, cyphr::PrincipalGenesi
 
 /// Push the `golden` principal (the client's own principal) to the server.
 async fn push_client_principal(app: &Router) -> cyphr::PrincipalGenesis {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pr = golden_principal_id(&pool).await;
     let body = build_genesis_push_body(&pool, &pr, 1_700_000_000).await;
     let (status, resp) = post_json(app.clone(), "/push", body).await;
@@ -138,7 +138,7 @@ async fn push_client_principal(app: &Router) -> cyphr::PrincipalGenesis {
 
 /// A pool key behind the `Signer` interface. No key is stored anywhere.
 fn pool_signer(name: &str) -> SoftwareSigner {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let key = pool.get(name).expect("key in pool");
     SoftwareSigner::new(
         &key.alg,
@@ -162,7 +162,7 @@ async fn self_revoke_commit_blobs(
     signer_name: &str,
     at: i64,
 ) -> Vec<Vec<u8>> {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let key = pool.get(signer_name).expect("key in pool");
     let tmb = key.compute_tmb_b64().expect("tmb");
     let pay = serde_json::to_vec(&serde_json::json!({
@@ -376,7 +376,7 @@ async fn initiator_claiming_a_chain_key_without_its_signature_is_refused() {
         .await
         .expect("the control session is served");
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let golden = pool.get("golden").expect("golden in pool");
     let thief = coz::Alg::Ed25519.generate_keypair();
     let forged = SoftwareSigner::new(
@@ -673,7 +673,7 @@ async fn serve_starts_the_transport_only_for_a_keyed_server() {
         genesis,
     )
     .await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pr = golden_principal_id(&pool).await;
     let pushed = http
         .post(format!("http://{}/push", keyed.http))
@@ -906,7 +906,7 @@ async fn a_naked_revoked_initiator_key_is_refused() {
         .await
         .expect("key_a opens a session before the revoke");
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let key_a = pool.get("key_a").expect("key_a");
     let prv = Base64UrlUnpadded::decode_vec(key_a.prv.as_ref().expect("prv")).expect("prv");
     let pub_key = Base64UrlUnpadded::decode_vec(&key_a.pub_key).expect("pub");

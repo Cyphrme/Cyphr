@@ -306,7 +306,7 @@ pub fn rig_clock() -> i64 {
 
 impl<'a, F: Connector> Signed<'a, F> {
     pub async fn new(inner: &'a F) -> Self {
-        let sk = kp();
+        let sk = Kp::generate();
         let chain = Chain::new(&sk).await;
         let (pg, own_patch) = (chain.pg(), chain.patch(&[]));
         drop(chain);
@@ -376,7 +376,7 @@ impl<'a, F: Connector> Signed<'a, F> {
 
     fn pay(&self, typ: &str, claims: serde_json::Value) -> serde_json::Value {
         let mut pay = serde_json::json!({
-            "alg": self.sk.kp.alg.name(),
+            "alg": self.sk.alg.as_str(),
             "now": self.served_at.load(Ordering::SeqCst),
             "tmb": self.sk.tmb.to_b64(),
             "typ": typ,
@@ -470,8 +470,8 @@ impl<F: Connector + Sync> Connector for Signed<'_, F> {
                     serde_json::json!({
                         "tier": "attestor",
                         "genesis": {
-                            "alg": g.kp.alg.name(),
-                            "pub": Base64UrlUnpadded::encode_string(&g.kp.pub_bytes),
+                            "alg": g.alg.as_str(),
+                            "pub": Base64UrlUnpadded::encode_string(&g.pubb),
                             "tmb": g.tmb.to_b64(),
                             "first_seen": 1_700_000_000,
                         },
@@ -574,10 +574,10 @@ impl Host {
     /// everything as `genesis`, dated [`CLOCK_AT`].
     pub fn new(genesis: &Kp, patch: Vec<u8>) -> Self {
         Self {
-            genesis: genesis.duplicate(),
+            genesis: genesis.clone(),
             pg: genesis.pg(),
-            signer: genesis.duplicate(),
-            tip_signer: genesis.duplicate(),
+            signer: genesis.clone(),
+            tip_signer: genesis.clone(),
             server_now: Mutex::new(Some(CLOCK_AT)),
             tip_now: Mutex::new(Some(CLOCK_AT)),
             patch: Mutex::new(patch),
@@ -591,7 +591,7 @@ impl Host {
     fn server(&self) -> Vec<u8> {
         let (g, s) = (&self.genesis, &self.signer);
         let mut pay = serde_json::json!({
-            "alg": s.kp.alg.name(),
+            "alg": s.alg.as_str(),
             "pg": self.pg.to_string(),
             "tmb": s.tmb.to_b64(),
             "typ": "cyphr-server/receipt/server",
@@ -602,8 +602,8 @@ impl Host {
         serde_json::to_vec(&serde_json::json!({
             "v": 1,
             "payload": { "genesis": {
-                "alg": g.kp.alg.name(),
-                "pub": Base64UrlUnpadded::encode_string(&g.kp.pub_bytes),
+                "alg": g.alg.as_str(),
+                "pub": Base64UrlUnpadded::encode_string(&g.pubb),
                 "tmb": g.tmb.to_b64(),
                 "first_seen": 1_700_000_000,
             }},
@@ -616,7 +616,7 @@ impl Host {
         let (about, _) = subject();
         let s = &self.tip_signer;
         let mut pay = serde_json::json!({
-            "alg": s.kp.alg.name(),
+            "alg": s.alg.as_str(),
             "tmb": s.tmb.to_b64(),
             "typ": "cyphr-server/receipt/tip",
             "pg": about.to_string(),

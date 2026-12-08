@@ -29,7 +29,7 @@ mod common;
 
 use common::{
     attestor_server, build_genesis_push_body, genesis_pushed_principal, get_json,
-    golden_principal_id, load_pool, post_json,
+    golden_principal_id, post_json,
 };
 
 const NOW: i64 = 1_700_100_000;
@@ -47,7 +47,7 @@ struct Fixture {
 async fn fixture() -> Fixture {
     let (state, identity, _dir) = attestor_server().await;
     let app = build_router(state);
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
 
     let (status, body) = post_json(

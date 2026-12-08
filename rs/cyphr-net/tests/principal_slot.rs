@@ -9,7 +9,7 @@ mod gossip;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use common::{Chain, GenesisMirror, kp};
+use common::{Chain, GenesisMirror, Kp};
 use cyphr_net::gossip::{PeerAddr, PinnedPeer, pin};
 use cyphr_net::{
     Anchor, ChannelBinding, ConnectError, Connector, PeerFailure, PeerStanding, Record, Request,
@@ -47,7 +47,7 @@ impl<C: Connector + Sync> Connector for Switch<'_, C> {
 /// answers and the honest URL is dropped as `SamePrincipal`.
 #[tokio::test]
 async fn a_failing_url_does_not_take_the_principals_slot() {
-    let g = kp();
+    let g = Kp::generate();
     let chain = Chain::new(&g).await;
     let inner = GenesisMirror::of(&chain);
     let honest = Rig::new("https://honest.example", &inner).await;
@@ -84,8 +84,8 @@ async fn a_failing_url_does_not_take_the_principals_slot() {
         } else {
             [via_honest, via_relay]
         };
-        let mut record =
-            Record::new(&g.pg(), Anchor::GenesisKey(g.domain_key(T0))).with_clock(rig_clock);
+        let mut record = Record::new(&g.pg(), Anchor::GenesisKey(g.key().with_first_seen(T0)))
+            .with_clock(rig_clock);
         let report = pull(&mut record, &peers, &honest.pins).await;
 
         let standing = |url: &str| {

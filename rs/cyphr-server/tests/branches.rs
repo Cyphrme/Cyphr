@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::StateDigest;
 use cyphr_server::build_router;
+use test_fixtures::kit::Kp;
 
 /// The engine's `note_revoke` fed the JSON envelope these tests
 /// build, parsed by the core's own reader first, as a route does.
@@ -41,35 +42,9 @@ where
 
 mod common;
 
-use common::{attestor_server, envelope_payload, get_json, keyless_server, load_pool, post_json};
+use common::{attestor_server, envelope_payload, get_json, keyless_server, post_json};
 
 const NOW: i64 = 1_700_100_000;
-
-struct Kp {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp(pool: &test_fixtures::Pool, name: &str) -> Kp {
-    let pk = pool.get(name).expect("pool key");
-    Kp {
-        alg: pk.alg.clone(),
-        // Keys that are only ever created (never sign) may be public-only.
-        prv: pk
-            .prv
-            .as_ref()
-            .map(|p| Base64UrlUnpadded::decode_vec(p).expect("prv b64"))
-            .unwrap_or_default(),
-        pubb: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
 
 /// `signer` creates `new` at `now` and finalizes the commit. Distinct
 /// `new`/`now` give distinct commits at one position.
@@ -83,7 +58,7 @@ async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i64) {
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_of(new)))
+        .verify_and_apply(&pay, &sig, czd, Some(new.key()))
         .expect("apply");
     scope
         .finalize_with_software(
@@ -100,20 +75,16 @@ async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i64) {
         .expect("finalize");
 }
 
-fn signer_of(k: &Kp) -> cyphr::signer::SoftwareSigner {
-    cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
 /// A principal over the genesis `keys` (the first signs) with its genesis
 /// commit (SPEC 5.1) made at `now`, and its id: the PG, the principal
 /// state over those keys.
 async fn genesis(keys: &[&Kp], now: i64) -> (cyphr::Principal, cyphr::PrincipalGenesis) {
-    let mut p = cyphr::Principal::implicit(key_of(keys[0]))
+    let mut p = cyphr::Principal::implicit(keys[0].key())
         .await
         .expect("genesis");
-    let others: Vec<cyphr::Key> = keys[1..].iter().map(|k| key_of(k)).collect();
+    let others: Vec<cyphr::Key> = keys[1..].iter().map(|k| k.key()).collect();
     let blobs: Vec<Vec<u8>> = p
-        .commit_genesis(&signer_of(keys[0]), &others, now, "cyphr.me")
+        .commit_genesis(&keys[0].signer(), &others, now, "cyphr.me")
         .await
         .expect("genesis commit")
         .iter()
@@ -174,10 +145,14 @@ struct Forked {
 }
 
 async fn forked() -> Forked {
-    let pool = load_pool();
-    let g = kp(&pool, "golden");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
     let (shared, id) = genesis(
-        &[&g, &kp(&pool, "diana_es384"), &kp(&pool, "eve_ed25519")],
+        &[
+            &g,
+            &Kp::of(&pool, "diana_es384"),
+            &Kp::of(&pool, "eve_ed25519"),
+        ],
         NOW + 2,
     )
     .await;
@@ -190,9 +165,9 @@ async fn forked() -> Forked {
     }
 
     let mut canonical = shared.fork().await.expect("fork");
-    create_key(&mut canonical, &g, &kp(&pool, "key_a"), NOW + 3).await;
+    create_key(&mut canonical, &g, &Kp::of(&pool, "key_a"), NOW + 3).await;
     let mut rival = shared.fork().await.expect("fork");
-    create_key(&mut rival, &g, &kp(&pool, "key_b"), NOW + 4).await;
+    create_key(&mut rival, &g, &Kp::of(&pool, "key_b"), NOW + 4).await;
     Forked {
         id,
         shared,
@@ -304,12 +279,12 @@ async fn fork_is_listed_under_every_pg_spelling() {
 /// lists a rival nothing forked. End to end: yes.
 #[tokio::test]
 async fn unforked_principal_lists_only_its_chain_and_unknown_is_404() {
-    let pool = load_pool();
-    let g = kp(&pool, "golden");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
     // The genesis commit (`golden` with `key_a`), then one more commit.
-    let (mut p, id) = genesis(&[&g, &kp(&pool, "key_a")], NOW).await;
+    let (mut p, id) = genesis(&[&g, &Kp::of(&pool, "key_a")], NOW).await;
     assert_eq!(id, common::golden_principal_id(&pool).await);
-    create_key(&mut p, &g, &kp(&pool, "key_b"), NOW + 1).await;
+    create_key(&mut p, &g, &Kp::of(&pool, "key_b"), NOW + 1).await;
 
     let (state, _dir) = keyless_server();
     let app = build_router(state);
@@ -418,7 +393,7 @@ async fn data_commit(
 /// nothing. End to end over `/push`, `/branches`, `/evidence`.
 #[tokio::test]
 async fn rival_with_data() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let f = forked().await;
     let (state, _dir) = keyless_server();
     let app = build_router(state);
@@ -489,8 +464,8 @@ struct Resolved {
 
 async fn forked_server() -> Resolved {
     let f = forked().await;
-    let pool = load_pool();
-    let g = kp(&pool, "golden");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
     let (state, dir) = keyless_server();
     let app = build_router(state.clone());
     let n = cyphr_storage::export_commits(&f.shared)
@@ -509,9 +484,9 @@ async fn forked_server() -> Resolved {
         "B is retained, refused: {body:?}"
     );
     let mut c = f.rival.fork().await.expect("fork");
-    create_key(&mut c, &g, &kp(&pool, "carol"), NOW + 5).await;
+    create_key(&mut c, &g, &Kp::of(&pool, "carol"), NOW + 5).await;
     let mut d = f.canonical.fork().await.expect("fork");
-    create_key(&mut d, &g, &kp(&pool, "bob"), NOW + 6).await;
+    create_key(&mut d, &g, &Kp::of(&pool, "bob"), NOW + 6).await;
     Resolved {
         f,
         n,
@@ -719,9 +694,15 @@ async fn a_late_extension_of_the_abandoned_branch_reopens_the_fork() {
 
     // D is signed after E: a commit older than the tip's is refused
     // outright (SPEC 15.9), so only a later D can arrive late.
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let mut d = f.canonical.fork().await.expect("fork");
-    create_key(&mut d, &kp(&pool, "golden"), &kp(&pool, "bob"), NOW + 9).await;
+    create_key(
+        &mut d,
+        &Kp::of(&pool, "golden"),
+        &Kp::of(&pool, "bob"),
+        NOW + 9,
+    )
+    .await;
     let (status, body) = post_json(app.clone(), "/push", wire(&d, n + 1, id)).await;
     assert_eq!(
         status,
@@ -758,9 +739,15 @@ async fn extend_c(
     id: &cyphr::PrincipalGenesis,
     status: StatusCode,
 ) -> (serde_json::Value, Vec<(u64, bool, String)>) {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let mut e = c.fork().await.expect("fork");
-    create_key(&mut e, &kp(&pool, "golden"), &kp(&pool, "alice"), NOW + 7).await;
+    create_key(
+        &mut e,
+        &Kp::of(&pool, "golden"),
+        &Kp::of(&pool, "alice"),
+        NOW + 7,
+    )
+    .await;
     let (got, body) = post_json(app.clone(), "/push", wire(&e, n + 2, id)).await;
     assert_eq!(got, status, "E extends C: {body:?}");
     (tip_payload(app.clone(), id).await, heads(app, id).await)
@@ -810,25 +797,25 @@ struct Theft {
 }
 
 async fn theft(thief_first: bool) -> Theft {
-    let pool = load_pool();
-    let (g, e) = (kp(&pool, "golden"), kp(&pool, "eve_ed25519"));
-    let (shared, id) = genesis(&[&g, &kp(&pool, "diana_es384"), &e], NOW + 2).await;
+    let pool = test_fixtures::Pool::load_default();
+    let (g, e) = (Kp::of(&pool, "golden"), Kp::of(&pool, "eve_ed25519"));
+    let (shared, id) = genesis(&[&g, &Kp::of(&pool, "diana_es384"), &e], NOW + 2).await;
     let n = cyphr_storage::export_commits(&shared)
         .expect("export")
         .len();
     let mut a = shared.fork().await.expect("fork");
-    create_key(&mut a, &g, &kp(&pool, "key_a"), NOW + 3).await;
+    create_key(&mut a, &g, &Kp::of(&pool, "key_a"), NOW + 3).await;
     let mut b = shared.fork().await.expect("fork");
-    create_key(&mut b, &e, &kp(&pool, "key_b"), NOW + 4).await;
+    create_key(&mut b, &e, &Kp::of(&pool, "key_b"), NOW + 4).await;
     let (c_now, d_now) = if thief_first {
         (NOW + 5, NOW + 6)
     } else {
         (NOW + 6, NOW + 5)
     };
     let mut c = b.fork().await.expect("fork");
-    create_key(&mut c, &e, &kp(&pool, "carol"), c_now).await;
+    create_key(&mut c, &e, &Kp::of(&pool, "carol"), c_now).await;
     let mut d = a.fork().await.expect("fork");
-    create_key(&mut d, &g, &kp(&pool, "bob"), d_now).await;
+    create_key(&mut d, &g, &Kp::of(&pool, "bob"), d_now).await;
     Theft {
         id,
         n,
@@ -876,8 +863,8 @@ async fn theft_server(
 /// at `now`: the engine's cutoff for `eve` is that receipt time, as if the
 /// server's clock read `now` when the revoke arrived.
 async fn revoke_eve(state: &cyphr_server::AppState, now: i64) {
-    let pool = load_pool();
-    let e = kp(&pool, "eve_ed25519");
+    let pool = test_fixtures::Pool::load_default();
+    let e = Kp::of(&pool, "eve_ed25519");
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": e.alg, "now": now, "rvk": 1, "tmb": e.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/revoke"
@@ -984,9 +971,15 @@ async fn errored_refuses_and_retains() {
     let t = theft(false).await;
     let (app, state, dir) = both_extended(&t, false).await;
     let tip = tip_payload(app.clone(), &t.id).await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let mut e = t.a.fork().await.expect("fork");
-    create_key(&mut e, &kp(&pool, "golden"), &kp(&pool, "alice"), NOW + 7).await;
+    create_key(
+        &mut e,
+        &Kp::of(&pool, "golden"),
+        &Kp::of(&pool, "alice"),
+        NOW + 7,
+    )
+    .await;
     let status = push(&app, &e, t.n + 1, &t.id).await;
     assert!(status.is_client_error(), "E extends no tied head: {status}");
     let (pay, sig, _) = golden_signs(
@@ -1040,14 +1033,20 @@ async fn errored_refuses_and_retains() {
 async fn error_heads_are_the_leaves_above_the_fork_point() {
     let t = theft(false).await;
     let (app, state, dir) = theft_server(&t).await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     assert_eq!(
         push(&app, &t.d, t.n + 1, &t.id).await,
         StatusCode::CREATED,
         "D"
     );
     let mut e = t.d.fork().await.expect("fork");
-    create_key(&mut e, &kp(&pool, "golden"), &kp(&pool, "alice"), NOW + 7).await;
+    create_key(
+        &mut e,
+        &Kp::of(&pool, "golden"),
+        &Kp::of(&pool, "alice"),
+        NOW + 7,
+    )
+    .await;
     assert_eq!(
         push(&app, &e, t.n + 2, &t.id).await,
         StatusCode::CREATED,
@@ -1143,13 +1142,13 @@ async fn a_revoke_does_not_resolve_both_extended() {
 #[tokio::test]
 async fn branch_commits_obey_timestamps() {
     let t = theft(true).await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (app, state, _dir) = theft_server(&t).await;
     let mut ahead = t.a.fork().await.expect("fork");
     create_key(
         &mut ahead,
-        &kp(&pool, "golden"),
-        &kp(&pool, "alice"),
+        &Kp::of(&pool, "golden"),
+        &Kp::of(&pool, "alice"),
         NOW + 50,
     )
     .await;
@@ -1174,7 +1173,13 @@ async fn branch_commits_obey_timestamps() {
         .expect("clock")
         .as_secs() as i64
         + 3600;
-    create_key(&mut future, &kp(&pool, "golden"), &kp(&pool, "bob"), late).await;
+    create_key(
+        &mut future,
+        &Kp::of(&pool, "golden"),
+        &Kp::of(&pool, "bob"),
+        late,
+    )
+    .await;
     let (status, body) = post_json(app.clone(), "/push", wire(&future, t.n, &t.id)).await;
     assert!(
         status.is_client_error(),
@@ -1240,12 +1245,12 @@ async fn a_commit_extending_the_resolution_is_admitted() {
     assert_eq!(push(&app, &t.b, t.n, &t.id).await, StatusCode::CONFLICT);
     assert_eq!(push(&app, &t.c, t.n + 1, &t.id).await, StatusCode::CREATED);
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let mut next = t.c.fork().await.expect("fork");
     create_key(
         &mut next,
-        &kp(&pool, "golden"),
-        &kp(&pool, "alice"),
+        &Kp::of(&pool, "golden"),
+        &Kp::of(&pool, "alice"),
         NOW + 9,
     )
     .await;
@@ -1283,10 +1288,10 @@ async fn sign_commit(
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, new.map(key_of))
+        .verify_and_apply(&pay, &sig, czd, new.map(Kp::key))
         .expect("apply");
     scope
-        .finalize_with_software(&signer_of(signer), now, "cyphr.me")
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -1304,21 +1309,21 @@ struct Rewrite {
 }
 
 async fn rewrite() -> Rewrite {
-    let pool = load_pool();
-    let (g, e) = (kp(&pool, "golden"), kp(&pool, "eve_ed25519"));
-    let (shared, id) = genesis(&[&g, &kp(&pool, "diana_es384"), &e], NOW + 2).await;
+    let pool = test_fixtures::Pool::load_default();
+    let (g, e) = (Kp::of(&pool, "golden"), Kp::of(&pool, "eve_ed25519"));
+    let (shared, id) = genesis(&[&g, &Kp::of(&pool, "diana_es384"), &e], NOW + 2).await;
     let n = cyphr_storage::export_commits(&shared)
         .expect("export")
         .len();
     let mut a = shared.fork().await.expect("fork");
-    create_key(&mut a, &g, &kp(&pool, "key_a"), NOW + 3).await;
+    create_key(&mut a, &g, &Kp::of(&pool, "key_a"), NOW + 3).await;
     let mut chain = a.fork().await.expect("fork");
-    create_key(&mut chain, &e, &kp(&pool, "alice"), NOW + 10).await;
-    create_key(&mut chain, &g, &kp(&pool, "bob"), NOW + 11).await;
+    create_key(&mut chain, &e, &Kp::of(&pool, "alice"), NOW + 10).await;
+    create_key(&mut chain, &g, &Kp::of(&pool, "bob"), NOW + 11).await;
     let mut b = a.fork().await.expect("fork");
-    create_key(&mut b, &e, &kp(&pool, "key_b"), NOW + 3).await;
+    create_key(&mut b, &e, &Kp::of(&pool, "key_b"), NOW + 3).await;
     let mut b2 = b.fork().await.expect("fork");
-    create_key(&mut b2, &e, &kp(&pool, "carol"), NOW + 3).await;
+    create_key(&mut b2, &e, &Kp::of(&pool, "carol"), NOW + 3).await;
     Rewrite {
         id,
         n,
@@ -1377,12 +1382,12 @@ async fn a_revoke_rejudges_no_held_rival() {
         before,
         "after a restart"
     );
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let mut next = r.chain.fork().await.expect("fork");
     create_key(
         &mut next,
-        &kp(&pool, "golden"),
-        &kp(&pool, "carol"),
+        &Kp::of(&pool, "golden"),
+        &Kp::of(&pool, "carol"),
         NOW + 12,
     )
     .await;
@@ -1404,14 +1409,14 @@ async fn a_revoke_rejudges_no_held_rival() {
 /// owner's commit is admitted (the old tallest-wins rule).
 #[tokio::test]
 async fn a_deleted_keys_extended_branch_keeps_the_fork_in_error() {
-    let pool = load_pool();
-    let (g, e) = (kp(&pool, "golden"), kp(&pool, "eve_ed25519"));
-    let (shared, id) = genesis(&[&g, &kp(&pool, "diana_es384"), &e], NOW + 2).await;
+    let pool = test_fixtures::Pool::load_default();
+    let (g, e) = (Kp::of(&pool, "golden"), Kp::of(&pool, "eve_ed25519"));
+    let (shared, id) = genesis(&[&g, &Kp::of(&pool, "diana_es384"), &e], NOW + 2).await;
     let n = cyphr_storage::export_commits(&shared)
         .expect("export")
         .len();
     let mut chain = shared.fork().await.expect("fork");
-    create_key(&mut chain, &g, &kp(&pool, "key_a"), NOW + 3).await;
+    create_key(&mut chain, &g, &Kp::of(&pool, "key_a"), NOW + 3).await;
     sign_commit(
         &mut chain,
         &g,
@@ -1421,9 +1426,9 @@ async fn a_deleted_keys_extended_branch_keeps_the_fork_in_error() {
     )
     .await;
     let mut b = shared.fork().await.expect("fork");
-    create_key(&mut b, &e, &kp(&pool, "key_b"), NOW + 3).await;
+    create_key(&mut b, &e, &Kp::of(&pool, "key_b"), NOW + 3).await;
     let mut b2 = b.fork().await.expect("fork");
-    create_key(&mut b2, &e, &kp(&pool, "carol"), NOW + 3).await;
+    create_key(&mut b2, &e, &Kp::of(&pool, "carol"), NOW + 3).await;
 
     let (state, dir) = keyless_server();
     let app = build_router(state.clone());
@@ -1438,7 +1443,7 @@ async fn a_deleted_keys_extended_branch_keeps_the_fork_in_error() {
     assert!(errored(&state, &id).await, "B' ties the delete: Error");
 
     let mut next = chain.fork().await.expect("fork");
-    create_key(&mut next, &g, &kp(&pool, "bob"), NOW + 5).await;
+    create_key(&mut next, &g, &Kp::of(&pool, "bob"), NOW + 5).await;
     let (status, body) = post_json(app.clone(), "/push", wire(&next, n + 2, &id)).await;
     assert_eq!(status, ERRORED, "the owner's commit: {body:?}");
     assert!(errored(&state, &id).await, "it leaves Error standing");
@@ -1498,8 +1503,8 @@ async fn resigned_revokes_store_nothing() {
             .expect("iter")
             .count()
     };
-    let pool = load_pool();
-    let e = kp(&pool, "eve_ed25519");
+    let pool = test_fixtures::Pool::load_default();
+    let e = Kp::of(&pool, "eve_ed25519");
     let revoke = |msg: &'static str, now: i64| {
         let pay = serde_json::to_vec(&serde_json::json!({
             "alg": e.alg, "msg": msg, "now": now, "rvk": 1,
@@ -1568,15 +1573,15 @@ async fn resigned_revokes_store_nothing() {
 /// rule), or the delete over an unextended fork is refused.
 #[tokio::test]
 async fn key_delete_resolves_only_as_an_extension() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let t = theft(false).await;
     let (app, state, dir) = both_extended(&t, false).await;
     let mut del = t.d.fork().await.expect("fork");
     sign_commit(
         &mut del,
-        &kp(&pool, "golden"),
+        &Kp::of(&pool, "golden"),
         serde_json::json!({
-            "id": kp(&pool, "eve_ed25519").tmb.to_b64(),
+            "id": Kp::of(&pool, "eve_ed25519").tmb.to_b64(),
             "typ": "cyphr.me/cyphr/key/delete"
         }),
         None,
@@ -1604,9 +1609,9 @@ async fn key_delete_resolves_only_as_an_extension() {
     let mut del = t.a.fork().await.expect("fork");
     sign_commit(
         &mut del,
-        &kp(&pool, "golden"),
+        &Kp::of(&pool, "golden"),
         serde_json::json!({
-            "id": kp(&pool, "eve_ed25519").tmb.to_b64(),
+            "id": Kp::of(&pool, "eve_ed25519").tmb.to_b64(),
             "typ": "cyphr.me/cyphr/key/delete"
         }),
         None,
@@ -1636,15 +1641,15 @@ async fn key_delete_resolves_only_as_an_extension() {
 /// End to end.
 #[tokio::test]
 async fn key_delete_promotes_at_the_losing_peer() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let t = theft(true).await;
     let (app, state, dir) = both_extended(&t, true).await;
     let mut del = t.d.fork().await.expect("fork");
     sign_commit(
         &mut del,
-        &kp(&pool, "golden"),
+        &Kp::of(&pool, "golden"),
         serde_json::json!({
-            "id": kp(&pool, "eve_ed25519").tmb.to_b64(),
+            "id": Kp::of(&pool, "eve_ed25519").tmb.to_b64(),
             "typ": "cyphr.me/cyphr/key/delete"
         }),
         None,
@@ -1675,9 +1680,9 @@ async fn key_delete_promotes_at_the_losing_peer() {
     let mut del = t.a.fork().await.expect("fork");
     sign_commit(
         &mut del,
-        &kp(&pool, "golden"),
+        &Kp::of(&pool, "golden"),
         serde_json::json!({
-            "id": kp(&pool, "eve_ed25519").tmb.to_b64(),
+            "id": Kp::of(&pool, "eve_ed25519").tmb.to_b64(),
             "typ": "cyphr.me/cyphr/key/delete"
         }),
         None,
@@ -1715,14 +1720,14 @@ async fn key_delete_promotes_at_the_losing_peer() {
 /// (the old tallest-wins rule).
 #[tokio::test]
 async fn a_deleted_keys_line_counts_and_cannot_out_extend() {
-    let pool = load_pool();
-    let (g, e) = (kp(&pool, "golden"), kp(&pool, "eve_ed25519"));
-    let (shared, id) = genesis(&[&g, &kp(&pool, "diana_es384"), &e], NOW + 2).await;
+    let pool = test_fixtures::Pool::load_default();
+    let (g, e) = (Kp::of(&pool, "golden"), Kp::of(&pool, "eve_ed25519"));
+    let (shared, id) = genesis(&[&g, &Kp::of(&pool, "diana_es384"), &e], NOW + 2).await;
     let n = cyphr_storage::export_commits(&shared)
         .expect("export")
         .len();
     let mut chain = shared.fork().await.expect("fork");
-    create_key(&mut chain, &g, &kp(&pool, "key_a"), NOW + 3).await;
+    create_key(&mut chain, &g, &Kp::of(&pool, "key_a"), NOW + 3).await;
     sign_commit(
         &mut chain,
         &g,
@@ -1732,9 +1737,9 @@ async fn a_deleted_keys_line_counts_and_cannot_out_extend() {
     )
     .await;
     let mut r = shared.fork().await.expect("fork");
-    create_key(&mut r, &e, &kp(&pool, "key_b"), NOW + 3).await;
-    create_key(&mut r, &e, &kp(&pool, "carol"), NOW + 3).await;
-    create_key(&mut r, &e, &kp(&pool, "bob"), NOW + 3).await;
+    create_key(&mut r, &e, &Kp::of(&pool, "key_b"), NOW + 3).await;
+    create_key(&mut r, &e, &Kp::of(&pool, "carol"), NOW + 3).await;
+    create_key(&mut r, &e, &Kp::of(&pool, "bob"), NOW + 3).await;
 
     let (state, _dir) = keyless_server();
     let app = build_router(state.clone());
@@ -1770,7 +1775,7 @@ async fn a_deleted_keys_line_counts_and_cannot_out_extend() {
 /// delete is `/tip`. Turns red if the resolution is refused.
 #[tokio::test]
 async fn a_thief_cannot_arm_the_quota_against_a_resolution() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let t = theft(true).await;
     let (state, _dir) = keyless_server();
     let app = build_router(state.clone());
@@ -1779,13 +1784,13 @@ async fn a_thief_cannot_arm_the_quota_against_a_resolution() {
     }
     assert_eq!(push(&app, &t.b, t.n, &t.id).await, StatusCode::CREATED, "B");
     assert!(push(&app, &t.a, t.n, &t.id).await.is_client_error(), "A");
-    let eve = kp(&pool, "eve_ed25519");
+    let eve = Kp::of(&pool, "eve_ed25519");
     let mut b2 = t.shared.fork().await.expect("fork");
-    create_key(&mut b2, &eve, &kp(&pool, "bob"), NOW + 4).await;
+    create_key(&mut b2, &eve, &Kp::of(&pool, "bob"), NOW + 4).await;
     let (status, body) = post_json(app.clone(), "/push", wire(&b2, t.n, &t.id)).await;
     assert!(status.is_client_error(), "B2 is a rival: {body:?}");
     let mut b3 = t.shared.fork().await.expect("fork");
-    create_key(&mut b3, &eve, &kp(&pool, "carol"), NOW + 4).await;
+    create_key(&mut b3, &eve, &Kp::of(&pool, "carol"), NOW + 4).await;
     let (status, body) = post_json(app.clone(), "/push", wire(&b3, t.n, &t.id)).await;
     assert!(status.is_client_error(), "B3 is a rival: {body:?}");
     let retained =
@@ -1795,7 +1800,7 @@ async fn a_thief_cannot_arm_the_quota_against_a_resolution() {
     let mut del = t.a.fork().await.expect("fork");
     sign_commit(
         &mut del,
-        &kp(&pool, "golden"),
+        &Kp::of(&pool, "golden"),
         serde_json::json!({"id": eve.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/delete"}),
         None,
         NOW + 7,
@@ -1832,10 +1837,10 @@ async fn replace_key(p: &mut cyphr::Principal, old: &Kp, new: &Kp, now: i64) {
     let czd = coz::czd_for_alg(&cad, &sig, &old.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
-        .verify_and_apply(&pay, &sig, czd, Some(key_of(new)))
+        .verify_and_apply(&pay, &sig, czd, Some(new.key()))
         .expect("apply");
     scope
-        .finalize_with_software(&signer_of(new), now, "cyphr.me")
+        .finalize_with_software(&new.signer(), now, "cyphr.me")
         .await
         .expect("finalize");
 }
@@ -1848,16 +1853,16 @@ async fn replace_key(p: &mut cyphr::Principal, old: &Kp, new: &Kp, now: i64) {
 /// rebuild. Turns red if either peer reports Active. End to end.
 #[tokio::test]
 async fn rival_rotations_are_error_at_every_peer() {
-    let pool = load_pool();
-    let (g, e) = (kp(&pool, "golden"), kp(&pool, "eve_ed25519"));
-    let (shared, id) = genesis(&[&g, &kp(&pool, "diana_es384"), &e], NOW + 2).await;
+    let pool = test_fixtures::Pool::load_default();
+    let (g, e) = (Kp::of(&pool, "golden"), Kp::of(&pool, "eve_ed25519"));
+    let (shared, id) = genesis(&[&g, &Kp::of(&pool, "diana_es384"), &e], NOW + 2).await;
     let n = cyphr_storage::export_commits(&shared)
         .expect("export")
         .len();
     let mut owner = shared.fork().await.expect("fork");
-    replace_key(&mut owner, &e, &kp(&pool, "alice"), NOW + 3).await;
+    replace_key(&mut owner, &e, &Kp::of(&pool, "alice"), NOW + 3).await;
     let mut thief = shared.fork().await.expect("fork");
-    replace_key(&mut thief, &e, &kp(&pool, "bob"), NOW + 4).await;
+    replace_key(&mut thief, &e, &Kp::of(&pool, "bob"), NOW + 4).await;
 
     for (first, second) in [(&owner, &thief), (&thief, &owner)] {
         let (state, dir) = keyless_server();
@@ -1889,7 +1894,7 @@ async fn rival_rotations_are_error_at_every_peer() {
 /// refused, or Error stands. End to end.
 #[tokio::test]
 async fn owner_delete_promotes_over_revoked_thief_chain() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let t = theft(true).await;
     // Keyed, as scenario peers are: `/tip` re-derives the roots it signs.
     let (state, _identity, dir) = common::attestor_server().await;
@@ -1906,9 +1911,9 @@ async fn owner_delete_promotes_over_revoked_thief_chain() {
     let mut del = t.a.fork().await.expect("fork");
     sign_commit(
         &mut del,
-        &kp(&pool, "golden"),
+        &Kp::of(&pool, "golden"),
         serde_json::json!({
-            "id": kp(&pool, "eve_ed25519").tmb.to_b64(),
+            "id": Kp::of(&pool, "eve_ed25519").tmb.to_b64(),
             "typ": "cyphr.me/cyphr/key/delete"
         }),
         None,
@@ -1989,7 +1994,7 @@ async fn data_commit_by(
         .verify_and_apply(&pay, &sig, czd, None)
         .expect("ds/create applies");
     scope
-        .finalize_with_software(&signer_of(signer), now + 1, "cyphr.me")
+        .finalize_with_software(&signer.signer(), now + 1, "cyphr.me")
         .await
         .expect("commit finalizes");
     let bundle = cyphr::replay::WireBundle::of_commit(p.commits().last().expect("a commit"));
@@ -2006,9 +2011,9 @@ async fn data_commit_by(
 /// stops answering or Error stands. End to end.
 #[tokio::test]
 async fn owner_delete_promotes_over_thief_data_chain() {
-    let pool = load_pool();
-    let (g, e) = (kp(&pool, "golden"), kp(&pool, "eve_ed25519"));
-    let (shared, id) = genesis(&[&g, &kp(&pool, "diana_es384"), &e], NOW + 2).await;
+    let pool = test_fixtures::Pool::load_default();
+    let (g, e) = (Kp::of(&pool, "golden"), Kp::of(&pool, "eve_ed25519"));
+    let (shared, id) = genesis(&[&g, &Kp::of(&pool, "diana_es384"), &e], NOW + 2).await;
     let n = cyphr_storage::export_commits(&shared)
         .expect("export")
         .len();
@@ -2078,9 +2083,9 @@ async fn owner_delete_promotes_over_thief_data_chain() {
 /// `/push`, `/patch` and the client's pull replay: yes.
 #[tokio::test]
 async fn fresh_client_replays_after_thief_data_promotion() {
-    let pool = load_pool();
-    let (g, e) = (kp(&pool, "golden"), kp(&pool, "eve_ed25519"));
-    let (shared, id) = genesis(&[&g, &kp(&pool, "diana_es384"), &e], NOW + 2).await;
+    let pool = test_fixtures::Pool::load_default();
+    let (g, e) = (Kp::of(&pool, "golden"), Kp::of(&pool, "eve_ed25519"));
+    let (shared, id) = genesis(&[&g, &Kp::of(&pool, "diana_es384"), &e], NOW + 2).await;
     let n = cyphr_storage::export_commits(&shared)
         .expect("export")
         .len();
@@ -2164,9 +2169,9 @@ struct Table {
 }
 
 async fn table() -> Table {
-    let pool = load_pool();
-    let (g, e) = (kp(&pool, "golden"), kp(&pool, "eve_ed25519"));
-    let (shared, id) = genesis(&[&g, &kp(&pool, "diana_es384"), &e], NOW + 2).await;
+    let pool = test_fixtures::Pool::load_default();
+    let (g, e) = (Kp::of(&pool, "golden"), Kp::of(&pool, "eve_ed25519"));
+    let (shared, id) = genesis(&[&g, &Kp::of(&pool, "diana_es384"), &e], NOW + 2).await;
     let n = cyphr_storage::export_commits(&shared)
         .expect("export")
         .len();
@@ -2176,14 +2181,14 @@ async fn table() -> Table {
     // which the engine needs before it retains a commit `alice` signs: it
     // authenticates a rival's signer against the canonical chain's keys.
     let mut thief = shared.fork().await.expect("fork");
-    let alice = kp(&pool, "alice");
-    create_key(&mut thief, &e, &kp(&pool, "key_a"), NOW + 3).await;
+    let alice = Kp::of(&pool, "alice");
+    create_key(&mut thief, &e, &Kp::of(&pool, "key_a"), NOW + 3).await;
     create_key(&mut thief, &e, &alice, NOW + 5).await;
-    create_key(&mut thief, &alice, &kp(&pool, "bob"), NOW + 7).await;
-    create_key(&mut thief, &alice, &kp(&pool, "carol"), NOW + 8).await;
+    create_key(&mut thief, &alice, &Kp::of(&pool, "bob"), NOW + 7).await;
+    create_key(&mut thief, &alice, &Kp::of(&pool, "carol"), NOW + 8).await;
     let mut owner = shared.fork().await.expect("fork");
     for (new, now) in [("key_b", 4), ("alice", 6), ("bob", 7)] {
-        create_key(&mut owner, &g, &kp(&pool, new), NOW + now).await;
+        create_key(&mut owner, &g, &Kp::of(&pool, new), NOW + now).await;
     }
     Table {
         id,
@@ -2307,12 +2312,12 @@ async fn fork_table_two_extended_branches_stay_error_whatever_their_heights() {
 async fn a_revoke_takes_effect_from_its_own_now() {
     let t = theft(true).await;
     let (app, state, _dir) = theft_server(&t).await;
-    let pool = load_pool();
-    let eve = kp(&pool, "eve_ed25519");
+    let pool = test_fixtures::Pool::load_default();
+    let eve = Kp::of(&pool, "eve_ed25519");
     let mut before = t.a.fork().await.expect("fork");
-    create_key(&mut before, &eve, &kp(&pool, "bob"), NOW + 4).await;
+    create_key(&mut before, &eve, &Kp::of(&pool, "bob"), NOW + 4).await;
     let mut at = before.fork().await.expect("fork");
-    create_key(&mut at, &eve, &kp(&pool, "carol"), NOW + 5).await;
+    create_key(&mut at, &eve, &Kp::of(&pool, "carol"), NOW + 5).await;
     revoke_eve(&state, NOW + 5).await;
     assert_eq!(
         push(&app, &before, t.n + 1, &t.id).await,
@@ -2346,7 +2351,7 @@ async fn a_revoke_takes_effect_from_its_own_now() {
 async fn a_refused_action_lands_only_after_a_real_resolution() {
     let t = theft(false).await;
     let (app, state, _dir) = both_extended(&t, false).await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (pay, sig, _) = golden_signs(
         &pool,
         serde_json::json!({"msg": "hi", "now": NOW + 8, "typ": "cyphr.me/comment/create"}),
@@ -2362,7 +2367,13 @@ async fn a_refused_action_lands_only_after_a_real_resolution() {
     revoke_eve(&state, NOW + 5).await;
     assert!(errored(&state, &t.id).await, "a revoke resolves nothing");
     let mut e = t.d.fork().await.expect("fork");
-    create_key(&mut e, &kp(&pool, "golden"), &kp(&pool, "alice"), NOW + 7).await;
+    create_key(
+        &mut e,
+        &Kp::of(&pool, "golden"),
+        &Kp::of(&pool, "alice"),
+        NOW + 7,
+    )
+    .await;
     assert_eq!(push(&app, &e, t.n + 2, &t.id).await, ERRORED);
     assert!(errored(&state, &t.id).await, "E resolves nothing: Error");
     let (status, still) = post_json(app.clone(), "/push", body.clone()).await;
@@ -2733,9 +2744,15 @@ async fn witness_ahead_of_an_error_authority_reads_the_same_error() {
     assert!(errored(&astate, &t.id).await, "the authority is in Error");
 
     // The witness holds the owner's line and a resolving commit E over D.
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let mut e = t.d.fork().await.expect("fork");
-    create_key(&mut e, &kp(&pool, "golden"), &kp(&pool, "alice"), NOW + 7).await;
+    create_key(
+        &mut e,
+        &Kp::of(&pool, "golden"),
+        &Kp::of(&pool, "alice"),
+        NOW + 7,
+    )
+    .await;
     let wdir = tempfile::tempdir().expect("witness dir");
     let wstate = std::sync::Arc::new(
         common::app_state(ServerConfig {
@@ -2788,12 +2805,12 @@ async fn witness_accepts_a_head_its_depth_cap_refused() {
     use cyphr_server::config::{ServerConfig, ServerMode};
 
     let t = theft(false).await;
-    let pool = load_pool();
-    let (g, eve) = (kp(&pool, "golden"), kp(&pool, "eve_ed25519"));
+    let pool = test_fixtures::Pool::load_default();
+    let (g, eve) = (Kp::of(&pool, "golden"), Kp::of(&pool, "eve_ed25519"));
     let mut f = t.c.fork().await.expect("fork");
-    create_key(&mut f, &eve, &kp(&pool, "alice"), NOW + 8).await;
+    create_key(&mut f, &eve, &Kp::of(&pool, "alice"), NOW + 8).await;
     let mut e = t.d.fork().await.expect("fork");
-    create_key(&mut e, &g, &kp(&pool, "alice"), NOW + 7).await;
+    create_key(&mut e, &g, &Kp::of(&pool, "alice"), NOW + 7).await;
 
     let (astate, identity, adir) = common::attestor_server().await;
     let app = cyphr_server::build_app_router(astate.clone()).expect("authority router");
@@ -2865,10 +2882,10 @@ async fn witness_accepts_a_head_its_depth_cap_refused() {
 /// End to end over `/push` and `/tip`: yes.
 #[tokio::test]
 async fn fork_siblings_creating_the_same_key_are_held_as_a_fork() {
-    let pool = load_pool();
-    let g = kp(&pool, "golden");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
     let (shared, id) = genesis(&[&g], NOW + 2).await;
-    let new = kp(&pool, "key_a");
+    let new = Kp::of(&pool, "key_a");
 
     // Same key, different `now`: distinct commits at one position.
     let mut first = shared.fork().await.expect("fork");
@@ -2915,14 +2932,18 @@ async fn fork_siblings_creating_the_same_key_are_held_as_a_fork() {
 /// commit id. End to end: yes (three hash algorithms, a keyed server).
 #[tokio::test]
 async fn caught_up_patch_is_signed_whatever_the_anchor_spelling() {
-    let pool = load_pool();
-    let g = kp(&pool, "golden");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
     let (mut p, id) = genesis(
-        &[&g, &kp(&pool, "diana_es384"), &kp(&pool, "eve_ed25519")],
+        &[
+            &g,
+            &Kp::of(&pool, "diana_es384"),
+            &Kp::of(&pool, "eve_ed25519"),
+        ],
         NOW + 2,
     )
     .await;
-    create_key(&mut p, &g, &kp(&pool, "key_a"), NOW + 3).await;
+    create_key(&mut p, &g, &Kp::of(&pool, "key_a"), NOW + 3).await;
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state);
     let n = cyphr_storage::export_commits(&p).expect("export").len();
@@ -2985,20 +3006,20 @@ struct Prefilled {
 }
 
 async fn prefilled() -> Prefilled {
-    let pool = load_pool();
-    let g = kp(&pool, "golden");
+    let pool = test_fixtures::Pool::load_default();
+    let g = Kp::of(&pool, "golden");
     let (c0, id) = genesis(&[&g], NOW + 2).await;
     let mut chain = vec![c0];
     for (i, name) in ["key_a", "key_b"].iter().enumerate() {
         let mut p = chain[i].fork().await.expect("fork");
-        create_key(&mut p, &g, &kp(&pool, name), NOW + 3 + i as i64).await;
+        create_key(&mut p, &g, &Kp::of(&pool, name), NOW + 3 + i as i64).await;
         chain.push(p);
     }
     let extend = async |from: &cyphr::Principal, names: &[&str], now: i64| {
         let mut out = Vec::new();
         let mut cur = from.fork().await.expect("fork");
         for (i, name) in names.iter().enumerate() {
-            create_key(&mut cur, &g, &kp(&pool, name), now + i as i64).await;
+            create_key(&mut cur, &g, &Kp::of(&pool, name), now + i as i64).await;
             out.push(cur.fork().await.expect("fork"));
         }
         out
@@ -3113,14 +3134,20 @@ async fn sync_over_cap(mode: Cap) -> Result<(), cyphr_server::gossip::FetchFault
     use cyphr_server::config::{ServerConfig, ServerMode};
 
     let t = theft(false).await;
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let mut e = t.d.fork().await.expect("fork");
     let e_signer = if mode == Cap::DeadSigner {
         "eve_ed25519"
     } else {
         "golden"
     };
-    create_key(&mut e, &kp(&pool, e_signer), &kp(&pool, "alice"), NOW + 7).await;
+    create_key(
+        &mut e,
+        &Kp::of(&pool, e_signer),
+        &Kp::of(&pool, "alice"),
+        NOW + 7,
+    )
+    .await;
 
     let (astate, identity, adir) = common::attestor_server().await;
     let app = cyphr_server::build_app_router(astate.clone()).expect("authority router");
@@ -3148,7 +3175,13 @@ async fn sync_over_cap(mode: Cap) -> Result<(), cyphr_server::gossip::FetchFault
     // F extends the witness's own head C: a genuine commit the witness
     // answers `Errored` (it does not resolve the fork) and does not hold.
     let mut f = t.c.fork().await.expect("fork");
-    create_key(&mut f, &kp(&pool, "golden"), &kp(&pool, "key_a"), NOW + 8).await;
+    create_key(
+        &mut f,
+        &Kp::of(&pool, "golden"),
+        &Kp::of(&pool, "key_a"),
+        NOW + 8,
+    )
+    .await;
     let mut f_entry: serde_json::Value =
         serde_json::from_str(&wire(&f, t.n + 2, &t.id)).expect("wire json");
     f_entry

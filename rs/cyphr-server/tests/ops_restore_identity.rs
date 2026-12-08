@@ -268,7 +268,7 @@ async fn serve_refuses_a_restored_store_that_does_not_hold_its_key() {
 async fn a_key_active_in_two_principals_is_ambiguous() {
     let dir = tempfile::tempdir().expect("tempdir");
     let data = dir.path().join("data");
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let one = common::genesis_push_id(&pool, "key_a", "bob").await;
     let two = common::genesis_push_id(&pool, "key_a", "alice").await;
     push_all(

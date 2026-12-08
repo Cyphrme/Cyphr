@@ -13,7 +13,7 @@ mod common;
 #[path = "common/gossip.rs"]
 mod gossip;
 
-use common::{Chain, GenesisMirror, Kp, kp};
+use common::{Chain, GenesisMirror, Kp};
 use cyphr_net::gossip::{PeerAddr, PinError, pin};
 use cyphr_net::{Anchor, PeerFailure, PeerStanding, PullReport, Record, pull};
 use gossip::{MemPins, Rig, Signed, rig_clock};
@@ -37,11 +37,15 @@ struct Session {
 }
 
 async fn session(adds: usize) -> (Session, Kp) {
-    let (g, sk) = (kp(), kp());
+    let (g, sk) = (Kp::generate(), Kp::generate());
     let mut chain = Chain::new(&sk).await;
     let mut blobs = Vec::new();
     for i in 0..adds {
-        blobs.push(chain.commit(&kp(), T0 + 100 * (i as i64 + 1)).await);
+        blobs.push(
+            chain
+                .commit(&Kp::generate(), T0 + 100 * (i as i64 + 1))
+                .await,
+        );
     }
     // patches[n] is the chain with its first n added commits.
     let patches = (0..=adds).map(|n| chain.patch(&blobs[..n])).collect();
@@ -52,13 +56,13 @@ macro_rules! rig {
     ($inner:ident, $s:ident, $sk:ident, $adds:expr) => {{
         let chain = Chain::new(&$s.g).await;
         $inner = GenesisMirror::of(&chain);
-        let front = Signed::with_own(&$inner, $sk.duplicate(), $s.patches[$adds].clone());
+        let front = Signed::with_own(&$inner, $sk.clone(), $s.patches[$adds].clone());
         Rig::over(URL, front, MemPins::default()).await
     }};
 }
 
 fn record(s: &Session) -> Record {
-    Record::new(&s.g.pg(), Anchor::GenesisKey(s.g.domain_key(T0))).with_clock(rig_clock)
+    Record::new(&s.g.pg(), Anchor::GenesisKey(s.g.key().with_first_seen(T0))).with_clock(rig_clock)
 }
 
 /// Claim: a peer pinned at three commits that serves its chain with only

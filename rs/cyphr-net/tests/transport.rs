@@ -24,9 +24,9 @@
 use std::time::Duration;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr::signer::SoftwareSigner;
 use cyphr_net::PeerChain;
 use cyphr_net::transport::{NoiseConnector, TransportError};
+use test_fixtures::kit::Kp;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -38,52 +38,10 @@ const QUIET: Duration = Duration::from_millis(500);
 
 // ---- keys --------------------------------------------------------------
 
-struct Kp {
-    kp: coz::KeyPair,
-    tmb: coz::Thumbprint,
-}
-
-fn kp() -> Kp {
-    let kp = coz::Alg::Ed25519.generate_keypair();
-    let tmb = kp
-        .alg
-        .compute_thumbprint(&kp.pub_bytes)
-        .expect("ed25519 thumbprint");
-    Kp { kp, tmb }
-}
-
-impl Kp {
-    /// The implicit-genesis principal this key roots: its id is the tmb.
-    fn pg(&self) -> cyphr::PrincipalGenesis {
-        format!("SHA-512:{}", self.tmb.to_b64())
-            .parse()
-            .expect("labelled genesis id")
-    }
-
-    fn domain_key(&self) -> cyphr::Key {
-        cyphr::Key::new(
-            self.kp.alg.name().to_string(),
-            self.tmb.clone(),
-            self.kp.pub_bytes.clone(),
-        )
-        .expect("key binds its tmb")
-        .with_first_seen(NOW)
-    }
-
-    fn signer(&self) -> SoftwareSigner {
-        SoftwareSigner::new(
-            self.kp.alg.name(),
-            &self.kp.prv_bytes,
-            &self.kp.pub_bytes,
-            &self.tmb,
-        )
-    }
-
-    /// A bare pin on this principal, as a client holds a peer it has not
-    /// yet followed.
-    async fn pinned(&self) -> PeerChain {
-        PeerChain::pin(&self.pg(), self.domain_key()).await
-    }
+/// A bare pin on `k`'s principal, as a client holds a peer it has not yet
+/// followed.
+async fn pinned(k: &Kp) -> PeerChain {
+    PeerChain::pin(&k.pg(), k.key().with_first_seen(NOW)).await
 }
 
 /// A binding statement: `signer` signs over a pay that claims `tmb`, `pr`,
@@ -97,7 +55,7 @@ fn statement(
 ) -> Vec<u8> {
     // Alphabetical field order: signed bytes are the canonical form.
     let pay = serde_json::to_vec(&serde_json::json!({
-        "alg": signer.kp.alg.name(),
+        "alg": signer.alg.as_str(),
         "h": cyphr_net::login::label_handshake_hash(h),
         "now": NOW,
         "pg": pg.to_string(),
@@ -106,13 +64,8 @@ fn statement(
         "typ": BIND_TYP,
     }))
     .expect("pay json");
-    let (sig, _) = coz::sign_json(
-        &pay,
-        signer.kp.alg.name(),
-        &signer.kp.prv_bytes,
-        &signer.kp.pub_bytes,
-    )
-    .expect("sign");
+    let (sig, _) =
+        coz::sign_json(&pay, signer.alg.as_str(), &signer.prv, &signer.pubb).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -195,7 +148,7 @@ async fn fake_responder(listener: TcpListener, pinned: Kp, modes: Vec<Mode>) -> 
                 .sent
                 .clone(),
             Mode::Missing => Vec::new(),
-            Mode::ForeignSignature => statement(&kp(), &pinned.tmb, &pg, "responder", &h),
+            Mode::ForeignSignature => statement(&Kp::generate(), &pinned.tmb, &pg, "responder", &h),
             Mode::OtherPrincipal(other) => statement(&pinned, &pinned.tmb, other, "responder", &h),
         };
         let n = transport.write_message(&sent, &mut buf).expect("encrypt");
@@ -257,8 +210,8 @@ fn refusal(outcome: Result<NoiseConnector, TransportError>, why: &str) -> Transp
 /// handshake hash. End-to-end scenario: yes (real socket, real Noise).
 #[tokio::test]
 async fn statement_over_another_handshake_hash_is_bad_binding() {
-    let (srv, client) = (kp(), kp());
-    let held = srv.pinned().await;
+    let (srv, client) = (Kp::generate(), Kp::generate());
+    let held = pinned(&srv).await;
     let (outcome, _) = run(srv, held, &client, vec![Mode::WrongHash]).await;
     let err = refusal(outcome, "a statement over another handshake hash");
     assert!(matches!(err, TransportError::BadBinding { .. }), "{err:?}");
@@ -272,8 +225,8 @@ async fn statement_over_another_handshake_hash_is_bad_binding() {
 /// statement arrived in. End-to-end scenario: yes.
 #[tokio::test]
 async fn statement_claiming_the_initiator_role_is_refused() {
-    let (srv, client) = (kp(), kp());
-    let held = srv.pinned().await;
+    let (srv, client) = (Kp::generate(), Kp::generate());
+    let held = pinned(&srv).await;
     let (outcome, _) = run(srv, held, &client, vec![Mode::InitiatorRole]).await;
     let err = refusal(outcome, "a responder statement in the initiator role");
     assert!(
@@ -293,8 +246,8 @@ async fn statement_claiming_the_initiator_role_is_refused() {
 /// accepted. End-to-end scenario: yes (two real sessions).
 #[tokio::test]
 async fn statement_replayed_from_an_earlier_session_is_bad_binding() {
-    let (srv, client) = (kp(), kp());
-    let held = srv.pinned().await;
+    let (srv, client) = (Kp::generate(), Kp::generate());
+    let held = pinned(&srv).await;
     let (outcome, seen) = run(srv, held, &client, vec![Mode::Honest, Mode::Replay]).await;
     assert_eq!(seen.len(), 2, "both sessions ran");
     assert_ne!(seen[0].h, seen[1].h, "the sessions are distinct");
@@ -310,8 +263,8 @@ async fn statement_replayed_from_an_earlier_session_is_bad_binding() {
 /// scenario: yes.
 #[tokio::test]
 async fn statement_naming_another_principal_is_a_mismatch() {
-    let (srv, client, other) = (kp(), kp(), kp());
-    let held = srv.pinned().await;
+    let (srv, client, other) = (Kp::generate(), Kp::generate(), Kp::generate());
+    let held = pinned(&srv).await;
     let modes = vec![Mode::OtherPrincipal(other.pg())];
     let (outcome, _) = run(srv, held, &client, modes).await;
     let err = refusal(outcome, "a statement naming another principal");
@@ -333,8 +286,8 @@ async fn foreign_signature_and_missing_statement_are_refused() {
         (Mode::ForeignSignature, "a signature by a foreign key"),
         (Mode::Missing, "no statement"),
     ] {
-        let (srv, client) = (kp(), kp());
-        let held = srv.pinned().await;
+        let (srv, client) = (Kp::generate(), Kp::generate());
+        let held = pinned(&srv).await;
         let (outcome, _) = run(srv, held, &client, vec![mode.clone()]).await;
         let err = refusal(outcome, what);
         let ok = match mode {
@@ -365,8 +318,8 @@ async fn foreign_signature_and_missing_statement_are_refused() {
 #[tokio::test]
 async fn sigma_initiator_is_hidden_from_an_unverified_responder() {
     for mode in [Mode::Missing, Mode::WrongHash, Mode::ForeignSignature] {
-        let (srv, client) = (kp(), kp());
-        let held = srv.pinned().await;
+        let (srv, client) = (Kp::generate(), Kp::generate());
+        let held = pinned(&srv).await;
         let (own_pg, own_tmb) = (client.pg().to_string(), client.tmb.to_b64());
         let (outcome, seen) = run(srv, held, &client, vec![mode.clone()]).await;
         assert!(outcome.is_err(), "{mode:?} must be refused");
@@ -396,8 +349,8 @@ async fn sigma_initiator_is_hidden_from_an_unverified_responder() {
 /// verify under the client's key. End-to-end scenario: yes.
 #[tokio::test]
 async fn sigma_control_honest_responder_receives_the_initiator_statement() {
-    let (srv, client) = (kp(), kp());
-    let held = srv.pinned().await;
+    let (srv, client) = (Kp::generate(), Kp::generate());
+    let held = pinned(&srv).await;
     let (_, seen) = run(srv, held, &client, vec![Mode::Honest]).await;
     let seen = &seen[0];
     let plain = seen
@@ -416,7 +369,7 @@ async fn sigma_control_honest_responder_receives_the_initiator_statement() {
     assert_eq!(coz.pay["tmb"], client.tmb.to_b64());
     let pay = serde_json::to_vec(&coz.pay).expect("pay");
     assert_eq!(
-        coz::verify_json(&pay, &coz.sig, client.kp.alg.name(), &client.kp.pub_bytes),
+        coz::verify_json(&pay, &coz.sig, client.alg.as_str(), &client.pubb),
         Some(true),
         "the client's own key signed it"
     );

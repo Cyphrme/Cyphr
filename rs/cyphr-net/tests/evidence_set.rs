@@ -136,8 +136,8 @@ fn fixture() -> &'static Fixture {
     static F: OnceLock<Fixture> = OnceLock::new();
     F.get_or_init(|| {
         runtime().block_on(async {
-            let g = kp();
-            let keys: Vec<Kp> = (0..=3 * DEPTH).map(|_| kp()).collect();
+            let g = Kp::generate();
+            let keys: Vec<Kp> = (0..=3 * DEPTH).map(|_| Kp::generate()).collect();
             let refs: Vec<&Kp> = keys.iter().collect();
             let t = 1_700_000_100;
             let canonical = line(&g, &refs[..DEPTH], t).await;
@@ -164,7 +164,7 @@ fn fixture() -> &'static Fixture {
 fn verdict(items: &[Value]) -> (BTreeSet<String>, BTreeSet<String>, usize) {
     let f = fixture();
     runtime().block_on(async {
-        let base = cyphr::Principal::implicit(f.g.domain_key(1_700_000_000))
+        let base = cyphr::Principal::implicit(f.g.key().with_first_seen(1_700_000_000))
             .await
             .expect("genesis");
         let entries: Vec<PatchEntry> =
@@ -289,7 +289,7 @@ proptest! {
 fn honest_items_are_not_rejected_for_a_holder_on_the_other_branch() {
     let f = fixture();
     runtime().block_on(async {
-        let base = cyphr::Principal::implicit(f.g.domain_key(1_700_000_000))
+        let base = cyphr::Principal::implicit(f.g.key().with_first_seen(1_700_000_000))
             .await
             .expect("genesis");
         let entries: Vec<PatchEntry> =
@@ -331,17 +331,11 @@ fn an_evidence_side_with_a_rider_is_refused() {
     assert!(exts.contains(&f.rival.ids[2]), "control: the extension");
 
     let pay = serde_json::to_vec(&json!({
-        "alg": f.g.kp.alg.name(), "now": 1_700_000_050i64,
+        "alg": f.g.alg.as_str(), "now": 1_700_000_050i64,
         "tmb": f.g.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(
-        &pay,
-        f.g.kp.alg.name(),
-        &f.g.kp.prv_bytes,
-        &f.g.kp.pub_bytes,
-    )
-    .expect("sign");
+    let (sig, _) = coz::sign_json(&pay, f.g.alg.as_str(), &f.g.prv, &f.g.pubb).expect("sign");
     let rider = json!({
         "pay": serde_json::from_slice::<Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),

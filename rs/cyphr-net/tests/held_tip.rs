@@ -9,13 +9,10 @@ use cyphr_net::{
     verify_held_envelope, verify_patch_body,
 };
 use serde_json::{Value, json};
-
-fn b64(b: u8) -> String {
-    Base64UrlUnpadded::encode_string(&[b; 32])
-}
+use test_fixtures::kit::b64;
 
 fn digest(b: u8) -> String {
-    format!("SHA-256:{}", b64(b))
+    format!("SHA-256:{}", b64(&[b; 32]))
 }
 
 struct Authority {

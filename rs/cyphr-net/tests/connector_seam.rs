@@ -14,12 +14,9 @@ use cyphr_net::{
     HttpConnector, PatchFailure, PatchRequest, PeerKey, Request, fetch_patch,
     verify_authenticated_envelope,
 };
+use test_fixtures::kit::b64;
 
 /// base64url of 32 bytes `b`, the bare genesis-id / digest body form.
-fn b64(b: u8) -> String {
-    Base64UrlUnpadded::encode_string(&[b; 32])
-}
-
 struct Authority {
     key: PeerKey,
     prv: Vec<u8>,
@@ -56,7 +53,7 @@ fn sign(auth: &Authority, pay: serde_json::Value) -> serde_json::Value {
 /// A two-entry patch for the principal whose bare digest is `pr` (the
 /// statement carries it labelled), signed by `auth`.
 fn patch_body(auth: &Authority, pr: &str) -> Vec<u8> {
-    let digest = |b: u8| format!("SHA-256:{}", b64(b));
+    let digest = |b: u8| format!("SHA-256:{}", b64(&[b; 32]));
     let pay = serde_json::json!({
         "alg": auth.key.alg,
         "tmb": auth.tmb,
@@ -138,7 +135,7 @@ async fn serve_http(body: Vec<u8>) -> String {
 async fn connector_pipe_and_http_reach_same_verified_tip() {
     let auth = authority();
     // `pr` must be canonical b64ut of a supported digest length.
-    let pr_wire = b64(7);
+    let pr_wire = b64(&[7; 32]);
     let body = patch_body(&auth, &pr_wire);
     let request = PatchRequest {
         principal_id: &format!("SHA-256:{pr_wire}").parse().expect("labelled id"),
@@ -169,9 +166,11 @@ async fn connector_pipe_and_http_reach_same_verified_tip() {
 #[tokio::test]
 async fn connector_without_binding_refused_when_required() {
     let auth = authority();
-    let pipe = Pipe::new(patch_body(&auth, &b64(7)), None);
+    let pipe = Pipe::new(patch_body(&auth, &b64(&[7; 32])), None);
     let request = PatchRequest {
-        principal_id: &format!("SHA-256:{}", b64(7)).parse().expect("labelled id"),
+        principal_id: &format!("SHA-256:{}", b64(&[7; 32]))
+            .parse()
+            .expect("labelled id"),
         anchor: None,
     };
     let err = fetch_patch(
@@ -201,7 +200,7 @@ async fn connector_without_binding_refused_when_required() {
 #[tokio::test]
 async fn connector_binding_is_exposed_to_caller() {
     let auth = authority();
-    let pr_wire = b64(7);
+    let pr_wire = b64(&[7; 32]);
     let binding = ChannelBinding::new(BindingKind::NoiseHandshakeHash, vec![0xAA; 32]);
     let pipe = Pipe::new(patch_body(&auth, &pr_wire), Some(binding.clone()));
     let request = PatchRequest {
@@ -225,7 +224,7 @@ async fn connector_binding_is_exposed_to_caller() {
 #[test]
 fn connector_envelope_verifier_refuses_forgeries() {
     let auth = authority();
-    let pr_wire = b64(7);
+    let pr_wire = b64(&[7; 32]);
     let body: serde_json::Value = serde_json::from_slice(&patch_body(&auth, &pr_wire)).unwrap();
     let id: cyphr::PrincipalGenesis = format!("SHA-256:{pr_wire}").parse().expect("labelled id");
 
@@ -249,7 +248,9 @@ fn connector_envelope_verifier_refuses_forgeries() {
         verify_authenticated_envelope(
             &body,
             &auth.key,
-            &format!("SHA-256:{}", b64(8)).parse().expect("labelled id")
+            &format!("SHA-256:{}", b64(&[8; 32]))
+                .parse()
+                .expect("labelled id")
         )
         .unwrap_err(),
         PatchFailure::PrincipalMismatch

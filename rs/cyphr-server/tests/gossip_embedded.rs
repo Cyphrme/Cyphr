@@ -137,8 +137,12 @@ async fn max_embed_located_bounds_what_a_round_locates() {
     for lines in &members {
         let member = test_fixtures::bundle::genesis_id(&build_bundle(&lines[0])).expect("pg");
         for line in lines {
-            let (status, body) =
-                post_json(app1.clone(), "/push", push_body(&member, &build_bundle(line))).await;
+            let (status, body) = post_json(
+                app1.clone(),
+                "/push",
+                push_body(&member, &build_bundle(line)),
+            )
+            .await;
             assert_eq!(status, StatusCode::CREATED, "member: {body:?}");
         }
     }

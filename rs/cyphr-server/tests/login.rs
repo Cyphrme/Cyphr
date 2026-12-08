@@ -19,6 +19,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
 use http_body_util::BodyExt;
+use test_fixtures::kit::golden_key_json;
 use tower::ServiceExt;
 
 /// A push body: `principal_id` and `bundle` in the wire form (SPEC 4.6.2).
@@ -48,26 +49,9 @@ fn load_golden(category: &str, name: &str) -> serde_json::Value {
     serde_json::from_str(&content).unwrap_or_else(|e| panic!("failed to parse {path:?}: {e}"))
 }
 
-/// Convert a golden fixture's key JSON to a domain `cyphr::Key`.
-fn golden_key_to_domain(gk: &serde_json::Value) -> cyphr::Key {
-    let alg = gk["alg"].as_str().unwrap();
-    let pub_b64 = gk["pub"].as_str().unwrap();
-    let tmb_b64 = gk["tmb"].as_str().unwrap();
-
-    let pub_bytes = Base64UrlUnpadded::decode_vec(pub_b64).unwrap();
-    let tmb_bytes = Base64UrlUnpadded::decode_vec(tmb_b64).unwrap();
-
-    cyphr::Key::new(
-        alg.to_string(),
-        coz::Thumbprint::from_bytes(tmb_bytes),
-        pub_bytes,
-    )
-    .expect("key binds its tmb")
-}
-
 /// Build genesis from a golden fixture's `genesis_keys` array.
 fn make_genesis(genesis_keys: &[serde_json::Value]) -> cyphr_storage::Genesis {
-    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
+    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
     if keys.len() == 1 {
         cyphr_storage::Genesis::Implicit(keys.into_iter().next().unwrap())
     } else {
@@ -81,17 +65,6 @@ fn build_bundle(commit: &serde_json::Value) -> cyphr::replay::WireBundle {
     cyphr_storage::CommitEntry::from_json(&commit.to_string())
         .expect("fixture commit line")
         .bundle()
-}
-
-/// Load the shared cryptographic key pool backing the golden fixtures.
-fn load_pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("failed to load pool.toml")
 }
 
 /// Assert `body` is a well-formed unsigned envelope
@@ -428,7 +401,7 @@ async fn bootstrap_active_then_revoke(
 #[tokio::test]
 async fn login_timestamp_flow_issues_valid_token() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let pid = pid.as_str();
@@ -462,7 +435,7 @@ async fn login_timestamp_flow_issues_valid_token() {
 #[tokio::test]
 async fn login_challenge_flow_issues_valid_token() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let pid = pid.as_str();
@@ -528,7 +501,7 @@ async fn save_note(
 /// served. The permission names are the service's alone.
 #[tokio::test]
 async fn a_service_policy_grants_and_its_route_requires_a_permission() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let writer = pool.get("golden").unwrap().compute_tmb().unwrap();
     let state = Arc::new(login_app_state().with_login_policy(Arc::new(NotesPolicy { writer })));
     let pid =
@@ -579,7 +552,7 @@ async fn a_service_policy_grants_and_its_route_requires_a_permission() {
 #[tokio::test]
 async fn login_refuses_a_challenge_another_issuer_signed() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let other = coz::Alg::Ed25519.generate_keypair();
@@ -615,7 +588,7 @@ async fn login_refuses_a_challenge_another_issuer_signed() {
 #[tokio::test]
 async fn login_rejects_replayed_challenge() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let pid = pid.as_str();
@@ -647,7 +620,7 @@ async fn login_rejects_replayed_challenge() {
 #[tokio::test]
 async fn login_rejects_out_of_window_timestamp() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let pid = pid.as_str();
@@ -672,7 +645,7 @@ async fn login_rejects_out_of_window_timestamp() {
 #[tokio::test]
 async fn login_rejects_mismatched_audience() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let pid = pid.as_str();
@@ -694,7 +667,7 @@ async fn login_rejects_mismatched_audience() {
 #[tokio::test]
 async fn login_rejects_missing_audience() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let pid = pid.as_str();
@@ -725,7 +698,7 @@ async fn login_rejects_missing_audience() {
 #[tokio::test]
 async fn login_rejects_missing_principal_claim() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let app = build_router(state);
 
@@ -746,7 +719,7 @@ async fn login_rejects_missing_principal_claim() {
 #[tokio::test]
 async fn login_binds_key_to_claimed_principal_not_thumbprint() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
 
     // P_other genuinely has key_a active; P_claimed (alice + key_b) does not.
     // Distinct genesis keys, because a principal's id is derived from its
@@ -787,7 +760,7 @@ async fn login_binds_key_to_claimed_principal_not_thumbprint() {
 #[tokio::test]
 async fn login_rejects_invalid_signature() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let pid = pid.as_str();
@@ -851,7 +824,7 @@ async fn malformed_login_bodies_do_not_echo_values() {
 #[tokio::test]
 async fn login_rejects_unknown_principal() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let app = build_router(state);
 
     let body = login_body(
@@ -884,7 +857,7 @@ async fn login_rejects_unknown_principal() {
 #[tokio::test]
 async fn login_rejects_frozen_principal() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pg = bootstrap_lifecycle(&state, "freeze_create_transitions_to_frozen").await;
     let pid = pg.to_string();
     let pid = pid.as_str();
@@ -923,7 +896,7 @@ async fn login_rejects_frozen_principal() {
 #[tokio::test]
 async fn login_rejects_deleted_principal() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pg = bootstrap_lifecycle(&state, "principal_delete_transitions_to_deleted").await;
     let pid = pg.to_string();
     let pid = pid.as_str();
@@ -970,7 +943,7 @@ async fn login_rejects_deleted_principal() {
 #[tokio::test]
 async fn login_rejects_key_revoked_in_claimed_principal() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid = bootstrap_active_then_revoke(&state, &pool, "golden", "key_a").await;
     let pg: cyphr::PrincipalGenesis = pid.parse().expect("labelled PG");
     let pid = pid.as_str();
@@ -1059,7 +1032,7 @@ async fn create_key_push(
 #[tokio::test]
 async fn login_rejects_errored_principal() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let app = build_router(state.clone());
     let (golden, eve) = ("golden", "eve_ed25519");
 
@@ -1129,7 +1102,7 @@ async fn login_rejects_errored_principal() {
 #[tokio::test]
 async fn token_subject_is_one_whatever_flow_logged_in() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
 
     let (_, cj) = post_json(
@@ -1198,7 +1171,7 @@ async fn login_and_challenge_refuse_alike_without_audience() {
     std::mem::forget(temp_dir);
     let state = Arc::new(common::app_state(config).expect("open audience-less AppState"));
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let body = login_body(
         &pool,
         "golden",
@@ -1245,7 +1218,7 @@ async fn login_and_challenge_refuse_alike_without_audience() {
 #[tokio::test]
 async fn login_rejects_future_dated_timestamp() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let app = build_router(state);
@@ -1311,7 +1284,7 @@ fn login_body_typ(
 #[tokio::test]
 async fn login_typ_is_matched_exactly() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
 
@@ -1357,7 +1330,7 @@ async fn login_typ_is_matched_exactly() {
 #[tokio::test]
 async fn cross_flow_challenge_statement_never_passes_as_timestamp() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let typ = format!("{AUDIENCE}/user/login/request/create");
@@ -1410,7 +1383,7 @@ async fn cross_flow_challenge_statement_never_passes_as_timestamp() {
 #[tokio::test]
 async fn login_role_is_not_interchangeable_with_other_statements() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let login_typ = format!("{AUDIENCE}/user/login/request/create");
@@ -1518,7 +1491,7 @@ fn labelled(genesis: &str, bare: &str) -> String {
 #[tokio::test]
 async fn login_claims_the_labelled_id_and_the_subject_is_that_id() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     for (genesis, key) in [("golden", "key_a"), ("alice", "key_b")] {
         let bare =
             bootstrap_active_with_key(build_router(state.clone()), &pool, genesis, key).await;
@@ -1555,7 +1528,7 @@ async fn login_claims_the_labelled_id_and_the_subject_is_that_id() {
 #[tokio::test]
 async fn login_refuses_a_bare_id_and_shows_the_labelled_form() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     for (genesis, key) in [("golden", "key_a"), ("alice", "key_b")] {
         let bare =
             bootstrap_active_with_key(build_router(state.clone()), &pool, genesis, key).await;

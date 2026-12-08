@@ -122,7 +122,7 @@ impl Scenario {
         let dir = tempfile::tempdir().expect("tempdir");
         let data = dir.path().join("data");
         let key = common::write_signing_key(dir.path());
-        let pool = common::load_pool();
+        let pool = test_fixtures::Pool::load_default();
         let pr = common::golden_principal_id(&pool).await;
         let first = common::build_genesis_push_body(&pool, &pr, 1_700_000_000).await;
         push_all(&data, vec![first]).await;

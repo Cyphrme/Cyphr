@@ -15,13 +15,13 @@ use cyphr_server::gossip::{Gossip, Peer};
 
 mod common;
 
-use common::{envelope_payload, get_json, keyless_server, load_pool, post_json};
+use common::{envelope_payload, get_json, keyless_server, post_json};
 
 const T: i64 = 1_700_600_000;
 
 /// One commit on `p` in which pool key `signer` deletes pool key `name`.
 async fn key_delete_by(p: &mut cyphr::Principal, signer: &str, name: &str, now: i64) -> WireBundle {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let s = pool.get(signer).expect("signer");
     let target = pool.get(name).expect("pool key").key().expect("key");
     let pay = serde_json::to_vec(&serde_json::json!({
@@ -46,7 +46,7 @@ async fn key_delete_by(p: &mut cyphr::Principal, signer: &str, name: &str, now: 
 
 /// `name`'s self-signed naked revoke as of `rvk`: `{pay, sig, keys}`.
 fn revoke_of(name: &str, rvk: i64) -> serde_json::Value {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let k = pool.get(name).expect("pool key");
     let pay = serde_json::to_vec(&serde_json::json!({
         "alg": k.alg, "now": rvk, "rvk": rvk, "tmb": k.compute_tmb_b64().expect("tmb"),
@@ -101,7 +101,7 @@ async fn revoked_at(app: &axum::Router, key: &str) -> usize {
 /// the revoke of a key the chain removed is never heard.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_keys_naked_revoke_is_still_heard() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut owner = cyphr::Principal::implicit(g.key().expect("golden"))
         .await

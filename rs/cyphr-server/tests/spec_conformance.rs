@@ -13,12 +13,13 @@
 use axum::http::StatusCode;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::build_router;
+use test_fixtures::kit::block_on;
 
 mod common;
 
 use common::{
     envelope_payload, genesis_pushed_principal, get_json, golden_principal_id, keyless_server,
-    load_pool, post_json, sign_key_create_commit,
+    post_json, sign_key_create_commit,
 };
 
 const NOW: i64 = 1_700_100_000;
@@ -61,7 +62,7 @@ async fn commit_count(app: &axum::Router, id: &cyphr::PrincipalGenesis) -> u64 {
 // @docket: sc-l237 :: scripts/docket-run sc-l237
 #[tokio::test]
 async fn s2_3_2_push_on_a_stale_pre_is_refused_and_the_chain_stays_put() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = golden_principal_id(&pool).await;
     let genesis = common::build_genesis_push_body(&pool, &id, NOW).await;
     let first = second_commit_push_adding(&pool, &id, "key_b").await;
@@ -111,7 +112,7 @@ async fn s2_3_2_push_on_a_stale_pre_is_refused_and_the_chain_stays_put() {
 // @docket: sc-l944 :: scripts/docket-run sc-l944
 #[tokio::test]
 async fn s6_no_http_response_carries_private_key_material() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (state, _identity, dir) = common::attestor_server().await;
     let key_file: serde_json::Value = serde_json::from_slice(
         &std::fs::read(dir.path().join("signing-key.json")).expect("server key file"),
@@ -273,13 +274,4 @@ async fn s17_2_challenge_is_256_bits_and_unique() {
         assert_eq!(bytes.len(), 32, "challenge is not 256 bits");
         assert!(seen.insert(bytes), "a challenge repeated");
     }
-}
-
-/// Drive one proptest case's async body: `proptest!` bodies are
-/// synchronous, so each case runs on its own current-thread runtime.
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("tokio runtime")
-        .block_on(f)
 }

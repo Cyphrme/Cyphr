@@ -12,19 +12,13 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{envelope_payload, load_pool, post_json, push_body};
+use common::{envelope_payload, post_json, push_body};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::wall_clock;
 
 const AUDIENCE: &str = "cyphr.me";
-
-fn wall_clock() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_secs() as i64
-}
 
 /// A challenge-flow login body signed by `golden`, dated now.
 fn login_body(pool: &test_fixtures::Pool, pg: &str, challenge: &serde_json::Value) -> String {
@@ -116,7 +110,7 @@ fn config() -> (ServerConfig, tempfile::TempDir) {
 #[tokio::test]
 async fn spent_challenge_stays_spent_after_restart() {
     let (config, _dir) = config();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
 
     let first = open(&config);
     let pg = push_principal(&first, &pool).await;
@@ -146,7 +140,7 @@ async fn spent_challenge_stays_spent_after_restart() {
 #[tokio::test]
 async fn fresh_challenge_logs_in_after_restart() {
     let (config, _dir) = config();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
 
     let first = open(&config);
     let pg = push_principal(&first, &pool).await;

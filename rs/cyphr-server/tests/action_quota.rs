@@ -47,7 +47,7 @@ async fn a_principal_at_its_quota_by_actions_is_refused_the_next_write() {
     )
     .expect("config");
     let server = common::multi::Instance::from_config_file(&config, tmp).await;
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = common::golden_principal_id(&pool).await;
 
     let (status, reply) = server

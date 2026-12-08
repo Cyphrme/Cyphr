@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Kp, kp};
+use common::Kp;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::transport::{BindStatement, Role, assemble_statement, statement_pay};
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ const NOW: i64 = 1_700_000_000;
 fn statement(signer: &Kp, with_key: bool) -> Vec<u8> {
     let pg = signer.pg();
     let pay = statement_pay(
-        signer.kp.alg.name(),
+        signer.alg.as_str(),
         &signer.tmb,
         &pg,
         Role::Responder,
@@ -25,25 +25,16 @@ fn statement(signer: &Kp, with_key: bool) -> Vec<u8> {
         NOW,
     )
     .expect("pay");
-    let (sig, _) = coz::sign_json(
-        &pay,
-        signer.kp.alg.name(),
-        &signer.kp.prv_bytes,
-        &signer.kp.pub_bytes,
-    )
-    .expect("sign");
-    let key = with_key.then_some((
-        signer.kp.alg.name(),
-        signer.kp.pub_bytes.as_slice(),
-        &signer.tmb,
-    ));
+    let (sig, _) =
+        coz::sign_json(&pay, signer.alg.as_str(), &signer.prv, &signer.pubb).expect("sign");
+    let key = with_key.then_some((signer.alg.as_str(), signer.pubb.as_slice(), &signer.tmb));
     assemble_statement(&pay, &sig, key).expect("assemble")
 }
 
 fn key_json(signer: &Kp) -> Value {
     json!({
-        "alg": signer.kp.alg.name(),
-        "pub": Base64UrlUnpadded::encode_string(&signer.kp.pub_bytes),
+        "alg": signer.alg.as_str(),
+        "pub": Base64UrlUnpadded::encode_string(&signer.pubb),
         "tmb": signer.tmb.to_b64(),
     })
 }
@@ -78,7 +69,7 @@ fn sidecar(bytes: &[u8]) -> Result<Option<cyphr::Key>, cyphr_net::transport::Tra
 /// the round trip yields another key.
 #[test]
 fn the_sidecar_is_written_as_keys_of_exactly_one() {
-    let s = kp();
+    let s = Kp::generate();
     let with = statement(&s, true);
     let v: Value = serde_json::from_slice(&with).expect("json");
     assert!(
@@ -92,7 +83,7 @@ fn the_sidecar_is_written_as_keys_of_exactly_one() {
     );
     let read = sidecar(&with).expect("own statement parses").expect("key");
     assert_eq!(read.tmb(), &s.tmb);
-    assert_eq!(read.pub_key(), s.kp.pub_bytes.as_slice());
+    assert_eq!(read.pub_key(), s.pubb.as_slice());
 
     let without: Value = serde_json::from_slice(&statement(&s, false)).expect("json");
     assert!(without.get("key").is_none() && without.get("keys").is_none());
@@ -106,7 +97,7 @@ fn the_sidecar_is_written_as_keys_of_exactly_one() {
 /// `key` beside it.
 #[test]
 fn a_statement_carrying_key_is_refused() {
-    let s = kp();
+    let s = Kp::generate();
     let base = statement(&s, true);
     let old = with_members(&base, Some(key_json(&s)), None);
     assert!(sidecar(&old).is_err(), "`key` alone is refused");
@@ -126,7 +117,7 @@ fn a_statement_carrying_key_is_refused() {
 /// other length or a lying thumbprint.
 #[test]
 fn keys_must_be_one_honest_key() {
-    let (s, other) = (kp(), kp());
+    let (s, other) = (Kp::generate(), Kp::generate());
     let base = statement(&s, true);
     let refused = |keys: Value| sidecar(&with_members(&base, None, Some(keys))).is_err();
     assert!(refused(json!([])), "no key");

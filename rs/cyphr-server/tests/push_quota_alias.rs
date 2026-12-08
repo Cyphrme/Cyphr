@@ -10,29 +10,9 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::StateDigest;
 use cyphr::replay::WireBundle;
 use proptest::prelude::*;
+use test_fixtures::kit::{Kp, block_on};
 
 const NOW: i64 = 1_700_100_000;
-
-struct Kp {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp(pool: &test_fixtures::Pool, name: &str) -> Kp {
-    let pk = pool.get(name).expect("pool key");
-    Kp {
-        alg: pk.alg.clone(),
-        prv: pk
-            .prv
-            .as_ref()
-            .map(|p| Base64UrlUnpadded::decode_vec(p).expect("prv b64"))
-            .unwrap_or_default(),
-        pubb: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
 
 /// A principal over three genesis keys of three algorithms, so its PG has
 /// one labelled spelling per hash algorithm, and its genesis push body.
@@ -44,16 +24,14 @@ async fn multi_alg_principal(
     Vec<cyphr::PrincipalGenesis>,
 ) {
     let keys = [
-        kp(pool, "golden"),
-        kp(pool, "diana_es384"),
-        kp(pool, "eve_ed25519"),
+        Kp::of(pool, "golden"),
+        Kp::of(pool, "diana_es384"),
+        Kp::of(pool, "eve_ed25519"),
     ];
-    let key_of =
-        |k: &Kp| cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key");
-    let mut p = cyphr::Principal::implicit(key_of(&keys[0]))
+    let mut p = cyphr::Principal::implicit(keys[0].key())
         .await
         .expect("genesis");
-    let others: Vec<cyphr::Key> = keys[1..].iter().map(key_of).collect();
+    let others: Vec<cyphr::Key> = keys[1..].iter().map(Kp::key).collect();
     let signer =
         cyphr::signer::SoftwareSigner::new(&keys[0].alg, &keys[0].prv, &keys[0].pubb, &keys[0].tmb);
     let blobs: Vec<Vec<u8>> = p
@@ -157,7 +135,7 @@ async fn push_action(
 
 /// Push the spelling sequence; return each status.
 async fn run(quota: u64, sequence: &[usize]) -> (Vec<StatusCode>, u64) {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (genesis, _id, spellings) = multi_alg_principal(&pool).await;
     let server = server_at_genesis(quota, genesis).await;
     let mut statuses = Vec::new();
@@ -166,14 +144,6 @@ async fn run(quota: u64, sequence: &[usize]) -> (Vec<StatusCode>, u64) {
     }
     let total = held(&server, &spellings).await;
     (statuses, total)
-}
-
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime")
-        .block_on(f)
 }
 
 fn cfg() -> ProptestConfig {

@@ -23,7 +23,7 @@ use cyphr_server::{AppState, build_router};
 
 mod common;
 
-use common::{get_json, key_commit_by, load_pool, post_json};
+use common::{get_json, key_commit_by, post_json};
 
 const T: i64 = 1_700_500_000;
 
@@ -195,7 +195,7 @@ async fn line(
 }
 
 async fn follower(id: &cyphr::PrincipalGenesis, entries: &[&WireBundle]) -> Record {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let entries: Vec<PatchEntry> = entries
         .iter()
@@ -227,7 +227,7 @@ struct World {
 
 /// A server holding the genesis and `peer_line`'s commits.
 async fn world(peer_line: &[&str]) -> (World, Vec<WireBundle>) {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut shared = cyphr::Principal::implicit(g.key().expect("golden"))
         .await
@@ -573,7 +573,7 @@ async fn a_forked_peer_cannot_hide_behind_a_fabricated_proof() {
 /// with a proof as from any other principal.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unkept_principal_is_replayed_once_for_its_proofs() {
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let g = pool.get("golden").expect("golden");
     let mut shared = cyphr::Principal::implicit(g.key().expect("golden"))
         .await

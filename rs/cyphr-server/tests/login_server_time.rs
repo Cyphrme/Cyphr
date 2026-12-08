@@ -10,7 +10,7 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{envelope_payload, load_pool, post_json, push_body};
+use common::{envelope_payload, post_json, push_body};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
@@ -125,7 +125,7 @@ async fn log_in(
 #[tokio::test]
 async fn login_dated_before_the_key_existed_is_judged_at_server_time() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pg = principal_with_two_keys(&state, &pool).await;
 
     let (status, json) = log_in(&state, &pool, "key_a", &pg, T_GENESIS - 1).await;
@@ -141,7 +141,7 @@ async fn login_dated_before_the_key_existed_is_judged_at_server_time() {
 #[tokio::test]
 async fn active_key_logs_in_with_a_current_now() {
     let state = login_state();
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let pg = principal_with_two_keys(&state, &pool).await;
 
     let (status, json) = log_in(&state, &pool, "key_a", &pg, T_GENESIS + 1).await;

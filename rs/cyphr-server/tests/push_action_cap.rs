@@ -64,7 +64,7 @@ async fn server(limits: &str) -> (common::multi::Instance, cyphr::PrincipalGenes
     let (loaded, tmp) = load(limits);
     assert!(loaded.is_ok(), "the config loads: {:?}", loaded.err());
     let server = common::multi::Instance::from_config(loaded.expect("loaded"), tmp).await;
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let id = common::golden_principal_id(&pool).await;
     let (status, reply) = server
         .post(
@@ -130,7 +130,7 @@ async fn assert_refused_too_large(
 /// or the refusal comes after storing.
 #[tokio::test]
 async fn the_default_cap_is_64_kib_exactly() {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (server, id) = server("").await;
     let before = stored(&server, &id).await;
     let (status, reply) = push_action(&server, &id, action_of_size(&pool, DEFAULT_CAP)).await;
@@ -158,7 +158,7 @@ async fn the_default_cap_is_64_kib_exactly() {
 /// End-to-end: yes. Turns red if the key is unknown or has no effect.
 #[tokio::test]
 async fn max_action_bytes_sets_the_cap() {
-    let pool = common::load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let (server, id) = server("max_action_bytes = 1024").await;
     let before = stored(&server, &id).await;
     assert_refused_too_large(&server, &id, action_of_size(&pool, 2048), before).await;
