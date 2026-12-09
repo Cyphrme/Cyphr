@@ -32,7 +32,7 @@ async fn fjall_indexer_passes_the_shared_conformance_suite() {
 async fn alias_table_is_one_registered_kv_table() {
     let (indexer, _dir) = FjallIndexer::temp().expect("open temp indexer");
     let mut commit = conformance::make_commit("genesis-digest", 0, 1000);
-    commit.pg = vec![conformance::pid("pg-digest")];
+    commit.pg_variants = vec![conformance::pid("pg-digest")];
     commit.cozies[0].typ = "cyphr.me/cyphr/principal/create".to_string();
     indexer
         .index_commit(&commit, &DeriveToken::for_conformance_tests())
@@ -129,7 +129,7 @@ async fn digest_holder_writes_do_not_grow_with_the_holder_count() {
     let canonical_first = (0..HOLDERS)
         .map(|i| conformance::pid(&format!("p{i:04}")))
         .min_by_key(|id| id.to_string());
-    assert_eq!(first.principal_id, canonical_first);
+    assert_eq!(first.pg, canonical_first);
 
     let ks = indexer.keyspaces();
     let largest = ks
