@@ -664,8 +664,8 @@ async fn login_rejects_missing_audience() {
     let (status, json) = post_json(app, "/auth/login", body).await;
     assert_eq!(
         status,
-        StatusCode::UNAUTHORIZED,
-        "a login naming no audience must be rejected"
+        StatusCode::BAD_REQUEST,
+        "a login naming no audience is a malformed request, not a failed authentication: {json:?}"
     );
     let err = json["payload"]["error"]
         .as_str()
@@ -690,11 +690,38 @@ async fn login_rejects_missing_principal_claim() {
     let app = build_router(state);
 
     let body = login_body(&pool, "golden", AUDIENCE, None, None, now_secs());
-    let (status, _) = post_json(app, "/auth/login", body).await;
+    let (status, json) = post_json(app, "/auth/login", body).await;
     assert_eq!(
         status,
-        StatusCode::UNAUTHORIZED,
-        "a login without a claimed principal must reject"
+        StatusCode::BAD_REQUEST,
+        "a login without a claimed principal is a malformed request: {json:?}"
+    );
+    let err = json["payload"]["error"].as_str().unwrap_or_default();
+    assert!(
+        err.contains("missing required field"),
+        "the refusal must name the missing field: {json:?}"
+    );
+}
+
+/// A signed statement whose `typ` is no login request is a malformed login
+/// (400, `NotALogin`), not a failed authentication: the same class as a
+/// login naming no audience or no principal. The login-shaped but wrong
+/// audience stays a 401 (`AudienceMismatch`), pinned by
+/// `login_rejects_mismatched_audience`.
+#[tokio::test]
+async fn login_of_another_typ_is_a_malformed_request() {
+    let state = login_state();
+    let pool = test_fixtures::Pool::load_default();
+    let pid =
+        bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
+    let typ = format!("{AUDIENCE}/user/login/request/delete");
+    let body = login_body_typ(&pool, "golden", &typ, &pid, None, now_secs());
+    let (status, json) = post_json(build_router(state), "/auth/login", body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json:?}");
+    let err = json["payload"]["error"].as_str().unwrap_or_default();
+    assert!(
+        err.contains("not a login request"),
+        "the refusal must say the typ is no login: {json:?}"
     );
 }
 
