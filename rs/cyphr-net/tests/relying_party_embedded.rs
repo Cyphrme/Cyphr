@@ -12,7 +12,7 @@ mod gossip;
 use std::time::Duration;
 
 use common::*;
-use cyphr_net::login::{self, LoginRequest, SoftwareIssuer};
+use cyphr_net::login::{self, LoginRequest};
 use cyphr_net::{Anchor, Refusal, RelyingParty, RpConfig};
 use embedded::*;
 use gossip::MemPins;
@@ -24,10 +24,11 @@ fn config() -> RpConfig {
     let site = coz::Alg::Ed25519.generate_keypair();
     RpConfig {
         audience: AUDIENCE.to_owned(),
-        issuer: std::sync::Arc::new(SoftwareIssuer::new(
+        issuer: std::sync::Arc::new(cyphr::signer::SoftwareSigner::new(
             site.alg.name(),
             &site.prv_bytes,
             &site.pub_bytes,
+            &site.thumbprint,
         )),
         pull_age_bound: Duration::from_secs(30),
         refresh_interval: Duration::from_secs(10),

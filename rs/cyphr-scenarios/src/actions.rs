@@ -719,10 +719,11 @@ impl Harness {
                 // The relying party's own key, which a site would supply.
                 issuer: {
                     let site = coz::Alg::Ed25519.generate_keypair();
-                    std::sync::Arc::new(cyphr_net::login::SoftwareIssuer::new(
+                    std::sync::Arc::new(cyphr::signer::SoftwareSigner::new(
                         site.alg.name(),
                         &site.prv_bytes,
                         &site.pub_bytes,
+                        &site.thumbprint,
                     ))
                 },
                 pull_age_bound: Duration::from_secs(30),

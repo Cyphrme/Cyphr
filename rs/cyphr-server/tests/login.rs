@@ -544,8 +544,12 @@ async fn login_refuses_a_challenge_another_issuer_signed() {
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let other = coz::Alg::Ed25519.generate_keypair();
-    let other =
-        cyphr_net::login::SoftwareIssuer::new(other.alg.name(), &other.prv_bytes, &other.pub_bytes);
+    let other = cyphr::signer::SoftwareSigner::new(
+        other.alg.name(),
+        &other.prv_bytes,
+        &other.pub_bytes,
+        &other.thumbprint,
+    );
     let foreign = serde_json::to_value(
         cyphr_net::login::issue_challenge(&other, AUDIENCE, now_secs()).expect("issues"),
     )

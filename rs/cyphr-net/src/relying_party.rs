@@ -1227,11 +1227,15 @@ mod tests {
             Anchor::GenesisCommit("SHA-256:genesis".to_owned()),
             RpConfig {
                 audience: "rp.example".to_owned(),
-                issuer: std::sync::Arc::new(crate::login::SoftwareIssuer::new(
-                    "Ed25519",
-                    &[0x22; 32],
-                    &[0u8; 32],
-                )),
+                issuer: {
+                    let site = coz::Alg::Ed25519.generate_keypair();
+                    std::sync::Arc::new(cyphr::signer::SoftwareSigner::new(
+                        site.alg.name(),
+                        &site.prv_bytes,
+                        &site.pub_bytes,
+                        &site.thumbprint,
+                    ))
+                },
                 pull_age_bound: Duration::from_secs(30),
                 refresh_interval: Duration::from_secs(10),
                 session_ttl: Duration::from_secs(900),

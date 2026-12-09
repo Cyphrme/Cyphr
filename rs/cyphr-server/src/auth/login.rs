@@ -356,7 +356,7 @@ pub async fn challenge(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Envelope<ChallengeResponse>>, AppError> {
     let (identity, audience) = login_capability(&state)?;
-    let challenge = login::issue_challenge(identity, audience, server_now())
+    let challenge = login::issue_challenge(identity.signer(), audience, server_now())
         .map_err(|e| AppError::internal(e.to_string()))?;
     Ok(Json(Envelope::unsigned(ChallengeResponse { challenge })))
 }
@@ -466,9 +466,14 @@ pub async fn login(
             // Verified first, spent last: a login that fails any earlier gate
             // never burns the challenge, and a spent one is durable before the
             // token is issued.
-            let (nonce, _) =
-                login::challenge_to_spend(identity, parsed.audience(), nonce, challenge, now)
-                    .map_err(LoginError::from)?;
+            let (nonce, _) = login::challenge_to_spend(
+                identity.signer(),
+                parsed.audience(),
+                nonce,
+                challenge,
+                now,
+            )
+            .map_err(LoginError::from)?;
             if !state
                 .engine
                 .spend_challenge(&nonce)

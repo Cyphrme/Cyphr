@@ -414,6 +414,10 @@ fn challenge_nonce(challenge: &CozJson) -> Result<String, VerifyError> {
 
 /// A key a service signs challenges with, supplied by the integrating
 /// site. The library holds no key of its own.
+///
+/// Synchronous and object-safe, so a config can hold an `Arc<dyn Issuer>`.
+/// The core [`Signer`] returns `impl Future` and is not object-safe, which
+/// is why this is a second trait; [`SoftwareSigner`] implements both.
 pub trait Issuer: Send + Sync + std::fmt::Debug {
     /// Coz algorithm name of the key.
     fn alg(&self) -> &str;
@@ -428,55 +432,19 @@ pub trait Issuer: Send + Sync + std::fmt::Debug {
     fn sign(&self, cad: &coz::Cad) -> Result<Vec<u8>, IssuerError>;
 }
 
-/// An [`Issuer`] over raw key bytes the caller supplies. The private bytes
-/// are wiped when it drops.
-pub struct SoftwareIssuer {
-    alg: String,
-    pub_key: Vec<u8>,
-    /// `None` for a key with no thumbprint, which cannot sign a challenge.
-    signer: Option<SoftwareSigner>,
-}
-
-impl SoftwareIssuer {
-    /// Wrap key material the caller holds. Validity is checked when a
-    /// challenge is signed.
-    #[must_use]
-    pub fn new(alg: &str, prv: &[u8], pub_key: &[u8]) -> Self {
-        let signer = coz::compute_thumbprint_for_alg(alg, pub_key)
-            .map(|tmb| SoftwareSigner::new(alg, prv, pub_key, &tmb));
-        Self {
-            alg: alg.to_owned(),
-            pub_key: pub_key.to_vec(),
-            signer,
-        }
-    }
-}
-
-impl std::fmt::Debug for SoftwareIssuer {
-    /// Redacts the private key.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SoftwareIssuer")
-            .field("alg", &self.alg)
-            .field("prv", &"<redacted>")
-            .finish()
-    }
-}
-
-impl Issuer for SoftwareIssuer {
+/// The software signer is an issuer: signing is synchronous, so
+/// [`SoftwareSigner::sign_now`] is exact.
+impl Issuer for SoftwareSigner {
     fn alg(&self) -> &str {
-        &self.alg
+        Signer::alg(self)
     }
 
     fn pub_key(&self) -> &[u8] {
-        &self.pub_key
+        Signer::pub_key(self)
     }
 
     fn sign(&self, cad: &coz::Cad) -> Result<Vec<u8>, IssuerError> {
-        self.signer
-            .as_ref()
-            .ok_or_else(|| IssuerError(format!("{} key has no thumbprint", self.alg)))?
-            .sign_now(cad)
-            .map_err(|e| IssuerError(e.to_string()))
+        self.sign_now(cad).map_err(|e| IssuerError(e.to_string()))
     }
 }
 
@@ -783,10 +751,10 @@ mod tests {
 
     use super::*;
 
-    /// A `SoftwareIssuer` over a fresh key.
-    fn issuer() -> SoftwareIssuer {
+    /// A `SoftwareSigner` over a fresh key.
+    fn issuer() -> SoftwareSigner {
         let kp = coz::Alg::Ed25519.generate_keypair();
-        SoftwareIssuer::new(kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes)
+        SoftwareSigner::new(kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes, &kp.thumbprint)
     }
 
     proptest! {
