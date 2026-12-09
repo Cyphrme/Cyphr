@@ -674,8 +674,8 @@ fn pinned(status: StatusCode, body: &serde_json::Value) -> String {
     }
     let mut body = body.clone();
     zero(&mut body);
-    // An error answer reads the clock too.
-    if body["payload"]["error"].is_string() {
+    // An error answer reads the clock too, as does the Error `/tip`.
+    if body["payload"]["error"].is_string() || body["payload"]["state"] == "error" {
         body["payload"]["now"] = 0.into();
     }
     format!("{} {body}", status.as_u16())
