@@ -660,7 +660,7 @@ pub async fn proof(
     };
     let certificate = log.prove(size, &claim).await.map_err(|e| match &e {
         cyphr::proof::ProveError::Question(_) => AppError::unprocessable(e.to_string()),
-        _ => AppError::internal(e.to_string()),
+        cyphr::proof::ProveError::Unavailable(_) => AppError::internal(e.to_string()),
     })?;
     let mut payload = serde_json::json!({
         "certificate": serde_json::to_value(&certificate)
