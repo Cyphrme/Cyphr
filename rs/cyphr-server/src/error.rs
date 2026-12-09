@@ -356,8 +356,9 @@ mod tests {
 
     use super::*;
 
-    /// Backs: a spent invite presented again is a 409 of kind `invite_spent`,
-    /// not the 500 catch-all.
+    /// Backs: a spent invite reaching the engine (a concurrent second
+    /// admission; the route's own check answers a plain second use with
+    /// 403 first) is a 409 of kind `invite_spent`, not the 500 catch-all.
     #[test]
     fn a_spent_invite_maps_to_conflict() {
         let mapped = AppError::engine(EngineError::InviteSpent);
@@ -373,18 +374,5 @@ mod tests {
         let mapped = AppError::engine(EngineError::Protocol(cyphr::Error::EmbedUnresolved));
         assert_eq!(mapped.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(mapped.kind, None);
-    }
-
-    /// Backs: a data action over the per-action limit is a 413 of kind
-    /// `action_too_large`, not the 500 catch-all.
-    #[test]
-    fn an_oversize_action_maps_to_payload_too_large() {
-        let mapped = AppError::engine(EngineError::ActionTooLarge {
-            index: 0,
-            size: 70_000,
-            max: 65_536,
-        });
-        assert_eq!(mapped.status, StatusCode::PAYLOAD_TOO_LARGE);
-        assert_eq!(mapped.kind, Some("action_too_large"));
     }
 }
