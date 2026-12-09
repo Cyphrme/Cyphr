@@ -52,7 +52,7 @@ fn junk(by: &Kp, count: usize) -> Vec<Value> {
 
 const JUNK: usize = 256;
 
-/// Claim (R-P1): a proof is identified by `(root, signer)`. A rival-only
+/// A proof is identified by `(root, signer)`. A rival-only
 /// signer's proof on the abandoned root is silent (Rule F), and arrives
 /// first; the genesis key's proof on the same root arrives second and
 /// speaks, so the abandoned branch is the principal's and the standing
@@ -103,7 +103,7 @@ async fn a_rival_only_proof_does_not_mask_the_genesis_proof_on_one_root() {
     );
 }
 
-/// Claim (R-P1, store): the same two proofs, served silent-first, are both
+/// The same two proofs, served silent-first, are both
 /// kept by the store, so a relying party rebuilt over it and served no
 /// proofs still reads the speaking one: `k2` is `LostBranch`.
 ///
@@ -177,7 +177,7 @@ async fn both_signers_proofs_on_one_root_survive_a_restart() {
     );
 }
 
-/// Claim (R-P3): parseable junk is never counted. A peer answers with
+/// Parseable junk is never counted. A peer answers with
 /// `JUNK` proofs on a root no commit holds and then the deciding genesis
 /// proof, so the deciding one is the 257th in one answer; it is judged and
 /// decides: `k2` is `LostBranch`.
@@ -213,7 +213,7 @@ async fn junk_in_one_answer_does_not_cut_the_deciding_proof() {
     );
 }
 
-/// Claim (R-P3): parseable junk is never kept. One refresh brings `JUNK`
+/// Parseable junk is never kept. One refresh brings `JUNK`
 /// proofs on a root no commit holds; the next brings the deciding genesis
 /// proof, which is judged and decides: `k2` is `LostBranch`.
 ///
@@ -253,7 +253,7 @@ async fn junk_in_earlier_refreshes_does_not_crowd_out_the_deciding_proof() {
     );
 }
 
-/// Claim (R-P2, R-P3): a proof whose signature fails on a kept branch root
+/// A proof whose signature fails on a kept branch root
 /// whose line is at hand is junk: it can never verify, so it changes
 /// nothing and does not refuse. The owner resolves the fork by extending
 /// the standing branch; two later clean refreshes leave `k2` signing in,
