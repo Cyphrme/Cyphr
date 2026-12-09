@@ -37,7 +37,7 @@ pub mod index;
 /// the commit's key-introducing cozies name by thumbprint.
 pub use cyphr::replay::KeyEntry;
 pub use export::{ExportError, export_commits};
-pub use import::{Genesis, LoadError, load_principal_from_commits};
+pub use import::{CozPosition, Genesis, LoadError, load_principal_from_commits};
 pub use index::PublicKeyInfo;
 
 /// A stored bundle line: one finalized commit, or the data actions
