@@ -172,26 +172,10 @@ pub fn extract_genesis_from_commits(
 
 /// A commit `keys` entry as a [`Key`].
 fn entry_key(entry: &cyphr_storage::KeyEntry) -> crate::Result<Key> {
-    use cyphr::replay::WireError;
-    entry.to_key().map_err(|e| match e {
-        WireError::Key(refusal) => refusal.into(),
-        other @ (WireError::NotJson
-        | WireError::MissingPay
-        | WireError::BadSig
-        | WireError::Protocol(_)
-        | WireError::Header(_)
-        | WireError::KeyFields
-        | WireError::Misplaced
-        | WireError::EmptyTransaction
-        | WireError::Shape(_)
-        | WireError::EmptyBundle
-        | WireError::Rider
-        | WireError::StrayKeys
-        | WireError::MissingKey
-        | WireError::CzdMismatch
-        | WireError::CadMismatch
-        | WireError::StrayKey { .. }
-        | WireError::DuplicateKeyEntry { .. }) => {
+    use cyphr::replay::Refusal;
+    entry.to_key().map_err(|e| match e.refusal() {
+        Refusal::Protocol(refusal) => refusal.into(),
+        Refusal::Malformed(other) => {
             Error::InvalidArgument(format!("key {}: {other}", entry.tmb))
         },
     })
