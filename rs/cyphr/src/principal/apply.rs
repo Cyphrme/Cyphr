@@ -803,7 +803,11 @@ impl PrincipalState {
         let tmb_b64 = tmb.to_b64();
         let core = self.core_mut();
 
-        // Check if key exists
+        // SPEC 19.1 KEY_REVOKED: a key this chain already revoked answers
+        // so, not as unknown (a revoked key has left the key set).
+        if core.auth.ever_revoked.contains(&tmb_b64) {
+            return Err(Error::KeyRevoked);
+        }
         if !core.auth.keys.contains_key(&tmb_b64) {
             return Err(Error::UnknownKey);
         }
