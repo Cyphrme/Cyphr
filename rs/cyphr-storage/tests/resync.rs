@@ -57,7 +57,13 @@ impl Rig {
     }
 
     async fn heads(&self, e: &Engine) -> Vec<String> {
-        e.assess(&self.id).await.expect("assess").heads.iter().map(ToString::to_string).collect::<Vec<_>>()
+        e.assess(&self.id)
+            .await
+            .expect("assess")
+            .heads
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
     }
 
     async fn tip_id(&self, e: &Engine) -> String {

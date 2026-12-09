@@ -311,7 +311,10 @@ async fn a_rival_only_key_extending_and_signing_a_pop_selects_nothing() {
         .expect("rebuild from blobs");
     let b = restarted.assess(&s.rig.id).await.expect("assess");
     assert_eq!(
-        (b.consensus, b.heads.iter().map(ToString::to_string).collect::<Vec<_>>()),
+        (
+            b.consensus,
+            b.heads.iter().map(ToString::to_string).collect::<Vec<_>>()
+        ),
         (Consensus::Active, vec![s.honest_tip()]),
         "a rebuild reads what the live engine read"
     );

@@ -409,9 +409,16 @@ fn ids_order_by_their_canonical_string_and_the_fork_point_serializes_unchanged()
         ],
         &[],
     );
-    assert_eq!(a.heads.iter().map(ToString::to_string).collect::<Vec<_>>(), [low.clone(), high.clone()]);
     assert_eq!(
-        a.forks[0].commits.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        a.heads.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [low.clone(), high.clone()]
+    );
+    assert_eq!(
+        a.forks[0]
+            .commits
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
         [low, high]
     );
     assert_eq!(
