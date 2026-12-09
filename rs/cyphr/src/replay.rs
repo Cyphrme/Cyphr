@@ -184,7 +184,7 @@ pub struct StoredCoz {
     pay: Value,
     pay_json: Vec<u8>,
     sig: Vec<u8>,
-    alg: String,
+    alg: coz::Alg,
     hash_alg: HashAlg,
     czd: Czd,
     header: CozHeader,
@@ -213,12 +213,15 @@ impl StoredCoz {
             .ok_or(WireError::Protocol(Error::MalformedPayload))?
             .to_string();
         let hash_alg = hash_alg_from_str(&alg).map_err(WireError::Protocol)?;
+        // The same table `hash_alg_from_str` read: a name outside it is
+        // already refused above.
+        let alg = coz::Alg::from_str(&alg).ok_or(WireError::Protocol(Error::UnknownAlg))?;
         // Every algorithm in the table has a coz digest; a `None` here is a
         // table row coz cannot compute, named rather than defaulted.
         let pay_json = coz::canonical(pay_json, None)
             .map_err(|_| WireError::Header(Error::MalformedPayload))?;
-        let czd = compute_czd(&pay_json, &sig, &alg)
-            .ok_or_else(|| WireError::Protocol(Error::UnsupportedAlgorithm(alg.clone())))?;
+        let czd = compute_czd(&pay_json, &sig, alg.name())
+            .ok_or_else(|| WireError::Protocol(Error::UnsupportedAlgorithm(alg.name().to_owned())))?;
         Ok(Self {
             pay,
             pay_json,
@@ -272,8 +275,9 @@ impl StoredCoz {
         // A stated `cad` is the pay's digest or the coz is refused, as a
         // stated `czd` is: both are recomputable, so neither is kept.
         if let Some(stated) = members.cad {
-            let cad = compute_cad(pay.get().as_bytes(), &coz.alg)
-                .ok_or_else(|| WireError::Protocol(Error::UnsupportedAlgorithm(coz.alg.clone())))?;
+            let cad = compute_cad(pay.get().as_bytes(), coz.alg.name()).ok_or_else(|| {
+                WireError::Protocol(Error::UnsupportedAlgorithm(coz.alg.name().to_owned()))
+            })?;
             if stated.as_str() != Some(cad.to_b64().as_str()) {
                 return Err(WireError::CadMismatch);
             }
@@ -313,10 +317,16 @@ impl StoredCoz {
         &self.sig
     }
 
+    /// The pay's `alg`, by name.
+    #[must_use]
+    pub fn alg(&self) -> &'static str {
+        self.alg.name()
+    }
+
     /// The pay's `alg`.
     #[must_use]
-    pub fn alg(&self) -> &str {
-        &self.alg
+    pub fn signing_alg(&self) -> coz::Alg {
+        self.alg
     }
 
     /// The hash algorithm of the pay's `alg`: the algorithm [`Self::czd`]
