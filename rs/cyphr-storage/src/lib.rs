@@ -32,6 +32,8 @@ pub mod engine;
 mod export;
 mod import;
 pub mod index;
+#[cfg(feature = "verifier")]
+pub mod verifier;
 
 /// Key material for a commit (SPEC 4.6.2 `keys`, 5.2): the public keys
 /// the commit's key-introducing cozies name by thumbprint.

@@ -802,35 +802,42 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// Hold `principal_id`'s stored action-only bundles on `principal`, and
     /// return the ones that do not replay onto it (logged; their blobs stay
     /// stored, I1).
-    pub(super) async fn replay_held_actions<T: cyphr::eml::Storage>(
-        &self,
-        principal_id: &PrincipalGenesis,
-        principal: &mut cyphr::Principal<T>,
-        source: &PinSource<'_>,
-    ) -> Result<ActionHistory, EngineError> {
-        let mut refused = ActionHistory::new();
-        for held in self.action_history(principal_id).await? {
-            if let Err(why) = self.apply_pins(principal, source, &held.embedded).await {
-                tracing::warn!(
-                    principal = %principal_id,
-                    manifest = %held.manifest,
-                    error = %why,
-                    "an embedded principal a stored action bundle was judged through does not replay; left out of DT"
-                );
-                refused.push(held);
-                continue;
+    ///
+    /// Type-erased, as [`Self::follow_held`] is: it adds no async layer to
+    /// the auto-trait proof of `replay_stored`.
+    pub(super) fn replay_held_actions<'a, T: cyphr::eml::Storage + Send>(
+        &'a self,
+        principal_id: &'a PrincipalGenesis,
+        principal: &'a mut cyphr::Principal<T>,
+        source: &'a PinSource<'a>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ActionHistory, EngineError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let mut refused = ActionHistory::new();
+            for held in self.action_history(principal_id).await? {
+                if let Err(why) = self.apply_pins(principal, source, &held.embedded).await {
+                    tracing::warn!(
+                        principal = %principal_id,
+                        manifest = %held.manifest,
+                        error = %why,
+                        "an embedded principal a stored action bundle was judged through does not replay; left out of DT"
+                    );
+                    refused.push(held);
+                    continue;
+                }
+                if let Err(why) = cyphr::replay::replay_held(principal, &held.bundle).await {
+                    tracing::warn!(
+                        principal = %principal_id,
+                        manifest = %held.manifest,
+                        error = %why,
+                        "a stored action bundle does not replay; left out of DT"
+                    );
+                    refused.push(held);
+                }
             }
-            if let Err(why) = cyphr::replay::replay_held(principal, &held.bundle).await {
-                tracing::warn!(
-                    principal = %principal_id,
-                    manifest = %held.manifest,
-                    error = %why,
-                    "a stored action bundle does not replay; left out of DT"
-                );
-                refused.push(held);
-            }
-        }
-        Ok(refused)
+            Ok(refused)
+        })
     }
 
     /// Stop holding the action bundles that do not replay onto the chain

@@ -134,6 +134,11 @@ pub(crate) struct StagedBuild<'p, T: cyphr::eml::Storage> {
     pub(super) embedded: Vec<EmbeddedPin>,
 }
 
+/// What one admission resolves to, type-erased ([`StorageEngine::admit`]).
+type AdmitFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(IngestResult, bool), EngineError>> + Send + 'a>,
+>;
+
 /// A peer's resync proofs for one principal and the chain they were served
 /// beside: what [`StorageEngine::ingest_pulled`] offers the fork rule
 /// (SPEC 15.8 item 2).
@@ -1141,17 +1146,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal: &mut cyphr::Principal<S>,
         stored_any: &mut bool,
     ) -> Result<(IngestResult, bool), EngineError> {
-        // Boxed: the auto-trait proof that a push is `Send` runs through
-        // both admissions and otherwise exceeds the compiler's recursion
-        // limit for a caller with a concrete storage type.
-        match w.bundle {
+        // Type-erased: the auto-trait proof that a push is `Send` runs
+        // through both admissions and otherwise exceeds the compiler's
+        // recursion limit for a caller with a concrete storage type, so each
+        // is proved once, here.
+        let admitted: AdmitFuture<'_> = match w.bundle {
             BundleRef::Commit(commit) => {
-                Box::pin(self.admit_commit(w, commit, principal, stored_any)).await
+                Box::pin(self.admit_commit(w, commit, principal, stored_any))
             },
             BundleRef::Actions(actions) => {
-                Box::pin(self.admit_actions(w, actions, principal, stored_any)).await
+                Box::pin(self.admit_actions(w, actions, principal, stored_any))
             },
-        }
+        };
+        admitted.await
     }
 
     /// Admit a commit: the gates it must pass, then its blobs, manifest, log

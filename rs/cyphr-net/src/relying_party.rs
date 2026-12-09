@@ -32,7 +32,8 @@ use rand::RngCore;
 
 use crate::connector::{ChannelBinding, Connector};
 use crate::gossip::{
-    Anchor, PeerStanding, PinnedPeer, PullReport, Record, RecordTip, VerifierStore, pull,
+    Anchor, ChallengeStore, PeerStanding, PinnedPeer, PullReport, Record, RecordTip, VerifierStore,
+    pull,
 };
 use crate::login::{self, Issuer, LoginRequest, SignError, VerifyError};
 
@@ -258,7 +259,7 @@ struct Held {
 /// A relying party for one principal, over the store that keeps what must
 /// outlive its process: the fork evidence it proved, and the login
 /// challenges it spent.
-pub struct RelyingParty<S: VerifierStore> {
+pub struct RelyingParty<S: VerifierStore + ChallengeStore> {
     pins: S,
     record: Record,
     config: RpConfig,
@@ -307,7 +308,7 @@ pub struct RelyingParty<S: VerifierStore> {
     sessions: BTreeMap<String, Held>,
 }
 
-impl<S: VerifierStore> RelyingParty<S> {
+impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
     /// A relying party for the principal `principal_id` (its PG) pinned at
     /// `anchor`, keeping its state in `pins`. It holds no view until
     /// [`refresh`](Self::refresh) succeeds.
@@ -1210,7 +1211,9 @@ mod tests {
         async fn note_fork_overflow(&self, _: &PrincipalGenesis) -> Result<(), PinError> {
             no_store()
         }
+    }
 
+    impl ChallengeStore for NoStore {
         async fn spend_challenge(&self, _: &str, _: i64) -> Result<bool, PinError> {
             no_store()
         }

@@ -798,6 +798,7 @@ dependencies = [
  "cyphr",
  "cyphr-blob-fjall",
  "cyphr-index-fjall",
+ "cyphr-net",
  "cyphr-storage",
  "fjall",
  "fs4",

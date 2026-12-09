@@ -189,6 +189,22 @@ pub struct VerifiedPatch {
     pub binding: Option<ChannelBinding>,
 }
 
+impl VerifiedPatch {
+    /// The entries before the branch the peer marks canonical: the chain
+    /// every branch shares. [`verify_patch_body`] builds `entries` as exactly these
+    /// followed by the canonical branch's, so the canonical branch is never
+    /// longer than `entries`; a patch of this crate's making cannot make
+    /// the subtraction wrap.
+    #[must_use]
+    pub fn common(&self) -> &[PatchEntry] {
+        let canonical = self
+            .fork
+            .as_ref()
+            .map_or(0, |fork| fork.canonical().entries.len());
+        &self.entries[..self.entries.len() - canonical]
+    }
+}
+
 /// Why a patch response was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PatchFailure {

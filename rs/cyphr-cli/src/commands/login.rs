@@ -12,7 +12,7 @@ use cyphr_net::login::{self, LoginRequest};
 use serde_json::json;
 
 use super::common::{block_on, current_timestamp, labelled_tmb, parse_or_create_store};
-use super::verifier::CliStore;
+use cyphr_storage::verifier::EngineStore;
 use crate::keystore::KeyBackend;
 use crate::net::Peer;
 use crate::{Cli, Error, OutputFormat};
@@ -49,7 +49,7 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
         .peer
         .map(|url| -> crate::Result<_> {
             let peer = Peer::new(url, cli.peer_timeout_secs, cli.allow_cleartext)?;
-            let pins = CliStore::new(Arc::new(parse_or_create_store(cli)?));
+            let pins = EngineStore::new(Arc::new(parse_or_create_store(cli)?));
             let pinned = block_on(peer.pin(&pins))??;
             Ok((peer, pins, pinned))
         })

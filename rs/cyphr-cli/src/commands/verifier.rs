@@ -21,14 +21,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use coz::Thumbprint;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::system_clock;
-use cyphr::replay::{ActionBundle, BundleRef, CommitBundle, CommitWire, WireBundle};
-use cyphr::resync::VerifiedResync;
+use cyphr::replay::{BundleRef, CommitBundle, CommitWire, WireBundle};
 use cyphr::revoke::Cutoff;
 use cyphr::{Key, PrincipalGenesis, Tip, TipSource};
-use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
+use cyphr_net::gossip::{PinError, VerifierStore};
 use cyphr_net::{
     Anchor, BundleError, DEFAULT_MAX_LOCATED, ExchangeBundle, GossipTips, HttpConnector,
     HttpOptions, PatchFailure, PeerAddr, PeerFailure, PeerStanding, PinnedPeer, PullReport, Record,
@@ -36,12 +34,12 @@ use cyphr_net::{
     pull_with,
 };
 use cyphr_storage::Genesis;
-use cyphr_storage::blob::BlobStore;
 use cyphr_storage::engine::{
-    Advance, Assessment, Consensus, EngineError, ForkView, HeldPosition, PulledOffer, Recovery,
-    ResyncOffer, Review, StorageEngine,
+    Assessment, Consensus, EngineError, ForkView, Recovery, ResyncOffer, Review,
 };
-use cyphr_storage::index::{Indexer, IndexerWrite};
+use cyphr_storage::verifier::{
+    EngineStore, GenesisSource, PullPolicy, Pulled, UnreadableOpener, apply_pull,
+};
 use serde_json::{Value, json};
 
 use super::common::{
@@ -54,135 +52,8 @@ use crate::net::PeerError;
 use crate::state::{PeerSeen, PrincipalState, RecoveryChoice, VerifierState, path_for};
 use crate::{Cli, Error, Exit, OutputFormat};
 
-/// The CLI's verifier state: the engine beside the state file, behind the
-/// network library's [`VerifierStore`]. The logic is the engine's (pins and
-/// positions are records its index names, as deaths and resync proofs are);
-/// this converts types and errors and nothing else.
-pub struct CliStore<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorage> {
-    engine: Arc<StorageEngine<B, I, S>>,
-}
-
-impl<B, I, S: cyphr::eml::Storage> CliStore<B, I, S> {
-    /// The store over `engine`.
-    #[must_use]
-    pub fn new(engine: Arc<StorageEngine<B, I, S>>) -> Self {
-        Self { engine }
-    }
-}
-
-fn fault(err: EngineError) -> PinError {
-    PinError::Store(err.to_string())
-}
-
-fn pinned_of(held: HeldPosition) -> Pinned {
-    Pinned::new(held.pg, held.height, held.tip, held.latest_now)
-}
-
-fn held_of_pinned(pinned: &Pinned) -> HeldPosition {
-    HeldPosition {
-        pg: pinned.pg.clone(),
-        height: pinned.height,
-        tip: pinned.tip.clone(),
-        latest_now: pinned.latest_now,
-    }
-}
-
-impl<B, I, S> VerifierStore for CliStore<B, I, S>
-where
-    B: BlobStore + 'static,
-    I: Indexer + IndexerWrite + 'static,
-    S: cyphr::eml::Storage + 'static,
-    StorageEngine<B, I, S>: Send + Sync,
-{
-    async fn pinned(&self, url: &str) -> Result<Option<Pinned>, PinError> {
-        Ok(self.engine.pinned(url).await.map_err(fault)?.map(pinned_of))
-    }
-
-    async fn position(&self, pg: &PrincipalGenesis) -> Result<Option<Pinned>, PinError> {
-        Ok(self
-            .engine
-            .position(pg)
-            .await
-            .map_err(fault)?
-            .map(pinned_of))
-    }
-
-    async fn advance(
-        &self,
-        url: &str,
-        from: Option<&Pinned>,
-        to: &Pinned,
-        evidence: &[u8],
-    ) -> Result<(), PinError> {
-        let from = from.map(held_of_pinned);
-        match self
-            .engine
-            .advance_position(url, from.as_ref(), &held_of_pinned(to), evidence)
-            .await
-            .map_err(fault)?
-        {
-            Advance::Applied => Ok(()),
-            Advance::Moved => Err(PinError::Moved {
-                url: url.to_owned(),
-            }),
-        }
-    }
-
-    async fn forget(&self, url: &str) -> Result<(), PinError> {
-        self.engine.forget_pin(url).await.map_err(fault)
-    }
-
-    async fn cutoff(&self, tmb: &Thumbprint) -> Result<Option<Cutoff>, PinError> {
-        self.engine.cutoff_of(tmb).await.map_err(fault)
-    }
-
-    async fn note_death(
-        &self,
-        tmb: &Thumbprint,
-        cutoff: Cutoff,
-        envelope: &[u8],
-    ) -> Result<(), PinError> {
-        self.engine
-            .note_revoke(tmb, envelope, cutoff)
-            .await
-            .map_err(fault)
-    }
-
-    async fn accepted(
-        &self,
-        pg: &PrincipalGenesis,
-    ) -> Result<Vec<cyphr::fork::Asserted>, PinError> {
-        let held = self.engine.resyncs(pg).await.map_err(fault)?;
-        Ok(held.iter().map(VerifiedResync::asserted).collect())
-    }
-
-    async fn accept(&self, pg: &PrincipalGenesis, proof: &VerifiedResync) -> Result<(), PinError> {
-        self.engine.record_resync(pg, proof).await.map_err(fault)
-    }
-
-    async fn forks(&self, pg: &PrincipalGenesis) -> Result<Vec<Vec<u8>>, PinError> {
-        self.engine.fork_items(pg).await.map_err(fault)
-    }
-
-    async fn note_fork(&self, pg: &PrincipalGenesis, item: &[u8]) -> Result<(), PinError> {
-        self.engine.note_fork_item(pg, item).await.map_err(fault)
-    }
-
-    async fn fork_overflowed(&self, pg: &PrincipalGenesis) -> Result<bool, PinError> {
-        self.engine.fork_overflowed(pg).await.map_err(fault)
-    }
-
-    async fn note_fork_overflow(&self, pg: &PrincipalGenesis) -> Result<(), PinError> {
-        self.engine.note_fork_overflow(pg).await.map_err(fault)
-    }
-
-    async fn spend_challenge(&self, nonce: &str, _until: i64) -> Result<bool, PinError> {
-        self.engine.spend_challenge(nonce).await.map_err(fault)
-    }
-}
-
 /// The CLI's store over the engine it opens.
-type Store = CliStore<
+type Store = EngineStore<
     cyphr_blob_fjall::FjallBlobStore,
     cyphr_index_fjall::FjallIndexer,
     cyphr_blob_fjall::storage_fjall::FjallStorage,
@@ -353,7 +224,7 @@ impl<'a> Round<'a> {
     /// The verifier's state (pins, positions, noted revokes, accepted
     /// proofs) in the local store.
     fn verifier(&self) -> Store {
-        CliStore::new(Arc::clone(&self.store))
+        EngineStore::new(Arc::clone(&self.store))
     }
 
     /// The record the local store holds, replayed from the anchor, with the
@@ -424,17 +295,19 @@ impl<'a> Round<'a> {
         })
     }
 
-    /// Hand what the pull gathered to the store, which replays each bundle
-    /// again and admits it, retains it as a branch, or refuses it, as a
-    /// peer's store does ([`StorageEngine::ingest_pulled`]). A refusal is the
-    /// store's answer, not a failure of this round (a commit it holds, or one
-    /// refused in Error and kept as evidence); a storage fault is.
+    /// Hand what the pull gathered to the store ([`apply_pull`]): the
+    /// embedded principals it located first, then each bundle, which the
+    /// store replays again and admits, retains as a branch, or refuses, as
+    /// a peer's store does. A refusal is the store's answer, not a failure
+    /// of this round (a commit it holds, or one refused in Error and kept
+    /// as evidence); a storage fault is.
     async fn keep(
         &self,
         record: &Record,
         commits: &[BundleRef<'_>],
         branches: &[CommitBundle],
         resyncs: &[ResyncOffer<'_>],
+        embedded: &[Record],
     ) -> crate::Result<()> {
         let genesis = match (&self.anchor, record.bundles_since(0).first()) {
             (_, None) => None,
@@ -446,82 +319,30 @@ impl<'a> Round<'a> {
                     .and_then(|c| opener_of(c).map_err(|e| Error::InvalidArgument(e.to_owned())))?,
             )),
         };
-        self.offer(self.identity, genesis, commits, branches, resyncs)
-            .await
-    }
-
-    /// Hand the store the embedded principals the pull located and verified
-    /// (each held its committed PR, [`Anchor::HeldPr`]), before the
-    /// embedder: the store admits a commit signed by an embedded
-    /// principal's key only against the tip it holds of that principal.
-    async fn keep_embedded(&self, located: &[Record]) -> crate::Result<()> {
-        for record in located {
-            let commits: Vec<CommitBundle> = record
-                .bundles_since(0)
-                .iter()
-                .filter_map(|b| b.as_commit().cloned())
-                .collect();
-            let Some(first) = commits.first() else {
-                continue;
-            };
-            let opener = opener_of(first).map_err(|e| Error::InvalidArgument(e.to_owned()))?;
-            let answers = self
-                .store
-                .store_located(record.principal_id(), opener, &commits)
-                .await;
-            store_fault(answers)?;
+        let applied = apply_pull(
+            &self.store,
+            self.identity,
+            &Pulled {
+                revokes: &[],
+                located: embedded,
+                since: commits,
+                branches,
+                resyncs,
+            },
+            &PullPolicy {
+                genesis: GenesisSource::Anchored(genesis.as_ref()),
+                receipt: Cutoff(current_timestamp()),
+                unreadable_opener: UnreadableOpener::Refuse,
+            },
+        )
+        .await
+        .map_err(|e| Error::InvalidArgument(e.to_string()))?;
+        // A proof or commit the store refuses, a peer's bad one included,
+        // changes nothing; only a store fault ends the round.
+        match applied.into_store_fault() {
+            Some(fault) => Err(fault.into()),
+            None => Ok(()),
         }
-        Ok(())
-    }
-
-    async fn offer(
-        &self,
-        identity: &PrincipalGenesis,
-        genesis: Option<Genesis>,
-        commits: &[BundleRef<'_>],
-        branches: &[CommitBundle],
-        resyncs: &[ResyncOffer<'_>],
-    ) -> crate::Result<()> {
-        let held = genesis.is_some();
-        let chain: Vec<CommitBundle> = commits
-            .iter()
-            .filter_map(|b| b.as_commit().cloned())
-            .collect();
-        let data: Vec<ActionBundle> = commits
-            .iter()
-            .filter_map(|b| b.as_actions().cloned())
-            .collect();
-        let answers = self
-            .store
-            .ingest_pulled(
-                identity,
-                &PulledOffer {
-                    genesis: genesis.as_ref(),
-                    commits: if held { &chain } else { &[] },
-                    actions: if held { &data } else { &[] },
-                    branches: if held { branches } else { &[] },
-                    resyncs,
-                },
-            )
-            .await;
-        store_fault(answers)
-    }
-}
-
-/// The store fault among the answers, if any: a proof or commit the store
-/// refuses, a peer's bad one included, changes nothing; only a store fault
-/// ends the round.
-fn store_fault(answers: cyphr_storage::engine::PulledAnswers) -> crate::Result<()> {
-    let faults = answers
-        .commits
-        .into_iter()
-        .chain(answers.actions)
-        .chain(answers.branches)
-        .filter_map(|a| a.result.err())
-        .chain(answers.resyncs.into_iter().filter_map(Result::err));
-    match faults.into_iter().find(EngineError::is_store_fault) {
-        Some(fault) => Err(fault.into()),
-        None => Ok(()),
     }
 }
 
@@ -870,8 +691,9 @@ async fn settle(
         .iter()
         .map(|(pops, chain)| ResyncOffer { pops, chain })
         .collect();
-    round.keep_embedded(&embedded).await?;
-    round.keep(&pulled, &commits, &branches, &resyncs).await?;
+    round
+        .keep(&pulled, &commits, &branches, &resyncs, &embedded)
+        .await?;
 
     let answered: Vec<&str> = report
         .peers
@@ -1208,7 +1030,7 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
     options.allow_cleartext = cli.allow_cleartext;
     let embed = EmbedLimits::of(&inputs.embed);
     let store = Arc::new(parse_or_create_store(cli)?.with_embed_budget(embed.visits));
-    let verifier = CliStore::new(Arc::clone(&store));
+    let verifier = EngineStore::new(Arc::clone(&store));
     // Each URL is pinned first, as the principal it answers `/server` as:
     // a peer that cannot be pinned (keyless, unreachable, an identity that
     // changed, a chain that went back) is a failed peer of this round, and
@@ -1386,7 +1208,7 @@ pub fn audit(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Exit> {
 pub fn unpin(cli: &Cli, peer: &str) -> crate::Result<()> {
     // Pins are kept under the URL as `verify` trims it.
     let url = peer.trim_end_matches('/');
-    let verifier = CliStore::new(Arc::new(parse_store(cli)?));
+    let verifier = EngineStore::new(Arc::new(parse_store(cli)?));
     block_on(verifier.forget(url))??;
     let out = json!({"peer": url, "unpinned": true});
     emit(cli, &out, || outln!("Unpinned {url}"))

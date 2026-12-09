@@ -117,11 +117,6 @@ impl Pinned {
 /// - `fork_overflowed(pg)` is whether `note_fork_overflow` was ever called for the principal: the
 ///   caller could not keep every commit it was shown, so a fork may stand that it cannot see.
 ///
-/// - `spend_challenge(nonce, until)` spends a login challenge once: `true` when this call spent it,
-///   `false` when it was already spent, durably and atomically (of any set of concurrent calls with
-///   one nonce, one gets `true`). `until` is the challenge's own expiry: the record must outlive
-///   it, and the store may drop it after.
-///
 /// Every one of these is a fault ([`PinError::Store`]) when the store cannot be read or written,
 /// never an empty answer.
 pub trait VerifierStore {
@@ -208,6 +203,19 @@ pub trait VerifierStore {
         pg: &PrincipalGenesis,
     ) -> impl Future<Output = Result<(), PinError>> + Send;
 
+}
+
+/// Where a relying party keeps the login challenges it spent, apart from
+/// the verifier state a pull keeps ([`VerifierStore`]): a pull never spends
+/// a challenge, and a store that only verifies need not keep one.
+///
+/// `spend_challenge(nonce, until)` spends a login challenge once: `true`
+/// when this call spent it, `false` when it was already spent, durably and
+/// atomically (of any set of concurrent calls with one nonce, one gets
+/// `true`). `until` is the challenge's own expiry: the record must outlive
+/// it, and the store may drop it after. A store that cannot say is a fault
+/// ([`PinError::Store`]), never `false`.
+pub trait ChallengeStore {
     /// Spend the login challenge with `nonce` (expiring at `until`) once:
     /// `true` when this call spent it, `false` when it was already spent.
     fn spend_challenge(

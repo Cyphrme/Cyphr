@@ -26,7 +26,7 @@ use std::time::Duration;
 use common::{Chain, Kp};
 use cyphr::PrincipalGenesis;
 use cyphr::revoke::Cutoff;
-use cyphr_net::gossip::{PeerAddr, PinError, Pinned, VerifierStore, pin};
+use cyphr_net::gossip::{ChallengeStore, PeerAddr, PinError, Pinned, VerifierStore, pin};
 use gossip::{Host, MemPins, fixed_clock};
 use tokio::sync::{Barrier, Notify};
 
@@ -161,7 +161,9 @@ impl VerifierStore for Gate {
     async fn note_fork_overflow(&self, pg: &PrincipalGenesis) -> Result<(), PinError> {
         self.inner.note_fork_overflow(pg).await
     }
+}
 
+impl ChallengeStore for Gate {
     async fn spend_challenge(&self, nonce: &str, until: i64) -> Result<bool, PinError> {
         self.inner.spend_challenge(nonce, until).await
     }

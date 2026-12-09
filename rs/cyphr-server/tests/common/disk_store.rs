@@ -18,7 +18,7 @@ use cyphr::PrincipalGenesis;
 use cyphr::revoke::Cutoff;
 use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
-use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
+use cyphr_net::gossip::{ChallengeStore, PinError, Pinned, VerifierStore};
 use cyphr_storage::blob::BlobStore;
 use cyphr_storage::engine::StorageEngine;
 
@@ -31,7 +31,7 @@ pub type Eng = StorageEngine<FaultBlobs<FjallBlobStore>, Faulty<FjallIndexer>>;
 
 /// A crate's adapter: the `VerifierStore` its production code builds over
 /// the engine, and nothing else.
-pub trait Adapter: VerifierStore + Send + Sync + Sized {
+pub trait Adapter: VerifierStore + ChallengeStore + Send + Sync + Sized {
     fn over(engine: Arc<Eng>) -> Self;
 }
 
@@ -207,7 +207,9 @@ impl<A: Adapter> VerifierStore for Held<A> {
     async fn note_fork_overflow(&self, pg: &PrincipalGenesis) -> Result<(), PinError> {
         self.adapter.note_fork_overflow(pg).await
     }
+}
 
+impl<A: Adapter> ChallengeStore for Held<A> {
     async fn spend_challenge(&self, nonce: &str, until: i64) -> Result<bool, PinError> {
         self.adapter.spend_challenge(nonce, until).await
     }

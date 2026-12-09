@@ -29,7 +29,7 @@ pub use extension::{
 };
 pub use gossip::{
     Anchor, Asserted, Attested, BUNDLE_PEER, BranchLine, ChainSource, DEFAULT_PATCH_CAP,
-    ForkFinding, Peer, PeerAddr, PeerHeads, PeerOutcome, PeerStanding, PinError, Pinned,
+    ChallengeStore, ForkFinding, Peer, PeerAddr, PeerHeads, PeerOutcome, PeerStanding, PinError, Pinned,
     PinnedPeer, PullReport, Record, RecordTip, RevokedKey, VerifierStore, branch_bundles,
     branch_lines, fetch_resyncs, fetch_revoked, import_bundle, opener_of, peer_heads, peer_patch,
     pin, pull, pull_with, verified_revokes,
