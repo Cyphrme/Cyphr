@@ -1612,17 +1612,11 @@ pub fn bundle_signers(
 }
 
 /// Whether a signer of `bundle`'s cozies was authorized through an
-/// embedded principal rather than by one of the principal's own keys: some
-/// coz's `tmb` is no direct key (`is_direct`), is introduced by no earlier coz of
-/// the bundle, yet an embedded principal `state` follows has held it
-/// ([`PrincipalState::embedded_key_ever_held`]).
-///
-/// `is_direct` answers for the state the commit was judged against, its
-/// pre-state: a key the principal adds directly in a later commit, or on
-/// another branch, is no direct key there. Every holder asks through this
-/// one function, each supplying the pre-state's keys from what it has, so
-/// the fork rule reads such a commit alike everywhere; which member signed
-/// is not read.
+/// embedded principal rather than by one of the principal's own keys: the
+/// fork rule's [`Via::Embedded`](crate::fork::Via::Embedded), for a holder
+/// that has the bundle and no [`Authorship`](crate::fork::Authorship) of
+/// it. `is_direct` answers for the state the commit was judged against, its
+/// pre-state.
 #[must_use]
 pub fn via_embedded(
     state: &PrincipalState,
@@ -1630,45 +1624,11 @@ pub fn via_embedded(
     is_direct: impl Fn(&coz::Thumbprint) -> bool,
 ) -> bool {
     let bundle = bundle.kind();
-    let cozies: Vec<_> = bundle
+    let cozies = bundle
         .cozies()
         .into_iter()
-        .map(|c| (&c.header.tmb, bundle.introduced_key(c).map(Key::tmb)))
-        .collect();
-    via_embedded_in(state, &cozies, is_direct)
-}
-
-/// [`via_embedded`] for a commit the principal holds, read from its
-/// verified cozies rather than from a bundle: what a holder with no bundle
-/// (a resumed record) asks.
-#[must_use]
-pub(crate) fn commit_via_embedded(
-    state: &PrincipalState,
-    commit: &crate::commit::Commit,
-    is_direct: impl Fn(&coz::Thumbprint) -> bool,
-) -> bool {
-    let cozies: Vec<_> = commit
-        .iter_all_cozies()
-        .map(|c| (c.signer(), c.new_key().map(Key::tmb)))
-        .collect();
-    via_embedded_in(state, &cozies, is_direct)
-}
-
-/// The one rule of [`via_embedded`] over each coz's signer and the key it
-/// introduces, in signed order.
-fn via_embedded_in(
-    state: &PrincipalState,
-    cozies: &[(&coz::Thumbprint, Option<&coz::Thumbprint>)],
-    is_direct: impl Fn(&coz::Thumbprint) -> bool,
-) -> bool {
-    cozies.iter().enumerate().any(|(i, (tmb, _))| {
-        // A key an earlier coz introduces is the bundle's own by the time it
-        // signs; one introduced only after it signs was authorized through
-        // the embedded principal, so it counts.
-        !is_direct(tmb)
-            && !cozies[..i].iter().any(|(_, k)| *k == Some(*tmb))
-            && state.embedded_key_ever_held(tmb).is_some()
-    })
+        .map(|c| (&c.header.tmb, bundle.introduced_key(c).map(Key::tmb)));
+    crate::fork::Via::of(state, cozies, is_direct) == crate::fork::Via::Embedded
 }
 
 /// What one replayed bundle was: the digests of its cozies in bundle

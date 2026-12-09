@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use coz::Thumbprint;
 
+use crate::key::Key;
 use crate::state::TaggedDigest;
 
 /// A principal's consensus state (SPEC 15.5), as far as forks decide it.
@@ -222,6 +223,37 @@ pub enum Via {
     Embedded,
 }
 
+impl Via {
+    /// How the signers of a commit were authorized, from each coz's signer
+    /// and the key it introduces, in signed order: [`Via::Embedded`] when
+    /// some coz's signer is no direct key (`is_direct`), is introduced by no
+    /// earlier coz of the commit, yet an embedded principal `state` follows
+    /// has held it ([`PrincipalState::embedded_key_ever_held`]). Which
+    /// member signed is not read.
+    ///
+    /// `is_direct` answers for the state the commit was judged against, its
+    /// pre-state: a key the principal adds directly in a later commit, or on
+    /// another branch, is no direct key there. Every holder asks through
+    /// here, each supplying the pre-state's keys from what it has, so the
+    /// fork rule reads such a commit alike everywhere.
+    pub(crate) fn of<'a>(
+        state: &crate::PrincipalState,
+        cozies: impl IntoIterator<Item = (&'a Thumbprint, Option<&'a Thumbprint>)>,
+        is_direct: impl Fn(&Thumbprint) -> bool,
+    ) -> Self {
+        let cozies: Vec<_> = cozies.into_iter().collect();
+        let embedded = cozies.iter().enumerate().any(|(i, (tmb, _))| {
+            // A key an earlier coz introduces is the commit's own by the
+            // time it signs; one introduced only after it signs was
+            // authorized through the embedded principal, so it counts.
+            !is_direct(tmb)
+                && !cozies[..i].iter().any(|(_, k)| *k == Some(*tmb))
+                && state.embedded_key_ever_held(tmb).is_some()
+        });
+        if embedded { Self::Embedded } else { Self::Direct }
+    }
+}
+
 /// Who signed a commit and how: what the fork rule reads of a commit's
 /// cozies. Built from the commit itself ([`Self::of_bundle`],
 /// [`Self::of_commit`]); [`Self::from_parts`] reads what a holder stored of
@@ -257,7 +289,7 @@ impl Authorship {
     /// The authorship of the commit `bundle` forms, judged against
     /// `pre_state`, the state the commit was verified against. `direct`
     /// answers whether a key is one of the principal's own in that state
-    /// ([`crate::replay::via_embedded`] is the one rule of `via`).
+    /// ([`Via::of`] is the one rule of `via`).
     ///
     /// # Errors
     ///
@@ -269,11 +301,10 @@ impl Authorship {
     ) -> Result<Self, ForkInputError> {
         let signers = bundle.cozies().map(|c| c.header().tmb.clone()).collect();
         let introduced = bundle.introduced_keys().map(|k| k.tmb().clone()).collect();
-        let via = if crate::replay::via_embedded(pre_state, bundle, direct) {
-            Via::Embedded
-        } else {
-            Via::Direct
-        };
+        let cozies = bundle
+            .cozies()
+            .map(|c| (&c.header().tmb, bundle.introduced_key(c).map(Key::tmb)));
+        let via = Via::of(pre_state, cozies, direct);
         Self::from_parts(signers, introduced, via)
     }
 
@@ -300,11 +331,10 @@ impl Authorship {
             .map(|k| k.tmb().clone())
             .collect();
         let direct = |tmb: &Thumbprint| key_before(pre_state, position, tmb);
-        let via = if crate::replay::commit_via_embedded(pre_state, commit, direct) {
-            Via::Embedded
-        } else {
-            Via::Direct
-        };
+        let cozies = commit
+            .iter_all_cozies()
+            .map(|c| (c.signer(), c.new_key().map(Key::tmb)));
+        let via = Via::of(pre_state, cozies, direct);
         Self::from_parts(signers, introduced, via)
     }
 
