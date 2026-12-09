@@ -99,7 +99,21 @@ impl EntryDefect {
             WireError::Shape(shape) => Self::Shape(*shape),
             WireError::EmptyBundle => Self::EmptyBlobs,
             WireError::Rider => Self::Rider,
-            _ => Self::BadBlobEncoding,
+            WireError::NotJson
+            | WireError::MissingPay
+            | WireError::BadSig
+            | WireError::Protocol(_)
+            | WireError::Header(_)
+            | WireError::KeyFields
+            | WireError::Key(_)
+            | WireError::Misplaced
+            | WireError::EmptyTransaction
+            | WireError::StrayKeys
+            | WireError::MissingKey
+            | WireError::CzdMismatch
+            | WireError::CadMismatch
+            | WireError::StrayKey { .. }
+            | WireError::DuplicateKeyEntry { .. } => Self::BadBlobEncoding,
         }
     }
 }

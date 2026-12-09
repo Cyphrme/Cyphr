@@ -39,8 +39,11 @@ use crate::state::{HashAlg, PrincipalRoot, TaggedDigest, hash_alg_from_str};
 use crate::transaction_root::TransactionRoot;
 
 /// Why a wire blob or bundle is not a stored one.
+///
+/// Not `non_exhaustive`: every edge that maps a wire defect to its own
+/// error names each variant, so a new defect is a compile error there and
+/// never a silent fall-through to a generic answer.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum WireError {
     /// The blob is not a JSON object.
     #[error("blob is not JSON")]

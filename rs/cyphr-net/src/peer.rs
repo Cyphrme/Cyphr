@@ -728,7 +728,11 @@ pub(crate) fn decode_entry(bundle: &WireBundle) -> Result<Bundle, EntryRefusal> 
         WireError::Rider => EntryRefusal::Malformed("a commit carries data actions"),
         WireError::EmptyBundle => EntryRefusal::Malformed("the bundle holds no coz"),
         WireError::StrayKeys => EntryRefusal::Malformed("an action-only bundle carries keys"),
-        _ => EntryRefusal::Malformed("malformed coz"),
+        WireError::MissingKey
+        | WireError::CzdMismatch
+        | WireError::CadMismatch
+        | WireError::StrayKey { .. }
+        | WireError::DuplicateKeyEntry { .. } => EntryRefusal::Malformed("malformed coz"),
     })
 }
 

@@ -253,7 +253,20 @@ fn wire_error(e: cyphr::replay::WireError, commit: usize, coz: Option<usize>) ->
         WireError::Key(p) | WireError::Protocol(p) => LoadError::Protocol(p),
         WireError::Shape(shape) => LoadError::Protocol(shape.into()),
         WireError::EmptyBundle => LoadError::Protocol(cyphr::Error::EmptyCommit),
-        other => LoadError::MalformedBlob {
+        other @ (WireError::NotJson
+        | WireError::MissingPay
+        | WireError::BadSig
+        | WireError::Header(_)
+        | WireError::KeyFields
+        | WireError::Misplaced
+        | WireError::EmptyTransaction
+        | WireError::Rider
+        | WireError::StrayKeys
+        | WireError::MissingKey
+        | WireError::CzdMismatch
+        | WireError::CadMismatch
+        | WireError::StrayKey { .. }
+        | WireError::DuplicateKeyEntry { .. }) => LoadError::MalformedBlob {
             commit,
             coz,
             message: other.to_string(),

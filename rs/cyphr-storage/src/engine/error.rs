@@ -180,7 +180,21 @@ impl From<cyphr::replay::BundleWireError> for EngineError {
         match e.error {
             WireError::Key(p) | WireError::Protocol(p) => Self::Protocol(p),
             WireError::Shape(shape) => Self::Protocol(shape.into()),
-            other => match e.coz {
+            other @ (WireError::NotJson
+            | WireError::MissingPay
+            | WireError::BadSig
+            | WireError::Header(_)
+            | WireError::KeyFields
+            | WireError::Misplaced
+            | WireError::EmptyTransaction
+            | WireError::EmptyBundle
+            | WireError::Rider
+            | WireError::StrayKeys
+            | WireError::MissingKey
+            | WireError::CzdMismatch
+            | WireError::CadMismatch
+            | WireError::StrayKey { .. }
+            | WireError::DuplicateKeyEntry { .. }) => match e.coz {
                 Some(i) => Self::MalformedBlob(format!("blob {i}: {other}")),
                 None => Self::MalformedBlob(format!("keys: {other}")),
             },

@@ -342,7 +342,22 @@ fn commit_blobs(commit: &Value, which: &'static str) -> Result<CommitWire, Evide
                 EvidenceFailure::CommitRefused { which, source }
             },
             WireError::Rider => EvidenceFailure::Malformed("commit carries data actions"),
-            _ => EvidenceFailure::Malformed("commit is not a bundle of coz objects"),
+            WireError::NotJson
+            | WireError::MissingPay
+            | WireError::BadSig
+            | WireError::KeyFields
+            | WireError::Key(_)
+            | WireError::Misplaced
+            | WireError::EmptyTransaction
+            | WireError::EmptyBundle
+            | WireError::StrayKeys
+            | WireError::MissingKey
+            | WireError::CzdMismatch
+            | WireError::CadMismatch
+            | WireError::StrayKey { .. }
+            | WireError::DuplicateKeyEntry { .. } => {
+                EvidenceFailure::Malformed("commit is not a bundle of coz objects")
+            },
         }
     })
 }
