@@ -220,8 +220,9 @@ impl StoredCoz {
         // table row coz cannot compute, named rather than defaulted.
         let pay_json = coz::canonical(pay_json, None)
             .map_err(|_| WireError::Header(Error::MalformedPayload))?;
-        let czd = compute_czd(&pay_json, &sig, alg.name())
-            .ok_or_else(|| WireError::Protocol(Error::UnsupportedAlgorithm(alg.name().to_owned())))?;
+        let czd = compute_czd(&pay_json, &sig, alg.name()).ok_or_else(|| {
+            WireError::Protocol(Error::UnsupportedAlgorithm(alg.name().to_owned()))
+        })?;
         Ok(Self {
             pay,
             pay_json,

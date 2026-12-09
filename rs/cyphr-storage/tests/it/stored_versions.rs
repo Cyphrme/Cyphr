@@ -345,7 +345,8 @@ async fn an_indexable_commit_keeps_its_stored_bytes() {
             blob_hash: hash,
             czd: digest(7),
             typ: "cyphr.me/cyphr/key/create".into(),
-            tmb: serde_json::from_str("\"dGh1bWJwcmludGRHaHRZbkJ5YVc1MFpHaHQ\"").expect("base64url"),
+            tmb: serde_json::from_str("\"dGh1bWJwcmludGRHaHRZbkJ5YVc1MFpHaHQ\"")
+                .expect("base64url"),
             alg: coz::Alg::Ed25519,
             now: 1,
             payload: None,

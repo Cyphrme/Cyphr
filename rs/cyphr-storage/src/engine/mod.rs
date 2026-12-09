@@ -117,7 +117,7 @@ fn commit_signer(commit: &IndexableCommit) -> Result<coz::Thumbprint, EngineErro
         .map(|c| (c.typ.as_str(), c.tmb.to_b64()))
         .collect();
     let tmb = cyphr::replay::commit_signer(signers.iter().map(|(typ, tmb)| (*typ, tmb.as_str())))
-    .ok_or_else(|| {
+        .ok_or_else(|| {
         EngineError::MalformedBlob(format!(
             "commit {} has no closing commit/create coz",
             commit

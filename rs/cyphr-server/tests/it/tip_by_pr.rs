@@ -96,9 +96,5 @@ async fn tip_locates_a_principal_by_a_root_it_held() {
         "neither"
     );
     let both = format!("pg={}&pr={}", enc(&id.to_string()), enc(&first_pr));
-    assert_eq!(
-        refused(both).await,
-        (StatusCode::BAD_REQUEST, text),
-        "both"
-    );
+    assert_eq!(refused(both).await, (StatusCode::BAD_REQUEST, text), "both");
 }

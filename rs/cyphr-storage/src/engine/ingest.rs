@@ -2063,15 +2063,17 @@ pub(super) fn action_index_entries(
         .action_cozies()
         .iter()
         .zip(blobs)
-        .map(|(coz, blob)| Ok(IndexableCoz {
-            blob_hash: *blob,
-            czd: native_czd(coz)?,
-            typ: coz.header().typ.clone(),
-            tmb: coz.header().tmb.clone(),
-            alg: coz.signing_alg(),
-            now: coz.header().now,
-            payload: None,
-        }))
+        .map(|(coz, blob)| {
+            Ok(IndexableCoz {
+                blob_hash: *blob,
+                czd: native_czd(coz)?,
+                typ: coz.header().typ.clone(),
+                tmb: coz.header().tmb.clone(),
+                alg: coz.signing_alg(),
+                now: coz.header().now,
+                payload: None,
+            })
+        })
         .collect::<Result<_, EngineError>>()?;
     Ok(crate::index::action_entries(principal_id, &cozies))
 }

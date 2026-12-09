@@ -130,6 +130,10 @@ async fn a_proof_naming_any_hash_variant_of_a_retained_rival_is_resolved() {
                 .map_err(|err| format!("{spelling}: {err}")),
         );
     }
-    assert_eq!(got[0], Ok((true, true)), "premise: the first spelling selects the rival");
+    assert_eq!(
+        got[0],
+        Ok((true, true)),
+        "premise: the first spelling selects the rival"
+    );
     assert_eq!(got[1], got[0], "{got:?}");
 }
