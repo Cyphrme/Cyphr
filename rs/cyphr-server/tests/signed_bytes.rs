@@ -32,6 +32,7 @@ enum Route {
     Revoke,
     Resync,
     Token,
+    Login,
 }
 
 /// How the signed pay is spelled on the wire.
@@ -41,6 +42,9 @@ enum Form {
     Spaced,
     /// A member written twice, validly signed over those bytes.
     Repeated,
+    /// Compact, with every non-ASCII character written as a `\u` escape,
+    /// validly signed over those bytes: serde would print it back raw.
+    Escaped,
     /// Revoke only: compact it is under `RVK_MAX_SIZE`, spaced it is over.
     OversizeSpaced,
 }
@@ -102,6 +106,10 @@ fn spell(members: &[(&str, serde_json::Value)], form: Form, repeat: &str) -> (St
     let value = serde_json::Value::Object(obj);
     let compact = serde_json::to_string(&value).expect("pay");
     match form {
+        Form::Escaped => {
+            let escaped = compact.replace('\u{e9}', "\\u00e9");
+            (escaped.clone(), escaped)
+        },
         Form::Spaced | Form::OversizeSpaced => {
             (serde_json::to_string_pretty(&value).expect("pay"), compact)
         },
@@ -168,6 +176,22 @@ async fn drive(route: Route, form: Form) -> (StatusCode, serde_json::Value) {
                 sig_of(&golden, &signed)
             );
             post(&state, "/resync", body).await
+        },
+        Route::Login => {
+            let members = [
+                ("alg", golden.alg.clone().into()),
+                ("now", wall_clock().into()),
+                ("pad", "\u{e9}".into()),
+                ("pg", pg.to_string().into()),
+                ("tmb", tmb.into()),
+                (
+                    "typ",
+                    format!("{AUDIENCE}/user/login/request/create").into(),
+                ),
+            ];
+            let (pay, signed) = spell(&members, form, "now");
+            let body = format!(r#"{{"pay":{pay},"sig":"{}"}}"#, sig_of(&golden, &signed));
+            post(&state, "/auth/login", body).await
         },
         Route::Token => {
             let identity = state.identity().expect("keyed server");
@@ -297,4 +321,88 @@ async fn signed_pay_is_verified_over_the_received_bytes() {
         ));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Claim: the login route verifies the received pay bytes, as the three
+/// routes above do: a pay written with a `\u` escape, validly signed over
+/// those bytes, logs in; a pay repeating a member is refused as malformed
+/// (400), not de-duplicated to the last. The spaced pay is the control (the
+/// signature is over coz's canonical hash, so whitespace never mattered).
+/// Turns red while the login is checked over `serde_json::to_vec` of the
+/// parsed pay.
+#[tokio::test]
+async fn login_pay_is_verified_over_the_received_bytes() {
+    let rows = [
+        (Form::Spaced, StatusCode::OK),
+        (Form::Escaped, StatusCode::OK),
+        (Form::Repeated, StatusCode::BAD_REQUEST),
+    ];
+    let mut failures = Vec::new();
+    for (form, want) in rows {
+        let (status, body) = drive(Route::Login, form).await;
+        if status != want {
+            let error = common::envelope_payload(&body)["error"].clone();
+            failures.push(format!("Login/{form:?}: want {want}, got {status} {error}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Claim: a peer's signed statement in a `/patch` answer is verified over
+/// the bytes received, as the routes above verify theirs: the served
+/// statement re-signed with one ASCII character of its `pg` written as a
+/// `\u` escape verifies under the server's key, and so does the same
+/// statement written plainly (the control). serde would print the escaped
+/// character back plain, which no longer matches what the signer signed.
+/// Turns red while the statement is verified over `serde_json::to_vec` of
+/// the parsed pay.
+#[tokio::test]
+async fn a_patch_statement_is_verified_over_the_received_bytes() {
+    let (state, identity, dir) = common::attestor_server().await;
+    let golden = Kp::pool("golden");
+    let mut principal = cyphr::Principal::implicit(golden.key())
+        .await
+        .expect("genesis");
+    let blobs = test_fixtures::bundle::genesis_bundle(&mut principal, &golden, &[], T)
+        .await
+        .expect("genesis commit");
+    let pg = test_fixtures::bundle::genesis_id(&blobs).expect("PG");
+    let (status, resp) = common::post_json(
+        build_router(state.clone()),
+        "/push",
+        common::push_body(&pg, &blobs),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{resp:?}");
+    let key = cyphr_net::PeerKey {
+        alg: identity.alg(),
+        pub_key: identity.pub_key().to_vec(),
+    };
+    let (alg, prv) = common::server_key(dir.path());
+    let (_, served) =
+        common::get_json(build_router(state.clone()), &format!("/patch?pg={pg}")).await;
+    let pay = serde_json::to_string(&served["statement"]["coz"]["pay"]).expect("pay");
+    let plain_pg = format!(r#""pg":"{pg}""#);
+    assert!(
+        pay.contains(&plain_pg),
+        "the statement names its principal: {pay}"
+    );
+
+    let respelled = |pay: &str| {
+        let (sig, _) = test_fixtures::sign_unchecked(&alg, &prv, pay.as_bytes())
+            .expect("the server key signs");
+        let mut body = served.clone();
+        body["statement"]["coz"]["pay"] = "@pay@".into();
+        body["statement"]["coz"]["sig"] = b64(&sig).into();
+        serde_json::to_string(&body)
+            .expect("body")
+            .replace(r#""@pay@""#, pay)
+    };
+    let escaped = pay.replacen(&plain_pg, &plain_pg.replacen('S', "\\u0053", 1), 1);
+    assert_ne!(escaped, pay, "the escape must change the spelling");
+    for (what, spelling) in [("plain", &pay), ("escaped", &escaped)] {
+        let verified =
+            cyphr_net::verify_patch_body(respelled(spelling).as_bytes(), &pg, Some(&key));
+        assert!(verified.is_ok(), "{what} statement: {:?}", verified.err());
+    }
 }
