@@ -495,7 +495,7 @@ impl ParsedCoz {
                 id: Self::extract_as(pay)?,
             }),
             Tag::CommitCreate => Ok(CozKind::CommitCreate {
-                arrow: Self::extract_arrow(pay)?.ok_or(Error::MalformedPayload)?,
+                arrow: Self::extract_arrow(pay)?,
             }),
             Tag::PrincipalDelete => Ok(CozKind::PrincipalDelete {
                 id: Self::extract_pr(pay)?,
@@ -625,29 +625,24 @@ impl ParsedCoz {
         Ok(MergeClaim { from, to_pr })
     }
 
-    // Extract optional `arrow` field.
+    /// Extract the `arrow` field of a `commit/create`.
     ///
     /// Per SPEC §4.4, the last coz in a commit contains `"arrow":<Digest>`
-    /// in `alg:digest` format. Returns `Ok(None)` if the field is absent.
-    fn extract_arrow(pay: &Pay) -> Result<Option<crate::multihash::MultihashDigest>> {
+    /// in `alg:digest` format. Absent or not a digest string is
+    /// `MalformedPayload`.
+    fn extract_arrow(pay: &Pay) -> Result<crate::multihash::MultihashDigest> {
         use crate::multihash::MultihashDigest;
         use crate::state::TaggedDigest;
 
-        let Some(arrow_value) = pay.extra.get("arrow") else {
-            return Ok(None);
-        };
-
-        if arrow_value.is_boolean() {
-            return Ok(None);
-        }
-
-        let arrow_str = arrow_value.as_str().ok_or(Error::MalformedPayload)?;
+        let arrow_str = pay
+            .extra
+            .get("arrow")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(Error::MalformedPayload)?;
         let tagged: TaggedDigest = arrow_str.parse().map_err(|_| Error::MalformedPayload)?;
 
-        Ok(Some(
-            MultihashDigest::from_single(tagged.alg(), tagged.as_bytes().to_vec())
-                .map_err(|_| Error::MalformedPayload)?,
-        ))
+        MultihashDigest::from_single(tagged.alg(), tagged.as_bytes().to_vec())
+            .map_err(|_| Error::MalformedPayload)
     }
 }
 
