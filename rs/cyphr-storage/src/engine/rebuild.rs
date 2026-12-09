@@ -201,7 +201,7 @@ pub(super) fn walk_chains(
                 let named = successor.filter(|s| s.commit.sequence == sequence + 1);
                 let at_head = |m: &CommitManifest| {
                     head.as_ref()
-                        .is_some_and(|h| m.commit.commit_ids.first().to_string() == *h)
+                        .is_some_and(|h| m.commit.commit_ids.first() == h)
                 };
                 // Above the named head no position is on the chain.
                 let pick = if successor.is_none() && head.is_some() {

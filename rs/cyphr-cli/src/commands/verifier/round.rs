@@ -362,7 +362,7 @@ pub(super) struct HeldRevoke {
 /// resolved once it settled, and unresolved again should it stand once
 /// more.
 fn resolution_of(
-    commits: &[String; 2],
+    commits: &[cyphr::state::TaggedDigest; 2],
     assessed: &Assessment,
     principal: &crate::commands::common::CliPrincipal,
 ) -> crate::Result<Option<Resolution>> {
@@ -386,14 +386,14 @@ fn resolution_of(
         .get(side)
         .and_then(|tips| tips.first())
         .unwrap_or(side)
-        .clone();
+        .to_string();
     Ok(Some(Resolution {
-        kept,
+        kept: kept.to_string(),
         abandoned,
         by: contest
             .by
-            .as_deref()
-            .map(|tmb| labelled_held(principal, tmb))
+            .as_ref()
+            .map(|tmb| labelled_held(principal, &tmb.to_b64()))
             .transpose()?,
     }))
 }
@@ -408,12 +408,7 @@ pub(super) async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, 
     let record = round.record().await?;
     let mut forks = Vec::new();
     for contest in assessed.forks.iter().filter(|c| c.commits.len() >= 2) {
-        let Some(alg) = contest
-            .commits
-            .first()
-            .and_then(|c| c.parse::<cyphr::state::TaggedDigest>().ok())
-            .map(|d| d.alg())
-        else {
+        let Some(alg) = contest.commits.first().map(cyphr::state::TaggedDigest::alg) else {
             continue;
         };
         // Each retained rival at this position names the fork's other side:
@@ -423,7 +418,6 @@ pub(super) async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, 
                 .rival
                 .decoded()
                 .commit_id(alg)
-                .map(|id| id.to_string())
                 .filter(|id| contest.commits.contains(id))
             else {
                 continue;
@@ -439,18 +433,11 @@ pub(super) async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, 
                 Some(principal) => resolution_of(&commits, &assessed, principal)?,
                 None => None,
             };
-            let [Ok(first), Ok(second)] = commits.each_ref().map(|c| c.parse()) else {
-                continue;
-            };
-            let pre = match contest.pre.as_deref().map(str::parse).transpose() {
-                Ok(pre) => pre,
-                Err(_) => continue,
-            };
             forks.push(HeldFork {
                 height: usize::try_from(contest.sequence).unwrap_or(usize::MAX),
-                pre,
+                pre: contest.pre.clone(),
                 resolution,
-                commits: [first, second],
+                commits,
                 rival: found.rival.clone(),
                 first_seen: found.rival_seen,
             });

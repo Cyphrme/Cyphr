@@ -67,7 +67,7 @@ fn pops(pairs: &[(&str, &str)]) -> Vec<Asserted> {
 }
 
 fn verdict(a: &Assessment) -> (Consensus, Vec<String>) {
-    (a.consensus, a.heads.clone())
+    (a.consensus, a.heads.iter().map(ToString::to_string).collect::<Vec<_>>())
 }
 
 /// A key the rival introduced cannot extend it: the fork stays resolved

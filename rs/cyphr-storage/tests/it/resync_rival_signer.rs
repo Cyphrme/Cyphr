@@ -99,7 +99,12 @@ impl Scene {
 async fn standing(rig: &Rig, e: &Engine) -> (Vec<String>, Consensus, usize, usize) {
     let a = e.assess(&rig.id).await.expect("assess");
     let pops = e.resyncs(&rig.id).await.expect("resyncs").len();
-    (a.heads, a.consensus, pops, blob_count(e).await)
+    (
+        a.heads.iter().map(ToString::to_string).collect(),
+        a.consensus,
+        pops,
+        blob_count(e).await,
+    )
 }
 
 /// T1, pin. The PoP is signed by a key held only on a rival line the
@@ -206,7 +211,10 @@ async fn a_pop_in_an_unresolved_fork_still_resolves_it() {
     assert!(got.promoted, "{got:?}");
     let a = e.assess(&rig.id).await.expect("assess");
     assert_eq!(
-        (a.consensus, a.heads),
+        (
+            a.consensus,
+            a.heads.iter().map(ToString::to_string).collect::<Vec<_>>()
+        ),
         (Consensus::Active, vec![commit_id(&r[1])])
     );
 }
@@ -244,7 +252,7 @@ async fn run_order(o: Order) {
     }
     let a = e.assess(&s.rig.id).await.expect("assess");
     assert_eq!(
-        a.heads,
+        a.heads.iter().map(ToString::to_string).collect::<Vec<_>>(),
         vec![s.honest_tip()],
         "{o:?}: the honest tip stays the head"
     );
@@ -283,7 +291,10 @@ async fn a_rival_only_key_extending_and_signing_a_pop_selects_nothing() {
 
     let a = e.assess(&s.rig.id).await.expect("assess");
     assert_eq!(
-        (a.consensus, a.heads),
+        (
+            a.consensus,
+            a.heads.iter().map(ToString::to_string).collect::<Vec<_>>()
+        ),
         (Consensus::Active, vec![s.honest_tip()]),
         "eve's extension and PoP select nothing"
     );
@@ -300,7 +311,7 @@ async fn a_rival_only_key_extending_and_signing_a_pop_selects_nothing() {
         .expect("rebuild from blobs");
     let b = restarted.assess(&s.rig.id).await.expect("assess");
     assert_eq!(
-        (b.consensus, b.heads),
+        (b.consensus, b.heads.iter().map(ToString::to_string).collect::<Vec<_>>()),
         (Consensus::Active, vec![s.honest_tip()]),
         "a rebuild reads what the live engine read"
     );

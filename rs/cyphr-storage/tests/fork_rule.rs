@@ -180,7 +180,7 @@ async fn verdict(e: &Engine, id: &PrincipalGenesis) -> Result<String, ()> {
         Consensus::Error => Err(()),
         Consensus::Active => {
             assert_eq!(a.heads.len(), 1, "Active has one head: {:?}", a.heads);
-            Ok(a.heads[0].clone())
+            Ok(a.heads[0].to_string())
         },
     }
 }

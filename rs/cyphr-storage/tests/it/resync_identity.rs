@@ -57,7 +57,14 @@ async fn a_second_signers_proof_on_a_held_root_is_stored_and_selects_it() {
     );
     let assessed = e.assess(&rig.id).await.expect("assess");
     assert_eq!(
-        (assessed.consensus, assessed.heads),
+        (
+            assessed.consensus,
+            assessed
+                .heads
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        ),
         (Consensus::Active, vec![commit_id(tip)]),
         "the genesis key's proof selects the root"
     );

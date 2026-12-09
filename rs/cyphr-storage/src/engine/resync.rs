@@ -365,7 +365,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             },
         };
         let after = assessment(&with_line, &asserted);
-        let head = after.heads.first().cloned();
+        let head = after.heads.first().map(ToString::to_string);
         let promote = after.consensus == Consensus::Active && head.as_deref() != chain_tip;
         let force =
             promote || after.consensus != before.consensus || after.fork_point != before.fork_point;

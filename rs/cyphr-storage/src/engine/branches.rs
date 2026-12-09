@@ -108,15 +108,6 @@ pub(super) fn tip_of_row(row: &BranchRow) -> BranchTip {
     }
 }
 
-/// A digest spelled in an index commit, as the typed form a row holds. A
-/// spelling that is not a labelled digest is a commit the index should
-/// never have been given.
-pub(super) fn labelled(what: &str, text: &str) -> Result<TaggedDigest, EngineError> {
-    text.parse().map_err(|e| {
-        EngineError::MalformedBlob(format!("the {what} `{text}` is not a labelled digest: {e}"))
-    })
-}
-
 /// The branch row of the commit `commit`, recorded by `manifest` and first
 /// stored at `seen`.
 pub(super) fn row_of(
@@ -863,7 +854,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         after.push(held_of(&pair.ext, &pair.ext_embedded)?);
         let after = self.assessed(pg, &after).await?;
         Ok(after.consensus == Consensus::Active
-            && after.heads == [pair.ext.primary()?.commit_id.to_string()])
+            && after.heads == [pair.ext.primary()?.commit_id.clone()])
     }
 
     /// Write the pair: the root, then the extension, or the resolved fork
@@ -1092,7 +1083,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // an extended canonical branch are both out of compliance).
             // It passed the revoke gate on arrival ([`StorageEngine::refuse_dead`]).
             let before = self.held(pg).await?;
-            let next_id = next_commit.primary()?.commit_id.to_string();
+            let next_id = next_commit.primary()?.commit_id.clone();
             let mut after = before.clone();
             after.push(held_of(&next_commit, &embedded)?);
             let after = self.assessed(pg, &after).await?;
@@ -1644,7 +1635,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Some(fork_point) = assessed.fork_point else {
             return Ok(None);
         };
-        let by_id: HashMap<String, &Held> = held.iter().map(|h| (h.id().to_string(), h)).collect();
+        let by_id: HashMap<&TaggedDigest, &Held> = held.iter().map(|h| (h.id(), h)).collect();
         let retained = self.retained_rows(pg).await?;
         let mut heads = Vec::with_capacity(assessed.heads.len());
         for id in &assessed.heads {
@@ -1653,7 +1644,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let head = by_id
                 .get(id)
                 .ok_or_else(|| EngineError::NotFound(format!("head {id} of {pg} is not held")))?;
-            let head_id = labelled("head", id)?;
+            let head_id = id.clone();
             let held_since = match retained.iter().find(|r| r.id == head_id) {
                 Some(r) => r.seen,
                 None => {

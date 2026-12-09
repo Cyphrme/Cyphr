@@ -736,17 +736,16 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
         all.extend(self.branches.values().chain(extra).cloned());
         let asserted: Vec<cyphr::fork::Asserted> = self.asserted.iter().cloned().collect();
         let assessed = cyphr::fork::assessment(&all, &asserted);
-        let abandoned: std::collections::BTreeSet<&str> = assessed
+        let abandoned: std::collections::BTreeSet<&cyphr::state::TaggedDigest> = assessed
             .forks
             .iter()
             .filter_map(|c| Some((c, c.kept.as_ref()?)))
             .flat_map(|(c, kept)| c.commits.iter().filter(move |id| *id != kept))
-            .map(String::as_str)
             .collect();
         self.branches
             .values()
             .chain(extra)
-            .filter(|h| abandoned.contains(h.id().to_string().as_str()))
+            .filter(|h| abandoned.contains(h.id()))
             .map(|h| h.id().to_string())
             .collect()
     }
@@ -1004,8 +1003,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
                 chain
                     .iter()
                     .find(|c| c.position() == at)
-                    .map(|c| c.id().to_string())
-                    .as_ref()
+                    .map(cyphr::fork::Held::id)
                     != Some(kept)
             })
             .then_some(Refusal::LostBranch)

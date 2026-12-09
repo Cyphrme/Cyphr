@@ -418,7 +418,7 @@ pub(crate) async fn verdict(
     (
         assessed.consensus == cyphr_storage::engine::Consensus::Error,
         tip_payload(app.clone(), id).await["commit_id"].clone(),
-        assessed.heads,
+        assessed.heads.iter().map(ToString::to_string).collect(),
     )
 }
 

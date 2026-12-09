@@ -147,7 +147,7 @@ fn read(held: &[Held]) -> Verdict {
         Consensus::Active => {
             assert_eq!(a.heads.len(), 1, "Active has one head");
             Verdict::Active {
-                head: a.heads[0].clone(),
+                head: a.heads[0].to_string(),
             }
         },
         Consensus::Error => {
@@ -155,7 +155,7 @@ fn read(held: &[Held]) -> Verdict {
             Verdict::Error {
                 height: fp.height,
                 pre: fp.pre.map(|p| p.to_string()),
-                heads: a.heads,
+                heads: a.heads.iter().map(ToString::to_string).collect(),
             }
         },
     }
@@ -224,7 +224,9 @@ proptest! {
         let (held, l, r) = fork(common, left, right);
         prop_assert!(is_error(&held), "heights {left} vs {right}");
         let tips = listed(&[format!("c{l}"), format!("c{r}")]);
-        prop_assert_eq!(assessment(&held, &[]).heads, tips, "both branch tips are heads");
+        prop_assert_eq!(
+            assessment(&held, &[]).heads.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            tips, "both branch tips are heads");
     }
 
     /// Catches a rule that skips position 0: two genesis commits are a
@@ -407,8 +409,11 @@ fn ids_order_by_their_canonical_string_and_the_fork_point_serializes_unchanged()
         ],
         &[],
     );
-    assert_eq!(a.heads, [low.clone(), high.clone()]);
-    assert_eq!(a.forks[0].commits, [low, high]);
+    assert_eq!(a.heads.iter().map(ToString::to_string).collect::<Vec<_>>(), [low.clone(), high.clone()]);
+    assert_eq!(
+        a.forks[0].commits.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [low, high]
+    );
     assert_eq!(
         serde_json::to_value(a.fork_point.expect("a tie is Error")).expect("serializes"),
         serde_json::json!({"height": 0, "pre": null}),
