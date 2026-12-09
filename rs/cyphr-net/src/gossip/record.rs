@@ -1,7 +1,7 @@
 //! The verifier's own record of one principal: the chain it has replayed, the keys it has seen
 //! revoked, and the anchor everything replays from.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use cyphr::eml::MemoryStorage;
 use cyphr::fork::{Authorship, Held as HeldCommit, Judged, Parent, SignerAt};
 use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{Bundle, BundleRef, Decoded, WireBundle, replay_held};
-use cyphr::revoke::Cutoff;
+use cyphr::revoke::{Cutoff, DeadKeys};
 use cyphr::state::TaggedDigest;
 use cyphr::{Commit, Key, NoTips, Principal, PrincipalGenesis, StateDigest as _, TipSource};
 
@@ -20,7 +20,7 @@ use super::heads::*;
 use super::verdict::*;
 use super::{PinError, VerifierStore};
 use crate::embedded::follow_kt;
-use crate::evidence::pg_names;
+use crate::evidence::{pg_names, tagged_pr};
 use crate::extension::{ExtensionOffer, confirm_extension};
 use crate::patch::{ActionBundle, PatchEntry, Step, replay_order};
 use crate::peer::{EntryRefusal, PeerFailure, decode_entry, defect_failure, entry_failure};
@@ -64,7 +64,7 @@ pub struct Record {
     pub(super) source: Option<Arc<dyn ChainSource>>,
     /// Naked-revoked keys, by thumbprint, each with its cutoff: the record's
     /// clock when it accepted the first revoke of the key.
-    pub(super) dead: BTreeMap<String, i64>,
+    pub(super) dead: DeadKeys,
     /// Commits this record has run through the core, whether the chain they
     /// built was kept or compared and dropped: what a pull cost in protocol
     /// checks, for a test or a metric to hold to "only what is new".
@@ -112,10 +112,10 @@ pub trait ChainSource: Send + Sync {
 pub struct RecordTip {
     /// Commits held.
     pub commits: usize,
-    /// The tip Principal Root, tagged (`ALG:digest`).
-    pub pr: String,
-    /// The tip commit's id, tagged.
-    pub commit_id: String,
+    /// The tip Principal Root.
+    pub pr: TaggedDigest,
+    /// The tip commit's id.
+    pub commit_id: TaggedDigest,
 }
 
 impl Record {
@@ -130,7 +130,7 @@ impl Record {
             follow_budget: cyphr::DEFAULT_BUDGET,
             held: None,
             source: None,
-            dead: BTreeMap::new(),
+            dead: DeadKeys::default(),
             replayed: AtomicU64::new(0),
         }
     }
@@ -219,7 +219,7 @@ impl Record {
             return Err(mismatch());
         }
         principal.set_clock(clock);
-        record.anchor = Anchor::GenesisCommit(genesis);
+        record.anchor = Anchor::GenesisCommit(genesis.to_string());
         record.clock = clock;
         record.source = Some(source);
         record.held = Some(Held {
@@ -261,7 +261,7 @@ impl Record {
         let held = self.held.as_ref()?;
         Some(RecordTip {
             commits: held.principal.commit_count(),
-            pr: held.principal.pr_tagged().ok()?,
+            pr: tagged_pr(&held.principal).ok()?,
             commit_id: held.principal.commits().last().and_then(commit_id_of)?,
         })
     }
@@ -280,7 +280,7 @@ impl Record {
 
     /// The tagged id of the commit at `index`, if the record holds one.
     #[must_use]
-    pub fn commit_id_at(&self, index: usize) -> Option<String> {
+    pub fn commit_id_at(&self, index: usize) -> Option<TaggedDigest> {
         self.held.as_ref()?.commit_id_at(index)
     }
 
@@ -359,9 +359,7 @@ impl Record {
     /// Whether a verified naked revoke of `tmb` stops a statement dated
     /// `now` (`None`: undated).
     pub(super) fn stopped(&self, tmb: &Thumbprint, now: Option<i64>) -> bool {
-        self.dead
-            .get(&tmb.to_b64())
-            .is_some_and(|cutoff| Cutoff(*cutoff).stops(now))
+        self.dead.stops(tmb, now)
     }
 
     /// The thumbprints of the keys a naked revoke could still change:
@@ -377,9 +375,9 @@ impl Record {
                 .ever_held_tagged()
                 .into_iter()
                 .filter(|t| {
-                    !self
-                        .dead
-                        .contains_key(&Thumbprint::from_bytes(t.as_bytes().to_vec()).to_b64())
+                    self.dead
+                        .cutoff(&Thumbprint::from_bytes(t.as_bytes().to_vec()))
+                        .is_none()
                 })
                 .collect()
         })
@@ -392,7 +390,7 @@ impl Record {
     /// first cutoff.
     pub fn note_revoked(&mut self, tmb: &Thumbprint) {
         let now = (self.clock)();
-        self.dead.entry(tmb.to_b64()).or_insert(now);
+        self.dead.note(tmb, Cutoff(now));
     }
 
     /// Load the cutoffs the store holds for the keys of the record's chain
@@ -411,10 +409,7 @@ impl Record {
             .map_or_else(Vec::new, |h| h.principal.ever_held_keys());
         for tmb in keys {
             if let Some(cutoff) = store.cutoff(&tmb).await? {
-                self.dead
-                    .entry(tmb.to_b64())
-                    .and_modify(|held| *held = (*held).min(cutoff.0))
-                    .or_insert(cutoff.0);
+                self.dead.note(&tmb, cutoff);
             }
         }
         Ok(())
@@ -512,7 +507,7 @@ impl Record {
             // the signer wrote on it, and one accepted earlier stands.
             let before = accepted.contains(&pair);
             if !before
-                && (self.dead.contains_key(&pair.signer.to_b64())
+                && (self.dead.cutoff(&pair.signer).is_some()
                     || store.cutoff(resync.tmb()).await?.is_some())
             {
                 continue;
@@ -605,10 +600,8 @@ impl Record {
     /// The keys with a verified naked revoke, and each key's cutoff: the
     /// record's own clock at the first revoke of it accepted, never the
     /// revoke's `rvk` (SPEC 14.12).
-    pub fn dead_keys(&self) -> impl Iterator<Item = (&str, i64)> {
-        self.dead
-            .iter()
-            .map(|(tmb, cutoff)| (tmb.as_str(), *cutoff))
+    pub fn dead_keys(&self) -> impl Iterator<Item = (Thumbprint, Cutoff)> + '_ {
+        self.dead.iter()
     }
 
     /// The entries of the first `count` commits the record holds (all of
@@ -687,7 +680,7 @@ impl Record {
         held.replay(entries, actions, (&self.replayed, self.follow_budget), tips)
             .await?;
         if let Anchor::GenesisCommit(want) = &self.anchor
-            && held.commit_id_at(0).as_ref() != Some(want)
+            && held.commit_id_at(0).map(|id| id.to_string()).as_ref() != Some(want)
         {
             return Err(PeerFailure::AnchorMismatch);
         }
@@ -773,8 +766,7 @@ impl Held {
             let pr = pr_of(index);
             if index >= from
                 && let (Some(id), Some(pr), Some(commit)) = (
-                    self.commit_id_at(index)
-                        .and_then(|id| id.parse::<TaggedDigest>().ok()),
+                    self.commit_id_at(index),
                     pr.clone(),
                     // Read from the commit the core holds, whatever the
                     // bundle it came in: a resumed record has no bundle
@@ -802,13 +794,16 @@ impl Held {
 
     /// Whether every head is a commit this chain holds.
     pub(super) fn holds_all(&self, heads: &[Head]) -> bool {
-        heads
-            .iter()
-            .all(|h| self.commit_id_at(h.sequence).as_deref() == Some(h.tip.as_str()))
+        heads.iter().all(|h| {
+            self.commit_id_at(h.sequence)
+                .map(|id| id.to_string())
+                .as_ref()
+                == Some(&h.tip)
+        })
     }
 
     /// The tagged id of the commit at `index`.
-    pub(super) fn commit_id_at(&self, index: usize) -> Option<String> {
+    pub(super) fn commit_id_at(&self, index: usize) -> Option<TaggedDigest> {
         self.principal.commit_at(index).and_then(commit_id_of)
     }
 
@@ -927,8 +922,8 @@ pub fn opener_of(bundle: &cyphr::replay::CommitBundle) -> Result<Key, &'static s
         .ok_or("the genesis commit does not carry its opener's key")
 }
 
-pub(super) fn commit_id_of(commit: &Commit) -> Option<String> {
-    commit.tr().0.tagged_first().ok().map(|d| d.to_string())
+pub(super) fn commit_id_of(commit: &Commit) -> Option<TaggedDigest> {
+    commit.tr().0.tagged_first().ok()
 }
 
 /// What names a commit for comparing two chains: its TR and the PR it

@@ -99,8 +99,11 @@ async fn once_a_revoke_is_held_every_login_by_the_key_is_refused() {
     rig.front.date(clock());
     rp.refresh(&[rig.as_peer()]).await;
     assert_eq!(
-        rp.record().dead_keys().collect::<Vec<_>>(),
-        vec![(g.tmb.to_b64().as_str(), CUTOFF)],
+        rp.record()
+            .dead_keys()
+            .map(|(tmb, cutoff)| (tmb.to_b64(), cutoff.0))
+            .collect::<Vec<_>>(),
+        vec![(g.tmb.to_b64(), CUTOFF)],
         "the revoke was accepted at the relying party's clock"
     );
 

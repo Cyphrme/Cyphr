@@ -138,10 +138,8 @@ pub(super) async fn pull_revokes<C: Connector, S: VerifierStore>(
         if record_keys
             .iter()
             .any(|k| k.as_bytes() == revoke.tmb.as_bytes())
-            && let std::collections::btree_map::Entry::Vacant(slot) =
-                record.dead.entry(revoke.tmb.to_b64())
+            && record.dead.note(&revoke.tmb, Cutoff((record.clock)()))
         {
-            slot.insert((record.clock)());
             revoked.push(revoke);
         }
     }

@@ -29,7 +29,7 @@ fn authority() -> Authority {
     let kp = coz::Alg::Ed25519.generate_keypair();
     Authority {
         key: PeerKey {
-            alg: kp.alg.name().to_string(),
+            alg: kp.alg,
             pub_key: kp.pub_bytes.clone(),
         },
         prv: kp.prv_bytes.clone(),
@@ -43,7 +43,8 @@ fn authority() -> Authority {
 
 fn sign(auth: &Authority, pay: serde_json::Value) -> serde_json::Value {
     let bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _) = coz::sign_json(&bytes, &auth.key.alg, &auth.prv, &auth.key.pub_key).unwrap();
+    let (sig, _) =
+        coz::sign_json(&bytes, auth.key.alg.name(), &auth.prv, &auth.key.pub_key).unwrap();
     serde_json::json!({
         "kind": "signed",
         "coz": { "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig) },
@@ -55,7 +56,7 @@ fn sign(auth: &Authority, pay: serde_json::Value) -> serde_json::Value {
 fn patch_body(auth: &Authority, pr: &str) -> Vec<u8> {
     let digest = |b: u8| format!("SHA-256:{}", b64(&[b; 32]));
     let pay = serde_json::json!({
-        "alg": auth.key.alg,
+        "alg": auth.key.alg.name(),
         "tmb": auth.tmb,
         "typ": "cyphr-server/receipt/tip",
         "pg": format!("SHA-256:{pr}"),

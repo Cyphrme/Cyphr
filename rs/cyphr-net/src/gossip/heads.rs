@@ -356,7 +356,7 @@ pub(super) async fn signed_patch<C: Connector, S: VerifierStore>(
     let (by, _) = accept_statement(session, &coz).await?;
     let key = session.chain.active_key(&by)?;
     let key = PeerKey {
-        alg: key.alg().to_owned(),
+        alg: key.signing_alg(),
         pub_key: key.pub_key().to_vec(),
     };
     let mut verified = verify_patch_body(&body, principal_id, Some(&key))?;
@@ -388,10 +388,9 @@ pub(super) fn tip_in_chain(
         Some(offset) => entries
             .get(offset)
             .and_then(|e| e.bundle.as_ref().ok())
-            .and_then(|b| b.decoded().commit_id(report.commit_id.alg()))
-            .map(|id| id.to_string()),
+            .and_then(|b| b.decoded().commit_id(report.commit_id.alg())),
     };
-    (id.as_deref() == Some(report.commit_id.to_string().as_str()))
+    (id.as_ref() == Some(&report.commit_id))
         .then_some(())
         .ok_or_else(refused)
 }

@@ -81,16 +81,9 @@ pub async fn branch_bundles<C: Connector, S: VerifierStore>(
         // The peer's commits past its rival follow that rival, so a holder
         // that offers a refused root with the next bundle offers the
         // commit that extends it.
-        let rival_id = |b: &CommitWire| -> Option<String> {
-            let alg = report
-                .forks
-                .first()?
-                .commits
-                .first()?
-                .parse::<cyphr::state::TaggedDigest>()
-                .ok()?
-                .alg();
-            Some(b.decoded().commit_id(alg)?.to_string())
+        let rival_id = |b: &CommitWire| -> Option<TaggedDigest> {
+            let alg = report.forks.first()?.commits.first()?.alg();
+            b.decoded().commit_id(alg)
         };
         let theirs = patch
             .entries
@@ -100,7 +93,7 @@ pub async fn branch_bundles<C: Connector, S: VerifierStore>(
         let home = theirs.and_then(|id| {
             groups
                 .iter_mut()
-                .find(|g| g.first().and_then(rival_id).as_deref() == Some(id.as_str()))
+                .find(|g| g.first().and_then(rival_id).as_ref() == Some(&id))
         });
         match home {
             Some(group) => group.extend(later),
@@ -169,20 +162,18 @@ pub(super) fn rivals_with_their_extensions(report: &PullReport) -> Vec<Vec<Commi
 /// the fork rule.
 pub(super) fn rival_commit(
     sequence: usize,
-    id: String,
-    pre: Option<String>,
-    pr: String,
+    id: TaggedDigest,
+    pre: Option<TaggedDigest>,
+    pr: TaggedDigest,
     bundle: &CommitWire,
     state: &cyphr::PrincipalState,
     line: &[HeldCommit],
 ) -> Option<HeldCommit> {
     let position = sequence as u64;
-    let id: TaggedDigest = id.parse().ok()?;
     let parent = match pre {
-        Some(pre) => Parent::After(pre.parse().ok()?),
+        Some(pre) => Parent::After(pre),
         None => Parent::Genesis,
     };
-    let pr: TaggedDigest = pr.parse().ok()?;
     // The commit is placed on its line before `via` is read, which needs the
     // keys the line below it introduced.
     let placed = HeldCommit::new(
@@ -271,17 +262,16 @@ pub(super) async fn locate_fork<C: Connector>(
     }
     let height = low;
 
-    let pre = held
-        .commits_from(height)
-        .first()?
-        .pre()
-        .map(ToString::to_string);
+    let pre = held.commits_from(height).first()?.pre().cloned();
     let mut target = format!(
         "/patch?pg={}",
         percent_encode_query_value(&record.id.to_string())
     );
     if let Some(pre) = &pre {
-        target.push_str(&format!("&from={}", percent_encode_query_value(pre)));
+        target.push_str(&format!(
+            "&from={}",
+            percent_encode_query_value(&pre.to_string())
+        ));
     }
     target.push_str(&format!("&to={height}"));
     let body = connector.exchange(&Request::get(target)).await.ok()?;
@@ -296,11 +286,10 @@ pub(super) async fn locate_fork<C: Connector>(
     let prefix = &context[..height.min(context.len())];
     let ours = context.get(height).and_then(|e| e.bundle.clone().ok())?;
     let proved = |rival: &CommitWire| {
-        let pre = pre.as_deref().map(str::parse).transpose().ok()?;
         EvidenceItem::fork(
             record.id.clone(),
             height as u64,
-            pre,
+            pre.clone(),
             ours.clone(),
             rival.clone(),
         )
@@ -402,7 +391,7 @@ pub(super) async fn evidence<C: Connector>(
         },
     };
     let items: Vec<&Value> = items.iter().take(MAX_EVIDENCE_ITEMS).collect();
-    let chain_ids: Vec<Option<String>> = held.principal.commits().map(commit_id_of).collect();
+    let chain_ids: Vec<Option<TaggedDigest>> = held.principal.commits().map(commit_id_of).collect();
     let set = verify_fork_items(&items, &record.id, &base, &prefix, &chain_ids).await;
     for (proof, rival) in set.forks {
         let height = usize::try_from(proof.height).unwrap_or(usize::MAX);
@@ -455,17 +444,14 @@ pub(crate) fn fork_items(
     report: &PullReport,
     later: &[CommitWire],
 ) -> Vec<(String, Vec<u8>)> {
-    let id_of = |bundle: &CommitWire, like: &str| -> Option<String> {
-        let alg = like.parse::<cyphr::state::TaggedDigest>().ok()?.alg();
-        Some(bundle.decoded().commit_id(alg)?.to_string())
-    };
     let held_of = |bundle: &CommitWire| -> Option<&HeldCommit> {
-        report.branches.iter().find(|h| {
-            id_of(bundle, &h.id().to_string()).as_deref() == Some(h.id().to_string().as_str())
-        })
+        report
+            .branches
+            .iter()
+            .find(|h| bundle.decoded().commit_id(h.id().alg()).as_ref() == Some(h.id()))
     };
-    let item = |height: usize, pre: &Option<String>, a: &CommitWire, b: &CommitWire| {
-        let pre = pre.as_deref().map(str::parse).transpose().ok()?;
+    let item = |height: usize, pre: &Option<TaggedDigest>, a: &CommitWire, b: &CommitWire| {
+        let pre = pre.clone();
         let item = EvidenceItem::fork(record.id.clone(), height as u64, pre, a.clone(), b.clone())?;
         serde_json::to_vec(&item).ok()
     };
@@ -497,7 +483,7 @@ pub(crate) fn fork_items(
             continue;
         }
         let height = usize::try_from(held.position()).unwrap_or(usize::MAX);
-        let pre = held.pre().map(ToString::to_string);
+        let pre = held.pre().cloned();
         if let Some(bytes) = item(height, &pre, bundle, bundle) {
             items.push((id, bytes));
         }
@@ -543,11 +529,11 @@ pub(crate) async fn reload(record: &Record, stored: &[Vec<u8>]) -> Kept {
         kept.refused += items.len();
         return kept;
     };
-    let chain_ids: Vec<Option<String>> = held.principal.commits().map(commit_id_of).collect();
+    let chain_ids: Vec<Option<TaggedDigest>> = held.principal.commits().map(commit_id_of).collect();
     let refs: Vec<&Value> = items.iter().collect();
     let set = verify_fork_items(&refs, &record.id, &base, &prefix, &chain_ids).await;
     kept.refused += set.rejected.len();
-    let mut ids: Vec<Vec<String>> = Vec::new();
+    let mut ids: Vec<Vec<TaggedDigest>> = Vec::new();
     for (proof, rival) in set.forks {
         let height = usize::try_from(proof.height).unwrap_or(usize::MAX);
         let Some((id, pr)) = proof.rival(&chain_ids) else {

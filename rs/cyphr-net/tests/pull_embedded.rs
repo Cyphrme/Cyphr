@@ -50,7 +50,7 @@ async fn a_commit_signed_by_an_embedded_key_replays() {
     );
     let tip = record.tip().expect("the record holds A");
     assert_eq!(tip.commits, a_line.entries.len());
-    assert_eq!(tip.commit_id, a_line.tip());
+    assert_eq!(tip.commit_id.to_string(), a_line.tip());
 }
 
 /// Claim (SPEC 10.3, 10.5): B removed `carol` before the `now` of A's

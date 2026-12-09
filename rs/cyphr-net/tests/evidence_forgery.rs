@@ -98,7 +98,11 @@ async fn action_only_side_is_not_fork_evidence() {
     let pg = format!("SHA-512:{}", g.tmb.to_b64());
     let id: cyphr::PrincipalGenesis = pg.parse().expect("labelled id");
     let entries = patch_entries(&honest);
-    let chain_ids: Vec<Option<String>> = honest.ids.iter().cloned().map(Some).collect();
+    let chain_ids: Vec<Option<cyphr::state::TaggedDigest>> = honest
+        .ids
+        .iter()
+        .map(|id| Some(id.parse().expect("a commit id")))
+        .collect();
 
     for h in [1usize, 2] {
         let forged = item(
@@ -146,7 +150,11 @@ async fn action_only_side_is_not_an_extension() {
     let pg = format!("SHA-512:{}", g.tmb.to_b64());
     let id: cyphr::PrincipalGenesis = pg.parse().expect("labelled id");
     let entries = patch_entries(&honest);
-    let chain_ids: Vec<Option<String>> = honest.ids.iter().cloned().map(Some).collect();
+    let chain_ids: Vec<Option<cyphr::state::TaggedDigest>> = honest
+        .ids
+        .iter()
+        .map(|id| Some(id.parse().expect("a commit id")))
+        .collect();
 
     let fork = item(
         &pg,
@@ -223,7 +231,11 @@ async fn rival_bundle_and_id_come_from_one_side() {
     let pg = format!("SHA-512:{}", g.tmb.to_b64());
     let id: cyphr::PrincipalGenesis = pg.parse().expect("labelled id");
     let entries = patch_entries(&honest);
-    let chain_ids: Vec<Option<String>> = honest.ids.iter().cloned().map(Some).collect();
+    let chain_ids: Vec<Option<cyphr::state::TaggedDigest>> = honest
+        .ids
+        .iter()
+        .map(|id| Some(id.parse().expect("a commit id")))
+        .collect();
     let (a, b) = (entry_bundle(3, &side_a), entry_bundle(3, &side_b));
     let forked = item(&pg, 3, &honest.prs[2], a.clone(), b.clone());
     let set = verify_fork_items(&[&forked], &id, &base(&g).await, &entries, &chain_ids).await;
@@ -236,7 +248,7 @@ async fn rival_bundle_and_id_come_from_one_side() {
             .iter()
             .find(|c| !chain_ids.contains(&Some((*c).clone())))
             .expect("a rival id");
-        let side = if *named == id_a { &a } else { &b };
+        let side = if named.to_string() == id_a { &a } else { &b };
         let want = serde_json::from_value::<CommitWire>(side.clone()).expect("bundle");
         assert_eq!(
             *rival, want,

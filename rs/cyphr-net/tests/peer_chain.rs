@@ -314,7 +314,10 @@ async fn accessors_report_the_held_chain() {
     held.follow(&pipe).await.expect("follow two commits");
     let tip = held.held_tip().expect("tip");
     // The genesis commit, then the two key/create commits.
-    assert_eq!((tip.commits, tip.pr.as_str()), (3, pr_after_two.as_str()));
+    assert_eq!(
+        (tip.commits, tip.pr.to_string().as_str()),
+        (3, pr_after_two.as_str())
+    );
     assert_eq!(held.active_key(&k2.tmb).expect("k2").tmb(), &k2.tmb);
     assert_eq!(held.active_key(&k1.tmb).expect("k1").tmb(), &k1.tmb);
     assert!(held.active_key(&outsider.tmb).is_err());
@@ -324,7 +327,7 @@ async fn accessors_report_the_held_chain() {
     let tip = held.held_tip().expect("tip");
     assert_eq!(tip.commits, 4, "genesis commit + two adds + the revoke");
     assert_eq!(
-        tip.pr,
+        tip.pr.to_string(),
         peer.principal.pr_tagged().expect("pr"),
         "the tip PR is the replayed chain's"
     );
@@ -462,7 +465,7 @@ async fn merge_and_merge_ack_chain_follows_to_the_peer_pr() {
     let tip = held.held_tip().expect("tip");
     assert_eq!(
         // The genesis commit, the key/create and the two merge kinds.
-        (tip.commits, tip.pr),
+        (tip.commits, tip.pr.to_string()),
         (4, peer.principal.pr_tagged().expect("pr")),
         "the client replays the merge kinds to the peer's own PR"
     );
@@ -544,7 +547,7 @@ async fn nonce_golden_chains_follow_to_the_recorded_pr() {
             .await
             .unwrap_or_else(|e| panic!("{name} follows: {e}"));
         assert_eq!(
-            held.held_tip().expect("tip").pr,
+            held.held_tip().expect("tip").pr.to_string(),
             golden["expected"]["pr"].as_str().expect("expected pr"),
             "{name}: the client reaches the PR the vector records"
         );
@@ -588,7 +591,7 @@ async fn action_after_a_transaction_is_judged_after_the_commit() {
     let tip = held.held_tip().expect("tip");
     assert_eq!(
         // The genesis commit, c1 and the bundle's commit.
-        (tip.commits, tip.pr),
+        (tip.commits, tip.pr.to_string()),
         (3, peer.principal.pr_tagged().expect("pr")),
         "the client reaches the writer's PR"
     );
@@ -744,7 +747,7 @@ async fn a_served_action_its_history_no_longer_authorizes_is_ignored() {
         .expect("the out-of-period action is ignored, not a defect");
     let tip = held.held_tip().expect("tip");
     assert_eq!(
-        (tip.commits, tip.pr),
+        (tip.commits, tip.pr.to_string()),
         (3, peer.principal.pr_tagged().expect("pr")),
         "the client reaches the peer's PR"
     );
@@ -804,7 +807,7 @@ async fn an_action_before_a_freeze_or_delete_follows() {
             .unwrap_or_else(|e| panic!("{typ}: an action taken before it follows: {e:?}"));
         let tip = held.held_tip().expect("tip");
         assert_eq!(
-            (tip.commits, tip.pr),
+            (tip.commits, tip.pr.to_string()),
             (2, peer.principal.pr_tagged().expect("pr")),
             "{typ}: the client reaches the peer's PR"
         );

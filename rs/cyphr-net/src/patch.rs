@@ -36,8 +36,8 @@ pub(crate) const ENVELOPE_VERSION: u64 = 1;
 /// The key of a peer's server principal a signed statement must verify against.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerKey {
-    /// The key's signature algorithm (e.g. `Ed25519`).
-    pub alg: String,
+    /// The key's signature algorithm.
+    pub alg: coz::Alg,
     /// The key's public key bytes.
     pub pub_key: Vec<u8>,
 }
@@ -562,7 +562,7 @@ fn signed_by(body: &Value, expected: &PeerKey) -> Result<coz::CozJson, PatchFail
     let Some(Statement::Signed(coz)) = statement else {
         return Err(PatchFailure::EnvelopeUnsignedOrMisSigned);
     };
-    let verified = cyphr::Key::from_pub_key(expected.alg.as_str(), expected.pub_key.clone())
+    let verified = cyphr::Key::from_pub_key(expected.alg.name(), expected.pub_key.clone())
         .ok()
         .zip(serde_json::to_vec(&coz.pay).ok())
         .is_some_and(|(key, pay)| cyphr::parsed_coz::verify_signed(&pay, &coz.sig, &key).is_ok());

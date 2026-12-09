@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 fn peer_key(k: &Kp) -> PeerKey {
     PeerKey {
-        alg: k.alg.as_str().to_owned(),
+        alg: coz::Alg::from_str(&k.alg).expect("a known algorithm"),
         pub_key: k.pubb.clone(),
     }
 }

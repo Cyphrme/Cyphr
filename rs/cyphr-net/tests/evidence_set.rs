@@ -178,15 +178,20 @@ fn verdict(items: &[Value]) -> (BTreeSet<String>, BTreeSet<String>, usize) {
                         .expect("bundle")),
                 })
                 .collect();
-        let ids: Vec<Option<String>> = f.canonical.ids.iter().cloned().map(Some).collect();
+        let ids: Vec<Option<cyphr::state::TaggedDigest>> = f
+            .canonical
+            .ids
+            .iter()
+            .map(|id| Some(id.parse().expect("a commit id")))
+            .collect();
         let refs: Vec<&Value> = items.iter().collect();
         let set = verify_fork_items(&refs, &f.id, &base, &entries, &ids).await;
         let forks = set
             .forks
             .iter()
-            .map(|(p, _)| p.commits[1].clone())
+            .map(|(p, _)| p.commits[1].to_string())
             .collect();
-        let exts = set.extensions.iter().map(|e| e.id.clone()).collect();
+        let exts = set.extensions.iter().map(|e| e.id.to_string()).collect();
         (forks, exts, set.rejected.len())
     })
 }
@@ -303,7 +308,12 @@ fn honest_items_are_not_rejected_for_a_holder_on_the_other_branch() {
                         .expect("bundle")),
                 })
                 .collect();
-        let ids: Vec<Option<String>> = f.rival.ids.iter().cloned().map(Some).collect();
+        let ids: Vec<Option<cyphr::state::TaggedDigest>> = f
+            .rival
+            .ids
+            .iter()
+            .map(|id| Some(id.parse().expect("a commit id")))
+            .collect();
         let items: Vec<Value> = (1..=DEPTH).map(|h| f.valid(h)).collect();
         let refs: Vec<&Value> = items.iter().collect();
         let set = verify_fork_items(&refs, &f.id, &base, &entries, &ids).await;

@@ -217,7 +217,8 @@ async fn whenever_a_peer_is_idle_a_full_pull_adds_nothing() {
             .expect("heads answer");
         let idle = heads.as_ref().is_none_or(|h| {
             h.value.idle(|tip| {
-                (0..before.commits).any(|i| rec.commit_id_at(i).as_deref() == Some(tip))
+                (0..before.commits)
+                    .any(|i| rec.commit_id_at(i).map(|id| id.to_string()).as_deref() == Some(tip))
             })
         });
         assert_eq!(idle, *expect_idle, "{name}: idle verdict");

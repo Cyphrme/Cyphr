@@ -83,13 +83,7 @@ pub async fn import_bundle(
             // The key is dead in the record's memory before the store is
             // written, so a store that fails leaves the verdict closed.
             let cutoff = Cutoff((record.clock)());
-            let first = matches!(
-                record.dead.entry(revoke.tmb.to_b64()),
-                std::collections::btree_map::Entry::Vacant(_)
-            );
-            if first {
-                record.dead.insert(revoke.tmb.to_b64(), cutoff.0);
-            }
+            let first = record.dead.note(&revoke.tmb, cutoff);
             let noted = note_revoke(store, &revoke, cutoff).await;
             if first {
                 report.revoked.push(revoke);
