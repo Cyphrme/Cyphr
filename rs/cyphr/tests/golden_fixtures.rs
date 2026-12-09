@@ -502,8 +502,9 @@ async fn run_golden_test(fixture_path: &PathBuf, pool: &Pool) {
                 Ok(bundle) => {
                     carried.extend(
                         bundle
-                            .action_cozies()
-                            .iter()
+                            .as_actions()
+                            .into_iter()
+                            .flat_map(|only| only.actions())
                             .map(|c| c.czd().as_bytes().to_vec()),
                     );
                     cyphr::replay::replay_held(&mut principal, &bundle)

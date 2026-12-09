@@ -19,8 +19,8 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::principal::system_clock;
 use cyphr::revoke::Cutoff;
 use cyphr_net::{
-    Anchor, HttpConnector, HttpOptions, PeerAddr, PinError, Pinned, PinnedPeer, RelyingParty,
-    RpConfig, VerifierStore, pin,
+    Anchor, ChallengeStore, HttpConnector, HttpOptions, PeerAddr, PinError, Pinned, PinnedPeer,
+    RelyingParty, RpConfig, VerifierStore, pin,
 };
 use serde_json::json;
 
@@ -140,7 +140,9 @@ impl VerifierStore for DemoStore {
         held(&self.overflows)?.insert(pg.clone());
         Ok(())
     }
+}
 
+impl ChallengeStore for DemoStore {
     async fn spend_challenge(&self, nonce: &str, until: i64) -> Result<bool, PinError> {
         let mut spent = held(&self.spent)?;
         if spent.contains_key(nonce) {

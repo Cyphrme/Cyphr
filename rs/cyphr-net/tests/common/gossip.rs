@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::revoke::Cutoff;
-use cyphr_net::gossip::{Peer, PeerAddr, PinError, Pinned, PinnedPeer, VerifierStore, pin};
+use cyphr_net::gossip::{
+    ChallengeStore, Peer, PeerAddr, PinError, Pinned, PinnedPeer, VerifierStore, pin,
+};
 use cyphr_net::{ChannelBinding, ConnectError, Connector, Request};
 
 use crate::common::*;
@@ -252,7 +254,9 @@ impl VerifierStore for MemPins {
         self.overflows.lock().expect("overflows").insert(pg.clone());
         Ok(())
     }
+}
 
+impl ChallengeStore for MemPins {
     async fn spend_challenge(&self, nonce: &str, until: i64) -> Result<bool, PinError> {
         self.writable()?;
         let mut spent = self.spent.lock().expect("spent");

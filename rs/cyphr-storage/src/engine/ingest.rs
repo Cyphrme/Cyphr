@@ -7,6 +7,8 @@
 
 use std::sync::Arc;
 
+use cyphr::replay::BundleRef;
+
 use super::*;
 
 /// What a manifest is assumed to add to the bytes a write is counted at,
@@ -93,9 +95,9 @@ struct Write<'a> {
     principal_id: &'a PrincipalGenesis,
     /// The genesis the principal stands on.
     genesis: crate::Genesis,
-    bundle: &'a WireBundle,
+    bundle: BundleRef<'a>,
     /// The root of a rival line the bundle extends, when offered as a pair.
-    parent: Option<&'a WireBundle>,
+    parent: Option<&'a CommitBundle>,
     /// The tip the write extends, `None` for a principal with no commit.
     tip_before: &'a Option<TipState>,
     /// The chain position the write's commit would take.
@@ -132,13 +134,10 @@ pub(crate) struct StagedBuild<'p, T: cyphr::eml::Storage> {
     pub(super) embedded: Vec<EmbeddedPin>,
 }
 
-/// What a verified bundle forms ([`StorageEngine::build_staged`]).
-pub(crate) enum Built<'p, T: cyphr::eml::Storage> {
-    /// A commit, its log append not yet made.
-    Commit(Box<StagedBuild<'p, T>>),
-    /// Actions alone, verified and not yet held.
-    Actions(cyphr::replay::StagedBundle<'p, T>),
-}
+/// What one admission resolves to, type-erased ([`StorageEngine::admit`]).
+type AdmitFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(IngestResult, bool), EngineError>> + Send + 'a>,
+>;
 
 /// A peer's resync proofs for one principal and the chain they were served
 /// beside: what [`StorageEngine::ingest_pulled`] offers the fork rule
@@ -493,7 +492,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// whose manifest landed but whose index write did not.
     pub(super) async fn store_blobs_and_manifest(
         &self,
-        bundle: &WireBundle,
+        bundle: &CommitBundle,
         commit: IndexableCommit,
         seen: i64,
         embedded: &[EmbeddedPin],
@@ -507,22 +506,23 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// ([`RecordKind::BranchManifest`], see [`Self::keep_branch`]).
     pub(super) async fn store_manifest(
         &self,
-        bundle: &WireBundle,
+        bundle: &CommitBundle,
         mut commit: IndexableCommit,
         kind: RecordKind,
         seen: i64,
         embedded: &[EmbeddedPin],
     ) -> Result<(IndexableCommit, Blake3Hash), EngineError> {
         // Before anything is written, so a refusal leaves no blob behind.
+        let blobs = coz_blobs(bundle);
         self.ensure_room(
-            bundle
-                .cozies()
+            blobs
+                .iter()
                 .map(|b| u64::try_from(b.len()).unwrap_or(u64::MAX))
                 .fold(MANIFEST_SLACK_BYTES, u64::saturating_add),
         )?;
         // Store each blob, in bundle order.
         let mut blob_hashes = Vec::with_capacity(commit.cozies.len());
-        for (i, blob) in bundle.cozies().enumerate() {
+        for (i, blob) in blobs.iter().enumerate() {
             let hash = self.put_counted(blob).await?;
             blob_hashes.push(hash);
             if i < commit.cozies.len() {
@@ -586,7 +586,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// #         cyphr_storage::blob::MemoryBlobStore,
     /// #         cyphr_storage::index::MemoryIndexer,
     /// #     >,
-    /// #     bundle: &cyphr::replay::WireBundle,
+    /// #     bundle: &cyphr::replay::CommitBundle,
     /// #     commit: cyphr_storage::index::IndexableCommit,
     /// # ) {
     /// // ingest_commit is pub(crate): unreachable from outside this crate,
@@ -596,7 +596,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// ```
     pub(crate) async fn ingest_commit<T: cyphr::eml::Storage>(
         &self,
-        bundle: &WireBundle,
+        bundle: &CommitBundle,
         build: StagedBuild<'_, T>,
     ) -> Result<IngestResult, EngineError> {
         let StagedBuild {
@@ -612,7 +612,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[cfg(test)]
     pub(crate) async fn ingest_metadata(
         &self,
-        bundle: &WireBundle,
+        bundle: &CommitBundle,
         commit: IndexableCommit,
     ) -> Result<IngestResult, EngineError> {
         self.ingest::<cyphr::eml::MemoryStorage>(bundle, commit, None, &[])
@@ -699,7 +699,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     )]
     pub(super) async fn ingest<T: cyphr::eml::Storage>(
         &self,
-        bundle: &WireBundle,
+        bundle: &CommitBundle,
         commit: IndexableCommit,
         staged: Option<cyphr::replay::StagedBundle<'_, T>>,
         embedded: &[EmbeddedPin],
@@ -835,10 +835,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // Type-erased: the write path's future is deep enough that proving
         // it `Send` at a caller that spawns a push overflows the compiler's
         // limit, so it is proved once, here.
-        let bundle = commit.to_wire();
         let write: std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<IngestResult, EngineError>> + Send + '_>,
-        > = Box::pin(self.submit_commit_with(principal_id, genesis, bundle, None, None));
+        > = Box::pin(self.submit_commit_with(
+            principal_id,
+            genesis,
+            BundleRef::Commit(commit),
+            None,
+            None,
+        ));
         write.await
     }
 
@@ -856,10 +861,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         genesis: Option<crate::Genesis>,
         actions: &cyphr::replay::ActionBundle,
     ) -> Result<IngestResult, EngineError> {
-        let bundle = actions.to_wire();
         let write: std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<IngestResult, EngineError>> + Send + '_>,
-        > = Box::pin(self.submit_commit_with(principal_id, genesis, bundle, None, None));
+        > = Box::pin(self.submit_commit_with(
+            principal_id,
+            genesis,
+            BundleRef::Actions(actions),
+            None,
+            None,
+        ));
         write.await
     }
 
@@ -885,13 +895,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         commit: &CommitBundle,
         token_hash: &[u8; 32],
     ) -> Result<IngestResult, EngineError> {
-        let bundle = commit.to_wire();
         let write: std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<IngestResult, EngineError>> + Send + '_>,
         > = Box::pin(self.submit_commit_with(
             principal_id,
             genesis,
-            bundle,
+            BundleRef::Commit(commit),
             None,
             Some(token_hash),
         ));
@@ -924,8 +933,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .submit_commit_with(
                 principal_id,
                 genesis.clone(),
-                commit.to_wire(),
-                Some(parent.to_wire()),
+                BundleRef::Commit(commit),
+                Some(parent),
                 None,
             )
             .await
@@ -959,8 +968,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         genesis: Option<crate::Genesis>,
-        bundle: WireBundle,
-        parent: Option<WireBundle>,
+        bundle: BundleRef<'_>,
+        parent: Option<&CommitBundle>,
         invite: Option<&[u8; 32]>,
     ) -> Result<IngestResult, EngineError> {
         self.writable()?;
@@ -969,7 +978,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // Everything below, storage included, sees only the canonical form
         // the typed bundles write ([`CommitBundle::to_wire`]), never the
         // caller's bytes.
-        let bundle = &bundle;
         self.refuse_unaccepted_actions(bundle)?;
         self.refuse_oversize_actions(bundle)?;
 
@@ -1024,7 +1032,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             principal_id,
             genesis,
             bundle,
-            parent: parent.as_ref(),
+            parent,
             tip_before: &tip_before,
             next_seq,
             invite,
@@ -1072,7 +1080,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         claimed: &PrincipalGenesis,
         genesis: Option<crate::Genesis>,
-        bundle: &WireBundle,
+        bundle: BundleRef<'_>,
     ) -> Result<(crate::Genesis, PrincipalGenesis), EngineError> {
         let stored = self.stored_id(claimed).await?;
         let not_genesis_id = || {
@@ -1089,18 +1097,23 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 // the keys their `key/create`s disclose are its genesis.
                 // Only when they disclose none does the caller's genesis
                 // stand, for the core to refuse the commit with its reason.
-                let genesis = match (disclosed_genesis(bundle), genesis) {
-                    (Some(disclosed), _) => disclosed?,
-                    (None, Some(given)) => given,
+                let commit = bundle.as_commit();
+                let disclosed = commit.and_then(|c| disclosed_genesis(&c.to_wire()));
+                let genesis = match (disclosed, genesis, commit) {
+                    (Some(disclosed), ..) => disclosed?,
+                    (None, Some(given), _) => given,
                     // Actions alone are not a genesis that failed to
                     // disclose its keys: the principal has no genesis
                     // commit yet (be0663f 2.3.2).
-                    (None, None) if bundle.txs.is_empty() => {
+                    (None, None, None) => {
                         return Err(EngineError::Protocol(cyphr::Error::GenesisIncomplete));
                     },
-                    (None, None) => return Err(no_disclosed_genesis()),
+                    (None, None, Some(_)) => return Err(no_disclosed_genesis()),
                 };
-                let derived = record_ids(&genesis, bundle).await;
+                let derived = match commit {
+                    Some(commit) => record_ids(&genesis, commit).await,
+                    None => None,
+                };
                 // SPEC 12.1: every hash variant of the genesis is equivalent,
                 // so a claim by any of them names it; the principal is stored
                 // under the canonical id whichever variant claimed it.
@@ -1133,41 +1146,49 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal: &mut cyphr::Principal<S>,
         stored_any: &mut bool,
     ) -> Result<(IngestResult, bool), EngineError> {
-        let (principal_id, bundle, next_seq) = (w.principal_id, w.bundle, w.next_seq);
+        // Type-erased: the auto-trait proof that a push is `Send` runs
+        // through both admissions and otherwise exceeds the compiler's
+        // recursion limit for a caller with a concrete storage type, so each
+        // is proved once, here.
+        let admitted: AdmitFuture<'_> = match w.bundle {
+            BundleRef::Commit(commit) => {
+                Box::pin(self.admit_commit(w, commit, principal, stored_any))
+            },
+            BundleRef::Actions(actions) => {
+                Box::pin(self.admit_actions(w, actions, principal, stored_any))
+            },
+        };
+        admitted.await
+    }
+
+    /// Admit a commit: the gates it must pass, then its blobs, manifest, log
+    /// append and index.
+    async fn admit_commit(
+        &self,
+        w: &Write<'_>,
+        bundle: &CommitBundle,
+        principal: &mut cyphr::Principal<S>,
+        stored_any: &mut bool,
+    ) -> Result<(IngestResult, bool), EngineError> {
+        let (principal_id, next_seq) = (w.principal_id, w.next_seq);
         // Key death (SPEC 6.4), read under the lock. A revoke recorded
         // concurrently is not serialized with it (it takes no principal
         // lock), so it acts as one that arrived just after this bundle.
-        // A bundle the principal already holds is a repeat, judged by
-        // nothing that arrived since (SPEC 14.12), so a revoke received
-        // after the first push cannot change the answer to it: an
-        // action repeat is ignored (SPEC 7.6), a commit repeat is
-        // refused as the reuse it is. Held means every action's czd is included (an
-        // action-only bundle) or the bundle is, blob for blob and in its
-        // grouping, a commit already stored; anything else, or a bundle
-        // that does not decode, runs the gate.
-        let repeat = if bundle.txs.is_empty() {
-            !bundle.actions.is_empty()
-                && bundle_czds(bundle)
-                    .is_ok_and(|czds| czds.iter().all(|c| principal.has_included(c)))
-        } else {
-            self.is_already_stored(principal_id, bundle).await?
-        };
-        if !repeat {
+        // A commit the principal already holds, blob for blob and in its
+        // grouping, is a repeat, judged by nothing that arrived since (SPEC
+        // 14.12), so a revoke received after the first push cannot change
+        // the answer to it: it is refused as the reuse it is.
+        if !self.is_already_stored(principal_id, bundle).await? {
             self.refuse_dead(bundle).await?;
         }
 
-        // Whether every action the bundle carries is one the principal
-        // already holds, before the bundle is applied to it: a client
-        // cannot tell which actions a peer holds, so a push repeats them.
-        let repeats =
-            bundle_czds(bundle).map(|czds| czds.iter().all(|c| principal.has_included(c)));
         // A bundle may be signed through an embedded principal this node
-        // holds (SPEC 10.3, 10.5); the manifest of what it forms, a commit
-        // or the actions alone, records the state it was judged against.
+        // holds (SPEC 10.3, 10.5); the manifest of what it forms records
+        // the state it was judged against.
         let embedded = self
             .follow_held(principal_id, principal, bundle, &mut HeldCache::new())
             .await?;
-        let built = Self::build_staged(principal, bundle, principal_id, next_seq).await;
+        let built = Self::build_commit(principal, bundle, principal_id, next_seq).await;
         // SPEC 15.5: while the principal is in Error, only a bundle that
         // leaves Error is processed; what it would leave is `in_error` of
         // the held commits plus the candidate. A fixed protocol rule, never
@@ -1184,7 +1205,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let asserted = self.asserted(principal_id).await?;
         let errored = (built.is_ok() && in_error(&held, &asserted)).then_some(held.as_slice());
         let mut build = match built {
-            Ok(Built::Commit(build))
+            Ok(build)
                 if match errored {
                     Some(e) => stays_errored(e, &asserted, &build.commit, &embedded)?,
                     None => false,
@@ -1196,18 +1217,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     principal_id: principal_id.clone(),
                 });
             },
-            Ok(Built::Commit(build)) => build,
-            Ok(Built::Actions(_)) if errored.is_some() => {
-                return Err(EngineError::Errored {
-                    principal_id: principal_id.clone(),
-                });
-            },
-            Ok(Built::Actions(staged)) => {
-                return self
-                    .admit_actions(w, staged, repeats, &embedded, stored_any)
-                    .await;
-            },
-            Err(refused) => return self.answer_refusal(w, principal, refused).await,
+            Ok(build) => build,
+            Err(refused) => return self.answer_refusal(w, bundle, principal, refused).await,
         };
         let remembered = embedded.is_empty();
         build.embedded = embedded;
@@ -1218,7 +1229,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             self.put_spent(token).await?;
         }
         *stored_any = true;
-        let result = self.ingest_commit(bundle, *build).await?;
+        let result = self.ingest_commit(bundle, build).await?;
         Ok((result, remembered))
     }
 
@@ -1228,12 +1239,48 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     async fn admit_actions(
         &self,
         w: &Write<'_>,
-        staged: cyphr::replay::StagedBundle<'_, S>,
-        repeats: Result<bool, EngineError>,
-        embedded: &[EmbeddedPin],
+        bundle: &cyphr::replay::ActionBundle,
+        principal: &mut cyphr::Principal<S>,
         stored_any: &mut bool,
     ) -> Result<(IngestResult, bool), EngineError> {
-        let (principal_id, bundle, tip_before) = (w.principal_id, w.bundle, w.tip_before);
+        let (principal_id, tip_before) = (w.principal_id, w.tip_before);
+        // Whether every action the bundle carries is one the principal
+        // already holds: a client cannot tell which actions a peer holds,
+        // so a push repeats them. Such a repeat is judged by nothing that
+        // arrived since (SPEC 14.12), and stores nothing (SPEC 7.6).
+        let repeats = bundle
+            .actions()
+            .iter()
+            .all(|coz| principal.has_included(coz.czd().as_bytes()));
+        if !repeats {
+            self.refuse_dead(bundle).await?;
+        }
+        // A bundle may be signed through an embedded principal this node
+        // holds (SPEC 10.3, 10.5); the manifest records the state it was
+        // judged against.
+        let embedded = self
+            .follow_held(principal_id, principal, bundle, &mut HeldCache::new())
+            .await?;
+        let staged = cyphr::replay::stage_bundle(principal, bundle).await;
+        // SPEC 15.5: while the principal is in Error only a bundle that
+        // leaves Error is processed, and actions never do.
+        let held = if staged.is_ok() {
+            self.held(principal_id).await?
+        } else {
+            Vec::new()
+        };
+        let asserted = self.asserted(principal_id).await?;
+        let errored = staged.is_ok() && in_error(&held, &asserted);
+        let staged = match staged {
+            Ok(_) if errored => {
+                return Err(EngineError::Errored {
+                    principal_id: principal_id.clone(),
+                });
+            },
+            Ok(staged) => staged,
+            // A refusal of actions is never a fork to keep or resolve.
+            Err(refused) => return Err(EngineError::Protocol(refused.source)),
+        };
         // An action is included only by a commit of its principal,
         // and a principal's commits start at its genesis commit
         // (be0663f 2.3.2): actions pushed ahead of it would be
@@ -1241,29 +1288,21 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if tip_before.is_none() {
             return Err(EngineError::Protocol(cyphr::Error::GenesisIncomplete));
         }
-        // Action-only bundle: no commit is formed and nothing is
-        // indexed, but its actions are in DT from now on, so every
-        // later replay records them. One whose every action DT
-        // already held is the same push repeated (a client cannot
-        // tell which actions a peer holds): it stores nothing
-        // (SPEC 7.6).
-        let blob_hashes = if repeats? {
-            bundle
-                .actions
+        // No commit is formed and nothing is indexed, but its actions are
+        // in DT from now on, so every later replay records them.
+        let blob_hashes = if repeats {
+            coz_blobs_of(bundle.actions())
                 .iter()
                 .map(|blob| Blake3Hash::from_bytes(*blake3::hash(blob).as_bytes()))
                 .collect()
         } else {
             *stored_any = true;
-            let hashes = self
-                .store_actions(principal_id, &bundle.actions, embedded)
-                .await?;
+            let hashes = self.store_actions(principal_id, bundle, &embedded).await?;
             // Held on the state only once stored, so no refusal
             // before this point leaves it holding an action the
             // store does not. Verified when staged, so holding
             // them checks nothing again, and holding actions in
-            // memory has no failure path: this `?` is the Commit
-            // variant's, which this one never takes.
+            // memory has no failure path.
             staged
                 .commit()
                 .await
@@ -1306,11 +1345,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     async fn answer_refusal(
         &self,
         w: &Write<'_>,
+        bundle: &CommitBundle,
         principal: &mut cyphr::Principal<S>,
         refused: EngineError,
     ) -> Result<(IngestResult, bool), EngineError> {
-        let (principal_id, bundle, parent, tip_before) =
-            (w.principal_id, w.bundle, w.parent, w.tip_before);
+        let (principal_id, parent, tip_before) = (w.principal_id, w.parent, w.tip_before);
         let genesis = &w.genesis;
         // A genesis commit pushed to a principal that has one is a
         // rival at position 0: its arrow binds the genesis key, not
@@ -1327,10 +1366,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // bundle no key of the principal signed is refused as it
         // was, and costs nothing of the stored chain.
         let signers = if matches!(refused, EngineError::Protocol(_)) {
-            let extra = parent.as_ref().map_or(&[][..], |p| p.keys.as_slice());
+            let extra: Vec<cyphr::Key> = parent
+                .map(|p| p.introduced_keys().cloned().collect())
+                .unwrap_or_default();
             // A store fault reading the retained keys is this
             // write's error, not a refusal in its place.
-            self.tx_signers(principal_id, principal.state(), bundle, extra)
+            self.tx_signers(principal_id, principal.state(), bundle, &extra)
                 .await?
         } else {
             None
@@ -1352,7 +1393,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     "could not test a refused bundle as a resolution; retaining it"
                 ),
             }
-            if let Some(parent) = &parent {
+            if let Some(parent) = parent {
                 // Boxed: this future's type is already deep, and
                 // the auto-trait check of a spawned push would
                 // otherwise overflow the compiler's limit.
@@ -1593,7 +1634,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &'a self,
         own_id: &'a PrincipalGenesis,
         principal: &'a mut cyphr::Principal<T>,
-        bundle: &'a WireBundle,
+        bundle: &'a impl cyphr::replay::Decoded,
         held: &'a mut HeldCache<S>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Vec<EmbeddedPin>, EngineError>> + Send + 'a>,
@@ -1605,21 +1646,21 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         own_id: &PrincipalGenesis,
         principal: &mut cyphr::Principal<T>,
-        bundle: &WireBundle,
+        bundle: &impl cyphr::replay::Decoded,
         held: &mut HeldCache<S>,
     ) -> Result<Vec<EmbeddedPin>, EngineError> {
         if !principal.has_kt_digests() {
             return Ok(Vec::new());
         }
-        let decoded = decode_bundle(bundle)?;
+        let cozies = bundle.kind().cozies();
         // With every signer a key of the principal now, none can be an
         // embedded principal's and there is nothing to follow, which saves
         // every embedded principal's replay. A key the bundle introduces
         // does not count: one that signs before its own introduction is not
         // yet a key of the principal, and is judged through the embedded
         // views, which must be current (SPEC 10.5).
-        if decoded
-            .cozies()
+        if cozies
+            .iter()
             .all(|coz| principal.state().get_key(&coz.header().tmb).is_some())
         {
             return Ok(Vec::new());
@@ -1643,13 +1684,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // principal now, none the bundle introduces, one a member held.
         let state = principal.state();
         let next = principal.commits().count() as u64;
-        if !cyphr::replay::via_embedded(state, &decoded, |tmb| {
+        if !cyphr::replay::via_embedded(state, bundle, |tmb| {
             cyphr::fork::key_before(state, next, tmb)
         }) {
             return Ok(Vec::new());
         }
         let mut pins: Vec<EmbeddedPin> = Vec::new();
-        for coz in decoded.cozies() {
+        for coz in cozies {
             let tmb = &coz.header().tmb;
             let Some(path) = principal.authorizing_path(tmb, coz.header().now) else {
                 continue;
@@ -1761,9 +1802,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub(super) async fn store_actions(
         &self,
         principal_id: &PrincipalGenesis,
-        blobs: &[Vec<u8>],
+        actions: &cyphr::replay::ActionBundle,
         embedded: &[EmbeddedPin],
     ) -> Result<Vec<Blake3Hash>, EngineError> {
+        let blobs = coz_blobs_of(actions.actions());
         self.ensure_room(
             blobs
                 .iter()
@@ -1771,7 +1813,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 .fold(MANIFEST_SLACK_BYTES, u64::saturating_add),
         )?;
         let mut blob_hashes = Vec::with_capacity(blobs.len());
-        for blob in blobs {
+        for blob in &blobs {
             blob_hashes.push(self.put_counted(blob).await?);
         }
         let manifest = ActionManifest {
@@ -1786,12 +1828,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // the actions are recorded: durable before they are listed or the
         // answer is built.
         self.persist_record().await?;
-        let decoded = decode_bundle(&WireBundle::actions(blobs.to_vec()))?;
         self.indexer
             .keep_action(
                 principal_id,
                 &hash,
-                &action_index_entries(principal_id, &blob_hashes, &decoded)?,
+                &action_index_entries(principal_id, &blob_hashes, actions)?,
                 &DeriveToken::new(),
             )
             .await?;
@@ -1801,40 +1842,20 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// Verify `bundle` against `principal`'s current state and build the
     /// commit they would form at `next_seq`, staged: nothing is written,
     /// to storage or to the principal's commit log, until the caller
-    /// commits the returned [`StagedBuild`]. `Ok(None)` is an action-only
-    /// bundle: it forms no commit (its actions are recorded on
-    /// `principal`, in memory).
+    /// commits the returned [`StagedBuild`].
     ///
     /// Storage-free so a refused fork can be re-verified against an earlier
     /// state ([`Self::retain_rival`]) by the same code that admits a tip.
     pub(super) async fn build_commit<'p, T: cyphr::eml::Storage>(
         principal: &'p mut cyphr::Principal<T>,
-        bundle: &WireBundle,
+        bundle: &CommitBundle,
         principal_id: &PrincipalGenesis,
         next_seq: u64,
-    ) -> Result<Option<StagedBuild<'p, T>>, EngineError> {
-        Ok(
-            match Self::build_staged(principal, bundle, principal_id, next_seq).await? {
-                Built::Commit(build) => Some(*build),
-                Built::Actions(_) => None,
-            },
-        )
-    }
-
-    /// [`Self::build_commit`], keeping the stage of an action-only bundle
-    /// for the caller that holds its actions once stored, so they are
-    /// verified once.
-    pub(super) async fn build_staged<'p, T: cyphr::eml::Storage>(
-        principal: &'p mut cyphr::Principal<T>,
-        bundle: &WireBundle,
-        principal_id: &PrincipalGenesis,
-        next_seq: u64,
-    ) -> Result<Built<'p, T>, EngineError> {
+    ) -> Result<StagedBuild<'p, T>, EngineError> {
         use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
-        let decoded = decode_bundle(bundle)?;
-        let cozies: Vec<&cyphr::replay::StoredCoz> = decoded.cozies().collect();
-        let extracted_keys: Vec<crate::PublicKeyInfo> = decoded
+        let cozies: Vec<&cyphr::replay::StoredCoz> = bundle.cozies().collect();
+        let extracted_keys: Vec<crate::PublicKeyInfo> = bundle
             .introduced_keys()
             .map(|key| crate::PublicKeyInfo {
                 thumbprint: key.tmb().to_b64(),
@@ -1855,11 +1876,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 .next()
         };
         let had_pg = principal.pg().is_some();
-        let staged = cyphr::replay::stage_bundle(principal, &decoded)
+        let staged = cyphr::replay::stage_bundle(principal, bundle)
             .await
             .map_err(|e| EngineError::Protocol(e.source))?;
+        // `stage_bundle` of a commit stages a commit: the other variant is
+        // the actions' and cannot arise from a `CommitBundle`.
         let cyphr::replay::StagedBundle::Commit { staged: stage, .. } = &staged else {
-            return Ok(Built::Actions(staged));
+            return Err(EngineError::Protocol(cyphr::Error::MissingCommit));
         };
         let principal = stage.state();
         let commit = principal
@@ -1907,11 +1930,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             manifest: None,
         };
 
-        Ok(Built::Commit(Box::new(StagedBuild {
+        Ok(StagedBuild {
             commit,
             staged,
             embedded: Vec::new(),
-        })))
+        })
     }
 
     /// The per-alias locks guarding the PG claims of `commits`, in sorted
@@ -1930,8 +1953,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
     /// Refuse a bundle carrying data actions when the engine takes only the
     /// chain.
-    fn refuse_unaccepted_actions(&self, bundle: &WireBundle) -> Result<(), EngineError> {
-        if self.data_actions || bundle.actions.is_empty() {
+    fn refuse_unaccepted_actions(&self, bundle: BundleRef<'_>) -> Result<(), EngineError> {
+        if self.data_actions || bundle.as_actions().is_none() {
             Ok(())
         } else {
             Err(EngineError::DataActionsOff)
@@ -1939,16 +1962,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// Refuse a bundle carrying a data action over the engine's action cap.
-    fn refuse_oversize_actions(&self, bundle: &WireBundle) -> Result<(), EngineError> {
+    fn refuse_oversize_actions(&self, bundle: BundleRef<'_>) -> Result<(), EngineError> {
         let max = self.max_action_bytes;
-        match bundle.actions.iter().position(|action| action.len() > max) {
-            None => Ok(()),
-            Some(index) => Err(EngineError::ActionTooLarge {
-                index,
-                size: bundle.actions[index].len(),
-                max,
-            }),
+        let Some(actions) = bundle.as_actions() else {
+            return Ok(());
+        };
+        for (index, size) in actions
+            .actions()
+            .iter()
+            .map(|a| a.to_wire().len())
+            .enumerate()
+        {
+            if size > max {
+                return Err(EngineError::ActionTooLarge { index, size, max });
+            }
         }
+        Ok(())
     }
 }
 
@@ -1966,7 +1995,7 @@ pub(super) fn disclosed_genesis(
 ) -> Option<Result<crate::Genesis, EngineError>> {
     // A bundle that does not decode discloses nothing: the admission or the
     // replay that follows names what is malformed.
-    let decoded = bundle.decode().ok()?;
+    let decoded = bundle.decode_commit().ok()?;
     let keys = match decoded.genesis()?.keys {
         Ok(keys) => keys,
         Err(_) => {
@@ -2003,7 +2032,7 @@ pub(super) fn no_disclosed_genesis() -> EngineError {
 /// replay.
 pub(super) async fn record_key(
     genesis: &crate::Genesis,
-    bundle: &WireBundle,
+    bundle: &CommitBundle,
 ) -> Option<PrincipalGenesis> {
     record_ids(genesis, bundle).await.map(|(_, key)| key)
 }
@@ -2013,7 +2042,7 @@ pub(super) async fn record_key(
 /// replay.
 pub(super) async fn record_ids(
     genesis: &crate::Genesis,
-    bundle: &WireBundle,
+    bundle: &CommitBundle,
 ) -> Option<(PrincipalGenesis, PrincipalGenesis)> {
     let principal = replay_first(genesis, bundle).await?;
     let Some(pg) = principal.pg() else {
@@ -2030,14 +2059,12 @@ pub(super) async fn record_ids(
 
 /// Whether `bundle` carries a `principal/create`: a genesis commit (SPEC
 /// 5.1).
-pub(super) fn is_genesis_bundle(bundle: &WireBundle) -> bool {
-    bundle.decode().ok().is_some_and(|decoded| {
-        decoded.txs().iter().flatten().any(|coz| {
-            cyphr::parsed_coz::typ::has_suffix(
-                &coz.header().typ,
-                cyphr::parsed_coz::typ::PRINCIPAL_CREATE,
-            )
-        })
+pub(super) fn is_genesis_bundle(bundle: &CommitBundle) -> bool {
+    bundle.txs().iter().flatten().any(|coz| {
+        cyphr::parsed_coz::typ::has_suffix(
+            &coz.header().typ,
+            cyphr::parsed_coz::typ::PRINCIPAL_CREATE,
+        )
     })
 }
 
@@ -2057,10 +2084,10 @@ fn native_czd(coz: &cyphr::replay::StoredCoz) -> Result<TaggedDigest, EngineErro
 pub(super) fn action_index_entries(
     principal_id: &PrincipalGenesis,
     blobs: &[Blake3Hash],
-    bundle: &cyphr::replay::Bundle,
+    bundle: &cyphr::replay::ActionBundle,
 ) -> Result<Vec<(String, crate::index::EntityRef)>, EngineError> {
     let cozies: Vec<IndexableCoz> = bundle
-        .action_cozies()
+        .actions()
         .iter()
         .zip(blobs)
         .map(|(coz, blob)| {
@@ -2078,9 +2105,29 @@ pub(super) fn action_index_entries(
     Ok(crate::index::action_entries(principal_id, &cozies))
 }
 
-/// A canonical bundle decoded for the core.
-pub(super) fn decode_bundle(bundle: &WireBundle) -> Result<cyphr::replay::Bundle, EngineError> {
-    Ok(bundle.decode()?)
+/// The wire bytes of a commit's cozies, in bundle order: the blobs the
+/// engine stores for it.
+pub(super) fn coz_blobs(commit: &CommitBundle) -> Vec<Vec<u8>> {
+    coz_blobs_of(commit.cozies())
+}
+
+/// The BLAKE3 hashes the engine stores a commit's cozies under, in bundle
+/// order.
+pub(super) fn blob_hashes_of(commit: &CommitBundle) -> Vec<Blake3Hash> {
+    coz_blobs(commit)
+        .iter()
+        .map(|blob| Blake3Hash::from_bytes(*blake3::hash(blob).as_bytes()))
+        .collect()
+}
+
+/// The wire bytes of `cozies`, in order.
+pub(super) fn coz_blobs_of<'a>(
+    cozies: impl IntoIterator<Item = &'a cyphr::replay::StoredCoz>,
+) -> Vec<Vec<u8>> {
+    cozies
+        .into_iter()
+        .map(cyphr::replay::StoredCoz::to_wire)
+        .collect()
 }
 
 /// Record the authorizing path `hops` (each a member and the PR it stood

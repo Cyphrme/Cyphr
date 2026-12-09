@@ -129,7 +129,7 @@ pub fn extract_genesis_from_commits(
     let named = |tmb: &str| first_commit.keys.iter().find(|k| k.tmb == tmb);
     let decoded = first_commit
         .bundle()
-        .decode()
+        .decode_commit()
         .map_err(|e| Error::InvalidArgument(format!("the first commit does not decode: {e}")))?;
 
     // When keystore is available, prefer signer-based lookup.

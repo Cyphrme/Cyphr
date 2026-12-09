@@ -20,9 +20,8 @@ pub mod snapshot;
 use std::path::PathBuf;
 
 use cyphr::PrincipalGenesis;
-use cyphr_storage::blob::{Blake3Hash, BlobStore};
-use cyphr_storage::engine::RecordKind;
-use cyphr_storage::index::Indexer;
+use cyphr_storage::blob::Blake3Hash;
+use cyphr_storage::engine::RecordScanError;
 
 use crate::AppState;
 use crate::config::ServerConfig;
@@ -146,7 +145,6 @@ impl<'a> PrincipalWalk<'a> {
             let page = self
                 .state
                 .engine
-                .indexer()
                 .principals_after(self.after.as_ref(), PRINCIPAL_PAGE)
                 .await
                 .map_err(OpsError::store("listing principals"))?;
@@ -165,25 +163,15 @@ pub(crate) async fn for_each_death_record(
     state: &AppState,
     mut each: impl FnMut(&Blake3Hash, &[u8]) -> Result<(), OpsError>,
 ) -> Result<(), OpsError> {
-    let blobs = state.engine.blob_store();
-    let hashes = blobs
-        .iter()
+    state
+        .engine
+        .for_each_revoke_record(|hash, blob| each(hash, blob))
         .await
-        .map_err(OpsError::store("listing the stored records"))?;
-    for hash in hashes {
-        let hash = hash.map_err(OpsError::store("listing the stored records"))?;
-        let Some(blob) = blobs
-            .get(&hash)
-            .await
-            .map_err(OpsError::store("reading a stored record"))?
-        else {
-            continue;
-        };
-        if RecordKind::of(&blob) == Some(RecordKind::Revoke) {
-            each(&hash, &blob)?;
-        }
-    }
-    Ok(())
+        .map_err(|e| match e {
+            RecordScanError::Listing(e) => OpsError::store("listing the stored records")(e),
+            RecordScanError::Reading(e) => OpsError::store("reading a stored record")(e),
+            RecordScanError::Each(e) => e,
+        })
 }
 
 /// Make `path` (a file or a directory) durable: a file's bytes, or a

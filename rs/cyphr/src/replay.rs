@@ -653,17 +653,9 @@ impl WireBundle {
     /// transaction.
     pub fn decode(&self) -> Result<Bundle, BundleWireError> {
         let (actions, txs) = self.decode_cozies()?;
-        let whole = |error| BundleWireError { coz: None, error };
-        match (actions.is_empty(), txs.is_empty()) {
-            (true, true) => Err(whole(WireError::EmptyBundle)),
-            (false, false) => Err(BundleWireError {
-                coz: Some(0),
-                error: WireError::Rider,
-            }),
-            (false, true) if !self.keys.is_empty() => Err(whole(WireError::StrayKeys)),
-            (false, true) => ActionBundle::new(actions).map(Bundle::Actions),
-            (true, false) => CommitBundle::from_entries(txs, &self.keys).map(Bundle::Commit),
-        }
+        Bundle::assemble(actions, txs, !self.keys.is_empty(), |txs| {
+            CommitBundle::from_entries(txs, &self.keys)
+        })
     }
 
     /// Decode the bundle as a commit.
@@ -682,6 +674,30 @@ impl WireBundle {
         }
         let (_, txs) = self.decode_cozies()?;
         CommitBundle::from_entries(txs, &self.keys)
+    }
+
+    /// Decode the bundle as data actions.
+    ///
+    /// # Errors
+    ///
+    /// As [`decode`](Self::decode), and [`WireError::Rider`] for a bundle
+    /// with transactions and [`WireError::EmptyBundle`] for one with no
+    /// action.
+    pub fn decode_actions(&self) -> Result<ActionBundle, BundleWireError> {
+        if !self.txs.is_empty() {
+            return Err(BundleWireError {
+                coz: Some(0),
+                error: WireError::Rider,
+            });
+        }
+        let (actions, _) = self.decode_cozies()?;
+        if !self.keys.is_empty() {
+            return Err(BundleWireError {
+                coz: None,
+                error: WireError::StrayKeys,
+            });
+        }
+        ActionBundle::new(actions)
     }
 
     /// Every coz, decoded, in bundle order.
@@ -916,6 +932,19 @@ impl Bundle {
         txs: Vec<Vec<StoredCoz>>,
         keys: Vec<Key>,
     ) -> Result<Self, BundleWireError> {
+        let has_keys = !keys.is_empty();
+        Self::assemble(actions, txs, has_keys, |txs| CommitBundle::new(txs, keys))
+    }
+
+    /// The one bundle-kind dispatch, for both ways a bundle is read: the
+    /// kind the coz lists make, whether keys came with them, and how the
+    /// transactions and those keys make a commit.
+    fn assemble(
+        actions: Vec<StoredCoz>,
+        txs: Vec<Vec<StoredCoz>>,
+        has_keys: bool,
+        commit: impl FnOnce(Vec<Vec<StoredCoz>>) -> Result<CommitBundle, BundleWireError>,
+    ) -> Result<Self, BundleWireError> {
         let whole = |error| BundleWireError { coz: None, error };
         match (actions.is_empty(), txs.is_empty()) {
             (true, true) => Err(whole(WireError::EmptyBundle)),
@@ -923,9 +952,9 @@ impl Bundle {
                 coz: Some(0),
                 error: WireError::Rider,
             }),
-            (false, true) if !keys.is_empty() => Err(whole(WireError::StrayKeys)),
+            (false, true) if has_keys => Err(whole(WireError::StrayKeys)),
             (false, true) => ActionBundle::new(actions).map(Self::Actions),
-            (true, false) => CommitBundle::new(txs, keys).map(Self::Commit),
+            (true, false) => commit(txs).map(Self::Commit),
         }
     }
 
@@ -945,85 +974,6 @@ impl Bundle {
             Self::Actions(a) => Some(a),
             Self::Commit(_) => None,
         }
-    }
-
-    /// The commit id the bundle names in `alg` ([`CommitBundle::commit_id`]);
-    /// `None` for data actions, which name no commit.
-    #[must_use]
-    pub fn commit_id(&self, alg: HashAlg) -> Option<crate::state::TaggedDigest> {
-        self.as_commit()?.commit_id(alg)
-    }
-
-    /// The data actions, which only an action bundle has.
-    #[must_use]
-    pub fn action_cozies(&self) -> &[StoredCoz] {
-        match self {
-            Self::Commit(_) => &[],
-            Self::Actions(a) => &a.actions,
-        }
-    }
-
-    /// The transactions, which only a commit has.
-    #[must_use]
-    pub fn txs(&self) -> &[Vec<StoredCoz>] {
-        match self {
-            Self::Commit(c) => &c.txs,
-            Self::Actions(_) => &[],
-        }
-    }
-
-    /// Every coz in bundle order.
-    pub fn cozies(&self) -> std::vec::IntoIter<&StoredCoz> {
-        match self {
-            Self::Commit(c) => c.cozies().collect::<Vec<_>>().into_iter(),
-            Self::Actions(a) => a.actions.iter().collect::<Vec<_>>().into_iter(),
-        }
-    }
-
-    /// As [`CommitBundle::commit_signer`]; `None` for data actions.
-    #[must_use]
-    pub fn commit_signer(&self) -> Option<&coz::Thumbprint> {
-        self.as_commit().map(CommitBundle::commit_signer)
-    }
-
-    /// As [`CommitBundle::named_keys`]; for data actions, each signer.
-    #[must_use]
-    pub fn named_keys(&self) -> Vec<TaggedDigest> {
-        match self {
-            Self::Commit(c) => c.named_keys(),
-            Self::Actions(a) => {
-                let mut keys: Vec<TaggedDigest> = Vec::new();
-                for coz in &a.actions {
-                    if let Ok(tagged) =
-                        TaggedDigest::new(coz.hash_alg(), coz.header.tmb.as_bytes().to_vec())
-                        && !keys.contains(&tagged)
-                    {
-                        keys.push(tagged);
-                    }
-                }
-                keys
-            },
-        }
-    }
-
-    /// As [`CommitBundle::genesis`]; `None` for data actions.
-    #[must_use]
-    pub fn genesis(&self) -> Option<GenesisFacts<'_>> {
-        self.as_commit()?.genesis()
-    }
-
-    /// As [`CommitBundle::introduced_keys`]; none for data actions.
-    pub fn introduced_keys(&self) -> impl Iterator<Item = &Key> {
-        self.as_commit()
-            .into_iter()
-            .flat_map(CommitBundle::introduced_keys)
-    }
-
-    /// The key `coz` introduces, among the keys of a commit; `None` for
-    /// data actions.
-    #[must_use]
-    pub fn introduced_key(&self, coz: &StoredCoz) -> Option<&Key> {
-        self.as_commit()?.introduced_key(coz)
     }
 }
 

@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use super::ingest::action_index_entries;
 use super::*;
 
 /// A commit's metadata paired with its bundle.
@@ -217,15 +218,15 @@ pub(super) fn signed_of(commit: &IndexableCommit) -> Signed {
 }
 
 /// An action-only bundle read back for replay.
-pub(super) struct ActionBundle {
+pub(super) struct HeldActions {
     pub(super) manifest: Blake3Hash,
     pub(super) blobs: Vec<Blake3Hash>,
     pub(super) embedded: Vec<EmbeddedPin>,
-    pub(super) bundle: cyphr::replay::Bundle,
+    pub(super) bundle: cyphr::replay::ActionBundle,
 }
 
 /// A principal's action-only bundles, in replay order ([`replay_order`]).
-pub(super) type ActionHistory = Vec<ActionBundle>;
+pub(super) type ActionHistory = Vec<HeldActions>;
 
 /// Whether a replay over a principal's log shows the log is not a cache of
 /// its canonical chain: a leaf differs, or the log holds leaves past the
@@ -493,18 +494,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 )),
             ));
         };
-        let bundle = frame
-            .shape
-            .group(blobs, frame.keys.clone())
-            .ok_or_else(|| {
-                EngineError::MalformedBlob(format!(
-                    "commit {}: its manifest groups a different number of blobs",
-                    commit.commit_id
-                ))
-            })?;
         // A stored commit that carries actions is a rider from before the
         // engine refused them: it is no commit to serve.
-        let bundle = CommitWire::try_from(bundle)
+        let bundle = frame
+            .shape
+            .commit(blobs, frame.keys.clone())
             .map_err(|e| EngineError::MalformedBlob(format!("commit {}: {e}", commit.commit_id)))?;
         Ok((bundle, frame))
     }
@@ -799,31 +793,103 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // Held actions are held as they are, with no verdict: whether one
         // counts is read from the key timeline, whatever order they are
         // taken in.
-        for held in self.action_history(principal_id).await? {
-            if let Err(why) = self
-                .apply_pins(&mut principal, &source, &held.embedded)
-                .await
-            {
-                tracing::warn!(
-                    principal = %principal_id,
-                    manifest = %held.manifest,
-                    error = %why,
-                    "an embedded principal a stored action bundle was judged through does not replay; left out of DT"
-                );
-                continue;
-            }
-            match cyphr::replay::replay_held(&mut principal, &held.bundle).await {
-                Ok(_) => {},
-                Err(refused) => tracing::warn!(
-                    principal = %principal_id,
-                    manifest = %held.manifest,
-                    error = %refused,
-                    "a stored action bundle does not replay; left out of DT"
-                ),
-            }
-        }
+        self.replay_held_actions(principal_id, &mut principal, &source)
+            .await?;
 
         Ok(principal)
+    }
+
+    /// Hold `principal_id`'s stored action-only bundles on `principal`, and
+    /// return the ones that do not replay onto it (logged; their blobs stay
+    /// stored, I1).
+    ///
+    /// Type-erased, as [`Self::follow_held`] is: it adds no async layer to
+    /// the auto-trait proof of `replay_stored`.
+    pub(super) fn replay_held_actions<'a, T: cyphr::eml::Storage + Send>(
+        &'a self,
+        principal_id: &'a PrincipalGenesis,
+        principal: &'a mut cyphr::Principal<T>,
+        source: &'a PinSource<'a>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ActionHistory, EngineError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let mut refused = ActionHistory::new();
+            for held in self.action_history(principal_id).await? {
+                if let Err(why) = self.apply_pins(principal, source, &held.embedded).await {
+                    tracing::warn!(
+                        principal = %principal_id,
+                        manifest = %held.manifest,
+                        error = %why,
+                        "an embedded principal a stored action bundle was judged through does not replay; left out of DT"
+                    );
+                    refused.push(held);
+                    continue;
+                }
+                if let Err(why) = cyphr::replay::replay_held(principal, &held.bundle).await {
+                    tracing::warn!(
+                        principal = %principal_id,
+                        manifest = %held.manifest,
+                        error = %why,
+                        "a stored action bundle does not replay; left out of DT"
+                    );
+                    refused.push(held);
+                }
+            }
+            Ok(refused)
+        })
+    }
+
+    /// Stop holding the action bundles that do not replay onto the chain
+    /// the index now holds for `principal_id`: a data action from a branch
+    /// that lost is not kept, so it is not served and a rebuild agrees
+    /// (SPEC 15.8). Their blobs stay stored (I1).
+    pub(super) async fn drop_unreplayable_actions(
+        &self,
+        principal_id: &PrincipalGenesis,
+        genesis: &crate::Genesis,
+    ) -> Result<(), EngineError> {
+        let mut principal =
+            Self::principal_from_genesis(genesis.clone(), cyphr::eml::MemoryStorage::new()).await?;
+        let stored = self.stored_entries(principal_id, None).await?;
+        let source = PinSource::stored();
+        for (position, (entry, pins)) in stored.entries.iter().zip(&stored.pins).enumerate() {
+            self.replay_pinned(&mut principal, &source, entry, pins, position, true)
+                .await?;
+        }
+        let refused = self
+            .replay_held_actions(principal_id, &mut principal, &source)
+            .await?;
+        if refused.is_empty() {
+            return Ok(());
+        }
+        let refused_manifests: std::collections::HashSet<_> =
+            refused.iter().map(|a| a.manifest).collect();
+        // A digest another held action still resolves under stays held.
+        let kept: std::collections::HashSet<String> = self
+            .action_history(principal_id)
+            .await?
+            .iter()
+            .filter(|a| !refused_manifests.contains(&a.manifest))
+            .flat_map(|a| {
+                action_index_entries(principal_id, &a.blobs, &a.bundle)
+                    .into_iter()
+                    .flatten()
+            })
+            .map(|(digest, _)| digest)
+            .collect();
+        let token = DeriveToken::new();
+        for action in refused {
+            let entries: Vec<_> =
+                action_index_entries(principal_id, &action.blobs, &action.bundle)?
+                    .into_iter()
+                    .filter(|(digest, _)| !kept.contains(digest))
+                    .collect();
+            self.indexer
+                .drop_action(principal_id, &action.manifest, &entries, &token)
+                .await?;
+        }
+        Ok(())
     }
 
     /// The action manifests the index holds for `principal_id`, read back
@@ -859,7 +925,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let bundle = action_bundle(blobs).map_err(|why| {
                 EngineError::MalformedBlob(format!("action manifest {manifest}: {why}"))
             })?;
-            history.push(ActionBundle {
+            history.push(HeldActions {
                 manifest,
                 blobs: stored.blob_hashes,
                 embedded: stored.embedded,
@@ -1106,7 +1172,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             EngineError::NotFound(format!("embedded principal {member} has no commits"))
         })?;
         let first = first.bundle();
-        let genesis = Self::genesis_from_bundle(Some(&first))?;
+        let genesis = Self::genesis_from_bundle(&first)?;
         let principal =
             Self::principal_from_genesis(genesis, cyphr::eml::MemoryStorage::new()).await?;
         Ok(ChainMemo {
@@ -1187,7 +1253,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let bundle = self.manifest_bundle(manifest).await?;
         let primary = manifest.commit.primary()?;
         let entry = replay_entry(
-            &bundle,
+            bundle.wire(),
             &primary.commit_id.to_string(),
             &primary.pr.to_string(),
         )?;
@@ -1283,14 +1349,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 },
                 HeldOrigin::Retained(r) => {
                     let blobs = self.read_blobs(&r.blobs).await?;
-                    let bundle = r.shape.group(blobs, r.keys.clone()).ok_or_else(|| {
-                        EngineError::MalformedBlob(format!(
-                            "retained commit {}: its shape groups a different number of blobs",
-                            r.tip.tip
-                        ))
+                    let bundle = r.shape.commit(blobs, r.keys.clone()).map_err(|e| {
+                        EngineError::MalformedBlob(format!("retained commit {}: {e}", r.tip.tip))
                     })?;
                     (
-                        replay_entry(&bundle, &r.tip.tip, &r.pr)?,
+                        replay_entry(bundle.wire(), &r.tip.tip, &r.pr)?,
                         r.embedded.clone(),
                     )
                 },
@@ -1367,7 +1430,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             self.genesis_of_stored(&stored_id).await
         } else {
             // New principal — the caller's own first bundle is its first commit.
-            Self::genesis_from_bundle(submitted.first().map(CommitBundle::to_wire).as_ref())
+            let first = submitted
+                .first()
+                .ok_or_else(|| EngineError::NotFound("no blobs to resolve genesis from".into()))?;
+            Self::genesis_from_bundle(&first.to_wire())
         }
     }
 
@@ -1382,7 +1448,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             EngineError::NotFound(format!("principal {stored_id} has no stored commits"))
         })?;
         let bundle = self.commit_bundle(stored_id, first_commit).await?;
-        Self::genesis_from_bundle(Some(bundle.wire()))
+        Self::genesis_from_bundle(bundle.wire())
     }
 
     /// The id under which `principal_id` is stored, if a principal is.
@@ -1430,14 +1496,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// ([`disclosed_genesis`]). Every chain begins with a genesis commit
     /// whose `key/create`s disclose its keys (SPEC 5.1), so a bundle that
     /// discloses none names no principal.
-    pub(super) fn genesis_from_bundle(
-        bundle: Option<&WireBundle>,
-    ) -> Result<crate::Genesis, EngineError> {
-        let Some(bundle) = bundle.filter(|b| !b.is_empty()) else {
-            return Err(EngineError::NotFound(
-                "no blobs to resolve genesis from".into(),
-            ));
-        };
+    pub(super) fn genesis_from_bundle(bundle: &WireBundle) -> Result<crate::Genesis, EngineError> {
         disclosed_genesis(bundle).unwrap_or_else(|| Err(no_disclosed_genesis()))
     }
 }
@@ -1470,17 +1529,6 @@ pub(super) fn roots_of<T: cyphr::eml::Storage>(
     Ok(DerivedRoots { pr, sr, ar, cr })
 }
 
-/// The czds of an action-only bundle's actions.
-pub(super) fn bundle_czds(bundle: &WireBundle) -> Result<Vec<Vec<u8>>, EngineError> {
-    let decoded = WireBundle::actions(bundle.actions.clone())
-        .decode()
-        .map_err(|e| EngineError::MalformedBlob(e.to_string()))?;
-    Ok(decoded
-        .cozies()
-        .map(|c| c.czd().as_bytes().to_vec())
-        .collect())
-}
-
 /// Why an action manifest's stored blobs are not an action-only bundle.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ActionBundleError {
@@ -1496,18 +1544,18 @@ pub(super) enum ActionBundleError {
 /// they are not one.
 pub(super) fn action_bundle(
     blobs: Vec<Vec<u8>>,
-) -> Result<cyphr::replay::Bundle, ActionBundleError> {
+) -> Result<cyphr::replay::ActionBundle, ActionBundleError> {
     if blobs.is_empty() {
         return Err(ActionBundleError::Empty);
     }
-    Ok(WireBundle::actions(blobs).decode()?)
+    Ok(WireBundle::actions(blobs).decode_actions()?)
 }
 
 /// Order action-only bundles by their earliest `now`, then manifest hash
 /// (SPEC 4.8.1: actions are ordered by `now`, then lexically).
-pub(super) fn replay_order(bundles: &mut [ActionBundle]) {
+pub(super) fn replay_order(bundles: &mut [HeldActions]) {
     bundles.sort_by_cached_key(|b| {
-        let first = b.bundle.cozies().map(|c| c.header().now).min();
+        let first = b.bundle.actions().iter().map(|c| c.header().now).min();
         (first, *b.manifest.as_bytes())
     });
 }
@@ -1533,12 +1581,12 @@ pub(super) fn replay_entry(
 /// it does not replay from `genesis`.
 pub(super) async fn replay_first(
     genesis: &crate::Genesis,
-    bundle: &WireBundle,
+    bundle: &CommitBundle,
 ) -> Option<cyphr::Principal> {
     let mut principal = cyphr::Principal::implicit(genesis.key()?.clone())
         .await
         .ok()?;
-    let entry = replay_entry(bundle, "", "").ok()?;
+    let entry = replay_entry(&bundle.to_wire(), "", "").ok()?;
     crate::import::replay_commits(&mut principal, &[entry])
         .await
         .ok()?;

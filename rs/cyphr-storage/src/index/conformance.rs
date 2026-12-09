@@ -1175,6 +1175,27 @@ pub async fn kept_actions_resolve_by_digest<I: Indexer + IndexerWrite>(fresh: &I
     assert_eq!(held_by.len(), 2, "both principals hold the action");
     assert!(held_by.contains(&alice) && held_by.contains(&bob));
     assert!(holders.iter().all(|h| h.blob_hash == blob), "one blob");
+
+    // Dropping one principal's action leaves the other's, and the manifest
+    // is no longer listed for the one that dropped it.
+    fresh
+        .drop_action(&alice, &death_record(8), &[entry(&alice)], &token)
+        .await
+        .expect("dropped");
+    let left: Vec<_> = fresh
+        .resolve_digest_holders(&digest)
+        .await
+        .expect("holders")
+        .into_iter()
+        .filter_map(|h| h.principal_id)
+        .collect();
+    assert_eq!(
+        left,
+        std::slice::from_ref(&bob),
+        "only the other principal still holds it"
+    );
+    assert!(fresh.actions(&alice).await.expect("actions").is_empty());
+    assert_eq!(fresh.actions(&bob).await.expect("actions").len(), 1);
 }
 
 /// Whatever order revokes of a key are noted in, the earliest cutoff

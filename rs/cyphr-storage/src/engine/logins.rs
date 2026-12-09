@@ -24,14 +24,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// a storage error otherwise.
     pub async fn spend_challenge(&self, nonce: &str) -> Result<bool, EngineError> {
         let bytes = spent_challenge_record(nonce);
-        // Held across the check and the write, so two redemptions of one
-        // nonce cannot both find it unspent.
-        let lock = self.named_lock(LockKey::Challenge(*blake3::hash(&bytes).as_bytes()));
-        let _one_spend = lock.lock().await;
-        if !self.put_once(&bytes).await? {
-            return Ok(false);
-        }
-        self.persist_record().await?;
-        Ok(true)
+        self.spend_once(LockKey::Challenge(*blake3::hash(&bytes).as_bytes()), &bytes)
+            .await
     }
 }

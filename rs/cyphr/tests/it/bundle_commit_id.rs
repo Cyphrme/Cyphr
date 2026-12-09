@@ -62,7 +62,7 @@ fn a_bundle_names_every_golden_commit() {
             let want: TaggedDigest = stated.parse().expect("a tagged commit id");
             let bundle = bundle_of(line);
             let got = bundle
-                .decode()
+                .decode_commit()
                 .unwrap_or_else(|e| panic!("{}: decode: {e:?}", path.display()))
                 .commit_id(want.alg());
             assert_eq!(
@@ -128,7 +128,7 @@ async fn a_bundle_names_a_commit_in_each_algorithm_of_a_two_hash_principal() {
                 .tagged(alg)
                 .expect("the commit's root")
                 .to_string();
-            let got = bundle.decode().expect("decode").commit_id(alg);
+            let got = bundle.decode_commit().expect("decode").commit_id(alg);
             assert_eq!(got.map(|d| d.to_string()), Some(want), "{alg:?}");
             named += 1;
         }

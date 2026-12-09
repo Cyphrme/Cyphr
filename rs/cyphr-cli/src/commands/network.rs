@@ -11,13 +11,13 @@ use cyphr::PrincipalGenesis;
 use cyphr::replay::{CommitWire, WireBundle};
 use cyphr::state::TaggedDigest;
 use cyphr_net::TipAnswer;
+use cyphr_storage::verifier::EngineStore;
 use serde_json::{Value, json};
 
 use super::common::{
     RawCommit, block_on, current_timestamp, load_principal_from_engine, local_genesis,
     parse_or_create_store, parse_store, raw_chain, submit_history,
 };
-use super::verifier::CliStore;
 use crate::keystore::KeyBackend;
 use crate::net::{Peer, PeerError, PeerHistory};
 use crate::{Cli, Error, Exit, OutputFormat};
@@ -121,7 +121,7 @@ pub fn push(
     assert_local: bool,
 ) -> crate::Result<Exit> {
     let store = Arc::new(parse_store(cli)?);
-    let verifier = CliStore::new(Arc::clone(&store));
+    let verifier = EngineStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
     let principal_id = identity;
     let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
@@ -368,7 +368,7 @@ pub fn resync(
     signer: Option<&str>,
 ) -> crate::Result<()> {
     let store = Arc::new(parse_store(cli)?);
-    let verifier = CliStore::new(Arc::clone(&store));
+    let verifier = EngineStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
     let principal_id = identity;
     let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
@@ -435,7 +435,7 @@ pub fn fetch(
     trust_remote: bool,
 ) -> crate::Result<()> {
     let store = Arc::new(parse_or_create_store(cli)?);
-    let verifier = CliStore::new(Arc::clone(&store));
+    let verifier = EngineStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
     let principal_id = identity;
     let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;

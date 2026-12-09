@@ -8,7 +8,7 @@
 //! [`ENGINE_BLOB_NAMESPACE`], so a blob that begins with it and matches no
 //! known prefix is a record this build cannot read.
 
-use cyphr::replay::WireBundle;
+use cyphr::replay::{CommitBundle, CommitWire, WireBundle};
 use cyphr::state::TaggedDigest;
 
 use super::{EngineError, QuarantineReason, StorageEngine};
@@ -97,10 +97,10 @@ pub struct Shape {
 }
 
 impl Shape {
-    pub(super) fn of(bundle: &WireBundle) -> Self {
+    pub(super) fn of(bundle: &CommitBundle) -> Self {
         Self {
-            actions: bundle.actions.len(),
-            txs: bundle.txs.iter().map(Vec::len).collect(),
+            actions: 0,
+            txs: bundle.txs().iter().map(Vec::len).collect(),
         }
     }
 
@@ -109,11 +109,16 @@ impl Shape {
         self.actions + self.txs.iter().sum::<usize>()
     }
 
-    /// `blobs` grouped by this shape, with `keys`; `None` when the count
-    /// differs.
-    pub(super) fn group(&self, mut blobs: Vec<Vec<u8>>, keys: Vec<KeyEntry>) -> Option<WireBundle> {
+    /// `blobs` grouped by this shape and read back as the commit they
+    /// were stored as, with `keys`. A shape that groups data actions is a
+    /// rider from before the engine refused them: it is no commit.
+    pub(super) fn commit(
+        &self,
+        mut blobs: Vec<Vec<u8>>,
+        keys: Vec<KeyEntry>,
+    ) -> Result<CommitWire, ShapeFault> {
         if blobs.len() != self.len() {
-            return None;
+            return Err(ShapeFault::Count);
         }
         let rest = blobs.split_off(self.actions);
         let mut rest = rest.into_iter();
@@ -122,12 +127,24 @@ impl Shape {
             .iter()
             .map(|&n| rest.by_ref().take(n).collect())
             .collect();
-        Some(WireBundle {
+        CommitWire::try_from(WireBundle {
             actions: blobs,
             txs,
             keys,
         })
+        .map_err(|e| ShapeFault::Decode(e.to_string()))
     }
+}
+
+/// Why stored blobs do not read back as the commit their shape groups.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ShapeFault {
+    /// The shape groups a different number of blobs.
+    #[error("its shape groups a different number of blobs")]
+    Count,
+    /// The grouped blobs are no commit.
+    #[error("{0}")]
+    Decode(String),
 }
 
 /// Discriminator of a [`CommitManifest`] that records a retained branch

@@ -1213,6 +1213,33 @@ impl IndexerWrite for FjallIndexer {
         }
     }
 
+    fn drop_action(
+        &self,
+        principal_id: &PrincipalGenesis,
+        manifest: &Blake3Hash,
+        entries: &[(String, EntityRef)],
+        _token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
+        let key = action_key(principal_id, manifest);
+        let (db, actions, digests) = (self.db.clone(), self.actions.clone(), self.digests.clone());
+        let entries = entries.to_vec();
+        async move {
+            let _guard = self.write_lock.lock().await;
+            tokio::task::spawn_blocking(move || {
+                // The manifest and the digests it alone resolved go in one
+                // batch, as `keep_action` writes them.
+                let mut batch = db.batch();
+                for (digest, holder) in &entries {
+                    batch.remove(&digests, holder_key(digest, holder));
+                }
+                batch.remove(&actions, key);
+                batch.commit().map_err(to_backend_err)
+            })
+            .await
+            .map_err(join_err)?
+        }
+    }
+
     fn keep_pin(
         &self,
         url: &str,

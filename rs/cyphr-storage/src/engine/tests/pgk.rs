@@ -159,10 +159,9 @@ fn meta_with_pr(id: &str, seq: u64, pr: &str) -> IndexableCommit {
 async fn holders_patch_anchor_held_only_by_another_principal_is_refused() {
     let engine = test_engine();
     for seq in 0..3u64 {
-        let blob = format!("{{\"pay\":{{\"now\":{seq}}}}}");
         engine
             .ingest_metadata(
-                &singles(&[blob.as_bytes()]),
+                &super::placeholder_commit(seq as i64),
                 make_meta("alice", seq, 1000 + seq as i64),
             )
             .await
@@ -170,7 +169,7 @@ async fn holders_patch_anchor_held_only_by_another_principal_is_refused() {
     }
     engine
         .ingest_metadata(
-            &singles(&[b"{\"pay\":{\"now\":9}}"]),
+            &super::placeholder_commit(9),
             meta_with_pr("bob", 0, DIGEST_A),
         )
         .await
@@ -291,10 +290,7 @@ async fn alias_race_equal_pg_ingests_leave_one_winner_and_no_residue() {
         MemoryIndexer::new(),
     );
     control
-        .ingest_metadata(
-            &singles(&[b"{\"pay\":{\"now\":1}}"]),
-            meta_claiming_pg("alice"),
-        )
+        .ingest_metadata(&super::placeholder_commit(1), meta_claiming_pg("alice"))
         .await
         .expect("control ingest");
     let one_winner_blobs = stored_count(&control_blobs).await;
@@ -308,10 +304,7 @@ async fn alias_race_equal_pg_ingests_leave_one_winner_and_no_residue() {
         },
         MemoryIndexer::new(),
     );
-    let (first, second) = (
-        singles(&[b"{\"pay\":{\"now\":1}}"]),
-        singles(&[b"{\"pay\":{\"now\":2}}"]),
-    );
+    let (first, second) = (super::placeholder_commit(1), super::placeholder_commit(2));
     let (a, b) = tokio::join!(
         engine.ingest_metadata(&first, meta_claiming_pg("alice")),
         engine.ingest_metadata(&second, meta_claiming_pg("bob")),

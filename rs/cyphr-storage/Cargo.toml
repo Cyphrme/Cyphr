@@ -23,11 +23,16 @@ conformance-tests = []
 # the kept-state and replay counters, the `CYPHR_KEPT_SHADOW` environment
 # variable), so a release never carries them.
 test-utils = []
+# The engine as a verifier's store (`verifier`): the network library's
+# `VerifierStore`/`ChallengeStore` over the engine, and the one way a pull's
+# result is applied. The network library never depends on this crate.
+verifier = ["dep:cyphr-net"]
 
 [dependencies]
 blake3     = { workspace = true }
 coz        = { workspace = true }
 cyphr      = { path = "../cyphr", version = "0.1.0" }
+cyphr-net  = { path = "../cyphr-net", version = "0.1.0", default-features = false, optional = true }
 fs4        = { workspace = true }
 serde      = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }

@@ -45,14 +45,14 @@
 use cyphr::resync::VerifiedResync;
 use cyphr::revoke::Cutoff;
 use cyphr::{PrincipalGenesis, PrincipalRoot};
-use cyphr_net::gossip::{PinError, Pinned, VerifierStore};
+use cyphr_net::gossip::{ChallengeStore, PinError, Pinned, VerifierStore};
 use proptest::prelude::*;
 
 use crate::common::{Chain, Kp, naked_revoke, sign_as};
 
 /// How a store under test is made, restarted and broken.
 pub trait Harness {
-    type Store: VerifierStore;
+    type Store: VerifierStore + ChallengeStore;
 
     /// An empty store.
     fn fresh(&self) -> Self::Store;

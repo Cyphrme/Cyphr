@@ -24,7 +24,8 @@ path             = "../cyphr-net"
 path = "../cyphr-server"
 
 [dependencies.cyphr-storage]
-path = "../cyphr-storage"
+features = ["test-utils"]
+path     = "../cyphr-storage"
 
 [[bin]]
 bench = false

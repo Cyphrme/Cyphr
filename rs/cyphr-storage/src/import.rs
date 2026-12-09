@@ -184,8 +184,9 @@ pub(crate) async fn replay_commit<S: cyphr::eml::Storage>(
                 },
                 cyphr::Error::UnknownKey => LoadError::UnknownSigner {
                     at,
-                    tmb: bundle
+                    tmb: cyphr::replay::Decoded::kind(&bundle)
                         .cozies()
+                        .into_iter()
                         .nth(coz)
                         .map(|c| c.header().tmb.to_b64())
                         .unwrap_or_default(),

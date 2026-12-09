@@ -509,7 +509,9 @@ impl cyphr_net::VerifierStore for ScenarioStore {
         held(&self.overflows)?.insert(pg.clone());
         Ok(())
     }
+}
 
+impl cyphr_net::ChallengeStore for ScenarioStore {
     async fn spend_challenge(&self, nonce: &str, until: i64) -> Result<bool, cyphr_net::PinError> {
         let mut spent = held(&self.spent)?;
         if spent.contains_key(nonce) {

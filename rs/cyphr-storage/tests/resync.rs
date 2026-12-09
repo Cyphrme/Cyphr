@@ -521,6 +521,12 @@ async fn an_action_signed_by_a_key_of_the_abandoned_branch_stops_counting() {
             .action_count()
     };
     assert_eq!(counted().await, 1, "premise: its signer is on the chain");
+    let served = async || e.get_patch(&rig.id, None, None).await.expect("patch");
+    assert_eq!(
+        served().await.actions.len(),
+        1,
+        "premise: the action is served"
+    );
 
     for s in &b {
         let _ = rig.submit(&e, &last(s)).await;
@@ -536,6 +542,16 @@ async fn an_action_signed_by_a_key_of_the_abandoned_branch_stops_counting() {
         0,
         "the abandoned branch's key is no signer"
     );
+    // Not counting is not enough: a data action from a bad fork is not kept,
+    // so it is not served either, before or after a rebuild.
+    assert!(
+        served().await.actions.is_empty(),
+        "the abandoned branch's action is not served"
+    );
     e.rebuild_index_from_scratch().await.expect("rebuild");
     assert_eq!(counted().await, 0, "a rebuild agrees");
+    assert!(
+        served().await.actions.is_empty(),
+        "a rebuild does not serve it"
+    );
 }

@@ -246,9 +246,13 @@ async fn ingest(engine: &Engine, chain: &Chain) -> cyphr::PrincipalGenesis {
     let id = principal_id(chain).await;
     let mut bundles: Vec<&WireBundle> = chain.bundles.iter().collect();
     bundles.sort_by_key(|b| {
-        b.decode()
-            .ok()
-            .and_then(|d| d.cozies().map(|c| c.header().now).min())
+        b.decode().ok().and_then(|d| {
+            cyphr::replay::Decoded::kind(&d)
+                .cozies()
+                .into_iter()
+                .map(|c| c.header().now)
+                .min()
+        })
     });
     for (i, bundle) in bundles.into_iter().enumerate() {
         engine
@@ -356,9 +360,13 @@ async fn check_kept_chain(chain: &Chain) -> usize {
     for (genesis, id, bundles) in pushes {
         let mut ordered: Vec<&WireBundle> = bundles.iter().collect();
         ordered.sort_by_key(|b| {
-            b.decode()
-                .ok()
-                .and_then(|d| d.cozies().map(|c| c.header().now).min())
+            b.decode().ok().and_then(|d| {
+                cyphr::replay::Decoded::kind(&d)
+                    .cozies()
+                    .into_iter()
+                    .map(|c| c.header().now)
+                    .min()
+            })
         });
         for (i, bundle) in ordered.into_iter().enumerate() {
             // A chain that starts with data actions alone is refused
@@ -973,6 +981,17 @@ impl cyphr_storage::index::IndexerWrite for FailsAfterClear {
     ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
     {
         self.inner.keep_action(id, manifest, entries, token)
+    }
+
+    fn drop_action(
+        &self,
+        id: &cyphr::PrincipalGenesis,
+        manifest: &cyphr_storage::blob::Blake3Hash,
+        entries: &[(String, cyphr_storage::index::EntityRef)],
+        token: &cyphr_storage::index::DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), cyphr_storage::index::IndexerError>> + Send
+    {
+        self.inner.drop_action(id, manifest, entries, token)
     }
 
     fn keep_fork_record(

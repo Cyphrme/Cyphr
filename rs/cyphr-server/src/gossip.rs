@@ -56,18 +56,15 @@ use cyphr::state::TaggedDigest;
 use cyphr_net::gossip::PinError;
 use cyphr_net::{
     Attested, ChainSource, Connector, GossipTips, HttpConnector, PatchEntry, PeerAddr, PeerHeads,
-    PinnedPeer, Record, branch_bundles, fetch_resyncs, opener_of, peer_heads, peer_patch, pin,
-    pull_with, verified_revokes,
+    PinnedPeer, Record, branch_bundles, fetch_resyncs, peer_heads, peer_patch, pin, pull_with,
+    verified_revokes,
 };
-use cyphr_storage::engine::{PulledOffer, ResyncOffer};
-use cyphr_storage::index::Indexer as _;
+use cyphr_storage::engine::ResyncOffer;
+pub use cyphr_storage::verifier::EngineStore;
+use cyphr_storage::verifier::{GenesisSource, PullPolicy, Pulled, UnreadableOpener, apply_pull};
 use tracing::{debug, error, info, warn};
 
 use crate::AppState;
-
-mod store;
-
-pub use store::EngineStore;
 
 /// The server's verifier state: the engine it stores its principals in.
 type ServerStore = EngineStore<
@@ -91,6 +88,8 @@ enum RoundError {
     Empty,
     #[error("the verifier's store: {0}")]
     Pin(#[from] PinError),
+    #[error("applying the pull: {0}")]
+    Apply(#[from] cyphr_storage::verifier::PullFault),
 }
 
 /// One configured peer: its URL, which names it in logs and reports and is
@@ -259,7 +258,6 @@ impl Gossip {
         loop {
             let page = match state
                 .engine
-                .indexer()
                 .principals_after(after.as_ref(), crate::ops::PRINCIPAL_PAGE)
                 .await
             {
@@ -370,6 +368,9 @@ pub enum FetchFault {
     /// This node's storage failed.
     #[error("local storage: {0}")]
     Local(#[from] cyphr_storage::engine::EngineError),
+    /// The pull could not be handed to the engine.
+    #[error("applying the patch: {0}")]
+    Apply(#[from] cyphr_storage::verifier::PullFault),
 }
 
 /// Ask every peer for the naked revokes of `keys`, as a full pull's last
@@ -447,40 +448,39 @@ fn patch_entries(stored: &cyphr_storage::engine::PatchResponse) -> Vec<PatchEntr
         .collect()
 }
 
-/// Store the chains of the embedded principals a round located, each
-/// verified to have held the PR its embedder commits ([`Anchor::HeldPr`]).
-/// A chain the store refuses is logged and left out: the embedder's commit
-/// that needs it then fails closed, as any commit by an unknown key does. A
-/// store fault ends the round, as it ends the verifier CLI's.
-async fn store_embedded(state: &Arc<AppState>, located: &[Record]) -> Result<(), RoundError> {
-    for record in located {
-        let commits: Vec<cyphr::replay::CommitBundle> = record
-            .bundles_since(0)
-            .iter()
-            .filter_map(|b| b.as_commit().cloned())
-            .collect();
-        let Some(opener) = commits.first().and_then(|first| opener_of(first).ok()) else {
-            continue;
-        };
-        let answers = state
-            .engine
-            .store_located(record.principal_id(), opener, &commits)
-            .await;
+/// Log the engine's answers to the chains of the embedded principals a round
+/// located, each verified to have held the PR its embedder commits
+/// ([`Anchor::HeldPr`]). A chain the engine refuses is logged and left out:
+/// the embedder's commit that needs it then fails closed, as any commit by
+/// an unknown key does. A store fault ends the round, as it ends the
+/// verifier CLI's.
+fn log_located(
+    located: Vec<(PrincipalGenesis, cyphr_storage::engine::PulledAnswers)>,
+) -> Result<(), RoundError> {
+    for (member, answers) in located {
         for answer in answers.commits {
             match answer.result {
                 Ok(_) => {
-                    info!(member = %record.principal_id(), "gossip: stored an embedded principal's commit")
+                    info!(%member, "gossip: stored an embedded principal's commit")
                 },
                 Err(err) if err.is_store_fault() => return Err(RoundError::Store(err)),
-                Err(err) => refused(
-                    record.principal_id(),
-                    &err,
-                    "gossip: embedded commit not stored",
-                ),
+                Err(err) => refused(&member, &err, "gossip: embedded commit not stored"),
             }
         }
     }
     Ok(())
+}
+
+/// How the server applies what a pull verified: the engine reads the
+/// genesis itself, since the server admitted the principal, revokes are
+/// recorded at this node's own receipt time, never the relayer's (#203),
+/// and an embedded principal that cannot be opened is left out.
+fn round_policy() -> PullPolicy<'static> {
+    PullPolicy {
+        genesis: GenesisSource::Engine,
+        receipt: cyphr::revoke::Cutoff(crate::auth::server_now()),
+        unreadable_opener: UnreadableOpener::Skip,
+    }
 }
 
 /// What a round may spend following the embedded principals of a principal,
@@ -553,30 +553,24 @@ async fn round_principal(
         .collect();
     // The engine admits a commit signed by an embedded principal's key only
     // against the tip it holds of that principal, so those go in first.
-    store_embedded(state, &located).await?;
     let since = record.bundles_since(mark);
-    let answers = state
-        .engine
-        .ingest_pulled(
-            principal_id,
-            &PulledOffer {
-                genesis: None,
-                commits: &since
-                    .iter()
-                    .filter_map(|b| b.as_commit().cloned())
-                    .collect::<Vec<_>>(),
-                actions: &since
-                    .iter()
-                    .filter_map(|b| b.as_actions().cloned())
-                    .collect::<Vec<_>>(),
-                branches: &offered
-                    .iter()
-                    .map(|b| b.decoded().clone())
-                    .collect::<Vec<_>>(),
-                resyncs: &resyncs,
-            },
-        )
-        .await;
+    let branches: Vec<cyphr::replay::CommitBundle> =
+        offered.iter().map(|b| b.decoded().clone()).collect();
+    let applied = apply_pull(
+        &state.engine,
+        principal_id,
+        &Pulled {
+            revokes: &[],
+            located: &located,
+            since: &since,
+            branches: &branches,
+            resyncs: &resyncs,
+        },
+        &round_policy(),
+    )
+    .await?;
+    log_located(applied.located)?;
+    let answers = applied.answers;
     for answer in &answers.commits {
         match &answer.result {
             Ok(_) => info!(principal = %principal_id, "gossip: stored a verified commit"),
@@ -741,20 +735,10 @@ async fn apply_fetched(
     patch: cyphr_net::VerifiedPatch,
 ) -> Result<usize, FetchFault> {
     // In Error `entries` ends with the canonical branch, which is handled
-    // with the others below. The counts come off the wire: a peer
-    // overstating the canonical branch must not wrap the subtraction.
-    let common_len = patch.entries.len().saturating_sub(
-        patch
-            .fork
-            .iter()
-            .map(|f| f.canonical().entries.len())
-            .next()
-            .unwrap_or(0),
-    );
+    // with the others below.
     let commits: Vec<cyphr::replay::CommitBundle> = patch
-        .entries
+        .common()
         .iter()
-        .take(common_len)
         .filter_map(|e| match &e.bundle {
             Ok(bundle) => Some(bundle.decoded().clone()),
             Err(defect) => {
@@ -784,9 +768,9 @@ async fn apply_fetched(
         branch_at.push((branch.head.to_string(), positions));
     }
 
-    // The peer's verified revokes of the keys these commits name go to the
-    // engine first, so its admission refuses what a dead key signed after
-    // its death (SPEC 6.4).
+    // The peer's verified revokes of the keys these commits name are
+    // recorded before anything is ingested, so the engine's admission
+    // refuses what a dead key signed after its death (SPEC 6.4).
     let mut keys: Vec<TaggedDigest> = Vec::new();
     for named in commits
         .iter()
@@ -797,10 +781,13 @@ async fn apply_fetched(
             keys.push(named);
         }
     }
-    match verified_revokes(peer.connector, &peer.peer.url, &keys).await {
-        Ok((found, _)) => record_revokes(state, &found).await,
-        Err(err) => debug!(principal = %principal_id, %err, "revokes not fetched"),
-    }
+    let revoked = match verified_revokes(peer.connector, &peer.peer.url, &keys).await {
+        Ok((found, _)) => found,
+        Err(err) => {
+            debug!(principal = %principal_id, %err, "revokes not fetched");
+            Vec::new()
+        },
+    };
 
     // Resync proofs: a fork the peer resolved by proof, which no commit
     // shows, resolves here before the tip is compared.
@@ -814,19 +801,27 @@ async fn apply_fetched(
         pops: &pops,
         chain: &chain,
     }];
-    let answers = state
-        .engine
-        .ingest_pulled(
-            principal_id,
-            &PulledOffer {
-                genesis: None,
-                commits: &commits,
-                actions: &[],
-                branches: &branches,
-                resyncs: if pops.is_empty() { &[] } else { &resyncs },
-            },
-        )
-        .await;
+    let since: Vec<cyphr::replay::BundleRef<'_>> = commits
+        .iter()
+        .map(cyphr::replay::BundleRef::Commit)
+        .collect();
+    let applied = apply_pull(
+        &state.engine,
+        principal_id,
+        &Pulled {
+            revokes: &revoked,
+            located: &[],
+            since: &since,
+            branches: &branches,
+            resyncs: if pops.is_empty() { &[] } else { &resyncs },
+        },
+        &round_policy(),
+    )
+    .await?;
+    for (tmb, err) in &applied.revokes {
+        warn!(tmb = %tmb.to_b64(), %err, "naked revoke not recorded");
+    }
+    let answers = applied.answers;
     let mut applied = 0;
     for answer in &answers.commits {
         match &answer.result {
