@@ -167,3 +167,29 @@ async fn s6_4_revoke_now_upper_bound_is_inclusive() {
         "a revoke at now = 2^53 was accepted"
     );
 }
+
+/// Backs SPEC 19.1 (`KEY_REVOKED`: the signing key was revoked): two
+/// distinct self-revokes by one key are both verified while it is active,
+/// then applied in order. The second finds the key already revoked, so the
+/// refusal is `KeyRevoked`, not `UnknownKey` (the key is on the revoked
+/// record, not a stranger). Verifying first is what reaches `apply` with a
+/// signer that has since been revoked; `verify_and_apply` stops earlier, at
+/// signer resolution. Turns red while `revoke_key` looks the key up before
+/// consulting `ever_revoked`.
+#[tokio::test]
+async fn s19_1_a_second_self_revoke_is_key_revoked() {
+    let (mut p, _a, b) = two_key_principal().await;
+    let mut scope = p.begin_commit();
+    let (pay, sig, czd) = sign(&b, revoke_pay(&b, T, json!(T)));
+    let first = scope.verify(&pay, &sig, czd, None).expect("first verifies");
+    let (pay, sig, czd) = sign(&b, revoke_pay(&b, T + 1, json!(T + 1)));
+    let second = scope
+        .verify(&pay, &sig, czd, None)
+        .expect("second verifies");
+    scope.apply(first).expect("the first self-revoke applies");
+    let r = scope.apply(second);
+    assert!(
+        matches!(r, Err(cyphr::error::Error::KeyRevoked)),
+        "the second revoke of a revoked key: {r:?}"
+    );
+}
