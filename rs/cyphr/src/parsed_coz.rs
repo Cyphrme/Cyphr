@@ -358,11 +358,12 @@ impl std::fmt::Display for CozKind {
 // ParsedCoz
 // ============================================================================
 
-/// A verified coz.
+/// A coz parsed into a kind and its fields.
 ///
-/// This struct can only be created through `verify_coz()` which
-/// ensures the signature is valid. Fields are crate-internal to prevent
-/// external code from constructing unverified cozies.
+/// [`verify_coz`](crate::verify_coz) builds one after checking the
+/// signature; [`from_pay`](Self::from_pay) builds one without. Fields are
+/// crate-internal, and only a [`VerifiedCoz`](crate::VerifiedCoz) applies
+/// to a chain.
 #[derive(Debug, Clone)]
 pub struct ParsedCoz {
     /// ParsedCoz kind.
@@ -385,10 +386,11 @@ pub struct ParsedCoz {
 }
 
 impl ParsedCoz {
-    /// Parse a coz from an already-verified Pay message.
+    /// Parse a coz from a [`Pay`] message, without checking any signature.
     ///
-    /// The `pay` must already be parsed and verified. The `raw` coz
-    /// is stored for export/re-verification.
+    /// The result is not verified: the caller holds the `pay`'s signature
+    /// check. The public apply path takes a [`VerifiedCoz`](crate::VerifiedCoz),
+    /// so an unverified `ParsedCoz` cannot enter a chain.
     ///
     /// Note: Prefer using `verify_coz` which ensures consistency.
     ///
