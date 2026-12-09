@@ -88,7 +88,7 @@ pub(super) struct Head {
 /// The view a peer states of one principal: the commit ids it lists as
 /// heads. A plain value, so the idle predicate does not care where it
 /// came from; the source is the tip or held statement the peer's pinned
-/// principal signed (GitHub #211).
+/// principal signed.
 #[derive(Debug, Clone)]
 pub struct PeerHeads(pub(super) Vec<Head>);
 
@@ -101,8 +101,8 @@ impl PeerHeads {
     ///
     /// It reads heads only, so it is exactly as blind as the heads: a
     /// peer's data actions that moved no head are invisible to it, as they
-    /// are to the pull's own skip (GitHub #211, the spec author's ruling
-    /// on data actions is pending).
+    /// are to the pull's own skip (what a pull does about a peer's data
+    /// actions is an open question).
     #[must_use]
     pub fn idle(&self, holds: impl Fn(&str) -> bool) -> bool {
         Self::idle_of(&self.0, holds)
@@ -118,7 +118,7 @@ impl PeerHeads {
     }
 }
 
-/// The heads `peer` states for `principal_id`, as the principal it was
+/// The heads `peer` states for `pg`, as the principal it was
 /// pinned as signed them. `None` when the peer does not hold the principal
 /// (404): it has nothing to pull from, which is idle.
 ///
@@ -129,19 +129,19 @@ impl PeerHeads {
 /// signed: an unsigned answer is never a value.
 pub async fn peer_heads<C: Connector, S: VerifierStore>(
     peer: &PinnedPeer<'_, C>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     pins: &S,
     clock: Clock,
 ) -> Result<Option<Attested<PeerHeads>>, PeerFailure> {
     let session = Session::open(peer, pins, clock).await?;
-    match signed_head(peer.connector, &session, principal_id).await {
+    match signed_head(peer.connector, &session, pg).await {
         Ok((head, _)) => Ok(Some(head)),
         Err(PeerFailure::Patch(PatchFailure::NonSuccess(404))) => Ok(None),
         Err(other) => Err(other),
     }
 }
 
-/// The patch of `principal_id` that `peer` serves, taken only as the
+/// The patch of `pg` that `peer` serves, taken only as the
 /// principal it was pinned as signed it: the statement is by a key its
 /// chain lets sign, fresh, and not older than the last accepted, before an
 /// entry is decoded. For a holder that stores what it fetches, as the heads
@@ -154,13 +154,13 @@ pub async fn peer_heads<C: Connector, S: VerifierStore>(
 /// signed.
 pub async fn peer_patch<C: Connector, S: VerifierStore>(
     peer: &PinnedPeer<'_, C>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     anchor: Option<&str>,
     pins: &S,
     clock: Clock,
 ) -> Result<VerifiedPatch, PeerFailure> {
     let session = Session::open(peer, pins, clock).await?;
-    signed_patch(peer.connector, &session, principal_id, anchor).await
+    signed_patch(peer.connector, &session, pg, anchor).await
 }
 
 /// A peer's answer: its payload, and the statement slot beside it.
@@ -229,22 +229,19 @@ pub(super) async fn raw_payload_of<C: Connector>(
     fetch_answer(connector, target).await.map(|a| a.payload)
 }
 
-/// The peer's `/tip` for `principal_id`, taken only as a statement its
+/// The peer's `/tip` for `pg`, taken only as a statement its
 /// pinned principal signed: the heads it states, who signed and when. The
 /// answer's own payload is returned beside them for the log root it
 /// carries, which the caller checks by proof and never pins.
 pub(super) async fn signed_head<C: Connector, S: VerifierStore>(
     connector: &C,
     session: &Session<'_, S>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> Result<(Attested<PeerHeads>, Value), PeerFailure> {
-    let target = format!(
-        "/tip?pg={}",
-        percent_encode_query_value(&principal_id.to_string())
-    );
+    let target = format!("/tip?pg={}", percent_encode_query_value(&pg.to_string()));
     let (coz, payload, by, now) = signed_tip(connector, session, &target).await?;
     let heads = if let Ok(report) = TipReport::parse(&coz) {
-        if report.pg != *principal_id {
+        if report.pg != *pg {
             return Err(PeerFailure::Tip(PatchFailure::PrincipalMismatch));
         }
         let sequence = usize::try_from(report.sequence)
@@ -255,7 +252,7 @@ pub(super) async fn signed_head<C: Connector, S: VerifierStore>(
             canonical: true,
         }]
     } else if let Ok(report) = HeldReport::parse(&coz) {
-        if report.pg != *principal_id {
+        if report.pg != *pg {
             return Err(PeerFailure::Tip(PatchFailure::PrincipalMismatch));
         }
         // A held report names every head and marks none canonical: while
@@ -327,20 +324,17 @@ pub(crate) async fn peer_locates<C: Connector, S: VerifierStore>(
     }
 }
 
-/// A patch of `principal_id` whose statement the peer's pinned principal
+/// A patch of `pg` whose statement the peer's pinned principal
 /// signed: the statement is taken through [`accept_statement`], so it is by
 /// a key the peer's chain lets sign, fresh, and not older than the last,
 /// before an entry is decoded.
 pub(super) async fn signed_patch<C: Connector, S: VerifierStore>(
     connector: &C,
     session: &Session<'_, S>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     anchor: Option<&str>,
 ) -> Result<VerifiedPatch, PeerFailure> {
-    let request = PatchRequest {
-        principal_id,
-        anchor,
-    };
+    let request = PatchRequest { pg, anchor };
     let body = connector
         .exchange(&Request::get(request.target()))
         .await
@@ -359,7 +353,7 @@ pub(super) async fn signed_patch<C: Connector, S: VerifierStore>(
         alg: key.signing_alg(),
         pub_key: key.pub_key().to_vec(),
     };
-    let mut verified = verify_patch_body(&body, principal_id, Some(&key))?;
+    let mut verified = verify_patch_body(&body, pg, Some(&key))?;
     verified.binding = connector.channel_binding().cloned();
     Ok(verified)
 }

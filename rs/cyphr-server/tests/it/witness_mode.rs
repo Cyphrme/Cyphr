@@ -33,9 +33,9 @@ use cyphr_storage::index::{DeriveToken, IndexableCommit, IndexerWrite, NonEmpty}
 
 use crate::common::{attestor_server, build_genesis_push_body, get_json, post_json};
 
-/// The id a `/tip` response reports for `principal_id`: its labelled form.
-fn reported_id(principal_id: &cyphr::PrincipalGenesis) -> String {
-    principal_id.to_string()
+/// The id a `/tip` response reports for `pg`: its labelled form.
+fn reported_id(pg: &cyphr::PrincipalGenesis) -> String {
+    pg.to_string()
 }
 
 // ========================================================================
@@ -63,12 +63,8 @@ async fn all_write_routes_refused() {
     let app = build_app_router(state.clone()).expect("app router initialization");
 
     let pool = test_fixtures::Pool::load_default();
-    let push_body = build_genesis_push_body(
-        &pool,
-        &crate::common::golden_principal_id(&pool).await,
-        1_700_000_000,
-    )
-    .await;
+    let push_body =
+        build_genesis_push_body(&pool, &crate::common::golden_pg(&pool).await, 1_700_000_000).await;
 
     // 1. POST /push MUST be refused in witness mode with an unsigned envelope
     let (push_status, push_json) = post_json(app.clone(), "/push", push_body).await;
@@ -86,7 +82,7 @@ async fn all_write_routes_refused() {
 
     // 2. POST /revoke MUST be refused in witness mode with an unsigned envelope
     let revoke_body = serde_json::json!({
-        "principal_id": crate::common::golden_principal_id(&pool).await,
+        "principal_id": crate::common::golden_pg(&pool).await,
         "coz": {}
     })
     .to_string();
@@ -149,11 +145,10 @@ async fn syncs_from_authority() {
         .expect("authority TCP URL must be available");
 
     let pool = test_fixtures::Pool::load_default();
-    let principal_id_owned =
-        crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
-    let principal_id = &principal_id_owned;
+    let pg_owned = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
+    let pg = &pg_owned;
     let now = 1_700_000_000;
-    let push_body = build_genesis_push_body(&pool, principal_id, now).await;
+    let push_body = build_genesis_push_body(&pool, pg, now).await;
 
     // Push state to authority node
     let (push_status, push_res) = post_json(auth_app.clone(), "/push", push_body).await;
@@ -177,7 +172,7 @@ async fn syncs_from_authority() {
 
     // Query witness node for principal tip after sync from authority
     let (witness_tip_status, witness_tip_json) =
-        get_json(witness_app.clone(), &format!("/tip?pg={principal_id}")).await;
+        get_json(witness_app.clone(), &format!("/tip?pg={pg}")).await;
 
     assert_eq!(
         witness_tip_status,
@@ -189,7 +184,7 @@ async fn syncs_from_authority() {
     let payload = crate::common::envelope_payload(&witness_tip_json);
     assert_eq!(
         payload["principal_id"],
-        reported_id(principal_id),
+        reported_id(pg),
         "witness tip response payload must match synced principal"
     );
 }
@@ -224,13 +219,12 @@ async fn rejects_unverifiable_delta() {
         .expect("authority TCP URL must be available");
 
     let pool = test_fixtures::Pool::load_default();
-    let principal_id_owned =
-        crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
-    let principal_id = &principal_id_owned;
+    let pg_owned = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
+    let pg = &pg_owned;
     let now = 1_700_000_000;
 
     // 1. Establish valid principal on authority
-    let push_body = build_genesis_push_body(&pool, principal_id, now).await;
+    let push_body = build_genesis_push_body(&pool, pg, now).await;
     let (push_status, _push_res) = post_json(auth_app.clone(), "/push", push_body).await;
     assert_eq!(push_status, StatusCode::CREATED);
 
@@ -247,8 +241,7 @@ async fn rejects_unverifiable_delta() {
     let witness_app = build_app_router(witness_state.clone()).expect("witness router");
 
     // The witness syncs the valid history first.
-    let (synced, synced_json) =
-        get_json(witness_app.clone(), &format!("/tip?pg={principal_id}")).await;
+    let (synced, synced_json) = get_json(witness_app.clone(), &format!("/tip?pg={pg}")).await;
     assert_eq!(synced, StatusCode::OK, "initial sync: {synced_json:?}");
 
     // 2. Corrupt index/state on authority node so it presents an unverifiable state delta
@@ -262,9 +255,9 @@ async fn rejects_unverifiable_delta() {
         .expect("put dummy blob");
 
     let corrupt_commit = IndexableCommit {
-        pg: Vec::new(),
+        pg_variants: Vec::new(),
         manifest: None,
-        principal_id: principal_id.clone(),
+        pg: pg.clone(),
         commit_ids: NonEmpty::one(CORRUPT_COMMIT.parse().expect("digest")),
         sequence: 99,
         pre: None,
@@ -285,8 +278,7 @@ async fn rejects_unverifiable_delta() {
         .expect("corrupt index_commit");
 
     // The authority refuses to serve a history its record does not back.
-    let (patch_status, patch_json) =
-        get_json(auth_app.clone(), &format!("/patch?pg={principal_id}")).await;
+    let (patch_status, patch_json) = get_json(auth_app.clone(), &format!("/patch?pg={pg}")).await;
     assert_eq!(
         patch_status,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -295,7 +287,7 @@ async fn rejects_unverifiable_delta() {
 
     // 4. Witness sync from authority MUST succeed for valid history but REJECT the corrupted delta
     let (witness_tip_status, witness_tip_json) =
-        get_json(witness_app.clone(), &format!("/tip?pg={principal_id}")).await;
+        get_json(witness_app.clone(), &format!("/tip?pg={pg}")).await;
 
     // Witness node MUST serve valid synced state, NOT the corrupted forged root
     assert_eq!(
@@ -487,8 +479,7 @@ async fn append_key_create(
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
     let signer_prv = signer.prv();
-    let signer_pub = &signer.pubb;
-    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, signer_prv, signer_pub)
+    let (sig_bytes, cad) = test_fixtures::sign_unchecked(&signer.alg, signer_prv, &pay_vec)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
 
@@ -541,10 +532,10 @@ async fn append_key_create(
 /// post-genesis state. The two-entry patch the truncation test needs.
 async fn build_two_commit_push_bodies(
     pool: &test_fixtures::Pool,
-    principal_id: &cyphr::PrincipalGenesis,
+    pg: &cyphr::PrincipalGenesis,
     now: i64,
 ) -> (String, String) {
-    let mut bodies = build_chained_push_bodies(pool, principal_id, now, &["key_a", "key_b"]).await;
+    let mut bodies = build_chained_push_bodies(pool, pg, now, &["key_a", "key_b"]).await;
     let second = bodies.pop().expect("second commit body");
     let genesis = bodies.pop().expect("genesis body");
     (genesis, second)
@@ -686,7 +677,7 @@ async fn spawn_split_front(
     (format!("http://{addr}"), handle)
 }
 
-/// A running attestor authority bound on TCP, holding `principal_id`.
+/// A running attestor authority bound on TCP, holding `pg`.
 /// Hold the whole struct: dropping it aborts the TCP task and removes the
 /// backing store.
 struct RunningAuthority {
@@ -708,11 +699,8 @@ impl RunningAuthority {
 }
 
 /// Stand up a real attestor authority on TCP and push a genuine genesis for
-/// `principal_id` over HTTP.
-async fn authority_with_genesis(
-    principal_id: &cyphr::PrincipalGenesis,
-    now: i64,
-) -> RunningAuthority {
+/// `pg` over HTTP.
+async fn authority_with_genesis(pg: &cyphr::PrincipalGenesis, now: i64) -> RunningAuthority {
     let (state, identity, dir) = attestor_server().await;
     let app = build_app_router(state.clone()).expect("authority router");
     let mut instance = crate::common::multi::Instance {
@@ -731,7 +719,7 @@ async fn authority_with_genesis(
     let (status, body) = post_json(
         app.clone(),
         "/push",
-        build_genesis_push_body(&pool, principal_id, now).await,
+        build_genesis_push_body(&pool, pg, now).await,
     )
     .await;
     assert_eq!(
@@ -747,10 +735,7 @@ async fn authority_with_genesis(
 /// principal, pushed over HTTP (genesis + a chaining second commit). The
 /// witness syncs HTTP-pushed principals; a fixture bootstrapped directly into
 /// the engine does NOT round-trip through the witness's genesis auto-detection.
-async fn authority_with_two_commits(
-    principal_id: &cyphr::PrincipalGenesis,
-    now: i64,
-) -> RunningAuthority {
+async fn authority_with_two_commits(pg: &cyphr::PrincipalGenesis, now: i64) -> RunningAuthority {
     let (state, identity, dir) = attestor_server().await;
     let app = build_app_router(state.clone()).expect("authority router");
     let mut instance = crate::common::multi::Instance {
@@ -766,7 +751,7 @@ async fn authority_with_two_commits(
     let url = instance.url().expect("authority TCP URL");
 
     let pool = test_fixtures::Pool::load_default();
-    let (genesis_body, second_body) = build_two_commit_push_bodies(&pool, principal_id, now).await;
+    let (genesis_body, second_body) = build_two_commit_push_bodies(&pool, pg, now).await;
     let (s0, b0) = post_json(app.clone(), "/push", genesis_body).await;
     assert_eq!(s0, StatusCode::CREATED, "genesis push: {b0:?}");
     let (s1, b1) = post_json(app.clone(), "/push", second_body).await;
@@ -841,7 +826,7 @@ async fn witness_pinned(authority: &RunningAuthority, url: &str) -> (Arc<AppStat
 #[tokio::test]
 async fn sync_recovers_after_bad_entry() {
     let now = 1_700_000_000;
-    let principal = crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
+    let principal = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_genesis(&principal, now).await;
 
     let bad_pr = principal.clone();
@@ -917,7 +902,7 @@ async fn sync_recovers_after_bad_entry() {
 #[tokio::test]
 async fn sync_recovers_after_unverifiable_entry() {
     let now = 1_700_000_000;
-    let principal = crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
+    let principal = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_genesis(&principal, now).await;
 
     let (proxy_url, _proxy) = spawn_patch_proxy(
@@ -998,7 +983,7 @@ async fn sync_recovers_after_unverifiable_entry() {
 #[tokio::test]
 async fn patch_truncated_entries_rejected() {
     let now = 1_700_000_000;
-    let principal = crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
+    let principal = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
 
     let (proxy_url, _proxy) = spawn_patch_proxy(
@@ -1047,8 +1032,7 @@ async fn patch_truncated_entries_rejected() {
 /// SEMANTICALLY malformed report (e.g. a non-canonical `pr`) still verifies --
 /// isolating the parse gate from the signature gate.
 fn sign_report(key_dir: &std::path::Path, pay: serde_json::Value) -> coz::CozJson {
-    let pay_bytes = serde_json::to_vec(&pay).expect("serialize report pay");
-    let sig = crate::common::sign_raw(key_dir, &pay_bytes);
+    let sig = crate::common::resigned_by_server(key_dir, &pay);
     coz::CozJson { pay, sig }
 }
 
@@ -1129,7 +1113,7 @@ async fn genuine_entries_and_identity(
 #[tokio::test]
 async fn witness_rejects_malformed_report_at_ingestion() {
     let now = 1_700_000_000;
-    let principal = crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
+    let principal = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
     let (_, _real_report, identity, auth_dir, authority_state) =
         genuine_entries_and_identity(&principal, now).await;
 
@@ -1241,7 +1225,7 @@ async fn witness_rejects_malformed_report_at_ingestion() {
 #[tokio::test]
 async fn authenticated_channel_accepts_genuine_authority() {
     let now = 1_700_000_000;
-    let principal = crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
+    let principal = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_genesis(&principal, now).await;
 
     let (witness_state, witness_app) = witness_for(authority.pinned()).await;
@@ -1342,7 +1326,7 @@ async fn cross_principal_substitution_rejected() {
     // Distinct genesis keys (`alice` vs `golden`) give genuinely distinct
     // genesis-derived ids.
     let principal_a = crate::common::genesis_push_id(&pool, "alice", "bob").await;
-    let principal_b = crate::common::golden_principal_id(&pool).await;
+    let principal_b = crate::common::golden_pg(&pool).await;
 
     let authority = authority_with_two_commits(&principal_b, now).await;
     let (status, body) = post_json(
@@ -1395,7 +1379,7 @@ async fn cross_principal_substitution_rejected() {
 #[tokio::test]
 async fn decoy_top_entry_withholding_rejected() {
     let now = 1_700_000_000;
-    let principal = crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
+    let principal = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
 
     let (proxy_url, _proxy) = spawn_patch_proxy(
@@ -1449,7 +1433,7 @@ async fn decoy_top_entry_withholding_rejected() {
 #[tokio::test]
 async fn empty_entries_with_advanced_report_rejected() {
     let now = 1_700_000_000;
-    let principal = crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
+    let principal = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
 
     let (proxy_url, _proxy) = spawn_patch_proxy(
@@ -1485,7 +1469,7 @@ async fn empty_entries_with_advanced_report_rejected() {
 #[tokio::test]
 async fn request_side_from_rewrite_withholding_rejected() {
     let now = 1_700_000_000;
-    let principal = crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
+    let principal = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
 
     // The authority's own current tip PR digest -- a legitimately resolving
@@ -1545,7 +1529,7 @@ async fn request_side_from_rewrite_withholding_rejected() {
 #[tokio::test]
 async fn stripped_statement_fails_closed_when_configured() {
     let now = 1_700_000_000;
-    let principal = crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
+    let principal = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
 
     let (proxy_url, _proxy) = spawn_patch_proxy(
@@ -1603,7 +1587,7 @@ async fn stripped_statement_fails_closed_when_configured() {
 /// from one construction.
 async fn build_chained_push_bodies(
     pool: &test_fixtures::Pool,
-    principal_id: &cyphr::PrincipalGenesis,
+    pg: &cyphr::PrincipalGenesis,
     now: i64,
     key_names: &[&str],
 ) -> Vec<String> {
@@ -1626,9 +1610,9 @@ async fn build_chained_push_bodies(
     .await
     .expect("genesis commit");
 
-    let body = |blobs: &[Vec<u8>]| crate::common::push_blobs(principal_id, blobs);
+    let body = |blobs: &[Vec<u8>]| crate::common::push_blobs(pg, blobs);
 
-    let mut bodies = vec![crate::common::push_body(principal_id, &c0)];
+    let mut bodies = vec![crate::common::push_body(pg, &c0)];
     for (i, name) in key_names.iter().enumerate().skip(1) {
         let c = append_key_create(&mut principal, pool, "golden", name, now + i as i64).await;
         bodies.push(body(&c));
@@ -1717,11 +1701,10 @@ async fn spawn_observing_patch_proxy(
 #[tokio::test]
 async fn sync_resumes_from_digest_anchor() {
     let pool = test_fixtures::Pool::load_default();
-    let principal_id_owned =
-        crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
-    let principal_id = &principal_id_owned;
+    let pg_owned = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
+    let pg = &pg_owned;
     let now = 1_700_100_000;
-    let bodies = build_chained_push_bodies(&pool, principal_id, now, &["key_a", "key_b"]).await;
+    let bodies = build_chained_push_bodies(&pool, pg, now, &["key_a", "key_b"]).await;
 
     let (auth_state, _identity, auth_dir) = attestor_server().await;
     let auth_app = build_app_router(auth_state.clone()).expect("authority router");
@@ -1750,10 +1733,10 @@ async fn sync_resumes_from_digest_anchor() {
     let (witness_state, _witness_app) =
         witness_for(crate::common::plain_gossip(proxy_url.clone())).await;
 
-    cyphr_server::gossip::fetch_from_peers(&witness_state, principal_id).await;
+    cyphr_server::gossip::fetch_from_peers(&witness_state, pg).await;
     let witness_tip_pr = witness_state
         .engine
-        .get_tip(principal_id)
+        .get_tip(pg)
         .await
         .expect("witness get_tip")
         .expect("witness holds a tip after the first sync")
@@ -1762,11 +1745,11 @@ async fn sync_resumes_from_digest_anchor() {
     let (s1, b1) = post_json(auth_app.clone(), "/push", bodies[1].clone()).await;
     assert_eq!(s1, StatusCode::CREATED, "second commit push: {b1:?}");
 
-    cyphr_server::gossip::fetch_from_peers(&witness_state, principal_id).await;
+    cyphr_server::gossip::fetch_from_peers(&witness_state, pg).await;
 
     // What the witness asks for the principal: its pin reads the server
     // principal's own chain through the same route, which is not counted.
-    let named = format!("pg={}", principal_id.to_string().replace(':', "%3A"));
+    let named = format!("pg={}", pg.to_string().replace(':', "%3A"));
     let queries: Vec<String> = captured
         .lock()
         .unwrap()
@@ -1814,17 +1797,15 @@ async fn sync_resumes_from_digest_anchor() {
 #[tokio::test]
 async fn fork_shares_sequence_rejected_by_digest_anchor() {
     let pool = test_fixtures::Pool::load_default();
-    let principal_id_owned =
-        crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
-    let principal_id = &principal_id_owned;
+    let pg_owned = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
+    let pg = &pg_owned;
     // The fork lives on a SEPARATE authority and shares the canonical genesis
     // (hence the genesis-derived id); it diverges only at sequence 1.
-    let fork_principal_id = principal_id;
+    let fork_pg = pg;
     let now = 1_700_200_000;
 
     // Canonical authority: three genuinely chained commits.
-    let bodies =
-        build_chained_push_bodies(&pool, principal_id, now, &["key_a", "key_b", "alice"]).await;
+    let bodies = build_chained_push_bodies(&pool, pg, now, &["key_a", "key_b", "alice"]).await;
     let (auth_state, _identity, _auth_dir) = attestor_server().await;
     let auth_app = build_app_router(auth_state.clone()).expect("authority router");
     for body in &bodies {
@@ -1838,8 +1819,7 @@ async fn fork_shares_sequence_rejected_by_digest_anchor() {
 
     // The honest position-1 PR digest, read back from the canonical chain's
     // own `/patch` entries -- exactly what a witness anchored there holds.
-    let (_, canonical_patch) =
-        get_json(auth_app.clone(), &format!("/patch?pg={principal_id}")).await;
+    let (_, canonical_patch) = get_json(auth_app.clone(), &format!("/patch?pg={pg}")).await;
     let canonical_entries = canonical_patch["payload"]["entries"]
         .as_array()
         .cloned()
@@ -1858,16 +1838,14 @@ async fn fork_shares_sequence_rejected_by_digest_anchor() {
     // shape (key_a, signed by golden) but a DIFFERENT, genuinely valid
     // "sequence 1" commit (introducing "bob" rather than "key_b") -- a real
     // equivocation, not a corrupted/forged fixture.
-    let fork_bodies =
-        build_chained_push_bodies(&pool, fork_principal_id, now, &["key_a", "bob"]).await;
+    let fork_bodies = build_chained_push_bodies(&pool, fork_pg, now, &["key_a", "bob"]).await;
     let (fork_state, _fork_identity, _fork_dir) = attestor_server().await;
     let fork_app = build_app_router(fork_state.clone()).expect("fork router");
     for body in &fork_bodies {
         let (status, resp) = post_json(fork_app.clone(), "/push", body.clone()).await;
         assert_eq!(status, StatusCode::CREATED, "fork chain push: {resp:?}");
     }
-    let (_, fork_patch) =
-        get_json(fork_app.clone(), &format!("/patch?pg={fork_principal_id}")).await;
+    let (_, fork_patch) = get_json(fork_app.clone(), &format!("/patch?pg={fork_pg}")).await;
     let fork_entries = fork_patch["payload"]["entries"]
         .as_array()
         .cloned()
@@ -1886,7 +1864,7 @@ async fn fork_shares_sequence_rejected_by_digest_anchor() {
     // POSITIVE CONTROL: the honest digest anchor resumes correctly.
     let (honest_status, honest_resp) = get_json(
         auth_app.clone(),
-        &format!("/patch?pg={principal_id}&from={honest_seq1_pr}"),
+        &format!("/patch?pg={pg}&from={honest_seq1_pr}"),
     )
     .await;
     assert_eq!(
@@ -1909,7 +1887,7 @@ async fn fork_shares_sequence_rejected_by_digest_anchor() {
     // the same resume point.
     let (fork_anchor_status, fork_anchor_resp) = get_json(
         auth_app.clone(),
-        &format!("/patch?pg={principal_id}&from={fork_seq1_pr}"),
+        &format!("/patch?pg={pg}&from={fork_seq1_pr}"),
     )
     .await;
     let fork_anchor_tail = if fork_anchor_status == StatusCode::OK {
@@ -1941,13 +1919,11 @@ async fn fork_shares_sequence_rejected_by_digest_anchor() {
 #[tokio::test]
 async fn sequence_only_anchor_does_not_resume() {
     let pool = test_fixtures::Pool::load_default();
-    let principal_id_owned =
-        crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
-    let principal_id = &principal_id_owned;
+    let pg_owned = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
+    let pg = &pg_owned;
     let now = 1_700_300_000;
 
-    let bodies =
-        build_chained_push_bodies(&pool, principal_id, now, &["key_a", "key_b", "alice"]).await;
+    let bodies = build_chained_push_bodies(&pool, pg, now, &["key_a", "key_b", "alice"]).await;
     let (auth_state, _identity, _auth_dir) = attestor_server().await;
     let auth_app = build_app_router(auth_state.clone()).expect("authority router");
     for body in &bodies {
@@ -1955,7 +1931,7 @@ async fn sequence_only_anchor_does_not_resume() {
         assert_eq!(status, StatusCode::CREATED, "chain push: {resp:?}");
     }
 
-    let (_, patch_resp) = get_json(auth_app.clone(), &format!("/patch?pg={principal_id}")).await;
+    let (_, patch_resp) = get_json(auth_app.clone(), &format!("/patch?pg={pg}")).await;
     let entries = patch_resp["payload"]["entries"]
         .as_array()
         .cloned()
@@ -1965,11 +1941,8 @@ async fn sequence_only_anchor_does_not_resume() {
     let seq1_number = entries[1]["sequence"].as_u64().expect("entry[1] sequence");
 
     // Digest anchor: MUST resume to exactly the one entry after position 1.
-    let (digest_status, digest_resp) = get_json(
-        auth_app.clone(),
-        &format!("/patch?pg={principal_id}&from={seq1_pr}"),
-    )
-    .await;
+    let (digest_status, digest_resp) =
+        get_json(auth_app.clone(), &format!("/patch?pg={pg}&from={seq1_pr}")).await;
     assert_eq!(digest_status, StatusCode::OK, "{digest_resp:?}");
     let digest_tail = digest_resp["payload"]["entries"]
         .as_array()
@@ -1981,7 +1954,7 @@ async fn sequence_only_anchor_does_not_resume() {
     // resume outcome.
     let (seq_status, seq_resp) = get_json(
         auth_app.clone(),
-        &format!("/patch?pg={principal_id}&from={seq1_number}"),
+        &format!("/patch?pg={pg}&from={seq1_number}"),
     )
     .await;
     let seq_tail = if seq_status == StatusCode::OK {
@@ -2013,12 +1986,11 @@ async fn sequence_only_anchor_does_not_resume() {
 #[tokio::test]
 async fn anchor_digest_rejects_malformed() {
     let pool = test_fixtures::Pool::load_default();
-    let principal_id_owned =
-        crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
-    let principal_id = &principal_id_owned;
+    let pg_owned = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
+    let pg = &pg_owned;
     let now = 1_700_400_000;
 
-    let bodies = build_chained_push_bodies(&pool, principal_id, now, &["key_a", "key_b"]).await;
+    let bodies = build_chained_push_bodies(&pool, pg, now, &["key_a", "key_b"]).await;
     let (auth_state, _identity, _auth_dir) = attestor_server().await;
     let auth_app = build_app_router(auth_state.clone()).expect("authority router");
     for body in &bodies {
@@ -2034,7 +2006,7 @@ async fn anchor_digest_rejects_malformed() {
     let malformed = "SHA-256:AAAAAAAAAAAAAAAAAAAAAA";
     let (status, resp) = get_json(
         auth_app.clone(),
-        &format!("/patch?pg={principal_id}&from={malformed}"),
+        &format!("/patch?pg={pg}&from={malformed}"),
     )
     .await;
 
@@ -2072,7 +2044,7 @@ async fn anchor_digest_rejects_malformed() {
 #[tokio::test]
 async fn patch_bounded_to_is_unsigned_on_attestor() {
     let now = 1_700_500_000;
-    let principal = crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
+    let principal = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
 
     let (unbounded_status, unbounded) = get_json(
@@ -2131,7 +2103,7 @@ async fn patch_bounded_to_is_unsigned_on_attestor() {
 #[tokio::test]
 async fn sync_converges_and_refuses_tampered_or_missigned() {
     let now = 1_700_000_000;
-    let principal = crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
+    let principal = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
     let authority = authority_with_two_commits(&principal, now).await;
     let authority_tip = authority
         .instance

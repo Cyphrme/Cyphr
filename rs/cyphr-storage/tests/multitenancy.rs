@@ -36,7 +36,7 @@ fn build_bundle(commit: &serde_json::Value) -> cyphr::replay::WireBundle {
 
 async fn submit_all_commits(
     engine: &StorageEngine<FjallBlobStore, FjallIndexer, FjallStorage>,
-    principal_id: &cyphr::PrincipalGenesis,
+    pg: &cyphr::PrincipalGenesis,
     genesis_key: &cyphr::Key,
     commits: &[serde_json::Value],
 ) {
@@ -44,7 +44,7 @@ async fn submit_all_commits(
     for commit in commits {
         let bundle = build_bundle(commit);
         engine
-            .push_wire(principal_id, Some(genesis.clone()), &bundle)
+            .push_wire(pg, Some(genesis.clone()), &bundle)
             .await
             .expect("submit_commit failed");
     }
@@ -77,13 +77,11 @@ fn two_principals_share_one_database_without_collision() {
     assert!(commits_b.len() >= 2, "fixture b needs multiple commits");
 
     // Each principal is keyed by the id its own (distinct) genesis derives.
-    let principal_id_a =
-        cyphr_storage::engine::genesis_principal_id(&Genesis::Implicit(genesis_key_a.clone()))
-            .expect("genesis-derived id a");
-    let principal_id_b =
-        cyphr_storage::engine::genesis_principal_id(&Genesis::Implicit(genesis_key_b.clone()))
-            .expect("genesis-derived id b");
-    let (principal_id_a, principal_id_b) = (&principal_id_a, &principal_id_b);
+    let pg_a = cyphr_storage::engine::genesis_pg(&Genesis::Implicit(genesis_key_a.clone()))
+        .expect("genesis-derived id a");
+    let pg_b = cyphr_storage::engine::genesis_pg(&Genesis::Implicit(genesis_key_b.clone()))
+        .expect("genesis-derived id b");
+    let (pg_a, pg_b) = (&pg_a, &pg_b);
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("db");
@@ -100,8 +98,8 @@ fn two_principals_share_one_database_without_collision() {
             cyphr_blob_fjall::EmlLogs::new(db.clone()).expect("logs"),
         );
 
-        submit_all_commits(&engine, principal_id_a, &genesis_key_a, &commits_a).await;
-        submit_all_commits(&engine, principal_id_b, &genesis_key_b, &commits_b).await;
+        submit_all_commits(&engine, pg_a, &genesis_key_a, &commits_a).await;
+        submit_all_commits(&engine, pg_b, &genesis_key_b, &commits_b).await;
     });
 
     // Fresh reload — a new Database/FjallIndexer/StorageEngine, not clones
@@ -122,11 +120,11 @@ fn two_principals_share_one_database_without_collision() {
         let genesis_b = Genesis::Implicit(genesis_key_b.clone());
 
         let principal_a = engine
-            .load_principal(principal_id_a, genesis_a)
+            .load_principal(pg_a, genesis_a)
             .await
             .expect("load_principal a failed");
         let principal_b = engine
-            .load_principal(principal_id_b, genesis_b)
+            .load_principal(pg_b, genesis_b)
             .await
             .expect("load_principal b failed");
 

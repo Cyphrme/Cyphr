@@ -44,12 +44,12 @@ pub(crate) fn require_genesis_commit<S: cyphr::eml::Storage>(
 }
 
 /// Run `cyphr upgrade`: the genesis commit of a Level 1 identity.
-pub fn upgrade(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
+pub fn upgrade(cli: &Cli, pg: &PrincipalGenesis) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
     let store = parse_or_create_store(cli)?;
-    let mut principal = super::common::load_principal_from_engine(&store, &keystore, identity)?;
+    let mut principal = super::common::load_principal_from_engine(&store, &keystore, pg)?;
     if principal.pg().is_some() {
-        return Err(Error::AlreadyCommitted(identity.to_string()));
+        return Err(Error::AlreadyCommitted(pg.to_string()));
     }
     commit_genesis(&mut principal, &keystore, &[], &cli.authority)?;
     save_principal_to_engine(&store, &keystore, &principal)?;
@@ -57,16 +57,16 @@ pub fn upgrade(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
         .into_iter()
         .rfind(|l| !l.commit_id.is_empty())
         .map(|l| l.commit_id)
-        .ok_or_else(|| Error::EmptyHistory(identity.to_string()))?;
+        .ok_or_else(|| Error::EmptyHistory(pg.to_string()))?;
     match cli.format {
         OutputFormat::Json => outln!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "identity": identity, "commit_id": commit_id,
+                "identity": pg, "commit_id": commit_id,
             }))?
         ),
         OutputFormat::Table => {
-            outln!("Upgraded identity {identity} with a genesis commit");
+            outln!("Upgraded identity {pg} with a genesis commit");
             outln!("  commit: {commit_id}");
         },
     }
@@ -133,7 +133,7 @@ pub fn run(
     // genesis identifier is the PR.
     let (name, identity) = match principal.pg() {
         Some(pg) => ("pg", pg.clone()),
-        None => ("pr", principal.pr_id()?),
+        None => ("pr", principal.implicit_pg()?),
     };
 
     // Store the identity

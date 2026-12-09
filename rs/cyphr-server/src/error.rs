@@ -223,33 +223,17 @@ impl std::error::Error for AppError {}
 impl AppError {
     /// Map a [`cyphr_storage::engine::EngineError`] to an HTTP response.
     ///
-    /// Variant mapping:
-    /// - `NotFound` → 404
-    /// - `InvalidInput`, `MalformedBlob` → 400
-    /// - `Ambiguous` → 409 Conflict (the key names several principals)
-    /// - `Protocol(cyphr::Error::StateMismatch | cyphr::Error::CommitMismatch)` → 409 Conflict (the
-    ///   submitted commit's claimed predecessor state no longer matches the principal's actual
-    ///   current state — the signature that a concurrent writer already claimed this principal's
-    ///   next write, not that this submission is itself malformed)
-    /// - `Protocol(cyphr::Error::Storage(_))` → 500 (infrastructure failure that happened to
-    ///   surface through the protocol layer, not a genuine protocol violation)
-    /// - `Protocol` (any other wrapped [`cyphr::Error`]) → 422 Unprocessable Entity (valid JSON,
-    ///   invalid protocol)
-    /// - `Protocol(EmbedUnresolved)` → 503 Service Unavailable (an embedded principal was not
-    ///   reached within the follow's budget; retry)
-    /// - `InviteSpent` → 409 Conflict (the token was already spent)
-    /// - `DataActionsOff` → 501 Not Implemented (the server is set to take only the chain)
-    /// - `ActionTooLarge` → 413 Payload Too Large (a data action over the per-action limit)
-    /// - `BranchLimit` → 409 Conflict (no branch slot is left for a rival signed by that key)
-    /// - `GenesisMismatch` → 409 Conflict (the genesis offered is not the one the principal stands
-    ///   on)
-    /// - `DeathSetFull` → 507 Insufficient Storage (the naked-revoke death set is at its ceiling)
-    /// - `StorageFull`, `FreeSpaceFloor` → 507 Insufficient Storage (the operator's stored-byte
-    ///   ceiling or free-space floor refuses the write)
-    /// - `DeadKey` → 401 Unauthorized (the signing key was revoked, SPEC 6.4)
-    /// - `Errored` → 423 Locked (the principal is in Error, SPEC 15.5: nothing but a fork
-    ///   resolution is processed until it is resolved)
-    /// - `BlobStore`, `Indexer`, `Load`, `Storage` → 500
+    /// `NotFound` is 404; `InvalidInput` and `MalformedBlob` 400; a stale
+    /// predecessor (`StateMismatch`, `CommitMismatch`: a concurrent writer
+    /// already claimed the principal's next write), `Ambiguous`, `InviteSpent`,
+    /// `BranchLimit` and `GenesisMismatch` are 409; any other `Protocol` error
+    /// is 422, except `Protocol(Storage(_))`, an infrastructure failure that
+    /// surfaced through the protocol layer, which is 500 like `BlobStore`,
+    /// `Indexer`, `Load` and `Storage`. `EmbedUnresolved` is 503 (retry),
+    /// `DataActionsOff` 501, `ActionTooLarge` 413, `DeadKey` 401 (SPEC 6.4),
+    /// `Errored` 423 (SPEC 15.5: nothing but a fork resolution is processed),
+    /// and the operator's ceilings (`DeathSetFull`, `StorageFull`,
+    /// `FreeSpaceFloor`) 507.
     pub fn engine(err: cyphr_storage::engine::EngineError) -> Self {
         use cyphr_storage::engine::EngineError;
 

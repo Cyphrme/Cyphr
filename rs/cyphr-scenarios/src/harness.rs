@@ -335,9 +335,9 @@ impl Harness {
         let held = PeerTip::parse(&v)?;
         // The observer must be reading the principal it asked about.
         assert!(
-            p.pg() == held.principal_id,
+            p.pg() == held.pg,
             "peer `{peer}` answered for {}, asked about {}",
-            held.principal_id,
+            held.pg,
             p.0
         );
         Some(held)

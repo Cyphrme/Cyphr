@@ -57,7 +57,7 @@ async fn served_array<C: Connector>(
         .map_err(|_| PatchFailure::MalformedResponse(format!("{name} is not an array")))
 }
 
-/// The resync proofs `connector` serves for the principal `principal_id`
+/// The resync proofs `connector` serves for the principal `pg`
 /// (SPEC 15.8 item 2): each `{pay, sig}` as the peer holds it, unverified,
 /// all of them: a proof that decides is never cut by one that does not. A
 /// reader judges each against the branch it holds ([`Record::asserted`], or
@@ -70,11 +70,11 @@ async fn served_array<C: Connector>(
 /// not the envelope shape.
 pub async fn fetch_resyncs<C: Connector>(
     connector: &C,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> Result<Vec<RawEnvelope>, PatchFailure> {
     let target = format!(
         "/resync?pg={}",
-        crate::patch::percent_encode_query_value(&principal_id.to_string())
+        crate::patch::percent_encode_query_value(&pg.to_string())
     );
     served_array(connector, &target, "resyncs").await
 }

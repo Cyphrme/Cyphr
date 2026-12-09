@@ -24,7 +24,7 @@ fn revoke_of(k: &Kp, rvk: i64) -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &pay).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -45,7 +45,7 @@ async fn counts_after(n: usize) -> (usize, usize) {
     for i in 0..n {
         let k = Kp::generate();
         let genesis = Genesis::Implicit(k.key());
-        let id = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
+        let id = cyphr_storage::engine::genesis_pg(&genesis).expect("id");
         let mut base = cyphr::Principal::implicit(k.key()).await.expect("genesis");
         let now = NOW + 1000 * i as i64;
         base.commit_genesis(&k.signer(), &[], now, "cyphr.me")

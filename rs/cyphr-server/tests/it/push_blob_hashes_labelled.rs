@@ -7,7 +7,7 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::build_router;
 
 use crate::common::{
-    build_genesis_push_body, envelope_payload, golden_principal_id, keyless_server, post_json,
+    build_genesis_push_body, envelope_payload, golden_pg, keyless_server, post_json,
 };
 
 /// The one place the label spelling lives.
@@ -20,8 +20,8 @@ const LABEL: &str = "BLAKE3";
 #[tokio::test]
 async fn push_blob_hashes_are_labelled() {
     let pool = test_fixtures::Pool::load_default();
-    let principal_id = golden_principal_id(&pool).await;
-    let body = build_genesis_push_body(&pool, &principal_id, 1_700_000_000).await;
+    let pg = golden_pg(&pool).await;
+    let body = build_genesis_push_body(&pool, &pg, 1_700_000_000).await;
     let (state, _dir) = keyless_server();
     let app = build_router(state);
 

@@ -5,9 +5,23 @@
 //! stands on.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use super::ingest::action_index_entries;
-use super::*;
+use cyphr::PrincipalGenesis;
+use cyphr::fork::ForkPoint;
+use cyphr::replay::{CommitBundle, CommitWire, WireBundle};
+use cyphr::state::{StateDigest, TaggedDigest};
+
+use super::branches::{PatchBranch, Retained};
+use super::canonical::{action_index_entries, disclosed_genesis, no_disclosed_genesis};
+use super::error::EngineError;
+use super::kept::{AtTip, Counter};
+use super::locks::LockKey;
+use super::records::{ActionManifest, CommitManifest, EmbeddedPin, RecordKind, Shape, decode_as};
+use super::{StorageEngine, key_entries, multihash_all, multihash_opt};
+use crate::KeyEntry;
+use crate::blob::{Blake3Hash, BlobStore};
+use crate::index::{CommitRef, DeriveToken, IndexableCommit, Indexer, IndexerWrite, TipState};
 
 /// A commit's metadata paired with its bundle.
 ///
@@ -25,7 +39,7 @@ pub struct StoredEntry {
 #[derive(Debug, Clone)]
 pub struct PatchResponse {
     /// Principal genesis identifier.
-    pub principal_id: cyphr::PrincipalGenesis,
+    pub pg: cyphr::PrincipalGenesis,
     /// Ordered commit entries with their blob contents.
     pub entries: Vec<StoredEntry>,
     /// The chain position the range starts at: the position just after the
@@ -254,11 +268,13 @@ pub(super) fn manifest_principal(source: &PinSource<'_>, member: &str) -> Option
         .iter()
         .chain(rest)
         .filter(|(_, m)| {
-            Some(&m.commit.principal_id) == as_id.as_ref()
+            Some(&m.commit.pg) == as_id.as_ref()
                 || m.commit.prs.iter().any(|d| d.to_string() == member)
-                || as_id.as_ref().is_some_and(|id| m.commit.pg.contains(id))
+                || as_id
+                    .as_ref()
+                    .is_some_and(|id| m.commit.pg_variants.contains(id))
         })
-        .map(|(_, m)| &m.commit.principal_id)
+        .map(|(_, m)| &m.commit.pg)
         .collect();
     named.sort_unstable();
     named.dedup();
@@ -273,16 +289,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ///
     /// Delegates directly to the indexer.
     #[tracing::instrument(skip(self))]
-    pub async fn get_tip(
-        &self,
-        principal_id: &PrincipalGenesis,
-    ) -> Result<Option<TipState>, EngineError> {
+    pub async fn get_tip(&self, pg: &PrincipalGenesis) -> Result<Option<TipState>, EngineError> {
         self.ensure_healed().await?;
-        let key = self.resolve_key(principal_id).await?;
-        Ok(self
-            .indexer
-            .get_tip(key.as_ref().unwrap_or(principal_id))
-            .await?)
+        let key = self.resolve_key(pg).await?;
+        Ok(self.indexer.get_tip(key.as_ref().unwrap_or(pg)).await?)
     }
 
     /// Every principal that introduced the key with thumbprint `tmb` (the
@@ -300,23 +310,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// the blob store. This is the engine's primary coordination value —
     /// neither trait can serve this alone.
     ///
-    /// `from` is a content-digest resync anchor (spec author's #140: "Content
-    /// addressed digest for everything… Sequence is metadata"; the anchor root is
-    /// PR). It is resolved to the
-    /// chain position it was produced at and the response starts
-    /// immediately AFTER that position — sequence itself is never accepted
-    /// as an anchor (see [`Self::resolve_anchor_position`]). `to` remains a
-    /// bare sequence bound: only the resync ANCHOR needed content-addressing
-    /// per #140, and widening `to` identically is out of this change's
-    /// surface.
+    /// `from` is a content-digest resync anchor (SPEC 13: a PR), resolved to
+    /// the chain position it was produced at; the response starts immediately
+    /// AFTER that position. Sequence is never accepted as an anchor (see
+    /// [`Self::resolve_anchor_position`]). `to` remains a bare sequence bound:
+    /// only the anchor is content-addressed.
     #[tracing::instrument(skip(self))]
     pub async fn get_patch(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: Option<&TaggedDigest>,
         to: Option<u64>,
     ) -> Result<PatchResponse, EngineError> {
-        self.patch(principal_id, from, to, false).await
+        self.patch(pg, from, to, false).await
     }
 
     /// [`Self::get_patch`] as a peer is served it (SPEC 15.7.1): while the
@@ -328,29 +334,29 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[tracing::instrument(skip(self))]
     pub async fn get_served_patch(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: Option<&TaggedDigest>,
         to: Option<u64>,
     ) -> Result<PatchResponse, EngineError> {
-        self.patch(principal_id, from, to, true).await
+        self.patch(pg, from, to, true).await
     }
 
     pub(super) async fn patch(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: Option<&TaggedDigest>,
         to: Option<u64>,
         fork_aware: bool,
     ) -> Result<PatchResponse, EngineError> {
         self.ensure_healed().await?;
-        let key = self.resolve_key(principal_id).await?;
-        let principal_id = key.as_ref().unwrap_or(principal_id);
+        let key = self.resolve_key(pg).await?;
+        let pg = key.as_ref().unwrap_or(pg);
         let from_seq = match from {
-            Some(anchor) => Some(self.resolve_anchor_position(principal_id, anchor).await?),
+            Some(anchor) => Some(self.resolve_anchor_position(pg, anchor).await?),
             None => None,
         };
         let error = if fork_aware {
-            self.error_state_of(principal_id).await?
+            self.error_state_of(pg).await?
         } else {
             None
         };
@@ -368,12 +374,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let chain = if error.as_ref().is_some_and(|(p, _)| p.height == 0) {
             Vec::new()
         } else {
-            self.chain(principal_id, from_seq, to).await?
+            self.chain(pg, from_seq, to).await?
         };
 
         let mut entries = Vec::with_capacity(chain.len());
         for commit_ref in chain {
-            let bundle = self.commit_bundle(principal_id, &commit_ref).await?;
+            let bundle = self.commit_bundle(pg, &commit_ref).await?;
             entries.push(StoredEntry {
                 commit: commit_ref,
                 bundle,
@@ -382,21 +388,21 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
         let fork = match error {
             Some((fork_point, heads)) => Some(PatchFork {
-                branches: self.branches_of(principal_id, &fork_point, &heads).await?,
+                branches: self.branches_of(pg, &fork_point, &heads).await?,
                 fork_point,
             }),
             None => None,
         };
 
         let mut actions = Vec::new();
-        for held in self.action_history(principal_id).await? {
+        for held in self.action_history(pg).await? {
             actions.push(PatchActions {
                 blobs: self.read_blobs(&held.blobs).await?,
             });
         }
 
         Ok(PatchResponse {
-            principal_id: principal_id.clone(),
+            pg: pg.clone(),
             entries,
             from: from_seq,
             actions,
@@ -415,7 +421,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// to "no anchor" (a full resync) or to sequence zero (which would
     /// silently wrap an unrecognized anchor onto genesis).
     ///
-    /// Principal-scoped (forge #154): [`Indexer::resolve_digest_holders`]
+    /// Principal-scoped: [`Indexer::resolve_digest_holders`]
     /// names every holder of the digest, and only a holder that is this
     /// principal's own commit bounds this chain. An anchor held solely by
     /// other principals is [`EngineError::NotFound`] here, never a position
@@ -423,50 +429,47 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// several positions is [`EngineError::Ambiguous`].
     pub(super) async fn resolve_anchor_position(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         anchor: &TaggedDigest,
     ) -> Result<u64, EngineError> {
         // A digest names a set of holders; only a holder that is this
         // principal's own commit bounds this chain. A digest held solely by
-        // other principals names no position here (forge #154), and
+        // other principals names no position here, and
         // holders at differing positions of this chain are ambiguous.
         let holders = self.indexer.resolve_digest_holders(anchor).await?;
-        let mut own = holders
-            .iter()
-            .filter(|h| h.principal_id.as_ref() == Some(principal_id));
+        let mut own = holders.iter().filter(|h| h.pg.as_ref() == Some(pg));
         let entity = own.next().ok_or_else(|| {
             EngineError::NotFound(format!(
-                "resync anchor {anchor} not indexed (requested for principal {principal_id})"
+                "resync anchor {anchor} not indexed (requested for principal {pg})"
             ))
         })?;
         if own.any(|other| other.sequence != entity.sequence) {
             return Err(EngineError::Ambiguous(format!(
-                "resync anchor {anchor} is held at several positions of principal {principal_id}"
+                "resync anchor {anchor} is held at several positions of principal {pg}"
             )));
         }
         entity.sequence.map(|seq| seq + 1).ok_or_else(|| {
             EngineError::NotFound(format!(
-                "resync anchor {anchor} carries no chain position (requested for principal \
-                 {principal_id})"
+                "resync anchor {anchor} carries no chain position (requested for principal {pg})"
             ))
         })
     }
 
-    /// The bundle of a stored chain commit of `principal_id`: its blobs,
+    /// The bundle of a stored chain commit of `pg`: its blobs,
     /// grouped as the commit was accepted, with the keys it introduced.
     pub(super) async fn commit_bundle(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         commit: &CommitRef,
     ) -> Result<CommitWire, EngineError> {
-        Ok(self.commit_bundle_framed(principal_id, commit).await?.0)
+        Ok(self.commit_bundle_framed(pg, commit).await?.0)
     }
 
     /// [`Self::commit_bundle`] with the frame it read, for a caller that
     /// needs both and should not read the manifest twice.
     pub(super) async fn commit_bundle_framed(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         commit: &CommitRef,
     ) -> Result<(CommitWire, Frame), EngineError> {
         let mut blobs = Vec::with_capacity(commit.blob_hashes.len());
@@ -483,13 +486,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // group. It is refused, never served.
         let Some(frame) = self.frame(commit).await? else {
             tracing::warn!(
-                principal = %principal_id,
+                principal = %pg,
                 commit = %commit.commit_id,
                 "index entry with no commit manifest; refusing it as an inconsistent index"
             );
             return Err(EngineError::Indexer(
                 crate::index::IndexerError::Consistency(format!(
-                    "index commit {} of {principal_id} has no commit manifest",
+                    "index commit {} of {pg} has no commit manifest",
                     commit.commit_id
                 )),
             ));
@@ -579,15 +582,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// Fails if the principal cannot be loaded from the blob store or if any
     /// referenced blob is missing or corrupt.
     #[tracing::instrument(skip(self))]
-    pub async fn rederive_roots(
-        &self,
-        principal_id: &PrincipalGenesis,
-    ) -> Result<DerivedRoots, EngineError> {
+    pub async fn rederive_roots(&self, pg: &PrincipalGenesis) -> Result<DerivedRoots, EngineError> {
         self.ensure_healed().await?;
-        let principal_id = self.canonical_principal_id(principal_id).await?;
-        let genesis = self.resolve_genesis(&principal_id, &[]).await?;
-        self.rederive_roots_with_genesis(&principal_id, genesis)
-            .await
+        let pg = self.canonical_pg(pg).await?;
+        let genesis = self.resolve_genesis(&pg, &[]).await?;
+        self.rederive_roots_with_genesis(&pg, genesis).await
     }
 
     /// [`Self::rederive_roots`] for a caller that already holds the
@@ -595,11 +594,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[tracing::instrument(skip(self, genesis))]
     pub async fn rederive_roots_with_genesis(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: crate::Genesis,
     ) -> Result<DerivedRoots, EngineError> {
         self.ensure_healed().await?;
-        let principal = self.load_principal(principal_id, genesis).await?;
+        let principal = self.load_principal(pg, genesis).await?;
         roots_of(&principal)
     }
 
@@ -621,7 +620,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         tip: &TipState,
     ) -> Result<Option<DerivedRoots>, EngineError> {
         self.ensure_healed().await?;
-        let key = (tip.principal_id.clone(), tip.commit_id.clone());
+        let key = (tip.pg.clone(), tip.commit_id.clone());
         if let Some(hit) = self.roots_at.get(&key) {
             return Ok(Some(hit));
         }
@@ -631,7 +630,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         };
         let chain = self
             .indexer
-            .get_commit_chain(&tip.principal_id, Some(position), Some(position))
+            .get_commit_chain(&tip.pg, Some(position), Some(position))
             .await?;
         let Some(stored) = chain
             .into_iter()
@@ -651,39 +650,31 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
     /// Reconstruct a principal by replaying stored commits, as a read-only
     /// [`AtTip`]: it holds the engine's durable log but hands out only a
-    /// shared reference, so the caller cannot append to it. Writes go
-    /// through [`Self::submit_commit`].
+    /// shared reference, so the caller cannot append to it. Writes go through
+    /// [`Self::submit_commit`].
     ///
-    /// Fetches the full commit chain from the indexer, retrieves each
-    /// blob from the blob store, and delegates to the existing
-    /// [`import::replay_commits`] infrastructure, then holds the stored
-    /// action-only bundles ([`Self::replay_onto`]).
-    ///
-    /// Always a replay, whatever state the engine keeps: for a caller that
-    /// wants the replay itself (a store check, a one-shot tool). A reader
-    /// that wants the principal's state takes [`Self::at_tip`].
-    ///
-    /// # Arguments
-    ///
-    /// * `principal_id` — The tagged-digest identifier for the principal.
-    /// * `genesis` — How this principal was originally created.
+    /// Always a replay, whatever state the engine keeps: the commit chain
+    /// from the indexer, each blob from the blob store, through
+    /// [`import::replay_commits`], then the stored action-only bundles
+    /// ([`Self::replay_onto`]). A reader that wants the state takes
+    /// [`Self::at_tip`]. `pg` is the principal's tagged-digest identifier and
+    /// `genesis` how it was created.
     ///
     /// # Errors
     ///
-    /// - `EngineError::Indexer` — commit chain lookup failed.
-    /// - `EngineError::BlobStore` — blob retrieval failed.
-    /// - `EngineError::NotFound` — blob referenced by index is missing.
-    /// - `EngineError::MalformedBlob` — stored blob is not valid JSON.
-    /// - `EngineError::Load` — replay/validation failed.
+    /// `EngineError::Indexer` or `BlobStore` when a lookup fails, `NotFound`
+    /// for a blob the index references and the store lacks, `MalformedBlob`
+    /// for a stored blob that is not valid JSON, `Load` when replay or
+    /// validation fails.
     #[tracing::instrument(skip(self, genesis))]
     pub async fn load_principal(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: crate::Genesis,
     ) -> Result<AtTip<S>, EngineError> {
         self.ensure_healed().await?;
-        let key = self.resolve_key(principal_id).await?;
-        let stored = key.as_ref().unwrap_or(principal_id);
+        let key = self.resolve_key(pg).await?;
+        let stored = key.as_ref().unwrap_or(pg);
         // The writer's lock: a push appends to the durable log before it
         // writes the index, and a load in that window sees a log one leaf
         // ahead of the chain and regenerates it for nothing.
@@ -696,7 +687,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// be the stored spelling.
     pub(super) fn replay_stored<'a>(
         &'a self,
-        principal_id: &'a PrincipalGenesis,
+        pg: &'a PrincipalGenesis,
         genesis: crate::Genesis,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<cyphr::Principal<S>, EngineError>> + Send + 'a>,
@@ -705,9 +696,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // it, and the compiler's auto-trait check would cycle through the
         // two otherwise.
         Box::pin(async move {
-            let generation = self.logs.generation(principal_id)?;
+            let generation = self.logs.generation(pg)?;
             let replayed = self
-                .replay_generation(principal_id, genesis.clone(), generation)
+                .replay_generation(pg, genesis.clone(), generation)
                 .await;
             if !log_is_stale(&replayed) {
                 // The replay passed through every state without touching
@@ -721,19 +712,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // is regenerated into a fresh generation from the blobs, one
             // regeneration at a time (the write lock may already be held by
             // this caller, so this one is separate).
-            let lock = self.named_lock(LockKey::EmlGeneration(principal_id.to_string()));
+            let lock = self.named_lock(LockKey::EmlGeneration(pg.to_string()));
             let _regenerating = lock.lock().await;
-            let current = self.logs.generation(principal_id)?;
+            let current = self.logs.generation(pg)?;
             if current != generation {
-                let replayed = self.replay_generation(principal_id, genesis, current).await;
+                let replayed = self.replay_generation(pg, genesis, current).await;
                 return Self::attached(replayed).await;
             }
             let next = generation + 1;
-            let storage = self.logs.open(principal_id, next)?;
-            let regenerated = self
-                .replay_onto(principal_id, genesis, storage, None)
-                .await?;
-            self.logs.retire_below(principal_id, next)?;
+            let storage = self.logs.open(pg, next)?;
+            let regenerated = self.replay_onto(pg, genesis, storage, None).await?;
+            self.logs.retire_below(pg, next)?;
             Ok(regenerated)
         })
     }
@@ -747,20 +736,20 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(principal)
     }
 
-    /// Replay `principal_id`'s canonical chain onto generation
+    /// Replay `pg`'s canonical chain onto generation
     /// `generation` of its log.
     pub(super) async fn replay_generation(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: crate::Genesis,
         generation: u64,
     ) -> Result<cyphr::Principal<S>, EngineError> {
-        let storage = self.logs.open(principal_id, generation)?;
-        self.replay_onto(principal_id, genesis, storage, None).await
+        let storage = self.logs.open(pg, generation)?;
+        self.replay_onto(pg, genesis, storage, None).await
     }
 
     /// Replay the first `through` stored commits (all of them for `None`)
-    /// of `principal_id` onto a principal built from `genesis` over
+    /// of `pg` onto a principal built from `genesis` over
     /// `storage`.
     ///
     /// The storage is the caller's so a retention check can replay over a
@@ -777,14 +766,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// ([`StorageEngine::refuse_dead`]).
     pub(super) async fn replay_onto<T: cyphr::eml::Storage>(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: crate::Genesis,
         storage: T,
         through: Option<u64>,
     ) -> Result<cyphr::Principal<T>, EngineError> {
         let mut principal = Self::principal_from_genesis(genesis.clone(), storage).await?;
 
-        let stored = self.stored_entries(principal_id, through).await?;
+        let stored = self.stored_entries(pg, through).await?;
         let source = PinSource::stored();
         for (position, (entry, pins)) in stored.entries.iter().zip(&stored.pins).enumerate() {
             self.replay_pinned(&mut principal, &source, entry, pins, position, true)
@@ -793,13 +782,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // Held actions are held as they are, with no verdict: whether one
         // counts is read from the key timeline, whatever order they are
         // taken in.
-        self.replay_held_actions(principal_id, &mut principal, &source)
+        self.replay_held_actions(pg, &mut principal, &source)
             .await?;
 
         Ok(principal)
     }
 
-    /// Hold `principal_id`'s stored action-only bundles on `principal`, and
+    /// Hold `pg`'s stored action-only bundles on `principal`, and
     /// return the ones that do not replay onto it (logged; their blobs stay
     /// stored, I1).
     ///
@@ -807,7 +796,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// the auto-trait proof of `replay_stored`.
     pub(super) fn replay_held_actions<'a, T: cyphr::eml::Storage + Send>(
         &'a self,
-        principal_id: &'a PrincipalGenesis,
+        pg: &'a PrincipalGenesis,
         principal: &'a mut cyphr::Principal<T>,
         source: &'a PinSource<'a>,
     ) -> std::pin::Pin<
@@ -815,10 +804,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     > {
         Box::pin(async move {
             let mut refused = ActionHistory::new();
-            for held in self.action_history(principal_id).await? {
+            for held in self.action_history(pg).await? {
                 if let Err(why) = self.apply_pins(principal, source, &held.embedded).await {
                     tracing::warn!(
-                        principal = %principal_id,
+                        principal = %pg,
                         manifest = %held.manifest,
                         error = %why,
                         "an embedded principal a stored action bundle was judged through does not replay; left out of DT"
@@ -828,7 +817,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 }
                 if let Err(why) = cyphr::replay::replay_held(principal, &held.bundle).await {
                     tracing::warn!(
-                        principal = %principal_id,
+                        principal = %pg,
                         manifest = %held.manifest,
                         error = %why,
                         "a stored action bundle does not replay; left out of DT"
@@ -841,24 +830,24 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// Stop holding the action bundles that do not replay onto the chain
-    /// the index now holds for `principal_id`: a data action from a branch
+    /// the index now holds for `pg`: a data action from a branch
     /// that lost is not kept, so it is not served and a rebuild agrees
     /// (SPEC 15.8). Their blobs stay stored (I1).
     pub(super) async fn drop_unreplayable_actions(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: &crate::Genesis,
     ) -> Result<(), EngineError> {
         let mut principal =
             Self::principal_from_genesis(genesis.clone(), cyphr::eml::MemoryStorage::new()).await?;
-        let stored = self.stored_entries(principal_id, None).await?;
+        let stored = self.stored_entries(pg, None).await?;
         let source = PinSource::stored();
         for (position, (entry, pins)) in stored.entries.iter().zip(&stored.pins).enumerate() {
             self.replay_pinned(&mut principal, &source, entry, pins, position, true)
                 .await?;
         }
         let refused = self
-            .replay_held_actions(principal_id, &mut principal, &source)
+            .replay_held_actions(pg, &mut principal, &source)
             .await?;
         if refused.is_empty() {
             return Ok(());
@@ -867,12 +856,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             refused.iter().map(|a| a.manifest).collect();
         // A digest another held action still resolves under stays held.
         let kept: std::collections::HashSet<String> = self
-            .action_history(principal_id)
+            .action_history(pg)
             .await?
             .iter()
             .filter(|a| !refused_manifests.contains(&a.manifest))
             .flat_map(|a| {
-                action_index_entries(principal_id, &a.blobs, &a.bundle)
+                action_index_entries(pg, &a.blobs, &a.bundle)
                     .into_iter()
                     .flatten()
             })
@@ -880,30 +869,29 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .collect();
         let token = DeriveToken::new();
         for action in refused {
-            let entries: Vec<_> =
-                action_index_entries(principal_id, &action.blobs, &action.bundle)?
-                    .into_iter()
-                    .filter(|(digest, _)| !kept.contains(digest))
-                    .collect();
+            let entries: Vec<_> = action_index_entries(pg, &action.blobs, &action.bundle)?
+                .into_iter()
+                .filter(|(digest, _)| !kept.contains(digest))
+                .collect();
             self.indexer
-                .drop_action(principal_id, &action.manifest, &entries, &token)
+                .drop_action(pg, &action.manifest, &entries, &token)
                 .await?;
         }
         Ok(())
     }
 
-    /// The action manifests the index holds for `principal_id`, read back
+    /// The action manifests the index holds for `pg`, read back
     /// from the blob store. A manifest the index names that the store does
     /// not hold or cannot read is damage, never an absent bundle.
     pub(super) async fn action_manifests_of(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<Vec<(Blake3Hash, ActionManifest)>, EngineError> {
         let mut held = Vec::new();
-        for hash in self.indexer.actions(principal_id).await? {
+        for hash in self.indexer.actions(pg).await? {
             let data = self.blob_store.get(&hash).await?.ok_or_else(|| {
                 EngineError::NotFound(format!(
-                    "action manifest {hash} of {principal_id} is indexed but not stored"
+                    "action manifest {hash} of {pg} is indexed but not stored"
                 ))
             })?;
             let manifest = decode_as(RecordKind::ActionManifest, &data)
@@ -913,14 +901,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(held)
     }
 
-    /// The action-only bundles accepted for `principal_id`, read back from
+    /// The action-only bundles accepted for `pg`, read back from
     /// storage, in replay order.
     pub(super) async fn action_history(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<ActionHistory, EngineError> {
         let mut history = ActionHistory::new();
-        for (manifest, stored) in self.action_manifests_of(principal_id).await? {
+        for (manifest, stored) in self.action_manifests_of(pg).await? {
             let blobs = self.read_blobs(&stored.blob_hashes).await?;
             let bundle = action_bundle(blobs).map_err(|why| {
                 EngineError::MalformedBlob(format!("action manifest {manifest}: {why}"))
@@ -965,11 +953,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// The first `through` stored commits (all for `None`) of
-    /// `principal_id` as replayable entries: each commit's bundle read and
+    /// `pg` as replayable entries: each commit's bundle read and
     /// parsed. No protocol check.
     pub(super) async fn stored_entries(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         through: Option<u64>,
     ) -> Result<StoredChain, EngineError> {
         let last = match through {
@@ -977,10 +965,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             Some(count) => Some(count - 1),
             None => None,
         };
-        let chain = self.chain(principal_id, None, last).await?;
+        let chain = self.chain(pg, None, last).await?;
         let mut stored = StoredChain::default();
         for commit_ref in &chain {
-            let (bundle, frame) = self.commit_bundle_framed(principal_id, commit_ref).await?;
+            let (bundle, frame) = self.commit_bundle_framed(pg, commit_ref).await?;
             stored.entries.push(replay_entry(
                 bundle.wire(),
                 &commit_ref.commit_id.to_string(),
@@ -1209,7 +1197,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .await?
             .into_iter()
             .filter(|h| h.principal_root)
-            .filter_map(|h| h.principal_id)
+            .filter_map(|h| h.pg)
             .collect();
         holders.sort_unstable();
         holders.dedup();
@@ -1236,10 +1224,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(None);
         };
         let mut chain = StoredChain::default();
-        for (_, manifest) in manifests
-            .iter()
-            .filter(|(_, m)| m.commit.principal_id == named)
-        {
+        for (_, manifest) in manifests.iter().filter(|(_, m)| m.commit.pg == named) {
             let (entry, pins) = self.manifest_entry(manifest).await?;
             chain.prs.extend(entry.pr.clone());
             chain.entries.push(entry);
@@ -1289,7 +1274,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 let held = canonical
                     .iter()
                     .chain(rest)
-                    .filter(|(_, m)| m.commit.principal_id == id)
+                    .filter(|(_, m)| m.commit.pg == id)
                     .map(|(_, m)| {
                         Ok(HeldCommit {
                             sequence: m.commit.sequence,
@@ -1378,10 +1363,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// is not stored.
     pub async fn held_prefix(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         chain: &[CommitBundle],
     ) -> Result<usize, EngineError> {
-        let Some(tip) = self.get_tip(principal_id).await? else {
+        let Some(tip) = self.get_tip(pg).await? else {
             return Ok(0);
         };
         let alg = tip.commit_id.alg();
@@ -1389,7 +1374,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let Some(id) = bundle.commit_id(alg) else {
                 return Ok(i);
             };
-            if !self.holds_commit(principal_id, &id.to_string()).await? {
+            if !self.holds_commit(pg, &id.to_string()).await? {
                 return Ok(i);
             }
         }
@@ -1423,12 +1408,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// respective bundle.
     pub async fn resolve_genesis(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         submitted: &[CommitBundle],
     ) -> Result<crate::Genesis, EngineError> {
         self.ensure_healed().await?;
 
-        if let Some(stored_id) = self.stored_id(principal_id).await? {
+        if let Some(stored_id) = self.stored_id(pg).await? {
             // Existing principal: its genesis is in its first stored commit.
             self.genesis_of_stored(&stored_id).await
         } else {
@@ -1454,45 +1439,42 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Self::genesis_from_bundle(bundle.decoded())
     }
 
-    /// The id under which `principal_id` is stored, if a principal is.
+    /// The id under which `pg` is stored, if a principal is.
     ///
     /// The id's own spelling names a stored chain; so does a Principal
     /// Root alias (the PG, or any other PR the principal has had), which
     /// the index resolves to the principal's canonical id.
     pub(super) async fn stored_id(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<Option<PrincipalGenesis>, EngineError> {
         // A tip with no stored chain is a corrupt index, not a stored
         // principal.
-        let Some(tip) = self.indexer.get_tip(principal_id).await? else {
+        let Some(tip) = self.indexer.get_tip(pg).await? else {
             return Ok(None);
         };
-        let chain = self.chain(principal_id, Some(0), Some(0)).await?;
-        Ok((!chain.is_empty()).then_some(tip.principal_id))
+        let chain = self.chain(pg, Some(0), Some(0)).await?;
+        Ok((!chain.is_empty()).then_some(tip.pg))
     }
 
     /// The id a principal is stored and reported under (its key), or
-    /// `principal_id` unchanged if no such principal is stored. Read paths
+    /// `pg` unchanged if no such principal is stored. Read paths
     /// resolve on the key, so every address (key, PG or PG variant) reaches
     /// one chain.
-    pub async fn canonical_principal_id(
+    pub async fn canonical_pg(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<PrincipalGenesis, EngineError> {
         self.ensure_healed().await?;
-        Ok(self
-            .resolve_key(principal_id)
-            .await?
-            .unwrap_or_else(|| principal_id.clone()))
+        Ok(self.resolve_key(pg).await?.unwrap_or_else(|| pg.clone()))
     }
 
-    /// The storage key `principal_id` addresses, if any.
+    /// The storage key `pg` addresses, if any.
     pub(super) async fn resolve_key(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<Option<PrincipalGenesis>, EngineError> {
-        self.stored_id(principal_id).await
+        self.stored_id(pg).await
     }
 
     /// The genesis a principal's first commit bundle discloses

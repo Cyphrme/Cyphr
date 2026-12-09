@@ -115,7 +115,7 @@ pub struct LocalView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerTip {
     /// The principal as the peer reports it.
-    pub principal_id: cyphr::PrincipalGenesis,
+    pub pg: cyphr::PrincipalGenesis,
     /// The peer's one tip while Active; while it reports Error (no single
     /// tip, SPEC 15.5) its first head, with `pr` and `ar` empty.
     pub tip: Tip,
@@ -146,7 +146,7 @@ impl PeerTip {
                 .map(|h| Some(Tip(h["commit_id"].as_str()?.to_owned())))
                 .collect::<Option<_>>()?;
             return Some(PeerTip {
-                principal_id: t["principal_id"].as_str()?.parse().ok()?,
+                pg: t["principal_id"].as_str()?.parse().ok()?,
                 tip: heads.first()?.clone(),
                 head_heights: t["heads"]
                     .as_array()?
@@ -163,7 +163,7 @@ impl PeerTip {
         }
         let tip = Tip(t["commit_id"].as_str()?.to_owned());
         Some(PeerTip {
-            principal_id: t["principal_id"].as_str()?.parse().ok()?,
+            pg: t["principal_id"].as_str()?.parse().ok()?,
             heads: vec![tip.clone()],
             head_heights: vec![t["commit_count"].as_u64()?],
             standing: Standing::Active,
@@ -719,10 +719,11 @@ impl Harness {
                 // The relying party's own key, which a site would supply.
                 issuer: {
                     let site = coz::Alg::Ed25519.generate_keypair();
-                    std::sync::Arc::new(cyphr_net::login::SoftwareIssuer::new(
+                    std::sync::Arc::new(cyphr::signer::SoftwareSigner::new(
                         site.alg.name(),
                         &site.prv_bytes,
                         &site.pub_bytes,
+                        &site.thumbprint,
                     ))
                 },
                 pull_age_bound: Duration::from_secs(30),

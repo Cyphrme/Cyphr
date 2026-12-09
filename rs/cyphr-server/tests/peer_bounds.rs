@@ -25,7 +25,7 @@ use test_fixtures::kit::Kp;
 mod common;
 
 use common::{
-    attestor_server, build_genesis_push_body, get_json, golden_principal_id, post_json,
+    attestor_server, build_genesis_push_body, get_json, golden_pg, post_json,
     sign_key_create_commit,
 };
 
@@ -259,7 +259,7 @@ async fn repeated_tip_get_does_not_replay_history() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state.clone());
     let pool = test_fixtures::Pool::load_default();
-    let pid = golden_principal_id(&pool).await;
+    let pid = golden_pg(&pool).await;
     let (s, b) = post_json(
         app.clone(),
         "/push",
@@ -296,7 +296,7 @@ async fn tip_after_new_commit_is_never_stale() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state.clone());
     let pool = test_fixtures::Pool::load_default();
-    let pid = golden_principal_id(&pool).await;
+    let pid = golden_pg(&pool).await;
     let uri = format!("/tip?pg={pid}");
     let (s, b) = post_json(
         app.clone(),

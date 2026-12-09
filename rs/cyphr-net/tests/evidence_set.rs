@@ -345,7 +345,7 @@ fn an_evidence_side_with_a_rider_is_refused() {
         "tmb": f.g.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, f.g.alg.as_str(), f.g.prv(), &f.g.pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(f.g.alg.as_str(), f.g.prv(), &pay).expect("sign");
     let rider = json!({
         "pay": serde_json::from_slice::<Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),

@@ -106,8 +106,7 @@ async fn a_bundle_names_a_commit_in_each_algorithm_of_a_two_hash_principal() {
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
     let prv = g.prv();
-    let pubb = &g.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&g.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope

@@ -5,8 +5,7 @@ mod common;
 
 use axum::http::StatusCode;
 use common::{
-    attestor_server, build_genesis_push_body, build_second_commit_push_body, golden_principal_id,
-    post_json,
+    attestor_server, build_genesis_push_body, build_second_commit_push_body, golden_pg, post_json,
 };
 use cyphr::replay::{StoredCoz, WireError};
 use cyphr_server::build_router;
@@ -26,7 +25,7 @@ async fn refusals(
     Result<cyphr::Principal, LoadError>,
 ) {
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state);
     let (status, _) = post_json(

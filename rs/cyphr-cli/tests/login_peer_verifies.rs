@@ -64,7 +64,7 @@ fn resign(coz: &Value, kp: &coz::KeyPair) -> Value {
     pay["tmb"] = tmb_of(kp).into();
     let bytes = serde_json::to_vec(&pay).expect("pay serializes");
     let (sig, _cad) =
-        coz::sign_json(&bytes, kp.alg.name(), &kp.prv_bytes, &kp.pub_bytes).expect("foreign sign");
+        test_fixtures::sign_unchecked(kp.alg.name(), &kp.prv_bytes, &bytes).expect("foreign sign");
     json!({"pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig)})
 }
 

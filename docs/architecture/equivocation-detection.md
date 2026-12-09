@@ -272,3 +272,6 @@ These need a ruling in SPEC and are not decided here:
 4. Is a server's view of a principal (today the server-defined tip
    report, `typ` `cyphr-server/receipt/tip`) a protocol object, or
    implementation detail?
+5. SPEC §10.3 says a tip is retrieved "for PG, PR, and AR exclusively",
+   while §10.7 says only PG and PR follow a tip and an AR is static. The
+   core follows §10.7. Is the "AR" in §10.3 an editorial error?

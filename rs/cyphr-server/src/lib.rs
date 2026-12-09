@@ -50,7 +50,7 @@ use cyphr_storage::engine::StorageEngine;
 /// (`FjallBlobStore::from_database` plus `cyphr_blob_fjall::EmlLogs`, per
 /// `docs/specs/blob-store-fjall.md`'s `[fjall-single-keyspace]` mandate --
 /// which is scoped to blobs+EML, not the index), with each principal's
-/// Commit Tree keyed to its own scoped keyspace by `principal_id` and log
+/// Commit Tree keyed to its own scoped keyspace by `pg` and log
 /// generation so multiple principals safely share the one database. The index opens
 /// its own, separate `Database`: the index is a derived, rebuildable
 /// projection of the blob store (root `AGENTS.md` I1), and keeping its
@@ -448,7 +448,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Result<axum::Router, Box<dyn st
         Box::pin(async move {
             // Actions are kept under the canonical id, so every spelling of
             // the principal must read the one count.
-            let id = state.engine.canonical_principal_id(&id).await?;
+            let id = state.engine.canonical_pg(&id).await?;
             let commits = state
                 .engine
                 .get_tip(&id)
@@ -649,7 +649,7 @@ pub async fn serve(config: config::ServerConfig) -> Result<(), Box<dyn std::erro
 /// in 100 runs under heavy oversubscription (once requiring a kill to
 /// clear). No mechanism is claimed for that residual -- not the scheduler,
 /// not the async runtime, not this crate's own shutdown path -- pending
-/// investigation. Tracked as issue #190.
+/// investigation.
 #[cfg(unix)]
 struct UnixShutdownSignals {
     interrupt: tokio::signal::unix::Signal,
@@ -674,7 +674,7 @@ impl UnixShutdownSignals {
 /// principle -- `install()` is where a failure to register a handler
 /// surfaces, deliberately before this future is ever built.
 ///
-/// SIGTERM is handled alongside SIGINT (#172) because it is what every
+/// SIGTERM is handled alongside SIGINT because it is what every
 /// managed process supervisor sends on a routine stop or restart --
 /// systemd, Docker, and Kubernetes all default to SIGTERM before
 /// escalating to SIGKILL. Left unhandled, its OS default disposition

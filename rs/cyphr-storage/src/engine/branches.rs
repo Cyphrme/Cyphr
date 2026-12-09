@@ -8,105 +8,26 @@
 
 use std::collections::HashMap;
 
-use cyphr::fork::{Authorship, Parent, parent_of};
+use cyphr::PrincipalGenesis;
+use cyphr::fork::{
+    Assessment, Authorship, Consensus, ForkPoint, Held, Parent, assessed_from, assessment,
+    parent_of,
+};
+use cyphr::replay::{CommitBundle, CommitWire};
+use cyphr::state::TaggedDigest;
 
-use super::ingest::blob_hashes_of;
-use super::*;
-
-/// A commit that was ever canonical is never removed, by a cap or
-/// otherwise: promotion retains each commit it displaces one for one and
-/// without quota, and the caps below refuse a new rival at admission and
-/// evict nothing. An embedding principal's pin names a state of this one
-/// (SPEC 14.12), and finds it again only because nothing held is deleted.
-///
-/// Retained rival lines kept per principal. A line is a retained root and
-/// the retained commits under it, at most [`BRANCH_DEPTH`] in all. A key
-/// holder can mint any number of rivals at one position; the quotas bound
-/// what one principal can make the store keep by offer: [`BRANCH_LIMIT`] *
-/// [`BRANCH_DEPTH`] commits. An offer the quotas refuse is still kept when
-/// it changes the principal's standing or fork point (rule X), which adds
-/// at most two commits per chain position: the bound is 32 + 2h, h the
-/// principal's chain length. A refused offer answers
-/// [`EngineError::BranchLimit`] while the principal is Active and
-/// [`EngineError::Errored`] in Error.
-pub const BRANCH_LIMIT: usize = 16;
-
-/// Retained lines one signer may open (the signer of a line's first
-/// commit). The quota bounds what one key can have kept as junk, nothing
-/// more: a key holder can fill it, and what it refuses is kept anyway when
-/// it would change the standing or the fork point, so filling it keeps
-/// nothing out that matters.
-pub const BRANCH_PER_KEY: usize = 2;
-
-/// Commits kept in one retained line, its root included. The fork rule
-/// reads a line's root and whether one commit extends it; a further commit
-/// changes no verdict, so a holder keeps a line to this size and refuses
-/// what grows it.
-pub const BRANCH_DEPTH: usize = 2;
-
-/// A principal's canonical commits as the fork rule reads them
-/// ([`StorageEngine::held`]), kept between uses: the chain from position
-/// `from` to the tip of `count` commits. Commits are immutable and a commit
-/// names its predecessor by Principal Root, so a cached prefix is still the
-/// chain's whenever the next commit read links to its last, and a cache is
-/// never trusted past that check. A cache of the index and the stored manifests (I1):
-/// a rebuild clears it.
-struct ForkCache {
-    from: u64,
-    count: u64,
-    tip_id: TaggedDigest,
-    canonical: Vec<Held>,
-}
-
-/// The [`ForkCache`]s, at most `capacity` of them, the least recently used
-/// evicted first: losing one costs its principal one fork read.
-struct ForkCaches {
-    capacity: usize,
-    entries: HashMap<PrincipalGenesis, ForkCache>,
-    order: std::collections::VecDeque<PrincipalGenesis>,
-}
-
-impl ForkCaches {
-    fn new(capacity: usize) -> Self {
-        Self {
-            capacity,
-            entries: HashMap::new(),
-            order: std::collections::VecDeque::new(),
-        }
-    }
-
-    fn touch(&mut self, principal_id: &PrincipalGenesis) {
-        self.order.retain(|id| id != principal_id);
-        self.order.push_back(principal_id.clone());
-    }
-
-    /// The entry of `principal_id`, marked as just used.
-    fn get(&mut self, principal_id: &PrincipalGenesis) -> Option<&ForkCache> {
-        if self.entries.contains_key(principal_id) {
-            self.touch(principal_id);
-        }
-        self.entries.get(principal_id)
-    }
-
-    fn put(&mut self, principal_id: &PrincipalGenesis, cache: ForkCache) {
-        if self.capacity == 0 {
-            return;
-        }
-        self.entries.insert(principal_id.clone(), cache);
-        self.touch(principal_id);
-        while self.entries.len() > self.capacity {
-            match self.order.pop_front() {
-                Some(oldest) => self.entries.remove(&oldest),
-                None => break,
-            };
-        }
-    }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
-    }
-}
+use super::canonical::blob_hashes_of;
+use super::death::thumbprint_of;
+use super::error::EngineError;
+use super::ingest::{CommittedTip, Ingested, StagedBuild};
+use super::kept::Counter;
+use super::quotas::has_slot;
+use super::read::{HeldCache, PinSource, StoredChain, signed_of};
+use super::records::{EmbeddedPin, Shape};
+use super::{StorageEngine, commit_signer, key_entries};
+use crate::KeyEntry;
+use crate::blob::{Blake3Hash, BlobStore};
+use crate::index::{BranchRow, CommitRef, DeriveToken, IndexableCommit, Indexer, IndexerWrite};
 
 /// A retained rival as the engine reads it: the listed [`BranchTip`], the
 /// key that signed its closing `commit/create`, and the stored blobs the
@@ -246,45 +167,6 @@ pub(super) async fn row_of_indexed<
     row_of(&manifest.commit, manifest.seen, hash, &manifest.embedded)
 }
 
-/// Whether a rival commit `candidate`, signed by `signer`, may still be
-/// retained beside `kept` by the
-/// caps alone: an extension needs its line (the retained commits under one
-/// root) below [`BRANCH_DEPTH`] in all; a commit that opens a line needs a
-/// free line for its signer and for the principal. The caps count lines,
-/// not commits. They never refuse what would change the standing or the
-/// fork point: that is [`StorageEngine::keep_branch`]'s rule X.
-pub(super) fn has_slot(
-    kept: &[BranchRow],
-    candidate: &Held,
-    signer: &coz::Thumbprint,
-) -> Result<bool, EngineError> {
-    let held = kept
-        .iter()
-        .map(held_of_row)
-        .collect::<Result<Vec<Held>, _>>()?;
-    let root_of = |r: &Held| {
-        let mut at = r;
-        while let Some(up) = parent_of(&held, at) {
-            at = up;
-        }
-        (at.position(), at.pr().clone())
-    };
-    if let Some(parent) = parent_of(&held, candidate) {
-        let root = root_of(parent);
-        return Ok(held.iter().filter(|r| root_of(r) == root).count() < BRANCH_DEPTH);
-    }
-    let mut lines = 0;
-    let mut by_signer = 0;
-    for (r, row) in held.iter().zip(kept) {
-        if parent_of(&held, r).is_some() {
-            continue;
-        }
-        lines += 1;
-        by_signer += usize::from(row.signer == *signer);
-    }
-    Ok(lines < BRANCH_LIMIT && by_signer < BRANCH_PER_KEY)
-}
-
 /// A retained line replayed onto the canonical chain below it
 /// ([`StorageEngine::replay_line`]).
 pub(super) struct ReplayedLine {
@@ -407,14 +289,9 @@ pub struct Review {
 /// applies: what the engine admits is the protocol alone,
 /// and a strategy never overrides the [`Consensus`] it is shown.
 pub trait Recovery: Send + Sync {
-    /// The head this strategy trusts for `principal_id`, given the
+    /// The head this strategy trusts for `pg`, given the
     /// protocol's verdict and every fork the viewer holds, resolved or not.
-    fn review(
-        &self,
-        principal_id: &PrincipalGenesis,
-        protocol: Consensus,
-        forks: &[ForkView],
-    ) -> Review;
+    fn review(&self, pg: &PrincipalGenesis, protocol: Consensus, forks: &[ForkView]) -> Review;
 }
 
 /// A head and when this engine first stored it.
@@ -568,104 +445,6 @@ pub(super) fn retained_line(rivals: &[Retained], rival: &Retained) -> Vec<Retain
     line
 }
 
-/// A fork read kept for a principal ([`BranchStore::cached_fork`]).
-pub(super) struct CachedFork {
-    /// How many canonical commits the cache holds.
-    pub(super) count: u64,
-    /// Whether it stands at the tip the caller named.
-    pub(super) same_tip: bool,
-    pub(super) canonical: Vec<Held>,
-}
-
-/// The fork reads kept between uses: a bounded read cache, never a store.
-///
-/// The retained rivals themselves are rows of the index's branch table, a
-/// cache of the branch manifests in the blob store (I1), filled by the
-/// rebuild scan and by retention. The fork reads are each principal's
-/// canonical commits as the fork rule reads them ([`ForkCache`]): what
-/// keeps the fork read of a principal with a retained rival from costing
-/// its length on every reader.
-pub(super) struct BranchStore {
-    forks: std::sync::Mutex<ForkCaches>,
-}
-
-impl BranchStore {
-    pub(super) fn new(fork_capacity: usize) -> Self {
-        Self {
-            forks: std::sync::Mutex::new(ForkCaches::new(fork_capacity)),
-        }
-    }
-
-    /// The deepest line retention keeps ([`BRANCH_DEPTH`]).
-    pub(super) fn depth(&self) -> usize {
-        BRANCH_DEPTH
-    }
-
-    /// Keep at most `capacity` fork reads, none held now.
-    pub(super) fn resize_forks(&self, capacity: usize) {
-        *self.forks.lock().unwrap_or_else(|p| p.into_inner()) = ForkCaches::new(capacity);
-    }
-
-    /// How many principals' fork reads are kept.
-    pub(super) fn forks_cached(&self) -> usize {
-        self.forks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .entries
-            .len()
-    }
-
-    /// Forget every fork read: a rebuild re-derives them.
-    pub(super) fn clear_forks(&self) {
-        self.forks.lock().unwrap_or_else(|p| p.into_inner()).clear();
-    }
-
-    /// The fork read kept for `principal_id`, if it starts at or below
-    /// `from` and holds at most `count` commits; marked as just used.
-    pub(super) fn cached_fork(
-        &self,
-        principal_id: &PrincipalGenesis,
-        from: u64,
-        count: u64,
-        tip_id: &TaggedDigest,
-    ) -> Option<CachedFork> {
-        self.forks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(principal_id)
-            .filter(|c| c.from <= from && c.count <= count)
-            .map(|c| CachedFork {
-                count: c.count,
-                same_tip: &c.tip_id == tip_id,
-                canonical: c.canonical.clone(),
-            })
-    }
-
-    /// Keep `canonical`, the fork read of `principal_id` from position
-    /// `from` to its tip `tip_id` of `count` commits.
-    pub(super) fn cache_fork(
-        &self,
-        principal_id: &PrincipalGenesis,
-        from: u64,
-        count: u64,
-        tip_id: &TaggedDigest,
-        canonical: &[Held],
-    ) {
-        if canonical.is_empty() {
-            return;
-        }
-        self.forks.lock().unwrap_or_else(|p| p.into_inner()).put(
-            principal_id,
-            ForkCache {
-                from,
-                count,
-                tip_id: tip_id.clone(),
-                canonical: canonical.to_vec(),
-            },
-        );
-    }
-}
-
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
     /// How many principals' fork reads are kept ([`ForkCache`]), at most
     /// the kept-state capacity.
@@ -679,23 +458,23 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.branches.depth()
     }
 
-    /// The rivals held beside `principal_id`'s chain, as rows.
+    /// The rivals held beside `pg`'s chain, as rows.
     pub(super) async fn retained_rows(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<Vec<BranchRow>, EngineError> {
-        Ok(self.indexer.branches(principal_id).await?)
+        Ok(self.indexer.branches(pg).await?)
     }
 
-    /// The rivals held beside `principal_id`'s chain, each with the
+    /// The rivals held beside `pg`'s chain, each with the
     /// manifest its row names read: the grouping, keys and embedded pins
     /// the row does not carry.
     pub(super) async fn retained(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<Vec<Retained>, EngineError> {
         let mut retained = Vec::new();
-        for row in self.retained_rows(principal_id).await? {
+        for row in self.retained_rows(pg).await? {
             retained.push(self.retained_of(row).await?);
         }
         Ok(retained)
@@ -723,15 +502,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// Whether a rival with these blobs and grouping is retained for
-    /// `principal_id`. The rows are compared by blobs; the grouping is
+    /// `pg`. The rows are compared by blobs; the grouping is
     /// read only for those whose blobs are the bundle's.
     pub(super) async fn is_retained(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         hashes: &[Blake3Hash],
         shape: &Shape,
     ) -> Result<bool, EngineError> {
-        for row in self.retained_rows(principal_id).await? {
+        for row in self.retained_rows(pg).await? {
             if row.blobs == hashes && self.retained_of(row).await?.shape == *shape {
                 return Ok(true);
             }
@@ -739,12 +518,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(false)
     }
 
-    /// The rivals of `principal_id` as the fork rule reads them.
+    /// The rivals of `pg` as the fork rule reads them.
     pub(super) async fn held_rivals(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<Vec<Held>, EngineError> {
-        self.retained_rows(principal_id)
+        self.retained_rows(pg)
             .await?
             .iter()
             .map(held_of_row)
@@ -764,46 +543,38 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         loop {
             let page = self.indexer.principals_after(after.as_ref(), PAGE).await?;
             for summary in &page {
-                let rows = self.retained_rows(&summary.principal_id).await?;
+                let rows = self.retained_rows(&summary.pg).await?;
                 if rows.iter().any(|r| r.pr.to_string() == pr) {
-                    return Ok(Some(summary.principal_id.clone()));
+                    return Ok(Some(summary.pg.clone()));
                 }
             }
             match page.last() {
-                Some(last) => after = Some(last.principal_id.clone()),
+                Some(last) => after = Some(last.pg.clone()),
                 None => return Ok(None),
             }
         }
     }
 
-    /// Retain a refused bundle as a non-canonical branch if it is a fork:
-    /// a bundle that verifies against the principal's state at an earlier
-    /// position, where the chain already holds a different commit. The
-    /// bundle is still refused as the tip by the caller (I2: a fork is
-    /// detected, never merged); this only keeps the evidence.
+    /// Retain a refused bundle as a non-canonical branch if it is a fork: it
+    /// verifies against the principal's state at an earlier position, where
+    /// the chain already holds a different commit. The caller still refuses
+    /// it as the tip (I2: a fork is detected, never merged); this keeps the
+    /// evidence.
     ///
-    /// The search is one forward pass: the stored chain is replayed once
-    /// onto a private in-memory Commit Tree, and at each position a clone
-    /// of that prefix state tries the bundle through [`Self::build_commit`],
-    /// the admission path's own verification, so a rival is verified the
-    /// way a canonical commit is, against the state at its fork point.
-    /// There is no cheaper pre-check of its own: a bundle nothing of the
-    /// principal signed costs the replay, which the engine's rate limits
-    /// and retention caps bound. At most one replay per stored commit.
+    /// One forward pass: the stored chain replays once onto a private
+    /// in-memory Commit Tree (replaying over the durable log would hit
+    /// `DurableLeafMismatch`), and at each position a clone tries the bundle
+    /// through [`Self::build_commit`], so a rival is verified as a canonical
+    /// commit is, against the state at its fork point. A bundle that verifies
+    /// nowhere is not retained. There is no cheaper pre-check, so a bundle
+    /// nothing of the principal signed costs the replay, bounded by the rate
+    /// limits and retention caps.
     ///
-    /// A bundle that verifies at no position (a key not active at its
-    /// `pre`, an arrow that fits no state) is not retained. The private
-    /// tree matters: replaying a rival over the principal's durable log
-    /// would hit `DurableLeafMismatch`.
-    ///
-    /// Returns whether the bundle verified at a position and is now held
-    /// as a rival (a no-op for one already held counts), so the caller
-    /// answers the retained-rival refusal; `false` keeps nothing.
-    ///
-    /// Caller holds the principal's write lock.
+    /// Returns whether the bundle is now held as a rival (one already held
+    /// counts). Caller holds the principal's write lock.
     pub(super) async fn retain_rival(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: crate::Genesis,
         bundle: &CommitBundle,
         signers: &[coz::Thumbprint],
@@ -811,21 +582,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // Pushed again, a held rival is answered as the fork it is; the
         // canonical commit pushed again is no rival.
         let hashes = blob_hashes_of(bundle);
-        if self
-            .is_retained(principal_id, &hashes, &Shape::of(bundle))
-            .await?
-        {
+        if self.is_retained(pg, &hashes, &Shape::of(bundle)).await? {
             return Ok(true);
         }
-        if self.is_already_stored(principal_id, bundle).await? {
+        if self.is_already_stored(pg, bundle).await? {
             return Ok(false);
         }
-        let stored = self.stored_entries(principal_id, None).await?;
+        let stored = self.stored_entries(pg, None).await?;
         let mut walk = None;
         let mut held = HeldCache::new();
         for position in 0..stored.entries.len() {
             let at = self
-                .state_after(principal_id, &genesis, &stored, position, &mut walk)
+                .state_after(pg, &genesis, &stored, position, &mut walk)
                 .await?;
             if !signers_present(at.state(), signers) {
                 continue;
@@ -840,14 +608,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // The rival is authenticated against the tips held now (R3),
             // and its manifest records them.
             let Some(embedded) = refusal_or_fault(
-                self.follow_held(principal_id, &mut candidate, bundle, &mut held)
+                self.follow_held(pg, &mut candidate, bundle, &mut held)
                     .await,
             )?
             else {
                 continue;
             };
             if let Some(build) = refusal_or_fault(
-                Self::build_commit(&mut candidate, bundle, principal_id, position as u64).await,
+                Self::build_commit(&mut candidate, bundle, pg, position as u64).await,
             )? {
                 // Writing the evidence is best-effort (a refusal that cannot
                 // be kept is still the refusal): the failure is said, and
@@ -858,7 +626,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     Err(full @ EngineError::BranchLimit { .. }) => Err(full),
                     Err(err) => {
                         tracing::warn!(
-                            principal = %principal_id,
+                            principal = %pg,
                             error = %err,
                             "could not retain a refused rival; answering the original refusal"
                         );
@@ -880,13 +648,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// of the stored chain is read to find that out.
     pub(super) async fn tx_signers(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         tip: &cyphr::PrincipalState,
         bundle: &CommitBundle,
         extra: &[cyphr::Key],
     ) -> Result<Option<Vec<coz::Thumbprint>>, EngineError> {
         let mut also: Vec<cyphr::Key> = extra.to_vec();
-        for rival in self.retained(principal_id).await? {
+        for rival in self.retained(pg).await? {
             also.extend(rival.keys.iter().filter_map(|k| k.to_key().ok()));
         }
         if cyphr::replay::bundle_signers(tip, bundle, &also).is_err() {
@@ -915,17 +683,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// or not the commit is kept), the refusal itself otherwise.
     pub(super) async fn answer_in_error(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         refusal: EngineError,
     ) -> EngineError {
         if !matches!(refusal, EngineError::BranchLimit { .. }) {
             return refusal;
         }
         // A fault reading the verdict is the answer, not "not in Error".
-        match self.is_errored(principal_id).await {
-            Ok(true) => EngineError::Errored {
-                principal_id: principal_id.clone(),
-            },
+        match self.is_errored(pg).await {
+            Ok(true) => EngineError::Errored { pg: pg.clone() },
             Ok(false) => refusal,
             Err(fault) => fault,
         }
@@ -941,34 +707,34 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// Caller holds the principal's write lock.
     pub(super) async fn retain_pair(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: &crate::Genesis,
         parent: &CommitBundle,
         bundle: &CommitBundle,
         tip: &cyphr::PrincipalState,
     ) -> Result<PairKept, EngineError> {
-        if self.pair_root_held(principal_id, parent).await? {
+        if self.pair_root_held(pg, parent).await? {
             return Ok(PairKept::No);
         }
         // The root is signed by keys of the principal or of a retained
         // rival, and the extension by those or by keys the root introduces.
-        let Some(root_signers) = self.tx_signers(principal_id, tip, parent, &[]).await? else {
+        let Some(root_signers) = self.tx_signers(pg, tip, parent, &[]).await? else {
             return Ok(PairKept::No);
         };
         let root_keys: Vec<cyphr::Key> = parent.introduced_keys().cloned().collect();
         if self
-            .tx_signers(principal_id, tip, bundle, &root_keys)
+            .tx_signers(pg, tip, bundle, &root_keys)
             .await?
             .is_none()
         {
             return Ok(PairKept::No);
         }
-        let stored = self.stored_entries(principal_id, None).await?;
+        let stored = self.stored_entries(pg, None).await?;
         let mut walk = None;
         let mut held = HeldCache::new();
         for position in 0..stored.entries.len() {
             let at = self
-                .state_after(principal_id, genesis, &stored, position, &mut walk)
+                .state_after(pg, genesis, &stored, position, &mut walk)
                 .await?;
             if !signers_present(at.state(), &root_signers) {
                 continue;
@@ -977,7 +743,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let mut candidate = at.fork().await?;
             let Some(pair) = self
                 .build_pair(
-                    principal_id,
+                    pg,
                     &mut candidate,
                     (parent, bundle),
                     position as u64,
@@ -987,16 +753,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             else {
                 continue;
             };
-            self.admit_pair(principal_id, &pair).await?;
-            let selects_extension = self.pair_selects_extension(principal_id, &pair).await?;
+            self.admit_pair(pg, &pair).await?;
+            let selects_extension = self.pair_selects_extension(pg, &pair).await?;
             return self
-                .write_pair(
-                    principal_id,
-                    genesis,
-                    (parent, bundle),
-                    pair,
-                    selects_extension,
-                )
+                .write_pair(pg, genesis, (parent, bundle), pair, selects_extension)
                 .await;
         }
         Ok(PairKept::No)
@@ -1005,14 +765,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// Whether the pair's root is already held, retained or on the chain.
     async fn pair_root_held(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         parent: &CommitBundle,
     ) -> Result<bool, EngineError> {
         let hashes = blob_hashes_of(parent);
-        Ok(self
-            .is_retained(principal_id, &hashes, &Shape::of(parent))
-            .await?
-            || self.is_already_stored(principal_id, parent).await?)
+        Ok(self.is_retained(pg, &hashes, &Shape::of(parent)).await?
+            || self.is_already_stored(pg, parent).await?)
     }
 
     /// The pair's root, then its extension, verified as commits on
@@ -1020,21 +778,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// verify there: the pair is tried at the next position.
     async fn build_pair(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         candidate: &mut cyphr::Principal,
         (parent, bundle): (&CommitBundle, &CommitBundle),
         position: u64,
         held: &mut HeldCache<S>,
     ) -> Result<Option<BuiltPair>, EngineError> {
-        let Some(root_embedded) = refusal_or_fault(
-            self.follow_held(principal_id, candidate, parent, held)
-                .await,
-        )?
+        let Some(root_embedded) =
+            refusal_or_fault(self.follow_held(pg, candidate, parent, held).await)?
         else {
             return Ok(None);
         };
         let Some(root) =
-            refusal_or_fault(Self::build_commit(candidate, parent, principal_id, position).await)?
+            refusal_or_fault(Self::build_commit(candidate, parent, pg, position).await)?
         else {
             return Ok(None);
         };
@@ -1047,16 +803,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if refusal_or_fault(staged)?.is_none() {
             return Ok(None);
         }
-        let Some(ext_embedded) = refusal_or_fault(
-            self.follow_held(principal_id, candidate, bundle, held)
-                .await,
-        )?
+        let Some(ext_embedded) =
+            refusal_or_fault(self.follow_held(pg, candidate, bundle, held).await)?
         else {
             return Ok(None);
         };
-        let Some(ext) = refusal_or_fault(
-            Self::build_commit(candidate, bundle, principal_id, position + 1).await,
-        )?
+        let Some(ext) =
+            refusal_or_fault(Self::build_commit(candidate, bundle, pg, position + 1).await)?
         else {
             return Ok(None);
         };
@@ -1071,21 +824,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// The caps' answer to a built pair: allowed when a slot is free, and
     /// otherwise only when the pair moves the principal's consensus or fork
     /// point (rule X); a pair that changes nothing is refused whole.
-    async fn admit_pair(
-        &self,
-        principal_id: &PrincipalGenesis,
-        pair: &BuiltPair,
-    ) -> Result<(), EngineError> {
+    async fn admit_pair(&self, pg: &PrincipalGenesis, pair: &BuiltPair) -> Result<(), EngineError> {
         let signer = commit_signer(&pair.root)?;
         let allowed = has_slot(
-            &self.retained_rows(&pair.root.principal_id).await?,
+            &self.retained_rows(&pair.root.pg).await?,
             &held_of(&pair.root, &pair.root_embedded)?,
             &signer,
         )?;
         if !allowed
             && !self
                 .changes_verdict(
-                    principal_id,
+                    pg,
                     &[
                         (&pair.root, pair.root_embedded.as_slice()),
                         (&pair.ext, pair.ext_embedded.as_slice()),
@@ -1105,14 +854,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// so the pair does too (the served tip is the assessment's head).
     async fn pair_selects_extension(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         pair: &BuiltPair,
     ) -> Result<bool, EngineError> {
         let lowest = Some(pair.root.sequence);
-        let mut after = self.held_with(principal_id, lowest).await?;
+        let mut after = self.held_with(pg, lowest).await?;
         after.push(held_of(&pair.root, &pair.root_embedded)?);
         after.push(held_of(&pair.ext, &pair.ext_embedded)?);
-        let after = self.assessed(principal_id, &after).await?;
+        let after = self.assessed(pg, &after).await?;
         Ok(after.consensus == Consensus::Active
             && after.heads == [pair.ext.primary()?.commit_id.to_string()])
     }
@@ -1122,7 +871,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// as for a single rival: only a refusal of the pair itself is an error.
     async fn write_pair(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: &crate::Genesis,
         (parent, bundle): (&CommitBundle, &CommitBundle),
         pair: BuiltPair,
@@ -1132,7 +881,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             self.keep_branch_with(parent, pair.root, &pair.root_embedded, true)
                 .await?;
             if selects_extension
-                && let Some(resolved) = self.resolve_fork(principal_id, genesis, bundle).await?
+                && let Some(resolved) = self.resolve_fork(pg, genesis, bundle).await?
             {
                 return Ok(PairKept::Promoted(Box::new(resolved)));
             }
@@ -1148,7 +897,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             },
             Err(err) => {
                 tracing::warn!(
-                    principal = %principal_id,
+                    principal = %pg,
                     error = %err,
                     "could not retain an offered pair; answering the original refusal"
                 );
@@ -1170,7 +919,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// replays each commit once.
     pub(super) async fn state_after(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: &crate::Genesis,
         stored: &StoredChain,
         through: usize,
@@ -1185,12 +934,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             )));
         };
         let key = (
-            principal_id.clone(),
+            pg.clone(),
             match through {
                 0 => None,
                 n => Some(stored.prs.get(n - 1).cloned().ok_or_else(|| {
                     EngineError::NotFound(format!(
-                        "the stored chain of {principal_id} holds no PR at position {}",
+                        "the stored chain of {pg} holds no PR at position {}",
                         n - 1
                     ))
                 })?),
@@ -1229,7 +978,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// stands at `rival`.
     pub(super) async fn replay_line(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: &crate::Genesis,
         stored: &StoredChain,
         rivals: &[Retained],
@@ -1248,7 +997,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             bundles.push(retained_commit(r, self.read_blobs(&r.blobs).await?)?);
         }
         let mut principal = self
-            .state_after(principal_id, genesis, stored, upto, &mut None)
+            .state_after(pg, genesis, stored, upto, &mut None)
             .await?
             .fork()
             .await?;
@@ -1265,7 +1014,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 return Ok(None);
             }
             let Ok(staged) =
-                Self::build_commit(&mut principal, b.decoded(), principal_id, r.tip.sequence).await
+                Self::build_commit(&mut principal, b.decoded(), pg, r.tip.sequence).await
             else {
                 return Ok(None);
             };
@@ -1282,43 +1031,35 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         }))
     }
 
-    /// Test a refused `bundle` as the extension of a retained rival, the
-    /// one record a fork resolution leaves (SPEC 15.8: a new commit whose
-    /// `pre` is the chosen branch's tip; the engine keeps no other).
+    /// Test a refused `bundle` as the extension of a retained rival, the one
+    /// record a fork resolution leaves (SPEC 15.8: a new commit whose `pre` is
+    /// the chosen branch's tip; the engine keeps no other).
     ///
-    /// The extension is verified by replaying the canonical prefix below
-    /// the rival, then the rival, then `bundle` through the admission
-    /// path's own [`Self::build_commit`], on a private in-memory Commit
-    /// Tree. Then:
+    /// Verified by replaying the canonical prefix below the rival, the rival,
+    /// then `bundle` through [`Self::build_commit`] on a private in-memory
+    /// Commit Tree. A rival at the head position makes `bundle` the tip and
+    /// the rival's branch the canonical chain
+    /// ([`IndexerWrite::replace_chain_from`]), retaining the displaced head;
+    /// the durable log, a cache, regenerates on the next load
+    /// ([`Self::replay_stored`]). A rival below the head makes `bundle` one
+    /// more fork and the principal stays in Error: the engine never picks
+    /// between two resolutions. `Ok(None)` is a bundle extending no retained
+    /// rival.
     ///
-    /// * the rival is at the head position: `bundle` becomes the tip, the rival's branch becomes
-    ///   the canonical chain ([`IndexerWrite::replace_chain_from`]) and the displaced head is
-    ///   retained in its place. The durable commit log is a cache of the displaced chain and is
-    ///   regenerated on the next load ([`Self::replay_stored`]).
-    /// * the rival is below the head: `bundle` is one more fork, retained beside the commit it
-    ///   competes with, and the principal is in Error. The engine never picks between two
-    ///   resolutions.
-    ///
-    /// `Ok(None)` is a bundle extending no retained rival. Authenticated
-    /// first, like [`Self::retain_rival`], against the key history of
-    /// Caller holds the principal's write lock.
-    ///
-    /// Known cost: the canonical prefix is replayed once per retained
-    /// rival, because a retained commit's `pre` is bound only inside its
-    /// arrow, `MR(pre, fwd, TMR)`, and the engine stores no verifiable
-    /// `pre` per retained commit to resume from. The pass is reached only
-    /// by an authenticated bundle, so an unauthenticated one never pays it.
+    /// The prefix replays once per retained rival, because a retained
+    /// commit's `pre` is bound only inside its arrow; only an authenticated
+    /// bundle reaches the pass. Caller holds the principal's write lock.
     pub(super) async fn resolve_fork(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: &crate::Genesis,
         bundle: &CommitBundle,
     ) -> Result<Option<Ingested>, EngineError> {
-        let rivals = self.retained(principal_id).await?;
-        if rivals.is_empty() || self.is_already_stored(principal_id, bundle).await? {
+        let rivals = self.retained(pg).await?;
+        if rivals.is_empty() || self.is_already_stored(pg, bundle).await? {
             return Ok(None);
         }
-        let stored = self.stored_entries(principal_id, None).await?;
+        let stored = self.stored_entries(pg, None).await?;
         let mut held = HeldCache::new();
         for rival in &rivals {
             let at = rival.tip.sequence;
@@ -1327,7 +1068,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 line,
                 mut line_commits,
             }) = self
-                .replay_line(principal_id, genesis, &stored, &rivals, rival)
+                .replay_line(pg, genesis, &stored, &rivals, rival)
                 .await?
             else {
                 continue;
@@ -1336,13 +1077,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // ([`StorageEngine::refuse_dead`], SPEC 6.4); the held line above is not
             // judged again.
             let Ok(embedded) = self
-                .follow_held(principal_id, &mut principal, bundle, &mut held)
+                .follow_held(pg, &mut principal, bundle, &mut held)
                 .await
             else {
                 continue;
             };
-            let Ok(next) = Self::build_commit(&mut principal, bundle, principal_id, at + 1).await
-            else {
+            let Ok(next) = Self::build_commit(&mut principal, bundle, pg, at + 1).await else {
                 continue;
             };
             let next_commit = next.commit;
@@ -1351,27 +1091,25 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // otherwise its line is kept as evidence (an extended rival and
             // an extended canonical branch are both out of compliance).
             // It passed the revoke gate on arrival ([`StorageEngine::refuse_dead`]).
-            let before = self.held(principal_id).await?;
+            let before = self.held(pg).await?;
             let next_id = next_commit.primary()?.commit_id.to_string();
             let mut after = before.clone();
             after.push(held_of(&next_commit, &embedded)?);
-            let after = self.assessed(principal_id, &after).await?;
+            let after = self.assessed(pg, &after).await?;
             if after.consensus == Consensus::Error || after.heads != [next_id] {
-                if self.assessed(principal_id, &before).await?.consensus == Consensus::Error {
+                if self.assessed(pg, &before).await?.consensus == Consensus::Error {
                     // SPEC 15.5: it leaves nothing standing, so it is
                     // refused as the Error gate refuses; kept as evidence
                     // only where a slot is left.
                     self.keep_evidence(bundle, next_commit, &embedded).await;
-                    return Err(EngineError::Errored {
-                        principal_id: principal_id.clone(),
-                    });
+                    return Err(EngineError::Errored { pg: pg.clone() });
                 }
                 self.keep_branch(bundle, next_commit, &embedded).await?;
                 return Ok(None);
             }
             return self
                 .promote_branch(
-                    principal_id,
+                    pg,
                     genesis,
                     &line,
                     &mut line_commits,
@@ -1391,7 +1129,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// shorter than the line.
     pub(super) async fn promote_branch(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: &crate::Genesis,
         line: &[Retained],
         line_commits: &mut [IndexableCommit],
@@ -1411,17 +1149,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 coz.blob_hash = *hash;
             }
         }
-        let displaced_chain = self.chain(principal_id, Some(base), None).await?;
+        let displaced_chain = self.chain(pg, Some(base), None).await?;
         // A line that extends the chain's own tip displaces nothing.
         if displaced_chain.is_empty()
             && self
                 .indexer
-                .get_tip(principal_id)
+                .get_tip(pg)
                 .await?
                 .is_none_or(|tip| tip.commit_count != base)
         {
             return Err(EngineError::NotFound(format!(
-                "no commit at {base} of {principal_id}"
+                "no commit at {base} of {pg}"
             )));
         }
         let mut displaced = Vec::with_capacity(displaced_chain.len());
@@ -1475,25 +1213,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let mut chain = line_commits.to_vec();
         chain.extend(next);
         self.indexer
-            .replace_chain_from(principal_id, base, &chain, &token)
+            .replace_chain_from(pg, base, &chain, &token)
             .await?;
 
         // The line is the chain now and the commits it displaced are the
         // rivals: a crash between these writes leaves rows a rebuild
         // reconciles with the blobs.
         for r in line {
-            self.indexer
-                .drop_branch(principal_id, &r.tip.tip, &token)
-                .await?;
+            self.indexer.drop_branch(pg, &r.tip.tip, &token).await?;
         }
         for row in &displaced {
-            self.indexer.keep_branch(principal_id, row, &token).await?;
+            self.indexer.keep_branch(pg, row, &token).await?;
         }
         // The key timeline changed under the held actions: one signed by a
         // key only the displaced chain had is no longer admitted.
         if !displaced.is_empty() {
-            self.drop_unreplayable_actions(principal_id, genesis)
-                .await?;
+            self.drop_unreplayable_actions(pg, genesis).await?;
         }
         let head = chain.last().ok_or_else(|| {
             EngineError::InvalidInput("a promotion names no retained commit".into())
@@ -1502,7 +1237,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             EngineError::Storage(format!("promoted commit {} has no manifest", head.sequence))
         })?;
         Ok(Ingested::Commit {
-            principal_id: principal_id.clone(),
+            pg: pg.clone(),
             blob_hashes: head.blob_hashes.clone(),
             manifest_hash,
             tip: CommittedTip::of(head)?,
@@ -1520,7 +1255,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn attach_line(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         genesis: &crate::Genesis,
         stored: &StoredChain,
         rivals: &[Retained],
@@ -1531,40 +1266,30 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Some(first) = line.first() else {
             return Ok(None);
         };
-        let Some(signers) = self.tx_signers(principal_id, tip, first, &[]).await? else {
+        let Some(signers) = self.tx_signers(pg, tip, first, &[]).await? else {
             return Ok(None);
         };
         let mut walk = None;
         let mut held = HeldCache::new();
         for position in 0..=stored.entries.len() {
             let at = self
-                .state_after(principal_id, genesis, stored, position, &mut walk)
+                .state_after(pg, genesis, stored, position, &mut walk)
                 .await?;
             if signers_present(at.state(), &signers)
                 && let Some(attached) = self
-                    .try_line(principal_id, &at, position as u64, line, target, &mut held)
+                    .try_line(pg, &at, position as u64, line, target, &mut held)
                     .await?
             {
                 return Ok(Some(attached));
             }
         }
         for rival in rivals {
-            let Some(replayed) = self
-                .replay_line(principal_id, genesis, stored, rivals, rival)
-                .await?
-            else {
+            let Some(replayed) = self.replay_line(pg, genesis, stored, rivals, rival).await? else {
                 continue;
             };
             let sequence = rival.tip.sequence + 1;
             if let Some(attached) = self
-                .try_line(
-                    principal_id,
-                    &replayed.principal,
-                    sequence,
-                    line,
-                    target,
-                    &mut held,
-                )
+                .try_line(pg, &replayed.principal, sequence, line, target, &mut held)
                 .await?
             {
                 return Ok(Some(attached));
@@ -1578,7 +1303,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// commit that does not verify, or when none reaches `target`.
     pub(super) async fn try_line(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         parent: &cyphr::Principal,
         sequence: u64,
         line: &[CommitBundle],
@@ -1588,14 +1313,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let mut principal = parent.fork().await?;
         let mut commits = Vec::with_capacity(line.len());
         for (i, bundle) in line.iter().enumerate() {
-            let Ok(embedded) = self
-                .follow_held(principal_id, &mut principal, bundle, held)
-                .await
-            else {
+            let Ok(embedded) = self.follow_held(pg, &mut principal, bundle, held).await else {
                 return Ok(None);
             };
             let Ok(build) =
-                Self::build_commit(&mut principal, bundle, principal_id, sequence + i as u64).await
+                Self::build_commit(&mut principal, bundle, pg, sequence + i as u64).await
             else {
                 return Ok(None);
             };
@@ -1621,10 +1343,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         commit: IndexableCommit,
         embedded: &[EmbeddedPin],
     ) {
-        let principal_id = commit.principal_id.clone();
+        let pg = commit.pg.clone();
         if let Err(err) = self.keep_branch(bundle, commit, embedded).await {
             tracing::warn!(
-                principal = %principal_id,
+                principal = %pg,
                 error = %err,
                 "could not keep a commit refused in Error; answering the Error refusal"
             );
@@ -1641,14 +1363,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// filter that needs no state.
     pub(super) async fn is_already_stored(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         bundle: &CommitBundle,
     ) -> Result<bool, EngineError> {
         let hashes = blob_hashes_of(bundle);
         // The same cozies grouped otherwise are another commit (its arrow
         // binds another TMR), so the grouping is part of the identity.
         let shape = Shape::of(bundle);
-        if self.is_retained(principal_id, &hashes, &shape).await? {
+        if self.is_retained(pg, &hashes, &shape).await? {
             return Ok(true);
         }
         // A chain commit made of these blobs holds the bundle's last coz,
@@ -1669,14 +1391,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(false);
         };
         for holder in self.indexer.resolve_digest_holders(&digest).await? {
-            if holder.principal_id.as_ref() == Some(principal_id)
+            if holder.pg.as_ref() == Some(pg)
                 && let Some(at) = holder.sequence
             {
                 positions.insert(at);
             }
         }
         for at in positions {
-            let there = self.chain(principal_id, Some(at), Some(at)).await?;
+            let there = self.chain(pg, Some(at), Some(at)).await?;
             for c in &there {
                 if c.blob_hashes == hashes && self.frame(c).await?.is_some_and(|f| f.shape == shape)
                 {
@@ -1685,110 +1407,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             }
         }
         Ok(false)
-    }
-
-    /// Store a verified rival `commit` and its blobs behind
-    /// [`BRANCH_MANIFEST_PREFIX`] and list it. A commit past the canonical
-    /// head (one refused while the principal is in Error) is kept the same
-    /// way. A rival that is the
-    /// canonical commit or an already-kept branch is a no-op; one that
-    /// opens a line past a key's [`BRANCH_PER_KEY`] or the principal's
-    /// [`BRANCH_LIMIT`], or extends a line past [`BRANCH_DEPTH`], is
-    /// [`EngineError::BranchLimit`] and stores nothing.
-    pub(super) async fn keep_branch(
-        &self,
-        bundle: &CommitBundle,
-        commit: IndexableCommit,
-        embedded: &[EmbeddedPin],
-    ) -> Result<(), EngineError> {
-        self.keep_branch_with(bundle, commit, embedded, false).await
-    }
-
-    /// Whether retaining `commit` (and `also`, the extension offered with
-    /// it) moves the principal's consensus or fork point: the test of
-    /// rule X, run over the held commits plus the offer.
-    pub(super) async fn changes_verdict(
-        &self,
-        principal_id: &PrincipalGenesis,
-        offer: &[(&IndexableCommit, &[EmbeddedPin])],
-    ) -> Result<bool, EngineError> {
-        let lowest = offer.iter().map(|(c, _)| c.sequence).min();
-        let before = self
-            .assessed(principal_id, &self.held_with(principal_id, lowest).await?)
-            .await?;
-        let mut held = self.held_with(principal_id, lowest).await?;
-        for (commit, embedded) in offer {
-            held.push(held_of(commit, embedded)?);
-        }
-        let after = self.assessed(principal_id, &held).await?;
-        Ok(after.consensus != before.consensus || after.fork_point != before.fork_point)
-    }
-
-    /// [`Self::keep_branch`], where `force` skips the caps (rule X has
-    /// already found the offer changes the standing or the fork point). A
-    /// single commit the caps would refuse is kept all the same when it
-    /// changes either; a forced commit counts toward the quotas.
-    pub(super) async fn keep_branch_with(
-        &self,
-        bundle: &CommitBundle,
-        commit: IndexableCommit,
-        embedded: &[EmbeddedPin],
-        force: bool,
-    ) -> Result<(), EngineError> {
-        let tip = commit.primary()?.commit_id.clone();
-        let canonical = self
-            .chain(
-                &commit.principal_id,
-                Some(commit.sequence),
-                Some(commit.sequence),
-            )
-            .await?;
-        if canonical.first().is_some_and(|c| c.commit_id == tip) {
-            return Ok(());
-        }
-        let signer = commit_signer(&commit)?;
-        let rows = self.retained_rows(&commit.principal_id).await?;
-        // This very commit is already retained.
-        if rows
-            .iter()
-            .any(|b| b.id == tip && b.sequence == commit.sequence)
-        {
-            return Ok(());
-        }
-        let capped = !force && !has_slot(&rows, &held_of(&commit, embedded)?, &signer)?;
-        if capped
-            && !self
-                .changes_verdict(&commit.principal_id, &[(&commit, embedded)])
-                .await?
-        {
-            return Err(EngineError::BranchLimit {
-                key: signer.to_b64(),
-            });
-        }
-        let seen = self.receipt_time()?;
-        let principal_id = commit.principal_id.clone();
-        let (stored, manifest) = self
-            .store_manifest(bundle, commit, RecordKind::BranchManifest, seen, embedded)
-            .await?;
-        // A retained rival makes the principal Error, and an attestor signs
-        // a held statement over its heads (and their first-seen times) the
-        // moment it is listed. A power cut that erased the rival would
-        // restart the principal Active at the same height, to sign again
-        // over different heads: durable before it is visible.
-        self.persist_record().await?;
-        self.note_self_revokes(&stored, seen, manifest).await?;
-        self.indexer
-            .keep_branch(
-                &principal_id,
-                &row_of(&stored, seen, manifest, embedded)?,
-                &DeriveToken::new(),
-            )
-            .await?;
-        // The retained set just changed, which can lower where the fork rule
-        // reads from: read it now, under the write lock, so no reader pays
-        // for it. A failure is the next reader's to meet.
-        let _ = self.held(&principal_id).await;
-        Ok(())
     }
 
     /// How many stored commits retention has replayed so far: the cost
@@ -1818,22 +1436,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[tracing::instrument(skip(self))]
     pub async fn list_branches(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<Vec<BranchTip>, EngineError> {
         self.ensure_healed().await?;
-        let principal_id = self.canonical_principal_id(principal_id).await?;
-        let not_stored = || EngineError::NotFound(format!("principal {principal_id} not found"));
-        let tip = self
-            .indexer
-            .get_tip(&principal_id)
-            .await?
-            .ok_or_else(not_stored)?;
+        let pg = self.canonical_pg(pg).await?;
+        let not_stored = || EngineError::NotFound(format!("principal {pg} not found"));
+        let tip = self.indexer.get_tip(&pg).await?.ok_or_else(not_stored)?;
         let last = match tip.commit_count {
             0 => return Err(not_stored()),
             count => count - 1,
         };
         let head = self
-            .chain(&principal_id, Some(last), Some(last))
+            .chain(&pg, Some(last), Some(last))
             .await?
             .into_iter()
             .next()
@@ -1846,12 +1460,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             canonical: true,
             seen,
         }];
-        branches.extend(
-            self.retained_rows(&principal_id)
-                .await?
-                .iter()
-                .map(tip_of_row),
-        );
+        branches.extend(self.retained_rows(&pg).await?.iter().map(tip_of_row));
         branches.sort_by(|a, b| {
             (a.sequence, !a.canonical, &a.tip).cmp(&(b.sequence, !b.canonical, &b.tip))
         });
@@ -1864,8 +1473,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// the blobs answer alike. `false` for a principal that is not stored.
     /// No [`Recovery`] is consulted: what the engine admits is the protocol
     /// alone.
-    pub async fn is_errored(&self, principal_id: &PrincipalGenesis) -> Result<bool, EngineError> {
-        Ok(self.assess(principal_id).await?.consensus == Consensus::Error)
+    pub async fn is_errored(&self, pg: &PrincipalGenesis) -> Result<bool, EngineError> {
+        Ok(self.assess(pg).await?.consensus == Consensus::Error)
     }
 
     /// The principal's forks by the protocol ([`Assessment`]), from the
@@ -1873,11 +1482,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// revocations it holds: the rule [`Self::is_errored`] reads, with the
     /// live heads and settled forks a viewer reports. A principal that is
     /// not stored has no heads and no forks.
-    pub async fn assess(&self, principal_id: &PrincipalGenesis) -> Result<Assessment, EngineError> {
+    pub async fn assess(&self, pg: &PrincipalGenesis) -> Result<Assessment, EngineError> {
         self.ensure_healed().await?;
-        let principal_id = self.canonical_principal_id(principal_id).await?;
-        let held = self.held(&principal_id).await?;
-        self.assessed(&principal_id, &held).await
+        let pg = self.canonical_pg(pg).await?;
+        let held = self.held(&pg).await?;
+        self.assessed(&pg, &held).await
     }
 
     /// The principal's fork point and heads while it is in Error, `None`
@@ -1886,29 +1495,29 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// the blobs answer alike (I1).
     pub async fn error_state(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<Option<ErrorState>, EngineError> {
         self.ensure_healed().await?;
-        let principal_id = self.canonical_principal_id(principal_id).await?;
+        let pg = self.canonical_pg(pg).await?;
         Ok(self
-            .error_state_of(&principal_id)
+            .error_state_of(&pg)
             .await?
             .map(|(fork_point, heads)| ErrorState { fork_point, heads }))
     }
 
     /// Whether the held commit `child_id` extends the held commit
-    /// `parent_id` of `principal_id` (its `pre` is the parent's Principal
+    /// `parent_id` of `pg` (its `pre` is the parent's Principal
     /// Root, one position up), read over the commits the fork rule reads.
     /// `None` when either is not among them, canonical or retained.
     pub async fn extends(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         parent_id: &str,
         child_id: &str,
     ) -> Result<Option<bool>, EngineError> {
         self.ensure_healed().await?;
-        let principal_id = self.canonical_principal_id(principal_id).await?;
-        let held = self.held(&principal_id).await?;
+        let pg = self.canonical_pg(pg).await?;
+        let held = self.held(&pg).await?;
         let find = |id: &str| held.iter().find(|h| h.id().to_string() == id);
         let (Some(parent), Some(child)) = (find(parent_id), find(child_id)) else {
             return Ok(None);
@@ -1916,18 +1525,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(Some(child.extends(parent)))
     }
 
-    /// Whether the engine holds the commit `commit_id` of `principal_id`,
+    /// Whether the engine holds the commit `commit_id` of `pg`,
     /// on its canonical chain or as a retained branch. `false` for a
     /// principal that is not stored.
     pub async fn holds_commit(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         commit_id: &str,
     ) -> Result<bool, EngineError> {
         self.ensure_healed().await?;
-        let principal_id = self.canonical_principal_id(principal_id).await?;
+        let pg = self.canonical_pg(pg).await?;
         if self
-            .retained_rows(&principal_id)
+            .retained_rows(&pg)
             .await?
             .iter()
             .any(|r| r.id.to_string() == commit_id)
@@ -1940,11 +1549,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(false);
         };
         for holder in self.indexer.resolve_digest_holders(&digest).await? {
-            if holder.principal_id.as_ref() != Some(&principal_id) {
+            if holder.pg.as_ref() != Some(&pg) {
                 continue;
             }
             let Some(at) = holder.sequence else { continue };
-            let there = self.chain(&principal_id, Some(at), Some(at)).await?;
+            let there = self.chain(&pg, Some(at), Some(at)).await?;
             if there.first().is_some_and(|c| c.commit_id == digest) {
                 return Ok(true);
             }
@@ -1952,24 +1561,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(false)
     }
 
-    /// Whether a peer's attested `head` is bound to the branch `line` of
-    /// the patch it served, judged against what this engine holds. `line`
-    /// is the commit ids of the branch's entries, oldest first, and
-    /// `refused_by_cap` says, for each, whether offering it was answered by
-    /// the retention caps ([`EngineError::BranchLimit`] or
-    /// [`EngineError::Errored`]). All of:
-    ///
-    /// 1. `head` is the last entry of `line`;
-    /// 2. the entries of `line` this engine holds chain, each extending the held entry before it
-    ///    ([`Held::extends`]);
-    /// 3. if this engine does not hold `head`, it holds the line to the cap (its first entry off
-    ///    its own chain, and the entry after it if there is one), and every entry past the cap is
-    ///    one it does not hold and the cap refused.
-    ///
-    /// What this does not check is that entries this engine does not hold
-    /// chain to each other: a commit's `pre` is bound only inside its
-    /// arrow. The harm is bounded: this engine's own standing and fork
-    /// point do not depend on it.
+    /// Whether a peer's attested `head` is bound to the branch `line` of the
+    /// patch it served, judged against what this engine holds. `line` is the
+    /// commit ids of the branch's entries, oldest first, and `refused_by_cap`
+    /// says, for each, whether offering it was answered by the retention caps
+    /// ([`EngineError::BranchLimit`] or [`EngineError::Errored`]). Bound
+    /// means `head` is the last entry of `line`; the held entries chain, each
+    /// extending the held entry before it ([`Held::extends`]); and, if
+    /// `head` is not held, the line is held up to the cap (its first entry
+    /// off its own chain and the one after) with every entry past it unheld
+    /// and cap-refused. Unheld entries are not checked to chain to each other
+    /// (a commit's `pre` is bound only inside its arrow); the harm is
+    /// bounded, since this engine's standing and fork point do not depend on
+    /// it.
     ///
     /// # Errors
     ///
@@ -1978,7 +1582,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// held".
     pub async fn head_is_bound(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         head: &TaggedDigest,
         line: &[TaggedDigest],
         refused_by_cap: &[bool],
@@ -1994,12 +1598,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(false);
         }
         self.ensure_healed().await?;
-        let principal_id = self.canonical_principal_id(principal_id).await?;
+        let pg = self.canonical_pg(pg).await?;
         let mut held = Vec::with_capacity(line.len());
         for id in line {
-            held.push(self.holds_commit(&principal_id, &id.to_string()).await?);
+            held.push(self.holds_commit(&pg, &id.to_string()).await?);
         }
-        let window = self.held(&principal_id).await?;
+        let window = self.held(&pg).await?;
         let find = |id: &TaggedDigest| window.iter().find(|h| h.id() == id);
         for (i, pair) in line.windows(2).enumerate() {
             if held[i] && held[i + 1] {
@@ -2015,7 +1619,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(true);
         }
         let rivals: Vec<String> = self
-            .retained_rows(&principal_id)
+            .retained_rows(&pg)
             .await?
             .iter()
             .map(|r| r.id.to_string())
@@ -2033,30 +1637,30 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
     pub(super) async fn error_state_of(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<Option<(ForkPoint, Vec<HeldHead>)>, EngineError> {
-        let held = self.held(principal_id).await?;
-        let assessed = self.assessed(principal_id, &held).await?;
+        let held = self.held(pg).await?;
+        let assessed = self.assessed(pg, &held).await?;
         let Some(fork_point) = assessed.fork_point else {
             return Ok(None);
         };
         let by_id: HashMap<String, &Held> = held.iter().map(|h| (h.id().to_string(), h)).collect();
-        let retained = self.retained_rows(principal_id).await?;
+        let retained = self.retained_rows(pg).await?;
         let mut heads = Vec::with_capacity(assessed.heads.len());
         for id in &assessed.heads {
             // Heads are drawn from `held` by `assessment`, so each is in
             // `by_id`; a miss is an inconsistency, reported, not a panic.
-            let head = by_id.get(id).ok_or_else(|| {
-                EngineError::NotFound(format!("head {id} of {principal_id} is not held"))
-            })?;
+            let head = by_id
+                .get(id)
+                .ok_or_else(|| EngineError::NotFound(format!("head {id} of {pg} is not held")))?;
             let head_id = labelled("head", id)?;
             let held_since = match retained.iter().find(|r| r.id == head_id) {
                 Some(r) => r.seen,
                 None => {
                     let at = head.position();
-                    let there = self.chain(principal_id, Some(at), Some(at)).await?;
+                    let there = self.chain(pg, Some(at), Some(at)).await?;
                     let c = there.first().ok_or_else(|| {
-                        EngineError::NotFound(format!("no commit of {principal_id} at {at}"))
+                        EngineError::NotFound(format!("no commit of {pg} at {at}"))
                     })?;
                     self.seen_of(c).await?
                 },
@@ -2075,21 +1679,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// retained rival of that id.
     pub(super) async fn branches_of(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         fork_point: &ForkPoint,
         heads: &[HeldHead],
     ) -> Result<Vec<PatchBranch>, EngineError> {
         // Each line is walked down to the fork point and no further.
-        let held = self.held_from(principal_id, fork_point.height).await?;
-        let chain = self
-            .chain(principal_id, Some(fork_point.height), None)
-            .await?;
-        let retained = self.retained(principal_id).await?;
-        let indexed_head = self
-            .indexer
-            .get_tip(principal_id)
-            .await?
-            .map(|tip| tip.commit_id);
+        let held = self.held_from(pg, fork_point.height).await?;
+        let chain = self.chain(pg, Some(fork_point.height), None).await?;
+        let retained = self.retained(pg).await?;
+        let indexed_head = self.indexer.get_tip(pg).await?.map(|tip| tip.commit_id);
         let mut branches = Vec::with_capacity(heads.len());
         for head in heads {
             // The line from the head down to the fork point, then flipped.
@@ -2104,13 +1702,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             for h in line {
                 let bundle =
                     match chain.iter().find(|c| c.commit_id == *h.id()) {
-                        Some(c) => self.commit_bundle(principal_id, c).await?,
+                        Some(c) => self.commit_bundle(pg, c).await?,
                         None => {
                             let r = retained.iter().find(|r| r.tip.tip == *h.id()).ok_or_else(
                                 || {
                                     EngineError::NotFound(format!(
-                                        "branch commit {} of {principal_id} is neither indexed \
-                                         nor retained",
+                                        "branch commit {} of {pg} is neither indexed nor retained",
                                         h.id()
                                     ))
                                 },
@@ -2135,16 +1732,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// [`assessment`] of `held` with the PoPs this engine holds for
-    /// `principal_id`: the one rule every fork read here applies.
+    /// `pg`: the one rule every fork read here applies.
     pub(super) async fn assessed(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         held: &[Held],
     ) -> Result<Assessment, EngineError> {
-        Ok(assessment(held, &self.asserted(principal_id).await?))
+        Ok(assessment(held, &self.asserted(pg).await?))
     }
 
-    /// The commits the engine holds for `principal_id` that its forks are
+    /// The commits the engine holds for `pg` that its forks are
     /// read from ([`assessment`]): every retained branch, and the canonical
     /// chain from one position below the lowest of them, or its tip alone
     /// when none is retained.
@@ -2158,11 +1755,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// history, on every write and every read of a tip or a proof. Both
     /// inputs are caches rebuilt from the blobs (I1), and nothing else is
     /// kept for it.
-    pub(super) async fn held(
-        &self,
-        principal_id: &PrincipalGenesis,
-    ) -> Result<Vec<Held>, EngineError> {
-        self.held_with(principal_id, None).await
+    pub(super) async fn held(&self, pg: &PrincipalGenesis) -> Result<Vec<Held>, EngineError> {
+        self.held_with(pg, None).await
     }
 
     /// [`Self::held`] read as if a commit at position `offer` were
@@ -2170,19 +1764,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// be run over the held commits plus that offer.
     pub(super) async fn held_with(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         offer: Option<u64>,
     ) -> Result<Vec<Held>, EngineError> {
-        let rivals = self.held_rivals(principal_id).await?;
+        let rivals = self.held_rivals(pg).await?;
         let lowest_retained = rivals.iter().map(Held::position).chain(offer).min();
-        let Some(tip) = self.indexer.get_tip(principal_id).await? else {
-            return self.held_from(principal_id, 0).await;
+        let Some(tip) = self.indexer.get_tip(pg).await? else {
+            return self.held_from(pg, 0).await;
         };
         let last = tip.commit_count.saturating_sub(1);
         let from = assessed_from(lowest_retained, last);
         let mut held = self
             .canonical_held(
-                principal_id,
+                pg,
                 from,
                 tip.commit_count,
                 &tip.commit_id,
@@ -2191,15 +1785,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .await?;
         held.extend(rivals);
         if self.kept.shadow() {
-            let fresh = self.held_from(principal_id, from).await?;
+            let fresh = self.held_from(pg, from).await?;
             let (kept, cold) = (
-                self.assessed(principal_id, &held).await?,
-                self.assessed(principal_id, &fresh).await?,
+                self.assessed(pg, &held).await?,
+                self.assessed(pg, &fresh).await?,
             );
             if format!("{kept:?}") != format!("{cold:?}") {
                 self.counters.bump(Counter::KeptDivergences);
                 let why = format!(
-                    "kept fork assessment of {principal_id} at {} differs from a fresh read",
+                    "kept fork assessment of {pg} at {} differs from a fresh read",
                     tip.commit_id
                 );
                 tracing::error!("{why}");
@@ -2209,13 +1803,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(held)
     }
 
-    /// The canonical commits of `principal_id` from position `from` to its
+    /// The canonical commits of `pg` from position `from` to its
     /// tip (`count` commits, the last `tip_id`), from the [`ForkCache`] where
     /// it still holds them (only for a principal with a retained rival, `keep`): the tip itself, or
     /// a prefix the new commits link to, which then reads only those. Anything else is read whole.
     pub(super) async fn canonical_held(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: u64,
         count: u64,
         tip_id: &TaggedDigest,
@@ -2225,13 +1819,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // worth an entry, which an anonymous reader of every principal could
         // otherwise fill.
         if !keep {
-            return self.held_canonical_from(principal_id, from).await;
+            return self.held_canonical_from(pg, from).await;
         }
-        let cached = self.branches.cached_fork(principal_id, from, count, tip_id);
+        let cached = self.branches.cached_fork(pg, from, count, tip_id);
         let mut canonical = match cached {
             Some(c) if c.count == count && c.same_tip => c.canonical,
             Some(c) if c.count < count => {
-                let new = self.held_canonical_from(principal_id, c.count).await?;
+                let new = self.held_canonical_from(pg, c.count).await?;
                 if new
                     .first()
                     .zip(c.canonical.last())
@@ -2241,10 +1835,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     canonical.extend(new);
                     canonical
                 } else {
-                    self.held_canonical_from(principal_id, from).await?
+                    self.held_canonical_from(pg, from).await?
                 }
             },
-            _ => self.held_canonical_from(principal_id, from).await?,
+            _ => self.held_canonical_from(pg, from).await?,
         };
         // Only what the fork rule reads is kept: a principal with no rival
         // holds its head alone.
@@ -2254,7 +1848,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .unwrap_or(canonical.len());
         canonical.drain(..skip);
         self.branches
-            .cache_fork(principal_id, from, count, tip_id, &canonical);
+            .cache_fork(pg, from, count, tip_id, &canonical);
         Ok(canonical)
     }
 
@@ -2262,15 +1856,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// index.
     pub(super) async fn held_canonical_from(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: u64,
     ) -> Result<Vec<Held>, EngineError> {
-        let chain = self.chain(principal_id, Some(from), None).await?;
+        let chain = self.chain(pg, Some(from), None).await?;
         let mut held = Vec::with_capacity(chain.len());
         for c in chain {
             let frame = self.frame(&c).await?.ok_or_else(|| {
                 EngineError::Indexer(crate::index::IndexerError::Consistency(format!(
-                    "index commit {} of {principal_id} has no commit manifest",
+                    "index commit {} of {pg} has no commit manifest",
                     c.commit_id
                 )))
             })?;
@@ -2291,15 +1885,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(held)
     }
 
-    /// Every retained branch of `principal_id`, and its canonical chain
+    /// Every retained branch of `pg`, and its canonical chain
     /// from position `from` up.
     pub(super) async fn held_from(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: u64,
     ) -> Result<Vec<Held>, EngineError> {
-        let mut held = self.held_canonical_from(principal_id, from).await?;
-        held.extend(self.held_rivals(principal_id).await?);
+        let mut held = self.held_canonical_from(pg, from).await?;
+        held.extend(self.held_rivals(pg).await?);
         Ok(held)
     }
 
@@ -2310,20 +1904,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     #[tracing::instrument(skip(self))]
     pub async fn fork_evidence(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<(PrincipalGenesis, Vec<ForkEvidence>), EngineError> {
         self.ensure_healed().await?;
-        let principal_id = self.canonical_principal_id(principal_id).await?;
-        if self.indexer.get_tip(&principal_id).await?.is_none() {
-            return Err(EngineError::NotFound(format!(
-                "principal {principal_id} not found"
-            )));
+        let pg = self.canonical_pg(pg).await?;
+        if self.indexer.get_tip(&pg).await?.is_none() {
+            return Err(EngineError::NotFound(format!("principal {pg} not found")));
         }
-        let rivals = self.retained(&principal_id).await?;
+        let rivals = self.retained(&pg).await?;
         let mut out = Vec::with_capacity(rivals.len());
         for rival in rivals {
             let at = rival.tip.sequence;
-            let chain = self.chain(&principal_id, Some(at), Some(at)).await?;
+            let chain = self.chain(&pg, Some(at), Some(at)).await?;
             let Some(canonical) = chain.first() else {
                 continue;
             };
@@ -2331,7 +1923,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             out.push(ForkEvidence {
                 sequence: at,
                 pre: rival.tip.pre.clone(),
-                canonical: self.commit_bundle(&principal_id, canonical).await?,
+                canonical: self.commit_bundle(&pg, canonical).await?,
                 rival: rival_bundle,
                 canonical_seen: self.seen_of(canonical).await?,
                 rival_seen: rival.tip.seen,
@@ -2350,7 +1942,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             };
             key(a).cmp(&key(b))
         });
-        Ok((principal_id, out))
+        Ok((pg, out))
     }
 }
 

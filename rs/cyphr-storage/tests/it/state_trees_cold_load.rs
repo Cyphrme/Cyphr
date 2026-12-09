@@ -21,7 +21,7 @@ use cyphr_blob_fjall::storage_fjall::FjallStorage;
 use cyphr_blob_fjall::{EmlLogs, FjallBlobStore};
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::blob::{BlobStore, MemoryBlobStore};
-use cyphr_storage::engine::{LogError, LogFactory, StorageEngine, genesis_principal_id};
+use cyphr_storage::engine::{LogError, LogFactory, StorageEngine, genesis_pg};
 use cyphr_storage::index::MemoryIndexer;
 use cyphr_storage::{CommitEntry, Genesis};
 use test_fixtures::PushWire as _;
@@ -84,7 +84,7 @@ fn golden(category: &str, name: &str) -> Chain {
 /// The id the engine stores `chain` under: the PG its genesis commit
 /// establishes (a nonce in it is part of the PG), derived by the core
 /// alone.
-async fn principal_id(chain: &Chain) -> cyphr::PrincipalGenesis {
+async fn pg(chain: &Chain) -> cyphr::PrincipalGenesis {
     let mut p = cyphr::Principal::implicit(chain.genesis.key().expect("genesis key").clone())
         .await
         .expect("principal");
@@ -100,7 +100,7 @@ async fn principal_id(chain: &Chain) -> cyphr::PrincipalGenesis {
             )
             .expect("a PG variant is a PG")
         },
-        None => genesis_principal_id(&chain.genesis).expect("principal id"),
+        None => genesis_pg(&chain.genesis).expect("principal id"),
     }
 }
 
@@ -201,7 +201,7 @@ const VECTORS: [(&str, &str); 8] = [
 async fn every_root_survives_a_restart() {
     for (category, name) in VECTORS {
         let chain = golden(category, name);
-        let id = principal_id(&chain).await;
+        let id = pg(&chain).await;
         let dir = tempfile::tempdir().expect("tempdir");
         let before = {
             let engine = open(dir.path());
@@ -393,7 +393,7 @@ async fn fault_then_restart(arm: impl FnOnce(&Counters)) {
         chain.bundles.len() >= 3,
         "the commit before the last meets the fault"
     );
-    let id = principal_id(&chain).await;
+    let id = pg(&chain).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let counters = Counters {
         armed: Arc::new(AtomicU64::new(0)),

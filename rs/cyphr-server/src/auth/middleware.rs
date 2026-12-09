@@ -4,13 +4,13 @@
 //!
 //! This module wraps [`auth::token::verify_token`](crate::auth::token) for
 //! use at a route: [`check_push_admission`] is `/push`'s specific
-//! OPTIONAL admission knob (ARCHITECT RULING R7): no token is always
+//! OPTIONAL admission knob: no token is always
 //! fine, a *presented* token must verify and must name the principal
 //! being pushed to.
 //!
 //! A token's signature and `exp` prove only that the server once issued
 //! it. The admission check therefore also re-checks the key that logged in
-//! against the principal's current chain ([`check_session_key`], #162):
+//! against the principal's current chain ([`check_session_key`]):
 //! a session lives only while the key that opened it is active.
 
 use axum::http::HeaderMap;
@@ -93,7 +93,7 @@ pub fn check_channel(claims: &SessionClaims, channel: Option<&[u8]>) -> Result<(
 
 /// Re-check, against `engine`'s current view of the token's principal and
 /// the naked-revoke death-set, that the key which logged in is still
-/// active (#162).
+/// active.
 ///
 /// The principal is read at its tip from the engine
 /// (`StorageEngine::at_tip`), serialized with its writes, so the answer is
@@ -200,11 +200,11 @@ pub async fn require(
     Ok(claims)
 }
 
-/// `/push`'s admission knob (ARCHITECT RULING R7): if a token IS presented
+/// `/push`'s admission knob: if a token IS presented
 /// it must verify, its `pg` claim must name the same principal as
 /// `target_principal` (compared in canonical form, so either id spelling
 /// matches), and the key that logged in must still be active in that
-/// principal (#162).
+/// principal.
 ///
 /// If the server holds no signing key at all, no token this server ever
 /// issued could exist, so the check is skipped entirely rather than
@@ -240,7 +240,7 @@ pub async fn check_push_admission(
     // The token subject is the canonical id; compare like with like,
     // whichever address the push named the principal by.
     let canonical = engine
-        .canonical_principal_id(target_principal)
+        .canonical_pg(target_principal)
         .await
         .map_err(AppError::engine)?;
     if *claims.pg() != canonical {

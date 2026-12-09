@@ -19,9 +19,7 @@ use test_fixtures::kit::Kp;
 
 mod common;
 
-use common::{
-    envelope_payload, get_json, golden_principal_id, keyed_appstate, post_json, write_signing_key,
-};
+use common::{envelope_payload, get_json, golden_pg, keyed_appstate, post_json, write_signing_key};
 
 const NOW: i64 = 1_700_100_000;
 
@@ -36,7 +34,7 @@ async fn apply(
     now: i64,
 ) {
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, signer.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -137,7 +135,7 @@ async fn principal() -> Pr {
     let pool = test_fixtures::Pool::load_default();
     let (g, a) = (Kp::of(&pool, "golden"), Kp::of(&pool, "key_a"));
     let base = genesis_commit(&[&g, &a], NOW).await;
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     Pr { id, g, a, base }
 }
 
@@ -252,7 +250,7 @@ async fn fork_evidence_is_served_and_verified_offline() {
             .await
             .expect_err("must be refused")
     };
-    let other = common::implicit_principal_id(&pool, "key_a");
+    let other = common::implicit_pg(&pool, "key_a");
     assert!(matches!(
         refused(item, &other, &held).await,
         EvidenceFailure::OtherPrincipal
@@ -386,7 +384,7 @@ async fn fork_evidence_is_served_and_verified_offline() {
 
     let (status, _) = get_json(app.clone(), "/evidence?pg=probe").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "a malformed id");
-    let unknown = common::implicit_principal_id(&pool, "bob");
+    let unknown = common::implicit_pg(&pool, "bob");
     let (status, _) = get_json(app, &format!("/evidence?pg={unknown}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "an unknown principal");
 }
@@ -566,7 +564,7 @@ async fn nonce_genesis(g: &Kp, nonce: u8, now: i64) -> (cyphr::Principal, cyphr:
         "now": now, "tmb": g.tmb.to_b64(), "typ": "cyphr.me/cyphr/AT/KT/nonce/create",
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, g.prv(), &g.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&g.alg, g.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     scope
         .verify_and_apply(&pay, &sig, czd, None)

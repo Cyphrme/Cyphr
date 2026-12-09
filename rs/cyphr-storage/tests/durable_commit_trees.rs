@@ -337,9 +337,8 @@ fn principal_replay_survives_disk_drop_and_reload() {
 
     let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
     let genesis = Genesis::Disclosed(keys);
-    let principal_id =
-        cyphr_storage::engine::genesis_principal_id(&genesis).expect("genesis-derived id");
-    let principal_id = &principal_id;
+    let pg = cyphr_storage::engine::genesis_pg(&genesis).expect("genesis-derived id");
+    let pg = &pg;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("db");
@@ -359,13 +358,13 @@ fn principal_replay_survives_disk_drop_and_reload() {
             for commit in commits {
                 let bundle = build_bundle(commit);
                 engine
-                    .push_wire(principal_id, Some(genesis.clone()), &bundle)
+                    .push_wire(pg, Some(genesis.clone()), &bundle)
                     .await
                     .expect("submit_commit failed");
             }
 
             let principal = engine
-                .load_principal(principal_id, genesis.clone())
+                .load_principal(pg, genesis.clone())
                 .await
                 .expect("load_principal failed");
 
@@ -402,7 +401,7 @@ fn principal_replay_survives_disk_drop_and_reload() {
             );
 
             let principal = engine
-                .load_principal(principal_id, genesis.clone())
+                .load_principal(pg, genesis.clone())
                 .await
                 .expect("load_principal failed after disk drop-and-reload");
 

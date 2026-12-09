@@ -34,7 +34,6 @@ async fn a_mixed_algorithm_genesis_is_claimed_by_any_of_its_variants() {
     let now = 1_700_000_000i64;
     let keys = vec![key_a.key(), key_b.key()];
     let prv_a = key_a.prv();
-    let pub_a = &key_a.pubb;
     let signer = key_a.signer();
 
     let mut client = cyphr::Principal::implicit(keys[0].clone())
@@ -58,7 +57,7 @@ async fn a_mixed_algorithm_genesis_is_claimed_by_any_of_its_variants() {
     }))
     .expect("pay");
     let cad = coz::canonical_hash_for_alg(&pc_pay, &key_a.alg, None).expect("cad");
-    let sig = coz::sign_json(&pc_pay, &key_a.alg, prv_a, pub_a)
+    let sig = test_fixtures::sign_unchecked(&key_a.alg, prv_a, &pc_pay)
         .expect("sign")
         .0;
     let czd = coz::czd_for_alg(&cad, &sig, &key_a.alg).expect("czd");
@@ -111,15 +110,11 @@ async fn a_mixed_algorithm_genesis_is_claimed_by_any_of_its_variants() {
         .await
         .expect("a claim by the SHA-512 variant of the genesis names it");
 
-    assert_eq!(*stored.principal_id(), pg, "stored under the canonical id");
-    assert_eq!(
-        *stored.principal_id(),
-        first_variant,
-        "which is the first variant"
-    );
+    assert_eq!(*stored.pg(), pg, "stored under the canonical id");
+    assert_eq!(*stored.pg(), first_variant, "which is the first variant");
     for id in [&pg, &first_variant, &second] {
         let tip = engine.get_tip(id).await.expect("tip").expect("stored");
-        assert_eq!(tip.principal_id, pg, "read by {id}");
+        assert_eq!(tip.pg, pg, "read by {id}");
     }
 
     // A digest that is no variant of the genesis still names nothing.
@@ -171,7 +166,7 @@ async fn a_coz_of_a_non_primary_key_resolves_by_its_native_czd() {
             .await
             .expect("holders")
             .iter()
-            .any(|h| h.principal_id.as_ref() == Some(&m.id))
+            .any(|h| h.pg.as_ref() == Some(&m.id))
     };
     assert!(holds(&e).await, "resolves at ingest");
     e.rebuild_index_from_scratch().await.expect("rebuild");

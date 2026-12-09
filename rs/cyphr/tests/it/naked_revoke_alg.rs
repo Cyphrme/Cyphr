@@ -34,8 +34,7 @@ fn envelope(alg: Option<&str>) -> Value {
     pay.as_object_mut().expect("object").sort_keys();
     let bytes = serde_json::to_vec(&pay).expect("pay");
     let prv = golden.prv();
-    let public = &golden.pubb;
-    let (sig, _) = coz::sign_json(&bytes, &golden.alg, prv, public).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&golden.alg, prv, &bytes).expect("sign");
     json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),

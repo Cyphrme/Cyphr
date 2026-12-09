@@ -94,7 +94,7 @@ async fn an_action_outside_the_timestamp_window_is_refused() {
                              "typ": "cyphr.me/data/x"});
         pay.as_object_mut().expect("pay object").sort_keys();
         let bytes = serde_json::to_vec(&pay).expect("pay");
-        let (sig, cad) = coz::sign_json(&bytes, k.alg.as_str(), k.prv(), &k.pubb)
+        let (sig, cad) = test_fixtures::sign_unchecked(k.alg.as_str(), k.prv(), &bytes)
             .unwrap_or_else(|| panic!("sign now={now}"));
         let czd = coz::czd_for_alg(&cad, &sig, k.alg.as_str()).expect("czd");
         p.verify_and_record_action(&bytes, &sig, czd)

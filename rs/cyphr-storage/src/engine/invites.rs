@@ -5,7 +5,12 @@
 //! store alone says whether it is spent: no index row, no second store to
 //! disagree with it, and a rebuild has nothing to restore (I1).
 
-use super::*;
+use super::StorageEngine;
+use super::error::EngineError;
+use super::locks::LockKey;
+use super::records::spent_invite_record;
+use crate::blob::{Blake3Hash, BlobStore};
+use crate::index::{Indexer, IndexerWrite};
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
     /// Spend the invite whose token hashes (SHA-256) to `token_hash`, once:

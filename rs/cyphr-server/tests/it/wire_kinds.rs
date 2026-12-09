@@ -20,7 +20,7 @@ use axum::http::StatusCode;
 use cyphr_server::build_router;
 use serde_json::{Value, json};
 
-use crate::common::{build_genesis_push_body, golden_principal_id, keyless_server, post_json};
+use crate::common::{build_genesis_push_body, golden_pg, keyless_server, post_json};
 
 const NOW: i64 = 1_700_000_100;
 
@@ -34,7 +34,7 @@ async fn pushed(body: String) -> (StatusCode, Option<String>) {
 /// The standard genesis push body as JSON.
 async fn genesis_body() -> Value {
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     serde_json::from_str(&build_genesis_push_body(&pool, &id, NOW).await).expect("push body")
 }
 

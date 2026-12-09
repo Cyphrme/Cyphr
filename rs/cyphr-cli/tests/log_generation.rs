@@ -26,10 +26,10 @@ fn generation(user: &User, identity: &str) -> u64 {
     let db = fjall::Database::builder(path)
         .open()
         .expect("opening the store");
-    let principal_id: cyphr::PrincipalGenesis = identity.parse().expect("labelled identity");
+    let pg: cyphr::PrincipalGenesis = identity.parse().expect("labelled identity");
     EmlLogs::new(db)
         .expect("eml logs")
-        .generation(&principal_id)
+        .generation(&pg)
         .expect("reading the generation")
 }
 

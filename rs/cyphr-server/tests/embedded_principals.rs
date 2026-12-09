@@ -13,8 +13,8 @@ use test_fixtures::kit::Kp;
 mod common;
 
 use common::{
-    build_bundle, envelope_payload, fixture_principal_id, get_json, keyless_server, load_golden,
-    post_json, push_body,
+    build_bundle, envelope_payload, fixture_pg, get_json, keyless_server, load_golden, post_json,
+    push_body,
 };
 
 /// The tip payload minus the response's own clock.
@@ -49,7 +49,7 @@ fn peer_of(fixture: &serde_json::Value) -> (cyphr::PrincipalGenesis, Vec<serde_j
 #[tokio::test]
 async fn embedded_signed_commit_is_accepted_when_b_is_held() {
     let fixture = load_golden("embedding", "embedded_member_signs_for_principal");
-    let id = fixture_principal_id(&fixture);
+    let id = fixture_pg(&fixture);
     let (peer_id, peer_lines) = peer_of(&fixture);
     let commits = fixture["commits"].as_array().expect("commits");
     let (state, _dir) = keyless_server();
@@ -82,7 +82,7 @@ async fn embedded_signed_commit_is_accepted_when_b_is_held() {
 #[tokio::test]
 async fn embedded_signed_commit_is_unknown_key_when_b_is_not_held() {
     let fixture = load_golden("embedding", "embedded_member_signs_for_principal");
-    let id = fixture_principal_id(&fixture);
+    let id = fixture_pg(&fixture);
     let commits = fixture["commits"].as_array().expect("commits");
     let (state, _dir) = keyless_server();
     let app = build_router(state);
@@ -124,7 +124,7 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
     let fixture = load_golden("embedding", "embedded_member_signs_for_principal");
-    let id = fixture_principal_id(&fixture);
+    let id = fixture_pg(&fixture);
     let commits = fixture["commits"].as_array().expect("commits");
     let (state, _dir) = keyless_server();
     let app = build_router(state);
@@ -136,7 +136,7 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
 
     let pool = test_fixtures::Pool::load_default();
     let alice = Kp::of(&pool, "alice");
-    let (prv, pubb) = (alice.prv(), &alice.pubb);
+    let prv = alice.prv();
     let absent = pool
         .get("key_a")
         .expect("key_a")
@@ -148,7 +148,7 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
         "typ": "cyphr.me/cyphr/key/delete",
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &alice.alg, prv, pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&alice.alg, prv, &bytes).expect("sign");
     let coz = serde_json::json!({ "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig) });
     let blob = serde_json::to_vec(&coz).expect("coz");
     // The commit is closed, so the refusal pinned is the delete's.
@@ -158,7 +158,8 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
         "typ": "cyphr.me/cyphr/commit/create",
     });
     let closing_bytes = serde_json::to_vec(&closing).expect("pay");
-    let (closing_sig, _) = coz::sign_json(&closing_bytes, &alice.alg, prv, pubb).expect("sign");
+    let (closing_sig, _) =
+        test_fixtures::sign_unchecked(&alice.alg, prv, &closing_bytes).expect("sign");
     let closer = serde_json::to_vec(&serde_json::json!({
         "pay": closing, "sig": Base64UrlUnpadded::encode_string(&closing_sig),
     }))
@@ -179,7 +180,7 @@ fn depth_two() -> (
     Vec<(cyphr::PrincipalGenesis, Vec<serde_json::Value>)>,
 ) {
     let fixture = load_golden("embedding", "embedded_depth_two_grant");
-    let id = fixture_principal_id(&fixture);
+    let id = fixture_pg(&fixture);
     let (b_id, b_lines) = peer_of(&fixture);
     let (c_id, c_lines) = peer_of(&fixture["peer"]);
     (fixture, id, vec![(c_id, c_lines), (b_id, b_lines)])

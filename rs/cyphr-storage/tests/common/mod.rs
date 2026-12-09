@@ -29,7 +29,7 @@ pub trait EngineJson {
 
     async fn submit_resync_json(
         &self,
-        principal_id: &cyphr::PrincipalGenesis,
+        pg: &cyphr::PrincipalGenesis,
         pop: &serde_json::Value,
         line: &[WireBundle],
     ) -> Result<cyphr_storage::engine::ResyncReceipt, EngineError>;
@@ -56,7 +56,7 @@ where
 
     async fn submit_resync_json(
         &self,
-        principal_id: &cyphr::PrincipalGenesis,
+        pg: &cyphr::PrincipalGenesis,
         pop: &serde_json::Value,
         line: &[WireBundle],
     ) -> Result<cyphr_storage::engine::ResyncReceipt, EngineError> {
@@ -67,7 +67,7 @@ where
             .iter()
             .map(|b| b.decode_commit().map_err(EngineError::from))
             .collect::<Result<Vec<_>, _>>()?;
-        self.submit_resync(principal_id, &resync, &line).await
+        self.submit_resync(pg, &resync, &line).await
     }
 }
 
@@ -80,7 +80,7 @@ pub async fn create_key(p: &mut cyphr::Principal, signer: &Kp, new: &Kp, now: i6
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
     });
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, signer.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -123,7 +123,7 @@ impl Rig {
     pub async fn new(len: usize) -> Rig {
         let golden = Kp::pool("golden");
         let genesis = Genesis::Implicit(golden.key());
-        let id = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
+        let id = cyphr_storage::engine::genesis_pg(&genesis).expect("id");
         let mut cur = cyphr::Principal::implicit(golden.key())
             .await
             .expect("genesis");

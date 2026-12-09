@@ -104,11 +104,11 @@ struct Swept {
 }
 
 impl Swept {
-    fn insert(&mut self, principal_id: &PrincipalGenesis) {
-        if !self.held.insert(principal_id.clone()) {
+    fn insert(&mut self, pg: &PrincipalGenesis) {
+        if !self.held.insert(pg.clone()) {
             return;
         }
-        self.order.push_back(principal_id.clone());
+        self.order.push_back(pg.clone());
         while self.order.len() > SWEPT_CAPACITY {
             if let Some(oldest) = self.order.pop_front() {
                 self.held.remove(&oldest);
@@ -152,14 +152,14 @@ impl EmlLogs {
         })
     }
 
-    /// Whether this process has swept `principal_id`'s older generations.
+    /// Whether this process has swept `pg`'s older generations.
     /// The set only skips work; a poisoned lock holds a usable set.
-    fn has_swept(&self, principal_id: &PrincipalGenesis) -> bool {
+    fn has_swept(&self, pg: &PrincipalGenesis) -> bool {
         self.swept
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .held
-            .contains(principal_id)
+            .contains(pg)
     }
 
     /// How many principals the sweep record holds now, at most
@@ -177,17 +177,17 @@ impl EmlLogs {
         SWEPT_CAPACITY
     }
 
-    fn mark_swept(&self, principal_id: &PrincipalGenesis) {
+    fn mark_swept(&self, pg: &PrincipalGenesis) {
         self.swept
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(principal_id);
+            .insert(pg);
     }
 
-    /// The key scope of generation `generation` of `principal_id`'s log.
+    /// The key scope of generation `generation` of `pg`'s log.
     /// Fixed-width tail, so injective; `FjallStorage` length-prefixes it.
-    fn scope(principal_id: &PrincipalGenesis, generation: u64) -> Vec<u8> {
-        let id = principal_id.to_string();
+    fn scope(pg: &PrincipalGenesis, generation: u64) -> Vec<u8> {
+        let id = pg.to_string();
         let mut scope = Vec::with_capacity(id.len() + 8);
         scope.extend_from_slice(id.as_bytes());
         scope.extend_from_slice(&generation.to_be_bytes());
@@ -196,85 +196,70 @@ impl EmlLogs {
 
     fn scoped(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         generation: u64,
     ) -> Result<storage_fjall::FjallStorage, LogError> {
-        storage_fjall::FjallStorage::scoped(&self.keyspaces, &Self::scope(principal_id, generation))
+        storage_fjall::FjallStorage::scoped(&self.keyspaces, &Self::scope(pg, generation))
             .map_err(|e| LogError::Open(e.to_string()))
     }
 
-    /// Delete generation `generation` of `principal_id`'s log, if held.
-    fn retire(&self, principal_id: &PrincipalGenesis, generation: u64) -> Result<(), LogError> {
-        self.scoped(principal_id, generation)?
+    /// Delete generation `generation` of `pg`'s log, if held.
+    fn retire(&self, pg: &PrincipalGenesis, generation: u64) -> Result<(), LogError> {
+        self.scoped(pg, generation)?
             .drop_scope()
             .map_err(|e| LogError::Retire(format!("generation {generation}: {e}")))
     }
 }
 
 impl cyphr_storage::engine::LogFactory<storage_fjall::FjallStorage> for EmlLogs {
-    fn generation(&self, principal_id: &PrincipalGenesis) -> Result<u64, LogError> {
+    fn generation(&self, pg: &PrincipalGenesis) -> Result<u64, LogError> {
         let held = self
             .generations
-            .get(principal_id.to_string().as_bytes())
-            .map_err(|e| {
-                LogError::Record(format!("reading the log generation of {principal_id}: {e}"))
-            })?;
+            .get(pg.to_string().as_bytes())
+            .map_err(|e| LogError::Record(format!("reading the log generation of {pg}: {e}")))?;
         match held {
             None => Ok(0),
             Some(bytes) => <[u8; 8]>::try_from(bytes.as_ref())
                 .map(u64::from_be_bytes)
-                .map_err(|_| {
-                    LogError::Record(format!("the log generation of {principal_id} is not a u64"))
-                }),
+                .map_err(|_| LogError::Record(format!("the log generation of {pg} is not a u64"))),
         }
     }
 
     fn open(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         generation: u64,
     ) -> Result<storage_fjall::FjallStorage, LogError> {
-        let current = self.generation(principal_id)?;
+        let current = self.generation(pg)?;
         // A generation above the current one is being regenerated: what an
         // interrupted regeneration left there is discarded.
         if generation > current {
-            self.retire(principal_id, generation)?;
+            self.retire(pg, generation)?;
         }
         // A crash between recording a generation and retiring the one it
         // superseded leaves that one behind; the first open of the current
         // log in this process retires every older generation still held.
-        if generation == current && current > 0 && !self.has_swept(principal_id) {
+        if generation == current && current > 0 && !self.has_swept(pg) {
             // The sweep is synchronous fjall IO, so no lock is held across
             // it. Two opens racing here both sweep; a sweep is idempotent
             // (retiring a generation that is gone deletes nothing).
             for older in 0..current {
-                self.retire(principal_id, older)?;
+                self.retire(pg, older)?;
             }
-            self.mark_swept(principal_id);
+            self.mark_swept(pg);
         }
-        self.scoped(principal_id, generation)
+        self.scoped(pg, generation)
     }
 
-    fn retire_below(
-        &self,
-        principal_id: &PrincipalGenesis,
-        generation: u64,
-    ) -> Result<(), LogError> {
-        let retired = self.generation(principal_id)?;
+    fn retire_below(&self, pg: &PrincipalGenesis, generation: u64) -> Result<(), LogError> {
+        let retired = self.generation(pg)?;
         self.generations
-            .insert(
-                principal_id.to_string().as_bytes(),
-                generation.to_be_bytes(),
-            )
-            .map_err(|e| {
-                LogError::Record(format!(
-                    "recording the log generation of {principal_id}: {e}"
-                ))
-            })?;
+            .insert(pg.to_string().as_bytes(), generation.to_be_bytes())
+            .map_err(|e| LogError::Record(format!("recording the log generation of {pg}: {e}")))?;
         // Older generations were retired when their successors became
         // current, or are swept by the next open if a crash intervened.
         if retired < generation {
-            self.retire(principal_id, retired)?;
+            self.retire(pg, retired)?;
         }
         Ok(())
     }

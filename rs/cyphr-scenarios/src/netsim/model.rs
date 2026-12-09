@@ -3,23 +3,18 @@
 //! It has no dependency on `cyphr` core and decides no fork outcome. The
 //! honest ops never fork, by construction: every write to a principal goes
 //! through one *home* peer (its first holder), so the home's tip is the
-//! owner's chain, and the other holders only follow by gossip. Two devices
-//! of one principal therefore never push different commits to different
-//! peers; the second of two concurrent devices meets the first one's commit
-//! at the home and is refused Stale.
+//! owner's chain and the other holders follow by gossip; the second of two
+//! concurrent devices meets the first one's commit at the home and is refused
+//! Stale. The two episodes that do fork a principal (a second device, a
+//! thief) are built, not raced, and follow the flow the hand-written
+//! scenarios pin: two unextended branches resolved by the owner's next
+//! commit, or a stolen key's branch resolved by the owner's `key/delete`. The
+//! model records only the chain the owner is left with; the oracle reads
+//! which branch peers hold in between from their own evidence.
 //!
-//! The two episodes that do fork a principal (a second device forking it,
-//! a thief forking it) are built, not raced, and each follows the one flow
-//! the hand-written scenarios already pin: two unextended branches
-//! resolved by the owner's next commit, or a stolen key's branch resolved
-//! by the owner's `key/delete`. The model records only the chain the owner is left
-//! with; which branch peers hold in between is read from the peers' own
-//! evidence by the oracle, never predicted here.
-//!
-//! The model counts what an observer can read off a peer without trusting
-//! the peer: chain height (`commit_count`). It also
-//! tracks which peers are stopped or cut off, so the generator and the
-//! driver agree on which ops are possible.
+//! The model counts what an observer can read off a peer without trusting it
+//! (chain height, `commit_count`) and tracks which peers are stopped or cut
+//! off, so the generator and the driver agree on which ops are possible.
 
 use std::collections::{BTreeSet, VecDeque};
 

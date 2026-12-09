@@ -327,25 +327,14 @@ impl StateDigest for CommitRoot {
 /// A principal's commit log: the EML over storage backend `S`, owned by
 /// exactly one [`crate::Principal`].
 ///
-/// There is one writer of a principal's log and no alias to it: the
-/// principal holds it by value and hands out only `&CommitTrees`, so every
-/// mutation goes through the principal's own two-phase commit
-/// ([`crate::commit::CommitScope::stage`] then
-/// [`crate::commit::StagedCommit::commit`]). The free-standing mutators
-/// ([`Self::add_algorithm`], [`Self::append`]) serve logs built outside a
-/// principal, such as a verifier assembling proof material.
-///
-/// # Async boundary
-///
-/// Every call that reads nodes or leaves, or writes, is `async`: storage is
-/// [`eml::Storage`], whose futures are `Send` (`Storage: Send + Sync`), so
-/// these futures are `Send` whenever `S` is. Calls that read only the
-/// in-memory frontier (roots at the tip, sizes) stay synchronous.
-///
-/// # Manual `Debug`
-///
-/// Implemented by hand: `#[derive(Debug)]` would add an `S: Debug` bound,
-/// and `storage_fjall::FjallStorage` implements no `Debug`.
+/// One writer and no alias: the principal holds the log by value and hands
+/// out only `&CommitTrees`, so every mutation goes through its two-phase commit
+/// ([`crate::commit::CommitScope::stage`], then
+/// [`crate::commit::StagedCommit::commit`]); [`Self::add_algorithm`] and
+/// [`Self::append`] serve logs built outside a principal. Storage calls are
+/// `async` and `Send` whenever `S` is (`eml::Storage: Send + Sync`). `Debug`
+/// is manual: deriving it would bound `S: Debug`, which
+/// `storage_fjall::FjallStorage` does not implement.
 pub struct CommitTrees<S: eml::Storage = eml::MemoryStorage> {
     log: Log<S>,
 }
@@ -492,24 +481,16 @@ impl<S: eml::Storage> CommitTrees<S> {
     }
 
     /// Make the log's active algorithms exactly those of `wanted` that it
-    /// already registers: close the open epoch of a registered algorithm
-    /// absent from `wanted`, and reopen (not re-register) a closed one in
-    /// it. Algorithms in `wanted` the log does not register are left to
+    /// already registers: close the epoch of one absent from `wanted`, reopen
+    /// a closed one in it. Unregistered ones are left to
     /// [`polydigest::Staged::add_algorithm`].
     ///
-    /// `wanted` is the post-mutation key families of the commit being
-    /// appended, so an algorithm the commit's own mutation retires closes
-    /// before that commit's leaf, though the leaf (a TR carrying the
-    /// signer's variant) still has a variant for it. Its epoch ends at the
-    /// leaf's index, and the `CR` before that leaf is the last to carry it.
-    ///
-    /// The log needs this because a leaf with no variant for an algorithm
-    /// hashes to its null constant: an algorithm left active across such
-    /// leaves has null Merkle nodes the log never stores and then requires
-    /// when reopened. Each change is one durable write, landing before the
-    /// leaf it precedes; a crash between the two leaves an epoch boundary
-    /// at the size the interrupted commit would have had, which the same
-    /// call, made again for that commit, finds already in place.
+    /// `wanted` is the commit's post-mutation key families, so an algorithm
+    /// the commit retires closes at that leaf's index. A leaf with no variant
+    /// for an algorithm hashes to its null constant, and an algorithm left
+    /// active across such leaves would need null Merkle nodes the log never
+    /// stores. Each change is one durable write before the leaf; a crash
+    /// between the two is repaired by making the same call again.
     ///
     /// # Errors
     ///

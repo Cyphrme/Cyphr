@@ -45,7 +45,7 @@ fn a_receipt_is_verified_over_the_received_member_order() {
     ];
     let pay = format!("{{{}}}", members.join(","));
     let (sig, _) =
-        coz::sign_json(pay.as_bytes(), "Ed25519", &kp.prv_bytes, &kp.pub_bytes).expect("sign");
+        test_fixtures::sign_unchecked("Ed25519", &kp.prv_bytes, pay.as_bytes()).expect("sign");
     let id: cyphr::PrincipalGenesis = pg().parse().expect("a labelled id");
 
     let report = verify_authenticated_envelope(&body(&pay, &sig), &key, &id)

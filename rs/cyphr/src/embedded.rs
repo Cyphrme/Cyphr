@@ -1,41 +1,22 @@
 //! Embedded principals at default weight (SPEC be0663f §10.3, §10.5, §10.7).
 //!
-//! An embedded principal B sits in A's Key Tree as one digest leaf, B's PR
-//! or PG, inserted by `cyphr/AT/KT/nonce/create`: an embedding is a digest
-//! like a nonce, indistinguishable from one until the client reveals it
-//! (10.1). At the default weight of one it is one member of A's KR, so
-//! below Level 5 (no rules) any key B authorizes may sign for A.
+//! An embedded principal B sits in A's Key Tree as one digest leaf (B's PR or
+//! PG), indistinguishable from a nonce until revealed (10.1). At weight one it
+//! is a member of A's KR, so below Level 5 any key B authorizes may sign for
+//! A. Authorization is transitive and conjunctive at every hop (10.3, 10.5)
+//! and stops at the point of cycle (10); there is no depth bound, only a
+//! per-[`follow_embedded`](crate::Principal::follow_embedded) budget of tip
+//! retrievals, and a member it did not reach is [`Error::EmbedUnresolved`], a
+//! signer not resolvable now, never a refusal.
 //!
-//! Authorization is transitive and conjunctive at every hop (10.3, 10.5):
-//! the signer is an active key of B at the tip the verifier holds for B, or
-//! a key B's own members authorize in turn, and each digest on the way is
-//! in the Key Tree of the principal that embeds it when the coz is applied.
-//! A key a member has removed is refused by the tip a new submission is
-//! judged by, whatever `now` it claims; a member in `Error` makes everything
-//! that passes through it `EmbeddedErrored`. The walk stops at the point of
-//! cycle (10): a member that is a principal already on the walk contributes
-//! nothing through that edge, and that, with views that are owned and
-//! finite, ends every walk. There is no depth. A followed tip is retrieved
-//! for a member at every depth, within one budget of visits per
-//! [`follow_embedded`](crate::Principal::follow_embedded); a member the
-//! budget did not reach is [`Error::EmbedUnresolved`], a signer that cannot
-//! be resolved now, never a refusal.
-//!
-//! Only PG and PR follow a tip (10.7; the "AR" of 10.3 is an editorial
-//! error the spec author acknowledged). The verifier reveals a KT digest as
-//! an embedded principal with [`Tracking::Follow`], the default, or
-//! force-pins it to a state it holds with [`Tracking::Pin`]. Retrieval goes
-//! through [`TipSource`], so the core reaches no network and reads no clock
-//! for a tip: the source states when it pulled. A digest never revealed is
-//! opaque: nothing is retrieved for it and it authorizes nothing, as a pin
-//! to an unknown state would. A pinned member is static at every depth: it
-//! and what it holds are never retrieved again.
-//!
-//! Verdicts do not change after the fact: a newer tip is consulted for the
-//! cozies verified after it arrives, and the commits A already holds are
-//! never judged again. History being replayed is the exception that proves
-//! it: a commit already admitted is judged by the key history each member
-//! showed at the commit's own `now`, a new submission by that and the tip.
+//! Only PG and PR follow a tip (SPEC 10.7). 10.3 also lists AR; the code
+//! follows 10.7 pending that open question
+//! (`docs/architecture/equivocation-detection.md`).
+//! A revealed digest follows with [`Tracking::Follow`] or is force-pinned with
+//! [`Tracking::Pin`]; tips arrive through [`TipSource`], so the core reaches no
+//! network and reads no clock. An unrevealed digest is opaque and authorizes
+//! nothing. Verdicts never change after the fact: replayed history is judged
+//! at each commit's own `now`, a new submission by that and the tip.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;

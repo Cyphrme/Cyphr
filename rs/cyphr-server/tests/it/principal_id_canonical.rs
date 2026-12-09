@@ -51,7 +51,7 @@ fn sha256_and_sha384_ids(p: &cyphr::Principal) -> (String, String) {
 /// The two spellings of the id of a principal whose genesis creates only
 /// `golden` (no nonce): its bare tmb `X` and `SHA-256:X` (SPEC 5.1).
 fn implicit_spellings(pool: &test_fixtures::Pool) -> (String, String) {
-    let id = crate::common::implicit_principal_id(pool, "golden");
+    let id = crate::common::implicit_pg(pool, "golden");
     let labelled = id.to_string();
     let bare = labelled.split_once(':').expect("labelled id").1.to_string();
     (bare, labelled)
@@ -119,7 +119,7 @@ async fn alias_spelling_cannot_fork_a_stored_principal() {
 
 fn sign(k: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &bytes).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (bytes, sig, czd)
 }

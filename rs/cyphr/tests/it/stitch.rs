@@ -31,7 +31,7 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
                          "tmb": by.tmb.to_b64(), "typ": format!("{AUTHORITY}/cyphr/key/{typ}")});
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let sidecar = (typ != "delete").then(|| id.key());
     let mut scope = p.begin_commit();
@@ -53,7 +53,7 @@ async fn data_commit(p: &mut Principal, by: &Kp, now: i64) {
                          "typ": format!("{AUTHORITY}/comment/create")});
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     p.verify_and_record_action(&v, &sig, czd)
         .await
@@ -69,7 +69,7 @@ async fn data_commit(p: &mut Principal, by: &Kp, now: i64) {
                          "typ": format!("{AUTHORITY}/{}", cyphr::parsed_coz::typ::DS_CREATE)});
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     scope
         .verify_and_apply(&v, &sig, czd, None)
@@ -96,7 +96,7 @@ async fn commit_nonce(p: &mut Principal, by: &Kp, seed: u8, now: i64) {
                          "typ": format!("{AUTHORITY}/cyphr/nonce/create")});
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&v, &sig, czd, None).expect("nonce");
@@ -241,7 +241,7 @@ async fn commit_as(
                          "typ": format!("{AUTHORITY}/cyphr/{typ}")});
     pay.as_object_mut().expect("object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&v, &sig, czd, side)?;
@@ -379,7 +379,7 @@ async fn multi_coz(grouped: bool) -> Principal {
                              "typ": format!("{AUTHORITY}/cyphr/{typ}")});
         pay.as_object_mut().expect("object").sort_keys();
         let v = serde_json::to_vec(&pay).expect("pay");
-        let (sig, cad) = coz::sign_json(&v, &a.alg, a.prv(), &a.pubb).expect("sign");
+        let (sig, cad) = test_fixtures::sign_unchecked(&a.alg, a.prv(), &v).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &a.alg).expect("czd");
         (v, sig, czd)
     };
@@ -439,7 +439,7 @@ async fn one_commit() -> (Kp, cyphr::replay::WireBundle) {
 fn blob(by: &Kp, mut pay: serde_json::Value) -> Vec<u8> {
     pay.as_object_mut().expect("object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &v).expect("sign");
     serde_json::to_vec(&json!({"pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig)}))
         .expect("blob")
 }
@@ -512,7 +512,7 @@ async fn commit_nonce_id(p: &mut Principal, by: &Kp, id: &str, now: i64) {
                          "typ": format!("{AUTHORITY}/cyphr/nonce/create")});
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope.verify_and_apply(&v, &sig, czd, None).expect("nonce");

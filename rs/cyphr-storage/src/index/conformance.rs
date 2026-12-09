@@ -39,7 +39,7 @@ pub async fn all_principals<I: Indexer>(
     const PAGE: usize = 256;
     let mut all: Vec<PrincipalSummary> = Vec::new();
     loop {
-        let after = all.last().map(|p| p.principal_id.clone());
+        let after = all.last().map(|p| p.pg.clone());
         let page = indexer.principals_after(after.as_ref(), PAGE).await?;
         if page.is_empty() {
             return Ok(all);
@@ -71,13 +71,13 @@ fn typed(text: &str) -> TaggedDigest {
 
 /// Build a test commit of the principal `name` for indexing.
 pub fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
-    let principal_id = &pid(name);
+    let pg = &pid(name);
     let blob_data = format!("{name}-commit-{seq}");
     let blob_hash =
         crate::blob::Blake3Hash::from_bytes(*blake3::hash(blob_data.as_bytes()).as_bytes());
 
     IndexableCommit {
-        principal_id: principal_id.clone(),
+        pg: pg.clone(),
         commit_ids: NonEmpty::one(labelled(&format!("commit-{name}-{seq}"))),
         sequence: seq,
         pre: None,
@@ -97,7 +97,7 @@ pub fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
         }],
         timestamp,
         keys: Vec::new(),
-        pg: Vec::new(),
+        pg_variants: Vec::new(),
         manifest: None,
     }
 }
@@ -116,7 +116,7 @@ pub async fn index_commit_and_get_tip<I: Indexer + IndexerWrite>(indexer: &I) {
         .expect("get_tip failed")
         .expect("tip should exist");
 
-    assert_eq!(tip.principal_id, pid("alice"));
+    assert_eq!(tip.pg, pid("alice"));
     assert_eq!(tip.pr, labelled("pr-alice-0"));
     assert_eq!(tip.sr, Some(labelled("sr-alice-0")));
     assert_eq!(tip.ar, Some(labelled("ar-alice-0")));
@@ -281,7 +281,7 @@ pub async fn resolve_digest_returns_none_for_unknown<I: Indexer + IndexerWrite>(
 /// A commit-level digest variant (PR here, but any of commit_id/pr/sr/ar/cr
 /// share the same code path -- see `index_commit`) must resolve to the
 /// chain position it was produced at, not merely to a blob -- this is the
-/// lookup the content-addressed resync anchor (spec author's #140) is built on.
+/// lookup the content-addressed resync anchor (SPEC 13) is built on.
 /// `make_commit`'s default `prs` value is a placeholder string, not a
 /// parseable `TaggedDigest`, so this overrides just that field with a real
 /// digest the test can independently resolve by.
@@ -349,7 +349,7 @@ pub async fn list_principals_returns_all<I: Indexer + IndexerWrite>(indexer: &I)
     let principals = all_principals(indexer).await.expect("list failed");
     assert_eq!(principals.len(), 2);
 
-    let ids: Vec<&PrincipalGenesis> = principals.iter().map(|p| &p.principal_id).collect();
+    let ids: Vec<&PrincipalGenesis> = principals.iter().map(|p| &p.pg).collect();
     assert!(ids.contains(&&pid("alice")));
     assert!(ids.contains(&&pid("bob")));
 }
@@ -373,7 +373,7 @@ pub async fn principal_summary_tracks_creation_time<I: Indexer + IndexerWrite>(i
     let principals = all_principals(indexer).await.expect("list");
     let alice = principals
         .iter()
-        .find(|p| p.principal_id == pid("alice"))
+        .find(|p| p.pg == pid("alice"))
         .expect("alice");
     assert_eq!(alice.created, 1000, "created should be genesis timestamp");
     assert_eq!(alice.last_updated, 5000, "last_updated should be latest");
@@ -538,7 +538,7 @@ fn pg_ids() -> Vec<PrincipalGenesis> {
 fn principal_create_commit(name: &str, seq: u64) -> IndexableCommit {
     let mut commit = make_commit(name, seq, 1000 + seq as i64);
     commit.cozies[0].typ = "cyphr.me/cyphr/principal/create".to_string();
-    commit.pg = pg_ids();
+    commit.pg_variants = pg_ids();
     commit
 }
 
@@ -679,16 +679,16 @@ pub async fn a_mixed_algorithm_id_is_one_principal_by_value_or_printed_form<
     let printed: PrincipalGenesis = value.to_string().parse().expect("the printed form parses");
 
     let mut first = make_commit("mixed", 0, 1000);
-    first.principal_id = value.clone();
+    first.pg = value.clone();
     let mut second = make_commit("mixed", 1, 2000);
-    second.principal_id = printed.clone();
+    second.pg = printed.clone();
     indexer.index_commit(&first, &token).await.expect("first");
     indexer.index_commit(&second, &token).await.expect("second");
 
     for id in [&value, &printed] {
         let tip = indexer.get_tip(id).await.unwrap().expect("tip");
         assert_eq!(tip.commit_count, 2, "one chain under {id}");
-        assert_eq!(tip.principal_id, printed);
+        assert_eq!(tip.pg, printed);
         let chain = indexer.get_commit_chain(id, None, None).await.unwrap();
         assert_eq!(chain.len(), 2, "one chain under {id}");
     }
@@ -736,7 +736,7 @@ pub async fn pg_established_marker_tracks_the_pg_commit<I: Indexer + IndexerWrit
 fn create_commit_with_pg(id: &str, seq: u64, pg: &[PrincipalGenesis]) -> IndexableCommit {
     let mut c = make_commit(id, seq, 1000 + seq as i64);
     c.cozies[0].typ = "cyphr.me/cyphr/principal/create".to_string();
-    c.pg = pg.to_vec();
+    c.pg_variants = pg.to_vec();
     c
 }
 
@@ -777,11 +777,7 @@ pub async fn alias_conflict_second_principal_is_refused<I: Indexer + IndexerWrit
     assert!(matches!(err, IndexerError::Conflict(_)), "got {err:?}");
 
     assert_eq!(
-        indexer
-            .get_tip(&pg_id)
-            .await
-            .unwrap()
-            .map(|t| t.principal_id),
+        indexer.get_tip(&pg_id).await.unwrap().map(|t| t.pg),
         Some(pid(a)),
         "A's alias moved or vanished"
     );
@@ -825,12 +821,7 @@ pub async fn alias_conflict_naming_another_principal_is_refused<I: Indexer + Ind
         .expect_err("an alias spelling A's id must be refused");
     assert!(matches!(err, IndexerError::Conflict(_)), "got {err:?}");
     assert_eq!(
-        indexer
-            .get_tip(&pid(a))
-            .await
-            .unwrap()
-            .unwrap()
-            .principal_id,
+        indexer.get_tip(&pid(a)).await.unwrap().unwrap().pg,
         pid(a),
         "A still resolves to itself"
     );
@@ -875,10 +866,7 @@ fn sharing_commit(id: &str, czd: &str, blob_seed: u8, sr: &str) -> IndexableComm
 }
 
 fn holder_ids(holders: &[EntityRef]) -> Vec<PrincipalGenesis> {
-    holders
-        .iter()
-        .filter_map(|h| h.principal_id.clone())
-        .collect()
+    holders.iter().filter_map(|h| h.pg.clone()).collect()
 }
 
 /// Backs "a replayed coz can neither block nor misattribute" at the index
@@ -947,7 +935,7 @@ pub async fn digest_holders_do_not_depend_on_arrival_order<I: Indexer + IndexerW
 }
 
 /// Backs "an indexer's idempotency key is the commit's chain position"
-/// (`(principal_id, sequence)`, I2: one writer, one linear chain), for every
+/// (`(pg, sequence)`, I2: one writer, one linear chain), for every
 /// backend. Replaying the SAME commit is a no-op; a DIFFERENT commit at an
 /// already-indexed position is fork evidence and is refused with
 /// [`IndexerError::Consistency`], leaving the chain and tip as they were.
@@ -1016,7 +1004,7 @@ pub async fn digest_holders_are_a_duplicate_free_set<I: Indexer + IndexerWrite>(
         let holders = indexer.resolve_digest_holders(&d).await.unwrap();
         let seen: Vec<_> = holders
             .iter()
-            .filter_map(|h| Some((h.principal_id.clone()?, h.sequence)))
+            .filter_map(|h| Some((h.pg.clone()?, h.sequence)))
             .collect();
         let mut want = vec![(pid("alice-id"), Some(1)), (pid("bob-id"), Some(0))];
         want.sort_unstable();
@@ -1047,7 +1035,7 @@ pub async fn replace_chain_from_repoints_the_chain<I: Indexer + IndexerWrite>(in
     }
     let rival = |seq: u64| {
         let mut c = make_commit("alice-rival", seq, 2000 + seq as i64);
-        c.principal_id = pid("alice");
+        c.pg = pid("alice");
         c
     };
     let refused = indexer.index_commit(&rival(1), &token).await;
@@ -1141,7 +1129,7 @@ pub async fn kept_actions_resolve_by_digest<I: Indexer + IndexerWrite>(fresh: &I
                 blob_hash: blob,
                 entity_type: EntityType::Action,
                 sequence: None,
-                principal_id: Some(who.clone()),
+                pg: Some(who.clone()),
                 principal_root: false,
             },
         )
@@ -1164,10 +1152,7 @@ pub async fn kept_actions_resolve_by_digest<I: Indexer + IndexerWrite>(fresh: &I
         .resolve_digest_holders(&digest)
         .await
         .expect("holders");
-    let held_by: Vec<_> = holders
-        .iter()
-        .filter_map(|h| h.principal_id.clone())
-        .collect();
+    let held_by: Vec<_> = holders.iter().filter_map(|h| h.pg.clone()).collect();
     assert_eq!(held_by.len(), 2, "both principals hold the action");
     assert!(held_by.contains(&alice) && held_by.contains(&bob));
     assert!(holders.iter().all(|h| h.blob_hash == blob), "one blob");
@@ -1183,7 +1168,7 @@ pub async fn kept_actions_resolve_by_digest<I: Indexer + IndexerWrite>(fresh: &I
         .await
         .expect("holders")
         .into_iter()
-        .filter_map(|h| h.principal_id)
+        .filter_map(|h| h.pg)
         .collect();
     assert_eq!(
         left,
@@ -1256,7 +1241,7 @@ pub async fn paging_is_independent_of_the_page_size<I: Indexer + IndexerWrite>(
                 .await
                 .expect("page")
                 .into_iter()
-                .map(|p| p.principal_id)
+                .map(|p| p.pg)
                 .collect::<Vec<_>>()
         }
     };

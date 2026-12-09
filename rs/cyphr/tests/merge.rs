@@ -82,13 +82,8 @@ impl Peer {
     /// the canonical form the verifier re-derives).
     fn sign(&self, pay: &Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
         let bytes = serde_json::to_vec(pay).expect("serialize pay");
-        let (sig, cad) = coz::sign_json(
-            &bytes,
-            &self.signer.alg,
-            self.signer.prv(),
-            &self.signer.pubb,
-        )
-        .expect("sign");
+        let (sig, cad) = test_fixtures::sign_unchecked(&self.signer.alg, self.signer.prv(), &bytes)
+            .expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &self.signer.alg).expect("czd");
         (bytes, sig, czd)
     }

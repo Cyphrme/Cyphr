@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use coz::{ES256, SigningKey};
 use cyphr::replay::{KeyEntry, WireBundle};
 use cyphr_storage::blob::MemoryBlobStore;
-use cyphr_storage::engine::{StorageEngine, genesis_principal_id};
+use cyphr_storage::engine::{StorageEngine, genesis_pg};
 use cyphr_storage::index::MemoryIndexer;
 use libfuzzer_sys::arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
@@ -109,7 +109,7 @@ fn genesis_tx(u: &mut Unstructured<'_>) -> Option<(Vec<u8>, KeyEntry)> {
         "now": int_field(u),
         "pad": String::arbitrary(u).ok()?,
     });
-    let (sig, _cad) = coz::sign_json(&serde_json::to_vec(&pay).ok()?, "ES256", prv, pubk)?;
+    let (sig, _cad) = test_fixtures::sign_unchecked("ES256", prv, &serde_json::to_vec(&pay).ok()?)?;
     let b64 =
         |b: &[u8]| <coz::base64ct::Base64UrlUnpadded as coz::base64ct::Encoding>::encode_string(b);
     let blob = serde_json::to_vec(&json!({ "pay": pay, "sig": b64(&sig) })).ok()?;
@@ -157,24 +157,24 @@ fuzz_target!(|data: &[u8]| {
         let fallback =
             cyphr::PrincipalGenesis::from_digest(cyphr::state::HashAlg::Sha256, vec![0; 32])
                 .expect("a 32-byte digest is a SHA-256 width");
-        let principal_id = match engine
+        let pg = match engine
             .resolve_genesis(
                 &fallback,
                 &bundle.decode_commit().map(|c| vec![c]).unwrap_or_default(),
             )
             .await
         {
-            Ok(genesis) => genesis_principal_id(&genesis).unwrap_or(fallback),
+            Ok(genesis) => genesis_pg(&genesis).unwrap_or(fallback),
             Err(_) => fallback,
         };
         // The edge: a bundle that does not decode is refused there; what
         // decodes goes to the engine as the kind it is.
         match bundle.decode() {
             Ok(cyphr::replay::Bundle::Commit(commit)) => {
-                let _ = engine.submit_commit(&principal_id, None, &commit).await;
+                let _ = engine.submit_commit(&pg, None, &commit).await;
             },
             Ok(cyphr::replay::Bundle::Actions(actions)) => {
-                let _ = engine.submit_actions(&principal_id, None, &actions).await;
+                let _ = engine.submit_actions(&pg, None, &actions).await;
             },
             Err(_) => {},
         }

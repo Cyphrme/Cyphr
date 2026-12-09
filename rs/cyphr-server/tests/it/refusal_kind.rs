@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use cyphr_server::build_router;
 
 use crate::common::{
-    envelope_payload, genesis_pushed_principal, golden_principal_id, keyless_server, post_json,
+    envelope_payload, genesis_pushed_principal, golden_pg, keyless_server, post_json,
     sign_key_create_commit,
 };
 
@@ -26,7 +26,7 @@ const NOW: i64 = 1_700_100_000;
 #[tokio::test]
 async fn protocol_refusals_name_their_kind() {
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     let genesis = crate::common::build_genesis_push_body(&pool, &id, NOW).await;
     let adding = async |key: &str| {
         let principal = genesis_pushed_principal(&pool, "golden", "key_a", NOW).await;

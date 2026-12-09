@@ -78,14 +78,9 @@ impl Signer {
     }
 
     fn sign(&self, pay: &str) -> Vec<u8> {
-        coz::sign_json(
-            pay.as_bytes(),
-            "ES256",
-            &self.kp.prv_bytes,
-            &self.kp.pub_bytes,
-        )
-        .expect("sign")
-        .0
+        test_fixtures::sign_unchecked("ES256", &self.kp.prv_bytes, pay.as_bytes())
+            .expect("sign")
+            .0
     }
 }
 

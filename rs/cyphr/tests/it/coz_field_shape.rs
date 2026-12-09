@@ -198,13 +198,9 @@ fn a_non_canonical_base64url_alias_is_refused_at_every_site() {
             r#"{{"alg":"Ed25519","now":1700000000,"tmb":"{tmb}","typ":"cyphr.me/comment/create"}}"#
         )
     };
-    let (sig, _) = coz::sign_json(
-        pay_text(&tmb).as_bytes(),
-        "Ed25519",
-        &kp.prv_bytes,
-        &kp.pub_bytes,
-    )
-    .expect("sign");
+    let (sig, _) =
+        test_fixtures::sign_unchecked("Ed25519", &kp.prv_bytes, pay_text(&tmb).as_bytes())
+            .expect("sign");
     let wire = |pay: &str, sig: &str| format!(r#"{{"pay":{pay},"sig":"{sig}"}}"#).into_bytes();
     let sig_ok = b64(&sig);
     assert!(

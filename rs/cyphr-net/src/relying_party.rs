@@ -1,25 +1,22 @@
 //! A separated relying party (SPEC 17.2, 17.5): a service that signs a
 //! principal in only on what it replayed itself.
 //!
-//! The relying party holds a [`Record`] of one principal, anchored at the
-//! genesis key or the genesis commit id ([`Anchor`]): never the PG alone,
-//! because one key set under different openers derives one PG, so a PG
-//! cannot tell the principal the relying party was pinned to from another
-//! opener's chain. It keeps the record current with [`RelyingParty::refresh`]
-//! (the pull step over peers it chose) and decides a login only from the
-//! key set that replay produced. A peer's statement is read only if the
-//! principal it was pinned as signed it, and only to decide what to fetch.
+//! It holds a [`Record`] of one principal anchored at the genesis key or
+//! genesis commit id ([`Anchor`]), never the PG alone, since one key set
+//! under different openers derives one PG. [`RelyingParty::refresh`] keeps
+//! the record current (the pull step over peers it chose) and a login is
+//! decided only from the key set that replay produced; a peer's statement is
+//! read only if the principal it was pinned as signed it, and only to decide
+//! what to fetch.
 //!
-//! Currency is the relying party's own: the **pull age**, how long ago its
-//! newest successful pull of the principal's chain finished, on its own
-//! clock. Beyond [`RpConfig::pull_age_bound`] it refuses to sign anyone in
-//! and ends the sessions it holds, naming the unmet currency
-//! ([`Refusal::Stale`]). The principal's newest signed `now` is reported
-//! beside it ([`Trust::principal_now_age`]) but never decides.
-//!
-//! A removed key leaves the key set once a pull replays the removal, so a
-//! session ends within the pull age bound plus one refresh interval of the
-//! removal reaching a peer the relying party pulls from.
+//! Currency is the relying party's own: the pull age, how long ago its
+//! newest successful pull finished, on its own clock. Beyond
+//! [`RpConfig::pull_age_bound`] it refuses to sign anyone in and ends held
+//! sessions ([`Refusal::Stale`]); the principal's newest signed `now` is
+//! reported ([`Trust::principal_now_age`]) but never decides. A removed key
+//! leaves the key set once a pull replays the removal, so a session ends
+//! within the pull age bound plus one refresh interval of the removal
+//! reaching a peer it pulls from.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -309,12 +306,12 @@ pub struct RelyingParty<S: VerifierStore + ChallengeStore> {
 }
 
 impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
-    /// A relying party for the principal `principal_id` (its PG) pinned at
+    /// A relying party for the principal `pg` (its PG) pinned at
     /// `anchor`, keeping its state in `pins`. It holds no view until
     /// [`refresh`](Self::refresh) succeeds.
     #[must_use]
     pub fn new(
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         anchor: Anchor,
         config: RpConfig,
         clock: Clock,
@@ -322,7 +319,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
     ) -> Self {
         Self {
             pins,
-            record: Record::new(principal_id, anchor).with_clock(clock),
+            record: Record::new(pg, anchor).with_clock(clock),
             config,
             clock,
             last_pull: None,
@@ -393,7 +390,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
             // is kept. The proofs the peers hold, checked against the chain
             // just pulled: a peer that serves none or a bad one changes
             // nothing.
-            let pg = self.record.principal_id().clone();
+            let pg = self.record.pg().clone();
             let Ok(stored) = self.pins.forks(&pg).await else {
                 return report;
             };
@@ -408,9 +405,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
             let in_store: Vec<Vec<u8>> = offered.iter().filter_map(|p| canonical_of(p)).collect();
             offered.extend(self.unplaced.iter().cloned());
             for peer in peers {
-                if let Ok(found) =
-                    crate::fetch_resyncs(peer.connector, self.record.principal_id()).await
-                {
+                if let Ok(found) = crate::fetch_resyncs(peer.connector, self.record.pg()).await {
                     offered.extend(found);
                 }
             }
@@ -829,7 +824,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
         if parsed.audience() != self.config.audience {
             return Err(Refusal::AudienceMismatch);
         }
-        if *parsed.pg() != *self.record.principal_id() {
+        if *parsed.pg() != *self.record.pg() {
             return Err(Refusal::Malformed("pg does not name the pinned principal"));
         }
         // The login names the channel it is for: the claim a native client
@@ -1040,7 +1035,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
             Anchor::GenesisCommit(id) | Anchor::HeldPr(id) => id.clone(),
         };
         Ok(Trust {
-            principal: self.record.principal_id().clone(),
+            principal: self.record.pg().clone(),
             key: key.clone(),
             tip,
             pull_age,
@@ -1227,11 +1222,15 @@ mod tests {
             Anchor::GenesisCommit("SHA-256:genesis".to_owned()),
             RpConfig {
                 audience: "rp.example".to_owned(),
-                issuer: std::sync::Arc::new(crate::login::SoftwareIssuer::new(
-                    "Ed25519",
-                    &[0x22; 32],
-                    &[0u8; 32],
-                )),
+                issuer: {
+                    let site = coz::Alg::Ed25519.generate_keypair();
+                    std::sync::Arc::new(cyphr::signer::SoftwareSigner::new(
+                        site.alg.name(),
+                        &site.prv_bytes,
+                        &site.pub_bytes,
+                        &site.thumbprint,
+                    ))
+                },
                 pull_age_bound: Duration::from_secs(30),
                 refresh_interval: Duration::from_secs(10),
                 session_ttl: Duration::from_secs(900),

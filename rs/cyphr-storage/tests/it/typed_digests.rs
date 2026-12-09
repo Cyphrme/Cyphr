@@ -37,7 +37,7 @@ fn commit(name: &str, sequence: u64) -> IndexableCommit {
         Blake3Hash::from_bytes(*blake3::hash(format!("{name}{sequence}").as_bytes()).as_bytes());
     let tag = |what: &str| digest(&format!("{what}-{name}-{sequence}"));
     IndexableCommit {
-        principal_id: id,
+        pg: id,
         commit_ids: NonEmpty::one(tag("commit")),
         sequence,
         pre: None,
@@ -57,7 +57,7 @@ fn commit(name: &str, sequence: u64) -> IndexableCommit {
         }],
         timestamp: 1_000,
         keys: Vec::new(),
-        pg: Vec::new(),
+        pg_variants: Vec::new(),
         manifest: None,
     }
 }
@@ -73,11 +73,7 @@ async fn holds_typed_digests_and_refuses_a_missing_cr<I: Indexer + IndexerWrite>
         .index_commit(&ok, &token)
         .await
         .expect("a whole commit");
-    let tip = indexer
-        .get_tip(&ok.principal_id)
-        .await
-        .expect("tip")
-        .expect("a tip");
+    let tip = indexer.get_tip(&ok.pg).await.expect("tip").expect("a tip");
     assert_eq!(tip.pr, *ok.prs.first());
 
     let indexer = make();

@@ -20,7 +20,7 @@ fn sign(by: &Kp, mut pay: serde_json::Value) -> Signed {
     );
     o.sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     (v, sig, czd)
 }

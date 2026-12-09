@@ -139,28 +139,28 @@ struct Logs {
 impl LogFactory<Eml> for Logs {
     fn generation(
         &self,
-        principal_id: &cyphr::PrincipalGenesis,
+        pg: &cyphr::PrincipalGenesis,
     ) -> Result<u64, cyphr_storage::engine::LogError> {
-        self.inner.generation(principal_id)
+        self.inner.generation(pg)
     }
 
     fn open(
         &self,
-        principal_id: &cyphr::PrincipalGenesis,
+        pg: &cyphr::PrincipalGenesis,
         generation: u64,
     ) -> Result<Eml, cyphr_storage::engine::LogError> {
         Ok(Eml {
-            inner: self.inner.open(principal_id, generation)?,
+            inner: self.inner.open(pg, generation)?,
             fail_writes: self.fail_writes.clone(),
         })
     }
 
     fn retire_below(
         &self,
-        principal_id: &cyphr::PrincipalGenesis,
+        pg: &cyphr::PrincipalGenesis,
         generation: u64,
     ) -> Result<(), cyphr_storage::engine::LogError> {
-        self.inner.retire_below(principal_id, generation)
+        self.inner.retire_below(pg, generation)
     }
 }
 
@@ -198,10 +198,10 @@ fn stack(config: &ServerConfig) -> Stack {
 }
 
 /// How many leaves the principal's durable EML holds.
-async fn eml_leaves(db: &fjall::Database, principal_id: &cyphr::PrincipalGenesis) -> u64 {
+async fn eml_leaves(db: &fjall::Database, pg: &cyphr::PrincipalGenesis) -> u64 {
     let logs = cyphr_blob_fjall::EmlLogs::new(db.clone()).expect("logs");
-    let generation = logs.generation(principal_id).expect("generation");
-    let storage = logs.open(principal_id, generation).expect("open EML");
+    let generation = logs.generation(pg).expect("generation");
+    let storage = logs.open(pg, generation).expect("open EML");
     cyphr::CommitTrees::open(storage)
         .await
         .expect("reopen EML")
@@ -216,7 +216,7 @@ async fn eml_leaves(db: &fjall::Database, principal_id: &cyphr::PrincipalGenesis
 /// genesis commit and of two further commits (golden creates `key_b`,
 /// then `alice`), each wire-ready.
 async fn chain(pool: &test_fixtures::Pool) -> (cyphr::PrincipalGenesis, [WireBundle; 3]) {
-    let id = crate::common::golden_principal_id(pool).await;
+    let id = crate::common::golden_pg(pool).await;
     let mut p = cyphr::Principal::implicit(Kp::of(pool, "golden").key())
         .await
         .expect("genesis");

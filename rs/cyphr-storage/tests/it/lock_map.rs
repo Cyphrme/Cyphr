@@ -6,7 +6,7 @@
 use cyphr::replay::WireBundle;
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::MemoryBlobStore;
-use cyphr_storage::engine::{StorageEngine, genesis_principal_id};
+use cyphr_storage::engine::{StorageEngine, genesis_pg};
 use cyphr_storage::index::MemoryIndexer;
 use test_fixtures::PushWire as _;
 use test_fixtures::kit::wall_clock;
@@ -20,7 +20,7 @@ fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &pay).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay json"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -31,7 +31,7 @@ fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
 /// A principal of its own: a genesis commit by a fresh key.
 async fn principal(k: &Kp) -> (cyphr::PrincipalGenesis, Genesis, WireBundle) {
     let genesis = Genesis::Implicit(k.key());
-    let id = genesis_principal_id(&genesis).expect("id");
+    let id = genesis_pg(&genesis).expect("id");
     let mut p = cyphr::Principal::implicit(k.key()).await.expect("genesis");
     p.commit_genesis(&k.signer(), &[], NOW, "cyphr.me")
         .await

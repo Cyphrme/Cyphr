@@ -92,7 +92,8 @@ impl<'a> Chain<'a> {
             "typ": "cyphr.me/cyphr/key/create",
         }))
         .expect("pay json");
-        let (sig, cad) = coz::sign_json(&pay, g.alg.as_str(), g.prv(), &g.pubb).expect("sign");
+        let (sig, cad) =
+            test_fixtures::sign_unchecked(g.alg.as_str(), g.prv(), &pay).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, g.alg.as_str()).expect("czd");
 
         let mut scope = self.principal.begin_commit();
@@ -149,7 +150,7 @@ impl Chain<'_> {
         }))
         .expect("pay json");
         let (sig, cad) =
-            coz::sign_json(&pay, victim.alg.as_str(), victim.prv(), &victim.pubb).expect("sign");
+            test_fixtures::sign_unchecked(victim.alg.as_str(), victim.prv(), &pay).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, victim.alg.as_str()).expect("czd");
         let mut scope = self.principal.begin_commit();
         scope
@@ -188,7 +189,8 @@ impl Chain<'_> {
             "typ": typ,
         }))
         .expect("pay json");
-        let (sig, cad) = coz::sign_json(&pay, g.alg.as_str(), g.prv(), &g.pubb).expect("sign");
+        let (sig, cad) =
+            test_fixtures::sign_unchecked(g.alg.as_str(), g.prv(), &pay).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, g.alg.as_str()).expect("czd");
         self.principal
             .verify_and_record_action(&pay, &sig, czd)
@@ -299,7 +301,7 @@ impl Connector for Pipe {
 pub fn sign_as(signer: &Kp, pay: serde_json::Value) -> serde_json::Value {
     let bytes = serde_json::to_vec(&pay).expect("pay json");
     let (sig, _) =
-        coz::sign_json(&bytes, signer.alg.as_str(), signer.prv(), &signer.pubb).expect("sign");
+        test_fixtures::sign_unchecked(signer.alg.as_str(), signer.prv(), &bytes).expect("sign");
     serde_json::json!({ "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig) })
 }
 
@@ -399,7 +401,7 @@ pub fn naked_revoke(victim: &Kp, rvk: i64) -> serde_json::Value {
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
     let (sig, _) =
-        coz::sign_json(&bytes, victim.alg.as_str(), victim.prv(), &victim.pubb).expect("sign");
+        test_fixtures::sign_unchecked(victim.alg.as_str(), victim.prv(), &bytes).expect("sign");
     serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),

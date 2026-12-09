@@ -49,7 +49,7 @@ fuzz_target!(|data: &[u8]| {
                 let _ = verify_coz(&pay_json, &coz_json.sig, key, czd, None);
             }
         }
-    } else if let Some((sig, cad)) = coz::sign_json(rest, "ES256", prv, key.pub_key()) {
+    } else if let Some((sig, cad)) = test_fixtures::sign_unchecked("ES256", prv, rest) {
         // Real signature over fuzzer-controlled payload bytes: exercises
         // verify_coz's genuine signature-valid path (czd derivation, payload
         // re-parse, VerifiedCoz construction), not just its earliest

@@ -42,7 +42,6 @@ fn login_body(
 ) -> String {
     let signer = Kp::of(pool, signer_name);
     let prv = signer.prv();
-    let pub_key = &signer.pubb;
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
@@ -54,7 +53,8 @@ fn login_body(
         .insert("challenge".into(), challenge["pay"]["nonce"].clone());
 
     let pay_bytes = serde_json::to_vec(&pay).expect("pay serializes");
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
+    let (sig, _cad) =
+        test_fixtures::sign_unchecked(&signer.alg, prv, &pay_bytes).expect("sign login");
     serde_json::to_string(&cyphr_net::login::LoginRequest {
         coz: coz::CozJson {
             pay: serde_json::to_value(&pay).expect("pay value"),

@@ -71,6 +71,8 @@ fn make_principal_create_tx<S: eml::Storage>(
 // Why a unit test: the second `principal/create` within the genesis commit
 // (refused as `GenesisIncomplete`) is only reachable through the unverified
 // apply path; no signed scenario can place two in one commit.
+/// Invariant guarded: a principal's PG is the same whatever its storage
+/// backend, and is set once. Cross-backend equality has no type encoding.
 #[tokio::test]
 async fn establish_pg_works_for_disk_backed_storage() {
     use crate::parsed_coz::VerifiedCoz;

@@ -198,7 +198,7 @@ fn build_intent(genesis_key_idx: usize, steps: Vec<Step>) -> test_fixtures::inte
 /// push: its id, its genesis, and its commit lines with each action-only
 /// line carried into the next commit's bundle (SPEC 4.6.2 `actions`).
 struct History {
-    principal_id: cyphr::PrincipalGenesis,
+    pg: cyphr::PrincipalGenesis,
     genesis: Genesis,
     commits: Vec<CommitEntry>,
 }
@@ -236,9 +236,9 @@ async fn history(
     } else {
         Genesis::Disclosed(genesis_keys.iter().map(golden_key).collect())
     };
-    let principal_id = cyphr_storage::engine::genesis_principal_id(&genesis).ok()?;
+    let pg = cyphr_storage::engine::genesis_pg(&genesis).ok()?;
     Some(History {
-        principal_id,
+        pg,
         genesis,
         commits,
     })
@@ -253,7 +253,7 @@ async fn run_engine_recovery_test<B, I>(
     I: cyphr_storage::index::Indexer + cyphr_storage::index::IndexerWrite + 'static,
 {
     let Some(History {
-        principal_id,
+        pg,
         genesis,
         commits: merged_commits,
     }) = history(pool, intent).await
@@ -266,14 +266,14 @@ async fn run_engine_recovery_test<B, I>(
         for commit in &merged_commits {
             let bundle = commit.bundle();
             engine
-                .push_wire(&principal_id, Some(genesis.clone()), &bundle)
+                .push_wire(&pg, Some(genesis.clone()), &bundle)
                 .await
                 .expect("submit_commit failed");
         }
 
         // Get original tip state
         let original_tip = engine
-            .get_tip(&principal_id)
+            .get_tip(&pg)
             .await
             .unwrap()
             .expect("original tip should exist");
@@ -292,12 +292,10 @@ async fn run_engine_recovery_test<B, I>(
         let last_commit = merged_commits.last().unwrap();
         let bundle = last_commit.bundle();
 
-        let _ = engine
-            .push_wire(&principal_id, Some(genesis.clone()), &bundle)
-            .await;
+        let _ = engine.push_wire(&pg, Some(genesis.clone()), &bundle).await;
 
         let tip_after_dup = engine
-            .get_tip(&principal_id)
+            .get_tip(&pg)
             .await
             .unwrap()
             .expect("tip should still exist");
@@ -312,7 +310,7 @@ async fn run_engine_recovery_test<B, I>(
             .expect("rebuild failed");
 
         let recovered_tip = engine
-            .get_tip(&principal_id)
+            .get_tip(&pg)
             .await
             .unwrap()
             .expect("recovered tip should exist");

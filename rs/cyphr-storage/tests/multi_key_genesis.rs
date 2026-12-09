@@ -31,9 +31,8 @@ fn sign_pay(pk: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>) {
     let pay_vec = serde_json::to_vec(&pay).expect("serialize pay");
 
     let prv_bytes = pk.prv();
-    let pub_bytes = &pk.pubb;
 
-    let (sig, _cad) = coz::sign_json(&pay_vec, &pk.alg, prv_bytes, pub_bytes).expect("sign_json");
+    let (sig, _cad) = test_fixtures::sign_unchecked(&pk.alg, prv_bytes, &pay_vec).expect("sign");
     (pay_vec, sig)
 }
 
@@ -133,7 +132,7 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
     let db_path = dir.path().join("db");
     let index_path = dir.path().join("index");
     // A genesis commit keys its principal by PG (SPEC 5.1).
-    let principal_id = &id_tagged;
+    let pg = &id_tagged;
 
     let db = fjall::Database::builder(&db_path).open().expect("open db");
     let blob_store = FjallBlobStore::from_database(db.clone()).expect("blob store");
@@ -146,7 +145,7 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
 
     engine
         .push_wire(
-            principal_id,
+            pg,
             Some(genesis.clone()),
             &cyphr::replay::WireBundle {
                 txs: genesis_creates
@@ -187,7 +186,7 @@ async fn submit_commit_durable_explicit_multi_key_genesis_second_commit() {
 
     engine
         .push_wire(
-            principal_id,
+            pg,
             Some(genesis),
             &cyphr::replay::WireBundle {
                 txs: vec![vec![kc_blob], vec![cc2_blob]],

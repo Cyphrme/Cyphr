@@ -572,7 +572,7 @@ fn fetch_refuses_an_action_by_a_never_held_key() {
     }))
     .expect("pay");
     let (sig, _cad) =
-        coz::sign_json(&pay, "ES256", &stranger.prv_bytes, &stranger.pub_bytes).expect("sign");
+        test_fixtures::sign_unchecked("ES256", &stranger.prv_bytes, &pay).expect("sign");
     let action = serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<Value>(&pay).expect("pay json"),
         "sig": Base64UrlUnpadded::encode_string(&sig),

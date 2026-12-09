@@ -2,7 +2,7 @@
 //!
 //! These types live at the storage boundary — they carry serialized
 //! representations of protocol state (strings, blob hashes), not live
-//! protocol objects. The engine (Phase 3) bridges protocol types to
+//! protocol objects. The engine bridges protocol types to
 //! these index-level representations.
 
 use cyphr::PrincipalGenesis;
@@ -160,7 +160,8 @@ impl<'a, T> IntoIterator for &'a NonEmpty<T> {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct IndexableCommit {
     /// Principal genesis identifier (tagged digest string).
-    pub principal_id: PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
     /// Commit ID variants, the first the primary.
     pub commit_ids: NonEmpty<TaggedDigest>,
     /// Commit sequence number within this principal (0-indexed).
@@ -192,8 +193,8 @@ pub struct IndexableCommit {
     /// immediately BEFORE that commit, not the commit's own post-commit PR
     /// (SPEC §3.7.1). Empty on every other commit. `serde(default)` so a
     /// manifest written before this field existed still deserializes.
-    #[serde(default)]
-    pub pg: Vec<PrincipalGenesis>,
+    #[serde(default, rename = "pg")]
+    pub pg_variants: Vec<PrincipalGenesis>,
     /// The hash of the manifest blob that records this commit: where its
     /// grouping, signers and first-seen time are read from when needed.
     /// Set once the manifest is stored; `None` inside the manifest itself,
@@ -226,7 +227,7 @@ impl IndexableCommit {
     #[must_use]
     pub fn for_tests(sequence: u64, id_label: &str, pr_label: &str) -> Self {
         Self {
-            principal_id: PrincipalGenesis::from_digest(
+            pg: PrincipalGenesis::from_digest(
                 cyphr::state::HashAlg::Sha256,
                 labelled_digest("principal").as_bytes().to_vec(),
             )
@@ -242,7 +243,7 @@ impl IndexableCommit {
             cozies: Vec::new(),
             timestamp: 0,
             keys: Vec::new(),
-            pg: Vec::new(),
+            pg_variants: Vec::new(),
             manifest: None,
         }
     }
@@ -272,7 +273,7 @@ impl IndexableCommit {
         if cr.is_none() && self.sequence > 0 {
             return Err(IndexerError::Consistency(format!(
                 "commit {} of {} has no commit root",
-                self.sequence, self.principal_id
+                self.sequence, self.pg
             )));
         }
         Ok(Primary {
@@ -302,7 +303,8 @@ pub struct PublicKeyInfo {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct TipState {
     /// Principal genesis identifier.
-    pub principal_id: PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
     /// Current Principal Root.
     pub pr: TaggedDigest,
     /// Current State Root; `None` for a Dead principal with no data.
@@ -414,8 +416,8 @@ pub struct EntityRef {
     pub entity_type: EntityType,
     /// The commit sequence position this digest was produced at, when known.
     ///
-    /// Lets a content digest (e.g. a PR, per the spec author's #140 content-addressed
-    /// resync anchor) resolve to a chain position without a second lookup
+    /// Lets a content digest (e.g. a PR, the resync anchor of SPEC 13)
+    /// resolve to a chain position without a second lookup
     /// table -- `None` only for an `EntityRef` written by a backend before
     /// this field existed (`#[serde(default)]` so an already-durable
     /// `digests` record deserializes instead of failing to open).
@@ -425,7 +427,8 @@ pub struct EntityRef {
     /// only (`None` in a record written before this field existed): any
     /// authorisation decision must re-verify against replayed state.
     #[serde(default)]
-    pub principal_id: Option<PrincipalGenesis>,
+    #[serde(rename = "principal_id")]
+    pub pg: Option<PrincipalGenesis>,
     /// Whether this digest is a Principal Root variant (as opposed to a
     /// commit id, state, auth or commit root, or a coz digest). Lets a
     /// caller tell a PR claim from any other digest without loading
@@ -453,7 +456,8 @@ pub enum EntityType {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct PrincipalSummary {
     /// Principal genesis identifier.
-    pub principal_id: PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
     /// Current Principal Root.
     pub pr: TaggedDigest,
     /// Total number of commits.

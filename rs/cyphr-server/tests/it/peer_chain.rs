@@ -21,8 +21,8 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 use crate::common::{
-    build_genesis_push_body, build_second_commit_push_body, get_json, golden_principal_id,
-    keyed_appstate, post_json, write_signing_key,
+    build_genesis_push_body, build_second_commit_push_body, get_json, golden_pg, keyed_appstate,
+    post_json, write_signing_key,
 };
 
 /// The carrier over the in-process router, counting `/patch` fetches.
@@ -124,7 +124,7 @@ async fn attestor_state() -> (
         .expect("bootstrap the server principal");
     state.establish(Arc::new(sp)).expect("keyed");
     let pool = test_fixtures::Pool::load_default();
-    let pr = golden_principal_id(&pool).await;
+    let pr = golden_pg(&pool).await;
     (Arc::new(state), identity, dir, pr)
 }
 

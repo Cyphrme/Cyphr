@@ -451,7 +451,7 @@ async fn create_on(state: &mut Principal, signer: &Kp, new: &Kp, now: i64) -> Wi
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create",
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, alg, signer.prv(), &signer.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(alg, signer.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, alg).expect("czd");
     let mut scope = state.begin_commit();
     scope
@@ -749,7 +749,7 @@ fn action_blob(signer: &Kp, n: usize, m: u8, now: i64) -> Vec<u8> {
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/comment/create",
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, alg, signer.prv(), &signer.pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(alg, signer.prv(), &bytes).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig),
     }))
@@ -764,7 +764,7 @@ fn revoke_evidence() -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(alg, k.prv(), &bytes).expect("sign");
     serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),

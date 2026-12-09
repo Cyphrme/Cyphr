@@ -56,7 +56,7 @@ fn ingest(text: &str) -> Result<Vec<(Vec<u8>, StoredCoz)>, String> {
 fn an_object_form_coz_is_accepted_and_keeps_the_received_pay_bytes() {
     let kp = keypair();
     let pay = unsorted_pay(&kp);
-    let sig = coz::sign_json(pay.as_bytes(), "ES256", &kp.prv_bytes, &kp.pub_bytes)
+    let sig = test_fixtures::sign_unchecked("ES256", &kp.prv_bytes, pay.as_bytes())
         .expect("sign")
         .0;
     let sig = Base64UrlUnpadded::encode_string(&sig);
@@ -154,7 +154,7 @@ async fn decode_encode_decode_is_the_identity_on_coz_bytes_and_commit_id() {
 fn the_base64_string_form_of_a_coz_is_refused() {
     let kp = keypair();
     let pay = unsorted_pay(&kp);
-    let sig = coz::sign_json(pay.as_bytes(), "ES256", &kp.prv_bytes, &kp.pub_bytes)
+    let sig = test_fixtures::sign_unchecked("ES256", &kp.prv_bytes, pay.as_bytes())
         .expect("sign")
         .0;
     let coz_json = format!(
@@ -178,7 +178,7 @@ fn the_base64_string_form_of_a_coz_is_refused() {
 fn a_stated_czd_must_match_the_recomputed_one() {
     let kp = keypair();
     let pay = unsorted_pay(&kp);
-    let sig = coz::sign_json(pay.as_bytes(), "ES256", &kp.prv_bytes, &kp.pub_bytes)
+    let sig = test_fixtures::sign_unchecked("ES256", &kp.prv_bytes, pay.as_bytes())
         .expect("sign")
         .0;
     let sig_b64 = Base64UrlUnpadded::encode_string(&sig);

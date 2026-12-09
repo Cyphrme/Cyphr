@@ -61,7 +61,7 @@ pub async fn verify_all(config: &ServerConfig) -> Result<VerifyReport, OpsError>
         .into_iter()
         .filter(|q| !matches!(q.reason, QuarantineReason::Fork(_)))
         .map(|q| Failure {
-            principal: q.principal_id,
+            principal: q.pg,
             why: format!("manifest {:?} left out: {:?}", q.manifest, q.reason),
         })
         .collect();

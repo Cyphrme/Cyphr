@@ -1,29 +1,17 @@
 //! # Cyphr Storage
 //!
-//! Storage backends for the Cyphr identity protocol.
-//!
-//! This crate provides a storage API for persisting Cyphr principals, cozies, and actions
-//! using a modern asynchronous storage engine design.
+//! Storage backends for the Cyphr identity protocol: a storage API for
+//! persisting principals, cozies and actions over an asynchronous engine
+//! ([`engine::StorageEngine`]), with a blob store (`cyphr-blob-fjall`) and
+//! indexers (`cyphr-index-fjall`; [`index::memory::MemoryIndexer`] for tests).
 //!
 //! ## Design Principles
 //!
-//! - **Storage is dumb**: The storage layer only handles bytes. All semantic operations
-//!   (verification, state computation) are handled by `cyphr`.
-//! - **Immutable history**: Entries are append-only; past entries are never modified.
-//! - **Order from the commit manifest**: Intra-commit order is retained at ingest, not recovered
+//! - **Storage is dumb**: bytes only; verification and state computation belong to `cyphr`.
+//! - **Immutable history**: entries are append-only and never modified.
+//! - **Order from the commit manifest**: intra-commit order is retained at ingest, not recovered
 //!   from storage order.
-//! - **Bit-perfect preservation**: Original JSON bytes are stored to ensure correct `czd`
-//!   computation.
-//!
-//! ## Included Backends
-//!
-//! - [`engine::StorageEngine`]: The unified storage engine that coordinates persistent blobs and
-//!   indexers.
-//! - `cyphr_blob_fjall::FjallBlobStore` (in the `cyphr-blob-fjall` crate): A persistent blob store
-//!   backed by the Fjall LSM-tree storage engine.
-//! - `cyphr_index_fjall::FjallIndexer` (in the `cyphr-index-fjall` crate): A persistent KV indexer
-//!   backed by the Fjall LSM-tree storage engine.
-//! - [`index::memory::MemoryIndexer`]: An in-memory indexer for testing.
+//! - **Bit-perfect preservation**: original JSON bytes are stored so `czd` computes correctly.
 
 #![forbid(unsafe_code)]
 

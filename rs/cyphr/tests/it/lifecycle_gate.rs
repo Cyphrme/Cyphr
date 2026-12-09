@@ -33,8 +33,7 @@ async fn lifecycle(p: &mut Principal, golden: &Kp, suffix: &str, now: i64) {
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
     let prv = golden.prv();
-    let pubk = &golden.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &golden.alg, prv, pubk).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&golden.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope

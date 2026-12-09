@@ -28,7 +28,7 @@ fn with_pay_alg(bundle: &WireBundle, signer: &Kp, alg: &str) -> WireBundle {
     let mut coz: serde_json::Value = serde_json::from_slice(last).expect("coz json");
     coz["pay"]["alg"] = serde_json::Value::String(alg.to_owned());
     let pay = serde_json::to_vec(&coz["pay"]).expect("pay");
-    let (sig, _cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
+    let (sig, _cad) = test_fixtures::sign_unchecked(&signer.alg, signer.prv(), &pay).expect("sign");
     coz["sig"] = serde_json::Value::String(Base64UrlUnpadded::encode_string(&sig));
     *last = serde_json::to_vec(&coz).expect("coz bytes");
     forged

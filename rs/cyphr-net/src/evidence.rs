@@ -1,28 +1,20 @@
 //! Offline verification of evidence: proof, checkable by anyone from
 //! signatures and the chain alone, that a principal forked.
 //!
-//! Nothing here asks to be believed. A served item names claims; this
-//! module replays or re-verifies every one of them from keys the caller's
-//! own replayed chain holds, so a serving peer can neither fabricate
-//! evidence nor erase it (`arch-evidence-is-portable`).
+//! Nothing here asks to be believed: a served item names claims, and this
+//! module replays or re-verifies every one from keys the caller's own
+//! replayed chain holds, so a serving peer can neither fabricate evidence nor
+//! erase it (`arch-evidence-is-portable`).
 //!
-//! # Items
-//!
-//! Each item is self-describing, with a `kind` and the principal's `pg`.
-//! The one kind is `principal-fork`: `{pg, height, pre, a, b}` where `a`
-//! and `b` are commit bundles (SPEC 4.6.2), two distinct commits that both
-//! verify against the principal's state at `pre`, the Principal Root after
-//! commit `height - 1` (`null` at height 0). Checked by
-//! [`verify_principal_fork`], which replays the commits from that state; no
-//! server signature takes part, so it convicts no server
-//! (`arch-principal-fork-evidence`).
-//!
-//! # Replay copy
-//!
-//! [`replay_chain`] replays commits onto a principal the way `peer.rs`
-//! and `cyphr-storage` do; the core has no public replay entry point, so
-//! this is a third copy of that rule. HA1 replaces all three with one core
-//! function.
+//! An item carries a `kind` and the principal's `pg`. The one kind is
+//! `principal-fork`: `{pg, height, pre, a, b}`, where `a` and `b` are commit
+//! bundles (SPEC 4.6.2), two distinct commits that both verify against the
+//! principal's state at `pre`, the Principal Root after commit `height - 1`
+//! (`null` at height 0). [`verify_principal_fork`] replays them from that
+//! state; no server signature takes part, so it convicts no server
+//! (`arch-principal-fork-evidence`). [`replay_chain`] replays through the
+//! core's one replay entry point ([`cyphr::replay::replay_held`], by way of
+//! `peer::replay_entry`), as [`PeerChain`](crate::PeerChain) does.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
@@ -469,7 +461,7 @@ pub(crate) async fn verify_item_reusing(
     // its PG derives it through its genesis commit, which must open with
     // `base`'s genesis key (a foreign genesis is refused here, not as a
     // replay failure) and establish that PG.
-    let named_by_key = base.pr_id().is_ok_and(|g| g == *pg);
+    let named_by_key = base.implicit_pg().is_ok_and(|g| g == *pg);
     let genesis_commit = match prefix.first() {
         Some(first) => Some(
             first

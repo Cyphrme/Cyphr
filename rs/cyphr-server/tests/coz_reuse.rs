@@ -59,8 +59,7 @@ fn golden_tx(pool: &test_fixtures::Pool, typ: &str, target: &str, with_key: bool
     }))
     .expect("pay");
     let prv = g.prv();
-    let pubb = &g.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&g.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     let key = with_key.then(|| t.key().with_first_seen(T));
     Tx { pay, sig, czd, key }
@@ -101,8 +100,8 @@ async fn commit_blobs(p: &mut Principal, pool: &test_fixtures::Pool, tx: &Tx) ->
         .collect()
 }
 
-fn body(principal_id: &cyphr::PrincipalGenesis, blobs: &[Vec<u8>]) -> String {
-    common::push_blobs(principal_id, blobs)
+fn body(pg: &cyphr::PrincipalGenesis, blobs: &[Vec<u8>]) -> String {
+    common::push_blobs(pg, blobs)
 }
 
 /// The fixture chain: commit 0 `golden`'s genesis, commit 1 `create key_a`
@@ -124,7 +123,7 @@ async fn build_chain(pool: &test_fixtures::Pool) -> Chain {
     let mut p = Principal::implicit(genesis_key)
         .await
         .expect("implicit genesis");
-    let id = p.pr_id().expect("PG");
+    let id = p.implicit_pg().expect("PG");
     let genesis_blobs = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");

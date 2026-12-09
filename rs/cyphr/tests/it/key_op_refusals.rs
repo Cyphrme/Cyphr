@@ -19,7 +19,7 @@ type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
 fn sign(k: &Kp, mut pay: serde_json::Value) -> Signed {
     pay.as_object_mut().expect("pay object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&v, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (v, sig, czd)
 }

@@ -52,48 +52,26 @@ impl Cutoffs {
     }
 }
 
-/// Key death at admission (SPEC 6.4), the one check every path that hands
-/// the engine a bundle passes (`/push`, gossip, witness sync, a verifier's
-/// store): the refusal for `bundle` if a coz in it is signed by a revoked
-/// key and the coz is dated at or after the key's cutoff, this node's
-/// receipt time of its revoke (its [`Cutoff`]; the spec author on #203:
-/// "A revoked stops the key at the time the revoke was received", "honor it
-/// from the witness's own receipt time"). A key revoked inside a commit has
-/// the same cutoff, the commit's receipt, on every branch
-/// ([`self_revoked_keys`]). Introducing a key is not refused here: the
-/// introduction is the introducer's act, not the key's (SPEC 6.4 rejects
-/// "further use of the revoked key"). A key a commit of the chain revoked
-/// is never re-introduced, which is the core's rule (it remembers every
-/// in-chain revoke, even after `key/delete`); a naked revoke is in no
-/// commit's causal past, so a rule that depends on it would split holders
-/// of the same messages and stays with this gate's cutoff.
-/// A coz the revoked key itself signs, dated within the window between two
-/// holders' receipt times of its revoke, is still admitted by one and
-/// refused by the other, and nothing re-joins them (no retrospection, SPEC
-/// 14.12).
+/// Key death at admission (SPEC 6.4), the one check every path that hands the
+/// engine a bundle passes (`/push`, gossip, witness sync, a verifier's
+/// store): the refusal for `bundle` if a coz in it is signed by a revoked key
+/// and dated at or after the key's cutoff, this node's receipt time of its
+/// revoke ([`Cutoff`]). A key revoked inside a commit has the commit's
+/// receipt as cutoff on every branch ([`self_revoked_keys`]).
 ///
-/// Not retroactive: history a key signed before the cutoff stands, so a
-/// node that learned the revoke first still syncs it. A transaction coz
-/// whose `typ` is `key/revoke` is never refused, whichever key it names
-/// (SPEC 6.4: "sign a standard revoke, a subsequent `key/delete` ... and
-/// commit"); a data action is always judged by its signer.
+/// Not retroactive: history signed before the cutoff stands, and a revoke
+/// judges nothing already held (SPEC 14.12). Introducing a key is not refused
+/// (SPEC 6.4 rejects "further use"), nor is a `key/revoke` coz. Re-introducing
+/// a key an in-chain commit revoked is the core's rule: a naked revoke is in
+/// no commit's causal past, so a rule depending on it would split holders of
+/// the same messages. Holders with different receipt times can disagree about
+/// a coz dated between them. A holder of a compromised key can back-date
+/// below the cutoff; witness timestamps answer that, and the owner recovers
+/// by mutating forward (SPEC 14.12) or by a resync PoP
+/// ([`StorageEngine::submit_resync`], SPEC 15.8 item 2).
 ///
-/// The revokes are read here, against what arrives, and held in no
-/// principal's state: a revoke judges nothing already held (SPEC 14.12), so
-/// no verified state changes when one is recorded.
-///
-/// The key's holder chooses `now`, so a holder of a compromised key can
-/// date a commit below the cutoff. That is not prevented here: the spec
-/// author on #203, "Back dating should be obvious to a durable network of
-/// witnesses", answers it with witness timestamps, and the owner recovers
-/// by mutating the principal forward (SPEC 14.12). Where that leaves both
-/// branches extended, the fork is in Error (rule E) and the exit is a
-/// resync PoP asserting the owner's tip ([`StorageEngine::submit_resync`],
-/// SPEC 15.8 item 2).
-///
-/// Refusal-only: it reads each coz's declared signer, `typ` and `now`
-/// before any signature is checked, so a forgery can at worst refuse the
-/// bundle it travels in. It must never admit or authorize on these fields.
+/// Refusal-only: it reads each coz's declared signer, `typ` and `now` before
+/// any signature is checked, so a forgery can at worst refuse its own bundle.
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
     /// Key death at admission: `Err` with the refusal described above when
     /// a coz of `bundle` is signed by a key whose [`Cutoff`] stops it. The
@@ -179,35 +157,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
     /// Record a self-signed naked revoke (SPEC 6.4): the one way a key's
-    /// death is written, whoever hands it over (`/revoke`, a verifier's
-    /// pull, gossip, witness sync). `envelope` is the `{pay, sig, keys}`
-    /// envelope the revoke arrived in; it is verified here, since a
-    /// rebuild re-verifies it. A Coz-valid revoke is always accepted,
-    /// pushed or relayed, whatever its `now` or `rvk` (the spec author on
-    /// #203: "Coz valid revokes are always accepted").
+    /// death is written, whoever hands it over. `envelope` is the
+    /// `{pay, sig, keys}` the revoke arrived in, verified here since a rebuild
+    /// re-verifies it. A Coz-valid revoke is always accepted, whatever its
+    /// `now` or `rvk`.
     ///
-    /// The key's cutoff is `cutoff`, this node's own receipt time, never
-    /// the revoke's own `now` or `rvk` (#203: "honor it from the witness's
-    /// own receipt time"; SPEC 14.12). A revoke is an admission gate and
-    /// nothing else: a message the key signs that arrives after it is
-    /// refused iff its own `now` is at or after the cutoff
-    /// ([`StorageEngine::refuse_dead`], transactions and data actions
-    /// alike). A held message is never judged again, live or on rebuild
-    /// (SPEC 14.12: "Principals must explicitly mutate their state
-    /// forward"), so recording a revoke changes no answer about what is
-    /// held. A relayed revoke gets this node's receipt time, never the
-    /// relayer's.
-    ///
-    /// The earliest cutoff of a key stands, the rule the index's death
-    /// table and a rebuild apply, so the table is the same in whatever
-    /// order the revokes arrive: a cutoff no earlier than the one held
-    /// stores nothing, which also means re-signing cannot grow the store.
-    /// Key death is global by thumbprint, so the record names no
-    /// principal.
-    ///
-    /// A key no stored principal holds is refused once the death table
-    /// holds the ceiling ([`Self::with_max_dead_keys`]) many keys; the
-    /// revoke of a held key is recorded whatever the ceiling (SPEC 6.4).
+    /// The cutoff is `cutoff`, this node's own receipt time, never the
+    /// revoke's `now` or `rvk` and never a relayer's (SPEC 14.12). A revoke is
+    /// an admission gate only ([`StorageEngine::refuse_dead`]): a held message
+    /// is never judged again. The earliest cutoff of a key stands, so the death
+    /// table is the same in any arrival order. A key no stored principal holds
+    /// is refused once the table holds [`Self::with_max_dead_keys`] keys; the
+    /// revoke of a held key is recorded regardless (SPEC 6.4).
     ///
     /// # Errors
     ///

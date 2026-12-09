@@ -36,9 +36,8 @@ fn fold_signed_key_create(
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/create pay");
 
     let prv_bytes = signer.prv();
-    let pub_bytes = &signer.pubb;
-    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, prv_bytes, pub_bytes)
-        .expect("sign_json should support pool algorithm");
+    let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, prv_bytes, &pay_vec)
+        .expect("signing should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
         .expect("czd_for_alg should support pool algorithm");
     (pay_vec, sig, czd)
@@ -137,9 +136,8 @@ fn fold_signed_key_replace(
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/replace pay");
 
     let prv_bytes = signer.prv();
-    let pub_bytes = &signer.pubb;
-    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, prv_bytes, pub_bytes)
-        .expect("sign_json should support pool algorithm");
+    let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, prv_bytes, &pay_vec)
+        .expect("signing should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
         .expect("czd_for_alg should support pool algorithm");
     (pay_vec, sig, czd)
@@ -375,9 +373,8 @@ async fn finalize_failure_leaves_principal_unmutated() {
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize principal/delete pay");
 
     let prv_bytes = genesis.prv();
-    let pub_bytes = &genesis.pubb;
-    let (sig, cad) = coz::sign_json(&pay_vec, &genesis.alg, prv_bytes, pub_bytes)
-        .expect("sign_json should support pool algorithm");
+    let (sig, cad) = test_fixtures::sign_unchecked(&genesis.alg, prv_bytes, &pay_vec)
+        .expect("signing should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &genesis.alg)
         .expect("czd_for_alg should support pool algorithm");
 

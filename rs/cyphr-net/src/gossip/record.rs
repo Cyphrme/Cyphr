@@ -119,12 +119,12 @@ pub struct RecordTip {
 }
 
 impl Record {
-    /// An empty record of the principal `principal_id` (its PG), anchored
+    /// An empty record of the principal `pg` (its PG), anchored
     /// at `anchor`. The first pull fills it.
     #[must_use]
-    pub fn new(principal_id: &PrincipalGenesis, anchor: Anchor) -> Self {
+    pub fn new(pg: &PrincipalGenesis, anchor: Anchor) -> Self {
         Self {
-            id: principal_id.clone(),
+            id: pg.clone(),
             anchor,
             clock: system_clock,
             follow_budget: cyphr::DEFAULT_BUDGET,
@@ -144,14 +144,14 @@ impl Record {
     /// The [`PeerFailure`] of the first entry that does not replay from the
     /// anchor.
     pub async fn from_entries(
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         anchor: Anchor,
         clock: Clock,
         entries: &[PatchEntry],
         actions: &[ActionBundle],
     ) -> Result<Self, PeerFailure> {
         Self::from_entries_with(
-            principal_id,
+            pg,
             anchor,
             clock,
             entries,
@@ -169,7 +169,7 @@ impl Record {
     ///
     /// As [`from_entries`](Self::from_entries).
     pub async fn from_entries_with<T: TipSource>(
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         anchor: Anchor,
         clock: Clock,
         entries: &[PatchEntry],
@@ -177,7 +177,7 @@ impl Record {
         budget: usize,
         tips: &mut T,
     ) -> Result<Self, PeerFailure> {
-        let mut record = Self::new(principal_id, anchor)
+        let mut record = Self::new(pg, anchor)
             .with_clock(clock)
             .with_follow_budget(budget);
         if !entries.is_empty() {
@@ -186,7 +186,7 @@ impl Record {
         Ok(record)
     }
 
-    /// A record of `principal_id` that starts from `principal`, a state
+    /// A record of `pg` that starts from `principal`, a state
     /// already verified (the engine's kept state, or a client's own), so
     /// a pull verifies only what is past its tip: O(new), where
     /// [`from_entries`](Self::from_entries) replays the chain. The anchor
@@ -200,17 +200,15 @@ impl Record {
     /// # Errors
     ///
     /// [`PeerFailure::PrincipalMismatch`] if `principal` is not the
-    /// principal `principal_id` names, or holds no commit.
+    /// principal `pg` names, or holds no commit.
     pub fn resume(
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         mut principal: Principal<MemoryStorage>,
         clock: Clock,
         source: Arc<dyn ChainSource>,
     ) -> Result<Self, PeerFailure> {
-        let mut record = Self::new(principal_id, Anchor::GenesisCommit(String::new()));
-        let mismatch = || PeerFailure::PrincipalMismatch {
-            id: principal_id.clone(),
-        };
+        let mut record = Self::new(pg, Anchor::GenesisCommit(String::new()));
+        let mismatch = || PeerFailure::PrincipalMismatch { id: pg.clone() };
         let genesis = principal
             .commit_at(0)
             .and_then(commit_id_of)
@@ -274,7 +272,7 @@ impl Record {
 
     /// The principal this record is of, as given to [`Record::new`].
     #[must_use]
-    pub fn principal_id(&self) -> &PrincipalGenesis {
+    pub fn pg(&self) -> &PrincipalGenesis {
         &self.id
     }
 
@@ -416,29 +414,26 @@ impl Record {
     }
 
     /// Judge the resync proofs in `pops` (SPEC 15.8 item 2) against the
-    /// record's chain and the commits `known`: the chain's window and the
-    /// kept branches, as [`cyphr::fork::assessment`] reads them.
-    ///
-    /// Each proof is judged once by [`cyphr::fork::judge_pop`], and the
-    /// record supplies only the key its signer held at the root: read off
-    /// the chain's key history, or replayed on one of `lines` (a rival
-    /// branch and its extensions, each verified on the chain below
-    /// `height`). A proof that speaks is returned by `(root, signer)`; one
-    /// that cannot speak, or is refuted, or names nothing held, is dropped.
-    /// A proof naming a commit of `known` this record cannot read keys
-    /// from (its line is not at hand) is *unplaced*: it may be the proof
-    /// that makes the fork Error for good, which the servers read, so the
-    /// caller fails closed on it. A record resumed from verified state
+    /// record's chain and the commits `known` (the chain's window and the
+    /// kept branches, as [`cyphr::fork::assessment`] reads them). Each proof is
+    /// judged once by [`cyphr::fork::judge_pop`] with the key its signer held
+    /// at the root, read off the chain's key history or replayed on one of
+    /// `lines` (a rival branch and its extensions, each verified on the chain
+    /// below `height`). A proof that speaks is returned by `(root, signer)`;
+    /// one that cannot speak, is refuted, or names nothing held is dropped.
+    /// A proof naming a commit of `known` whose line is not at hand is
+    /// *unplaced*: it may be the proof that makes the fork Error for good, so
+    /// the caller fails closed on it. A record resumed from verified state
     /// holds no entries to replay and judges nothing.
     ///
-    /// A proof first received after a revoke of its signer is noted (in the
-    /// record, or in `store`) is refused whatever its date; one accepted
-    /// before stands. Acceptance is kept in `store`.
+    /// A proof first received after a revoke of its signer is noted is refused
+    /// whatever its date; one accepted before stands, and acceptance is kept
+    /// in `store`.
     ///
     /// # Errors
     ///
-    /// [`PinError`] when the store cannot be read or written: a fault is
-    /// not an empty answer.
+    /// [`PinError`] when the store cannot be read or written: a fault is not
+    /// an empty answer.
     pub async fn asserted(
         &self,
         pops: &[Box<serde_json::value::RawValue>],
@@ -670,7 +665,7 @@ impl Record {
             .await
             .map_err(|source| PeerFailure::Replay { commit: 0, source })?;
         principal.set_clock(self.clock);
-        let named_by_key = principal.pr_id().is_ok_and(|pr| pr == self.id);
+        let named_by_key = principal.implicit_pg().is_ok_and(|pr| pr == self.id);
         let mut held = Held {
             principal,
             base: 0,

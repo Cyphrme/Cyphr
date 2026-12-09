@@ -360,3 +360,48 @@ No index can shortcut this.
 | Fjall (LSM-tree)  | `cyphr-index-fjall`  | Implemented (production) | No dedicated spec doc yet; see crate source |
 | SQLite (B-tree)   | `cyphr-index-sqlite` | Retired (2026-07-08)     | Replaced by Fjall in the KV-index migration |
 | In-memory HashMap | `cyphr-storage`      | Testing                  | `MemoryIndexer`                             |
+
+### Fjall table layout
+
+`cyphr-index-fjall` keeps one fjall keyspace ("partition") per logical index and
+a `meta` partition recording the deriver's own claim of which partitions it has
+produced. Every table is a derived cache of the blob store, cleared and refilled
+by a rebuild, and a store recorded at an older schema version is discarded on
+open and rebuilt (a newer one is refused).
+
+| Partition         | Key                                                               | Value                      | Access                               |
+| :---------------- | :---------------------------------------------------------------- | :------------------------- | :----------------------------------- |
+| `tips`            | the PG's bytes                                                    | `TipState`                 | point lookup                         |
+| `principals`      | the PG's bytes                                                    | `PrincipalSummary`         | point lookup; `principals_after`     |
+| `commits`         | `commit_key`: PG length (`u32` BE), PG bytes, sequence (`u64` BE) | `CommitRow`                | range scan by sequence               |
+| `digests`         | tagged-digest or blob-hash string                                 | every holder, `EntityRef`  | point lookup; also `is_blob_indexed` |
+| `public_keys`     | length-prefixed thumbprint, then the introducing PG               | empty                      | range scan by thumbprint             |
+| `aliases`         | Principal Root variant (tagged digest)                            | the PG it names            | point lookup                         |
+| `index_branches`  | principal prefix, sequence, commit id                             | `BranchRow`                | range scan by principal              |
+| `index_deaths`    | thumbprint (base64url)                                            | earliest cutoff and record | point lookup                         |
+| `index_resyncs`   | principal prefix, asserted Principal Root, signer                 | `ResyncRow`                | range scan by principal              |
+| `index_actions`   | principal prefix, action manifest hash                            | empty                      | range scan by principal              |
+| `index_forks`     | principal prefix, fork record hash                                | empty                      | range scan by principal              |
+| `index_pins`      | a verifier's URL                                                  | `PinRow`                   | point lookup                         |
+| `index_positions` | principal prefix                                                  | `PositionRow`              | point lookup                         |
+
+- **One shared digest partition.** Blob hashes and czds share `digests`,
+  mirroring `MemoryIndexer`'s single `digest_index` map: no `Indexer` method
+  exposes per-coz metadata directly, so a separate per-coz table would serve
+  nothing.
+- **Why `commits` length-prefixes the PG.** `tips` and `principals` are only
+  read by exact key, where distinct byte strings never collide. `commits` is
+  range-scanned, and a plain `pg ++ sequence` encoding is not range-safe: the
+  range for principal `alice` would also contain every key of `alice2`, whose
+  extra byte falls between the range's `0x00` and `0xFF` bounds, an injectivity
+  gap that lets two principals share an accessible keyspace. A length prefix
+  first makes the ranges of ids of different lengths disjoint, and ids of one
+  length differ at their first differing byte.
+- **Aliases.** `aliases` derives from the `pg` variants of the PG-establishing
+  commit, so a principal is addressable by its PG in every hash variant (SPEC
+  §3.7.1, §12.1) and never by a historical PR. An alias another principal
+  holds is never re-pointed (the commit is refused), and a stored principal id
+  outranks an alias on read.
+- **Caches of blob records.** The fork, action, pin and position tables cache
+  the branch, revoke, resync, action, pin and position records in the blob
+  store (I1).

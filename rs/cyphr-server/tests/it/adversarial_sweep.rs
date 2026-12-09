@@ -16,10 +16,9 @@ fn signed_at(statement: &mut serde_json::Value, key_file: &std::path::Path, now:
         serde_json::from_slice(&std::fs::read(key_file).expect("key file")).expect("key json");
     let alg = key["alg"].as_str().expect("alg").to_owned();
     let prv = Base64UrlUnpadded::decode_vec(key["prv_key"].as_str().expect("prv")).expect("prv");
-    let pubb = Base64UrlUnpadded::decode_vec(key["pub_key"].as_str().expect("pub")).expect("pub");
     statement["pay"]["now"] = now.into();
     let pay = serde_json::to_vec(&statement["pay"]).expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &alg, &prv, &pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&alg, &prv, &pay).expect("sign");
     statement["sig"] = Base64UrlUnpadded::encode_string(&sig).into();
 }
 

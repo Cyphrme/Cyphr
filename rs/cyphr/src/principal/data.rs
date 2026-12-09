@@ -208,37 +208,26 @@ impl PrincipalState {
     }
 
     /// Whether the action of `tmb` dated `now` counts: the key that
-    /// authorizes it, or why none does. This is the one judgment of a data
-    /// action, for admission and for every read of DT alike: the signer's key
-    /// active at `now` in the principal's key history (SPEC 6.2, 6.5), the
-    /// principal not frozen (SPEC 14.9) or deleted (SPEC 11.4) at `now`, and
-    /// the key not cut off by a naked revoke (SPEC 6.4). A commit dated
-    /// before `now` can change the answer, in either direction, so it is
-    /// never stored.
-    ///
-    /// Likewise a new submission is refused outright while the principal is
-    /// frozen or deleted, by its state now; held history is judged at its
-    /// own `now` against the frozen spans and the delete.
-    ///
-    /// A naked revoke gates admission only: it cuts off what is submitted
-    /// after it was noted and re-judges nothing already held (SPEC 14.12;
-    /// the spec author on #203, "Retrospection isn't supported"). So what DT
-    /// shows ([`Arrival::Held`]) is a function of the commits and the held
-    /// actions alone.
-    ///
-    /// Pending the spec author's ruling on the same-second tie (forge #213),
-    /// an action dated exactly at a removal is judged after it.
-    ///
-    /// A key of an embedded principal is judged the same way, by that
-    /// principal's key history at `now` (SPEC 10.3). A principal with no
-    /// genesis commit has no history to authorize from.
+    /// authorizes it, or why none does. The one judgment of a data action, for
+    /// admission and every read of DT: the signer's key active at `now` in the
+    /// key history (SPEC 6.2, 6.5), the principal not frozen (SPEC 14.9) or
+    /// deleted (SPEC 11.4) at `now`, and the key not cut off by a naked revoke
+    /// (SPEC 6.4). A commit dated before `now` can change the answer either
+    /// way, so it is never stored. A new submission is refused while the
+    /// principal is frozen or deleted now; held history is judged at its own
+    /// `now`. A naked revoke gates admission only and re-judges nothing held
+    /// (SPEC 14.12), so what DT shows ([`Arrival::Held`]) is a function of the
+    /// commits and the held actions alone. The same-second tie is unsettled:
+    /// an action dated exactly at a removal is judged after it. A key of an
+    /// embedded principal is judged by that principal's key history at `now`
+    /// (SPEC 10.3).
     ///
     /// # Errors
     ///
     /// `GenesisIncomplete` before the genesis commit; `AlreadyDeleted` or
     /// `Frozen` when the principal was not taking actions at `now`;
     /// `KeyRevoked` for a key revoked at or before `now`; `EmbeddedErrored`
-    /// for a key of an embedded principal in Error; `UnknownKey` otherwise.
+    /// for an embedded principal's key in Error; `UnknownKey` otherwise.
     pub(super) fn judge(
         &self,
         tmb: &coz::Thumbprint,
@@ -447,9 +436,9 @@ impl PrincipalState {
         // SPEC §7.6: replaying an applied data action is ignored. Decided
         // before the signer is resolved, since a commit dated the same
         // second may have retired that signer (the key timeline judges a
-        // signature dated at a removal as after it; forge #213), and from
-        // the action's own bytes, never
-        // the caller's `czd`: a match means these are the held bytes.
+        // signature dated at a removal as after it), and from the action's
+        // own bytes, never the caller's `czd`: a match means these are the
+        // held bytes.
         if let Some(own) = pay_value["alg"]
             .as_str()
             .and_then(|alg| crate::parsed_coz::compute_czd(pay_json, sig, alg))
@@ -516,7 +505,7 @@ impl<S: eml::Storage> Principal<S> {
     /// 6.4), cutting the key off at `cutoff`: from then on, the key
     /// authorizes no data action. The caller chooses the cutoff; a witness
     /// passes its own receipt time of the revoke, not the revoke's `now` or
-    /// `rvk` (the spec author on #203). It changes no root: a naked revoke
+    /// `rvk` (SPEC 14.12). It changes no root: a naked revoke
     /// does not mutate PR.
     pub fn note_naked_revoke(&mut self, tmb: &coz::Thumbprint, cutoff: i64) {
         // A naked revoke gates admission only; no held verdict reads it.

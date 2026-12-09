@@ -26,25 +26,13 @@ pub enum LifecycleState {
 /// Derive the base lifecycle state from the four independent SPEC §11.1
 /// conditions relevant below Level 5.
 ///
-/// `CanMutateAR` is not a parameter: SPEC §11.3 states it is
-/// non-monotonic in key count only at Level 5+, so below Level 5 it always
-/// equals `has_active_keys` — it is computed here rather than accepted as a
-/// possibly-inconsistent input, which also makes `CanMutateAR != HasActiveKeys`
-/// unreachable by construction rather than by convention.
-///
-/// Resolves SPEC §11.2's row overlaps by first-match precedence — Nuked,
-/// Deleted, Dead, Zombie, Frozen, Active — which is SPEC's
-/// own severity/containment ordering made explicit (SPEC §11.2: Nuked
-/// is "the most terminal state," a strict sub-case of both Deleted and Dead).
-///
-/// The same precedence also resolves the one cell SPEC's literal row
-/// predicates leave undefined: `is_deleted && is_frozen`. SPEC.md states
-/// these flags are mutually exclusive ("a principal cannot be frozen and
-/// deleted at the same time"), so no valid input reaches this branch through
-/// [`crate::principal::Principal::lifecycle_state`] — but a pure function
-/// must still be total over its raw boolean domain, so it is resolved the
-/// same way the SPEC already resolves every other overlap: Deleted (rank 2)
-/// wins over Frozen (rank 5).
+/// `CanMutateAR` is not a parameter: SPEC §11.3 makes it non-monotonic in key
+/// count only at Level 5+, so below it equals `has_active_keys`; computing it
+/// here makes `CanMutateAR != HasActiveKeys` unreachable. SPEC §11.2's
+/// overlapping rows resolve by first match in its own severity order: Nuked,
+/// Deleted, Dead, Zombie, Frozen, Active. The same order covers
+/// `is_deleted && is_frozen`, which SPEC §11.4 makes mutually exclusive: the
+/// function stays total over its boolean domain, and Deleted wins.
 pub fn derive_lifecycle_state(
     is_deleted: bool,
     is_frozen: bool,

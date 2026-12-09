@@ -289,14 +289,20 @@ fn every_claim_is_bound_or_declared_unbound() {
     let page = read(PAGE);
     let script = read("scripts/docket-run");
     let markers = {
-        let dir = repo_root().join("rs/cyphr/tests");
-        let mut all = String::new();
-        for entry in fs::read_dir(&dir).expect("tests dir") {
-            let p = entry.expect("entry").path();
-            if p.extension().is_some_and(|x| x == "rs") {
-                all.push_str(&fs::read_to_string(&p).expect("read test file"));
+        // A test binary split into modules keeps them in a directory beside
+        // its root, so markers are collected from the whole tree.
+        fn collect(dir: &std::path::Path, all: &mut String) {
+            for entry in fs::read_dir(dir).expect("tests dir") {
+                let p = entry.expect("entry").path();
+                if p.is_dir() {
+                    collect(&p, all);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    all.push_str(&fs::read_to_string(&p).expect("read test file"));
+                }
             }
         }
+        let mut all = String::new();
+        collect(&repo_root().join("rs/cyphr/tests"), &mut all);
         all
     };
 

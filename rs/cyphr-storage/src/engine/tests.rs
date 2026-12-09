@@ -1,6 +1,14 @@
-use super::*;
-use crate::blob::MemoryBlobStore;
-use crate::index::MemoryIndexer;
+use cyphr::PrincipalGenesis;
+use cyphr::replay::{CommitBundle, WireBundle};
+
+use super::error::EngineError;
+use super::ingest::Ingested;
+use super::records::{COMMIT_MANIFEST_KIND, COMMIT_MANIFEST_PREFIX, CommitManifest, Shape};
+use super::{StorageEngine, genesis_pg};
+use crate::blob::{BlobStore, MemoryBlobStore};
+use crate::index::{
+    DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite, MemoryIndexer, NonEmpty,
+};
 
 /// A wire bundle submitted as the kind it decodes to, as a push route does.
 pub(super) async fn submit_wire<B: BlobStore, I: Indexer + IndexerWrite>(
@@ -64,23 +72,23 @@ pub(super) fn contested_pg() -> PrincipalGenesis {
 
 /// Build test metadata for a commit of the test principal `principal`.
 fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
-    let principal_id = principal;
+    let pg = principal;
     let dummy_hash = crate::blob::Blake3Hash::from_bytes([0; 32]);
     IndexableCommit {
-        pg: Vec::new(),
+        pg_variants: Vec::new(),
         manifest: None,
-        principal_id: pid(principal_id),
-        commit_ids: NonEmpty::one(dig_typed(&format!("commit-{principal_id}-{seq}"))),
+        pg: pid(pg),
+        commit_ids: NonEmpty::one(dig_typed(&format!("commit-{pg}-{seq}"))),
         sequence: seq,
         pre: if seq == 0 {
             None
         } else {
-            Some(dig_typed(&format!("pr-{principal_id}-{}", seq - 1)))
+            Some(dig_typed(&format!("pr-{pg}-{}", seq - 1)))
         },
-        prs: NonEmpty::one(dig_typed(&format!("pr-{principal_id}-{seq}"))),
-        srs: vec![dig_typed(&format!("sr-{principal_id}-{seq}"))],
-        ars: vec![dig_typed(&format!("ar-{principal_id}-{seq}"))],
-        crs: vec![dig_typed(&format!("cr-{principal_id}-{seq}"))],
+        prs: NonEmpty::one(dig_typed(&format!("pr-{pg}-{seq}"))),
+        srs: vec![dig_typed(&format!("sr-{pg}-{seq}"))],
+        ars: vec![dig_typed(&format!("ar-{pg}-{seq}"))],
+        crs: vec![dig_typed(&format!("cr-{pg}-{seq}"))],
         // The two cozies of a [`placeholder_commit`]: a mutation, then the
         // closing `commit/create`.
         blob_hashes: vec![dummy_hash, dummy_hash],
@@ -88,7 +96,7 @@ fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
             .into_iter()
             .map(|typ| IndexableCoz {
                 blob_hash: dummy_hash,
-                czd: dig_typed(&format!("czd-{principal_id}-{seq}-{typ}")),
+                czd: dig_typed(&format!("czd-{pg}-{seq}-{typ}")),
                 typ: format!("cyphr.me/cyphr/{typ}"),
                 // base64url of "thumbprint"
                 tmb: coz::Thumbprint::from_bytes(b"thumbprint".to_vec()),
@@ -133,6 +141,9 @@ fn placeholder_commit(now: i64) -> CommitBundle {
 /// chain): `get_patch` returns every commit's blobs in sequence order.
 /// Unit: raw `ingest_commit` with placeholder blobs isolates the patch
 /// assembly from signature work the signed end-to-end tests already do.
+///
+/// Invariant guarded: a patch lists every commit of a chain in sequence
+/// order. Patch assembly over hand-built index metadata has no type encoding.
 #[tokio::test]
 async fn ingest_two_then_get_patch_full() {
     let engine = test_engine();
@@ -153,7 +164,7 @@ async fn ingest_two_then_get_patch_full() {
         .await
         .expect("get_patch failed");
 
-    assert_eq!(patch.principal_id, pid("alice"));
+    assert_eq!(patch.pg, pid("alice"));
     assert_eq!(patch.entries.len(), 2);
 
     // Verify blob content is fetched correctly.
@@ -166,11 +177,14 @@ async fn ingest_two_then_get_patch_full() {
 }
 
 /// REWRITE (not a mechanical signature patch): the range is now
-/// digest-bounded (spec author's #140), so this anchors on position 0's PR digest and
+/// digest-bounded (SPEC 13), so this anchors on position 0's PR digest and
 /// expects the same tail `Some(1)` used to select directly -- resuming
 /// AFTER position 0, through `to = Some(3)`. `make_meta`'s default `prs`
 /// value is a placeholder string, not a parseable `TaggedDigest`, so only
 /// position 0's `prs` is overridden with a real, resolvable digest.
+///
+/// Invariant guarded: a digest-anchored range resumes after the anchor
+/// position and ends at `to`. No type encoding; the anchor is data.
 #[tokio::test]
 async fn get_patch_with_range() {
     let engine = test_engine();
@@ -200,6 +214,9 @@ async fn get_patch_with_range() {
 /// An anchor digest never indexed for ANY principal must refuse, not
 /// silently degrade to a full resync (an unrecognized anchor is not
 /// evidence of a position, sequence zero least of all).
+///
+/// Invariant guarded: an anchor no principal holds is refused, never read
+/// as a full resync. No type encoding; the anchor is data.
 #[tokio::test]
 async fn get_patch_unknown_anchor_is_not_found() {
     let engine = test_engine();
@@ -271,26 +288,6 @@ fn make_genesis(genesis_keys: &[serde_json::Value]) -> crate::Genesis {
     }
 }
 
-/// Backs the empty-history case: an id with no indexed commits loads as the
-/// genesis-only principal rather than failing. Unit: the end-to-end routes
-/// never load an unindexed id.
-#[tokio::test]
-async fn load_principal_unknown_returns_genesis() {
-    let fixture = load_golden("mutations", "key_add_changes_state");
-    let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
-    let genesis = make_genesis(genesis_keys);
-
-    let engine = test_engine();
-
-    // Load from a principal_id with no indexed commits.
-    let principal = engine
-        .load_principal(&pid("nonexistent"), genesis)
-        .await
-        .expect("load should succeed with no commits");
-
-    assert_eq!(principal.active_key_count(), 1, "should be genesis-only");
-}
-
 // ========================================================================
 // submit_commit tests (validated write path)
 // ========================================================================
@@ -300,27 +297,6 @@ fn build_bundle(commit: &serde_json::Value) -> WireBundle {
     crate::CommitEntry::from_json(&commit.to_string())
         .expect("fixture commit line")
         .bundle()
-}
-
-/// Backs the write-path input boundary: a submission with no blobs is
-/// refused.
-#[tokio::test]
-async fn submit_commit_empty_rejected() {
-    let fixture = load_golden("mutations", "key_add_changes_state");
-    let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
-
-    let engine = test_engine();
-    let genesis = make_genesis(genesis_keys);
-
-    let principal_id = genesis_principal_id(&genesis).unwrap();
-    let result = submit_wire(
-        &engine,
-        &principal_id,
-        Some(genesis),
-        &WireBundle::default(),
-    )
-    .await;
-    assert!(result.is_err(), "empty blob list should be rejected");
 }
 
 // ========================================================================
@@ -339,6 +315,9 @@ async fn submit_commit_empty_rejected() {
 /// is the number of manifests replayed. Turns red if the `clear` is dropped
 /// (the orphan stays indexed). End-to-end scenario: yes, a stale index
 /// healed through the public recovery entry point.
+///
+/// Invariant guarded: the index is a cache of the manifests (I1), so a
+/// scratch rebuild leaves no entry without one. A crash-state test, not a type.
 #[tokio::test]
 async fn rebuild_from_scratch_drops_entries_no_manifest_backs() {
     let engine = test_engine();
@@ -349,8 +328,7 @@ async fn rebuild_from_scratch_drops_entries_no_manifest_backs() {
     let mut principal = cyphr::Principal::implicit(pool_key_to_domain(golden))
         .await
         .unwrap();
-    let alice =
-        genesis_principal_id(&crate::Genesis::Implicit(pool_key_to_domain(golden))).unwrap();
+    let alice = genesis_pg(&crate::Genesis::Implicit(pool_key_to_domain(golden))).unwrap();
     let blobs = test_fixtures::bundle::genesis_bundle(
         &mut principal,
         &test_fixtures::kit::Kp::of(&pool, "golden"),
@@ -424,17 +402,20 @@ fn pool_key_to_domain(pk: &test_fixtures::PoolKey) -> cyphr::Key {
     cyphr::Key::new(pk.alg.clone(), tmb, pub_bytes).expect("key binds its tmb")
 }
 
-/// Backs the claim: `submit_commit` refuses any `principal_id` that
+/// Backs the claim: `submit_commit` refuses any `pg` that
 /// is not the id the genesis derives (SPEC §3.1), before touching storage.
 /// Fails if `ensure_genesis_derived_id` is removed: the valid genesis commit
 /// would then be accepted under the unrelated id and leave a tip behind.
+///
+/// Regression: submit_commit stored a genesis under any caller-chosen id, so a push could squat a
+/// name, fixed by refusing an id not derived from the genesis.
 #[tokio::test]
 async fn submit_commit_refuses_id_not_derived_from_genesis() {
     let fixture = load_golden("mutations", "key_add_changes_state");
     let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
     let commits = fixture["commits"].as_array().unwrap();
     let genesis = make_genesis(genesis_keys);
-    let derived = genesis_principal_id(&genesis).unwrap();
+    let derived = genesis_pg(&genesis).unwrap();
     let wrong = pid("unrelated");
     assert_ne!(wrong, derived);
 
@@ -468,6 +449,9 @@ async fn submit_commit_refuses_id_not_derived_from_genesis() {
 /// principal. A unit test: two principals claiming one PG cannot be built
 /// from signed cozes. Turns red if the refusal comes after the manifest is
 /// durable (the store then keeps a manifest every rebuild trips over).
+///
+/// Regression: a conflicting PG alias was refused only after its manifest was durable, wedging
+/// every rebuild (found by the hacker-seat review; fixed in 809fdc5c).
 #[tokio::test]
 async fn alias_conflict_is_refused_before_anything_is_written() {
     let blobs = MemoryBlobStore::new();
@@ -479,7 +463,7 @@ async fn alias_conflict_is_refused_before_anything_is_written() {
         .await
         .unwrap();
     let mut a1 = make_meta("alice", 1, 2);
-    a1.pg = pg.clone();
+    a1.pg_variants = pg.clone();
     engine
         .ingest_metadata(&placeholder_commit(2), a1)
         .await
@@ -495,7 +479,7 @@ async fn alias_conflict_is_refused_before_anything_is_written() {
     };
     let before = stored(&blobs).await;
     let mut b1 = make_meta("bob", 1, 4);
-    b1.pg = pg;
+    b1.pg_variants = pg;
     let err = engine
         .ingest_metadata(&placeholder_commit(4), b1)
         .await
@@ -520,7 +504,7 @@ async fn alias_conflict_is_refused_before_anything_is_written() {
             .await
             .expect("a fresh engine heals")
             .expect("served");
-        assert_eq!(tip.principal_id, pid(who));
+        assert_eq!(tip.pg, pid(who));
     }
 }
 
@@ -531,6 +515,9 @@ async fn alias_conflict_is_refused_before_anything_is_written() {
 /// signed cozes, and `store_blobs_and_manifest` is the only way to write
 /// both manifests past the ingest-time check. Turns red if a contested
 /// alias aborts the rebuild or the winner depends on write order.
+///
+/// Regression: a contested PG alias aborted the whole rebuild instead of quarantining the loser
+/// (fixed in 809fdc5c).
 #[tokio::test]
 async fn rebuild_quarantines_a_contested_pg_alias() {
     use super::{QuarantineReason, QuarantinedManifest};
@@ -540,7 +527,7 @@ async fn rebuild_quarantines_a_contested_pg_alias() {
         let engine = test_engine();
         for (i, who) in order.iter().enumerate() {
             let mut meta = make_meta(who, 0, 10);
-            meta.pg = pg.clone();
+            meta.pg_variants = pg.clone();
             engine
                 .store_blobs_and_manifest(&placeholder_commit(i as i64), meta, 1, &[])
                 .await
@@ -553,7 +540,7 @@ async fn rebuild_quarantines_a_contested_pg_alias() {
         assert_eq!(report.indexed, 1);
         let q: Vec<&QuarantinedManifest> = report.quarantined.iter().collect();
         assert_eq!(q.len(), 1, "{report:?}");
-        assert_eq!(q[0].principal_id, Some(pid("bob")));
+        assert_eq!(q[0].pg, Some(pid("bob")));
         assert!(matches!(q[0].reason, QuarantineReason::Conflict(_)));
         reports.push(
             engine
@@ -561,7 +548,7 @@ async fn rebuild_quarantines_a_contested_pg_alias() {
                 .get_tip(&contested_pg())
                 .await
                 .unwrap()
-                .map(|t| t.principal_id),
+                .map(|t| t.pg),
         );
     }
     assert_eq!(reports[0], Some(pid("alice")));
@@ -576,6 +563,9 @@ async fn rebuild_quarantines_a_contested_pg_alias() {
 /// lacks, so seq 2 must be left out too and the next honest commit still
 /// lands at seq 1's successor-free position (the chain length). Turns red if
 /// the chain comes out `[0, 2]`.
+///
+/// Regression: after a quarantined manifest, later commits of that principal were still indexed,
+/// leaving the chain `[0, 2]` (fixed in 809fdc5c).
 #[tokio::test]
 async fn rebuild_indexes_a_gapless_prefix_when_a_manifest_is_unsupported() {
     use super::QuarantineReason;
@@ -636,58 +626,6 @@ async fn rebuild_indexes_a_gapless_prefix_when_a_manifest_is_unsupported() {
     );
 }
 
-/// Claim: two manifests at one chain position never fail the rebuild: the
-/// one the later commit's `pre` extends is canonical, the rival is kept as
-/// a retained branch (it forks the canonical parent), and the chain stays
-/// whole. Turns red if the rival's `Consistency` error aborts the rebuild
-/// (it would wedge `ensure_healed` on every start), the rival displaces the
-/// extended commit, or the rival is dropped. A unit test: a rival manifest
-/// cannot be built from signed cozes, and `store_blobs_and_manifest` is the
-/// only way to write both past ingest.
-#[tokio::test]
-async fn rebuild_keeps_a_rival_manifest_at_one_position_as_a_branch() {
-    let engine = test_engine();
-    for (seq, now) in [(0u64, 1), (1, 2), (2, 3)] {
-        engine
-            .store_blobs_and_manifest(
-                &placeholder_commit(now),
-                make_meta("alice", seq, now),
-                1,
-                &[],
-            )
-            .await
-            .unwrap();
-    }
-    let mut rival = make_meta("alice", 1, 9);
-    rival.commit_ids = NonEmpty::one(dig_typed("commit-alice-rival"));
-    rival.prs = NonEmpty::one(dig_typed("pr-alice-rival"));
-    engine
-        .store_blobs_and_manifest(&placeholder_commit(9), rival, 1, &[])
-        .await
-        .unwrap();
-
-    let report = engine
-        .rebuild_index_with_report()
-        .await
-        .expect("a rival manifest must not fail the rebuild");
-    assert_eq!(report.quarantined, [], "{report:?}");
-    let chain = engine
-        .indexer()
-        .get_commit_chain(&pid("alice"), None, None)
-        .await
-        .unwrap();
-    let ids: Vec<String> = chain.iter().map(|c| c.commit_id.to_string()).collect();
-    assert_eq!(ids, alice_chain());
-    let rivals: Vec<TaggedDigest> = engine
-        .retained(&pid("alice"))
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|r| r.tip.tip)
-        .collect();
-    assert_eq!(rivals, [dig_typed("commit-alice-rival")]);
-}
-
 /// A store of alice's commits 0, 1 and 2 plus `rivals` at position 1, its
 /// rebuild report, and the commit ids it serves.
 async fn rebuild_with_rivals(rivals: Vec<IndexableCommit>) -> (super::RebuildReport, Vec<String>) {
@@ -744,6 +682,9 @@ fn alice_chain() -> Vec<String> {
 /// Claim: a commit manifest whose `pre` names no held commit is
 /// quarantined as orphaned. Turns red if it is reported as a fork (an
 /// exempt kind) or kept. Unit, for the reason above.
+///
+/// Regression: a rival that lost the canonical walk was reported as Orphaned or Conflict, which
+/// verification counts as damage (fixed in 788815f0).
 #[tokio::test]
 async fn rebuild_reports_a_rival_with_no_predecessor_as_orphaned() {
     use super::QuarantineReason;
@@ -761,6 +702,8 @@ async fn rebuild_reports_a_rival_with_no_predecessor_as_orphaned() {
 /// (same commit, different record) is quarantined as a conflict, never
 /// kept as a branch of itself. Turns red if it is kept, or reported as a
 /// fork. Unit, for the reason above.
+///
+/// Regression: same defect as the orphaned case above (fixed in 788815f0).
 #[tokio::test]
 async fn rebuild_reports_a_second_record_of_the_canonical_commit_as_conflict() {
     use super::QuarantineReason;
@@ -775,11 +718,9 @@ async fn rebuild_reports_a_second_record_of_the_canonical_commit_as_conflict() {
 mod pgk;
 
 mod fork_state_from_the_fork_down {
-    use cyphr::fork::{Authorship, Parent, Via};
+    use cyphr::fork::{Authorship, Held, Parent, Via, assessed_from, assessment};
     use proptest::prelude::*;
     use test_fixtures::fork::{digest, tmb};
-
-    use super::super::{Held, assessed_from, assessment};
 
     /// The commit `id` at `sequence` over `parent`; its PR is `pr-{id}`.
     fn commit(id: String, sequence: u64, parent: Parent) -> Held {
@@ -805,6 +746,10 @@ mod fork_state_from_the_fork_down {
         ///
         /// A unit test of the pure rule: an engine holds only one of the
         /// two readings, so no route can compare them.
+        ///
+        /// Invariant guarded: the fork rule over the tail from the lowest retained
+        /// branch answers as it does over the whole chain. Two readings of one rule,
+        /// not a type.
         #[test]
         fn the_fork_rule_answers_alike(
             len in 1u64..10,

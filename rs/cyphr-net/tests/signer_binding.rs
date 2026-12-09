@@ -37,7 +37,7 @@ fn bind_statement(signer: &Kp, named: &Kp) -> BindStatement {
     )
     .expect("pay");
     let (sig, _) =
-        coz::sign_json(&pay, signer.alg.as_str(), signer.prv(), &signer.pubb).expect("sign");
+        test_fixtures::sign_unchecked(signer.alg.as_str(), signer.prv(), &pay).expect("sign");
     let bytes = assemble_statement(&pay, &sig, None).expect("assemble");
     BindStatement::parse(&bytes).expect("a well-formed statement")
 }

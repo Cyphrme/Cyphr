@@ -53,7 +53,7 @@ fn build_bundle(commit: &serde_json::Value) -> cyphr::replay::WireBundle {
 
 async fn submit_all_commits(
     engine: &StorageEngine<FjallBlobStore, FjallIndexer, FjallStorage>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     genesis_key: &cyphr::Key,
     commits: &[serde_json::Value],
 ) {
@@ -61,7 +61,7 @@ async fn submit_all_commits(
     for commit in commits {
         let bundle = build_bundle(commit);
         engine
-            .push_wire(principal_id, Some(genesis.clone()), &bundle)
+            .push_wire(pg, Some(genesis.clone()), &bundle)
             .await
             .expect("submit_commit failed");
     }
@@ -81,13 +81,13 @@ struct EmlSnapshot {
 
 async fn snapshot(
     engine: &StorageEngine<FjallBlobStore, FjallIndexer, FjallStorage>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     genesis: Genesis,
 ) -> EmlSnapshot {
     let principal = engine
-        .load_principal(principal_id, genesis)
+        .load_principal(pg, genesis)
         .await
-        .unwrap_or_else(|e| panic!("load_principal({principal_id}) failed: {e}"));
+        .unwrap_or_else(|e| panic!("load_principal({pg}) failed: {e}"));
 
     let trees = principal.commit_trees();
     let mut roots = Vec::new();
@@ -99,13 +99,13 @@ async fn snapshot(
         if trees.has_algorithm(alg_id) {
             let root = trees
                 .root(alg_id)
-                .unwrap_or_else(|e| panic!("root({alg_id}) for {principal_id} failed: {e}"));
+                .unwrap_or_else(|e| panic!("root({alg_id}) for {pg} failed: {e}"));
             roots.push((alg_id, root));
         }
     }
     assert!(
         !roots.is_empty(),
-        "principal {principal_id} must have at least one registered EML algorithm"
+        "principal {pg} must have at least one registered EML algorithm"
     );
 
     EmlSnapshot {
@@ -117,16 +117,16 @@ async fn snapshot(
     }
 }
 
-/// Destroy `principal_id`'s durable EML log -- a real, observable deletion
+/// Destroy `pg`'s durable EML log -- a real, observable deletion
 /// of every key of its scope, not a fresh store that never had the data.
-fn delete_principal_eml_log(db: &fjall::Database, principal_id: &PrincipalGenesis) {
+fn delete_principal_eml_log(db: &fjall::Database, pg: &PrincipalGenesis) {
     let logs = cyphr_blob_fjall::EmlLogs::new(db.clone()).expect("logs");
-    let generation = LogFactory::<FjallStorage>::generation(&logs, principal_id)
-        .unwrap_or_else(|e| panic!("generation of {principal_id}: {e}"));
-    LogFactory::<FjallStorage>::open(&logs, principal_id, generation)
+    let generation = LogFactory::<FjallStorage>::generation(&logs, pg)
+        .unwrap_or_else(|e| panic!("generation of {pg}: {e}"));
+    LogFactory::<FjallStorage>::open(&logs, pg, generation)
         .map_err(|e| e.to_string())
         .and_then(|log| log.drop_scope().map_err(|e| e.to_string()))
-        .unwrap_or_else(|e| panic!("dropping the log of {principal_id} failed: {e}"));
+        .unwrap_or_else(|e| panic!("dropping the log of {pg} failed: {e}"));
 }
 
 /// The record-reconstruction property this node exists to check: destroy a
@@ -158,13 +158,11 @@ async fn replay_reconstructs_eml_after_keyspace_deletion() {
     assert!(commits_b.len() >= 2, "fixture b needs multiple commits");
 
     // Each principal is keyed by the id its own (distinct) genesis derives.
-    let principal_id_a =
-        cyphr_storage::engine::genesis_principal_id(&Genesis::Implicit(genesis_key_a.clone()))
-            .expect("genesis-derived id a");
-    let principal_id_b =
-        cyphr_storage::engine::genesis_principal_id(&Genesis::Implicit(genesis_key_b.clone()))
-            .expect("genesis-derived id b");
-    let (principal_id_a, principal_id_b) = (&principal_id_a, &principal_id_b);
+    let pg_a = cyphr_storage::engine::genesis_pg(&Genesis::Implicit(genesis_key_a.clone()))
+        .expect("genesis-derived id a");
+    let pg_b = cyphr_storage::engine::genesis_pg(&Genesis::Implicit(genesis_key_b.clone()))
+        .expect("genesis-derived id b");
+    let (pg_a, pg_b) = (&pg_a, &pg_b);
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("db");
@@ -185,21 +183,11 @@ async fn replay_reconstructs_eml_after_keyspace_deletion() {
             cyphr_blob_fjall::EmlLogs::new(db.clone()).expect("logs"),
         );
 
-        submit_all_commits(&engine, principal_id_a, &genesis_key_a, &commits_a).await;
-        submit_all_commits(&engine, principal_id_b, &genesis_key_b, &commits_b).await;
+        submit_all_commits(&engine, pg_a, &genesis_key_a, &commits_a).await;
+        submit_all_commits(&engine, pg_b, &genesis_key_b, &commits_b).await;
 
-        let before_a = snapshot(
-            &engine,
-            principal_id_a,
-            Genesis::Implicit(genesis_key_a.clone()),
-        )
-        .await;
-        let before_b = snapshot(
-            &engine,
-            principal_id_b,
-            Genesis::Implicit(genesis_key_b.clone()),
-        )
-        .await;
+        let before_a = snapshot(&engine, pg_a, Genesis::Implicit(genesis_key_a.clone())).await;
+        let before_b = snapshot(&engine, pg_b, Genesis::Implicit(genesis_key_b.clone())).await;
 
         // The other half of the deletion check: the pre-deletion state must
         // genuinely differ from empty, or the deletion below would be
@@ -225,7 +213,7 @@ async fn replay_reconstructs_eml_after_keyspace_deletion() {
         .open()
         .expect("reopen db");
 
-    for pid in [principal_id_a, principal_id_b] {
+    for pid in [pg_a, pg_b] {
         delete_principal_eml_log(&db, pid);
 
         // Observable deletion: reopening scoped storage over the now-empty
@@ -253,18 +241,8 @@ async fn replay_reconstructs_eml_after_keyspace_deletion() {
         cyphr_blob_fjall::EmlLogs::new(db.clone()).expect("logs"),
     );
 
-    let after_a = snapshot(
-        &recovery_engine,
-        principal_id_a,
-        Genesis::Implicit(genesis_key_a),
-    )
-    .await;
-    let after_b = snapshot(
-        &recovery_engine,
-        principal_id_b,
-        Genesis::Implicit(genesis_key_b),
-    )
-    .await;
+    let after_a = snapshot(&recovery_engine, pg_a, Genesis::Implicit(genesis_key_a)).await;
+    let after_b = snapshot(&recovery_engine, pg_b, Genesis::Implicit(genesis_key_b)).await;
 
     for (label, before, after) in [("a", before_a, after_a), ("b", before_b, after_b)] {
         assert_eq!(

@@ -19,14 +19,14 @@ use crate::common::{attestor_server, build_genesis_push_body, get_json, post_jso
 /// principals, so the injected values must differ between them. Keyed on
 /// the id's digest.
 /// A well-formed digest no state derives, distinct per kind and principal.
-fn corrupt_root(kind: &str, principal_id: &cyphr::PrincipalGenesis) -> String {
+fn corrupt_root(kind: &str, pg: &cyphr::PrincipalGenesis) -> String {
     use std::hash::{Hash, Hasher};
 
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
     let mut bytes = Vec::with_capacity(32);
     for i in 0u8..4 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (i, kind, principal_id.to_string()).hash(&mut hasher);
+        (i, kind, pg.to_string()).hash(&mut hasher);
         bytes.extend(hasher.finish().to_be_bytes());
     }
     format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&bytes))
@@ -44,21 +44,18 @@ fn corrupt_cr(p: &cyphr::PrincipalGenesis) -> String {
     corrupt_root("CR", p)
 }
 
-/// Helper: Corrupt the indexer's tip state for `principal_id` by injecting a
+/// Helper: Corrupt the indexer's tip state for `pg` by injecting a
 /// fake IndexableCommit with sequence 99 and corrupted root strings.
-async fn corrupt_indexer_tip(
-    state: &Arc<cyphr_server::AppState>,
-    principal_id: &cyphr::PrincipalGenesis,
-) {
+async fn corrupt_indexer_tip(state: &Arc<cyphr_server::AppState>, pg: &cyphr::PrincipalGenesis) {
     // The index is keyed on the canonical (algorithm-labelled) spelling of a
     // principal id, which is how both principals here are named (their PG
     // is a SHA-256 PR).
-    let bare = principal_id;
+    let bare = pg;
     let dummy_hash = Blake3Hash::from_bytes([1u8; 32]);
     let corrupt_commit = IndexableCommit {
-        pg: Vec::new(),
+        pg_variants: Vec::new(),
         manifest: None,
-        principal_id: principal_id.clone(),
+        pg: pg.clone(),
         commit_ids: NonEmpty::one(corrupt_root("COMMIT_ID", bare).parse().expect("digest")),
         sequence: 99,
         pre: None,
@@ -86,12 +83,12 @@ async fn roots_derive_from_blobs() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state.clone());
     let pool = test_fixtures::Pool::load_default();
-    let principal_id = crate::common::golden_principal_id(&pool).await;
-    let principal_id = &principal_id;
+    let pg = crate::common::golden_pg(&pool).await;
+    let pg = &pg;
     let now = 1_700_000_000;
 
     // 1. Establish valid principal via genesis push.
-    let push_body = build_genesis_push_body(&pool, principal_id, now).await;
+    let push_body = build_genesis_push_body(&pool, pg, now).await;
     let (status, push_res) = post_json(app.clone(), "/push", push_body).await;
     assert_eq!(
         status,
@@ -99,47 +96,47 @@ async fn roots_derive_from_blobs() {
         "genesis push failed: {push_res:?}"
     );
 
-    // 2. Corrupt indexer's tip record for principal_id.
-    corrupt_indexer_tip(&state, principal_id).await;
+    // 2. Corrupt indexer's tip record for pg.
+    corrupt_indexer_tip(&state, pg).await;
 
     // Verify indexer get_tip indeed returns corrupted tip state.
     let index_tip = state
         .engine
         .indexer()
-        .get_tip(principal_id)
+        .get_tip(pg)
         .await
         .unwrap()
         .expect("tip exists");
     let spelled = |d: Option<cyphr::state::TaggedDigest>| d.map(|d| d.to_string());
-    assert_eq!(index_tip.pr.to_string(), corrupt_pr(principal_id));
-    assert_eq!(spelled(index_tip.sr), Some(corrupt_sr(principal_id)));
-    assert_eq!(spelled(index_tip.ar), Some(corrupt_ar(principal_id)));
-    assert_eq!(spelled(index_tip.cr), Some(corrupt_cr(principal_id)));
+    assert_eq!(index_tip.pr.to_string(), corrupt_pr(pg));
+    assert_eq!(spelled(index_tip.sr), Some(corrupt_sr(pg)));
+    assert_eq!(spelled(index_tip.ar), Some(corrupt_ar(pg)));
+    assert_eq!(spelled(index_tip.cr), Some(corrupt_cr(pg)));
 
     // 3. GET /tip MUST NOT return a receipt signed over corrupted index values (all 4 root fields).
-    let (tip_status, tip_body) = get_json(app.clone(), &format!("/tip?pg={principal_id}")).await;
+    let (tip_status, tip_body) = get_json(app.clone(), &format!("/tip?pg={pg}")).await;
 
     if tip_status == StatusCode::OK {
         // If it succeeded, its signed roots MUST NOT match any of the corrupted index roots!
         let coz_roots = &tip_body["statement"]["coz"]["pay"]["roots"];
         assert_ne!(
             coz_roots["pr"],
-            corrupt_pr(principal_id),
+            corrupt_pr(pg),
             "attestation MUST NOT sign corrupted index pr: {tip_body:?}"
         );
         assert_ne!(
             coz_roots["sr"],
-            corrupt_sr(principal_id),
+            corrupt_sr(pg),
             "attestation MUST NOT sign corrupted index sr: {tip_body:?}"
         );
         assert_ne!(
             coz_roots["ar"],
-            corrupt_ar(principal_id),
+            corrupt_ar(pg),
             "attestation MUST NOT sign corrupted index ar: {tip_body:?}"
         );
         assert_ne!(
             coz_roots["cr"],
-            corrupt_cr(principal_id),
+            corrupt_cr(pg),
             "attestation MUST NOT sign corrupted index cr: {tip_body:?}"
         );
     } else {
@@ -197,12 +194,12 @@ async fn stale_index_fails_attestation() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state.clone());
     let pool = test_fixtures::Pool::load_default();
-    let principal_id = crate::common::golden_principal_id(&pool).await;
-    let principal_id = &principal_id;
+    let pg = crate::common::golden_pg(&pool).await;
+    let pg = &pg;
     let now = 1_700_000_000;
 
     // 1. Initial valid push.
-    let push_body = build_genesis_push_body(&pool, principal_id, now).await;
+    let push_body = build_genesis_push_body(&pool, pg, now).await;
     let (status, push_res) = post_json(app.clone(), "/push", push_body).await;
     assert_eq!(
         status,
@@ -211,18 +208,18 @@ async fn stale_index_fails_attestation() {
     );
 
     // 2. Corrupt indexer.
-    corrupt_indexer_tip(&state, principal_id).await;
+    corrupt_indexer_tip(&state, pg).await;
 
     // 3. GET /tip with stale/corrupted index MUST FAIL attestation.
     // Signing cache content is forbidden — it MUST NOT return 200 OK with a signed statement over
     // corrupted cache data.
-    let (tip_status, tip_body) = get_json(app.clone(), &format!("/tip?pg={principal_id}")).await;
+    let (tip_status, tip_body) = get_json(app.clone(), &format!("/tip?pg={pg}")).await;
     let is_signed_corrupt_tip = tip_status == StatusCode::OK
         && tip_body["statement"]["kind"] == "signed"
-        && (tip_body["statement"]["coz"]["pay"]["roots"]["pr"] == corrupt_pr(principal_id)
-            || tip_body["statement"]["coz"]["pay"]["roots"]["sr"] == corrupt_sr(principal_id)
-            || tip_body["statement"]["coz"]["pay"]["roots"]["ar"] == corrupt_ar(principal_id)
-            || tip_body["statement"]["coz"]["pay"]["roots"]["cr"] == corrupt_cr(principal_id));
+        && (tip_body["statement"]["coz"]["pay"]["roots"]["pr"] == corrupt_pr(pg)
+            || tip_body["statement"]["coz"]["pay"]["roots"]["sr"] == corrupt_sr(pg)
+            || tip_body["statement"]["coz"]["pay"]["roots"]["ar"] == corrupt_ar(pg)
+            || tip_body["statement"]["coz"]["pay"]["roots"]["cr"] == corrupt_cr(pg));
     assert!(
         !is_signed_corrupt_tip,
         "GET /tip attestation MUST FAIL when index is corrupted, but got 200 OK signing corrupted \
@@ -270,12 +267,12 @@ async fn failure_is_typed_not_silent() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state.clone());
     let pool = test_fixtures::Pool::load_default();
-    let principal_id = crate::common::golden_principal_id(&pool).await;
-    let principal_id = &principal_id;
+    let pg = crate::common::golden_pg(&pool).await;
+    let pg = &pg;
     let now = 1_700_000_000;
 
     // 1. Initial valid push.
-    let push_body = build_genesis_push_body(&pool, principal_id, now).await;
+    let push_body = build_genesis_push_body(&pool, pg, now).await;
     let (status, push_res) = post_json(app.clone(), "/push", push_body).await;
     assert_eq!(
         status,
@@ -284,10 +281,10 @@ async fn failure_is_typed_not_silent() {
     );
 
     // 2. Corrupt indexer.
-    corrupt_indexer_tip(&state, principal_id).await;
+    corrupt_indexer_tip(&state, pg).await;
 
     // 3. GET /tip with corrupted index.
-    let (tip_status, tip_body) = get_json(app.clone(), &format!("/tip?pg={principal_id}")).await;
+    let (tip_status, tip_body) = get_json(app.clone(), &format!("/tip?pg={pg}")).await;
 
     // Must return an error HTTP status (not 200 OK).
     assert!(

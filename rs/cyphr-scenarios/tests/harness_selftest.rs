@@ -196,7 +196,7 @@ async fn harness_peer_view_reads_the_peer_itself() {
     assert_eq!(
         PeerTip::parse(&envelope),
         Some(PeerTip {
-            principal_id: "SHA-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            pg: "SHA-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
                 .parse()
                 .expect("labelled id"),
             tip: Tip("C2".into()),
@@ -221,7 +221,7 @@ async fn harness_peer_view_reads_the_peer_itself() {
     assert_eq!(
         PeerTip::parse(&error),
         Some(PeerTip {
-            principal_id: "SHA-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            pg: "SHA-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
                 .parse()
                 .expect("labelled id"),
             tip: Tip("C3".into()),
@@ -394,12 +394,11 @@ fn keyed() -> (String, String, String, Vec<u8>) {
     )
 }
 
-fn signed_coz(alg: &str, pub_b64: &str, prv: &[u8], pay: serde_json::Value) -> serde_json::Value {
+fn signed_coz(alg: &str, prv: &[u8], pay: serde_json::Value) -> serde_json::Value {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
-    let pub_bytes = Base64UrlUnpadded::decode_vec(pub_b64).expect("pub");
     let json = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&json, alg, prv, &pub_bytes).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(alg, prv, &json).expect("sign");
     serde_json::json!({"pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig)})
 }
 
@@ -414,7 +413,6 @@ fn harness_statement_verification_catches_forgery() {
     let (alg, pub_b64, tmb, prv) = keyed();
     let good = signed_coz(
         &alg,
-        &pub_b64,
         &prv,
         serde_json::json!({"alg": alg, "tmb": tmb, "now": 1}),
     );
@@ -481,7 +479,6 @@ async fn harness_evidence_items_are_verified_offline() {
     let view = |size: u64, id: &str, signer: (&str, &str, &[u8])| {
         signed_coz(
             &alg,
-            signer.1,
             signer.2,
             json!({"alg": alg, "tmb": signer.0, "typ": "cyphr-server/view", "tree_size": size,
                    "commit_id": id, "roots": {"pr": id}}),
@@ -540,7 +537,7 @@ async fn create_key(p: &mut cyphr::Principal, by: &Kp, new: &Kp, now: i64) {
         "tmb": by.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -716,7 +713,7 @@ async fn create_commit(p: &mut cyphr::Principal, by: &Kp, new: &Kp, now: i64) {
         "tmb": by.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create",
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope

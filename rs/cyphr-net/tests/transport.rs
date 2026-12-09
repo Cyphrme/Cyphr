@@ -65,7 +65,7 @@ fn statement(
     }))
     .expect("pay json");
     let (sig, _) =
-        coz::sign_json(&pay, signer.alg.as_str(), signer.prv(), &signer.pubb).expect("sign");
+        test_fixtures::sign_unchecked(signer.alg.as_str(), signer.prv(), &pay).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),

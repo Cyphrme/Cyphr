@@ -10,7 +10,7 @@
 //! data action: the push and the replay both stop it at the header parse.
 
 use cyphr_storage::blob::MemoryBlobStore;
-use cyphr_storage::engine::{EngineError, StorageEngine, genesis_principal_id};
+use cyphr_storage::engine::{EngineError, StorageEngine, genesis_pg};
 use cyphr_storage::index::MemoryIndexer;
 use cyphr_storage::{CommitEntry, Genesis, LoadError, load_principal_from_commits};
 use proptest::prelude::*;
@@ -68,7 +68,7 @@ proptest! {
             let coz = coz_without(&genesis, &missing);
 
             let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
-            let id = genesis_principal_id(&genesis).expect("id");
+            let id = genesis_pg(&genesis).expect("id");
             let pushed = engine
                 .push_wire(
                     &id,

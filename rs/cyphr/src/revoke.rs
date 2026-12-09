@@ -13,8 +13,7 @@
 //! an integer in `1..=2^53-1`, the payload within the Coz revoke size
 //! limit, a self-signature. `now` is not required, and nothing about the
 //! revoke's own time decides anything: the cutoff is the receiving node's
-//! own receipt time (spec author on #203: "Coz valid revokes are always
-//! accepted", "honor it from the witness's own receipt time"). Every
+//! own receipt time, never the revoke's `now` or `rvk` (SPEC 14.12). Every
 //! consumer -- the client's verifier, the server's `POST /revoke`,
 //! gossip ingest and the storage engine's record -- calls this rule, so no
 //! path can accept what another refuses.

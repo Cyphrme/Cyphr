@@ -15,10 +15,15 @@ use std::collections::HashMap;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::multihash::MultihashDigest;
 use cyphr::resync::VerifiedResync;
+use cyphr::state::TaggedDigest;
 use cyphr::{PrincipalGenesis, PrincipalRoot};
 
-use super::*;
-use crate::index::{PinRow, PositionRow};
+use super::StorageEngine;
+use super::error::EngineError;
+use super::locks::LockKey;
+use super::records::{PinRecord, PositionRecord, RecordKind, encode_as};
+use crate::blob::{Blake3Hash, BlobStore};
+use crate::index::{DeriveToken, Indexer, IndexerWrite, PinRow, PositionRow, ResyncRow};
 
 /// How far a verifier verified a principal's chain, as the engine holds it:
 /// the principal, the commits verified, the Principal Root after the last,
@@ -389,7 +394,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> Result<(), EngineError> {
         self.writable()?;
         self.ensure_healed().await?;
-        let pg = self.canonical_principal_id(pg).await?;
+        let pg = self.canonical_pg(pg).await?;
         let lock = self.named_lock(LockKey::Resync(pg.to_string(), proof.id().to_string()));
         let _one_record = lock.lock().await;
         if self.is_asserted(&pg, proof.id(), proof.tmb()).await? {

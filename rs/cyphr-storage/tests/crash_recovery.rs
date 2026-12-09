@@ -61,27 +61,27 @@ fn tag(seed: &str) -> cyphr::state::TaggedDigest {
 
 /// Build a durable-shaped commit for a given principal/sequence/timestamp,
 /// mirroring `engine::tests::make_meta`'s fixture shape.
-fn make_commit(principal_id: &PrincipalGenesis, seq: u64, timestamp: i64) -> IndexableCommit {
+fn make_commit(pg: &PrincipalGenesis, seq: u64, timestamp: i64) -> IndexableCommit {
     let dummy_hash = Blake3Hash::from_bytes([0; 32]);
     IndexableCommit {
-        pg: Vec::new(),
+        pg_variants: Vec::new(),
         manifest: None,
-        principal_id: principal_id.clone(),
-        commit_ids: NonEmpty::one(tag(&format!("commit-{principal_id}-{seq}"))),
+        pg: pg.clone(),
+        commit_ids: NonEmpty::one(tag(&format!("commit-{pg}-{seq}"))),
         sequence: seq,
         pre: if seq == 0 {
             None
         } else {
-            Some(tag(&format!("pr-{principal_id}-{}", seq - 1)))
+            Some(tag(&format!("pr-{pg}-{}", seq - 1)))
         },
-        prs: NonEmpty::one(tag(&format!("pr-{principal_id}-{seq}"))),
-        srs: vec![tag(&format!("sr-{principal_id}-{seq}"))],
-        ars: vec![tag(&format!("ar-{principal_id}-{seq}"))],
-        crs: vec![tag(&format!("cr-{principal_id}-{seq}"))],
+        prs: NonEmpty::one(tag(&format!("pr-{pg}-{seq}"))),
+        srs: vec![tag(&format!("sr-{pg}-{seq}"))],
+        ars: vec![tag(&format!("ar-{pg}-{seq}"))],
+        crs: vec![tag(&format!("cr-{pg}-{seq}"))],
         blob_hashes: vec![dummy_hash],
         cozies: vec![IndexableCoz {
             blob_hash: dummy_hash,
-            czd: tag(&format!("czd-{principal_id}-{seq}")),
+            czd: tag(&format!("czd-{pg}-{seq}")),
             typ: "key/create".to_string(),
             tmb: coz::Thumbprint::from_bytes(b"thumbprint".to_vec()),
             alg: coz::Alg::Ed25519,
@@ -99,7 +99,7 @@ async fn write_orphan_manifest(blob_store: &MemoryBlobStore, commit: &IndexableC
     // The commit's blob must exist: rebuild refuses a manifest the store's
     // blobs do not support.
     let hash = blob_store
-        .put(format!("{}-{}", commit.principal_id, commit.sequence).as_bytes())
+        .put(format!("{}-{}", commit.pg, commit.sequence).as_bytes())
         .await
         .expect("blob put");
     let mut commit = commit.clone();
@@ -122,8 +122,8 @@ async fn write_orphan_manifest(blob_store: &MemoryBlobStore, commit: &IndexableC
 /// `rebuild_index_from_manifests()` call anywhere in this test.
 #[tokio::test]
 async fn crash_heals_at_plain_engine_open() {
-    let principal_id = pg(1);
-    let commit = make_commit(&principal_id, 0, 1000);
+    let pg = pg(1);
+    let commit = make_commit(&pg, 0, 1000);
 
     let blob_store = MemoryBlobStore::new();
     write_orphan_manifest(&blob_store, &commit).await;
@@ -132,14 +132,10 @@ async fn crash_heals_at_plain_engine_open() {
     // call. No recovery call is made anywhere in this test.
     let engine = StorageEngine::new(blob_store, MemoryIndexer::new());
 
-    let tip = engine
-        .get_tip(&principal_id)
-        .await
-        .expect("get_tip failed")
-        .expect(
-            "index must be healed automatically at open -- the orphan manifest's commit must be \
-             visible with no explicit recovery call",
-        );
+    let tip = engine.get_tip(&pg).await.expect("get_tip failed").expect(
+        "index must be healed automatically at open -- the orphan manifest's commit must be \
+         visible with no explicit recovery call",
+    );
     assert_eq!(tip.commit_count, 1);
     assert_eq!(tip.pr, *commit.prs.first());
 }
@@ -150,8 +146,8 @@ async fn crash_heals_at_plain_engine_open() {
 /// double-index or otherwise mutate the tip.
 #[tokio::test]
 async fn heal_is_idempotent_across_repeated_opens() {
-    let principal_id = pg(2);
-    let commit = make_commit(&principal_id, 0, 2000);
+    let pg = pg(2);
+    let commit = make_commit(&pg, 0, 2000);
 
     let blob_store = MemoryBlobStore::new();
     write_orphan_manifest(&blob_store, &commit).await;
@@ -161,14 +157,14 @@ async fn heal_is_idempotent_across_repeated_opens() {
     // restart would produce.
     let first_open = StorageEngine::new(blob_store.clone(), MemoryIndexer::new());
     let first_tip = first_open
-        .get_tip(&principal_id)
+        .get_tip(&pg)
         .await
         .unwrap()
         .expect("first open must heal");
 
     let second_open = StorageEngine::new(blob_store.clone(), MemoryIndexer::new());
     let second_tip = second_open
-        .get_tip(&principal_id)
+        .get_tip(&pg)
         .await
         .unwrap()
         .expect("second open must heal identically");
@@ -179,7 +175,7 @@ async fn heal_is_idempotent_across_repeated_opens() {
     // Repeated reads against the SAME already-healed instance must not
     // re-trigger indexing or otherwise change the tip.
     for _ in 0..3 {
-        let tip_again = first_open.get_tip(&principal_id).await.unwrap().unwrap();
+        let tip_again = first_open.get_tip(&pg).await.unwrap().unwrap();
         assert_eq!(
             tip_again.commit_count, 1,
             "repeated reads on an already-healed instance must not double-index"

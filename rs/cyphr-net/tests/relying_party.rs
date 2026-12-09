@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use common::*;
-use cyphr_net::login::{self, LoginRequest, SoftwareIssuer};
+use cyphr_net::login::{self, LoginRequest};
 use cyphr_net::{
     Anchor, BindingKind, ChannelBinding, ConnectError, Connector, Refusal, RelyingParty, Request,
     RpConfig, SessionBinding, UnmetCurrency,
@@ -31,10 +31,11 @@ fn config() -> RpConfig {
     let site = coz::Alg::Ed25519.generate_keypair();
     RpConfig {
         audience: AUDIENCE.to_owned(),
-        issuer: std::sync::Arc::new(SoftwareIssuer::new(
+        issuer: std::sync::Arc::new(cyphr::signer::SoftwareSigner::new(
             site.alg.name(),
             &site.prv_bytes,
             &site.pub_bytes,
+            &site.thumbprint,
         )),
         pull_age_bound: BOUND,
         refresh_interval: REFRESH,
@@ -1081,7 +1082,7 @@ async fn commit_key(
         "typ": format!("cyphr.me/cyphr/key/{typ}"),
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, by.alg.as_str(), by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(by.alg.as_str(), by.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, by.alg.as_str()).expect("czd");
     let mut scope = p.begin_commit();
     scope

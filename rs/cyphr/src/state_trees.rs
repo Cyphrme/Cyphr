@@ -1,52 +1,18 @@
 //! The state trees of a principal, as canonical-kt (`ckt`) trees.
 //!
 //! Five components: the Key, Auth, State, Data and Principal trees. Cyphr
-//! decides what they hold: which components exist and how they nest, each
-//! component's keys and their order, what a leaf and a cell are, and how a
-//! digest of one hash family becomes a leaf of another. The tree shape, its
-//! records and its roots are `ckt`'s.
+//! decides what they hold (which components exist, their keys and order, how
+//! a digest of one hash family becomes a leaf of another); the tree shape,
+//! records and roots are `ckt`'s. Two readers share that one definition: a
+//! state reads its roots from [`ckt::fold`] over the entries it holds
+//! ([`Content`]), and the tip also keeps the trees in the principal's own
+//! [`eml::Storage`] ([`StateTrees`]), written in the same `Storage::apply` as
+//! the commit log's append. The key tables, leaf payloads and sort rules
+//! (SPEC 3.7: sort lexicographically unless an order is defined) are in
+//! `docs/specs/state-tree.md`.
 //!
-//! Two readers of the same definition, and nothing between:
-//!
-//! - A state reads its roots from [`ckt::fold`] over the entries it holds ([`Content`]): a function
-//!   of a list, with no store, no tree and no copy of a record. Every state, the tip included, does
-//!   this.
-//! - The tip of a principal also keeps the trees in the principal's own [`eml::Storage`], one
-//!   namespace per component ([`StateTrees`]). A commit stages its changes on them and writes them
-//!   in the same `Storage::apply` as the commit log's append (`NaryMerkleLog::commit_with`), so the
-//!   two are one write. A read that must see the staged changes goes through [`Batch::overlay`], a
-//!   view of the store with the staged batch laid over it, so nothing is written to answer it.
-//!   Where the stored trees are not the state's, `Tree::rebuild` replaces them.
-//!
-//! # Keys (SPEC 3.7: sort lexicographically unless an order is defined)
-//!
-//! | Component | Key | Order |
-//! | :-- | :-- | :-- |
-//! | KT | the digest bytes, then `0x00` for a thumbprint or `0x01` for a KT nonce | by digest |
-//! | AT | `0x00` KR; `0x02` then the nonce | roles first, then nonces lexical |
-//! | ST | `0x00` AR; `0x01` DR | role order |
-//! | DT | `now` as 8 big-endian bytes with the sign bit flipped, then the czd | `now`, then czd |
-//! | PT | `0x00` SR; `0x01` CR; `0x02` then the nonce | roles first, then nonces lexical |
-//!
-//! `0x01` is AT's reserved Rule Root slot, never present. A component
-//! holds one entry per member and omits an empty child, so a lone entry is
-//! its root (SPEC 3.7 step 3) and a principal with no key has no KR. Up to
-//! 256 entries a component's root is the flat fold of its leaves in key
-//! order, which is what the positional trees gave; past 256 the shape is
-//! `ckt`'s, a split by the next key byte.
-//!
-//! # Leaves
-//!
-//! Every entry's payload carries one digest per hash family; the hasher
-//! each family's tree is given ([`MaltHasher`]) reads its own. A member's
-//! digest in its own family is itself, and in any other family is that
-//! family's hash of it (SPEC 14.2). A cell (KR in AT, SR in PT, ...) carries
-//! the child component's root in every family. All of `HASH_ALGS` is
-//! registered for a principal.
-//!
-//! The Data Tree holds the actions DT shows. ST's DR cell is the snapshot
-//! a `ds/create` signed, not DT's live root: SR moves only when a commit
-//! says so (SPEC 4.8.2).
+//! The Data Tree holds the actions DT shows; ST's DR cell is the snapshot a
+//! `ds/create` signed, not DT's live root (SPEC 4.8.2).
 
 use std::collections::BTreeMap;
 

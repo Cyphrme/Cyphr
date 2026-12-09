@@ -2,62 +2,23 @@
 //!
 //! Three refuse-only fences, keyed on transport facts (request rate, request
 //! size) and one storage fact (per-principal held count), composed only in
-//! [`crate::serve`] -- never in `build_router`, which stays the standing strip
-//! test and never sees a limiter. They only ever REFUSE service (`429` rate /
-//! `413` size / `402` quota); they never admit, validate, or mutate protocol
-//! state.
+//! [`crate::serve`], never in `build_router`. They only REFUSE service (`429`
+//! rate / `413` size / `402` quota) and never admit, validate or mutate
+//! protocol state; the held count crosses as a `u64` through [`CountProbe`].
 //!
-//! Orthogonality is compiler-checked: this module imports NO `cyphr::*` or
-//! `coz::*` protocol type. The one storage fact a fence needs -- a principal's
-//! held count -- crosses the boundary as a `u64` through the [`CountProbe`]
-//! closure defined in `serve()`, exactly as admission's residency probe does,
-//! so no engine type enters here.
+//! - **Rate** (`governor` token bucket): a per-peer-IP bucket and a per-operation bucket,
+//!   independent so a flood of one never drains another. There is no per-principal rate bucket:
+//!   keyed on the `principal_id` peeked from a raw, unverified `/push` body it would let an
+//!   attacker throttle a victim by naming it. The per-IP fence and the count quota (durable state)
+//!   bound the write path instead.
+//! - **Size**: a body past `max_body_bytes` is refused `413` before handler work, by
+//!   `Content-Length` and by the bytes actually buffered.
+//! - **Count quota**: a principal at or over `count_quota` is refused with `402`. The count is read
+//!   before the handler's increment, so concurrent pushes can overshoot by the in-flight burst.
 //!
-//! ## The fences
-//!
-//! - **Rate** (via the `governor` token-bucket engine): a per-peer-IP bucket and a per-operation
-//!   bucket (reads / push / login / revoke, each keyed on peer IP). Independent buckets: a flood of
-//!   one never drains another. There is deliberately no per-principal RATE bucket: keying a rate
-//!   fence on the `principal_id` peeked from a raw, unverified `/push` body would let an
-//!   unauthenticated attacker throttle a victim merely by naming its principal in a garbage flood.
-//!   The write path is bounded instead by the per-IP fence (keyed on the real, un-nameable TCP
-//!   peer) and the count quota below (which reads durable, uninflatable commit-count state).
-//! - **Size**: a body past `max_body_bytes` is refused `413` before handler work -- both on the
-//!   declared `Content-Length` and on the bytes actually buffered for the write path (so a chunked
-//!   over-cap push cannot slip the header check). Every OTHER route is capped the same way by a
-//!   `serve()`-composed body-limit layer (see [`crate::serve`]), so `max_body_bytes` is the single
-//!   authoritative body cap across every route. `/push` under an active (non-`Open`) admission
-//!   policy is ADDITIONALLY buffered by admission itself (to peek `principal_id` before this fence
-//!   ever runs), but that buffer is bounded by the SAME configured `max_body_bytes` value (see
-//!   [`crate::admission::layer`]), never a separate constant.
-//! - **Count quota**: a principal already at or over `count_quota` commits and action bundles is
-//!   refused a further write with a distinct `402`, via the [`CountProbe`]. The check reads the
-//!   count before the handler's own increment, so concurrent same-principal pushes can overshoot
-//!   the cap by up to the in-flight burst -- a bounded soft overshoot; strict atomic enforcement
-//!   belongs to the storage engine, not this fence.
-//!
-//! ## Bounded state (no self-DoS)
-//!
-//! Each keyed limiter is a `moka` size-bounded concurrent cache
-//! (`moka::sync::Cache`) of one per-key `governor` DIRECT rate limiter per
-//! resident key, capped at [`KEY_CEILING`] entries. Eviction is continuous:
-//! every insert past the cap evicts the single COLDEST (least-recently/least-
-//! frequently used) entry, so the map never needs an external sweep to stay
-//! bounded -- unlike a bulk-only store (`governor`'s own keyed state store
-//! exposes no per-key removal, only a global `retain_recent`/`len`), which
-//! could only bound itself by periodically resetting the WHOLE map.
-//!
-//! Coldest-key eviction is consequence-free, not merely accepted: a re-
-//! entering evicted key simply gets a fresh full bucket on its next request --
-//! the same LOOSENING a whole-map reset produced, but now scoped to the one
-//! key that was actually cold, never to a key still being hammered. A HOT
-//! key -- one recently and repeatedly checked, as an abuser's key is by
-//! definition -- accrues a high recency/frequency signal and is therefore
-//! never the coldest resident entry, so it SURVIVES a flood of `> KEY_CEILING`
-//! distinct cold keys that would previously have forced a whole-map reset and
-//! cleared it too. Eviction still only ever loosens (a fresh bucket for
-//! whichever key was evicted), never manufactures a spurious refusal against
-//! any other key.
+//! Each keyed limiter is a `moka` cache capped at [`KEY_CEILING`]; an insert
+//! past the cap evicts the coldest entry, which only loosens (it re-enters
+//! with a fresh bucket) and spares a hammered key.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -340,12 +301,12 @@ where
             Ok(bytes) => bytes,
             Err(_) => return too_large(fences.max_body_bytes),
         };
-        let principal_id = peek_principal_id(&bytes);
+        let pg = peek_pg(&bytes);
         let req = Request::from_parts(parts, Body::from(bytes));
 
         // Absent/unparseable `principal_id`: nothing to key or count. The
         // handler's own parse rejects it and no state is created.
-        let Some(id) = principal_id else {
+        let Some(id) = pg else {
             return call_inner(inner, req).await;
         };
 
@@ -442,13 +403,14 @@ fn quota_unreadable() -> Response {
 /// cross-fence coupling.
 #[derive(Deserialize)]
 struct PrincipalIdPeek {
-    principal_id: PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pg: PrincipalGenesis,
 }
 
-fn peek_principal_id(bytes: &[u8]) -> Option<PrincipalGenesis> {
+fn peek_pg(bytes: &[u8]) -> Option<PrincipalGenesis> {
     serde_json::from_slice::<PrincipalIdPeek>(bytes)
         .ok()
-        .map(|peek| peek.principal_id)
+        .map(|peek| peek.pg)
 }
 
 // ========================================================================

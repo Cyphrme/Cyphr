@@ -49,6 +49,26 @@ fn run_on_runtime(cli: Cli) -> cyphr_cli::Result<Exit> {
     })
 }
 
+/// The inputs of a verifier round, from the flags `verify`, `watch` and
+/// `audit` share.
+fn inputs<'a>(
+    pg: &'a cyphr::PrincipalGenesis,
+    peers: &'a [String],
+    anchor: &'a Option<String>,
+    choices: &'a Option<std::path::PathBuf>,
+    freshness_secs: &Option<u64>,
+    embed: &cyphr_cli::EmbedFlags,
+) -> Inputs<'a> {
+    Inputs {
+        pg,
+        peers,
+        anchor: anchor.as_deref(),
+        choices: choices.as_deref(),
+        freshness: *freshness_secs,
+        embed: *embed,
+    }
+}
+
 /// Run the command; the three that report a verdict return its exit, the rest
 /// end clean when they end at all.
 fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
@@ -88,7 +108,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
         } => clean(commands::login::run(
             &cli,
             &commands::login::Request {
-                identity,
+                pg: identity,
                 signer,
                 audience,
                 peer: peer.as_deref(),
@@ -126,14 +146,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             embed,
         } => verifier::verify(
             &cli,
-            &Inputs {
-                identity,
-                peers: peer,
-                anchor: anchor.as_deref(),
-                choices: choices.as_deref(),
-                freshness: *freshness_secs,
-                embed: *embed,
-            },
+            &inputs(identity, peer, anchor, choices, freshness_secs, embed),
         ),
         Commands::Watch {
             identity,
@@ -146,14 +159,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             rounds,
         } => verifier::watch(
             &cli,
-            &Inputs {
-                identity,
-                peers: peer,
-                anchor: anchor.as_deref(),
-                choices: choices.as_deref(),
-                freshness: *freshness_secs,
-                embed: *embed,
-            },
+            &inputs(identity, peer, anchor, choices, freshness_secs, embed),
             *interval_secs,
             *rounds,
         ),
@@ -166,14 +172,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             embed,
         } => verifier::audit(
             &cli,
-            &Inputs {
-                identity,
-                peers: peer,
-                anchor: anchor.as_deref(),
-                choices: choices.as_deref(),
-                freshness: *freshness_secs,
-                embed: *embed,
-            },
+            &inputs(identity, peer, anchor, choices, freshness_secs, embed),
         ),
         Commands::Unpin { peer } => clean(verifier::unpin(&cli, peer)),
         Commands::Recover {

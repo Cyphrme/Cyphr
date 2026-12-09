@@ -27,7 +27,7 @@ fn principal_create(kp: &Kp, id: &cyphr::PrincipalGenesis) -> (Vec<u8>, Vec<u8>,
     });
     pay.as_object_mut().unwrap().sort_keys();
     let pay = serde_json::to_vec(&pay).unwrap();
-    let (sig, cad) = coz::sign_json(&pay, &kp.alg, kp.prv(), &kp.pubb).unwrap();
+    let (sig, cad) = test_fixtures::sign_unchecked(&kp.alg, kp.prv(), &pay).unwrap();
     let czd = coz::czd_for_alg(&cad, &sig, &kp.alg).unwrap();
     (pay, sig, czd)
 }
@@ -82,8 +82,8 @@ async fn genesis_bundle(kps: &[Kp]) -> (cyphr::PrincipalGenesis, Vec<Vec<u8>>) {
     (pg, blobs)
 }
 
-fn push_body(principal_id: &cyphr::PrincipalGenesis, blobs: &[Vec<u8>]) -> String {
-    common::push_blobs(principal_id, blobs)
+fn push_body(pg: &cyphr::PrincipalGenesis, blobs: &[Vec<u8>]) -> String {
+    common::push_blobs(pg, blobs)
 }
 
 fn typ_suffix(blob: &[u8]) -> String {
@@ -283,7 +283,7 @@ fn key_create(kp: &Kp, target: &cyphr::Key) -> (Vec<u8>, Vec<u8>, coz::Czd, Vec<
     });
     pay.as_object_mut().unwrap().sort_keys();
     let bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, cad) = coz::sign_json(&bytes, &kp.alg, kp.prv(), &kp.pubb).unwrap();
+    let (sig, cad) = test_fixtures::sign_unchecked(&kp.alg, kp.prv(), &bytes).unwrap();
     let czd = coz::czd_for_alg(&cad, &sig, &kp.alg).unwrap();
     let blob = serde_json::to_vec(&serde_json::json!({
         "pay": pay,
@@ -369,7 +369,7 @@ async fn a_first_commit_without_principal_create_is_refused() {
     let mut p = cyphr::Principal::implicit(key.clone())
         .await
         .expect("implicit");
-    let id = p.pr_id().expect("pr");
+    let id = p.implicit_pg().expect("pr");
     let (pay, sig, czd, create) = key_create(&kp, &key);
     let mut scope = p.begin_commit();
     scope

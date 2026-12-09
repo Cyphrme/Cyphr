@@ -228,10 +228,11 @@ async fn run(server: &str, audience: &str) -> Result<(), String> {
     let site = coz::Alg::Ed25519.generate_keypair();
     let config = RpConfig {
         audience: audience.to_owned(),
-        issuer: std::sync::Arc::new(cyphr_net::login::SoftwareIssuer::new(
+        issuer: std::sync::Arc::new(cyphr::signer::SoftwareSigner::new(
             site.alg.name(),
             &site.prv_bytes,
             &site.pub_bytes,
+            &site.thumbprint,
         )),
         pull_age_bound: Duration::from_secs(30),
         refresh_interval: Duration::from_secs(10),

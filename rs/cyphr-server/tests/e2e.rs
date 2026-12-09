@@ -20,9 +20,9 @@ use test_fixtures::kit::Kp;
 mod common;
 
 use common::{
-    bootstrap_principal, build_bundle, build_genesis_push_body, envelope_payload,
-    fixture_principal_id, get_json, golden_principal_id, implicit_principal_id, keyless_server,
-    load_golden, make_genesis, post_json, sign_key_create_commit,
+    bootstrap_principal, build_bundle, build_genesis_push_body, envelope_payload, fixture_pg,
+    get_json, golden_pg, implicit_pg, keyless_server, load_golden, make_genesis, post_json,
+    sign_key_create_commit,
 };
 
 // ========================================================================
@@ -33,15 +33,15 @@ use common::{
 #[tokio::test]
 async fn tip_after_bootstrap() {
     let fixture = load_golden("mutations", "key_add_changes_state");
-    let principal_id = fixture_principal_id(&fixture);
-    let principal_id = &principal_id;
+    let pg = fixture_pg(&fixture);
+    let pg = &pg;
 
     let (state, _dir) = keyless_server();
-    bootstrap_principal(&state, principal_id, &fixture).await;
+    bootstrap_principal(&state, pg, &fixture).await;
 
     let app = build_router(state.clone());
 
-    let (status, envelope) = get_json(app, &format!("/tip?pg={principal_id}")).await;
+    let (status, envelope) = get_json(app, &format!("/tip?pg={pg}")).await;
     assert_eq!(status, StatusCode::OK);
     let tip = envelope_payload(&envelope);
 
@@ -53,16 +53,11 @@ async fn tip_after_bootstrap() {
     );
     assert_eq!(
         tip["principal_id"],
-        principal_id.to_string(),
+        pg.to_string(),
         "the wire spelling of an id is its labelled form"
     );
 
-    let engine_tip = state
-        .engine
-        .get_tip(principal_id)
-        .await
-        .unwrap()
-        .expect("tip exists");
+    let engine_tip = state.engine.get_tip(pg).await.unwrap().expect("tip exists");
     assert_eq!(
         tip["cr"].as_str().expect("tip payload carries cr"),
         engine_tip
@@ -78,21 +73,21 @@ async fn tip_after_bootstrap() {
 #[tokio::test]
 async fn patch_after_bootstrap() {
     let fixture = load_golden("mutations", "key_add_changes_state");
-    let principal_id = fixture_principal_id(&fixture);
-    let principal_id = &principal_id;
+    let pg = fixture_pg(&fixture);
+    let pg = &pg;
 
     let (state, _dir) = keyless_server();
-    bootstrap_principal(&state, principal_id, &fixture).await;
+    bootstrap_principal(&state, pg, &fixture).await;
 
     let app = build_router(state);
 
-    let (status, envelope) = get_json(app, &format!("/patch?pg={principal_id}")).await;
+    let (status, envelope) = get_json(app, &format!("/patch?pg={pg}")).await;
     assert_eq!(status, StatusCode::OK);
     let patch = envelope_payload(&envelope);
 
     assert_eq!(
         patch["principal_id"],
-        principal_id.to_string(),
+        pg.to_string(),
         "the wire spelling of an id is its labelled form"
     );
     let entries = patch["entries"].as_array().unwrap();
@@ -120,11 +115,11 @@ async fn patch_after_bootstrap() {
 #[tokio::test]
 async fn patch_with_range() {
     let fixture = load_golden("mutations", "transaction_sequence_replay");
-    let principal_id = fixture_principal_id(&fixture);
-    let principal_id = &principal_id;
+    let pg = fixture_pg(&fixture);
+    let pg = &pg;
 
     let (state, _dir) = keyless_server();
-    bootstrap_principal(&state, principal_id, &fixture).await;
+    bootstrap_principal(&state, pg, &fixture).await;
 
     let app = build_router(state);
 
@@ -132,7 +127,7 @@ async fn patch_with_range() {
     // resume from) and `to=0` bounds the response to it. The pre-N4 fixture
     // used `from=0` under sequence-anchor semantics; `0` is no longer a
     // valid digest anchor (spec author's #140: sequence is metadata, not a digest).
-    let (status, envelope) = get_json(app, &format!("/patch?pg={principal_id}&to=0")).await;
+    let (status, envelope) = get_json(app, &format!("/patch?pg={pg}&to=0")).await;
     assert_eq!(status, StatusCode::OK);
     let patch = envelope_payload(&envelope);
 
@@ -263,8 +258,8 @@ async fn push_malformed_json_rejected() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn submit_commit_concurrent_same_principal_serializes_and_conflicts() {
     let fixture = load_golden("mutations", "transaction_sequence_replay");
-    let principal_id = fixture_principal_id(&fixture);
-    let principal_id = &principal_id;
+    let pg = fixture_pg(&fixture);
+    let pg = &pg;
 
     let (state, _dir) = keyless_server();
     let pool = test_fixtures::Pool::load_default();
@@ -274,11 +269,7 @@ async fn submit_commit_concurrent_same_principal_serializes_and_conflicts() {
     let commit0_blobs = build_bundle(&commits[0]);
     state
         .engine
-        .push_wire(
-            principal_id,
-            Some(make_genesis(genesis_keys)),
-            &commit0_blobs,
-        )
+        .push_wire(pg, Some(make_genesis(genesis_keys)), &commit0_blobs)
         .await
         .expect("bootstrap commit 0 failed");
 
@@ -306,7 +297,7 @@ async fn submit_commit_concurrent_same_principal_serializes_and_conflicts() {
     let mut handles = Vec::with_capacity(n);
     for new_key_name in candidate_keys {
         let state = state.clone();
-        let principal_id = principal_id.clone();
+        let pg = pg.clone();
         let genesis_keys = genesis_keys.clone();
         let fresh_principal = cyphr_storage::load_principal_from_commits(
             make_genesis(&genesis_keys),
@@ -325,11 +316,7 @@ async fn submit_commit_concurrent_same_principal_serializes_and_conflicts() {
         handles.push(tokio::spawn(async move {
             state
                 .engine
-                .push_wire(
-                    &principal_id,
-                    Some(make_genesis(&genesis_keys)),
-                    &variant_blobs,
-                )
+                .push_wire(&pg, Some(make_genesis(&genesis_keys)), &variant_blobs)
                 .await
         }));
     }
@@ -366,7 +353,7 @@ async fn submit_commit_concurrent_same_principal_serializes_and_conflicts() {
     // winning commit 1 -- never more (corruption) or fewer (lost update).
     let tip = state
         .engine
-        .get_tip(principal_id)
+        .get_tip(pg)
         .await
         .unwrap()
         .expect("principal should exist");
@@ -413,18 +400,18 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
     impl LogFactory<cyphr_blob_fjall::storage_fjall::FjallStorage> for GatedLogs {
         fn generation(
             &self,
-            principal_id: &cyphr::PrincipalGenesis,
+            pg: &cyphr::PrincipalGenesis,
         ) -> Result<u64, cyphr_storage::engine::LogError> {
-            self.inner.generation(principal_id)
+            self.inner.generation(pg)
         }
 
         fn open(
             &self,
-            principal_id: &cyphr::PrincipalGenesis,
+            pg: &cyphr::PrincipalGenesis,
             generation: u64,
         ) -> Result<cyphr_blob_fjall::storage_fjall::FjallStorage, cyphr_storage::engine::LogError>
         {
-            if principal_id == &self.parked_id {
+            if pg == &self.parked_id {
                 let mut s = self.gate.state.lock().unwrap();
                 if s.0 {
                     s.1 = true;
@@ -434,15 +421,15 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
                     }
                 }
             }
-            self.inner.open(principal_id, generation)
+            self.inner.open(pg, generation)
         }
 
         fn retire_below(
             &self,
-            principal_id: &cyphr::PrincipalGenesis,
+            pg: &cyphr::PrincipalGenesis,
             generation: u64,
         ) -> Result<(), cyphr_storage::engine::LogError> {
-            self.inner.retire_below(principal_id, generation)
+            self.inner.retire_below(pg, generation)
         }
     }
 
@@ -458,13 +445,10 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
         let key = Kp::of(&pool, signer);
         cyphr_storage::Genesis::Implicit(key.key())
     };
-    let principal_ids: Vec<cyphr::PrincipalGenesis> = signers
-        .iter()
-        .map(|s| implicit_principal_id(&pool, s))
-        .collect();
+    let pgs: Vec<cyphr::PrincipalGenesis> = signers.iter().map(|s| implicit_pg(&pool, s)).collect();
     // Principal A is signers[0]; its storage-factory call is the one parked.
     // The engine canonicalises ids with an algorithm prefix the helper omits.
-    let parked_id = principal_ids[0].clone();
+    let parked_id = pgs[0].clone();
 
     let dir = tempfile::tempdir().expect("temp dir");
     let db = fjall::Database::builder(dir.path().join("blobs"))
@@ -501,12 +485,12 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
         .await
         .expect("genesis commit");
         engine
-            .push_wire(&principal_ids[i], Some(genesis_of(signer)), &commit0)
+            .push_wire(&pgs[i], Some(genesis_of(signer)), &commit0)
             .await
             .expect("bootstrap commit 0 failed");
 
         let loaded = engine
-            .load_principal(&principal_ids[i], genesis_of(signer))
+            .load_principal(&pgs[i], genesis_of(signer))
             .await
             .expect("load principal at its current state");
         // The engine's principal is storage-backed; replay its commits onto
@@ -536,7 +520,7 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
     let release = ReleaseOnDrop(gate.clone());
     let submit = |i: usize| {
         let engine = engine.clone();
-        let pid = principal_ids[i].clone();
+        let pid = pgs[i].clone();
         let genesis = genesis_of(signers[i]);
         let blobs = commit1_blobs[i].clone();
         tokio::spawn(async move { engine.push_wire(&pid, Some(genesis), &blobs).await })
@@ -609,10 +593,9 @@ async fn submit_commit_concurrent_different_principals_do_not_block() {
 async fn push_new_principal_happy_path() {
     let pool = test_fixtures::Pool::load_default();
     let now = 1_700_000_000;
-    let principal_id = golden_principal_id(&pool).await;
+    let pg = golden_pg(&pool).await;
     let body: serde_json::Value =
-        serde_json::from_str(&build_genesis_push_body(&pool, &principal_id, now).await)
-            .expect("push body");
+        serde_json::from_str(&build_genesis_push_body(&pool, &pg, now).await).expect("push body");
     let blobs = common::wire_cozies(&body);
     let typs: Vec<String> = blobs
         .iter()
@@ -641,15 +624,14 @@ async fn push_new_principal_happy_path() {
         "response should report a hash for every submitted blob"
     );
 
-    let (tip_status, tip_envelope) =
-        get_json(app.clone(), &format!("/tip?pg={principal_id}")).await;
+    let (tip_status, tip_envelope) = get_json(app.clone(), &format!("/tip?pg={pg}")).await;
     assert_eq!(tip_status, StatusCode::OK);
     let tip = envelope_payload(&tip_envelope);
     // `/tip` names the principal by its labelled canonical id.
-    assert_eq!(tip["principal_id"], principal_id.to_string());
+    assert_eq!(tip["principal_id"], pg.to_string());
     assert_eq!(tip["commit_count"].as_u64().unwrap(), 1);
 
-    let (patch_status, patch_envelope) = get_json(app, &format!("/patch?pg={principal_id}")).await;
+    let (patch_status, patch_envelope) = get_json(app, &format!("/patch?pg={pg}")).await;
     assert_eq!(patch_status, StatusCode::OK);
     let patch = envelope_payload(&patch_envelope);
     let entries = patch["entries"].as_array().unwrap();

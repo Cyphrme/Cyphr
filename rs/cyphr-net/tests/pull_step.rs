@@ -226,7 +226,7 @@ fn naked_revoke(victim: &Kp, signer: &Kp, rvk: i64) -> Value {
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
     let (sig, _) =
-        coz::sign_json(&bytes, signer.alg.as_str(), signer.prv(), &signer.pubb).expect("sign");
+        test_fixtures::sign_unchecked(signer.alg.as_str(), signer.prv(), &bytes).expect("sign");
     // The envelope discloses the VICTIM's public key, as a real one does.
     json!({
         "pay": pay,

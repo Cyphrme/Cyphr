@@ -413,11 +413,7 @@ async fn authorize_initiator(
     // The principal's canonical id, so a route keys on it whatever
     // address the statement named it by (its key, or its PG).
     let pg = if stored {
-        state
-            .engine
-            .canonical_principal_id(claimed)
-            .await
-            .map_err(lookup)?
+        state.engine.canonical_pg(claimed).await.map_err(lookup)?
     } else {
         claimed.clone()
     };
@@ -452,10 +448,9 @@ async fn authorize_initiator(
                 "the sidecar key is not the key the statement names",
             ));
         }
-        let derived = cyphr_storage::engine::genesis_principal_id(
-            &cyphr_storage::Genesis::Implicit(key.clone()),
-        )
-        .map_err(lookup)?;
+        let derived =
+            cyphr_storage::engine::genesis_pg(&cyphr_storage::Genesis::Implicit(key.clone()))
+                .map_err(lookup)?;
         if *claimed != derived {
             return Err(SessionError::Initiator(
                 "an unstored principal must be the id its key derives",

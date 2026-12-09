@@ -675,6 +675,7 @@ dependencies = [
  "cyphr-storage",
  "libfuzzer-sys",
  "serde_json",
+ "test-fixtures",
  "tokio",
 ]
 

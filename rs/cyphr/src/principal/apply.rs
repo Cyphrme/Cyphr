@@ -6,7 +6,7 @@
 
 use coz::Thumbprint;
 
-use super::{Arrival, GenesisProgress, Principal, PrincipalCore, PrincipalState, Standing};
+use super::{Arrival, GenesisProgress, Principal, PrincipalCore, PrincipalState};
 use crate::commit::{Commit, CommitScope, PendingCommit};
 use crate::commit_root::{CommitRoot, CommitTrees};
 use crate::error::{Error, Result};
@@ -258,21 +258,10 @@ impl<S: eml::Storage> Principal<S> {
         self.adopt(state, staged).await
     }
 
-    /// Verify signature and apply a coz as an atomic commit.
-    ///
-    /// This is the primary method for processing incoming single-coz
-    /// commits. It verifies the signature, parses the coz, applies
-    /// the mutation, and finalizes the commit in one call.
-    ///
-    /// For multi-coz commits, use `begin_commit()` with manual
-    /// scope control.
-    ///
-    /// # Arguments
-    ///
-    /// * `pay_json` - Raw JSON bytes of the Pay object
-    /// * `sig` - Signature bytes
-    /// * `czd` - Coz digest for this coz
-    /// * `new_key` - New key to add (required for KeyCreate/KeyReplace)
+    /// Verify signature and apply a coz as an atomic commit: the primary path
+    /// for single-coz commits (multi-coz commits use `begin_commit()`).
+    /// `pay_json`, `sig` and `czd` are the coz as received; `new_key` is
+    /// required for KeyCreate/KeyReplace.
     ///
     /// # Errors
     ///
@@ -581,43 +570,32 @@ impl PrincipalState {
     /// Close (SPEC §11.4): permitted from Active or Frozen, rejected if
     /// already Deleted ([no-transactions-on-deleted] applied to itself).
     fn apply_principal_delete(&mut self, id: &PrincipalRoot) -> Result<()> {
-        if self.standing.is_deleted() {
-            return Err(Error::AlreadyDeleted);
-        }
+        let next = self.standing.delete()?;
         if !id.0.matches(&self.pr.0) {
             return Err(Error::StateMismatch);
         }
-        // Deleted subsumes Frozen (SPEC §11.2 mutual exclusivity).
-        self.core_unjudged_mut().standing = Standing::Deleted {
-            pending_finalize: true,
-        };
+        self.core_unjudged_mut().standing = next;
         Ok(())
     }
 
     /// Self-freeze (SPEC §14.9.1): rejected if already Deleted or already
     /// Frozen.
     fn apply_freeze_create(&mut self, id: &PrincipalRoot) -> Result<()> {
-        match self.standing {
-            Standing::Deleted { .. } => return Err(Error::AlreadyDeleted),
-            Standing::Frozen => return Err(Error::AlreadyFrozen),
-            Standing::Active => {},
-        }
+        let next = self.standing.freeze()?;
         if !id.0.matches(&self.pr.0) {
             return Err(Error::StateMismatch);
         }
-        self.core_unjudged_mut().standing = Standing::Frozen;
+        self.core_unjudged_mut().standing = next;
         Ok(())
     }
 
     /// Thaw (SPEC §14.9.3): requires currently Frozen.
     fn apply_freeze_delete(&mut self, id: &PrincipalRoot) -> Result<()> {
-        if !self.standing.is_frozen() {
-            return Err(Error::NotFrozen);
-        }
+        let next = self.standing.thaw()?;
         if !id.0.matches(&self.pr.0) {
             return Err(Error::StateMismatch);
         }
-        self.core_unjudged_mut().standing = Standing::Active;
+        self.core_unjudged_mut().standing = next;
         Ok(())
     }
 
@@ -644,25 +622,14 @@ impl PrincipalState {
     /// Stage a commit: verify it and compute every state digest, the
     /// commit-log append among them, with nothing written.
     ///
-    /// Called on a commit scope's projected state with the accumulated
-    /// `PendingCommit` and the principal's live log. On success this state
-    /// holds the finalized commit (pushed to the auth ledger, PR, SR, CR
-    /// and the rest recomputed), and the returned [`polydigest::Staged`]
-    /// carries the log write that makes it durable: the algorithm
-    /// activations this commit needs and its leaf, applied together by one
-    /// `Storage::apply` or not at all. `None` means the log already holds
-    /// this commit's leaf (replay over a durable log), so there is nothing
-    /// to write. The caller adopts this state only after that write.
-    ///
-    /// The tip passes its `trees`, with every change of this state already
-    /// staged on them: KR, AR and SR are then read from the staged batches,
-    /// and the Commit Root is staged on the Principal Tree to read the
-    /// Principal Root and its children. A state that is not the tip passes
-    /// `None` and folds its entries.
-    ///
-    /// Async for the replay path, which reads the stored leaf and the
-    /// historical root, and for the tip's tree reads; root reads for a new
-    /// leaf come from the staged frontier.
+    /// On success this state holds the finalized commit and the returned
+    /// [`polydigest::Staged`] carries the log write that makes it durable
+    /// (algorithm activations plus the leaf, one `Storage::apply`); `None`
+    /// means the log already holds the leaf (replay), and the caller adopts
+    /// this state only after that write. The tip passes its `trees` with its
+    /// changes staged, so KR, AR, SR and the Principal Root read from the
+    /// staged batches; a non-tip state passes `None` and folds its entries.
+    /// Async because replay reads the stored leaf and historical root.
     pub(crate) async fn stage_commit<S: eml::Storage>(
         &mut self,
         pending: PendingCommit,

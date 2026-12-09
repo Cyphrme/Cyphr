@@ -18,14 +18,18 @@
 //! - [`StorageEngine::ingest_commit`] — store blobs, build index entry
 
 mod branches;
+mod canonical;
 mod ceiling;
 mod death;
 mod error;
+mod fork_cache;
 mod forks;
 mod ingest;
 mod invites;
 mod kept;
+mod locks;
 mod logins;
+mod quotas;
 mod read;
 mod rebuild;
 mod records;
@@ -35,10 +39,9 @@ mod verifier;
 use std::sync::Arc;
 
 pub use branches::{
-    BRANCH_DEPTH, BRANCH_LIMIT, BRANCH_PER_KEY, BranchEntry, BranchTip, ErrorState, ForkEvidence,
-    ForkView, HeldHead, PatchBranch, Recovery, Review,
+    BranchEntry, BranchTip, ErrorState, ForkEvidence, ForkView, HeldHead, PatchBranch, Recovery,
+    Review,
 };
-use branches::{BranchStore, PairKept, Retained, held_of, in_error, stays_errored};
 use ceiling::Ceiling;
 pub use ceiling::{
     DEFAULT_MIN_FREE_FRACTION, DEFAULT_RECHECK_EVERY_WRITES, FilesystemSpace, FixedSpace,
@@ -46,30 +49,22 @@ pub use ceiling::{
 };
 use cyphr::PrincipalGenesis;
 pub use cyphr::fork::{Assessment, Consensus, Contest, ForkPoint};
-use cyphr::fork::{Held, assessed_from, assessment};
-use cyphr::replay::{CommitBundle, CommitWire, WireBundle};
-use cyphr::revoke::Cutoff;
-use cyphr::state::{StateDigest, TaggedDigest};
+use cyphr::replay::CommitBundle;
+use cyphr::state::TaggedDigest;
 pub use death::HeldRevoke;
-use death::{self_revoked_keys, thumbprint_of};
+use death::thumbprint_of;
 pub use error::EngineError;
+use fork_cache::BranchStore;
 pub use ingest::{
     BundleAnswer, CommittedTip, DEFAULT_MAX_ACTION_BYTES, Ingested, PulledAnswers, PulledOffer,
     ResyncOffer,
 };
-use ingest::{
-    Durability, LockKey, PrincipalLocks, StagedBuild, disclosed_genesis, no_disclosed_genesis,
-    record_key,
-};
 pub use kept::AtTip;
 use kept::{
-    BoundedCache, Counter, Counters, DEFAULT_KEPT_CAPACITY, Kept, KeptStates, ROOTS_MEMO_CAPACITY,
-    Verified, VerifiedFuture,
+    BoundedCache, Counter, Counters, DEFAULT_KEPT_CAPACITY, KeptStates, ROOTS_MEMO_CAPACITY,
 };
-use read::{
-    ActionHistory, HeldActions, HeldCache, HeldRead, HeldTips, PinSource, StoredChain,
-    action_bundle, replay_first, replay_order, signed_of,
-};
+use locks::{Durability, LockKey, PrincipalLocks};
+pub use quotas::{BRANCH_DEPTH, BRANCH_LIMIT, BRANCH_PER_KEY};
 pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry};
 use rebuild::HealGate;
 pub use rebuild::{QuarantineReason, QuarantinedManifest, RebuildReport};
@@ -86,17 +81,12 @@ pub use records::{
     ActionManifest, CommitManifest, EmbeddedPin, PinRecord, PositionRecord, Record, RecordKind,
     ResyncRecord, RevokeRecord, Shape, decode_record,
 };
-use resync::Asserted;
 pub use resync::ResyncReceipt;
-use verifier::VerifierRows;
 pub use verifier::{Advance, HeldPosition};
 
 use crate::KeyEntry;
 use crate::blob::{Blake3Hash, BlobStore};
-use crate::index::{
-    BranchRow, CommitRef, DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite,
-    NonEmpty, ResyncRow, TipState,
-};
+use crate::index::{CommitRef, IndexableCommit, Indexer, IndexerWrite, NonEmpty};
 
 /// The key entries of a commit's index keys: what the engine keeps of a
 /// bundle's `keys` (`alg`, `pub`, `tmb`; `tag` and `now` are unsigned
@@ -162,35 +152,31 @@ impl From<LogError> for EngineError {
 /// restart opens it. The record names a cache, never chain state: losing
 /// it costs one more regeneration.
 pub trait LogFactory<S>: Send + Sync {
-    /// The current generation of `principal_id`'s log: the last one
+    /// The current generation of `pg`'s log: the last one
     /// [`Self::retire_below`] made current, else 0.
     ///
     /// # Errors
     ///
     /// [`LogError::Record`]: why the record cannot be read.
-    fn generation(&self, principal_id: &PrincipalGenesis) -> Result<u64, LogError>;
+    fn generation(&self, pg: &PrincipalGenesis) -> Result<u64, LogError>;
 
-    /// Open generation `generation` of `principal_id`'s log, independent
+    /// Open generation `generation` of `pg`'s log, independent
     /// of every other principal's and generation's. A generation above the
     /// current one opens empty.
     ///
     /// # Errors
     ///
     /// [`LogError::Open`]: why the log cannot be opened.
-    fn open(&self, principal_id: &PrincipalGenesis, generation: u64) -> Result<S, LogError>;
+    fn open(&self, pg: &PrincipalGenesis, generation: u64) -> Result<S, LogError>;
 
-    /// Make `generation` the current generation of `principal_id`'s log,
+    /// Make `generation` the current generation of `pg`'s log,
     /// retiring the older ones.
     ///
     /// # Errors
     ///
     /// [`LogError::Record`]: why the record cannot be written, or [`LogError::Retire`] an older
     /// generation cannot be dropped.
-    fn retire_below(
-        &self,
-        principal_id: &PrincipalGenesis,
-        generation: u64,
-    ) -> Result<(), LogError>;
+    fn retire_below(&self, pg: &PrincipalGenesis, generation: u64) -> Result<(), LogError>;
 
     /// Whether a log outlives the principal that wrote it, so that opening
     /// it again finds the leaves it was given. Only then can a kept
@@ -207,23 +193,19 @@ pub trait LogFactory<S>: Send + Sync {
 pub struct MemoryLogs;
 
 impl LogFactory<cyphr::eml::MemoryStorage> for MemoryLogs {
-    fn generation(&self, _principal_id: &PrincipalGenesis) -> Result<u64, LogError> {
+    fn generation(&self, _pg: &PrincipalGenesis) -> Result<u64, LogError> {
         Ok(0)
     }
 
     fn open(
         &self,
-        _principal_id: &PrincipalGenesis,
+        _pg: &PrincipalGenesis,
         _generation: u64,
     ) -> Result<cyphr::eml::MemoryStorage, LogError> {
         Ok(cyphr::eml::MemoryStorage::new())
     }
 
-    fn retire_below(
-        &self,
-        _principal_id: &PrincipalGenesis,
-        _generation: u64,
-    ) -> Result<(), LogError> {
+    fn retire_below(&self, _pg: &PrincipalGenesis, _generation: u64) -> Result<(), LogError> {
         Ok(())
     }
 
@@ -268,7 +250,7 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// never validly share one. Fallible because opening a real
     /// disk-backed backend can fail.
     ///
-    /// Keyed by the principal's `principal_id` and the log's generation, so
+    /// Keyed by the principal's `pg` and the log's generation, so
     /// a factory backed by a durable, physically-shared database can give
     /// each principal (and each regeneration of its log) an isolated
     /// keyspace instead of colliding on positional Commit Tree keys.
@@ -617,34 +599,28 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.counters.get(Counter::ChainRowsRead)
     }
 
-    /// The index's commit records of `principal_id` from `from` to `to`
+    /// The index's commit records of `pg` from `from` to `to`
     /// ([`Indexer::get_commit_chain`]), counted: every chain read the
     /// engine makes goes through here.
     async fn chain(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: Option<u64>,
         to: Option<u64>,
     ) -> Result<Vec<CommitRef>, crate::index::IndexerError> {
-        let rows = self
-            .indexer
-            .get_commit_chain(principal_id, from, to)
-            .await?;
+        let rows = self.indexer.get_commit_chain(pg, from, to).await?;
         self.counters.add(Counter::ChainRowsRead, rows.len() as u64);
         Ok(rows)
     }
 
-    /// The state the next write of `principal_id` would start from if it
+    /// The state the next write of `pg` would start from if it
     /// is kept and current (the tip it stands at is the principal's tip
     /// now). A cache of the replay of the stored chain, exposed so a test
     /// can hold it to that.
     #[cfg(any(test, feature = "test-utils"))]
-    pub async fn kept_state(
-        &self,
-        principal_id: &PrincipalGenesis,
-    ) -> Option<cyphr::PrincipalState> {
-        let key = self.resolve_key(principal_id).await.ok()?;
-        let stored = key.as_ref().unwrap_or(principal_id);
+    pub async fn kept_state(&self, pg: &PrincipalGenesis) -> Option<cyphr::PrincipalState> {
+        let key = self.resolve_key(pg).await.ok()?;
+        let stored = key.as_ref().unwrap_or(pg);
         let lock = self.principal_lock(stored);
         let write = Self::lock_writes(&lock, stored).await;
         let tip = self.indexer.get_tip(stored).await.ok()??;
@@ -652,7 +628,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         (kept.tip == tip.commit_id).then_some(kept.state)
     }
 
-    /// The stored principal `principal_id`, verified, at its tip: the one
+    /// The stored principal `pg`, verified, at its tip: the one
     /// way a reader gets a principal's verified state (a token check, a
     /// login, a proof, a gossip round, a root derivation). `None` for a
     /// principal that is not stored.
@@ -671,13 +647,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// # Errors
     ///
     /// As [`Self::load_principal`].
-    pub async fn at_tip(
-        &self,
-        principal_id: &PrincipalGenesis,
-    ) -> Result<Option<AtTip<S>>, EngineError> {
+    pub async fn at_tip(&self, pg: &PrincipalGenesis) -> Result<Option<AtTip<S>>, EngineError> {
         self.ensure_healed().await?;
-        let key = self.resolve_key(principal_id).await?;
-        let stored = key.as_ref().unwrap_or(principal_id);
+        let key = self.resolve_key(pg).await?;
+        let stored = key.as_ref().unwrap_or(pg);
         // Asked before the lock is made: an id that names nothing must not
         // grow the lock map.
         if self.indexer.get_tip(stored).await?.is_none() {
@@ -741,14 +714,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(self.indexer.principals_after(after, limit).await?)
     }
 
-    /// How many action-only bundles `principal_id` holds, counted without
+    /// How many action-only bundles `pg` holds, counted without
     /// loading them.
     ///
     /// # Errors
     ///
     /// The index's fault.
-    pub async fn action_count(&self, principal_id: &PrincipalGenesis) -> Result<u64, EngineError> {
-        Ok(self.indexer.action_count(principal_id).await?)
+    pub async fn action_count(&self, pg: &PrincipalGenesis) -> Result<u64, EngineError> {
+        Ok(self.indexer.action_count(pg).await?)
     }
 
     /// Call `each` with the hash and bytes of every naked-revoke record in
@@ -821,9 +794,9 @@ pub enum RecordScanError<E> {
 ///
 /// `NoActiveKeys` for an explicit genesis listing no key; otherwise the
 /// protocol error genesis construction raises.
-pub fn genesis_principal_id(genesis: &crate::Genesis) -> Result<PrincipalGenesis, EngineError> {
+pub fn genesis_pg(genesis: &crate::Genesis) -> Result<PrincipalGenesis, EngineError> {
     let key = genesis.key().ok_or(cyphr::Error::NoActiveKeys)?;
-    Ok(cyphr::PrincipalState::genesis(key.clone())?.pr_id()?)
+    Ok(cyphr::PrincipalState::genesis(key.clone())?.implicit_pg()?)
 }
 
 /// Each variant of a [`MultihashDigest`] as its own single-variant id: the

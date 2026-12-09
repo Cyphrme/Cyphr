@@ -87,23 +87,52 @@ pub mod typ {
     /// Canonical predicate: replay routes every coz by it, so no consumer
     /// keeps a typ list of its own that could drift from the parser.
     pub fn is_transaction(typ: &str) -> bool {
-        [
-            KEY_CREATE,
-            KEY_DELETE,
-            KEY_REPLACE,
-            KEY_REVOKE,
-            PRINCIPAL_CREATE,
-            PRINCIPAL_DELETE,
-            COMMIT_CREATE,
-            MERGE,
-            MERGE_ACK,
-            FREEZE_CREATE,
-            FREEZE_DELETE,
-            DS_CREATE,
-        ]
-        .iter()
-        .any(|suffix| has_suffix(typ, suffix))
-            || nonce_path(typ).is_some()
+        tag(typ).is_some()
+    }
+
+    /// The kind a `typ` names, before its payload is read. The one table
+    /// [`is_transaction`] and the parser both read, so a kind cannot be
+    /// routed as a transaction and then fail to parse as one, or the
+    /// reverse.
+    #[derive(Clone, Copy)]
+    pub(super) enum Tag {
+        KeyCreate,
+        KeyDelete,
+        KeyReplace,
+        KeyRevoke,
+        PrincipalCreate,
+        CommitCreate,
+        PrincipalDelete,
+        Merge,
+        MergeAck,
+        FreezeCreate,
+        FreezeDelete,
+        DsCreate,
+        /// A nonce path: its level, and whether it creates.
+        Nonce(NonceLevel, bool),
+    }
+
+    /// The [`Tag`] of `typ`, or `None` when it names no transaction kind.
+    pub(super) fn tag(typ: &str) -> Option<Tag> {
+        const TABLE: [(&str, Tag); 12] = [
+            (KEY_CREATE, Tag::KeyCreate),
+            (KEY_DELETE, Tag::KeyDelete),
+            (KEY_REPLACE, Tag::KeyReplace),
+            (KEY_REVOKE, Tag::KeyRevoke),
+            (PRINCIPAL_CREATE, Tag::PrincipalCreate),
+            (COMMIT_CREATE, Tag::CommitCreate),
+            (PRINCIPAL_DELETE, Tag::PrincipalDelete),
+            (MERGE, Tag::Merge),
+            (MERGE_ACK, Tag::MergeAck),
+            (FREEZE_CREATE, Tag::FreezeCreate),
+            (FREEZE_DELETE, Tag::FreezeDelete),
+            (DS_CREATE, Tag::DsCreate),
+        ];
+        TABLE
+            .iter()
+            .find(|(suffix, _)| has_suffix(typ, suffix))
+            .map(|(_, tag)| *tag)
+            .or_else(|| nonce_path(typ).map(|(level, create)| Tag::Nonce(level, create)))
     }
 
     /// Data actions the protocol itself defines, in the protocol namespace
@@ -439,68 +468,66 @@ impl ParsedCoz {
 
     /// Parse the coz kind from typ and payload fields.
     fn parse_kind(pay: &Pay, typ: &str, hash_alg: crate::state::HashAlg) -> Result<CozKind> {
-        // Check if typ ends with a known coz type
-        if typ::has_suffix(typ, typ::KEY_CREATE) {
-            let id = Self::extract_id(pay)?;
-            Ok(CozKind::KeyCreate { id })
-        } else if typ::has_suffix(typ, typ::KEY_DELETE) {
-            let id = Self::extract_id(pay)?;
-            Ok(CozKind::KeyDelete { id })
-        } else if typ::has_suffix(typ, typ::KEY_REPLACE) {
-            let id = Self::extract_id(pay)?;
-            Ok(CozKind::KeyReplace { id })
-        } else if typ::has_suffix(typ, typ::KEY_REVOKE) {
-            // Self-revoke: signer revokes itself. `id` MUST be absent — the
-            // signer IS the revoked key. Presence of `id` is a malformed payload.
-            // [no-revoke-non-self]: non-self revoke is not permitted at any level.
-            let rvk = pay.rvk.ok_or(Error::MalformedPayload)?;
-            // SPEC §6.4: `rvk` is an integer in 1..=2^53-1 (the Coz
-            // reference implementations reject only above 2^53-1).
-            if !coz::is_valid_rvk(rvk) {
-                return Err(Error::MalformedPayload);
-            }
-            if pay.extra.contains_key("id") {
-                return Err(Error::MalformedPayload);
-            }
-            Ok(CozKind::SelfRevoke { rvk })
-        } else if typ::has_suffix(typ, typ::PRINCIPAL_CREATE) {
-            // Genesis finalization (SPEC §5.1)
-            // `id` is final AS (becomes PR)
-            let id = Self::extract_as(pay)?;
-            Ok(CozKind::PrincipalCreate { id })
-        } else if typ::has_suffix(typ, typ::COMMIT_CREATE) {
-            let arrow = Self::extract_arrow(pay)?.ok_or(Error::MalformedPayload)?;
-            Ok(CozKind::CommitCreate { arrow })
-        } else if typ::has_suffix(typ, typ::PRINCIPAL_DELETE) {
-            let id = Self::extract_pr(pay)?;
-            Ok(CozKind::PrincipalDelete { id })
-        } else if typ::has_suffix(typ, typ::MERGE) {
-            Ok(CozKind::Merge(Self::extract_merge_claim(pay)?))
-        } else if typ::has_suffix(typ, typ::MERGE_ACK) {
-            Ok(CozKind::MergeAck(Self::extract_merge_claim(pay)?))
-        } else if typ::has_suffix(typ, typ::FREEZE_CREATE) {
-            let id = Self::extract_pr(pay)?;
-            Ok(CozKind::FreezeCreate { id })
-        } else if typ::has_suffix(typ, typ::FREEZE_DELETE) {
-            let id = Self::extract_pr(pay)?;
-            Ok(CozKind::FreezeDelete { id })
-        } else if typ::has_suffix(typ, typ::DS_CREATE) {
-            let id = DataRoot(Self::extract_tagged(pay)?);
-            Ok(CozKind::DataRootCreate { id })
-        } else if let Some((level, create)) = typ::nonce_path(typ) {
-            let id = pay
-                .extra
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(Error::MalformedPayload)?;
-            let nonce = Nonce::parse(id, hash_alg)?;
-            Ok(if create {
-                CozKind::NonceCreate { level, nonce }
-            } else {
-                CozKind::NonceDelete { level, nonce }
-            })
-        } else {
-            Err(Error::MalformedPayload)
+        use typ::Tag;
+        match typ::tag(typ).ok_or(Error::MalformedPayload)? {
+            Tag::KeyCreate => Ok(CozKind::KeyCreate {
+                id: Self::extract_id(pay)?,
+            }),
+            Tag::KeyDelete => Ok(CozKind::KeyDelete {
+                id: Self::extract_id(pay)?,
+            }),
+            Tag::KeyReplace => Ok(CozKind::KeyReplace {
+                id: Self::extract_id(pay)?,
+            }),
+            Tag::KeyRevoke => {
+                // Self-revoke: signer revokes itself. `id` MUST be absent — the
+                // signer IS the revoked key. Presence of `id` is a malformed payload.
+                // [no-revoke-non-self]: non-self revoke is not permitted at any level.
+                let rvk = pay.rvk.ok_or(Error::MalformedPayload)?;
+                // SPEC §6.4: `rvk` is an integer in 1..=2^53-1 (the Coz
+                // reference implementations reject only above 2^53-1).
+                if !coz::is_valid_rvk(rvk) {
+                    return Err(Error::MalformedPayload);
+                }
+                if pay.extra.contains_key("id") {
+                    return Err(Error::MalformedPayload);
+                }
+                Ok(CozKind::SelfRevoke { rvk })
+            },
+            // Genesis finalization (SPEC §5.1): `id` is final AS (becomes PR)
+            Tag::PrincipalCreate => Ok(CozKind::PrincipalCreate {
+                id: Self::extract_as(pay)?,
+            }),
+            Tag::CommitCreate => Ok(CozKind::CommitCreate {
+                arrow: Self::extract_arrow(pay)?.ok_or(Error::MalformedPayload)?,
+            }),
+            Tag::PrincipalDelete => Ok(CozKind::PrincipalDelete {
+                id: Self::extract_pr(pay)?,
+            }),
+            Tag::Merge => Ok(CozKind::Merge(Self::extract_merge_claim(pay)?)),
+            Tag::MergeAck => Ok(CozKind::MergeAck(Self::extract_merge_claim(pay)?)),
+            Tag::FreezeCreate => Ok(CozKind::FreezeCreate {
+                id: Self::extract_pr(pay)?,
+            }),
+            Tag::FreezeDelete => Ok(CozKind::FreezeDelete {
+                id: Self::extract_pr(pay)?,
+            }),
+            Tag::DsCreate => Ok(CozKind::DataRootCreate {
+                id: DataRoot(Self::extract_tagged(pay)?),
+            }),
+            Tag::Nonce(level, create) => {
+                let id = pay
+                    .extra
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or(Error::MalformedPayload)?;
+                let nonce = Nonce::parse(id, hash_alg)?;
+                Ok(if create {
+                    CozKind::NonceCreate { level, nonce }
+                } else {
+                    CozKind::NonceDelete { level, nonce }
+                })
+            },
         }
     }
 

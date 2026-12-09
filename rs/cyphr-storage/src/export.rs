@@ -23,31 +23,17 @@ pub enum ExportError {
 
 /// Export a Principal's history as bundle lines: each finalized commit in
 /// order, then one action-only line per data action it holds. Replaying the
-/// lines with
-/// [`load_principal_from_commits`](crate::load_principal_from_commits)
+/// lines with [`load_principal_from_commits`](crate::load_principal_from_commits)
 /// reaches the same DT, DR and PR.
 ///
-/// A commit line holds its transactions as SPEC 4.6.2 `txs` (each an
-/// array of its cozies, the commit transaction last), the keys they
-/// introduce in `keys`, its TR as `commit_id`, and the roots after it.
-///
-/// An action-only line forms no commit: its `commit_id` is empty and its
-/// roots are those it leaves, which an action does not change: the roots
-/// of the last commit.
+/// A commit line holds its transactions as SPEC 4.6.2 `txs`, the keys they
+/// introduce in `keys`, its TR as `commit_id`, and the roots after it. An
+/// action-only line forms no commit: its `commit_id` is empty and its roots
+/// are the last commit's, which an action does not change.
 ///
 /// # Errors
 ///
 /// Returns `ExportError` if serialization or state digest access fails.
-///
-/// # Example
-///
-/// ```ignore
-/// // Ignored: requires initialized Principal with commits (external context)
-/// let lines = export_commits(&principal)?;
-/// for line in lines {
-///     file.write_line(&line.to_json()?)?;
-/// }
-/// ```
 pub fn export_commits<S: eml::Storage>(
     principal: &Principal<S>,
 ) -> Result<Vec<CommitEntry>, ExportError> {

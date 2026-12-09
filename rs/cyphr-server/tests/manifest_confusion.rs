@@ -35,8 +35,8 @@ use cyphr_storage::index::{IndexableCommit, IndexableCoz, Indexer, NonEmpty, Tip
 mod common;
 
 use common::{
-    build_genesis_push_body, build_genesis_push_body_with, genesis_push_id, get_json,
-    golden_principal_id, keyless_server, post_json,
+    build_genesis_push_body, build_genesis_push_body_with, genesis_push_id, get_json, golden_pg,
+    keyless_server, post_json,
 };
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
@@ -55,22 +55,22 @@ fn fake_pg(tag: u8) -> PrincipalGenesis {
 
 /// What the attacker wants the rebuilt index to believe.
 struct Forge {
-    principal_id: PrincipalGenesis,
+    pg: PrincipalGenesis,
     sequence: u64,
     /// Primary commit id; may deliberately equal a victim's real digest.
     commit_id: String,
-    pg: Vec<PrincipalGenesis>,
+    pg_variants: Vec<PrincipalGenesis>,
     /// Blob the forged entity should resolve to.
     blob_hash: Blake3Hash,
 }
 
 impl Forge {
-    fn naming(principal_id: &PrincipalGenesis, tag: u8) -> Self {
+    fn naming(pg: &PrincipalGenesis, tag: u8) -> Self {
         Forge {
-            principal_id: principal_id.clone(),
+            pg: pg.clone(),
             sequence: 1,
             commit_id: fake_digest(tag),
-            pg: Vec::new(),
+            pg_variants: Vec::new(),
             blob_hash: Blake3Hash::from_bytes([tag; 32]),
         }
     }
@@ -78,9 +78,9 @@ impl Forge {
     fn commit(&self) -> IndexableCommit {
         let tag = fake_digest(0xF0);
         IndexableCommit {
-            pg: self.pg.clone(),
+            pg_variants: self.pg_variants.clone(),
             manifest: None,
-            principal_id: self.principal_id.clone(),
+            pg: self.pg.clone(),
             commit_ids: NonEmpty::one(self.commit_id.parse().expect("digest")),
             sequence: self.sequence,
             pre: None,
@@ -132,7 +132,7 @@ async fn principals(state: &AppState) -> Vec<(PrincipalGenesis, cyphr::state::Ta
         .await
         .unwrap()
         .into_iter()
-        .map(|s| (s.principal_id, s.pr, s.commit_count))
+        .map(|s| (s.pg, s.pr, s.commit_count))
         .collect();
     p.sort();
     p
@@ -153,7 +153,7 @@ async fn world() -> World {
     let pool = test_fixtures::Pool::load_default();
     let (state, dir) = keyless_server();
     let app = build_router(state.clone());
-    let victim = golden_principal_id(&pool).await;
+    let victim = golden_pg(&pool).await;
     let (s, b) = post_json(
         app.clone(),
         "/push",
@@ -244,7 +244,7 @@ impl World {
 #[tokio::test]
 async fn pushed_coz_cannot_rewrite_victim_index_on_rebuild() {
     let w = world().await;
-    let forge = Forge::naming(&w.before.principal_id, 0xA1);
+    let forge = Forge::naming(&w.before.pg, 0xA1);
     w.push_forged(&forge).await;
 
     w.state.engine.rebuild_index_from_manifests().await.unwrap();
@@ -320,7 +320,7 @@ async fn pushed_coz_cannot_plant_a_pg_alias_on_rebuild() {
 
     let phantom = fake_pg(0xD0);
     let mut forge = Forge::naming(&phantom, 0xD1);
-    forge.pg = vec![planted.clone()];
+    forge.pg_variants = vec![planted.clone()];
     w.push_forged(&forge).await;
 
     w.state.engine.rebuild_index_from_manifests().await.unwrap();

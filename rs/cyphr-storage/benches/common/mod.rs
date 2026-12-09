@@ -130,7 +130,7 @@ impl Chain {
             let mut pay = pay;
             pay.as_object_mut().expect("object").sort_keys();
             let pay = serde_json::to_vec(&pay).expect("pay");
-            let (sig, cad) = coz::sign_json(&pay, &s.alg, &s.prv, &s.pubb).expect("sign");
+            let (sig, cad) = test_fixtures::sign_unchecked(&s.alg, &s.prv, &pay).expect("sign");
             let czd = coz::czd_for_alg(&cad, &sig, &s.alg).expect("czd");
             (pay, sig, czd)
         };
@@ -185,7 +185,7 @@ impl Chain {
         pay.as_object_mut().expect("object").sort_keys();
         let pay = serde_json::to_vec(&pay).expect("pay");
         let s = &self.signer;
-        let (sig, cad) = coz::sign_json(&pay, &s.alg, &s.prv, &s.pubb).expect("sign");
+        let (sig, cad) = test_fixtures::sign_unchecked(&s.alg, &s.prv, &pay).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &s.alg).expect("czd");
         let mut scope = self.shadow.begin_commit();
         scope

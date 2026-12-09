@@ -252,23 +252,6 @@ impl ServerIdentity {
     }
 }
 
-/// The server signs login challenges with its own key.
-impl cyphr_net::login::Issuer for ServerIdentity {
-    fn alg(&self) -> &str {
-        self.alg.name()
-    }
-
-    fn pub_key(&self) -> &[u8] {
-        &self.pub_bytes
-    }
-
-    fn sign(&self, cad: &coz::Cad) -> Result<Vec<u8>, cyphr_net::login::IssuerError> {
-        self.signer
-            .sign_now(cad)
-            .map_err(|e| cyphr_net::login::IssuerError(e.to_string()))
-    }
-}
-
 /// The staging path for a key replacement: `<path>.next`, beside the key
 /// file so the final rename never crosses a filesystem.
 pub fn next_key_path(path: &Path) -> PathBuf {

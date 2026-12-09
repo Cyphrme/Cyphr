@@ -38,7 +38,7 @@ async fn apply(
     now: i64,
 ) {
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, signer.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -351,7 +351,7 @@ async fn after_revocation(r: &Revoked) -> WireBundle {
     coz_v["pay"]["alg"] = serde_json::json!(r.f.golden.alg);
     let pay = serde_json::to_vec(&coz_v["pay"]).expect("pay");
     let (sig, _) =
-        coz::sign_json(&pay, &r.f.golden.alg, r.f.golden.prv(), &r.f.golden.pubb).expect("sign");
+        test_fixtures::sign_unchecked(&r.f.golden.alg, r.f.golden.prv(), &pay).expect("sign");
     coz_v["sig"] = serde_json::Value::String(Base64UrlUnpadded::encode_string(&sig));
     let obj = coz_v.as_object_mut().expect("coz object");
     obj.remove("cad");
@@ -471,7 +471,7 @@ fn naked_revoke(k: &Kp, rvk: i64) -> serde_json::Value {
         "typ": "cyphr.me/cyphr/key/revoke"
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &bytes).expect("sign");
     serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -1048,7 +1048,7 @@ mod retained {
         let signers: Vec<Kp> = (0..SIGNERS).map(|_| Kp::generate()).collect();
         let mut base = genesis_of(&[&golden], NOW).await;
         let genesis = Genesis::Implicit(golden.key());
-        let id = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
+        let id = cyphr_storage::engine::genesis_pg(&genesis).expect("id");
         for (i, k) in signers.iter().enumerate() {
             create_key(&mut base, &golden, k, NOW + 1 + i as i64).await;
         }
@@ -1551,7 +1551,7 @@ async fn action_by(p: &mut cyphr::Principal, k: &Kp, now: i64) -> Vec<u8> {
         "alg": k.alg, "now": now, "tmb": k.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &bytes).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     p.verify_and_record_action(&bytes, &sig, czd)
         .await

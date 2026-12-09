@@ -61,13 +61,7 @@ impl Case {
     }
 
     fn sign(&self, pay: &str) -> Option<Vec<u8>> {
-        coz::sign_json(
-            pay.as_bytes(),
-            "ES256",
-            &self.kp.prv_bytes,
-            &self.kp.pub_bytes,
-        )
-        .map(|s| s.0)
+        test_fixtures::sign_unchecked("ES256", &self.kp.prv_bytes, pay.as_bytes()).map(|s| s.0)
     }
 }
 

@@ -9,19 +9,19 @@ use super::common::{
 use crate::{Cli, OutputFormat};
 
 /// Run the inspect command.
-pub fn run(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
+pub fn run(cli: &Cli, pg: &PrincipalGenesis) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
     // A read opens no store that is not there: an identity not yet
     // committed is read from the keystore alone.
     let principal = if store_exists(cli)? {
-        load_principal_from_engine(&parse_store(cli)?, &keystore, identity)?
+        load_principal_from_engine(&parse_store(cli)?, &keystore, pg)?
     } else {
         let path = store_path(cli)?;
         eprintln!(
             "no store at {}; showing the keystore's uncommitted view",
             path.display()
         );
-        load_principal_from_keystore(&keystore, identity)?
+        load_principal_from_keystore(&keystore, pg)?
     };
 
     match cli.format {

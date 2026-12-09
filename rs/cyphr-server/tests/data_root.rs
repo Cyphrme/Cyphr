@@ -59,8 +59,7 @@ fn golden_signs(pool: &test_fixtures::Pool, mut fields: serde_json::Value) -> Si
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
     let prv = g.prv();
-    let pubb = &g.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&g.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     Signed {
         pay,
@@ -170,8 +169,8 @@ async fn finalize(scope: cyphr::CommitScope<'_>, signer: &SoftwareSigner, now: i
         .expect("commit finalizes");
 }
 
-fn body(principal_id: &PrincipalGenesis, bundle: &WireBundle) -> String {
-    common::push_body(principal_id, bundle)
+fn body(pg: &PrincipalGenesis, bundle: &WireBundle) -> String {
+    common::push_body(pg, bundle)
 }
 
 /// Backs SPEC 4.8.2: "Like all nodes, DT/DR is first set to empty, causing
@@ -191,6 +190,8 @@ fn body(principal_id: &PrincipalGenesis, bundle: &WireBundle) -> String {
 /// Turns red if a data action moves PR on its own (step 1), if `ds/create`
 /// is unknown or refused, or if DR is recomputed from held actions instead
 /// of taken from the signed `id` (steps 2, 3). End to end: yes.
+// @docket: sc-l689 :: scripts/docket-run sc-l689
+// @docket: sc-l248 :: scripts/docket-run sc-l248
 #[tokio::test]
 async fn data_root_enters_pr_only_by_a_signed_ds_create() {
     let pool = test_fixtures::Pool::load_default();
@@ -198,7 +199,7 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
     let mut p = Principal::implicit(g.key())
         .await
         .expect("implicit genesis");
-    let id = p.pr_id().expect("PG");
+    let id = p.implicit_pg().expect("PG");
     let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");
@@ -306,7 +307,7 @@ async fn a_push_with_a_rider_is_answered_400() {
     let mut p = Principal::implicit(g.key())
         .await
         .expect("implicit genesis");
-    let id = p.pr_id().expect("PG");
+    let id = p.implicit_pg().expect("PG");
     let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");

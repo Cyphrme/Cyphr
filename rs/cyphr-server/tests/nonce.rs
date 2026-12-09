@@ -23,7 +23,7 @@ const NOW: i64 = 1_700_100_000;
 
 fn sign(k: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &bytes).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (bytes, sig, czd)
 }
@@ -136,7 +136,7 @@ async fn two_principals_one_key_each_addressed_by_its_own_pg() {
     assert_ne!(pg_a, pg_b, "different nonces must give different PGs");
     let (id_a, id_b) = (pg_a.clone(), pg_b.clone());
     // The PG of `golden`'s genesis without a nonce: its bare thumbprint.
-    let genesis_id = common::implicit_principal_id(&pool, "golden");
+    let genesis_id = common::implicit_pg(&pool, "golden");
     for pg in [&pg_a, &pg_b] {
         assert_ne!(pg, &format!("SHA-256:{genesis_id}"), "a PG is the bare key");
     }

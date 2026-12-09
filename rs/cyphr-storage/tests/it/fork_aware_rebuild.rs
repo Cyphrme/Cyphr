@@ -45,8 +45,7 @@ async fn create_key(p: &mut cyphr::Principal, signer: &str, new: &str, now: i64)
     }))
     .expect("pay");
     let prv = s.prv();
-    let pubb = &s.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &s.alg, prv, pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&s.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &s.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -304,26 +303,26 @@ mod eml {
     impl LogFactory<FjallStorage> for Recorded {
         fn generation(
             &self,
-            principal_id: &PrincipalGenesis,
+            pg: &PrincipalGenesis,
         ) -> Result<u64, cyphr_storage::engine::LogError> {
-            self.logs.generation(principal_id)
+            self.logs.generation(pg)
         }
 
         fn open(
             &self,
-            principal_id: &PrincipalGenesis,
+            pg: &PrincipalGenesis,
             generation: u64,
         ) -> Result<FjallStorage, cyphr_storage::engine::LogError> {
             self.opened.lock().expect("lock").push(generation);
-            self.logs.open(principal_id, generation)
+            self.logs.open(pg, generation)
         }
 
         fn retire_below(
             &self,
-            principal_id: &PrincipalGenesis,
+            pg: &PrincipalGenesis,
             generation: u64,
         ) -> Result<(), cyphr_storage::engine::LogError> {
-            self.logs.retire_below(principal_id, generation)
+            self.logs.retire_below(pg, generation)
         }
     }
 

@@ -17,8 +17,8 @@ pub fn run(cli: &Cli, command: &TxCommands) -> crate::Result<()> {
 }
 
 /// List cozies for an identity.
-fn list(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
-    let principal = load_identity(cli, identity)?;
+fn list(cli: &Cli, pg: &PrincipalGenesis) -> crate::Result<()> {
+    let principal = load_identity(cli, pg)?;
 
     let cozies: Vec<_> = principal.iter_all_cozies().collect();
 
@@ -39,14 +39,14 @@ fn list(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                 .collect::<crate::Result<Vec<serde_json::Value>>>()?;
 
             let output = serde_json::json!({
-                "identity": identity,
+                "identity": pg,
                 "transaction_count": cozies.len(),
                 "cozies": tx_list,
             });
             outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            outln!("Transactions for: {identity}");
+            outln!("Transactions for: {pg}");
             outln!();
 
             if cozies.is_empty() {
@@ -72,7 +72,7 @@ fn list(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
 }
 
 /// Verify coz chain integrity for an identity.
-pub fn verify(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
+pub fn verify(cli: &Cli, pg: &PrincipalGenesis) -> crate::Result<()> {
     let store = parse_store(cli)?;
 
     // Load commits from store. A real storage error here (corrupted
@@ -80,23 +80,23 @@ pub fn verify(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
     // empty Vec would make this indistinguishable from a genuine
     // zero-commit genesis identity and falsely report "OK, genesis state
     // verified" over data that actually failed to load.
-    let commits = get_commits_from_engine(&store, identity)?;
+    let commits = get_commits_from_engine(&store, pg)?;
 
     if commits.is_empty() {
         // Genesis state - verify by reconstructing from keystore
         let keystore = super::common::open_backend(cli)?;
-        let key = load_key_from_keystore(&keystore, &super::common::keystore_name(identity)?)?;
+        let key = load_key_from_keystore(&keystore, &super::common::keystore_name(pg)?)?;
         let principal = cyphr::PrincipalState::genesis(key)?;
 
         // Verify PG matches (L1 has no PG)
-        if let Some(pg) = principal.pg() {
-            check_pg(pg, identity)?;
+        if let Some(computed) = principal.pg() {
+            check_pg(computed, pg)?;
         }
 
         match cli.format {
             OutputFormat::Json => {
                 let output = serde_json::json!({
-                    "identity": identity,
+                    "identity": pg,
                     "status": "OK",
                     "commits_verified": 0,
                     "transactions_verified": 0,
@@ -106,7 +106,7 @@ pub fn verify(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
             },
             OutputFormat::Table => {
                 outln!("Verification: OK");
-                outln!("  Identity: {identity}");
+                outln!("  Identity: {pg}");
                 outln!("  Commits: 0 (genesis state)");
                 outln!("  Transactions: 0");
             },
@@ -117,11 +117,11 @@ pub fn verify(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
 
     // Detect implicit genesis: if identity (PR) is in keystore, it's an implicit genesis identity
     let keystore = super::common::open_backend(cli)?;
-    let principal = load_principal_from_engine(&store, &keystore, identity)?;
+    let principal = load_principal_from_engine(&store, &keystore, pg)?;
 
     // Verify PG matches
-    if let Some(pg) = principal.pg() {
-        check_pg(pg, identity)?;
+    if let Some(computed) = principal.pg() {
+        check_pg(computed, pg)?;
     }
 
     // Verify state digests from commits match computed state
@@ -152,7 +152,7 @@ pub fn verify(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
     match cli.format {
         OutputFormat::Json => {
             let output = serde_json::json!({
-                "identity": identity,
+                "identity": pg,
                 "status": "OK",
                 "commits_verified": commits.len(),
                 "transactions_verified": tx_count,
@@ -162,7 +162,7 @@ pub fn verify(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
         },
         OutputFormat::Table => {
             outln!("Verification: OK");
-            outln!("  Identity: {identity}");
+            outln!("  Identity: {pg}");
             outln!("  Commits: {} verified", commits.len());
             outln!("  Transactions: {} verified", tx_count);
             outln!("  PR: {}", computed_pr);
@@ -173,20 +173,20 @@ pub fn verify(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
 }
 
 /// Whether the PG the history computed names `identity`.
-fn check_pg(computed: &PrincipalGenesis, identity: &PrincipalGenesis) -> crate::Result<()> {
+fn check_pg(computed: &PrincipalGenesis, pg: &PrincipalGenesis) -> crate::Result<()> {
     use cyphr::StateDigest;
-    if computed.as_multihash().matches(identity.as_multihash()) {
+    if computed.as_multihash().matches(pg.as_multihash()) {
         return Ok(());
     }
     Err(Error::PgMismatch {
         computed: computed.to_string(),
-        expected: identity.to_string(),
+        expected: pg.to_string(),
     })
 }
 
 /// Load identity from storage or keystore.
-fn load_identity(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<CliPrincipal> {
+fn load_identity(cli: &Cli, pg: &PrincipalGenesis) -> crate::Result<CliPrincipal> {
     let store = parse_store(cli)?;
     let keystore = super::common::open_backend(cli)?;
-    load_principal_from_engine(&store, &keystore, identity)
+    load_principal_from_engine(&store, &keystore, pg)
 }

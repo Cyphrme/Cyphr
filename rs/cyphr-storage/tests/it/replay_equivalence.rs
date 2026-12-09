@@ -16,8 +16,7 @@ use cyphr::replay::{StoredCoz, WireBundle, replay_held};
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::{BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::{
-    ACTION_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX, QuarantineReason, StorageEngine,
-    genesis_principal_id,
+    ACTION_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX, QuarantineReason, StorageEngine, genesis_pg,
 };
 use cyphr_storage::index::{Indexer, MemoryIndexer};
 use test_fixtures::PushWire as _;
@@ -220,7 +219,7 @@ async fn principal(genesis: &Genesis) -> cyphr::Principal {
 /// PG its genesis commit establishes (a nonce in it is part of the PG). A
 /// chain of data actions alone forms no commit and is keyed by its genesis
 /// PR.
-async fn principal_id(chain: &Chain) -> cyphr::PrincipalGenesis {
+async fn pg(chain: &Chain) -> cyphr::PrincipalGenesis {
     let mut p = principal(&chain.genesis).await;
     core_replay(&mut p, &chain.bundles[0])
         .await
@@ -234,7 +233,7 @@ async fn principal_id(chain: &Chain) -> cyphr::PrincipalGenesis {
             )
             .expect("a PG variant is a PG")
         },
-        None => genesis_principal_id(&chain.genesis).expect("principal id"),
+        None => genesis_pg(&chain.genesis).expect("principal id"),
     }
 }
 
@@ -243,7 +242,7 @@ async fn principal_id(chain: &Chain) -> cyphr::PrincipalGenesis {
 /// would refuse it as a new submission. Commits keep their order: their
 /// `now`s never decrease.
 async fn ingest(engine: &Engine, chain: &Chain) -> cyphr::PrincipalGenesis {
-    let id = principal_id(chain).await;
+    let id = pg(chain).await;
     let mut bundles: Vec<&WireBundle> = chain.bundles.iter().collect();
     bundles.sort_by_key(|b| {
         b.decode().ok().and_then(|d| {
@@ -349,13 +348,9 @@ async fn check_kept_chain(chain: &Chain) -> usize {
     .with_kept_shadow(true);
     let mut pushes = Vec::new();
     for peer in chain.below() {
-        pushes.push((
-            peer.genesis.clone(),
-            principal_id(peer).await,
-            &peer.bundles,
-        ));
+        pushes.push((peer.genesis.clone(), pg(peer).await, &peer.bundles));
     }
-    let id = principal_id(chain).await;
+    let id = pg(chain).await;
     pushes.push((chain.genesis.clone(), id.clone(), &chain.bundles));
     for (genesis, id, bundles) in pushes {
         let mut ordered: Vec<&WireBundle> = bundles.iter().collect();
@@ -447,7 +442,7 @@ async fn check_chain(chain: &Chain) {
             // A chain of data actions alone has no genesis commit, and
             // commits (and what they include) start at it (be0663f 2.3.2):
             // the engine refuses each bundle and records nothing.
-            let id = principal_id(chain).await;
+            let id = pg(chain).await;
             for (i, bundle) in chain.bundles.iter().enumerate() {
                 let refused = engine
                     .push_wire(&id, Some(chain.genesis.clone()), bundle)
@@ -501,7 +496,7 @@ async fn check_chain(chain: &Chain) {
                         .await
                         .expect("holders")
                         .iter()
-                        .any(|h| h.principal_id.as_ref() == Some(&id)),
+                        .any(|h| h.pg.as_ref() == Some(&id)),
                     "{}: TR variant {digest} is indexed",
                     chain.name
                 );
@@ -641,7 +636,7 @@ async fn forged_manifest_is_quarantined_by_the_scratch_rebuild() {
     let reasons: Vec<_> = report
         .quarantined
         .iter()
-        .filter(|q| q.principal_id.as_ref() == Some(&id))
+        .filter(|q| q.pg.as_ref() == Some(&id))
         .map(|q| &q.reason)
         .collect();
     assert!(
@@ -1090,7 +1085,7 @@ impl Signer {
     fn sign(&self, pay: &serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
         let bytes = serde_json::to_vec(pay).expect("pay json");
         let (sig, cad) =
-            coz::sign_json(&bytes, &self.kp.alg, self.kp.prv(), &self.kp.pubb).expect("sign");
+            test_fixtures::sign_unchecked(&self.kp.alg, self.kp.prv(), &bytes).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &self.kp.alg).expect("czd");
         (bytes, sig, czd)
     }
@@ -1184,7 +1179,7 @@ async fn action_after_a_transaction_is_judged_after_the_commit() {
     let after = WireBundle::actions(vec![key_b.action(&mut writer, 1_700_000_250).await]);
 
     let genesis = Genesis::Implicit(golden.key.clone());
-    let id = genesis_principal_id(&genesis).expect("id");
+    let id = genesis_pg(&genesis).expect("id");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     for bundle in [genesis_commit, first, leading, with_action, after] {
         engine
@@ -1415,7 +1410,7 @@ async fn actions_pushed_alone_replay_alike_on_every_path() {
     record(&mut writer, &trailing).await;
 
     let genesis = Genesis::Implicit(golden.key.clone());
-    let id = genesis_principal_id(&genesis).expect("id");
+    let id = genesis_pg(&genesis).expect("id");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     for bundle in [
         genesis_commit,
@@ -1515,7 +1510,7 @@ async fn forged_actions_are_quarantined_by_the_scratch_rebuild() {
             .await
             .expect("genesis commit");
     let genesis = Genesis::Implicit(golden.key.clone());
-    let id = genesis_principal_id(&genesis).expect("id");
+    let id = genesis_pg(&genesis).expect("id");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     push(&engine, &id, &genesis, &genesis_commit).await;
 
@@ -1631,7 +1626,7 @@ async fn action_manifest_with_a_transaction_is_malformed() {
             .await
             .expect("genesis commit");
     let genesis = Genesis::Implicit(golden.key.clone());
-    let id = genesis_principal_id(&genesis).expect("id");
+    let id = genesis_pg(&genesis).expect("id");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     push(&engine, &id, &genesis, &genesis_commit).await;
 
@@ -1703,7 +1698,7 @@ async fn actions_at_one_position_rebuild_in_now_order() {
     let pool = test_fixtures::Pool::load_default();
     let t = 1_700_000_000;
     let genesis = Genesis::Implicit(golden.key.clone());
-    let id = genesis_principal_id(&genesis).expect("id");
+    let id = genesis_pg(&genesis).expect("id");
     let fresh = async || {
         let mut writer = cyphr::Principal::implicit(golden.key.clone())
             .await
@@ -1806,7 +1801,7 @@ async fn actions_at_one_position_rebuild_in_now_order() {
 async fn actions_before_the_genesis_commit_are_refused() {
     let golden = signer("golden");
     let genesis = Genesis::Implicit(golden.key.clone());
-    let id = genesis_principal_id(&genesis).expect("id");
+    let id = genesis_pg(&genesis).expect("id");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     let action = golden.unrecorded_action(1_700_000_010, "before any commit");
     let refused = engine
@@ -1870,7 +1865,7 @@ async fn stored_actions_are_judged_at_their_own_now() {
     };
 
     let genesis = Genesis::Implicit(golden.key.clone());
-    let id = genesis_principal_id(&genesis).expect("id");
+    let id = genesis_pg(&genesis).expect("id");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     for bundle in [genesis_commit, add, delete] {
         push(&engine, &id, &genesis, &bundle).await;
@@ -1990,7 +1985,7 @@ async fn an_action_whose_signer_a_later_commit_removed_is_ignored() {
     };
 
     let genesis = Genesis::Implicit(golden.key.clone());
-    let id = genesis_principal_id(&genesis).expect("id");
+    let id = genesis_pg(&genesis).expect("id");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     for bundle in [
         genesis_commit,
@@ -2040,7 +2035,7 @@ async fn a_revoke_rejudges_no_held_action() {
     .await
     .expect("genesis commit");
     let genesis = Genesis::Implicit(golden.key.clone());
-    let id = genesis_principal_id(&genesis).expect("id");
+    let id = genesis_pg(&genesis).expect("id");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     push(&engine, &id, &genesis, &genesis_commit).await;
     let submit = async |blob: Vec<u8>| {

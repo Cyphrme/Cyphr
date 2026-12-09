@@ -48,13 +48,9 @@ async fn naked_revoke(data: &Path, key_file: &Path, pool: &Pool, name: &str) {
         "alg": k.alg, "now": *NOW, "rvk": *NOW, "tmb": k.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/revoke",
     });
-    let (sig, _) = coz::sign_json(
-        &serde_json::to_vec(&pay).expect("pay"),
-        &k.alg,
-        k.prv(),
-        &k.pubb,
-    )
-    .expect("sign revoke");
+    let (sig, _) =
+        test_fixtures::sign_unchecked(&k.alg, k.prv(), &serde_json::to_vec(&pay).expect("pay"))
+            .expect("sign revoke");
     let revoke = serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -115,7 +111,7 @@ impl Scenario {
         let data = dir.path().join("data");
         let key = crate::common::write_signing_key(dir.path());
         let pool = test_fixtures::Pool::load_default();
-        let pr = crate::common::golden_principal_id(&pool).await;
+        let pr = crate::common::golden_pg(&pool).await;
         let first = crate::common::build_genesis_push_body(&pool, &pr, 1_700_000_000).await;
         push_all(&data, vec![first]).await;
         let tmb = pool

@@ -9,8 +9,7 @@ use cyphr_storage::{CommitEntry, Genesis, LoadError, load_principal_from_commits
 use test_fixtures::kit::Kp;
 
 use crate::common::{
-    attestor_server, build_genesis_push_body, build_second_commit_push_body, golden_principal_id,
-    post_json,
+    attestor_server, build_genesis_push_body, build_second_commit_push_body, golden_pg, post_json,
 };
 
 /// A server holding the standard genesis, the second commit's push body,
@@ -23,7 +22,7 @@ async fn server_and_key_create() -> (
     tempfile::TempDir,
 ) {
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     let (state, _identity, dir) = attestor_server().await;
     let app = build_router(state);
     let (status, _) = post_json(

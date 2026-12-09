@@ -125,9 +125,9 @@ fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
     let dummy_hash = Blake3Hash::from_bytes(hash_bytes);
 
     IndexableCommit {
-        pg: Vec::new(),
+        pg_variants: Vec::new(),
         manifest: None,
-        principal_id: cyphr::PrincipalGenesis::from_digest(
+        pg: cyphr::PrincipalGenesis::from_digest(
             cyphr::HashAlg::Sha256,
             vec![name.as_bytes()[0]; 32],
         )
@@ -171,7 +171,7 @@ async fn write_manifest(blob_store: &FjallBlobStore, commit: &IndexableCommit) {
     // The commit's blob must exist: rebuild refuses a manifest the store's
     // blobs do not support.
     let hash = blob_store
-        .put(format!("{}-{}", commit.principal_id, commit.sequence).as_bytes())
+        .put(format!("{}-{}", commit.pg, commit.sequence).as_bytes())
         .await
         .expect("blob put");
     let mut commit = commit.clone();

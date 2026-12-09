@@ -65,8 +65,7 @@ async fn author(p: &mut Principal, txs: &[Vec<Coz<'_>>], closer: &str) -> Result
             }))
             .expect("pay");
             let prv = signer.prv();
-            let pubk = &signer.pubb;
-            let (sig, cad) = coz::sign_json(&pay, &signer.alg, prv, pubk).expect("sign");
+            let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, prv, &pay).expect("sign");
             let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
             let introduces = cyphr::parsed_coz::typ::is_key_introducing(&typ(coz.kind));
             let new_key = introduces.then(|| target.key().with_first_seen(T));
@@ -116,9 +115,9 @@ fn flattened(bundle: &Value) -> Value {
     json!({"txs": txs, "keys": bundle["keys"]})
 }
 
-fn push_body(principal_id: &cyphr::PrincipalGenesis, bundle: &Value) -> String {
+fn push_body(pg: &cyphr::PrincipalGenesis, bundle: &Value) -> String {
     let mut body = bundle.clone();
-    body["principal_id"] = principal_id.to_string().into();
+    body["principal_id"] = pg.to_string().into();
     body.to_string()
 }
 

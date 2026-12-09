@@ -17,8 +17,7 @@ use cyphr_storage::{Genesis, load_principal_from_commits};
 use test_fixtures::kit::{Kp, b64};
 
 use crate::common::{
-    attestor_server, build_genesis_push_body, get_json, golden_principal_id, keyless_server,
-    post_json,
+    attestor_server, build_genesis_push_body, get_json, golden_pg, keyless_server, post_json,
 };
 
 const NOW: i64 = 1_700_100_000;
@@ -27,7 +26,7 @@ const NOW: i64 = 1_700_100_000;
 /// (a genesis commit on the pool's `golden` key that also creates `key_a`):
 /// its PG.
 async fn derived_id(pool: &test_fixtures::Pool) -> PrincipalGenesis {
-    golden_principal_id(pool).await
+    golden_pg(pool).await
 }
 
 async fn tip_status(app: axum::Router, id: &PrincipalGenesis) -> StatusCode {
@@ -185,7 +184,6 @@ async fn honest_history(pool: &test_fixtures::Pool) -> cyphr::Principal {
         .await
         .expect("genesis commit");
     let g_prv = golden.prv();
-    let g_pub = &golden.pubb;
     let pay = serde_json::json!({
         "alg": golden.alg,
         "id": key_a.tmb.to_b64(),
@@ -194,7 +192,7 @@ async fn honest_history(pool: &test_fixtures::Pool) -> cyphr::Principal {
         "typ": "cyphr.me/cyphr/key/create",
     });
     let pay_vec = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay_vec, &golden.alg, g_prv, g_pub).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&golden.alg, g_prv, &pay_vec).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope

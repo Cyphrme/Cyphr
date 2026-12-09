@@ -26,7 +26,7 @@ const ADDABLE: &[&str] = &["key_a", "alice", "diana_es384", "eve_ed25519"];
 
 fn sign(k: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &bytes).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (bytes, sig, czd)
 }
@@ -108,7 +108,7 @@ where
 {
     let mut out = BTreeMap::new();
     for s in spellings {
-        let canonical = engine.canonical_principal_id(s).await.expect("resolve");
+        let canonical = engine.canonical_pg(s).await.expect("resolve");
         let count = engine
             .get_tip(s)
             .await
@@ -229,7 +229,7 @@ async fn alias_explicit_genesis_create_in_commit_zero_resolves_every_pg_variant(
 
     for s in &spellings {
         assert_eq!(
-            engine.canonical_principal_id(s).await.expect("resolve"),
+            engine.canonical_pg(s).await.expect("resolve"),
             id,
             "PG spelling {s} does not resolve to the stored principal"
         );
@@ -357,10 +357,7 @@ async fn established_principal_current_pr_is_refused_without_replay() {
     );
 
     let before = gets.load(std::sync::atomic::Ordering::SeqCst);
-    let resolved = engine
-        .canonical_principal_id(&current)
-        .await
-        .expect("resolve");
+    let resolved = engine.canonical_pg(&current).await.expect("resolve");
     assert_eq!(
         resolved, current,
         "the current PR must not name the principal"
@@ -415,10 +412,7 @@ async fn non_pr_digest_of_latest_commit_is_refused_without_replay() {
         assert_ne!(digest, pr.to_string(), "premise: {digest} is not the PR");
         let spelling: cyphr::PrincipalGenesis = digest.parse().expect("a labelled digest");
         assert!(!pg.contains(&spelling), "premise: {spelling} is not the PG");
-        let resolved = engine
-            .canonical_principal_id(&spelling)
-            .await
-            .expect("resolve");
+        let resolved = engine.canonical_pg(&spelling).await.expect("resolve");
         assert_eq!(resolved, spelling, "a non-PR digest named the principal");
     }
     assert_eq!(
@@ -428,7 +422,7 @@ async fn non_pr_digest_of_latest_commit_is_refused_without_replay() {
     );
     // Control: the PG does name the principal.
     assert_eq!(
-        engine.canonical_principal_id(&id).await.expect("resolve"),
+        engine.canonical_pg(&id).await.expect("resolve"),
         id,
         "control: the PG must resolve"
     );

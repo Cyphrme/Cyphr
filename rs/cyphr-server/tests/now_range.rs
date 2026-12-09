@@ -27,8 +27,7 @@ use test_fixtures::kit::{Kp, wall_clock};
 mod common;
 
 use common::{
-    build_genesis_push_body, envelope_payload, get_json, golden_principal_id, keyless_server,
-    post_json,
+    build_genesis_push_body, envelope_payload, get_json, golden_pg, keyless_server, post_json,
 };
 
 /// A legitimate, long-past timestamp: the control the probes deviate from.
@@ -36,7 +35,7 @@ const OLD: i64 = 1_700_100_000;
 /// 2^53 - 1, the largest `now` in range (SPEC 6.4).
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
 
-/// Signed below `coz::sign_json`, which refuses an out-of-range `now`: the
+/// Signed below the range-checked coz signer, which refuses an out-of-range `now`: the
 /// refusal under test is the verifier's, `coz::verify_json` applies the same
 /// range rule.
 fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
@@ -167,7 +166,7 @@ fn retimed(pool: &test_fixtures::Pool, body: &str, now: i64) -> String {
         coz["pay"]["now"] = serde_json::json!(now);
         coz["pay"].as_object_mut().expect("pay object").sort_keys();
         let pay = serde_json::to_vec(&coz["pay"]).expect("serialize pay");
-        // Below `coz::sign_json`, which refuses the out-of-range `now`s this
+        // Below the range-checked coz signer, which refuses the out-of-range `now`s this
         // probes; the verifier's range rule is what refuses them here.
         let (sig, _cad) = test_fixtures::sign_unchecked(&golden.alg, prv, &pay).expect("sign");
         coz["sig"] = serde_json::json!(Base64UrlUnpadded::encode_string(&sig));
@@ -209,7 +208,7 @@ async fn assert_refused_for_time(pool: &test_fixtures::Pool, base: &str, now: i6
             "{label}: an out-of-range now is a pay that does not parse: {resp:?}"
         );
     }
-    let (tip, _) = get_json(app, &format!("/tip?pg={}", golden_principal_id(pool).await)).await;
+    let (tip, _) = get_json(app, &format!("/tip?pg={}", golden_pg(pool).await)).await;
     assert_eq!(tip, StatusCode::NOT_FOUND, "{label}: nothing may land");
 }
 
@@ -226,7 +225,7 @@ async fn assert_refused_for_time(pool: &test_fixtures::Pool, base: &str, now: i6
 #[tokio::test]
 async fn push_refuses_a_now_above_clock_plus_drift() {
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     let base = build_genesis_push_body(&pool, &id, OLD).await;
     for (label, now) in [
         ("a day ahead", wall_clock() + 86_400),
@@ -248,7 +247,7 @@ async fn push_refuses_a_now_above_clock_plus_drift() {
 #[tokio::test]
 async fn push_refuses_a_now_outside_the_safe_integer_range() {
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     let base = build_genesis_push_body(&pool, &id, OLD).await;
     for (label, now) in [("zero", 0_i64), ("negative", -1), ("2^53", MAX_SAFE + 1)] {
         assert_refused_for_time(&pool, &base, now, label).await;
@@ -264,7 +263,7 @@ async fn push_refuses_a_now_outside_the_safe_integer_range() {
 #[tokio::test]
 async fn old_dated_history_is_accepted_and_replays() {
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     let (state, _dir) = keyless_server();
     let app = build_router(state);
 

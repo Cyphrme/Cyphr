@@ -24,9 +24,9 @@ use test_fixtures::kit::{Kp, b64, golden_key_json};
 use tower::ServiceExt;
 
 /// A push body: `principal_id` and `bundle` in the wire form (SPEC 4.6.2).
-fn push_body(principal_id: &cyphr::PrincipalGenesis, bundle: &cyphr::replay::WireBundle) -> String {
+fn push_body(pg: &cyphr::PrincipalGenesis, bundle: &cyphr::replay::WireBundle) -> String {
     let mut body = serde_json::to_value(bundle).expect("bundle serializes");
-    body["principal_id"] = principal_id.to_string().into();
+    body["principal_id"] = pg.to_string().into();
     body.to_string()
 }
 
@@ -167,7 +167,6 @@ fn login_body(
 ) -> String {
     let signer = Kp::of(pool, signer_name);
     let prv = signer.prv();
-    let pub_key = &signer.pubb;
     let tmb = signer.tmb.clone();
 
     let mut pay = coz::Pay::new();
@@ -185,7 +184,8 @@ fn login_body(
     }
 
     let pay_bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
+    let (sig, _cad) =
+        test_fixtures::sign_unchecked(&signer.alg, prv, &pay_bytes).expect("sign login");
     serde_json::to_string(&cyphr_server_login_request(
         coz::CozJson {
             pay: serde_json::to_value(&pay).unwrap(),
@@ -243,16 +243,16 @@ async fn bootstrap_active_labelled(
     )
     .await
     .expect("genesis commit");
-    let principal_id = test_fixtures::bundle::genesis_id(&blobs).expect("PG");
+    let pg = test_fixtures::bundle::genesis_id(&blobs).expect("PG");
 
-    let body = push_body(&principal_id, &blobs);
+    let body = push_body(&pg, &blobs);
     let (status, _) = post_json(app, "/push", body).await;
     assert_eq!(
         status,
         StatusCode::CREATED,
         "bootstrap active principal push must succeed"
     );
-    principal_id.to_string()
+    pg.to_string()
 }
 
 /// [`bootstrap_active_labelled`], returning the id's bare digest: what a
@@ -276,21 +276,17 @@ async fn bootstrap_active_with_key(
 async fn bootstrap_lifecycle(state: &AppState, fixture_name: &str) -> cyphr::PrincipalGenesis {
     let fixture = load_golden("lifecycle", fixture_name);
     let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
-    let principal_id = cyphr_storage::engine::genesis_principal_id(&make_genesis(genesis_keys))
+    let pg = cyphr_storage::engine::genesis_pg(&make_genesis(genesis_keys))
         .expect("fixture genesis derives an id");
 
     for commit in fixture["commits"].as_array().unwrap() {
         state
             .engine
-            .push_wire(
-                &principal_id,
-                Some(make_genesis(genesis_keys)),
-                &build_bundle(commit),
-            )
+            .push_wire(&pg, Some(make_genesis(genesis_keys)), &build_bundle(commit))
             .await
             .expect("bootstrap lifecycle commit");
     }
-    principal_id
+    pg
 }
 
 /// Sign a fresh "self-revoke `signer_name`" commit onto `principal`. Mirrors
@@ -317,8 +313,7 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
     let signer_prv = signer.prv();
-    let signer_pub = &signer.pubb;
-    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, signer_prv, signer_pub)
+    let (sig_bytes, cad) = test_fixtures::sign_unchecked(&signer.alg, signer_prv, &pay_vec)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
 
@@ -351,20 +346,20 @@ async fn bootstrap_active_then_revoke(
     genesis_name: &str,
     revoked_key: &str,
 ) -> String {
-    let principal_id =
+    let pg =
         bootstrap_active_labelled(build_router(state.clone()), pool, genesis_name, revoked_key)
             .await;
-    let principal_id: cyphr::PrincipalGenesis = principal_id.parse().expect("labelled PG");
-    let principal_id = &principal_id;
+    let pg: cyphr::PrincipalGenesis = pg.parse().expect("labelled PG");
+    let pg = &pg;
 
     let genesis = state
         .engine
-        .resolve_genesis(principal_id, &[])
+        .resolve_genesis(pg, &[])
         .await
         .expect("resolve genesis");
     let principal = state
         .engine
-        .load_principal(principal_id, genesis)
+        .load_principal(pg, genesis)
         .await
         .expect("load principal")
         .detach()
@@ -373,10 +368,10 @@ async fn bootstrap_active_then_revoke(
     let blobs = sign_key_revoke_commit(principal, pool, revoked_key, 1_700_000_100).await;
     state
         .engine
-        .push_wire(principal_id, None, &blobs)
+        .push_wire(pg, None, &blobs)
         .await
         .expect("submit the revoke commit");
-    principal_id.to_string()
+    pg.to_string()
 }
 
 // ========================================================================
@@ -544,8 +539,12 @@ async fn login_refuses_a_challenge_another_issuer_signed() {
     let pid =
         bootstrap_active_labelled(build_router(state.clone()), &pool, "golden", "key_a").await;
     let other = coz::Alg::Ed25519.generate_keypair();
-    let other =
-        cyphr_net::login::SoftwareIssuer::new(other.alg.name(), &other.prv_bytes, &other.pub_bytes);
+    let other = cyphr::signer::SoftwareSigner::new(
+        other.alg.name(),
+        &other.prv_bytes,
+        &other.pub_bytes,
+        &other.thumbprint,
+    );
     let foreign = serde_json::to_value(
         cyphr_net::login::issue_challenge(&other, AUDIENCE, now_secs()).expect("issues"),
     )
@@ -987,8 +986,7 @@ async fn create_key_push(
     }))
     .expect("pay");
     let prv = signer.prv();
-    let pub_key = &signer.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, prv, pub_key).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = principal.begin_commit();
     scope
@@ -1228,7 +1226,6 @@ fn login_body_typ(
 ) -> String {
     let signer = Kp::of(pool, signer_name);
     let prv = signer.prv();
-    let pub_key = &signer.pubb;
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
@@ -1242,7 +1239,7 @@ fn login_body_typ(
             .insert("challenge".to_string(), c["pay"]["nonce"].clone());
     }
     let pay_bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign");
+    let (sig, _cad) = test_fixtures::sign_unchecked(&signer.alg, prv, &pay_bytes).expect("sign");
     serde_json::to_string(&cyphr_server_login_request(
         coz::CozJson {
             pay: serde_json::to_value(&pay).unwrap(),

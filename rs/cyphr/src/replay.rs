@@ -1,29 +1,17 @@
 //! Replay of stored commit bundles.
 //!
-//! A bundle is what one push carries, in the JSON wire form of SPEC 4.6.2,
-//! and is one of two kinds ([`Bundle`]): the bundle of one commit
-//! ([`CommitBundle`]: `txs`, the commit's transactions, each an ordered
-//! array of cozies with the commit transaction last, and `keys`, the public
-//! keys the cozies of `txs` introduce), or data actions ([`ActionBundle`]:
-//! the wire `actions` member, SPEC 4.8.1, which are not transactions and
-//! are not chained). A commit has no `actions` member, so a bundle of both
-//! is refused when decoded, as is a bundle of neither. A bundle arrives one
-//! of two ways, as a new submission ([`stage_bundle`], [`replay_bundle`]:
-//! the storage engine's ingest) or as history already admitted somewhere
-//! ([`replay_held`]: rebuild, load, a client following a peer), and both
-//! apply it by the same rule below, so a bundle means one thing on every
-//! path.
+//! A bundle is what one push carries, in the JSON wire form of SPEC 4.6.2:
+//! one commit ([`CommitBundle`]: `txs` and the `keys` its cozies introduce) or
+//! data actions ([`ActionBundle`]: SPEC 4.8.1 `actions`, held in DT and not
+//! chained). A bundle of both or neither is refused when decoded. A bundle
+//! arrives as a new submission ([`stage_bundle`], [`replay_bundle`]) or as
+//! history already admitted ([`replay_held`]), and both apply it by the one
+//! order rule below, so a bundle means one thing on every path.
 //!
-//! The order rule: every transaction of a commit is applied through
-//! [`CommitScope::apply_tx`] inside one commit scope and the commit is
-//! finalized. Each transaction's cozies are verified against the state the
-//! transaction meets and applied one by one, so the transaction is one leaf
-//! of TR, `TX = MR(czd0, czd1?, ...)` (SPEC 3.7.5), and all its cozies
-//! share one `typ` (4.1). An action bundle forms no commit: its actions are
-//! held in DT (SPEC 4.8.1: actions "are not chained, and are recorded in
-//! DT", "Ordered by `now`"; 3.7 step 2), so a later `ds/create` includes
-//! them (4.8.2). Whether a held action counts is read from the key timeline
-//! when DT is read.
+//! Every transaction of a commit applies through [`CommitScope::apply_tx`]
+//! inside one commit scope, which is then finalized; a transaction is one leaf
+//! of TR and its cozies share one `typ` (SPEC 4.1). Whether a held action
+//! counts is read from the key timeline when DT is read.
 //!
 //! [`CommitScope::apply_tx`]: crate::commit::CommitScope::apply_tx
 

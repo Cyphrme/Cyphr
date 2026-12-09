@@ -206,9 +206,8 @@ fn arrow_signed_key_create(
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/create pay");
 
     let prv_bytes = signer.prv();
-    let pub_bytes = &signer.pubb;
-    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, prv_bytes, pub_bytes)
-        .expect("sign_json should support pool algorithm");
+    let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, prv_bytes, &pay_vec)
+        .expect("signing should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
         .expect("czd_for_alg should support pool algorithm");
     (pay_vec, sig, czd)
@@ -238,9 +237,8 @@ fn arrow_signed_commit_create(
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize commit/create pay");
 
     let prv_bytes = signer.prv();
-    let pub_bytes = &signer.pubb;
-    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, prv_bytes, pub_bytes)
-        .expect("sign_json should support pool algorithm");
+    let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, prv_bytes, &pay_vec)
+        .expect("signing should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
         .expect("czd_for_alg should support pool algorithm");
     (pay_vec, sig, czd)
@@ -269,9 +267,8 @@ fn arrow_signed_principal_create(
     let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize principal/create pay");
 
     let prv_bytes = signer.prv();
-    let pub_bytes = &signer.pubb;
-    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, prv_bytes, pub_bytes)
-        .expect("sign_json should support pool algorithm");
+    let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, prv_bytes, &pay_vec)
+        .expect("signing should support pool algorithm");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
         .expect("czd_for_alg should support pool algorithm");
     (pay_vec, sig, czd)
@@ -609,7 +606,7 @@ proptest! {
             "now": 1_700_000_000 + now_offset,
             "msg": msg,
         })).expect("serialize action");
-        let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
+        let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, signer.prv(), &pay).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
 
         let pr_once = p.verify_and_record_action(&pay, &sig, czd.clone()).await.expect("first apply").clone();

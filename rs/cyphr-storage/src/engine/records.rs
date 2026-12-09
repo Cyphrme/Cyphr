@@ -182,8 +182,7 @@ pub(super) const REVOKE_RECORD_V1_PREFIX: &[u8] = b"\0cyphr-storage/revoke-recor
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RevokeRecord {
     /// This node's Witness Receipt Timestamp of the revoke, Unix seconds:
-    /// the key's cutoff (the spec author on #203: "honor it from the
-    /// witness's own receipt time"). The node's own statement in its own
+    /// the key's cutoff (SPEC 14.12). The node's own statement in its own
     /// store, not something the revoke's signature proves.
     pub wrt: i64,
     /// The verified revoke's canonical `{pay, sig, keys}` envelope
@@ -202,7 +201,8 @@ pub const RESYNC_RECORD_PREFIX: &[u8] = b"\0cyphr-storage/resync-record/v1\0";
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ResyncRecord {
     /// The canonical id of the principal whose tip the PoP asserts.
-    pub principal_id: cyphr::PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: cyphr::PrincipalGenesis,
     /// The asserted tip's PR: the coz's `id`.
     pub tip: TaggedDigest,
     /// The verified proof's canonical `{pay, sig}` coz
@@ -362,7 +362,8 @@ pub const ACTION_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/action-manifest/v2\0
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActionManifest {
     pub kind: String,
-    pub principal_id: cyphr::PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: cyphr::PrincipalGenesis,
     pub blob_hashes: Vec<Blake3Hash>,
     /// As on [`CommitManifest`]: the embedded principals the actions were
     /// judged through, absent (and the manifest byte-identical to one

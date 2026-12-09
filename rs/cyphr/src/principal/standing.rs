@@ -54,6 +54,47 @@ impl Standing {
         }
     }
 
+    /// `freeze/create` (SPEC 14.9.1): only an Active principal freezes.
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyDeleted` or `AlreadyFrozen`.
+    pub(crate) fn freeze(self) -> Result<Self> {
+        match self {
+            Self::Active => Ok(Self::Frozen),
+            Self::Frozen => Err(Error::AlreadyFrozen),
+            Self::Deleted { .. } => Err(Error::AlreadyDeleted),
+        }
+    }
+
+    /// `freeze/delete` (SPEC 14.9.3): only a Frozen principal thaws.
+    ///
+    /// # Errors
+    ///
+    /// `NotFrozen`.
+    pub(crate) fn thaw(self) -> Result<Self> {
+        match self {
+            Self::Frozen => Ok(Self::Active),
+            Self::Active | Self::Deleted { .. } => Err(Error::NotFrozen),
+        }
+    }
+
+    /// `principal/delete` (SPEC 11.4): an Active or Frozen principal is
+    /// deleted, its commit still open. Deleted subsumes Frozen (SPEC 11.2
+    /// mutual exclusivity).
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyDeleted`.
+    pub(crate) fn delete(self) -> Result<Self> {
+        match self {
+            Self::Active | Self::Frozen => Ok(Self::Deleted {
+                pending_finalize: true,
+            }),
+            Self::Deleted { .. } => Err(Error::AlreadyDeleted),
+        }
+    }
+
     /// The delete's own commit has been staged.
     pub(crate) fn finalized(self) -> Self {
         match self {

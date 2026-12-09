@@ -155,7 +155,6 @@ pub fn login_body(id: &cyphr::PrincipalGenesis) -> String {
     let pool = test_fixtures::Pool::load(&path).expect("pool");
     let s = pool.get("golden").expect("golden");
     let prv = Base64UrlUnpadded::decode_vec(s.prv.as_ref().expect("prv")).expect("prv");
-    let pubb = Base64UrlUnpadded::decode_vec(&s.pub_key).expect("pub");
     let mut pay = coz::Pay::new();
     pay.alg = Some(s.alg.clone());
     pay.now = Some(
@@ -168,7 +167,7 @@ pub fn login_body(id: &cyphr::PrincipalGenesis) -> String {
     pay.typ = Some(format!("{AUDIENCE}/user/login/request/create"));
     pay.extra.insert("pg".into(), id.to_string().into());
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &s.alg, &prv, &pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&s.alg, &prv, &bytes).expect("sign");
     serde_json::to_string(&coz::CozJson {
         pay: serde_json::to_value(&pay).expect("pay"),
         sig,

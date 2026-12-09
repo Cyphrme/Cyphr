@@ -1,61 +1,18 @@
 //! fjall-backed [`Indexer`] implementation.
 //!
-//! Per the settled KV-not-SQL design (forge #18/#23; root `AGENTS.md` I3):
-//! the production index is arbitrary KV tables plus a meta-table tracking
-//! them, over the durable fjall store — never a relational database. The
-//! earlier relational-backed indexer this replaced was always
-//! transitional.
+//! The index is arbitrary KV tables plus a `meta` table recording which the
+//! deriver has produced ([`FjallIndexer::registry`]), over the durable fjall
+//! store: one keyspace ("partition") per logical index, never a relational
+//! database. It is a derived cache of the blob store (I1), cleared and
+//! refilled by a rebuild. The tables are `tips`, `principals`, `commits`,
+//! `digests`, `public_keys`, `aliases` and the `index_*` tables of fork,
+//! death, resync, action, pin and position records; their key encodings and
+//! access patterns are in `docs/specs/indexer.md`.
 //!
-//! ## Layout
-//!
-//! One dedicated fjall keyspace ("partition") per logical index, plus a
-//! `meta` partition recording the deriver's own claim of which partitions
-//! it has produced (see [`FjallIndexer::registry`]):
-//!
-//! - `tips` — `principal_id` bytes → [`TipState`] (point lookup only)
-//! - `principals` — `principal_id` bytes → [`PrincipalSummary`] (point lookup, and
-//!   `principals_after` ranges over it)
-//! - `commits` — [`commit_key`] (length-prefixed `principal_id` + big-endian sequence) →
-//!   [`CommitRow`]: the [`CommitRef`] plus what the commit wrote elsewhere, so a chain replacement
-//!   can withdraw it (ordered range scan by sequence)
-//! - `digests` — tagged-digest or blob-hash string → every holder of the digest, a list of
-//!   [`EntityRef`] (point lookup; also backs `is_blob_indexed` — one shared partition covers both
-//!   blob hashes and czds, mirroring [`MemoryIndexer`]'s single `digest_index` map, since no
-//!   `Indexer` method exposes per-coz metadata directly and a separate per-coz table would serve
-//!   nothing)
-//! - `public_keys` — [`key_row`] (length-prefixed thumbprint + the `principal_id` that introduced
-//!   it) → empty (range scan by thumbprint: whether the key is held, and every principal holding
-//!   it)
-//!
-//! `tips` and `principals` key on the raw `principal_id` bytes directly:
-//! safe because they're only ever read by exact-key lookup, and distinct
-//! byte strings can never collide under equality. `commits` additionally
-//! needs range scans (a whole principal's chain, or a sub-range of it),
-//! which raw-byte-prefix scoping would NOT make safe — see [`commit_key`]'s
-//! docs for why a naive prefix scan reintroduces an injectivity
-//! gap, and how the length-prefixed encoding here closes it.
-//!
-//! - `aliases` — Principal Root variant (tagged digest) → the `principal_id` it names (point
-//!   lookup). Derived from the `pg` variants of the PG-establishing commit, so a principal is
-//!   addressable by its PG in every hash variant (SPEC §3.7.1/§12.1), never by a historical PR; an
-//!   alias another principal holds is never re-pointed (the commit is refused), and a stored
-//!   principal id always outranks an alias on read.
-//!
-//! - `index_branches` — [`commit_key`]-style prefix of the principal + sequence + commit id →
-//!   [`BranchRow`]: the rival commits held beside a principal's chain (range scan by principal)
-//! - `index_deaths` — thumbprint (base64url) → the key's earliest cutoff and the record that proves
-//!   it (point lookup; key death is global by thumbprint)
-//! - `index_resyncs` — principal prefix + asserted Principal Root + signer → [`ResyncRow`]
-//! - `index_actions` — principal prefix + action manifest hash → empty (range scan by principal)
-//! - `index_forks` — principal prefix + fork record hash → empty (range scan by principal)
-//! - `index_pins` — a verifier's URL → [`PinRow`] (point lookup)
-//! - `index_positions` — principal prefix → [`PositionRow`] (point lookup)
-//!
-//! The three fork tables, the action table and the two verifier tables are caches of the branch,
-//! revoke, resync, action, pin and position records in the blob store (I1), cleared and refilled by
-//! a rebuild like the rest.
-//!
-//! [`MemoryIndexer`]: cyphr_storage::index::MemoryIndexer
+//! `tips` and `principals` key on the raw PG bytes, safe because they are
+//! only read by exact key. `commits` and the other per-principal tables are
+//! range-scanned, which raw-byte prefix scoping would not make safe; see
+//! [`commit_key`].
 
 use std::collections::BTreeSet;
 
@@ -70,38 +27,11 @@ use cyphr_storage::index::{
 };
 use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 
-/// Current schema version recorded in the `meta` partition. Version 2
-/// added the `index_aliases` partition; version 3 keys digest holders as a
-/// set of one row per holder; version 4 records SR and AR as optional
-/// (`null` for a Dead principal) where older rows held a string; version 5
-/// keys a principal by its genesis PR (no nonce) or the PR after its first
-/// commit (a nonce), never by the first PG-to-be a push named. The index is
-/// a derived cache (I1): a store recorded at an older version, or at none,
-/// is discarded on open and
-/// rebuilt from blobs; a newer one is refused (downgrade guard). Version 6
-/// records what each commit wrote beside its chain entry ([`CommitRow`])
-/// and version 7 drops the `index_errored` partition (Error is computed
-/// from the held commits). Version 8 records the manifest each commit's
-/// entry names ([`CommitRef::manifest`]), so an older index is discarded
-/// and rebuilt, which fills it. Version 9 adds the `index_branches`,
-/// `index_deaths` and `index_resyncs` tables the engine's fork state lives
-/// in: an older index holds none of it and is rebuilt, which fills them.
-/// Version 10 adds the `index_pins` and `index_positions` tables of a
-/// verifier's state, rebuilt from its records the same way. Version 11
-/// adds the `index_actions` table of accepted action bundles. Version 12
-/// keys `index_public_keys` by thumbprint and principal, so a key names the
-/// principals that introduced it. Version 13 stores no value in those rows:
-/// the key's material was never read back, so an older index is rebuilt
-/// without it. Version 14 records an absent commit root as `null` where
-/// older rows held an empty string, so an older index is rebuilt. Version 15
-/// keys `index_digests` by blob hash as `BLAKE3:<b64ut>` where older keys
-/// were bare hex, so an older index is rebuilt. Version 16 adds
-/// `BranchRow.introduced`, `BranchRow.via_embedded` and `ResyncRow.signer`,
-/// which the fork rule reads, so an older index is rebuilt. Version 17 adds
-/// the `index_forks` table of a verifier's kept fork evidence, rebuilt from
-/// its records. Version 18 keys `index_resyncs` by principal, root and
-/// signer where it was keyed by principal and root, so an older index is
-/// rebuilt from the resync records.
+/// Current schema version recorded in the `meta` partition. The index is a
+/// derived cache (I1): a store recorded at an older version, or at none, is
+/// discarded on open and rebuilt from blobs, and a newer one is refused
+/// (downgrade guard). Bump it whenever a table's key encoding or row shape
+/// changes.
 const SCHEMA_VERSION: u32 = 18;
 
 /// Fixed key under which the `meta` partition stores its single tracking
@@ -164,32 +94,17 @@ struct CommitRow {
     pg: Vec<PrincipalGenesis>,
 }
 
-/// Encode a `commits` partition key: `principal_id`'s length (big-endian
-/// `u32`) + its raw bytes + `sequence` (big-endian `u64`).
+/// Encode a `commits` partition key: the PG's length (big-endian `u32`) + its
+/// raw bytes + `sequence` (big-endian `u64`).
 ///
-/// # Why length-prefixed
-///
-/// A point lookup on an exact key never collides for distinct byte
-/// strings — but `get_commit_chain` needs a *range* scan over every
-/// sequence belonging to one `principal_id`, and a naive
-/// `principal_id_bytes ++ sequence_bytes` encoding (with no length
-/// prefix) is NOT range-safe: querying principal `"alice"`'s range
-/// `["alice"+0x00..0x00, "alice"+0xFF..0xFF]` would also contain every key
-/// belonging to principal `"alice2"` (or any principal for which
-/// `"alice"` is a literal byte-prefix), because `"alice2"`'s extra byte
-/// ('2' = 0x32) falls lexicographically between 0x00 and 0xFF at the very
-/// position the range brackets. That is an injectivity gap: two
-/// distinct principals silently sharing an accessible keyspace.
-///
-/// Prefixing with `principal_id`'s length first guarantees any two
-/// distinct principal IDs of *different* lengths get non-overlapping
-/// ranges (the length prefix itself differs and dominates the
-/// comparison), and IDs of the *same* length differ at the first
-/// differing content byte, which likewise can never be masked by any
-/// suffix. See `injectivity` tests below for the adversarial cases this
-/// rules out.
-fn commit_key(principal_id: &PrincipalGenesis, sequence: u64) -> Vec<u8> {
-    let id = principal_id.to_string();
+/// The length prefix keeps the range scan over one principal's sequences
+/// injective. Without it, the range for principal `"alice"` would also hold
+/// every key of `"alice2"`, whose extra byte falls between the range's `0x00`
+/// and `0xFF` bounds. A length first makes the ranges of ids of different
+/// lengths disjoint, and ids of one length differ at their first differing
+/// byte. The `injectivity` tests below cover the adversarial cases.
+fn commit_key(pg: &PrincipalGenesis, sequence: u64) -> Vec<u8> {
+    let id = pg.to_string();
     let pid = id.as_bytes();
     let mut key = Vec::with_capacity(4 + pid.len() + 8);
     key.extend_from_slice(&(pid.len() as u32).to_be_bytes());
@@ -198,11 +113,11 @@ fn commit_key(principal_id: &PrincipalGenesis, sequence: u64) -> Vec<u8> {
     key
 }
 
-/// The prefix every row of `principal_id` shares in a table keyed by
+/// The prefix every row of `pg` shares in a table keyed by
 /// principal first: its length (big-endian `u32`) and its printed bytes,
 /// length-prefixed for the reason [`commit_key`] is.
-fn principal_prefix(principal_id: &PrincipalGenesis) -> Vec<u8> {
-    let id = principal_id.to_string();
+fn principal_prefix(pg: &PrincipalGenesis) -> Vec<u8> {
+    let id = pg.to_string();
     let mut key = Vec::with_capacity(4 + id.len());
     key.extend_from_slice(&(id.len() as u32).to_be_bytes());
     key.extend_from_slice(id.as_bytes());
@@ -210,8 +125,8 @@ fn principal_prefix(principal_id: &PrincipalGenesis) -> Vec<u8> {
 }
 
 /// The `index_branches` key of a rival: its principal, position and id.
-fn branch_key(principal_id: &PrincipalGenesis, sequence: u64, id: &TaggedDigest) -> Vec<u8> {
-    let mut key = principal_prefix(principal_id);
+fn branch_key(pg: &PrincipalGenesis, sequence: u64, id: &TaggedDigest) -> Vec<u8> {
+    let mut key = principal_prefix(pg);
     key.extend_from_slice(&sequence.to_be_bytes());
     key.extend_from_slice(id.to_string().as_bytes());
     key
@@ -220,12 +135,8 @@ fn branch_key(principal_id: &PrincipalGenesis, sequence: u64, id: &TaggedDigest)
 /// The `index_resyncs` key of a proof: its principal, asserted root and
 /// signer. A root's rows are told apart by signer because whether a proof
 /// speaks depends on who signed it.
-fn resync_key(
-    principal_id: &PrincipalGenesis,
-    pr: &TaggedDigest,
-    signer: &coz::Thumbprint,
-) -> Vec<u8> {
-    let mut key = principal_prefix(principal_id);
+fn resync_key(pg: &PrincipalGenesis, pr: &TaggedDigest, signer: &coz::Thumbprint) -> Vec<u8> {
+    let mut key = principal_prefix(pg);
     let pr = pr.to_string();
     key.extend_from_slice(&(pr.len() as u32).to_be_bytes());
     key.extend_from_slice(pr.as_bytes());
@@ -243,15 +154,15 @@ fn key_prefix(thumbprint: &str) -> Vec<u8> {
 
 /// The `index_public_keys` row of a key and the principal that introduced
 /// it.
-fn key_row(thumbprint: &str, principal_id: &PrincipalGenesis) -> Vec<u8> {
+fn key_row(thumbprint: &str, pg: &PrincipalGenesis) -> Vec<u8> {
     let mut key = key_prefix(thumbprint);
-    key.extend_from_slice(principal_id.to_string().as_bytes());
+    key.extend_from_slice(pg.to_string().as_bytes());
     key
 }
 
 /// The `index_actions` key of an action manifest: its principal and hash.
-fn action_key(principal_id: &PrincipalGenesis, manifest: &Blake3Hash) -> Vec<u8> {
-    let mut key = principal_prefix(principal_id);
+fn action_key(pg: &PrincipalGenesis, manifest: &Blake3Hash) -> Vec<u8> {
+    let mut key = principal_prefix(pg);
     key.extend_from_slice(manifest.as_bytes());
     key
 }
@@ -271,15 +182,15 @@ fn hash_of_key(key: &[u8], prefix_len: usize, what: &str) -> Result<Blake3Hash, 
 }
 
 /// The `index_forks` key of a fork record: its principal and hash.
-fn fork_key(principal_id: &PrincipalGenesis, record: &Blake3Hash) -> Vec<u8> {
-    let mut key = principal_prefix(principal_id);
+fn fork_key(pg: &PrincipalGenesis, record: &Blake3Hash) -> Vec<u8> {
+    let mut key = principal_prefix(pg);
     key.extend_from_slice(record.as_bytes());
     key
 }
 
-/// Inclusive `[from, to]` range of [`commit_key`]s for one `principal_id`.
-fn commit_key_range(principal_id: &PrincipalGenesis, from: u64, to: u64) -> (Vec<u8>, Vec<u8>) {
-    (commit_key(principal_id, from), commit_key(principal_id, to))
+/// Inclusive `[from, to]` range of [`commit_key`]s for one `pg`.
+fn commit_key_range(pg: &PrincipalGenesis, from: u64, to: u64) -> (Vec<u8>, Vec<u8>) {
+    (commit_key(pg, from), commit_key(pg, to))
 }
 
 /// The stored principal id `id` names: itself if a principal is stored
@@ -304,8 +215,8 @@ fn canonical_id(
 
 /// Key of the "this principal's PG is established" marker, stored in the
 /// alias table so the index still registers exactly one alias table.
-fn pg_marker_key(principal_id: &PrincipalGenesis) -> Vec<u8> {
-    let id = principal_id.to_string();
+fn pg_marker_key(pg: &PrincipalGenesis) -> Vec<u8> {
+    let id = pg.to_string();
     let mut key = Vec::with_capacity(1 + id.len());
     key.push(0);
     key.extend_from_slice(id.as_bytes());
@@ -331,7 +242,7 @@ fn ser<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, IndexerError> {
 /// type), and a write touches only its own key.
 fn holder_key(digest: &str, holder: &EntityRef) -> Vec<u8> {
     let mut key = digest_prefix(digest);
-    if let Some(id) = &holder.principal_id {
+    if let Some(id) = &holder.pg {
         key.extend_from_slice(id.to_string().as_bytes());
     }
     key.push(0);
@@ -541,14 +452,14 @@ impl FjallIndexer {
 impl Indexer for FjallIndexer {
     fn get_tip(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Option<TipState>, IndexerError>> + Send {
-        let principal_id = principal_id.clone();
+        let pg = pg.clone();
         let tips = self.tips.clone();
         let aliases = self.aliases.clone();
         async move {
             tokio::task::spawn_blocking(move || {
-                let id = canonical_id(&tips, &aliases, &principal_id)?;
+                let id = canonical_id(&tips, &aliases, &pg)?;
                 match tips
                     .get(id.to_string().as_bytes())
                     .map_err(to_backend_err)?
@@ -564,9 +475,9 @@ impl Indexer for FjallIndexer {
 
     fn is_pg_established(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<bool, IndexerError>> + Send {
-        let key = pg_marker_key(principal_id);
+        let key = pg_marker_key(pg);
         let aliases = self.aliases.clone();
         async move {
             tokio::task::spawn_blocking(move || aliases.contains_key(&key).map_err(to_backend_err))
@@ -577,19 +488,19 @@ impl Indexer for FjallIndexer {
 
     fn get_commit_chain(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: Option<u64>,
         to: Option<u64>,
     ) -> impl std::future::Future<Output = Result<Vec<CommitRef>, IndexerError>> + Send {
-        let principal_id = principal_id.clone();
+        let pg = pg.clone();
         let commits = self.commits.clone();
         let tips = self.tips.clone();
         let aliases = self.aliases.clone();
         async move {
             tokio::task::spawn_blocking(move || {
-                let principal_id = canonical_id(&tips, &aliases, &principal_id)?;
+                let pg = canonical_id(&tips, &aliases, &pg)?;
                 let (lower, upper) =
-                    commit_key_range(&principal_id, from.unwrap_or(0), to.unwrap_or(u64::MAX));
+                    commit_key_range(&pg, from.unwrap_or(0), to.unwrap_or(u64::MAX));
                 let mut chain = Vec::new();
                 for guard in commits.range(lower..=upper) {
                     let value = guard.value().map_err(to_backend_err)?;
@@ -709,9 +620,9 @@ impl Indexer for FjallIndexer {
 
     fn branches(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<BranchRow>, IndexerError>> + Send {
-        let prefix = principal_prefix(principal_id);
+        let prefix = principal_prefix(pg);
         let branches = self.branches.clone();
         async move {
             tokio::task::spawn_blocking(move || {
@@ -727,9 +638,9 @@ impl Indexer for FjallIndexer {
 
     fn branch_count(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<usize, IndexerError>> + Send {
-        let prefix = principal_prefix(principal_id);
+        let prefix = principal_prefix(pg);
         let branches = self.branches.clone();
         async move {
             tokio::task::spawn_blocking(move || {
@@ -782,9 +693,9 @@ impl Indexer for FjallIndexer {
 
     fn resyncs(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<ResyncRow>, IndexerError>> + Send {
-        let prefix = principal_prefix(principal_id);
+        let prefix = principal_prefix(pg);
         let resyncs = self.resyncs.clone();
         async move {
             tokio::task::spawn_blocking(move || {
@@ -800,9 +711,9 @@ impl Indexer for FjallIndexer {
 
     fn actions(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send {
-        let prefix = principal_prefix(principal_id);
+        let prefix = principal_prefix(pg);
         let actions = self.actions.clone();
         async move {
             tokio::task::spawn_blocking(move || {
@@ -821,9 +732,9 @@ impl Indexer for FjallIndexer {
 
     fn fork_records(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send {
-        let prefix = principal_prefix(principal_id);
+        let prefix = principal_prefix(pg);
         let forks = self.forks.clone();
         async move {
             tokio::task::spawn_blocking(move || {
@@ -842,9 +753,9 @@ impl Indexer for FjallIndexer {
 
     fn action_count(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<u64, IndexerError>> + Send {
-        let prefix = principal_prefix(principal_id);
+        let prefix = principal_prefix(pg);
         let actions = self.actions.clone();
         async move {
             tokio::task::spawn_blocking(move || {
@@ -878,9 +789,9 @@ impl Indexer for FjallIndexer {
 
     fn position_of(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Option<PositionRow>, IndexerError>> + Send {
-        let key = principal_prefix(principal_id);
+        let key = principal_prefix(pg);
         let positions = self.positions.clone();
         async move {
             tokio::task::spawn_blocking(move || {
@@ -971,19 +882,19 @@ impl IndexerWrite for FjallIndexer {
 
     fn replace_chain_from(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         sequence: u64,
         commits: &[IndexableCommit],
         _token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
-        let principal_id = principal_id.clone();
+        let pg = pg.clone();
         let commits = commits.to_vec();
         let db = self.db.clone();
         let ks = self.keyspaces();
         async move {
             let _guard = self.write_lock.lock().await;
             tokio::task::spawn_blocking(move || {
-                db_replace_chain_from(&db, &ks, &principal_id, sequence, &commits)
+                db_replace_chain_from(&db, &ks, &pg, sequence, &commits)
             })
             .await
             .map_err(join_err)?
@@ -1064,11 +975,11 @@ impl IndexerWrite for FjallIndexer {
 
     fn keep_branch(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         row: &BranchRow,
         _token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
-        let key = branch_key(principal_id, row.sequence, &row.id);
+        let key = branch_key(pg, row.sequence, &row.id);
         let value = ser(row);
         let branches = self.branches.clone();
         async move {
@@ -1082,11 +993,11 @@ impl IndexerWrite for FjallIndexer {
 
     fn drop_branch(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         commit_id: &TaggedDigest,
         _token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
-        let prefix = principal_prefix(principal_id);
+        let prefix = principal_prefix(pg);
         let commit_id = commit_id.clone();
         let branches = self.branches.clone();
         async move {
@@ -1141,11 +1052,11 @@ impl IndexerWrite for FjallIndexer {
 
     fn keep_resync(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         row: &ResyncRow,
         _token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
-        let key = resync_key(principal_id, &row.pr, &row.signer);
+        let key = resync_key(pg, &row.pr, &row.signer);
         let value = ser(row);
         let resyncs = self.resyncs.clone();
         async move {
@@ -1159,11 +1070,11 @@ impl IndexerWrite for FjallIndexer {
 
     fn keep_fork_record(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         record: &Blake3Hash,
         _token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
-        let key = fork_key(principal_id, record);
+        let key = fork_key(pg, record);
         let forks = self.forks.clone();
         async move {
             let _guard = self.write_lock.lock().await;
@@ -1177,12 +1088,12 @@ impl IndexerWrite for FjallIndexer {
 
     fn keep_action(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         manifest: &Blake3Hash,
         entries: &[(String, EntityRef)],
         _token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
-        let key = action_key(principal_id, manifest);
+        let key = action_key(pg, manifest);
         let (db, actions, digests) = (self.db.clone(), self.actions.clone(), self.digests.clone());
         let entries = entries.to_vec();
         async move {
@@ -1215,12 +1126,12 @@ impl IndexerWrite for FjallIndexer {
 
     fn drop_action(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         manifest: &Blake3Hash,
         entries: &[(String, EntityRef)],
         _token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
-        let key = action_key(principal_id, manifest);
+        let key = action_key(pg, manifest);
         let (db, actions, digests) = (self.db.clone(), self.actions.clone(), self.digests.clone());
         let entries = entries.to_vec();
         async move {
@@ -1260,11 +1171,11 @@ impl IndexerWrite for FjallIndexer {
 
     fn keep_position(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         row: &PositionRow,
         _token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send {
-        let key = principal_prefix(principal_id);
+        let key = principal_prefix(pg);
         let value = ser(row);
         let (db, positions, meta) = (self.db.clone(), self.positions.clone(), self.meta.clone());
         async move {
@@ -1306,9 +1217,9 @@ fn keep_stamped(
 /// such a write names no new truth, it rewrites an old one. The only
 /// exclusive claim; digests name sets of holders.
 fn claims_conflict(ks: &Keyspaces, commit: &IndexableCommit) -> Result<(), IndexerError> {
-    let id = commit.principal_id.to_string();
+    let id = commit.pg.to_string();
     let pid_key = id.as_bytes();
-    for pr in commit.pg.iter().filter(|pr| **pr != commit.principal_id) {
+    for pr in commit.pg_variants.iter().filter(|pr| **pr != commit.pg) {
         let alias = pr.to_string();
         let alias_owner = ks.aliases.get(alias.as_bytes()).map_err(to_backend_err)?;
         let names_principal = ks
@@ -1322,7 +1233,7 @@ fn claims_conflict(ks: &Keyspaces, commit: &IndexableCommit) -> Result<(), Index
         if other {
             return Err(IndexerError::Conflict(format!(
                 "PG alias {pr} already names another principal; refusing to re-point it to {}",
-                commit.principal_id
+                commit.pg
             )));
         }
     }
@@ -1348,13 +1259,13 @@ fn position_holds_commit(
     }
     Err(IndexerError::Consistency(format!(
         "principal {} already has commit {} at sequence {}; refusing a rival commit there",
-        commit.principal_id, held.commit_id, commit.sequence
+        commit.pg, held.commit_id, commit.sequence
     )))
 }
 
 /// Dry run of [`db_index_commit`]'s refusal; writes nothing.
 fn db_check_commit(ks: &Keyspaces, commit: &IndexableCommit) -> Result<(), IndexerError> {
-    let key = commit_key(&commit.principal_id, commit.sequence);
+    let key = commit_key(&commit.pg, commit.sequence);
     if position_holds_commit(ks, &key, commit)? {
         return Ok(());
     }
@@ -1365,7 +1276,7 @@ fn db_check_commit(ks: &Keyspaces, commit: &IndexableCommit) -> Result<(), Index
 ///
 /// Mirrors `MemoryIndexer`'s reference semantics (the behavioral baseline
 /// the KV-index migration established): idempotent on an already-indexed
-/// `(principal_id, sequence)` (an idempotent re-index by primary key,
+/// `(pg, sequence)` (an idempotent re-index by primary key,
 /// which the shared conformance suite's `index_commit_idempotent` test
 /// holds every backend to); tracks each principal's genesis timestamp as
 /// `created`, and folds every digest variant (commit IDs, PR/SR/AR/CR,
@@ -1378,12 +1289,12 @@ fn db_index_commit(
     ks: &Keyspaces,
     commit: &IndexableCommit,
 ) -> Result<(), IndexerError> {
-    let key = commit_key(&commit.principal_id, commit.sequence);
+    let key = commit_key(&commit.pg, commit.sequence);
     if position_holds_commit(ks, &key, commit)? {
         return Ok(());
     }
     claims_conflict(ks, commit)?;
-    let summary = summary_of(ks, &commit.principal_id)?;
+    let summary = summary_of(ks, &commit.pg)?;
     let held = summary.as_ref().map_or(0, |p| p.commit_count);
     let created = summary.map_or(commit.timestamp, |p| p.created);
 
@@ -1403,13 +1314,13 @@ fn db_index_commit(
 fn db_replace_chain_from(
     db: &Database,
     ks: &Keyspaces,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     sequence: u64,
     commits: &[IndexableCommit],
 ) -> Result<(), IndexerError> {
-    let summary = summary_of(ks, principal_id)?;
+    let summary = summary_of(ks, pg)?;
     let held = summary.as_ref().map_or(0, |p| p.commit_count);
-    check_replacement(principal_id, sequence, held, commits)?;
+    check_replacement(pg, sequence, held, commits)?;
     for commit in commits {
         claims_conflict(ks, commit)?;
     }
@@ -1422,7 +1333,7 @@ fn db_replace_chain_from(
     };
 
     let mut staged = Staged::default();
-    let (lower, upper) = commit_key_range(principal_id, sequence, u64::MAX);
+    let (lower, upper) = commit_key_range(pg, sequence, u64::MAX);
     for guard in ks.commits.range(lower..=upper) {
         let (key, value) = guard.into_inner().map_err(to_backend_err)?;
         let row: CommitRow = de(&value)?;
@@ -1437,14 +1348,14 @@ fn db_replace_chain_from(
             staged.aliases.insert(pr.to_string().into_bytes(), None);
         }
         if !row.pg.is_empty() {
-            staged.aliases.insert(pg_marker_key(principal_id), None);
+            staged.aliases.insert(pg_marker_key(pg), None);
         }
         staged.commits.insert(key.to_vec(), None);
     }
     // A kept commit may hold a withdrawn digest too (a repeated root): the
     // holder falls back to it.
     if sequence > 0 {
-        let (lower, upper) = commit_key_range(principal_id, 0, sequence - 1);
+        let (lower, upper) = commit_key_range(pg, 0, sequence - 1);
         for guard in ks.commits.range(lower..=upper) {
             let row: CommitRow = de(&guard.value().map_err(to_backend_err)?)?;
             for (digest, holder) in row.entries {
@@ -1463,13 +1374,13 @@ fn db_replace_chain_from(
     staged.write(db, ks, last, sequence + commits.len() as u64, created)
 }
 
-/// The principal summary stored under exactly `principal_id`.
+/// The principal summary stored under exactly `pg`.
 fn summary_of(
     ks: &Keyspaces,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> Result<Option<PrincipalSummary>, IndexerError> {
     ks.principals
-        .get(principal_id.to_string().as_bytes())
+        .get(pg.to_string().as_bytes())
         .map_err(to_backend_err)?
         .map(|b| de(&b))
         .transpose()
@@ -1517,27 +1428,27 @@ impl Staged {
             self.holders.insert(key, merged.pop());
         }
 
-        let id = commit.principal_id.to_string();
+        let id = commit.pg.to_string();
         let pid_key = id.as_bytes();
         // The principal's own id needs no alias.
         let pg: Vec<PrincipalGenesis> = commit
-            .pg
+            .pg_variants
             .iter()
-            .filter(|pr| **pr != commit.principal_id)
+            .filter(|pr| **pr != commit.pg)
             .cloned()
             .collect();
         for pr in &pg {
             self.aliases
                 .insert(pr.to_string().into_bytes(), Some(pid_key.to_vec()));
         }
-        if !commit.pg.is_empty() {
+        if !commit.pg_variants.is_empty() {
             self.aliases
-                .insert(pg_marker_key(&commit.principal_id), Some(Vec::new()));
+                .insert(pg_marker_key(&commit.pg), Some(Vec::new()));
         }
 
         for key_info in &commit.keys {
             self.keys.insert(
-                key_row(&key_info.thumbprint.to_b64(), &commit.principal_id),
+                key_row(&key_info.thumbprint.to_b64(), &commit.pg),
                 Vec::new(),
             );
         }
@@ -1557,10 +1468,8 @@ impl Staged {
             entries,
             pg,
         };
-        self.commits.insert(
-            commit_key(&commit.principal_id, commit.sequence),
-            Some(ser(&row)?),
-        );
+        self.commits
+            .insert(commit_key(&commit.pg, commit.sequence), Some(ser(&row)?));
         Ok(())
     }
 
@@ -1612,7 +1521,7 @@ impl Staged {
                 partitions: PARTITION_NAMES.iter().map(|s| s.to_string()).collect(),
             })?,
         );
-        let id = tip.principal_id.to_string();
+        let id = tip.pg.to_string();
         let pid_key = id.as_bytes();
         let primary = tip.primary()?;
         let pr = primary.pr.clone();
@@ -1620,7 +1529,7 @@ impl Staged {
             &ks.tips,
             pid_key,
             ser(&TipState {
-                principal_id: tip.principal_id.clone(),
+                pg: tip.pg.clone(),
                 pr: pr.clone(),
                 sr: tip.srs.first().cloned(),
                 ar: tip.ars.first().cloned(),
@@ -1634,7 +1543,7 @@ impl Staged {
             &ks.principals,
             pid_key,
             ser(&PrincipalSummary {
-                principal_id: tip.principal_id.clone(),
+                pg: tip.pg.clone(),
                 pr,
                 commit_count,
                 created,

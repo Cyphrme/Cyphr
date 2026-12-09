@@ -48,7 +48,6 @@ async fn chain() -> Chain {
             .expect("genesis");
     let id = test_fixtures::bundle::genesis_id(&g).expect("genesis id");
     let prv = golden.prv();
-    let pubb = &golden.pubb;
     let tmb = golden.tmb.clone();
     let mut scope = p.begin_commit();
     let mut pays: Vec<String> = Vec::new();
@@ -61,7 +60,8 @@ async fn chain() -> Chain {
             Base64UrlUnpadded::encode_string(&[i + 1; 32]),
             golden.alg
         );
-        let (sig, cad) = coz::sign_json(pay.as_bytes(), &golden.alg, prv, pubb).expect("sign");
+        let (sig, cad) =
+            test_fixtures::sign_unchecked(&golden.alg, prv, pay.as_bytes()).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
         scope
             .verify_and_apply(pay.as_bytes(), &sig, czd, None)
@@ -78,7 +78,7 @@ async fn chain() -> Chain {
         NOW + 12,
         golden.alg
     );
-    let (sig, cad) = coz::sign_json(pay.as_bytes(), &golden.alg, prv, pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&golden.alg, prv, pay.as_bytes()).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     p.verify_and_record_action(pay.as_bytes(), &sig, czd)
         .await

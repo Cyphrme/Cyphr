@@ -60,7 +60,7 @@ fn held_envelope(a: &Authority, typ: &str) -> Value {
     });
     let bytes = serde_json::to_vec(&pay).expect("pay");
     let (sig, _) =
-        coz::sign_json(&bytes, a.kp.alg.name(), &a.kp.prv_bytes, &a.kp.pub_bytes).expect("sign");
+        test_fixtures::sign_unchecked(a.kp.alg.name(), &a.kp.prv_bytes, &bytes).expect("sign");
     json!({
         "v": 1,
         "payload": error_payload(),

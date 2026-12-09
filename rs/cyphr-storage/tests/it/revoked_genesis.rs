@@ -25,7 +25,7 @@ async fn revoke_in_chain(p: &mut cyphr::Principal, k: &Kp, finalizer: &Kp, now: 
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -41,7 +41,7 @@ async fn revoke_in_chain(p: &mut cyphr::Principal, k: &Kp, finalizer: &Kp, now: 
 /// its genesis commit's bundle dated `now`.
 async fn new_principal_of(k: &Kp, now: i64) -> (cyphr::PrincipalGenesis, Genesis, WireBundle) {
     let genesis = Genesis::Implicit(k.key());
-    let id = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
+    let id = cyphr_storage::engine::genesis_pg(&genesis).expect("id");
     let mut p = cyphr::Principal::implicit(k.key()).await.expect("implicit");
     p.commit_genesis(&k.signer(), &[], now, "cyphr.me")
         .await
