@@ -75,7 +75,8 @@ pub struct ExchangeBundle {
     /// The file version.
     pub v: u64,
     /// The principal's id as the exporter knew it.
-    pub principal_id: PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
     /// The chains: the record's own first, then one per fork it holds.
     pub chains: Vec<BundleChain>,
     /// Naked-revoke envelopes (`{pay, sig, keys}`) as received, unverified
@@ -115,7 +116,7 @@ impl ExchangeBundle {
         }
         Self {
             v: BUNDLE_VERSION,
-            principal_id: record.principal_id().clone(),
+            pg: record.pg().clone(),
             chains,
             revoked,
         }

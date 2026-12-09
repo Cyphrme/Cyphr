@@ -70,11 +70,11 @@ async fn served_array<C: Connector>(
 /// not the envelope shape.
 pub async fn fetch_resyncs<C: Connector>(
     connector: &C,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> Result<Vec<RawEnvelope>, PatchFailure> {
     let target = format!(
         "/resync?pg={}",
-        crate::patch::percent_encode_query_value(&principal_id.to_string())
+        crate::patch::percent_encode_query_value(&pg.to_string())
     );
     served_array(connector, &target, "resyncs").await
 }

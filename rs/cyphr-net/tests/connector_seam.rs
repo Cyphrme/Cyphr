@@ -138,7 +138,7 @@ async fn connector_pipe_and_http_reach_same_verified_tip() {
     let pr_wire = b64(&[7; 32]);
     let body = patch_body(&auth, &pr_wire);
     let request = PatchRequest {
-        principal_id: &format!("SHA-256:{pr_wire}").parse().expect("labelled id"),
+        pg: &format!("SHA-256:{pr_wire}").parse().expect("labelled id"),
         anchor: None,
     };
 
@@ -168,7 +168,7 @@ async fn connector_without_binding_refused_when_required() {
     let auth = authority();
     let pipe = Pipe::new(patch_body(&auth, &b64(&[7; 32])), None);
     let request = PatchRequest {
-        principal_id: &format!("SHA-256:{}", b64(&[7; 32]))
+        pg: &format!("SHA-256:{}", b64(&[7; 32]))
             .parse()
             .expect("labelled id"),
         anchor: None,
@@ -204,7 +204,7 @@ async fn connector_binding_is_exposed_to_caller() {
     let binding = ChannelBinding::new(BindingKind::NoiseHandshakeHash, vec![0xAA; 32]);
     let pipe = Pipe::new(patch_body(&auth, &pr_wire), Some(binding.clone()));
     let request = PatchRequest {
-        principal_id: &format!("SHA-256:{pr_wire}").parse().expect("labelled id"),
+        pg: &format!("SHA-256:{pr_wire}").parse().expect("labelled id"),
         anchor: None,
     };
     let got = fetch_patch(

@@ -280,7 +280,7 @@ impl PeerChain {
     #[must_use]
     pub async fn pin(pg: &PrincipalGenesis, genesis: Key) -> Self {
         let pin = match Principal::implicit(genesis.clone()).await {
-            Ok(principal) => match principal.pr_id() {
+            Ok(principal) => match principal.implicit_pg() {
                 Ok(derived) if derived == *pg => Pin::Held(Box::new(principal)),
                 Ok(derived) => Pin::Mismatch {
                     pg: pg.clone(),
@@ -480,7 +480,7 @@ impl PeerChain {
         let patch = fetch_patch(
             connector,
             &PatchRequest {
-                principal_id: &self.pg,
+                pg: &self.pg,
                 anchor: None,
             },
             BindingPolicy::NotRequired,
@@ -621,7 +621,7 @@ impl PeerChain {
     pub fn verify_tip(
         &self,
         body: &Value,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<TipReport, PeerFailure> {
         self.chain()?;
         let found = body.get("v").and_then(Value::as_u64).unwrap_or(0);
@@ -645,7 +645,7 @@ impl PeerChain {
             alg: key.signing_alg(),
             pub_key: key.pub_key().to_vec(),
         };
-        verify_authenticated_envelope(body, &authority, principal_id).map_err(PeerFailure::Tip)
+        verify_authenticated_envelope(body, &authority, pg).map_err(PeerFailure::Tip)
     }
 
     /// [`verify_tip`](Self::verify_tip), following the peer first when the
@@ -666,15 +666,15 @@ impl PeerChain {
         &mut self,
         connector: &C,
         body: &Value,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<TipReport, PeerFailure> {
         let needs_follow = !self.followed
             || matches!(
-                self.verify_tip(body, principal_id),
+                self.verify_tip(body, pg),
                 Err(PeerFailure::KeyNotActive { .. })
             );
         if !needs_follow {
-            return self.verify_tip(body, principal_id);
+            return self.verify_tip(body, pg);
         }
         // The body is unverified, so what it can cost is bounded: one
         // follow per interval, however many bodies arrive, a failed fetch
@@ -693,7 +693,7 @@ impl PeerChain {
         // `follow` is its policy, not an unverified peer's demand.
         self.last_fetch = Some((self.clock)());
         self.follow(connector).await?;
-        self.verify_tip(body, principal_id)
+        self.verify_tip(body, pg)
     }
 }
 

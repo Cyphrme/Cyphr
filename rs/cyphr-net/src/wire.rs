@@ -144,7 +144,7 @@ pub struct PatchBody<E = ServedCommit, A = ServedActions> {
     /// The principal the chain is of: always stated by a server, ignored by
     /// a reader (the signed statement and the request name the principal),
     /// and so optional there.
-    pub principal_id: Option<PrincipalGenesis>,
+    pub pg: Option<PrincipalGenesis>,
     /// The commits served, lowest first; while the principal is in Error,
     /// those below the fork point.
     pub entries: Vec<E>,
@@ -159,7 +159,8 @@ pub struct PatchBody<E = ServedCommit, A = ServedActions> {
 #[derive(Serialize)]
 struct PatchOut<'a, E, A> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    principal_id: Option<&'a PrincipalGenesis>,
+    #[serde(rename = "principal_id")]
+    pg: Option<&'a PrincipalGenesis>,
     entries: &'a [E],
     actions: &'a [A],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -171,7 +172,7 @@ struct PatchOut<'a, E, A> {
 impl<E: Serialize, A: Serialize> Serialize for PatchBody<E, A> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         PatchOut {
-            principal_id: self.principal_id.as_ref(),
+            pg: self.pg.as_ref(),
             entries: &self.entries,
             actions: &self.actions,
             fork_point: self.fork.as_ref().map(ForkPatch::fork_point),
@@ -184,7 +185,8 @@ impl<E: Serialize, A: Serialize> Serialize for PatchBody<E, A> {
 #[derive(Deserialize)]
 struct PatchIn<E, A> {
     #[serde(default)]
-    principal_id: Option<PrincipalGenesis>,
+    #[serde(rename = "principal_id")]
+    pg: Option<PrincipalGenesis>,
     entries: Vec<E>,
     #[serde(default = "Vec::new")]
     actions: Vec<A>,
@@ -207,7 +209,7 @@ impl<'de, E: Deserialize<'de>, A: Deserialize<'de>> Deserialize<'de> for PatchBo
             (None, Some(_)) => return Err(D::Error::custom("fork_point: missing")),
         };
         Ok(Self {
-            principal_id: wire.principal_id,
+            pg: wire.pg,
             entries: wire.entries,
             actions: wire.actions,
             fork,

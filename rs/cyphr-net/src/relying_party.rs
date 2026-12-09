@@ -314,7 +314,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
     /// [`refresh`](Self::refresh) succeeds.
     #[must_use]
     pub fn new(
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         anchor: Anchor,
         config: RpConfig,
         clock: Clock,
@@ -322,7 +322,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
     ) -> Self {
         Self {
             pins,
-            record: Record::new(principal_id, anchor).with_clock(clock),
+            record: Record::new(pg, anchor).with_clock(clock),
             config,
             clock,
             last_pull: None,
@@ -393,7 +393,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
             // is kept. The proofs the peers hold, checked against the chain
             // just pulled: a peer that serves none or a bad one changes
             // nothing.
-            let pg = self.record.principal_id().clone();
+            let pg = self.record.pg().clone();
             let Ok(stored) = self.pins.forks(&pg).await else {
                 return report;
             };
@@ -408,9 +408,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
             let in_store: Vec<Vec<u8>> = offered.iter().filter_map(|p| canonical_of(p)).collect();
             offered.extend(self.unplaced.iter().cloned());
             for peer in peers {
-                if let Ok(found) =
-                    crate::fetch_resyncs(peer.connector, self.record.principal_id()).await
-                {
+                if let Ok(found) = crate::fetch_resyncs(peer.connector, self.record.pg()).await {
                     offered.extend(found);
                 }
             }
@@ -829,7 +827,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
         if parsed.audience() != self.config.audience {
             return Err(Refusal::AudienceMismatch);
         }
-        if *parsed.pg() != *self.record.principal_id() {
+        if *parsed.pg() != *self.record.pg() {
             return Err(Refusal::Malformed("pg does not name the pinned principal"));
         }
         // The login names the channel it is for: the claim a native client
@@ -1040,7 +1038,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
             Anchor::GenesisCommit(id) | Anchor::HeldPr(id) => id.clone(),
         };
         Ok(Trust {
-            principal: self.record.principal_id().clone(),
+            principal: self.record.pg().clone(),
             key: key.clone(),
             tip,
             pull_age,

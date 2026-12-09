@@ -469,7 +469,7 @@ pub(crate) async fn verify_item_reusing(
     // its PG derives it through its genesis commit, which must open with
     // `base`'s genesis key (a foreign genesis is refused here, not as a
     // replay failure) and establish that PG.
-    let named_by_key = base.pr_id().is_ok_and(|g| g == *pg);
+    let named_by_key = base.implicit_pg().is_ok_and(|g| g == *pg);
     let genesis_commit = match prefix.first() {
         Some(first) => Some(
             first

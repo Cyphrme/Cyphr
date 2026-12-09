@@ -122,9 +122,9 @@ impl Record {
     /// An empty record of the principal `principal_id` (its PG), anchored
     /// at `anchor`. The first pull fills it.
     #[must_use]
-    pub fn new(principal_id: &PrincipalGenesis, anchor: Anchor) -> Self {
+    pub fn new(pg: &PrincipalGenesis, anchor: Anchor) -> Self {
         Self {
-            id: principal_id.clone(),
+            id: pg.clone(),
             anchor,
             clock: system_clock,
             follow_budget: cyphr::DEFAULT_BUDGET,
@@ -144,14 +144,14 @@ impl Record {
     /// The [`PeerFailure`] of the first entry that does not replay from the
     /// anchor.
     pub async fn from_entries(
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         anchor: Anchor,
         clock: Clock,
         entries: &[PatchEntry],
         actions: &[ActionBundle],
     ) -> Result<Self, PeerFailure> {
         Self::from_entries_with(
-            principal_id,
+            pg,
             anchor,
             clock,
             entries,
@@ -169,7 +169,7 @@ impl Record {
     ///
     /// As [`from_entries`](Self::from_entries).
     pub async fn from_entries_with<T: TipSource>(
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         anchor: Anchor,
         clock: Clock,
         entries: &[PatchEntry],
@@ -177,7 +177,7 @@ impl Record {
         budget: usize,
         tips: &mut T,
     ) -> Result<Self, PeerFailure> {
-        let mut record = Self::new(principal_id, anchor)
+        let mut record = Self::new(pg, anchor)
             .with_clock(clock)
             .with_follow_budget(budget);
         if !entries.is_empty() {
@@ -202,15 +202,13 @@ impl Record {
     /// [`PeerFailure::PrincipalMismatch`] if `principal` is not the
     /// principal `principal_id` names, or holds no commit.
     pub fn resume(
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         mut principal: Principal<MemoryStorage>,
         clock: Clock,
         source: Arc<dyn ChainSource>,
     ) -> Result<Self, PeerFailure> {
-        let mut record = Self::new(principal_id, Anchor::GenesisCommit(String::new()));
-        let mismatch = || PeerFailure::PrincipalMismatch {
-            id: principal_id.clone(),
-        };
+        let mut record = Self::new(pg, Anchor::GenesisCommit(String::new()));
+        let mismatch = || PeerFailure::PrincipalMismatch { id: pg.clone() };
         let genesis = principal
             .commit_at(0)
             .and_then(commit_id_of)
@@ -274,7 +272,7 @@ impl Record {
 
     /// The principal this record is of, as given to [`Record::new`].
     #[must_use]
-    pub fn principal_id(&self) -> &PrincipalGenesis {
+    pub fn pg(&self) -> &PrincipalGenesis {
         &self.id
     }
 
@@ -670,7 +668,7 @@ impl Record {
             .await
             .map_err(|source| PeerFailure::Replay { commit: 0, source })?;
         principal.set_clock(self.clock);
-        let named_by_key = principal.pr_id().is_ok_and(|pr| pr == self.id);
+        let named_by_key = principal.implicit_pg().is_ok_and(|pr| pr == self.id);
         let mut held = Held {
             principal,
             base: 0,

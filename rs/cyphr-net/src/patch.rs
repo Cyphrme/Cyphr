@@ -46,7 +46,7 @@ pub struct PeerKey {
 #[derive(Debug, Clone, Copy)]
 pub struct PatchRequest<'a> {
     /// The principal to sync.
-    pub principal_id: &'a PrincipalGenesis,
+    pub pg: &'a PrincipalGenesis,
     /// The resync anchor: the caller's current tip PR digest, absent when
     /// it holds nothing yet and wants a full resync from genesis.
     pub anchor: Option<&'a str>,
@@ -59,7 +59,7 @@ impl PatchRequest<'_> {
     /// request; the encoding must not depend on any other guard.
     #[must_use]
     pub fn target(&self) -> String {
-        let pr = percent_encode_query_value(&self.principal_id.to_string());
+        let pr = percent_encode_query_value(&self.pg.to_string());
         match self.anchor {
             Some(anchor) => format!("/patch?pg={pr}&from={}", percent_encode_query_value(anchor)),
             None => format!("/patch?pg={pr}"),
@@ -278,7 +278,7 @@ pub async fn fetch_patch<C: Connector>(
 ) -> Result<VerifiedPatch, PatchFailure> {
     check_binding(connector, policy)?;
     let body = connector.exchange(&Request::get(request.target())).await?;
-    let mut verified = verify_patch_body(&body, request.principal_id, expected)?;
+    let mut verified = verify_patch_body(&body, request.pg, expected)?;
     verified.binding = connector.channel_binding().cloned();
     Ok(verified)
 }
@@ -303,7 +303,7 @@ pub async fn fetch_patch_keyed<C: Connector>(
     let key = statement_signer(&body)
         .and_then(|tmb| keys(&tmb))
         .ok_or(PatchFailure::EnvelopeUnsignedOrMisSigned)?;
-    let mut verified = verify_patch_body(&body, request.principal_id, Some(&key))?;
+    let mut verified = verify_patch_body(&body, request.pg, Some(&key))?;
     verified.binding = connector.channel_binding().cloned();
     Ok(verified)
 }
@@ -318,12 +318,9 @@ pub async fn fetch_patch_keyed<C: Connector>(
 /// hold; any other carrier failure.
 pub async fn fetch_tip_body<C: Connector>(
     connector: &C,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> Result<Vec<u8>, PatchFailure> {
-    let target = format!(
-        "/tip?pg={}",
-        percent_encode_query_value(&principal_id.to_string())
-    );
+    let target = format!("/tip?pg={}", percent_encode_query_value(&pg.to_string()));
     Ok(connector.exchange(&Request::get(target)).await?)
 }
 
@@ -374,7 +371,7 @@ fn check_binding<C: Connector>(connector: &C, policy: BindingPolicy) -> Result<(
 /// entry is decoded, so a refusal hands the caller nothing to apply.
 pub fn verify_patch_body(
     body: &[u8],
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     expected: Option<&PeerKey>,
 ) -> Result<VerifiedPatch, PatchFailure> {
     let mut body: Value = serde_json::from_slice(body)
@@ -406,11 +403,8 @@ pub fn verify_patch_body(
     let in_error = payload.is_some_and(|p| p.get("branches").is_some());
     let (report, held) = match expected {
         None => (None, None),
-        Some(key) if in_error => (None, Some(verify_held_envelope(&body, key, principal_id)?)),
-        Some(key) => (
-            Some(verify_authenticated_envelope(&body, key, principal_id)?),
-            None,
-        ),
+        Some(key) if in_error => (None, Some(verify_held_envelope(&body, key, pg)?)),
+        Some(key) => (Some(verify_authenticated_envelope(&body, key, pg)?), None),
     };
 
     // The envelope is settled; the payload is read by value, once.
@@ -516,14 +510,14 @@ pub enum Statement {
 pub fn verify_authenticated_envelope(
     body: &Value,
     expected: &PeerKey,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> Result<TipReport, PatchFailure> {
     let coz = signed_by(body, expected)?;
     let report = TipReport::parse(&coz).map_err(|_| PatchFailure::MalformedReport)?;
 
     // `report.pg` is the labelled id the statement attests: it must be
     // the principal asked about.
-    if report.pg != *principal_id {
+    if report.pg != *pg {
         return Err(PatchFailure::PrincipalMismatch);
     }
 
@@ -542,11 +536,11 @@ pub fn verify_authenticated_envelope(
 pub fn verify_held_envelope(
     body: &Value,
     expected: &PeerKey,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> Result<HeldReport, PatchFailure> {
     let coz = signed_by(body, expected)?;
     let report = HeldReport::parse(&coz).map_err(|_| PatchFailure::MalformedReport)?;
-    if report.pg != *principal_id {
+    if report.pg != *pg {
         return Err(PatchFailure::PrincipalMismatch);
     }
     Ok(report)

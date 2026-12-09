@@ -129,12 +129,12 @@ impl PeerHeads {
 /// signed: an unsigned answer is never a value.
 pub async fn peer_heads<C: Connector, S: VerifierStore>(
     peer: &PinnedPeer<'_, C>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     pins: &S,
     clock: Clock,
 ) -> Result<Option<Attested<PeerHeads>>, PeerFailure> {
     let session = Session::open(peer, pins, clock).await?;
-    match signed_head(peer.connector, &session, principal_id).await {
+    match signed_head(peer.connector, &session, pg).await {
         Ok((head, _)) => Ok(Some(head)),
         Err(PeerFailure::Patch(PatchFailure::NonSuccess(404))) => Ok(None),
         Err(other) => Err(other),
@@ -154,13 +154,13 @@ pub async fn peer_heads<C: Connector, S: VerifierStore>(
 /// signed.
 pub async fn peer_patch<C: Connector, S: VerifierStore>(
     peer: &PinnedPeer<'_, C>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     anchor: Option<&str>,
     pins: &S,
     clock: Clock,
 ) -> Result<VerifiedPatch, PeerFailure> {
     let session = Session::open(peer, pins, clock).await?;
-    signed_patch(peer.connector, &session, principal_id, anchor).await
+    signed_patch(peer.connector, &session, pg, anchor).await
 }
 
 /// A peer's answer: its payload, and the statement slot beside it.
@@ -236,15 +236,12 @@ pub(super) async fn raw_payload_of<C: Connector>(
 pub(super) async fn signed_head<C: Connector, S: VerifierStore>(
     connector: &C,
     session: &Session<'_, S>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> Result<(Attested<PeerHeads>, Value), PeerFailure> {
-    let target = format!(
-        "/tip?pg={}",
-        percent_encode_query_value(&principal_id.to_string())
-    );
+    let target = format!("/tip?pg={}", percent_encode_query_value(&pg.to_string()));
     let (coz, payload, by, now) = signed_tip(connector, session, &target).await?;
     let heads = if let Ok(report) = TipReport::parse(&coz) {
-        if report.pg != *principal_id {
+        if report.pg != *pg {
             return Err(PeerFailure::Tip(PatchFailure::PrincipalMismatch));
         }
         let sequence = usize::try_from(report.sequence)
@@ -255,7 +252,7 @@ pub(super) async fn signed_head<C: Connector, S: VerifierStore>(
             canonical: true,
         }]
     } else if let Ok(report) = HeldReport::parse(&coz) {
-        if report.pg != *principal_id {
+        if report.pg != *pg {
             return Err(PeerFailure::Tip(PatchFailure::PrincipalMismatch));
         }
         // A held report names every head and marks none canonical: while
@@ -334,13 +331,10 @@ pub(crate) async fn peer_locates<C: Connector, S: VerifierStore>(
 pub(super) async fn signed_patch<C: Connector, S: VerifierStore>(
     connector: &C,
     session: &Session<'_, S>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     anchor: Option<&str>,
 ) -> Result<VerifiedPatch, PeerFailure> {
-    let request = PatchRequest {
-        principal_id,
-        anchor,
-    };
+    let request = PatchRequest { pg, anchor };
     let body = connector
         .exchange(&Request::get(request.target()))
         .await
@@ -359,7 +353,7 @@ pub(super) async fn signed_patch<C: Connector, S: VerifierStore>(
         alg: key.signing_alg(),
         pub_key: key.pub_key().to_vec(),
     };
-    let mut verified = verify_patch_body(&body, principal_id, Some(&key))?;
+    let mut verified = verify_patch_body(&body, pg, Some(&key))?;
     verified.binding = connector.channel_binding().cloned();
     Ok(verified)
 }
