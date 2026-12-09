@@ -775,11 +775,9 @@ async fn rebuild_reports_a_second_record_of_the_canonical_commit_as_conflict() {
 mod pgk;
 
 mod fork_state_from_the_fork_down {
-    use cyphr::fork::{Authorship, Parent, Via};
+    use cyphr::fork::{Authorship, Held, Parent, Via, assessed_from, assessment};
     use proptest::prelude::*;
     use test_fixtures::fork::{digest, tmb};
-
-    use super::super::{Held, assessed_from, assessment};
 
     /// The commit `id` at `sequence` over `parent`; its PR is `pr-{id}`.
     fn commit(id: String, sequence: u64, parent: Parent) -> Held {

@@ -22,12 +22,14 @@ mod canonical;
 mod ceiling;
 mod death;
 mod error;
+mod fork_cache;
 mod forks;
 mod ingest;
 mod invites;
 mod kept;
 mod locks;
 mod logins;
+mod quotas;
 mod read;
 mod rebuild;
 mod records;
@@ -37,10 +39,10 @@ mod verifier;
 use std::sync::Arc;
 
 pub use branches::{
-    BRANCH_DEPTH, BRANCH_LIMIT, BRANCH_PER_KEY, BranchEntry, BranchTip, ErrorState, ForkEvidence,
-    ForkView, HeldHead, PatchBranch, Recovery, Review,
+    BranchEntry, BranchTip, ErrorState, ForkEvidence, ForkView, HeldHead, PatchBranch, Recovery,
+    Review,
 };
-use branches::{BranchStore, Retained, held_of};
+use branches::{Retained, held_of};
 use canonical::{disclosed_genesis, no_disclosed_genesis, record_key};
 use ceiling::Ceiling;
 pub use ceiling::{
@@ -49,13 +51,14 @@ pub use ceiling::{
 };
 use cyphr::PrincipalGenesis;
 pub use cyphr::fork::{Assessment, Consensus, Contest, ForkPoint};
-use cyphr::fork::{Held, assessed_from, assessment};
+use cyphr::fork::{Held, assessment};
 use cyphr::replay::{CommitBundle, CommitWire, WireBundle};
 use cyphr::revoke::Cutoff;
 use cyphr::state::{StateDigest, TaggedDigest};
 pub use death::HeldRevoke;
 use death::{self_revoked_keys, thumbprint_of};
 pub use error::EngineError;
+use fork_cache::BranchStore;
 use ingest::StagedBuild;
 pub use ingest::{
     BundleAnswer, CommittedTip, DEFAULT_MAX_ACTION_BYTES, Ingested, PulledAnswers, PulledOffer,
@@ -66,10 +69,8 @@ use kept::{
     BoundedCache, Counter, Counters, DEFAULT_KEPT_CAPACITY, KeptStates, ROOTS_MEMO_CAPACITY,
 };
 use locks::{Durability, LockKey, PrincipalLocks};
-use read::{
-    ActionHistory, HeldActions, HeldCache, PinSource, StoredChain, action_bundle, replay_order,
-    signed_of,
-};
+pub use quotas::{BRANCH_DEPTH, BRANCH_LIMIT, BRANCH_PER_KEY};
+use read::{ActionHistory, HeldActions, PinSource, StoredChain, action_bundle, replay_order};
 pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry};
 use rebuild::HealGate;
 pub use rebuild::{QuarantineReason, QuarantinedManifest, RebuildReport};

@@ -8,105 +8,26 @@
 
 use std::collections::HashMap;
 
-use cyphr::fork::{Authorship, Parent, parent_of};
+use cyphr::PrincipalGenesis;
+use cyphr::fork::{
+    Assessment, Authorship, Consensus, ForkPoint, Held, Parent, assessed_from, assessment,
+    parent_of,
+};
+use cyphr::replay::{CommitBundle, CommitWire};
+use cyphr::state::TaggedDigest;
 
 use super::canonical::blob_hashes_of;
-use super::*;
-
-/// A commit that was ever canonical is never removed, by a cap or
-/// otherwise: promotion retains each commit it displaces one for one and
-/// without quota, and the caps below refuse a new rival at admission and
-/// evict nothing. An embedding principal's pin names a state of this one
-/// (SPEC 14.12), and finds it again only because nothing held is deleted.
-///
-/// Retained rival lines kept per principal. A line is a retained root and
-/// the retained commits under it, at most [`BRANCH_DEPTH`] in all. A key
-/// holder can mint any number of rivals at one position; the quotas bound
-/// what one principal can make the store keep by offer: [`BRANCH_LIMIT`] *
-/// [`BRANCH_DEPTH`] commits. An offer the quotas refuse is still kept when
-/// it changes the principal's standing or fork point (rule X), which adds
-/// at most two commits per chain position: the bound is 32 + 2h, h the
-/// principal's chain length. A refused offer answers
-/// [`EngineError::BranchLimit`] while the principal is Active and
-/// [`EngineError::Errored`] in Error.
-pub const BRANCH_LIMIT: usize = 16;
-
-/// Retained lines one signer may open (the signer of a line's first
-/// commit). The quota bounds what one key can have kept as junk, nothing
-/// more: a key holder can fill it, and what it refuses is kept anyway when
-/// it would change the standing or the fork point, so filling it keeps
-/// nothing out that matters.
-pub const BRANCH_PER_KEY: usize = 2;
-
-/// Commits kept in one retained line, its root included. The fork rule
-/// reads a line's root and whether one commit extends it; a further commit
-/// changes no verdict, so a holder keeps a line to this size and refuses
-/// what grows it.
-pub const BRANCH_DEPTH: usize = 2;
-
-/// A principal's canonical commits as the fork rule reads them
-/// ([`StorageEngine::held`]), kept between uses: the chain from position
-/// `from` to the tip of `count` commits. Commits are immutable and a commit
-/// names its predecessor by Principal Root, so a cached prefix is still the
-/// chain's whenever the next commit read links to its last, and a cache is
-/// never trusted past that check. A cache of the index and the stored manifests (I1):
-/// a rebuild clears it.
-struct ForkCache {
-    from: u64,
-    count: u64,
-    tip_id: TaggedDigest,
-    canonical: Vec<Held>,
-}
-
-/// The [`ForkCache`]s, at most `capacity` of them, the least recently used
-/// evicted first: losing one costs its principal one fork read.
-struct ForkCaches {
-    capacity: usize,
-    entries: HashMap<PrincipalGenesis, ForkCache>,
-    order: std::collections::VecDeque<PrincipalGenesis>,
-}
-
-impl ForkCaches {
-    fn new(capacity: usize) -> Self {
-        Self {
-            capacity,
-            entries: HashMap::new(),
-            order: std::collections::VecDeque::new(),
-        }
-    }
-
-    fn touch(&mut self, principal_id: &PrincipalGenesis) {
-        self.order.retain(|id| id != principal_id);
-        self.order.push_back(principal_id.clone());
-    }
-
-    /// The entry of `principal_id`, marked as just used.
-    fn get(&mut self, principal_id: &PrincipalGenesis) -> Option<&ForkCache> {
-        if self.entries.contains_key(principal_id) {
-            self.touch(principal_id);
-        }
-        self.entries.get(principal_id)
-    }
-
-    fn put(&mut self, principal_id: &PrincipalGenesis, cache: ForkCache) {
-        if self.capacity == 0 {
-            return;
-        }
-        self.entries.insert(principal_id.clone(), cache);
-        self.touch(principal_id);
-        while self.entries.len() > self.capacity {
-            match self.order.pop_front() {
-                Some(oldest) => self.entries.remove(&oldest),
-                None => break,
-            };
-        }
-    }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
-    }
-}
+use super::death::thumbprint_of;
+use super::error::EngineError;
+use super::ingest::{CommittedTip, Ingested, StagedBuild};
+use super::kept::Counter;
+use super::quotas::has_slot;
+use super::read::{HeldCache, PinSource, StoredChain, signed_of};
+use super::records::{EmbeddedPin, Shape};
+use super::{StorageEngine, commit_signer, key_entries};
+use crate::KeyEntry;
+use crate::blob::{Blake3Hash, BlobStore};
+use crate::index::{BranchRow, CommitRef, DeriveToken, IndexableCommit, Indexer, IndexerWrite};
 
 /// A retained rival as the engine reads it: the listed [`BranchTip`], the
 /// key that signed its closing `commit/create`, and the stored blobs the
@@ -244,45 +165,6 @@ pub(super) async fn row_of_indexed<
         .await?
         .ok_or_else(|| inconsistent("names a manifest the store does not hold"))?;
     row_of(&manifest.commit, manifest.seen, hash, &manifest.embedded)
-}
-
-/// Whether a rival commit `candidate`, signed by `signer`, may still be
-/// retained beside `kept` by the
-/// caps alone: an extension needs its line (the retained commits under one
-/// root) below [`BRANCH_DEPTH`] in all; a commit that opens a line needs a
-/// free line for its signer and for the principal. The caps count lines,
-/// not commits. They never refuse what would change the standing or the
-/// fork point: that is [`StorageEngine::keep_branch`]'s rule X.
-pub(super) fn has_slot(
-    kept: &[BranchRow],
-    candidate: &Held,
-    signer: &coz::Thumbprint,
-) -> Result<bool, EngineError> {
-    let held = kept
-        .iter()
-        .map(held_of_row)
-        .collect::<Result<Vec<Held>, _>>()?;
-    let root_of = |r: &Held| {
-        let mut at = r;
-        while let Some(up) = parent_of(&held, at) {
-            at = up;
-        }
-        (at.position(), at.pr().clone())
-    };
-    if let Some(parent) = parent_of(&held, candidate) {
-        let root = root_of(parent);
-        return Ok(held.iter().filter(|r| root_of(r) == root).count() < BRANCH_DEPTH);
-    }
-    let mut lines = 0;
-    let mut by_signer = 0;
-    for (r, row) in held.iter().zip(kept) {
-        if parent_of(&held, r).is_some() {
-            continue;
-        }
-        lines += 1;
-        by_signer += usize::from(row.signer == *signer);
-    }
-    Ok(lines < BRANCH_LIMIT && by_signer < BRANCH_PER_KEY)
 }
 
 /// A retained line replayed onto the canonical chain below it
@@ -566,104 +448,6 @@ pub(super) fn retained_line(rivals: &[Retained], rival: &Retained) -> Vec<Retain
     }
     line.reverse();
     line
-}
-
-/// A fork read kept for a principal ([`BranchStore::cached_fork`]).
-pub(super) struct CachedFork {
-    /// How many canonical commits the cache holds.
-    pub(super) count: u64,
-    /// Whether it stands at the tip the caller named.
-    pub(super) same_tip: bool,
-    pub(super) canonical: Vec<Held>,
-}
-
-/// The fork reads kept between uses: a bounded read cache, never a store.
-///
-/// The retained rivals themselves are rows of the index's branch table, a
-/// cache of the branch manifests in the blob store (I1), filled by the
-/// rebuild scan and by retention. The fork reads are each principal's
-/// canonical commits as the fork rule reads them ([`ForkCache`]): what
-/// keeps the fork read of a principal with a retained rival from costing
-/// its length on every reader.
-pub(super) struct BranchStore {
-    forks: std::sync::Mutex<ForkCaches>,
-}
-
-impl BranchStore {
-    pub(super) fn new(fork_capacity: usize) -> Self {
-        Self {
-            forks: std::sync::Mutex::new(ForkCaches::new(fork_capacity)),
-        }
-    }
-
-    /// The deepest line retention keeps ([`BRANCH_DEPTH`]).
-    pub(super) fn depth(&self) -> usize {
-        BRANCH_DEPTH
-    }
-
-    /// Keep at most `capacity` fork reads, none held now.
-    pub(super) fn resize_forks(&self, capacity: usize) {
-        *self.forks.lock().unwrap_or_else(|p| p.into_inner()) = ForkCaches::new(capacity);
-    }
-
-    /// How many principals' fork reads are kept.
-    pub(super) fn forks_cached(&self) -> usize {
-        self.forks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .entries
-            .len()
-    }
-
-    /// Forget every fork read: a rebuild re-derives them.
-    pub(super) fn clear_forks(&self) {
-        self.forks.lock().unwrap_or_else(|p| p.into_inner()).clear();
-    }
-
-    /// The fork read kept for `principal_id`, if it starts at or below
-    /// `from` and holds at most `count` commits; marked as just used.
-    pub(super) fn cached_fork(
-        &self,
-        principal_id: &PrincipalGenesis,
-        from: u64,
-        count: u64,
-        tip_id: &TaggedDigest,
-    ) -> Option<CachedFork> {
-        self.forks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(principal_id)
-            .filter(|c| c.from <= from && c.count <= count)
-            .map(|c| CachedFork {
-                count: c.count,
-                same_tip: &c.tip_id == tip_id,
-                canonical: c.canonical.clone(),
-            })
-    }
-
-    /// Keep `canonical`, the fork read of `principal_id` from position
-    /// `from` to its tip `tip_id` of `count` commits.
-    pub(super) fn cache_fork(
-        &self,
-        principal_id: &PrincipalGenesis,
-        from: u64,
-        count: u64,
-        tip_id: &TaggedDigest,
-        canonical: &[Held],
-    ) {
-        if canonical.is_empty() {
-            return;
-        }
-        self.forks.lock().unwrap_or_else(|p| p.into_inner()).put(
-            principal_id,
-            ForkCache {
-                from,
-                count,
-                tip_id: tip_id.clone(),
-                canonical: canonical.to_vec(),
-            },
-        );
-    }
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
@@ -1685,110 +1469,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             }
         }
         Ok(false)
-    }
-
-    /// Store a verified rival `commit` and its blobs behind
-    /// [`BRANCH_MANIFEST_PREFIX`] and list it. A commit past the canonical
-    /// head (one refused while the principal is in Error) is kept the same
-    /// way. A rival that is the
-    /// canonical commit or an already-kept branch is a no-op; one that
-    /// opens a line past a key's [`BRANCH_PER_KEY`] or the principal's
-    /// [`BRANCH_LIMIT`], or extends a line past [`BRANCH_DEPTH`], is
-    /// [`EngineError::BranchLimit`] and stores nothing.
-    pub(super) async fn keep_branch(
-        &self,
-        bundle: &CommitBundle,
-        commit: IndexableCommit,
-        embedded: &[EmbeddedPin],
-    ) -> Result<(), EngineError> {
-        self.keep_branch_with(bundle, commit, embedded, false).await
-    }
-
-    /// Whether retaining `commit` (and `also`, the extension offered with
-    /// it) moves the principal's consensus or fork point: the test of
-    /// rule X, run over the held commits plus the offer.
-    pub(super) async fn changes_verdict(
-        &self,
-        principal_id: &PrincipalGenesis,
-        offer: &[(&IndexableCommit, &[EmbeddedPin])],
-    ) -> Result<bool, EngineError> {
-        let lowest = offer.iter().map(|(c, _)| c.sequence).min();
-        let before = self
-            .assessed(principal_id, &self.held_with(principal_id, lowest).await?)
-            .await?;
-        let mut held = self.held_with(principal_id, lowest).await?;
-        for (commit, embedded) in offer {
-            held.push(held_of(commit, embedded)?);
-        }
-        let after = self.assessed(principal_id, &held).await?;
-        Ok(after.consensus != before.consensus || after.fork_point != before.fork_point)
-    }
-
-    /// [`Self::keep_branch`], where `force` skips the caps (rule X has
-    /// already found the offer changes the standing or the fork point). A
-    /// single commit the caps would refuse is kept all the same when it
-    /// changes either; a forced commit counts toward the quotas.
-    pub(super) async fn keep_branch_with(
-        &self,
-        bundle: &CommitBundle,
-        commit: IndexableCommit,
-        embedded: &[EmbeddedPin],
-        force: bool,
-    ) -> Result<(), EngineError> {
-        let tip = commit.primary()?.commit_id.clone();
-        let canonical = self
-            .chain(
-                &commit.principal_id,
-                Some(commit.sequence),
-                Some(commit.sequence),
-            )
-            .await?;
-        if canonical.first().is_some_and(|c| c.commit_id == tip) {
-            return Ok(());
-        }
-        let signer = commit_signer(&commit)?;
-        let rows = self.retained_rows(&commit.principal_id).await?;
-        // This very commit is already retained.
-        if rows
-            .iter()
-            .any(|b| b.id == tip && b.sequence == commit.sequence)
-        {
-            return Ok(());
-        }
-        let capped = !force && !has_slot(&rows, &held_of(&commit, embedded)?, &signer)?;
-        if capped
-            && !self
-                .changes_verdict(&commit.principal_id, &[(&commit, embedded)])
-                .await?
-        {
-            return Err(EngineError::BranchLimit {
-                key: signer.to_b64(),
-            });
-        }
-        let seen = self.receipt_time()?;
-        let principal_id = commit.principal_id.clone();
-        let (stored, manifest) = self
-            .store_manifest(bundle, commit, RecordKind::BranchManifest, seen, embedded)
-            .await?;
-        // A retained rival makes the principal Error, and an attestor signs
-        // a held statement over its heads (and their first-seen times) the
-        // moment it is listed. A power cut that erased the rival would
-        // restart the principal Active at the same height, to sign again
-        // over different heads: durable before it is visible.
-        self.persist_record().await?;
-        self.note_self_revokes(&stored, seen, manifest).await?;
-        self.indexer
-            .keep_branch(
-                &principal_id,
-                &row_of(&stored, seen, manifest, embedded)?,
-                &DeriveToken::new(),
-            )
-            .await?;
-        // The retained set just changed, which can lower where the fork rule
-        // reads from: read it now, under the write lock, so no reader pays
-        // for it. A failure is the next reader's to meet.
-        let _ = self.held(&principal_id).await;
-        Ok(())
     }
 
     /// How many stored commits retention has replayed so far: the cost
