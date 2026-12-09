@@ -124,57 +124,42 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             choices,
             freshness_secs,
             embed,
-        } => verifier::verify(
-            &cli,
-            &Inputs {
-                identity,
-                peers: peer,
-                anchor: anchor.as_deref(),
-                choices: choices.as_deref(),
-                freshness: *freshness_secs,
-                embed: *embed,
-            },
-        ),
-        Commands::Watch {
+        }
+        | Commands::Watch {
             identity,
             peer,
             anchor,
             choices,
             freshness_secs,
             embed,
-            interval_secs,
-            rounds,
-        } => verifier::watch(
-            &cli,
-            &Inputs {
-                identity,
-                peers: peer,
-                anchor: anchor.as_deref(),
-                choices: choices.as_deref(),
-                freshness: *freshness_secs,
-                embed: *embed,
-            },
-            *interval_secs,
-            *rounds,
-        ),
-        Commands::Audit {
+            ..
+        }
+        | Commands::Audit {
             identity,
             peer,
             anchor,
             choices,
             freshness_secs,
             embed,
-        } => verifier::audit(
-            &cli,
-            &Inputs {
+        } => {
+            let inputs = Inputs {
                 identity,
                 peers: peer,
                 anchor: anchor.as_deref(),
                 choices: choices.as_deref(),
                 freshness: *freshness_secs,
                 embed: *embed,
-            },
-        ),
+            };
+            match &cli.command {
+                Commands::Watch {
+                    interval_secs,
+                    rounds,
+                    ..
+                } => verifier::watch(&cli, &inputs, *interval_secs, *rounds),
+                Commands::Audit { .. } => verifier::audit(&cli, &inputs),
+                _ => verifier::verify(&cli, &inputs),
+            }
+        },
         Commands::Unpin { peer } => clean(verifier::unpin(&cli, peer)),
         Commands::Recover {
             identity,
