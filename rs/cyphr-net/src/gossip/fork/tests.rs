@@ -70,13 +70,8 @@ async fn commit(p: &mut Principal, by: &Kp, typ: &str, id: &str, new: Option<&Kp
         "tmb": by.b64(), "typ": format!("cyphr.me/cyphr/{typ}"),
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(
-        &pay,
-        by.pair.alg.name(),
-        &by.pair.prv_bytes,
-        &by.pair.pub_bytes,
-    )
-    .expect("sign");
+    let (sig, cad) =
+        test_fixtures::sign_unchecked(by.pair.alg.name(), &by.pair.prv_bytes, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, by.pair.alg.name()).expect("czd");
     let mut scope = p.begin_commit();
     scope

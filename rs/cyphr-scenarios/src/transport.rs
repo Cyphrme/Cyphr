@@ -197,7 +197,7 @@ async fn serve_envelope(
         &h,
         0,
     )?;
-    let sig = coz::sign_json(&pay, alg, &me.kp.prv_bytes, &me.kp.pub_bytes)
+    let sig = test_fixtures::sign_unchecked(alg, &me.kp.prv_bytes, &pay)
         .map(|(sig, _)| sig)
         .ok_or(cyphr_net::transport::TransportError::BadBinding {
             what: "the hostile responder could not sign",
