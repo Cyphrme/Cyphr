@@ -163,7 +163,7 @@ pub async fn peer_heads<C: Connector, S: VerifierStore>(
 pub async fn peer_patch<C: Connector, S: VerifierStore>(
     peer: &PinnedPeer<'_, C>,
     pg: &PrincipalGenesis,
-    anchor: Option<&str>,
+    anchor: Option<&cyphr::state::TaggedDigest>,
     pins: &S,
     clock: Clock,
 ) -> Result<VerifiedPatch, PeerFailure> {
@@ -351,7 +351,7 @@ pub(super) async fn signed_patch<C: Connector, S: VerifierStore>(
     connector: &C,
     session: &Session<'_, S>,
     pg: &PrincipalGenesis,
-    anchor: Option<&str>,
+    anchor: Option<&cyphr::state::TaggedDigest>,
 ) -> Result<VerifiedPatch, PeerFailure> {
     let request = PatchRequest { pg, anchor };
     let body = connector

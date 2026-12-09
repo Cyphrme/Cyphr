@@ -40,7 +40,7 @@ pub struct PatchRequest<'a> {
     pub pg: &'a PrincipalGenesis,
     /// The resync anchor: the caller's current tip PR digest, absent when
     /// it holds nothing yet and wants a full resync from genesis.
-    pub anchor: Option<&'a str>,
+    pub anchor: Option<&'a cyphr::state::TaggedDigest>,
 }
 
 impl PatchRequest<'_> {
@@ -52,7 +52,10 @@ impl PatchRequest<'_> {
     pub fn target(&self) -> String {
         let pr = percent_encode_query_value(&self.pg.to_string());
         match self.anchor {
-            Some(anchor) => format!("/patch?pg={pr}&from={}", percent_encode_query_value(anchor)),
+            Some(anchor) => format!(
+                "/patch?pg={pr}&from={}",
+                percent_encode_query_value(&anchor.to_string())
+            ),
             None => format!("/patch?pg={pr}"),
         }
     }

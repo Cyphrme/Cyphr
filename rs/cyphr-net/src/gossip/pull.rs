@@ -224,6 +224,7 @@ pub(super) async fn reach<C: Connector, S: VerifierStore, T: TipSource>(
         Some(held) => Some(
             held.principal
                 .pr_tagged()
+                .and_then(|pr| pr.parse::<cyphr::state::TaggedDigest>())
                 .map_err(|source| PeerFailure::Replay {
                     commit: held.principal.commit_count(),
                     source,
