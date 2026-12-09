@@ -585,6 +585,9 @@ async fn rekey_nonce_principal_is_keyed_and_reported_by_its_pg() {
 /// merged; the stored chain is untouched. Turns red when the rival is
 /// stored under its own key (two principals on one genesis) or moves the
 /// tip.
+///
+/// Regression: a rival commit 0 of a no-nonce principal was accepted as a sibling instead of
+/// refused as a fork (pinned red in 6d8e5cad).
 #[tokio::test]
 async fn rekey_divergent_no_nonce_commit_0_is_refused_as_a_fork() {
     let pool = load_pool();

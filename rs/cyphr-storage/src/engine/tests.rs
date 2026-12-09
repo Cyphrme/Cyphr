@@ -1,6 +1,5 @@
 use cyphr::PrincipalGenesis;
 use cyphr::replay::{CommitBundle, WireBundle};
-use cyphr::state::TaggedDigest;
 
 use super::error::EngineError;
 use super::ingest::Ingested;
@@ -437,6 +436,9 @@ fn pool_key_to_domain(pk: &test_fixtures::PoolKey) -> cyphr::Key {
 /// is not the id the genesis derives (SPEC §3.1), before touching storage.
 /// Fails if `ensure_genesis_derived_id` is removed: the valid genesis commit
 /// would then be accepted under the unrelated id and leave a tip behind.
+///
+/// Regression: submit_commit stored a genesis under any caller-chosen id, so a push could squat a
+/// name (forge #154, fixed in 22016508).
 #[tokio::test]
 async fn submit_commit_refuses_id_not_derived_from_genesis() {
     let fixture = load_golden("mutations", "key_add_changes_state");
@@ -477,6 +479,9 @@ async fn submit_commit_refuses_id_not_derived_from_genesis() {
 /// principal. A unit test: two principals claiming one PG cannot be built
 /// from signed cozes. Turns red if the refusal comes after the manifest is
 /// durable (the store then keeps a manifest every rebuild trips over).
+///
+/// Regression: a conflicting PG alias was refused only after its manifest was durable, wedging
+/// every rebuild (found by the hacker-seat review; fixed in 809fdc5c).
 #[tokio::test]
 async fn alias_conflict_is_refused_before_anything_is_written() {
     let blobs = MemoryBlobStore::new();
@@ -540,6 +545,9 @@ async fn alias_conflict_is_refused_before_anything_is_written() {
 /// signed cozes, and `store_blobs_and_manifest` is the only way to write
 /// both manifests past the ingest-time check. Turns red if a contested
 /// alias aborts the rebuild or the winner depends on write order.
+///
+/// Regression: a contested PG alias aborted the whole rebuild instead of quarantining the loser
+/// (fixed in 809fdc5c).
 #[tokio::test]
 async fn rebuild_quarantines_a_contested_pg_alias() {
     use super::{QuarantineReason, QuarantinedManifest};
@@ -585,6 +593,9 @@ async fn rebuild_quarantines_a_contested_pg_alias() {
 /// lacks, so seq 2 must be left out too and the next honest commit still
 /// lands at seq 1's successor-free position (the chain length). Turns red if
 /// the chain comes out `[0, 2]`.
+///
+/// Regression: after a quarantined manifest, later commits of that principal were still indexed,
+/// leaving the chain `[0, 2]` (fixed in 809fdc5c).
 #[tokio::test]
 async fn rebuild_indexes_a_gapless_prefix_when_a_manifest_is_unsupported() {
     use super::QuarantineReason;
@@ -645,58 +656,6 @@ async fn rebuild_indexes_a_gapless_prefix_when_a_manifest_is_unsupported() {
     );
 }
 
-/// Claim: two manifests at one chain position never fail the rebuild: the
-/// one the later commit's `pre` extends is canonical, the rival is kept as
-/// a retained branch (it forks the canonical parent), and the chain stays
-/// whole. Turns red if the rival's `Consistency` error aborts the rebuild
-/// (it would wedge `ensure_healed` on every start), the rival displaces the
-/// extended commit, or the rival is dropped. A unit test: a rival manifest
-/// cannot be built from signed cozes, and `store_blobs_and_manifest` is the
-/// only way to write both past ingest.
-#[tokio::test]
-async fn rebuild_keeps_a_rival_manifest_at_one_position_as_a_branch() {
-    let engine = test_engine();
-    for (seq, now) in [(0u64, 1), (1, 2), (2, 3)] {
-        engine
-            .store_blobs_and_manifest(
-                &placeholder_commit(now),
-                make_meta("alice", seq, now),
-                1,
-                &[],
-            )
-            .await
-            .unwrap();
-    }
-    let mut rival = make_meta("alice", 1, 9);
-    rival.commit_ids = NonEmpty::one(dig_typed("commit-alice-rival"));
-    rival.prs = NonEmpty::one(dig_typed("pr-alice-rival"));
-    engine
-        .store_blobs_and_manifest(&placeholder_commit(9), rival, 1, &[])
-        .await
-        .unwrap();
-
-    let report = engine
-        .rebuild_index_with_report()
-        .await
-        .expect("a rival manifest must not fail the rebuild");
-    assert_eq!(report.quarantined, [], "{report:?}");
-    let chain = engine
-        .indexer()
-        .get_commit_chain(&pid("alice"), None, None)
-        .await
-        .unwrap();
-    let ids: Vec<String> = chain.iter().map(|c| c.commit_id.to_string()).collect();
-    assert_eq!(ids, alice_chain());
-    let rivals: Vec<TaggedDigest> = engine
-        .retained(&pid("alice"))
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|r| r.tip.tip)
-        .collect();
-    assert_eq!(rivals, [dig_typed("commit-alice-rival")]);
-}
-
 /// A store of alice's commits 0, 1 and 2 plus `rivals` at position 1, its
 /// rebuild report, and the commit ids it serves.
 async fn rebuild_with_rivals(rivals: Vec<IndexableCommit>) -> (super::RebuildReport, Vec<String>) {
@@ -753,6 +712,9 @@ fn alice_chain() -> Vec<String> {
 /// Claim: a commit manifest whose `pre` names no held commit is
 /// quarantined as orphaned. Turns red if it is reported as a fork (an
 /// exempt kind) or kept. Unit, for the reason above.
+///
+/// Regression: a rival that lost the canonical walk was reported as Orphaned or Conflict, which
+/// verification counts as damage (fixed in 788815f0).
 #[tokio::test]
 async fn rebuild_reports_a_rival_with_no_predecessor_as_orphaned() {
     use super::QuarantineReason;
@@ -770,6 +732,8 @@ async fn rebuild_reports_a_rival_with_no_predecessor_as_orphaned() {
 /// (same commit, different record) is quarantined as a conflict, never
 /// kept as a branch of itself. Turns red if it is kept, or reported as a
 /// fork. Unit, for the reason above.
+///
+/// Regression: same defect as the orphaned case above (fixed in 788815f0).
 #[tokio::test]
 async fn rebuild_reports_a_second_record_of_the_canonical_commit_as_conflict() {
     use super::QuarantineReason;
