@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use cyphr::fork::{Authorship, Parent, parent_of};
 
-use super::ingest::blob_hashes_of;
+use super::canonical::blob_hashes_of;
 use super::*;
 
 /// A commit that was ever canonical is never removed, by a cap or

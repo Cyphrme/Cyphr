@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use super::ingest::action_index_entries;
+use super::canonical::action_index_entries;
 use super::*;
 
 /// A commit's metadata paired with its bundle.

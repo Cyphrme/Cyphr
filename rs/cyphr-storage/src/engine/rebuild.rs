@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use super::branches::row_of;
-use super::ingest::action_index_entries;
+use super::canonical::action_index_entries;
 use super::*;
 
 /// Set once the engine has healed its index ([`StorageEngine::ensure_healed`]):

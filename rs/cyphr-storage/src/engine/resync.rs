@@ -11,7 +11,7 @@ use cyphr::fork::{Judged, SignerAt, judge_pop};
 use cyphr::resync::{ParsedResync, VerifiedResync};
 
 use super::branches::{Retained, retained_line};
-use super::ingest::blob_hashes_of;
+use super::canonical::blob_hashes_of;
 use super::*;
 
 /// The Principal Roots each principal's held resync proofs assert, as a

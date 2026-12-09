@@ -1,6 +1,6 @@
 use super::*;
 use crate::blob::MemoryBlobStore;
-use crate::index::MemoryIndexer;
+use crate::index::{IndexableCoz, MemoryIndexer};
 
 /// A wire bundle submitted as the kind it decodes to, as a push route does.
 pub(super) async fn submit_wire<B: BlobStore, I: Indexer + IndexerWrite>(

@@ -5,12 +5,29 @@
 //! write order (blobs, manifest, log, index) and the durability latch that
 //! refuses writes after a failed sync.
 
-use std::sync::Arc;
+use cyphr::PrincipalGenesis;
+use cyphr::replay::{BundleRef, CommitBundle};
+use cyphr::state::{StateDigest, TaggedDigest};
 
-use cyphr::replay::BundleRef;
-use cyphr::state::TaggedDigest;
-
-use super::*;
+use super::branches::{PairKept, in_error, stays_errored};
+use super::canonical::{
+    action_index_entries, coz_blobs, coz_blobs_of, disclosed_genesis, is_genesis_bundle,
+    native_czd, no_disclosed_genesis, record_ids,
+};
+use super::error::EngineError;
+use super::kept::{Counter, Kept, Verified, VerifiedFuture};
+use super::locks::{Lock, LockKey};
+use super::read::{DerivedRoots, HeldCache, HeldRead, HeldTips};
+use super::records::{
+    ACTION_MANIFEST_KIND, ActionManifest, BRANCH_MANIFEST_KIND, COMMIT_MANIFEST_KIND,
+    CommitManifest, EmbeddedPin, RecordKind, Shape, encode_as,
+};
+use super::{
+    StorageEngine, genesis_principal_id, multihash_all, multihash_nonempty, multihash_opt,
+    variant_ids,
+};
+use crate::blob::{Blake3Hash, BlobStore};
+use crate::index::{DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite, TipState};
 
 /// What a manifest is assumed to add to the bytes a write is counted at,
 /// beyond its blobs: the manifest is written after the check, so its size
@@ -239,140 +256,6 @@ pub struct PulledAnswers {
     pub actions: Vec<BundleAnswer>,
     pub branches: Vec<BundleAnswer>,
     pub resyncs: Vec<Result<crate::engine::ResyncReceipt, EngineError>>,
-}
-
-/// What a serialization point is for: a principal's writes, or one of the
-/// named points that are not any one principal's. A type, so no spelling
-/// of one can collide with another's.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(super) enum LockKey {
-    /// A principal's chain: its commits, resyncs and reads that must not
-    /// race them.
-    Principal(String),
-    /// The regeneration of a principal's commit log.
-    EmlGeneration(String),
-    /// The death table: every revoke recorded and the ceiling it is held to.
-    Deaths,
-    /// A pinned peer, by URL.
-    Pin(String),
-    /// A pinned position of a principal, by PG.
-    Position(String),
-    /// The one record of a resync assertion: PG, resync id.
-    Resync(String, String),
-    /// The exclusive claim of a PG alias.
-    PgAlias(String),
-    /// The one record of a spent invite, by the hash of its token.
-    Invite([u8; 32]),
-    /// The one record of a spent login challenge, by the hash of its record.
-    Challenge([u8; 32]),
-}
-
-type LockMap = std::sync::Mutex<std::collections::HashMap<LockKey, Arc<tokio::sync::Mutex<()>>>>;
-
-/// Serialization points, one per [`LockKey`], for
-/// [`StorageEngine::submit_commit`] and the other writes.
-///
-/// Keyed-mutex map: concurrent writers for the *same* key serialize (each
-/// submit opens the principal's one durable log, so two at once would be
-/// two writers of it) while writers for different keys never contend. The
-/// map's own `std::sync::Mutex` only ever guards the fast, non-blocking
-/// get-or-insert and remove, never a critical section.
-///
-/// An entry lives only while a [`Lock`] to it does: the last one dropped
-/// removes it, so the map is bounded by what is in flight, not by what was
-/// ever written.
-#[derive(Debug, Default)]
-pub(super) struct PrincipalLocks(Arc<LockMap>);
-
-/// A handle to one serialization point; dereferences to its mutex. The
-/// last handle dropped removes the entry from the map.
-#[derive(Debug)]
-pub(super) struct Lock {
-    map: Arc<LockMap>,
-    key: LockKey,
-    mutex: Arc<tokio::sync::Mutex<()>>,
-}
-
-impl std::ops::Deref for Lock {
-    type Target = tokio::sync::Mutex<()>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.mutex
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        // Handles are only cloned under the map's lock, so with it held a
-        // count of two (the map's and this one) means no other holder or
-        // waiter exists and none can appear before the entry is gone.
-        let mut locks = self.map.lock().unwrap_or_else(|e| e.into_inner());
-        if Arc::strong_count(&self.mutex) == 2 {
-            locks.remove(&self.key);
-        }
-    }
-}
-
-impl PrincipalLocks {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    /// Fetch (or create) the lock of `key`.
-    pub(super) fn get(&self, key: LockKey) -> Lock {
-        // A poisoned map holds a usable map: the critical sections here
-        // are a lookup, an insert and a remove, none of which leaves it
-        // half-changed.
-        let mut locks = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let mutex = locks
-            .entry(key.clone())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone();
-        Lock {
-            map: self.0.clone(),
-            key,
-            mutex,
-        }
-    }
-
-    /// How many entries the map holds.
-    #[cfg(any(test, feature = "test-utils"))]
-    pub(super) fn len(&self) -> usize {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).len()
-    }
-}
-
-/// Whether a record sync has failed, and the gate that orders syncs.
-///
-/// Set by the first failed [`StorageEngine::persist_record`], never
-/// cleared: the engine refuses every write from then on
-/// ([`EngineError::DurabilityLost`]). The gate is held for the whole of a
-/// record sync and the flag changes around it, so a sync queued behind a
-/// failed one finds the flag set instead of trusting a success over pages
-/// the failure dropped.
-#[derive(Debug, Default)]
-pub(super) struct Durability {
-    lost: std::sync::atomic::AtomicBool,
-    sync_gate: tokio::sync::Mutex<()>,
-}
-
-impl Durability {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(super) fn lost(&self) -> bool {
-        self.lost.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    pub(super) fn mark_lost(&self) {
-        self.lost.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// Wait for the one sync in flight, if any, and hold the gate.
-    pub(super) async fn one_sync(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.sync_gate.lock().await
-    }
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
@@ -2047,35 +1930,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 }
 
-/// The genesis a principal's first commit discloses, in wire order: every
-/// key a `key/create` transaction before the `principal/create` introduces
-/// (the bundle's `keys` entry its `id` names), the genesis key first (SPEC
-/// 5.1 steps 1-2, 5.3, 7.7 Example 1); with one such key it is that key's
-/// genesis. `None` when the bundle carries no `principal/create`, or no
-/// `key/create` before it: such a bundle is no genesis commit, so its
-/// principal cannot be read from it. A key the genesis creates beyond its
-/// first gives the same state whether it is read as a genesis key or as one
-/// added in the genesis commit.
-pub(super) fn disclosed_genesis(
-    bundle: &CommitBundle,
-) -> Option<Result<crate::Genesis, EngineError>> {
-    let keys = match bundle.genesis()?.keys {
-        Ok(keys) => keys,
-        Err(_) => {
-            return Some(Err(EngineError::MalformedBlob(
-                "a genesis key/create discloses no key".into(),
-            )));
-        },
-    };
-    match keys.as_slice() {
-        [] => None,
-        [only] => Some(Ok(crate::Genesis::Implicit((*only).clone()))),
-        _ => Some(Ok(crate::Genesis::Disclosed(
-            keys.into_iter().cloned().collect(),
-        ))),
-    }
-}
-
 /// `offered` is the genesis `held` is: the same genesis key, the one a
 /// principal's id derives from.
 ///
@@ -2095,123 +1949,6 @@ fn same_genesis(
     Err(EngineError::GenesisMismatch(format!(
         "the genesis key offered is not the one {source}"
     )))
-}
-
-/// The refusal of a first bundle that discloses no genesis.
-pub(super) fn no_disclosed_genesis() -> EngineError {
-    EngineError::MalformedBlob(
-        "the first commit is no genesis commit: no key/create before a principal/create discloses \
-         its keys (SPEC 5.1)"
-            .into(),
-    )
-}
-
-/// The storage key a principal's first bundle derives, a
-/// function of the record alone (I1). A genesis commit (SPEC 5.1) keys it
-/// by its PG, in the spelling of [`genesis_principal_id`] (the first active
-/// algorithm); the PG is the state at `principal/create`, so a nonce in the
-/// genesis commit already makes it unique (5.1: "a nonce embedding for a
-/// unique PG"). A bundle of data actions alone forms no commit: a Level 1/2
-/// principal is keyed by its genesis PR. `None` when the bundle does not
-/// replay.
-pub(super) async fn record_key(
-    genesis: &crate::Genesis,
-    bundle: &CommitBundle,
-) -> Option<PrincipalGenesis> {
-    record_ids(genesis, bundle).await.map(|(_, key)| key)
-}
-
-/// The genesis a first bundle derives (every hash variant of it) and the
-/// storage key taken from it, [`record_key`]. `None` when the bundle does not
-/// replay.
-pub(super) async fn record_ids(
-    genesis: &crate::Genesis,
-    bundle: &CommitBundle,
-) -> Option<(PrincipalGenesis, PrincipalGenesis)> {
-    let principal = replay_first(genesis, bundle).await?;
-    let Some(pg) = principal.pg() else {
-        let id = (principal.commits().next().is_none())
-            .then(|| genesis_principal_id(genesis).ok())
-            .flatten()?;
-        return Some((id.clone(), id));
-    };
-    let alg = principal.active_algs().first().copied()?;
-    let digest = pg.as_multihash().get(alg)?;
-    let key = PrincipalGenesis::from_digest(alg, digest.to_vec()).ok()?;
-    Some((pg.clone(), key))
-}
-
-/// Whether `bundle` carries a `principal/create`: a genesis commit (SPEC
-/// 5.1).
-pub(super) fn is_genesis_bundle(bundle: &CommitBundle) -> bool {
-    bundle.txs().iter().flatten().any(|coz| {
-        cyphr::parsed_coz::typ::has_suffix(
-            &coz.header().typ,
-            cyphr::parsed_coz::typ::PRINCIPAL_CREATE,
-        )
-    })
-}
-
-/// A coz's czd in its own hash family: the digest its signer computed, and
-/// so the one a stranger names it by. Commit cozies and actions share it;
-/// converting to the principal's primary family (SPEC 12.1 equivalence is
-/// for roots) would file a coz under a digest nobody computed from its bytes.
-fn native_czd(coz: &cyphr::replay::StoredCoz) -> Result<TaggedDigest, EngineError> {
-    TaggedDigest::new(coz.hash_alg(), coz.czd().as_bytes().to_vec())
-        .map_err(|e| EngineError::MalformedBlob(format!("a coz's czd is no digest: {e}")))
-}
-
-/// The digests an action bundle's actions resolve under, held by
-/// `principal_id`: the index entries of [`Indexer`]'s `keep_action`, listed
-/// by the same holder rule as a commit's cozies (`blobs` are the actions'
-/// blob hashes, in bundle order).
-pub(super) fn action_index_entries(
-    principal_id: &PrincipalGenesis,
-    blobs: &[Blake3Hash],
-    bundle: &cyphr::replay::ActionBundle,
-) -> Result<Vec<(String, crate::index::EntityRef)>, EngineError> {
-    let cozies: Vec<IndexableCoz> = bundle
-        .actions()
-        .iter()
-        .zip(blobs)
-        .map(|(coz, blob)| {
-            Ok(IndexableCoz {
-                blob_hash: *blob,
-                czd: native_czd(coz)?,
-                typ: coz.header().typ.clone(),
-                tmb: coz.header().tmb.clone(),
-                alg: coz.signing_alg(),
-                now: coz.header().now,
-                payload: None,
-            })
-        })
-        .collect::<Result<_, EngineError>>()?;
-    Ok(crate::index::action_entries(principal_id, &cozies))
-}
-
-/// The wire bytes of a commit's cozies, in bundle order: the blobs the
-/// engine stores for it.
-pub(super) fn coz_blobs(commit: &CommitBundle) -> Vec<Vec<u8>> {
-    coz_blobs_of(commit.cozies())
-}
-
-/// The BLAKE3 hashes the engine stores a commit's cozies under, in bundle
-/// order.
-pub(super) fn blob_hashes_of(commit: &CommitBundle) -> Vec<Blake3Hash> {
-    coz_blobs(commit)
-        .iter()
-        .map(|blob| Blake3Hash::from_bytes(*blake3::hash(blob).as_bytes()))
-        .collect()
-}
-
-/// The wire bytes of `cozies`, in order.
-pub(super) fn coz_blobs_of<'a>(
-    cozies: impl IntoIterator<Item = &'a cyphr::replay::StoredCoz>,
-) -> Vec<Vec<u8>> {
-    cozies
-        .into_iter()
-        .map(cyphr::replay::StoredCoz::to_wire)
-        .collect()
 }
 
 /// Record the authorizing path `hops` (each a member and the PR it stood

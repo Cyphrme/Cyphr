@@ -18,6 +18,7 @@
 //! - [`StorageEngine::ingest_commit`] — store blobs, build index entry
 
 mod branches;
+mod canonical;
 mod ceiling;
 mod death;
 mod error;
@@ -25,6 +26,7 @@ mod forks;
 mod ingest;
 mod invites;
 mod kept;
+mod locks;
 mod logins;
 mod read;
 mod rebuild;
@@ -38,7 +40,8 @@ pub use branches::{
     BRANCH_DEPTH, BRANCH_LIMIT, BRANCH_PER_KEY, BranchEntry, BranchTip, ErrorState, ForkEvidence,
     ForkView, HeldHead, PatchBranch, Recovery, Review,
 };
-use branches::{BranchStore, PairKept, Retained, held_of, in_error, stays_errored};
+use branches::{BranchStore, Retained, held_of};
+use canonical::{disclosed_genesis, no_disclosed_genesis, record_key};
 use ceiling::Ceiling;
 pub use ceiling::{
     DEFAULT_MIN_FREE_FRACTION, DEFAULT_RECHECK_EVERY_WRITES, FilesystemSpace, FixedSpace,
@@ -53,22 +56,19 @@ use cyphr::state::{StateDigest, TaggedDigest};
 pub use death::HeldRevoke;
 use death::{self_revoked_keys, thumbprint_of};
 pub use error::EngineError;
+use ingest::StagedBuild;
 pub use ingest::{
     BundleAnswer, CommittedTip, DEFAULT_MAX_ACTION_BYTES, Ingested, PulledAnswers, PulledOffer,
     ResyncOffer,
 };
-use ingest::{
-    Durability, LockKey, PrincipalLocks, StagedBuild, disclosed_genesis, no_disclosed_genesis,
-    record_key,
-};
 pub use kept::AtTip;
 use kept::{
-    BoundedCache, Counter, Counters, DEFAULT_KEPT_CAPACITY, Kept, KeptStates, ROOTS_MEMO_CAPACITY,
-    Verified, VerifiedFuture,
+    BoundedCache, Counter, Counters, DEFAULT_KEPT_CAPACITY, KeptStates, ROOTS_MEMO_CAPACITY,
 };
+use locks::{Durability, LockKey, PrincipalLocks};
 use read::{
-    ActionHistory, HeldActions, HeldCache, HeldRead, HeldTips, PinSource, StoredChain,
-    action_bundle, replay_first, replay_order, signed_of,
+    ActionHistory, HeldActions, HeldCache, PinSource, StoredChain, action_bundle, replay_order,
+    signed_of,
 };
 pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry};
 use rebuild::HealGate;
@@ -94,8 +94,8 @@ pub use verifier::{Advance, HeldPosition};
 use crate::KeyEntry;
 use crate::blob::{Blake3Hash, BlobStore};
 use crate::index::{
-    BranchRow, CommitRef, DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite,
-    NonEmpty, ResyncRow, TipState,
+    BranchRow, CommitRef, DeriveToken, IndexableCommit, Indexer, IndexerWrite, NonEmpty, ResyncRow,
+    TipState,
 };
 
 /// The key entries of a commit's index keys: what the engine keeps of a
