@@ -18,9 +18,8 @@ use cyphr::replay::WireBundle;
 use crate::blob::{Blake3Hash, BlobStore, BlobStoreError};
 use crate::engine::error::EngineError;
 use crate::engine::ingest::Ingested;
-use crate::engine::tests::{MemoryBlobStore, contested_pg, load_pool, make_meta, test_engine};
+use crate::engine::tests::{MemoryBlobStore, contested_pg, load_pool, make_meta, pid, test_engine};
 use crate::engine::{StorageEngine, genesis_principal_id};
-use crate::index::conformance::pid;
 use crate::index::{IndexableCommit, MemoryIndexer, NonEmpty};
 
 const NOW: i64 = 1_700_100_000;
