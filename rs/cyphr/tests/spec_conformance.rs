@@ -32,7 +32,7 @@ async fn genesis_of(mut p: Principal, k: &Kp, others: &[Key]) -> Principal {
 
 type Signed = (Vec<u8>, Vec<u8>, coz::Czd);
 
-/// Sign `pay` (keys sorted) with `k`, below `coz::sign_json`: it refuses a
+/// Sign `pay` (keys sorted) with `k`, below the range-checked coz signer: it refuses a
 /// `now` or `rvk` outside the safe-integer range, and these tests put such
 /// pays to the verifier on purpose. The refusal they pin is the verifier's
 /// (`coz::verify_json` applies the same range rule), not the signer's.

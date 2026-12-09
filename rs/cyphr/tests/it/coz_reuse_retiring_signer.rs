@@ -30,8 +30,7 @@ fn sign(signer: &Kp, typ: &str, target: &Kp) -> Signed {
     }))
     .expect("pay");
     let prv = signer.prv();
-    let pubb = &signer.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, prv, pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     Signed { pay, sig, czd }
 }

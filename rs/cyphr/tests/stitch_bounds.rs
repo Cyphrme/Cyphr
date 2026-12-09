@@ -33,7 +33,7 @@ fn verified(
                          "typ": format!("{AUTHORITY}/cyphr/{typ}")});
     pay.as_object_mut().expect("object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     scope.verify(&v, &sig, czd, side).expect("verify")
 }
@@ -193,7 +193,7 @@ async fn commit_key(p: &mut Principal, by: &Kp, typ: &str, id: &Kp, now: i64) {
                          "tmb": tmb(by), "typ": format!("{AUTHORITY}/cyphr/key/{typ}")});
     pay.as_object_mut().expect("object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     let side = (typ != "delete").then(|| id.key());
     let mut scope = p.begin_commit();

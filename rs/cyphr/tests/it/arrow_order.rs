@@ -74,7 +74,7 @@ async fn pending_commit<R>(
     let pay = serde_json::json!({"alg": golden.alg, "id": b64(&key_a.tmb), "now": NOW + attempt + 1,
         "tmb": b64(&golden.tmb), "typ": format!("{AUTHORITY}/cyphr/key/create")});
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &golden.alg, golden.prv(), &golden.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&golden.alg, golden.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
 
     let setup = Setup {

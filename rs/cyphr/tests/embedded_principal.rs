@@ -23,7 +23,7 @@ fn sign(k: &Kp, typ: &str, id: &str, now: i64) -> Signed {
         "typ": format!("cyphr.me/cyphr/{typ}")});
     pay.as_object_mut().expect("object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (v, sig, czd)
 }
@@ -320,7 +320,7 @@ fn revoke_by(k: &Kp, now: i64) -> Signed {
         "typ": "cyphr.me/cyphr/key/revoke"});
     pay.as_object_mut().expect("object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (v, sig, czd)
 }
@@ -332,7 +332,7 @@ fn action_by(k: &Kp, now: i64) -> Signed {
         "typ": "cyphr.me/action"});
     pay.as_object_mut().expect("object").sort_keys();
     let v = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&v, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &v).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (v, sig, czd)
 }

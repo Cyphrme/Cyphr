@@ -36,7 +36,8 @@ fn delete_pay(signer: &Kp, target: &Kp, now: i64) -> (Vec<u8>, Vec<u8>, coz::Czd
     let pay = serde_json::json!({"alg": signer.alg, "tmb": signer.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/delete", "id": target.tmb.to_b64(), "now": now});
     let bytes = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, cad) = coz::sign_json(&bytes, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
+    let (sig, cad) =
+        test_fixtures::sign_unchecked(&signer.alg, signer.prv(), &bytes).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     (bytes, sig, czd)
 }

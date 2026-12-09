@@ -33,7 +33,7 @@ fn pop(by: &Kp, id: &str, now: i64, sig_of: i64) -> Vec<u8> {
         }))
         .expect("pay")
     };
-    let (sig, _) = coz::sign_json(&pay(sig_of), &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &pay(sig_of)).expect("sign");
     serde_json::to_vec(&json!({
         "pay": serde_json::from_slice::<Value>(&pay(now)).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),

@@ -39,7 +39,7 @@ fn sign(by: &Kp, typ: &str, id: String, now: i64, side: Option<Key>) -> Coz {
         "tmb": b64(by.tmb.as_bytes()), "typ": format!("{AUTHORITY}/cyphr/{typ}")});
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &by.alg).expect("czd");
     Coz {
         pay,
