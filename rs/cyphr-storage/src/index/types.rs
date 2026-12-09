@@ -98,6 +98,8 @@ impl<T> NonEmpty<T> {
     /// The first element, the primary variant.
     #[must_use]
     pub fn first(&self) -> &T {
+        // Cannot panic: every constructor refuses an empty list, and the
+        // field is private.
         &self.0[0]
     }
 
