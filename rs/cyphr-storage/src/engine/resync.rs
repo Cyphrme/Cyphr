@@ -166,7 +166,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
         let built: Vec<IndexableCommit> = carried.iter().map(|(c, _)| c.clone()).collect();
         // I1 order: the carried commits, then the record, then the chain.
-        self.keep_carried(principal_id, carried, &line, verdict.force)
+        self.keep_carried(principal_id, carried, line, verdict.force)
             .await?;
         self.keep_resync_record(principal_id, &verdict.proof)
             .await?;

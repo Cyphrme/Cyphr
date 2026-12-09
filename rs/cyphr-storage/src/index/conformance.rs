@@ -1189,7 +1189,11 @@ pub async fn kept_actions_resolve_by_digest<I: Indexer + IndexerWrite>(fresh: &I
         .into_iter()
         .filter_map(|h| h.principal_id)
         .collect();
-    assert_eq!(left, [bob.clone()], "only the other principal still holds it");
+    assert_eq!(
+        left,
+        std::slice::from_ref(&bob),
+        "only the other principal still holds it"
+    );
     assert!(fresh.actions(&alice).await.expect("actions").is_empty());
     assert_eq!(fresh.actions(&bob).await.expect("actions").len(), 1);
 }
