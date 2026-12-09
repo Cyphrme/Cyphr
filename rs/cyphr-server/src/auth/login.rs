@@ -25,7 +25,7 @@ use cyphr::PrincipalGenesis;
 use cyphr::state::TaggedDigest;
 use cyphr_net::login::{self, LoginRequest, ParsedRequest, VerifiedRequest};
 use cyphr_storage::engine::EngineError;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::token::{Binding, Permission, Permissions};
 use super::{ServerIdentity, Signing, server_now};
@@ -55,6 +55,11 @@ pub enum LoginError {
     /// The request body was not valid JSON in the expected Coz shape.
     #[error("login payload is not valid JSON in the expected shape ({})", super::json_fault(.0))]
     Malformed(#[from] serde_json::Error),
+
+    /// A member is written twice in the request body: which one the signer
+    /// meant is unknowable, so none is read.
+    #[error("login payload repeats a member")]
+    RepeatedMember,
 
     /// A required field was absent from the signed payload.
     #[error("login payload is missing required field `{0}`")]
@@ -191,18 +196,42 @@ impl AuthorizedLogin {
 /// This deliberately does *not* verify the signature or touch the
 /// principal -- those need the loaded principal's keyring and are
 /// [`authorize_login`]'s responsibility.
+///
+/// `body` is the request as received: the signature is verified over the
+/// pay as it was written, never a re-serialization of what parsed.
 pub fn parse_login(
     request: &LoginRequest,
+    body: &str,
     server_audience: &str,
 ) -> Result<ParsedRequest, LoginError> {
+    // A repeated member is its own defect: serde would keep the last one,
+    // and the signer's bytes would no longer be the ones read.
+    if matches!(
+        cyphr::parsed_coz::parse_pay(body.as_bytes()),
+        Err(cyphr::Error::DuplicatePayMember)
+    ) {
+        return Err(LoginError::RepeatedMember);
+    }
     // A wrong-typed standard claim is a malformed body (400), not a missing
     // field (401), whatever its value; the error never echoes the value.
     serde_json::from_value::<coz::Pay>(request.coz.pay.clone())?;
-    let parsed = login::parse_request(request)?;
+    let parsed = login::parse_request_over(request, received_pay(body)?)?;
     if parsed.audience() != server_audience {
         return Err(LoginError::AudienceMismatch);
     }
     Ok(parsed)
+}
+
+/// The `pay` of a login body as received, byte for byte.
+fn received_pay(body: &str) -> Result<Vec<u8>, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct Members {
+        pay: Option<Box<serde_json::value::RawValue>>,
+    }
+    let members: Members = serde_json::from_str(body)?;
+    Ok(members
+        .pay
+        .map_or_else(Vec::new, |pay| pay.get().as_bytes().to_vec()))
 }
 
 /// Verify a parsed login against the *claimed* principal: the signing key
@@ -272,6 +301,7 @@ impl From<LoginError> for AppError {
     fn from(err: LoginError) -> Self {
         match err {
             LoginError::Malformed(_)
+            | LoginError::RepeatedMember
             | LoginError::MissingField(_)
             | LoginError::PgMalformed(_)
             | LoginError::NotALogin
@@ -384,7 +414,7 @@ pub async fn login(
     })?;
 
     // One schema parse + audience binding for both flows.
-    let parsed = parse_login(&request, audience)?;
+    let parsed = parse_login(&request, &body, audience)?;
 
     // Read the *claimed* principal and gate on it: key active in it, and
     // it is Active. The verified state at its tip, from the same engine

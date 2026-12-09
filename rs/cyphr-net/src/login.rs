@@ -311,8 +311,24 @@ fn str_claim<'a>(pay: &'a Value, name: &'static str) -> Result<&'a str, VerifyEr
 ///
 /// The [`VerifyError`] naming the first claim that is absent or malformed.
 pub fn parse_request(request: &LoginRequest) -> Result<ParsedRequest, VerifyError> {
+    let pay_bytes =
+        serde_json::to_vec(&request.coz.pay).map_err(|_| VerifyError::MissingField("pay"))?;
+    parse_request_over(request, pay_bytes)
+}
+
+/// [`parse_request`] for a request read from bytes received: the signature
+/// is later checked over `pay_bytes`, the pay as the signer wrote it, since
+/// a re-serialization of the parsed pay can spell it differently (a `\u`
+/// escape) than what was signed.
+///
+/// # Errors
+///
+/// As [`parse_request`].
+pub fn parse_request_over(
+    request: &LoginRequest,
+    pay_bytes: Vec<u8>,
+) -> Result<ParsedRequest, VerifyError> {
     let pay = &request.coz.pay;
-    let pay_bytes = serde_json::to_vec(pay).map_err(|_| VerifyError::MissingField("pay"))?;
     let typ = pay
         .get("typ")
         .and_then(Value::as_str)
