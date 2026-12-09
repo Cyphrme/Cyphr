@@ -1561,26 +1561,6 @@ pub fn bundle_signers(
     Ok(signers)
 }
 
-/// Whether a signer of `bundle`'s cozies was authorized through an
-/// embedded principal rather than by one of the principal's own keys: the
-/// fork rule's [`Via::Embedded`](crate::fork::Via::Embedded), for a holder
-/// that has the bundle and no [`Authorship`](crate::fork::Authorship) of
-/// it. `is_direct` answers for the state the commit was judged against, its
-/// pre-state.
-#[must_use]
-pub fn via_embedded(
-    state: &PrincipalState,
-    bundle: &impl Decoded,
-    is_direct: impl Fn(&coz::Thumbprint) -> bool,
-) -> bool {
-    let bundle = bundle.kind();
-    let cozies = bundle
-        .cozies()
-        .into_iter()
-        .map(|c| (&c.header.tmb, bundle.introduced_key(c).map(Key::tmb)));
-    crate::fork::Via::of(state, cozies, is_direct) == crate::fork::Via::Embedded
-}
-
 /// What one replayed bundle was: the digests of its cozies in bundle
 /// order, the TR of the commit it formed (none for an action-only bundle),
 /// and the PR the principal held after it. Two bundles with equal

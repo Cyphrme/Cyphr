@@ -1652,7 +1652,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if !principal.has_kt_digests() {
             return Ok(Vec::new());
         }
-        let cozies = bundle.kind().cozies();
+        let kind = bundle.kind();
+        let cozies = kind.cozies();
         // With every signer a key of the principal now, none can be an
         // embedded principal's and there is nothing to follow, which saves
         // every embedded principal's replay. A key the bundle introduces
@@ -1684,9 +1685,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // principal now, none the bundle introduces, one a member held.
         let state = principal.state();
         let next = principal.commits().count() as u64;
-        if !cyphr::replay::via_embedded(state, bundle, |tmb| {
+        let introduced = |coz: &cyphr::replay::StoredCoz| match kind {
+            cyphr::replay::BundleRef::Commit(c) => c.introduced_key(coz).map(cyphr::Key::tmb),
+            cyphr::replay::BundleRef::Actions(_) => None,
+        };
+        let signed = cozies.iter().map(|c| (&c.header().tmb, introduced(c)));
+        let via = cyphr::fork::Via::of(state, signed, |tmb| {
             cyphr::fork::key_before(state, next, tmb)
-        }) {
+        });
+        if via != cyphr::fork::Via::Embedded {
             return Ok(Vec::new());
         }
         let mut pins: Vec<EmbeddedPin> = Vec::new();
