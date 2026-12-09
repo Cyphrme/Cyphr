@@ -6,20 +6,16 @@
 //! replayed by the core from the pinned genesis, and judges every signed tip
 //! against the keys ACTIVE in that chain: never key bytes alone, and a
 //! retired key is refused (the pinned-origin, verified-log shape of C2SP
-//! `tlog-checkpoint`). Nothing the peer says about its chain is trusted
-//! beyond the signed commits the core verifies on replay: a followed patch
-//! is compared with the held chain and only the commits past it replay, onto
-//! a copy of the held tip, so a failed or hostile follow leaves the held
-//! chain as it was (I2).
+//! `tlog-checkpoint`). A followed patch is compared with the held chain and
+//! only the commits past it replay, onto a copy of the held tip, so a failed
+//! or hostile follow leaves the held chain as it was (I2).
 //!
 //! Keys are judged against the held SNAPSHOT: a key the peer retires after
 //! the last [`follow`](PeerChain::follow) stays accepted until the caller
 //! follows again, and the caller owns that policy.
 //! [`PeerChain::verify_tip_following`] re-follows only to admit a key the
-//! snapshot lacks, never to retire one. The one I/O is the `/patch` fetch in
-//! [`PeerChain::follow`] through a [`Connector`]; [`PeerChain::verify_tip`] is
-//! pure, so a carrier that already holds a statement can verify it without
-//! HTTP.
+//! snapshot lacks, never to retire one. [`PeerChain::verify_tip`] is pure, so
+//! a carrier that already holds a statement can verify it without HTTP.
 
 use cyphr::eml::MemoryStorage;
 use cyphr::parsed_coz::CozHeader;
