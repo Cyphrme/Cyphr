@@ -37,6 +37,8 @@ async fn principal_holding(actions: u8) -> (Principal, Key) {
 /// Cost: a commit write copies none of the actions or commits the principal
 /// holds.
 /// Turns red if the commit scope clones the whole state.
+///
+/// Regression: a commit write copied the whole held state (pinned red in 779e1559).
 #[tokio::test]
 async fn a_commit_write_copies_no_held_action() {
     let (mut principal, key) = principal_holding(40).await;
@@ -73,6 +75,9 @@ async fn a_commit_write_copies_no_held_action() {
 /// `Grown`, amortised O(log n) per commit), never the history it extends:
 /// here 20 held commits against one new.
 /// Turns red if the first settle after the split copies the shared part.
+///
+/// Regression: the first commit after a fork or detach copied the shared history whole (pinned red
+/// in 11dbc76d).
 #[tokio::test]
 async fn extending_a_forked_or_detached_principal_copies_no_held_history() {
     let (mut principal, key) = principal_holding(40).await;
@@ -123,6 +128,9 @@ fn key_create(signer: &Key, new: &Key, now: i64, n: u8) -> ParsedCoz {
 /// across a write), writes do not pile up segments in the commit chain:
 /// their number stays logarithmic in the commits held (`Grown` documents
 /// the bound). Turns red if a shared last segment is never merged.
+///
+/// Regression: a copy held across writes left one segment per write, so reads cost linear in
+/// history (fixed in 1ca0d44c).
 #[tokio::test]
 async fn commit_segments_stay_logarithmic_while_a_copy_is_held() {
     let (mut principal, key) = principal_holding(0).await;
@@ -150,6 +158,8 @@ async fn commit_segments_stay_logarithmic_while_a_copy_is_held() {
 /// Cost: DT's view is read from a memo, and a write of one more action
 /// judges that action alone, so a read after an unrelated write judges
 /// nothing again. Turns red if every read judges every held action.
+///
+/// Regression: every read of the Data Tree judged every held action again (pinned red in 779e1559).
 #[tokio::test]
 async fn a_read_after_an_action_write_judges_only_that_action() {
     let (mut principal, key) = principal_holding(40).await;
@@ -205,6 +215,9 @@ async fn principal_with_read_view() -> (Principal, Key, Key) {
 /// Cost, SPEC 6.5: a commit dated at the tip changes the verdicts of
 /// actions dated at or after it only, so a read after one judges none of
 /// the 40 actions dated before it. Turns red if any commit drops the view.
+///
+/// Regression: a commit dropped the whole Data Tree view, so the next read re-judged every held
+/// action (fixed in fff21dab).
 #[tokio::test]
 async fn a_read_after_a_tip_dated_commit_judges_nothing_before_it() {
     let (mut principal, key, _) = principal_with_read_view().await;
@@ -231,6 +244,8 @@ async fn a_read_after_a_tip_dated_commit_judges_nothing_before_it() {
 /// takes out the actions dated 120 or later, and a read after it judges
 /// exactly those 20, not the 20 before it. Turns red if any commit drops the
 /// view.
+///
+/// Regression: same defect as the tip-dated case above (fixed in fff21dab).
 #[tokio::test]
 async fn a_read_after_a_backdated_delete_judges_exactly_the_suffix() {
     let (mut principal, key, key2) = principal_with_read_view().await;

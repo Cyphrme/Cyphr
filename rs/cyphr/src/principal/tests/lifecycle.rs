@@ -179,6 +179,8 @@ async fn build_deleted_principal() -> (Principal, Key, Key) {
 // Why a unit test: the public commit path refuses a transaction-less commit
 // as `EmptyCommit` before the gate, so only the unverified apply path
 // reaches a bare finalizer.
+/// Regression: the delete exemption of `commit/create` was not scoped to the delete's own commit,
+/// so a later bare finalizer on a deleted principal passed (fixed in 47784b4f).
 #[tokio::test]
 async fn later_commit_bare_finalizer_on_already_deleted_is_rejected() {
     use crate::parsed_coz::{CozKind, ParsedCoz};
