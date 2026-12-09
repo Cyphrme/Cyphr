@@ -105,6 +105,17 @@ impl SoftwareSigner {
     }
 }
 
+impl std::fmt::Debug for SoftwareSigner {
+    /// Redacts the private key: only the algorithm and thumbprint print.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SoftwareSigner")
+            .field("alg", &self.alg)
+            .field("tmb", &self.tmb)
+            .field("prv", &"<redacted>")
+            .finish()
+    }
+}
+
 impl Signer for SoftwareSigner {
     fn alg(&self) -> &str {
         &self.alg
