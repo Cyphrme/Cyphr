@@ -3,28 +3,22 @@
 //! A bearer token is a signed Coz message from the service: the server signs
 //! the claims with its own [`ServerIdentity`] and a holder presents the opaque
 //! string instead of re-signing each request. `issue_login_token` is called by
-//! `auth::login`, `verify_token` by `auth::middleware`, wired into `/push`'s
-//! optional admission knob.
+//! `auth::login`, `verify_token` by `auth::middleware`.
 //!
 //! There is no revocation list, but a session is bound to the key that opened
-//! it: the token carries that key's thumbprint in [`LOGIN_KEY_FIELD`] and route
-//! protection refuses it once the key leaves the principal's current chain;
-//! `exp` still caps a session. A login over the Noise transport also commits
-//! to its channel: the client signs the session's handshake hash `h` into the
-//! login and the server signs it into the token ([`CHANNEL_FIELD`]), so the
-//! token is good only on that channel. A plain-HTTP login carries no `h` and
-//! gets a key-bound token with no channel claim; neither login can be
-//! presented as the other, and admission reads the channel only from the
-//! server-signed token. The token names the app it was minted for
-//! ([`AUDIENCE_FIELD`], SPEC 17.4), which the server already verified is its
-//! own, and the server accepts only tokens that name it.
-//!
-//! A token stays a bearer credential: binding narrows theft but is not proof
-//! of possession, so the lifetime is short and configured
-//! (`session_ttl_secs`, at most an hour) and never extended; a new login mints
-//! a new token. A timestamp-flow login can be replayed inside its window; the
-//! challenge flow is single-use. That residual is why Authenticated Atomic
-//! Actions, signed individually, are preferred for sensitive operations.
+//! it: the token carries that key's thumbprint in [`LOGIN_KEY_FIELD`] and
+//! route protection refuses it once the key leaves the principal's current
+//! chain; `exp` still caps a session. A login over the Noise transport also
+//! commits to its channel: the client signs the session's handshake hash `h`
+//! into the login and the server signs it into the token ([`CHANNEL_FIELD`]),
+//! so the token is good only on that channel. A plain-HTTP login carries no
+//! `h` and gets a key-bound token with no channel claim, and neither login can
+//! be presented as the other. A token still is a bearer credential: binding
+//! narrows theft but is not proof of possession, so the lifetime is short
+//! (`session_ttl_secs`, at most an hour) and never extended. A timestamp-flow
+//! login can be replayed inside its window; the challenge flow is single-use.
+//! That is why Authenticated Atomic Actions are preferred for sensitive
+//! operations.
 
 use std::collections::BTreeSet;
 

@@ -9,17 +9,13 @@
 //! Both ends are named in the signature, because SPEC 17.2's examples name
 //! neither and both omissions are exploitable. Without the audience (the
 //! authority segment of the login `typ`, SPEC 7.3), a malicious service could
-//! relay a login signed for it to a victim service and collect a token there,
-//! the relay WebAuthn closes by binding the origin; the client asserts it and
-//! the server verifies it against its own configured identity, never an
-//! unsigned transport detail. Without the claimed principal a `tmb`-only
-//! lookup is ambiguous, since SPEC permits one key across many principals
-//! (Appendix "Sharing Keys"): the signer names the principal and the server
-//! verifies the `tmb` is an active key of that principal.
-//!
-//! The wire contract lives in `cyphr_net::login`; this module adds what only
-//! the server decides: the audience it accepts, the principal's key and
-//! lifecycle checks, and the token it issues.
+//! relay a login signed for it to a victim service and collect a token there;
+//! the client asserts it and the server verifies it against its own
+//! configured identity, never an unsigned transport detail. Without the
+//! claimed principal a `tmb`-only lookup is ambiguous, since SPEC permits one
+//! key across many principals (Appendix "Sharing Keys"): the signer names the
+//! principal and the server verifies the `tmb` is an active key of it. The
+//! wire contract lives in `cyphr_net::login`.
 
 use std::sync::Arc;
 

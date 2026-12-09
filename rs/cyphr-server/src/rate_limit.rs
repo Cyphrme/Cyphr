@@ -4,31 +4,21 @@
 //! size) and one storage fact (per-principal held count), composed only in
 //! [`crate::serve`], never in `build_router`. They only REFUSE service (`429`
 //! rate / `413` size / `402` quota) and never admit, validate or mutate
-//! protocol state; the module imports no `cyphr::*` or `coz::*` type, and the
-//! held count crosses as a `u64` through the [`CountProbe`] closure.
+//! protocol state; the held count crosses as a `u64` through [`CountProbe`].
 //!
-//! - **Rate** (`governor` token bucket): a per-peer-IP bucket and a per-operation bucket (reads /
-//!   push / login / revoke, each keyed on peer IP), independent so a flood of one never drains
-//!   another. There is deliberately no per-principal rate bucket: keyed on the `principal_id`
-//!   peeked from a raw, unverified `/push` body it would let an unauthenticated attacker throttle a
-//!   victim by naming it. The write path is bounded by the per-IP fence (the real TCP peer) and the
-//!   count quota (durable, uninflatable state).
-//! - **Size**: a body past `max_body_bytes` is refused `413` before handler work, on the declared
-//!   `Content-Length` and on the bytes actually buffered, so a chunked push cannot slip the header
-//!   check. Every other route is capped by a `serve()` body-limit layer, so `max_body_bytes` is the
-//!   one body cap; admission's own buffer to peek `principal_id` is bounded by the same value
-//!   ([`crate::admission::layer`]).
-//! - **Count quota**: a principal at or over `count_quota` commits and action bundles is refused
-//!   with `402` via the [`CountProbe`]. The count is read before the handler's increment, so
-//!   concurrent pushes can overshoot by the in-flight burst; strict enforcement belongs to the
-//!   engine.
+//! - **Rate** (`governor` token bucket): a per-peer-IP bucket and a per-operation bucket,
+//!   independent so a flood of one never drains another. There is no per-principal rate bucket:
+//!   keyed on the `principal_id` peeked from a raw, unverified `/push` body it would let an
+//!   attacker throttle a victim by naming it. The per-IP fence and the count quota (durable state)
+//!   bound the write path instead.
+//! - **Size**: a body past `max_body_bytes` is refused `413` before handler work, by
+//!   `Content-Length` and by the bytes actually buffered.
+//! - **Count quota**: a principal at or over `count_quota` is refused with `402`. The count is read
+//!   before the handler's increment, so concurrent pushes can overshoot by the in-flight burst.
 //!
-//! Each keyed limiter is a `moka` size-bounded cache of one `governor` limiter
-//! per key, capped at [`KEY_CEILING`]; every insert past the cap evicts the
-//! coldest entry, so no sweep is needed (`governor`'s keyed store has no
-//! per-key removal). Eviction only ever loosens: an evicted key re-enters with
-//! a fresh bucket, while a key being hammered is never the coldest, so a flood
-//! of cold keys cannot reset it, and no other key is refused.
+//! Each keyed limiter is a `moka` cache capped at [`KEY_CEILING`]; an insert
+//! past the cap evicts the coldest entry, which only loosens (it re-enters
+//! with a fresh bucket) and spares a hammered key.
 
 use std::convert::Infallible;
 use std::future::Future;

@@ -1,25 +1,21 @@
 //! `backup` and `restore`: a copy of the `record/` tree and its return.
 //!
-//! **Consistency.** `record/` holds every fjall database the server was told.
-//! The command opens each first, taking fjall's exclusive lock (no server is
-//! running) and replaying its journal, takes the commit counts, and closes
-//! the stores before the copy. The lock cannot be held across the copy, so a
-//! server started mid-copy could tear it; the copy is therefore checked, and a
-//! backup that cannot open, replay cleanly and hold exactly the commit counts
-//! and key death records taken before is refused and deleted (a naked revoke
-//! adds no commit, so deaths compare apart from counts). The check detects a
+//! **Consistency.** The command opens each fjall database under `record/`
+//! first, taking fjall's exclusive lock (no server is running) and replaying
+//! its journal, takes the commit counts, and closes the stores before the
+//! copy. The lock cannot be held across the copy, so a server started
+//! mid-copy could tear it; the copy is therefore checked, and a backup that
+//! cannot open, replay cleanly and hold exactly the commit counts and key
+//! death records taken before is refused and deleted. The check detects a
 //! torn copy and does not prevent one. Files, then directories, are fsynced
-//! before the backup is published, so a reported backup is never over bytes a
-//! power cut can empty. `index/` is derived (ADR-0002) and is neither copied
-//! nor trusted back: a restore drops it and rebuilds from the restored blobs
+//! before the backup is published. `index/` is derived (ADR-0002), neither
+//! copied nor trusted back: a restore rebuilds it from the restored blobs
 //! (I1).
 //!
 //! **Deaths.** A restore returns the store to an older state, but a revoked
-//! key stays revoked (there is no un-revoke): the displaced store's death
-//! records carry into the restored one, earliest cutoff standing, and the
-//! report names each. **Keys.** Only `record/` is copied, and a backup refuses
-//! to run if `signing_key_path` sits inside it, so it never copies private key
-//! material.
+//! key stays revoked: the displaced store's death records carry into the
+//! restored one, earliest cutoff standing. **Keys.** Only `record/` is
+//! copied, and a backup refuses to run if `signing_key_path` sits inside it.
 
 use std::fmt;
 use std::path::{Path, PathBuf};

@@ -5,25 +5,20 @@
 //! The timer is not a second protocol: each round, for every principal the
 //! server holds, it opens a [`cyphr_net::Record`] over the engine's kept state
 //! and calls the same [`cyphr_net::pull`] a verifying client calls, then stores
-//! what verified. The record starts from the engine's verified state, so a
-//! round verifies the commits past it; a principal with no current kept state
-//! is replayed once from its stored genesis commit. Commits past the tip go
-//! through the engine, which verifies them again; a proved rival branch is
-//! kept for `/branches` and `/evidence`; a verified naked revoke enters the
-//! death set; a resync proof a peer holds (SPEC 15.8 item 2) is offered with
-//! the peer's chain from the first commit this server lacks. A proof moves no
-//! head, so a principal in Error here, or read in Error by a peer, is never
-//! idle and takes the full round; a proof selecting a branch this server
-//! already holds, with no more heads, is not seen by the gate and arrives from
-//! its sender or a later full round.
+//! what verified. The record starts from the engine's verified state; a
+//! principal with none kept is replayed once from its stored genesis commit.
+//! Commits past the tip go through the engine, which verifies them again; a
+//! proved rival branch is kept for `/branches` and `/evidence`; a verified
+//! naked revoke enters the death set; a resync proof a peer holds (SPEC 15.8
+//! item 2) is offered with the peer's chain from the first commit this server
+//! lacks. A proof moves no head, so a principal in Error here, or read in
+//! Error by a peer, is never idle and takes the full round.
 //!
-//! A principal whose every peer is idle ([`cyphr_net::PeerHeads::idle`], the
-//! test the pull step itself uses) is not pulled. The revoke probe is never
-//! skipped, since a naked revoke moves no head (see [`Gossip`]). Limits: only
-//! held principals are pulled (discovery is out of scope), a peer serves every
-//! action bundle with each patch, and the gate reads heads only, so it is as
-//! blind to data actions that move no head as the pull step is, which is an
-//! open question the gate does not add to.
+//! A principal whose every peer is idle ([`cyphr_net::PeerHeads::idle`]) is
+//! not pulled, but the revoke probe never is, since a naked revoke moves no
+//! head (see [`Gossip`]). The gate reads heads only, so it is as blind to data
+//! actions that move no head as the pull step is: an open question the gate
+//! does not add to. Only held principals are pulled; discovery is out of scope.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::future::Future;
