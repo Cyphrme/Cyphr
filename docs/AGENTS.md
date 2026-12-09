@@ -37,7 +37,7 @@ claims or because it must never carry one.
 
 `kinds = []` and unregistered are not the same thing: an unregistered
 tree is unscanned outright, while a `kinds = []` tree is scanned and a
-stray claim block in it is a hard `C3` genre violation — the same shape
+stray claim block in it is a hard genre violation — the same shape
 docket dogfoods on its own README. One consequence, verified against
 the pinned binary: once `docs/use/**` is scanned, a heading of the
 form `### [kebab-id]` used
