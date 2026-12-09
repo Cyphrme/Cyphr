@@ -196,6 +196,7 @@ async fn push_second_commit(state: &AppState, g: PushedGenesis, now: i64) {
 
 /// Regression: an attestation derived its roots from the principal's current
 /// chain, so a stale tip was answered with a newer commit's roots or a 500.
+/// (Fixed in 814cc6f6.)
 /// An attestation is of the commit the tip names, whatever
 /// has landed since it was read -- the race `GET /tip` and `GET /patch`
 /// have between reading the index tip and deriving its roots. Roots are
@@ -238,7 +239,7 @@ async fn a_stale_tip_attests_the_commit_it_names() {
 
 /// Regression: `/patch` compared the attested tip with a tip read after the
 /// entries, so a commit landing between the two reads signed an envelope
-/// whose entries ended at the older commit. `/patch` signs only a range that
+/// whose entries ended at the older commit (fixed in 79e221ae). `/patch` signs only a range that
 /// reaches the attested tip. The
 /// tip is read after the entries, so a commit landing between the two
 /// reads leaves entries ending at the older commit while the tip is
