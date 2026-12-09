@@ -685,7 +685,7 @@ pub async fn verify_peer_challenge(
     challenge: &CozJson,
 ) -> Result<(), PeerLoginError> {
     let (chain, _) = peer.authority(pins).await?;
-    chain.verify_statement(challenge).map(drop)?;
+    chain.verify_statement(challenge, None).map(drop)?;
     Ok(())
 }
 
@@ -706,7 +706,16 @@ pub async fn verify_peer_token(
     let coz: CozJson =
         serde_json::from_str(token).map_err(|e| PeerLoginError::MalformedToken(e.to_string()))?;
     let (chain, _) = peer.authority(pins).await?;
-    chain.verify_statement(&coz).map(drop)?;
+    // The token's pay as it was written is what the peer signed.
+    #[derive(serde::Deserialize)]
+    struct Written {
+        pay: Box<serde_json::value::RawValue>,
+    }
+    let written: Written =
+        serde_json::from_str(token).map_err(|e| PeerLoginError::MalformedToken(e.to_string()))?;
+    chain
+        .verify_statement(&coz, Some(written.pay.get().as_bytes()))
+        .map(drop)?;
 
     let claim = |name: &str| coz.pay.get(name);
     let text = |name: &str| claim(name).and_then(Value::as_str).map(str::to_owned);

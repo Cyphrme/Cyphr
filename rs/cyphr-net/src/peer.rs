@@ -380,15 +380,23 @@ impl PeerChain {
     /// held chain lets sign ([`signing_key`](Self::signing_key)) and the
     /// statement must name that key and verify under it, by the core's one
     /// signature rule. Returns the signer and the date it states, if any.
+    ///
+    /// `received` is the statement's pay as received when the caller read it
+    /// from bytes ([`received_statement_pay`](crate::patch::received_statement_pay)),
+    /// the bytes the signature covers; `None` checks the pay as parsed.
     pub(crate) fn verify_statement(
         &self,
         coz: &coz::CozJson,
+        received: Option<&[u8]>,
     ) -> Result<(coz::Thumbprint, Option<i64>), PeerFailure> {
         let refused = || PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned);
         let pay: coz::Pay = serde_json::from_value(coz.pay.clone()).map_err(|_| refused())?;
         let tmb = pay.tmb.ok_or_else(refused)?;
         let key = self.signing_key(&tmb)?;
-        let bytes = serde_json::to_vec(&coz.pay).map_err(|_| refused())?;
+        let bytes = match received {
+            Some(received) => received.to_vec(),
+            None => serde_json::to_vec(&coz.pay).map_err(|_| refused())?,
+        };
         cyphr::parsed_coz::verify_signed(&bytes, &coz.sig, key)
             .map(drop)
             .map_err(|_| refused())?;

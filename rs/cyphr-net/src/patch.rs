@@ -374,6 +374,8 @@ pub fn verify_patch_body(
     pg: &PrincipalGenesis,
     expected: Option<&PeerKey>,
 ) -> Result<VerifiedPatch, PatchFailure> {
+    let pay = received_statement_pay(body);
+    let pay = pay.as_deref();
     let mut body: Value = serde_json::from_slice(body)
         .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))?;
 
@@ -403,8 +405,8 @@ pub fn verify_patch_body(
     let in_error = payload.is_some_and(|p| p.get("branches").is_some());
     let (report, held) = match expected {
         None => (None, None),
-        Some(key) if in_error => (None, Some(verify_held_envelope(&body, key, pg)?)),
-        Some(key) => (Some(verify_authenticated_envelope(&body, key, pg)?), None),
+        Some(key) if in_error => (None, Some(held_over(&body, pay, key, pg)?)),
+        Some(key) => (Some(authenticated_over(&body, pay, key, pg)?), None),
     };
 
     // The envelope is settled; the payload is read by value, once.
@@ -512,7 +514,20 @@ pub fn verify_authenticated_envelope(
     expected: &PeerKey,
     pg: &PrincipalGenesis,
 ) -> Result<TipReport, PatchFailure> {
-    let coz = signed_by(body, expected)?;
+    authenticated_over(body, None, expected, pg)
+}
+
+/// [`verify_authenticated_envelope`] with the statement's pay as received
+/// (`pay`, from [`received_statement_pay`]) when the body was read from
+/// bytes; `None` for a body built as a [`Value`], whose only spelling is
+/// its serialization.
+fn authenticated_over(
+    body: &Value,
+    pay: Option<&[u8]>,
+    expected: &PeerKey,
+    pg: &PrincipalGenesis,
+) -> Result<TipReport, PatchFailure> {
+    let coz = signed_by(body, pay, expected)?;
     let report = TipReport::parse(&coz).map_err(|_| PatchFailure::MalformedReport)?;
 
     // `report.pg` is the labelled id the statement attests: it must be
@@ -538,7 +553,18 @@ pub fn verify_held_envelope(
     expected: &PeerKey,
     pg: &PrincipalGenesis,
 ) -> Result<HeldReport, PatchFailure> {
-    let coz = signed_by(body, expected)?;
+    held_over(body, None, expected, pg)
+}
+
+/// [`verify_held_envelope`] over the pay as received, as
+/// [`authenticated_over`] is.
+fn held_over(
+    body: &Value,
+    pay: Option<&[u8]>,
+    expected: &PeerKey,
+    pg: &PrincipalGenesis,
+) -> Result<HeldReport, PatchFailure> {
+    let coz = signed_by(body, pay, expected)?;
     let report = HeldReport::parse(&coz).map_err(|_| PatchFailure::MalformedReport)?;
     if report.pg != *pg {
         return Err(PatchFailure::PrincipalMismatch);
@@ -546,10 +572,38 @@ pub fn verify_held_envelope(
     Ok(report)
 }
 
+/// The pay of the signed statement of an envelope read from `body`, as the
+/// signer wrote it: the bytes its signature is checked over, never a
+/// re-serialization of the parsed pay (a `\u` escape or a number spelled
+/// another way would no longer be what was signed). `None` when the body
+/// carries no signed statement.
+#[must_use]
+pub(crate) fn received_statement_pay(body: &[u8]) -> Option<Vec<u8>> {
+    #[derive(Deserialize)]
+    struct Coz {
+        pay: Box<serde_json::value::RawValue>,
+    }
+    #[derive(Deserialize)]
+    struct Slot {
+        coz: Option<Coz>,
+    }
+    #[derive(Deserialize)]
+    struct Envelope {
+        statement: Option<Slot>,
+    }
+    let envelope: Envelope = serde_json::from_slice(body).ok()?;
+    let coz = envelope.statement?.coz?;
+    Some(coz.pay.get().as_bytes().to_vec())
+}
+
 /// The envelope's signed statement, once it verifies under `expected` by
 /// the core's one signature rule: the statement must name that key (`alg`
 /// and `tmb`) and be signed by it.
-fn signed_by(body: &Value, expected: &PeerKey) -> Result<coz::CozJson, PatchFailure> {
+fn signed_by(
+    body: &Value,
+    pay: Option<&[u8]>,
+    expected: &PeerKey,
+) -> Result<coz::CozJson, PatchFailure> {
     let statement: Option<Statement> = body
         .get("statement")
         .and_then(|s| Statement::deserialize(s).ok());
@@ -558,7 +612,10 @@ fn signed_by(body: &Value, expected: &PeerKey) -> Result<coz::CozJson, PatchFail
     };
     let verified = cyphr::Key::from_pub_key(expected.alg.name(), expected.pub_key.clone())
         .ok()
-        .zip(serde_json::to_vec(&coz.pay).ok())
+        .zip(match pay {
+            Some(received) => Some(received.to_vec()),
+            None => serde_json::to_vec(&coz.pay).ok(),
+        })
         .is_some_and(|(key, pay)| cyphr::parsed_coz::verify_signed(&pay, &coz.sig, &key).is_ok());
     if !verified {
         return Err(PatchFailure::EnvelopeUnsignedOrMisSigned);

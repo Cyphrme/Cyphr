@@ -401,6 +401,7 @@ pub async fn pin<C: Connector>(
             url: url.to_owned(),
             source,
         })?;
+    let received = crate::patch::received_statement_pay(&body);
     let body: Value = serde_json::from_slice(&body).map_err(|e| malformed(&e.to_string()))?;
     match body.get("v").and_then(Value::as_u64) {
         Some(ENVELOPE_VERSION) => {},
@@ -463,7 +464,7 @@ pub async fn pin<C: Connector>(
                 source: Box::new(source),
             },
         })?;
-    let (_, now) = check_statement(url, &chain, &statement, pins, clock)
+    let (_, now) = check_statement(url, &chain, &statement, received.as_deref(), pins, clock)
         .await
         .map_err(|failure| match failure {
             PeerFailure::Pin(fault) => fault,
@@ -497,10 +498,11 @@ pub(crate) async fn check_statement(
     url: &str,
     chain: &PeerChain,
     coz: &coz::CozJson,
+    pay: Option<&[u8]>,
     pins: &impl VerifierStore,
     clock: Clock,
 ) -> Result<(Thumbprint, i64), PeerFailure> {
-    let (by, now) = chain.verify_statement(coz)?;
+    let (by, now) = chain.verify_statement(coz, pay)?;
     let at = clock();
     if pins
         .cutoff(&by)
