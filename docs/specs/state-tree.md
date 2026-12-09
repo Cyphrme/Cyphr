@@ -386,3 +386,65 @@ governance is delegated to Coz").
   conversion sections. A model re-audit should verify that the model's state
   computation aligns with [state-computation], [conversion], and
   [mhmr-computation] as formalized here.
+
+## Implementation Notes
+
+### Key tables and leaves
+
+The Rust core (`rs/cyphr/src/state_trees.rs`) holds the five components as
+canonical-kt (`ckt`) trees. Cyphr decides which components exist, their keys
+and order, and how a digest of one hash family becomes a leaf of another; the
+tree shape, records and roots are `ckt`'s. SPEC §3.7 sorts lexicographically
+unless an order is defined.
+
+| Component | Key                                                                     | Order                            |
+| :-------- | :---------------------------------------------------------------------- | :------------------------------- |
+| KT        | the digest bytes, then `0x00` for a thumbprint or `0x01` for a KT nonce | by digest                        |
+| AT        | `0x00` KR; `0x02` then the nonce                                        | roles first, then nonces lexical |
+| ST        | `0x00` AR; `0x01` DR                                                    | role order                       |
+| DT        | `now` as 8 big-endian bytes with the sign bit flipped, then the czd     | `now`, then czd                  |
+| PT        | `0x00` SR; `0x01` CR; `0x02` then the nonce                             | roles first, then nonces lexical |
+
+`0x01` is AT's reserved Rule Root slot, never present. A component holds one
+entry per member and omits an empty child, so a lone entry is its root (SPEC
+§3.7 step 3) and a principal with no key has no KR. Up to 256 entries a
+component's root is the flat fold of its leaves in key order; past 256 the
+shape is `ckt`'s, a split by the next key byte.
+
+Every entry's payload carries one digest per hash family, and the hasher each
+family's tree is given reads its own. A member's digest in its own family is
+itself, and in any other family is that family's hash of it. A cell (KR in AT,
+SR in PT, and so on) carries the child component's root in every family. All
+of `HASH_ALGS` is registered for a principal. The Data Tree holds the actions
+DT shows; ST's DR cell is the snapshot a `ds/create` signed, not DT's live
+root, so SR moves only when a commit says so (SPEC §4.8.2).
+
+A non-tip state reads its roots from `ckt::fold` over the entries it holds,
+with no store, no tree and no copy of a record. The tip also keeps the trees in
+the principal's own `eml::Storage`, one namespace per component; a commit
+stages its changes on them and writes them in the same `Storage::apply` as the
+commit log's append, so the two are one write.
+
+### Segmented grow-only state
+
+`Grown` (`rs/cyphr/src/grown.rs`) keeps a state's maps and sets as shared,
+settled segments plus the part added since, so cloning a state copies the
+additions and one pointer per segment. Segments are size-tiered: `settle`
+pushes the additions as a segment, then while `2 * newest >= previous` merges
+the newest into the previous, by move if nothing else holds them and by copying
+otherwise.
+
+- **Count.** With `S` segments the oldest weighs more than `2^(S-1)` times the
+  newest, which weighs at least 1, so `n > 2^(S-1)` and `S <= log2(n) + 1`,
+  whoever else shares the segments. A point read pays that factor and a range
+  read an `S`-way merge.
+- **Copy.** The newest segment is always unique (`settle` just made it), so a
+  merge moves it, and only `make_mut(previous)` can copy, and only when another
+  state shares `previous`. The merge condition gives `previous <= 2 * newest`,
+  so a copy costs at most `2 * newest` items and the merged segment weighs at
+  least `1.5 * previous`. A copied item's segment therefore grows at least
+  1.5-fold per copy, so at most `log_{1.5}(n)` copies per item per lineage of
+  states, and O(log n) amortised per item added. A single write can still
+  cascade, binary-counter style, and copy O(n) once, but only after the writes
+  that built the tiers it merges, and never the large forked history under a
+  small write.
