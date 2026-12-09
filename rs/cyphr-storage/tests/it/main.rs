@@ -8,6 +8,8 @@ mod common;
 
 mod action_store;
 mod adversarial_sweep;
+#[cfg(feature = "verifier")]
+mod anchored_genesis;
 mod blob_label;
 mod branch_store;
 mod ceiling;
