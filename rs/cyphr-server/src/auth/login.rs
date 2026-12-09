@@ -263,17 +263,27 @@ pub struct LoginResponse {
     pub token: String,
 }
 
-/// A login rejection is authentication failure (401); only a genuinely
-/// malformed request body is a 400. Every distinct [`LoginError`] keeps
+/// A login rejection is authentication failure (401); only a malformed
+/// request (a body that is not a login, a missing field, a typ that is no
+/// login request, no audience) is a 400. Every distinct [`LoginError`] keeps
 /// its own message so the specific reason is still observable, without
 /// conflating an audience or principal mismatch with a parse error.
 impl From<LoginError> for AppError {
     fn from(err: LoginError) -> Self {
         match err {
-            LoginError::Malformed(_) | LoginError::PgMalformed(_) => {
-                AppError::bad_request(err.to_string())
-            },
-            _ => AppError::unauthorized(err.to_string()),
+            LoginError::Malformed(_)
+            | LoginError::MissingField(_)
+            | LoginError::PgMalformed(_)
+            | LoginError::NotALogin
+            | LoginError::AudienceMissing => AppError::bad_request(err.to_string()),
+            LoginError::AudienceMismatch
+            | LoginError::InvalidSignature
+            | LoginError::KeyNotActive
+            | LoginError::PrincipalNotActive
+            | LoginError::KeyNakedRevoked
+            | LoginError::TimestampOutOfWindow
+            | LoginError::ChallengeInvalid
+            | LoginError::ChannelMismatch(_) => AppError::unauthorized(err.to_string()),
         }
     }
 }
