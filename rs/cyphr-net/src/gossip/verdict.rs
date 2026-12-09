@@ -4,6 +4,7 @@ use coz::Thumbprint;
 use cyphr::fork::Held as HeldCommit;
 use cyphr::replay::CommitWire;
 use cyphr::revoke::RevokeFailure;
+use cyphr::state::TaggedDigest;
 
 use super::Attested;
 use super::fork::*;
@@ -63,9 +64,9 @@ pub struct ForkFinding {
     /// The commit position both commits take.
     pub height: usize,
     /// The Principal Root both extend; `None` at height 0.
-    pub pre: Option<String>,
+    pub pre: Option<TaggedDigest>,
     /// The ids of the two commits.
-    pub commits: [String; 2],
+    pub commits: [TaggedDigest; 2],
     /// The commit that is not the record's, for a holder that keeps
     /// branches. It verified against the record's chain at `pre`.
     pub rival: CommitWire,

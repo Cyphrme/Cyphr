@@ -728,7 +728,10 @@ async fn run(ops: &[Op], fail_at: Option<usize>) -> Outcome {
 
 /// What the engine would sign over for `id`: its tip and, in Error, the
 /// held heads with their first-seen times.
-async fn signed(e: &Engine, id: &cyphr::PrincipalGenesis) -> (Option<(String, u64)>, String) {
+async fn signed(
+    e: &Engine,
+    id: &cyphr::PrincipalGenesis,
+) -> (Option<(cyphr::state::TaggedDigest, u64)>, String) {
     let tip = e
         .get_tip(id)
         .await

@@ -114,9 +114,9 @@ async fn third(by: &Kp, new: &Kp, rig: &(Kp, Kp, Kp)) -> CommitWire {
     CommitWire::of_commit(a.commits().last().expect("a commit")).expect("a commit bundle")
 }
 
-/// The spelling of the digest a label stands for.
-fn d(label: &str) -> String {
-    digest(label).to_string()
+/// The digest a label stands for.
+fn d(label: &str) -> cyphr::state::TaggedDigest {
+    digest(label)
 }
 
 /// The first commit of a rival line: `id` over `pre`, its PR `{id}-pr`.

@@ -25,7 +25,7 @@ fn body(pay: &str, sig: &[u8]) -> serde_json::Value {
 fn a_receipt_is_verified_over_the_received_member_order() {
     let kp = coz::Alg::Ed25519.generate_keypair();
     let key = PeerKey {
-        alg: "Ed25519".into(),
+        alg: coz::Alg::Ed25519,
         pub_key: kp.pub_bytes.clone(),
     };
     let tmb = kp

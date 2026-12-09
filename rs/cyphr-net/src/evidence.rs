@@ -376,12 +376,12 @@ pub struct ForkProof {
     /// The position both commits take.
     pub height: u64,
     /// The Principal Root both extend; `None` at height 0.
-    pub pre: Option<String>,
+    pub pre: Option<TaggedDigest>,
     /// The ids of the two commits, in the order the item named them.
-    pub commits: [String; 2],
+    pub commits: [TaggedDigest; 2],
     /// The Principal Root each of the two commits reaches, in the same
     /// order.
-    pub prs: [String; 2],
+    pub prs: [TaggedDigest; 2],
 }
 
 /// Replay `entries` onto `base` (a principal at its genesis state) and
@@ -451,7 +451,7 @@ pub(crate) async fn verify_item_reusing(
 ) -> Result<ForkProof, EvidenceFailure> {
     let item_pg = item.pg.clone();
     let height = item.rivalry.height();
-    let pre = item.rivalry.pre().map(ToString::to_string);
+    let pre = item.rivalry.pre().cloned();
     let [a, b] = item.rivalry.sides();
     if item_pg != *pg {
         return Err(EvidenceFailure::OtherPrincipal);
@@ -504,7 +504,7 @@ pub(crate) async fn verify_item_reusing(
     if genesis_commit.is_some() && !named_by_key && !pg_names(state, pg) {
         return Err(EvidenceFailure::GenesisMismatch);
     }
-    if pre.is_some() && state.pr_tagged().ok() != pre {
+    if pre.is_some() && tagged_pr(state).ok() != pre {
         return Err(EvidenceFailure::PreMismatch);
     }
     if a == b {
@@ -513,23 +513,25 @@ pub(crate) async fn verify_item_reusing(
         ));
     }
     let at = prefix.len();
-    let branch =
-        async |which,
-               blobs: &CommitWire|
-               -> Result<(Principal<MemoryStorage>, (String, String)), EvidenceFailure> {
-            let mut copy = state
-                .fork()
-                .await
-                .map_err(|source| EvidenceFailure::Replay { commit: at, source })?;
-            let replayed = match replay_commit(&mut copy, at, blobs).await {
-                Ok(replayed) => replayed,
-                Err(EvidenceFailure::Replay { source, .. }) => {
-                    return Err(EvidenceFailure::CommitRefused { which, source });
-                },
-                Err(other) => return Err(other),
-            };
-            Ok((copy, formed(&replayed, at)?))
+    let branch = async |which,
+                        blobs: &CommitWire|
+           -> Result<
+        (Principal<MemoryStorage>, (TaggedDigest, TaggedDigest)),
+        EvidenceFailure,
+    > {
+        let mut copy = state
+            .fork()
+            .await
+            .map_err(|source| EvidenceFailure::Replay { commit: at, source })?;
+        let replayed = match replay_commit(&mut copy, at, blobs).await {
+            Ok(replayed) => replayed,
+            Err(EvidenceFailure::Replay { source, .. }) => {
+                return Err(EvidenceFailure::CommitRefused { which, source });
+            },
+            Err(other) => return Err(other),
         };
+        Ok((copy, formed(&replayed, at)?))
+    };
     let (ca, cb) = (branch("a", a).await?, branch("b", b).await?);
     if prefix.is_empty() && !(pg_names(&ca.0, pg) && pg_names(&cb.0, pg)) {
         return Err(EvidenceFailure::GenesisMismatch);
@@ -557,13 +559,13 @@ pub struct Extension {
     /// Its bundle.
     pub bundle: CommitWire,
     /// Its commit id.
-    pub id: String,
+    pub id: TaggedDigest,
     /// The id of the commit it extends: a fork's rival, or an extension.
-    pub parent: String,
+    pub parent: TaggedDigest,
     /// The Principal Root of the commit it extends.
-    pub pre: String,
+    pub pre: TaggedDigest,
     /// The Principal Root it reaches.
-    pub pr: String,
+    pub pr: TaggedDigest,
 }
 
 /// What a holder's chain proves of a set of served `principal-fork` items.
@@ -597,7 +599,7 @@ pub async fn verify_fork_items(
     pg: &PrincipalGenesis,
     base: &Principal<MemoryStorage>,
     entries: &[PatchEntry],
-    chain_ids: &[Option<String>],
+    chain_ids: &[Option<TaggedDigest>],
 ) -> ItemSet {
     let mut set = ItemSet::default();
     let fork_of = async |p: &Principal<MemoryStorage>, at: usize| {
@@ -642,7 +644,8 @@ pub async fn verify_fork_items(
 
     // Each branch tip, by the position a commit extending it takes and its
     // PR: its state and commit id.
-    let mut tips: BTreeMap<(usize, String), (Principal<MemoryStorage>, String)> = BTreeMap::new();
+    let mut tips: BTreeMap<(usize, TaggedDigest), (Principal<MemoryStorage>, TaggedDigest)> =
+        BTreeMap::new();
     for (proof, rival) in &set.forks {
         let height = usize::try_from(proof.height).unwrap_or(usize::MAX);
         let Some(prefix) = entries.get(..height) else {
@@ -659,18 +662,18 @@ pub async fn verify_fork_items(
         let Ok(state) = replay_chain(base, &line).await else {
             continue;
         };
-        let (Ok(pr), Some(id)) = (state.pr_tagged(), rival_id(proof, chain_ids)) else {
+        let (Ok(pr), Some(id)) = (tagged_pr(&state), rival_id(proof, chain_ids)) else {
             continue;
         };
         tips.insert((height.saturating_add(1), pr), (state, id));
     }
 
-    let mut pending: Vec<(usize, String, EvidenceItem)> = Vec::new();
+    let mut pending: Vec<(usize, TaggedDigest, EvidenceItem)> = Vec::new();
     for item in off_chain {
         let height = usize::try_from(item.rivalry.height()).unwrap_or(usize::MAX);
         // Off the chain at height 0 is impossible: a genesis item names no
         // `pre` to be off.
-        match item.rivalry.pre().map(ToString::to_string) {
+        match item.rivalry.pre().cloned() {
             Some(pre) => pending.push((height, pre, item)),
             None => set.rejected.push(EvidenceFailure::PreMismatch),
         }
@@ -685,7 +688,7 @@ pub async fn verify_fork_items(
         match extend(&item, state, height).await {
             Ok(applied) => {
                 for (bundle, id, next) in applied {
-                    let Ok(pr) = next.pr_tagged() else {
+                    let Ok(pr) = tagged_pr(&next) else {
                         continue;
                     };
                     if !set.extensions.iter().any(|e| e.id == id) {
@@ -710,7 +713,10 @@ pub async fn verify_fork_items(
 impl ForkProof {
     /// The id and Principal Root of the proved fork's rival: its commit
     /// that is not the chain's.
-    pub(crate) fn rival(&self, chain_ids: &[Option<String>]) -> Option<(String, String)> {
+    pub(crate) fn rival(
+        &self,
+        chain_ids: &[Option<TaggedDigest>],
+    ) -> Option<(TaggedDigest, TaggedDigest)> {
         let id = rival_id(self, chain_ids)?;
         let at = self.commits.iter().position(|c| *c == id)?;
         Some((id, self.prs[at].clone()))
@@ -718,7 +724,7 @@ impl ForkProof {
 }
 
 /// The id of a proved fork's rival: its commit that is not the chain's.
-fn rival_id(proof: &ForkProof, chain_ids: &[Option<String>]) -> Option<String> {
+fn rival_id(proof: &ForkProof, chain_ids: &[Option<TaggedDigest>]) -> Option<TaggedDigest> {
     let height = usize::try_from(proof.height).ok()?;
     let mine = chain_ids.get(height).cloned().flatten();
     proof
@@ -735,7 +741,7 @@ async fn extend(
     item: &EvidenceItem,
     state: &Principal<MemoryStorage>,
     height: usize,
-) -> Result<Vec<(CommitWire, String, Principal<MemoryStorage>)>, EvidenceFailure> {
+) -> Result<Vec<(CommitWire, TaggedDigest, Principal<MemoryStorage>)>, EvidenceFailure> {
     let [a, b] = item.rivalry.sides();
     let mut applied = Vec::new();
     for blobs in [b, a] {
@@ -781,17 +787,23 @@ fn opens_with(bundle: &CommitWire, genesis_key: &str) -> bool {
 /// The commit id and Principal Root a replayed bundle reached, from the
 /// replay's own result: a bundle that formed no commit (action-only) binds
 /// no `pre` and is no side of a fork nor an extension.
-fn formed(replayed: &BundleId, at: usize) -> Result<(String, String), EvidenceFailure> {
+fn formed(replayed: &BundleId, at: usize) -> Result<(TaggedDigest, TaggedDigest), EvidenceFailure> {
     let tr = replayed.tr.as_ref().ok_or(EvidenceFailure::BadCommit {
         commit: at,
         what: "no commit formed",
     })?;
     let tagged = |m: &cyphr::MultihashDigest| {
         m.tagged_first()
-            .map(|d| d.to_string())
             .map_err(|source| EvidenceFailure::Replay { commit: at, source })
     };
     Ok((tagged(&tr.0)?, tagged(replayed.pr.as_multihash())?))
+}
+
+/// The Principal Root of `principal`, in the first hash family it holds.
+pub(crate) fn tagged_pr<S: cyphr::eml::Storage>(
+    principal: &Principal<S>,
+) -> Result<TaggedDigest, cyphr::Error> {
+    principal.pr().as_multihash().tagged_first()
 }
 
 /// Replay one entry's bundle onto `principal` through the core's one

@@ -24,7 +24,7 @@ fn authority() -> Authority {
     let kp = coz::Alg::Ed25519.generate_keypair();
     Authority {
         key: PeerKey {
-            alg: kp.alg.name().to_string(),
+            alg: kp.alg,
             pub_key: kp.pub_bytes.clone(),
         },
         kp,

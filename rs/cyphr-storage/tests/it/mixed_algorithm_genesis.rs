@@ -111,9 +111,10 @@ async fn a_mixed_algorithm_genesis_is_claimed_by_any_of_its_variants() {
         .await
         .expect("a claim by the SHA-512 variant of the genesis names it");
 
-    assert_eq!(stored.principal_id, pg, "stored under the canonical id");
+    assert_eq!(*stored.principal_id(), pg, "stored under the canonical id");
     assert_eq!(
-        stored.principal_id, first_variant,
+        *stored.principal_id(),
+        first_variant,
         "which is the first variant"
     );
     for id in [&pg, &first_variant, &second] {

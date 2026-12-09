@@ -201,22 +201,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let Some(at) = holder.sequence else { continue };
             let at_seq = self.chain(principal_id, Some(at), Some(at)).await?;
             if let Some(first) = at_seq.first() {
-                return first.pr.parse().map(Some).map_err(|e| {
-                    EngineError::MalformedBlob(format!(
-                        "the PR of commit {at} is held as {}: {e}",
-                        first.pr
-                    ))
-                });
+                return Ok(Some(first.pr.clone()));
             }
         }
         for rival in self.retained(principal_id).await? {
             if rival.prs.contains(id) {
-                return rival.pr.parse().map(Some).map_err(|e| {
-                    EngineError::MalformedBlob(format!(
-                        "the PR of retained commit {} is held as {}: {e}",
-                        rival.tip.tip, rival.pr
-                    ))
-                });
+                return Ok(Some(rival.pr.clone()));
             }
         }
         Ok(None)
@@ -273,8 +263,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             resync,
             line,
         } = *call;
-        let tip_id = resync.id().to_string();
-        if let Some(at) = stored.prs.iter().position(|pr| *pr == tip_id) {
+        let tip_id = resync.id();
+        if let Some(at) = stored.prs.iter().position(|pr| pr == tip_id) {
             // The asserted tip is on the chain: the signer's key history,
             // read off the state at the chain's tip, says whether it was
             // active at that position, so nothing is replayed.
@@ -283,7 +273,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 .cloned()
                 .ok_or(EngineError::Protocol(cyphr::Error::UnknownKey))?;
             Ok((key, Vec::new()))
-        } else if let Some(rival) = rivals.iter().find(|r| r.pr == tip_id) {
+        } else if let Some(rival) = rivals.iter().find(|r| r.pr == *tip_id) {
             let principal = self
                 .replay_line(principal_id, genesis, stored, rivals, rival)
                 .await?
@@ -300,7 +290,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             )))
         } else {
             let attached = self
-                .attach_line(principal_id, genesis, stored, rivals, state, line, &tip_id)
+                .attach_line(
+                    principal_id,
+                    genesis,
+                    stored,
+                    rivals,
+                    state,
+                    line,
+                    &tip_id.to_string(),
+                )
                 .await?
                 .ok_or_else(|| {
                     EngineError::NotFound(format!(
@@ -351,7 +349,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let mut asserted = self.asserted(principal_id).await?;
         let held = self.held_with(principal_id, lowest).await?;
         let before = assessment(&held, &asserted);
-        let chain_tip = Some(tip.commit_id.as_str());
+        let tip_id = tip.commit_id.to_string();
+        let chain_tip = Some(tip_id.as_str());
         let mut with_line = held;
         for (commit, embedded) in carried {
             with_line.push(held_of(commit, embedded)?);
@@ -450,11 +449,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             )))
         })?;
         let rivals = self.retained(principal_id).await?;
-        let rival = rivals.iter().find(|r| r.tip.tip == head).ok_or_else(|| {
-            EngineError::Indexer(crate::index::IndexerError::Consistency(format!(
-                "the head {head} of {principal_id} is neither the chain's tip nor retained"
-            )))
-        })?;
+        let rival = rivals
+            .iter()
+            .find(|r| r.tip.tip.to_string() == head)
+            .ok_or_else(|| {
+                EngineError::Indexer(crate::index::IndexerError::Consistency(format!(
+                    "the head {head} of {principal_id} is neither the chain's tip nor retained"
+                )))
+            })?;
         // A line this call carried whole was applied once already, to verify
         // it: the commits it built are the chain's, so the line is not
         // replayed again and n commits cost n applications. A line that
@@ -463,7 +465,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let (line, mut line_commits) = if built.len() == retained_line.len()
             && built
                 .last()
-                .and_then(|c| c.commit_ids.first())
+                .map(|c| c.commit_ids.first())
                 .is_some_and(|c| c.to_string() == head)
         {
             (retained_line, built)
@@ -560,7 +562,7 @@ pub(super) fn encode_resync_record(
         RecordKind::Resync,
         &ResyncRecord {
             principal_id: principal_id.clone(),
-            tip: proof.id().to_string(),
+            tip: proof.id().clone(),
             evidence,
             key: KeyEntry::of(proof.key()),
         },

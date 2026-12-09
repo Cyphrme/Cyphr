@@ -19,6 +19,9 @@
 //! gossip ingest and the storage engine's record -- calls this rule, so no
 //! path can accept what another refuses.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
 use coz::Thumbprint;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use serde_json::Value;
@@ -61,6 +64,56 @@ impl Cutoff {
     #[must_use]
     pub fn earliest(self, other: Cutoff) -> Cutoff {
         self.min(other)
+    }
+}
+
+/// The keys a holder knows to be revoked and each one's [`Cutoff`]: what a
+/// holder keeps once it has verified a revoke, so it can refuse a statement
+/// the cutoff stops. One map for every holder, so none decides itself which
+/// of two revokes of a key stands: the earliest.
+///
+/// Keyed by the thumbprint's bytes, since `Thumbprint` is neither `Ord`
+/// nor `Hash`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeadKeys {
+    by_tmb: BTreeMap<Vec<u8>, i64>,
+}
+
+impl DeadKeys {
+    /// Note `tmb` revoked from `cutoff`, keeping the earliest if it was
+    /// already noted. Whether the key was not known dead before.
+    pub fn note(&mut self, tmb: &Thumbprint, cutoff: Cutoff) -> bool {
+        match self.by_tmb.entry(tmb.as_bytes().to_vec()) {
+            Entry::Vacant(slot) => {
+                slot.insert(cutoff.0);
+                true
+            },
+            Entry::Occupied(mut held) => {
+                let earliest = Cutoff(*held.get()).earliest(cutoff);
+                held.insert(earliest.0);
+                false
+            },
+        }
+    }
+
+    /// The cutoff of `tmb`, if it is known revoked.
+    #[must_use]
+    pub fn cutoff(&self, tmb: &Thumbprint) -> Option<Cutoff> {
+        self.by_tmb.get(tmb.as_bytes()).copied().map(Cutoff)
+    }
+
+    /// Whether a revoke of `tmb` stops a statement dated `now` (`None`:
+    /// undated).
+    #[must_use]
+    pub fn stops(&self, tmb: &Thumbprint, now: Option<i64>) -> bool {
+        self.cutoff(tmb).is_some_and(|c| c.stops(now))
+    }
+
+    /// Every key known revoked with its cutoff, in thumbprint order.
+    pub fn iter(&self) -> impl Iterator<Item = (Thumbprint, Cutoff)> + '_ {
+        self.by_tmb
+            .iter()
+            .map(|(tmb, at)| (Thumbprint::from_bytes(tmb.clone()), Cutoff(*at)))
     }
 }
 
@@ -274,5 +327,29 @@ impl ParsedRevoke {
             rvk: self.rvk,
             evidence,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dead_keys_keep_the_earliest_cutoff_and_stop_from_it() {
+        let a = Thumbprint::from_bytes(vec![1; 32]);
+        let b = Thumbprint::from_bytes(vec![2; 32]);
+        let mut dead = DeadKeys::default();
+        assert_eq!(dead.cutoff(&a), None);
+        assert!(!dead.stops(&a, None));
+
+        assert!(dead.note(&a, Cutoff(100)));
+        assert!(!dead.note(&a, Cutoff(50)), "a second note is not first");
+        assert!(!dead.note(&a, Cutoff(200)));
+        assert_eq!(dead.cutoff(&a), Some(Cutoff(50)));
+
+        assert!(dead.stops(&a, None));
+        assert!(dead.stops(&a, Some(50)));
+        assert!(!dead.stops(&a, Some(49)));
+        assert!(!dead.stops(&b, Some(1_000)), "another key is not stopped");
     }
 }

@@ -241,6 +241,8 @@ impl AppError {
     /// - `DataActionsOff` → 501 Not Implemented (the server is set to take only the chain)
     /// - `ActionTooLarge` → 413 Payload Too Large (a data action over the per-action limit)
     /// - `BranchLimit` → 409 Conflict (no branch slot is left for a rival signed by that key)
+    /// - `GenesisMismatch` → 409 Conflict (the genesis offered is not the one the principal stands
+    ///   on)
     /// - `DeathSetFull` → 507 Insufficient Storage (the naked-revoke death set is at its ceiling)
     /// - `StorageFull`, `FreeSpaceFloor` → 507 Insufficient Storage (the operator's stored-byte
     ///   ceiling or free-space floor refuses the write)
@@ -273,7 +275,9 @@ impl AppError {
                 message: err.to_string(),
                 kind: None,
             },
-            EngineError::BranchLimit { .. } => Self::conflict(err.to_string()),
+            EngineError::BranchLimit { .. } | EngineError::GenesisMismatch(_) => {
+                Self::conflict(err.to_string())
+            },
             // The operator's death-set ceiling: refusal, never pruning (507).
             EngineError::DeathSetFull { ceiling } => Self::death_set_full(*ceiling),
             // A token is good for one admission: presenting it again
@@ -333,6 +337,7 @@ impl AppError {
             EngineError::InvalidInput(_) => Some("invalid_input"),
             EngineError::MalformedBlob(_) => Some("malformed_blob"),
             EngineError::BranchLimit { .. } => Some("branch_limit"),
+            EngineError::GenesisMismatch(_) => Some("genesis_mismatch"),
             EngineError::StorageFull { .. } => Some("storage_full"),
             EngineError::FreeSpaceFloor { .. } => Some("free_space_floor"),
             EngineError::InviteSpent => Some("invite_spent"),

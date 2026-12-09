@@ -7,7 +7,7 @@ use cyphr::PrincipalGenesis;
 use cyphr::replay::{Bundle, WireBundle};
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::BlobStore;
-use cyphr_storage::engine::{EngineError, IngestResult, StorageEngine};
+use cyphr_storage::engine::{EngineError, Ingested, StorageEngine};
 use cyphr_storage::index::{Indexer, IndexerWrite};
 
 /// The engine's submits, from a wire bundle.
@@ -23,7 +23,7 @@ pub trait PushWire {
         id: &PrincipalGenesis,
         genesis: Option<Genesis>,
         bundle: &WireBundle,
-    ) -> impl std::future::Future<Output = Result<IngestResult, EngineError>> + Send;
+    ) -> impl std::future::Future<Output = Result<Ingested, EngineError>> + Send;
 
     /// [`Self::push_wire`] of the extension `bundle` of a rival root
     /// `parent`, as one offer.
@@ -37,7 +37,7 @@ pub trait PushWire {
         genesis: Option<Genesis>,
         parent: &WireBundle,
         bundle: &WireBundle,
-    ) -> impl std::future::Future<Output = Result<IngestResult, EngineError>> + Send;
+    ) -> impl std::future::Future<Output = Result<Ingested, EngineError>> + Send;
 
     /// [`Self::push_wire`] of a commit that spends an invite.
     ///
@@ -50,7 +50,7 @@ pub trait PushWire {
         genesis: Option<Genesis>,
         bundle: &WireBundle,
         token_hash: &[u8; 32],
-    ) -> impl std::future::Future<Output = Result<IngestResult, EngineError>> + Send;
+    ) -> impl std::future::Future<Output = Result<Ingested, EngineError>> + Send;
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> PushWire
@@ -61,7 +61,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> PushWire
         id: &PrincipalGenesis,
         genesis: Option<Genesis>,
         bundle: &WireBundle,
-    ) -> Result<IngestResult, EngineError> {
+    ) -> Result<Ingested, EngineError> {
         if bundle.is_empty() {
             return Err(EngineError::InvalidInput("empty commit bundle".into()));
         }
@@ -77,7 +77,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> PushWire
         genesis: Option<Genesis>,
         parent: &WireBundle,
         bundle: &WireBundle,
-    ) -> Result<IngestResult, EngineError> {
+    ) -> Result<Ingested, EngineError> {
         self.submit_pair(
             id,
             genesis,
@@ -93,7 +93,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> PushWire
         genesis: Option<Genesis>,
         bundle: &WireBundle,
         token_hash: &[u8; 32],
-    ) -> Result<IngestResult, EngineError> {
+    ) -> Result<Ingested, EngineError> {
         self.submit_invited_commit(id, genesis, &bundle.decode_commit()?, token_hash)
             .await
     }

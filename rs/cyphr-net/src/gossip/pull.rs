@@ -151,7 +151,11 @@ pub(super) async fn pull_commits<C: Connector, S: VerifierStore, T: TipSource>(
 
     let (standing, mut forks) = match (&record.held, canonical) {
         (Some(held), Some(head))
-            if held.commit_id_at(head.sequence).as_ref() == Some(&head.tip) =>
+            if held
+                .commit_id_at(head.sequence)
+                .map(|id| id.to_string())
+                .as_ref()
+                == Some(&head.tip) =>
         {
             let standing = if head.sequence + 1 == held.principal.commit_count() {
                 PeerStanding::Current
@@ -368,17 +372,13 @@ pub(super) fn relate(mine: &[Link], theirs: &[Link]) -> Relation {
 /// record, or an id cannot be read, and the chain must be replayed.
 pub(super) fn standing_by_ids(record: &Record, entries: &[PatchEntry]) -> Option<PeerStanding> {
     let held = record.held.as_ref()?;
-    let alg = held
-        .commit_id_at(0)?
-        .parse::<cyphr::state::TaggedDigest>()
-        .ok()?
-        .alg();
+    let alg = held.commit_id_at(0)?.alg();
     if entries.len() > held.principal.commit_count() {
         return None;
     }
     for (index, entry) in entries.iter().enumerate() {
         let id = entry.bundle.as_ref().ok()?.decoded().commit_id(alg)?;
-        if held.commit_id_at(index)? != id.to_string() {
+        if held.commit_id_at(index)? != id {
             return None;
         }
     }
@@ -473,10 +473,7 @@ pub(super) async fn compare_chain<T: TipSource>(
             branches.extend(theirs.commits_from(at));
             let finding = ForkFinding {
                 height: at,
-                pre: mine
-                    .commits_from(at)
-                    .first()
-                    .and_then(|c| c.pre().map(ToString::to_string)),
+                pre: mine.commits_from(at).first().and_then(|c| c.pre().cloned()),
                 commits: [ours, rival],
                 rival: bundle,
             };

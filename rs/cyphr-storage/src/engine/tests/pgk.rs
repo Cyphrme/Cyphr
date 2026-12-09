@@ -140,7 +140,7 @@ fn storage_typ_routing_agrees_with_core_kind_table() {
 
 fn meta_with_pr(id: &str, seq: u64, pr: &str) -> IndexableCommit {
     let mut m = make_meta(id, seq, 1000 + seq as i64);
-    m.prs = vec![pr.parse().expect("a labelled digest")];
+    m.prs = NonEmpty::one(pr.parse().expect("a labelled digest"));
     m
 }
 
@@ -526,7 +526,7 @@ async fn submit<B: BlobStore>(
     engine: &StorageEngine<B, MemoryIndexer, cyphr::eml::MemoryStorage>,
     claim: &PrincipalGenesis,
     blobs: &WireBundle,
-) -> Result<IngestResult, EngineError> {
+) -> Result<Ingested, EngineError> {
     super::submit_wire(engine, claim, None, blobs).await
 }
 
@@ -547,7 +547,8 @@ async fn rekey_no_nonce_principal_is_keyed_by_its_genesis_pr() {
     let reported = submit(&e, &tmb, &blobs)
         .await
         .expect("under tmb")
-        .principal_id;
+        .principal_id()
+        .clone();
     assert_eq!(reported, tmb, "report is the key");
     assert_eq!(resolve_one(&e, &tmb).await, tmb);
     assert!(
@@ -586,7 +587,7 @@ async fn rekey_nonce_principal_is_keyed_and_reported_by_its_pg() {
     let mut reported = Vec::new();
     for i in 0..3 {
         let r = submit(&engine, &pg, &wire_blobs(&p, i)).await;
-        reported.push(r.expect("commit").principal_id);
+        reported.push(r.expect("commit").principal_id().clone());
     }
     assert_eq!(reported, vec![pg.clone(); 3], "report is the PG");
     assert_eq!(engine.canonical_principal_id(&pg).await.expect("id"), pg);

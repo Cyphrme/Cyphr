@@ -9,7 +9,7 @@ version                = "0.1.0"
 [dependencies]
 coz.workspace       = true
 cyphr               = { path = "../cyphr", features = ["test-utils"] }
-cyphr-storage       = { path = "../cyphr-storage" }
+cyphr-storage       = { path = "../cyphr-storage", features = ["test-utils"] }
 indexmap.workspace  = true
 libc                = "0.2"
 serde.workspace     = true

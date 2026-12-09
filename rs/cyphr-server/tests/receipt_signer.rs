@@ -180,7 +180,11 @@ async fn commit_receipt_reports_a_signer_failure_as_receipt_error_signer() {
         alg: "Ed25519".to_string(),
         pub_key: coz::Alg::Ed25519.generate_keypair().pub_bytes,
     };
-    let digest = |n: u8| format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&[n; 32]));
+    let digest = |n: u8| {
+        format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&[n; 32]))
+            .parse::<cyphr::state::TaggedDigest>()
+            .expect("a labelled digest")
+    };
     let roots = Roots {
         pr: digest(1),
         sr: Some(digest(2)),
@@ -189,7 +193,7 @@ async fn commit_receipt_reports_a_signer_failure_as_receipt_error_signer() {
     };
     let pr = PrincipalGenesis::from_digest(HashAlg::Sha256, vec![7u8; 32]).expect("pg");
 
-    let result = commit_receipt(&signer, 1_700_000_000, &pr, 0, digest(5), &roots).await;
+    let result = commit_receipt(&signer, 1_700_000_000, &pr, 0, &digest(5), &roots).await;
     assert!(
         matches!(result, Err(ReceiptError::Signer(_))),
         "a failing signer must surface as ReceiptError::Signer: {result:?}"

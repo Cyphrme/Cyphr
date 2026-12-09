@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cyphr::PrincipalGenesis;
+use cyphr::state::TaggedDigest;
 
 use super::EngineError;
 use super::ingest::WriteLock;
@@ -100,7 +101,7 @@ impl<K: Clone + Eq + std::hash::Hash, V: Clone> BoundedCache<K, V> {
 #[derive(Debug, Clone)]
 pub(super) struct Kept {
     pub(super) state: cyphr::PrincipalState,
-    pub(super) tip: String,
+    pub(super) tip: TaggedDigest,
     pub(super) embeds: bool,
 }
 

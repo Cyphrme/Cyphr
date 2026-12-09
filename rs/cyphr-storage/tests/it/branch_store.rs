@@ -424,7 +424,12 @@ async fn promotion_swaps_retained_commits_one_for_one() {
         .await
         .expect("B promotes R whatever golden's quota holds");
     assert_eq!(
-        e.get_tip(&f.id).await.expect("tip").expect("held").pr,
+        e.get_tip(&f.id)
+            .await
+            .expect("tip")
+            .expect("held")
+            .pr
+            .to_string(),
         r.pr_tagged().expect("pr"),
         "B is the tip"
     );
@@ -621,7 +626,14 @@ mod retained {
             .await
             .expect("list_branches")
             .into_iter()
-            .map(|b| (b.tip, b.pre, b.sequence, b.canonical))
+            .map(|b| {
+                (
+                    b.tip.to_string(),
+                    b.pre.map(|p| p.to_string()),
+                    b.sequence,
+                    b.canonical,
+                )
+            })
             .collect();
         v.sort();
         v
@@ -654,7 +666,7 @@ mod retained {
         assert!(
             at_fork
                 .iter()
-                .all(|b| b.pre.as_deref() == Some(f.pre.as_str())),
+                .all(|b| b.pre.as_ref().map(|p| p.to_string()) == Some(f.pre.clone())),
             "pre is the shared parent: {got:?}"
         );
         assert_ne!(at_fork[0].tip, at_fork[1].tip, "two distinct tips");
@@ -844,9 +856,21 @@ mod retained {
             assert_eq!(found.len(), 1, "{round}: one durable branch manifest");
             let m = &found[0];
             assert_eq!(first_digest(m, "commit_ids"), entry.commit_id, "{round}");
-            assert_eq!(first_digest(m, "prs"), entry.pr, "{round}");
-            assert_eq!(Some(first_digest(m, "srs")), entry.sr, "{round}");
-            assert_eq!(Some(first_digest(m, "ars")), entry.auth_root, "{round}");
+            assert_eq!(
+                Some(first_digest(m, "prs")),
+                entry.pr.as_ref().map(ToString::to_string),
+                "{round}"
+            );
+            assert_eq!(
+                Some(first_digest(m, "srs")),
+                entry.sr.as_ref().map(ToString::to_string),
+                "{round}"
+            );
+            assert_eq!(
+                Some(first_digest(m, "ars")),
+                entry.auth_root.as_ref().map(ToString::to_string),
+                "{round}"
+            );
             assert_eq!(m["commit"]["pre"], f.pre, "{round}");
             assert!(
                 ingested
@@ -1387,7 +1411,7 @@ async fn a_v1_revoke_record_is_quarantined_and_reported() {
 async fn pushed_tip(e: &Engine, f: &Fork, bundle: &WireBundle) -> Result<String, String> {
     e.push_wire(&f.id, Some(f.genesis.clone()), bundle)
         .await
-        .map(|r| r.tip.expect("tip").commit_id)
+        .map(|r| r.tip().expect("tip").commit_id.to_string())
         .map_err(|e| format!("{e:?}"))
 }
 

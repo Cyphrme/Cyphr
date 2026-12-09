@@ -30,21 +30,22 @@
 //! statement (a Noise responder, gossip) can verify it against the chain
 //! without HTTP.
 
-use std::collections::BTreeMap;
-
 use cyphr::eml::MemoryStorage;
 use cyphr::parsed_coz::CozHeader;
 use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{
     ActionBundle, Bundle, BundleId, CommitBundle, CommitWire, WireBundle, WireError, replay_held,
 };
-use cyphr::revoke::{Cutoff, ParsedRevoke, RevokeFailure, VerifiedRevoke, parse_naked_revoke};
+use cyphr::revoke::{
+    Cutoff, DeadKeys, ParsedRevoke, RevokeFailure, VerifiedRevoke, parse_naked_revoke,
+};
 use cyphr::state::TaggedDigest;
 use cyphr::{Key, Principal, PrincipalGenesis};
 use serde::Deserialize as _;
 use serde_json::Value;
 
 use crate::connector::{BindingPolicy, Connector};
+use crate::evidence::tagged_pr;
 use crate::patch::{
     EntryDefect, PatchFailure, PatchRequest, PeerKey, Statement, Step, fetch_patch, replay_order,
     verify_authenticated_envelope,
@@ -226,8 +227,8 @@ impl Default for PeerLimits {
 pub struct HeldTip {
     /// Commits held; zero for a chain not yet followed.
     pub commits: usize,
-    /// The tip Principal Root, tagged (`ALG:digest`).
-    pub pr: String,
+    /// The tip Principal Root.
+    pub pr: TaggedDigest,
 }
 
 /// The state a pin is in: a verified root to follow from, or a refusal
@@ -262,7 +263,7 @@ pub struct PeerChain {
     /// cutoff: this verifier's clock when it accepted the first revoke of
     /// the key. A naked revoke mutates no chain (SPEC 6.4), so it is held
     /// beside the chain and outlives every follow.
-    dead: BTreeMap<String, i64>,
+    dead: DeadKeys,
 }
 
 impl PeerChain {
@@ -303,7 +304,7 @@ impl PeerChain {
             clock: system_clock,
             limits: PeerLimits::default(),
             last_fetch: None,
-            dead: BTreeMap::new(),
+            dead: DeadKeys::default(),
         }
     }
 
@@ -341,21 +342,17 @@ impl PeerChain {
     /// [`PeerFailure::Revoke`] when the envelope does not verify.
     pub fn observe_naked_revoke(&mut self, envelope: &[u8]) -> Result<VerifiedRevoke, PeerFailure> {
         let revoke = parse_naked_revoke(envelope).and_then(ParsedRevoke::verify)?;
-        self.dead
-            .entry(revoke.tmb().to_b64())
-            .or_insert_with(|| (self.clock)());
+        self.dead.note(revoke.tmb(), Cutoff((self.clock)()));
         Ok(revoke)
     }
 
     /// Refuse `tmb` when it has a verified naked revoke and the statement
     /// (`now`, or unknown) is not before the key's cutoff.
     fn refuse_dead(&self, tmb: &coz::Thumbprint, now: Option<i64>) -> Result<(), PeerFailure> {
-        match self.dead.get(&tmb.to_b64()) {
-            Some(cutoff) if Cutoff(*cutoff).stops(now) => {
-                Err(PeerFailure::KeyRevoked { tmb: tmb.to_b64() })
-            },
-            _ => Ok(()),
+        if self.dead.stops(tmb, now) {
+            return Err(PeerFailure::KeyRevoked { tmb: tmb.to_b64() });
         }
+        Ok(())
     }
 
     fn chain(&self) -> Result<&Principal<MemoryStorage>, PeerFailure> {
@@ -455,7 +452,7 @@ impl PeerChain {
     pub fn held_tip(&self) -> Result<HeldTip, PeerFailure> {
         let chain = self.chain()?;
         let commits = chain.commits().count();
-        let pr = chain.pr_tagged().map_err(|source| PeerFailure::Replay {
+        let pr = tagged_pr(chain).map_err(|source| PeerFailure::Replay {
             commit: commits,
             source,
         })?;
@@ -645,7 +642,7 @@ impl PeerChain {
         let tmb = header.tmb;
         let key = self.signing_key(&tmb)?;
         let authority = PeerKey {
-            alg: key.alg().to_string(),
+            alg: key.signing_alg(),
             pub_key: key.pub_key().to_vec(),
         };
         verify_authenticated_envelope(body, &authority, principal_id).map_err(PeerFailure::Tip)

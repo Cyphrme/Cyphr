@@ -2135,7 +2135,7 @@ async fn fresh_client_replays_after_thief_data_promotion() {
     )
     .await
     .expect("a fresh client replays the served chain");
-    assert_eq!(record.tip().expect("tip").pr, published);
+    assert_eq!(record.tip().expect("tip").pr.to_string(), published);
     assert_eq!(owner.pr_tagged().expect("pr"), published);
 }
 

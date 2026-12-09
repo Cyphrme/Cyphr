@@ -183,12 +183,8 @@ pub(super) fn walk_chains(
             for (&sequence, held) in positions.iter().rev() {
                 let named = successor.filter(|s| s.commit.sequence == sequence + 1);
                 let at_head = |m: &CommitManifest| {
-                    head.as_ref().is_some_and(|h| {
-                        m.commit
-                            .commit_ids
-                            .first()
-                            .is_some_and(|c| c.to_string() == *h)
-                    })
+                    head.as_ref()
+                        .is_some_and(|h| m.commit.commit_ids.first().to_string() == *h)
                 };
                 // Above the named head no position is on the chain.
                 let pick = if successor.is_none() && head.is_some() {
@@ -319,8 +315,9 @@ impl Scan {
             .and_then(|r| r.check().map(|()| r).map_err(|e| e.to_string()));
         let malformed = |why: String| QuarantineReason::Malformed(format!("resync record: {why}"));
         match checked {
-            Ok(r) => match (r.tip.parse::<TaggedDigest>(), r.key.to_key()) {
-                (Ok(pr), Ok(key)) => {
+            Ok(r) => match r.key.to_key() {
+                Ok(key) => {
+                    let pr = r.tip.clone();
                     let signer = key.tmb().clone();
                     index
                         .keep_resync(
@@ -339,12 +336,7 @@ impl Scan {
                         .or_default()
                         .push(cyphr::fork::Asserted { pr, signer });
                 },
-                (Err(e), _) => self.verdict.quarantine(
-                    hash,
-                    None,
-                    malformed(format!("its tip is not a labelled root: {e}")),
-                ),
-                (_, Err(e)) => self.verdict.quarantine(
+                Err(e) => self.verdict.quarantine(
                     hash,
                     None,
                     malformed(format!("its signer's key is unreadable: {e}")),
@@ -1145,7 +1137,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         branch_manifests.sort_by_key(|(hash, m)| (m.commit.sequence, *hash.as_bytes()));
         let mut kept: HashMap<PrincipalGenesis, Vec<BranchRow>> = HashMap::new();
         // The PRs of the branches kept so far, by principal and position.
-        let mut kept_prs: std::collections::HashSet<(PrincipalGenesis, u64, String)> =
+        let mut kept_prs: std::collections::HashSet<(PrincipalGenesis, u64, TaggedDigest)> =
             std::collections::HashSet::new();
         for (hash, manifest) in branch_manifests {
             let CommitManifest {
@@ -1189,7 +1181,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // was in Error) has no canonical commit at its position; its
             // `pre` still must name the head or a kept branch, below.
             let canonical = chain.iter().find(|c| c.sequence == commit.sequence);
-            if canonical.is_some_and(|c| c.commit_id == tip) {
+            if canonical.is_some_and(|c| c.commit_id.to_string() == tip) {
                 reject(QuarantineReason::Conflict(
                     "branch is the canonical commit at its position".into(),
                 ));
@@ -1201,10 +1193,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     && kept_prs.contains(&(
                         commit.principal_id.clone(),
                         commit.sequence - 1,
-                        pre.to_string(),
+                        pre.clone(),
                     ))
             };
-            if commit.pre.as_ref().map(ToString::to_string).as_ref() != parent.map(|c| &c.pr)
+            if commit.pre.as_ref() != parent.map(|c| &c.pr)
                 && !commit.pre.as_ref().is_some_and(on_branch)
             {
                 reject(unless_fork(
@@ -1232,7 +1224,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 },
             }
             for pr in &commit.prs {
-                kept_prs.insert((commit.principal_id.clone(), commit.sequence, pr.to_string()));
+                kept_prs.insert((commit.principal_id.clone(), commit.sequence, pr.clone()));
             }
         }
         Ok(kept)
@@ -1292,7 +1284,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // Without a disclosed genesis the id cannot be proven from
             // blobs; this pass does not judge it (the replaying rebuild
             // quarantines it).
-            let genesis = match disclosed_genesis(bundle.wire()) {
+            let genesis = match disclosed_genesis(bundle.decoded()) {
                 Some(Ok(genesis)) => genesis,
                 None => continue,
                 Some(Err(e)) => {
@@ -1349,7 +1341,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let principal = match replays.entry(commit.principal_id.clone()) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
-                let Some(genesis) = disclosed_genesis(bundle.wire()) else {
+                let Some(genesis) = disclosed_genesis(bundle.decoded()) else {
                     return Ok(Err("its first commit discloses no genesis".into()));
                 };
                 let opened = match genesis {

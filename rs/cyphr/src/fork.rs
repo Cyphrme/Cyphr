@@ -236,7 +236,8 @@ impl Via {
     /// another branch, is no direct key there. Every holder asks through
     /// here, each supplying the pre-state's keys from what it has, so the
     /// fork rule reads such a commit alike everywhere.
-    pub(crate) fn of<'a>(
+    #[must_use]
+    pub fn of<'a>(
         state: &crate::PrincipalState,
         cozies: impl IntoIterator<Item = (&'a Thumbprint, Option<&'a Thumbprint>)>,
         is_direct: impl Fn(&Thumbprint) -> bool,

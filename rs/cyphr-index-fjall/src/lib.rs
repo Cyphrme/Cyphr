@@ -1343,7 +1343,7 @@ fn position_holds_commit(
         return Ok(false);
     };
     let held = de::<CommitRow>(&bytes)?.commit;
-    if primary.commit_id.to_string() == held.commit_id {
+    if *primary.commit_id == held.commit_id {
         return Ok(true);
     }
     Err(IndexerError::Consistency(format!(
@@ -1537,20 +1537,20 @@ impl Staged {
 
         for key_info in &commit.keys {
             self.keys.insert(
-                key_row(&key_info.thumbprint, &commit.principal_id),
+                key_row(&key_info.thumbprint.to_b64(), &commit.principal_id),
                 Vec::new(),
             );
         }
 
         let row = CommitRow {
             commit: CommitRef {
-                commit_id: primary.commit_id.to_string(),
+                commit_id: primary.commit_id.clone(),
                 sequence: commit.sequence,
-                pre: commit.pre.as_ref().map(ToString::to_string),
-                pr: primary.pr.to_string(),
-                sr: commit.srs.first().map(ToString::to_string),
-                ar: commit.ars.first().map(ToString::to_string),
-                cr: primary.cr.map(ToString::to_string),
+                pre: commit.pre.clone(),
+                pr: primary.pr.clone(),
+                sr: commit.srs.first().cloned(),
+                ar: commit.ars.first().cloned(),
+                cr: primary.cr.cloned(),
                 blob_hashes: commit.blob_hashes.clone(),
                 manifest: commit.manifest,
             },
@@ -1615,17 +1615,17 @@ impl Staged {
         let id = tip.principal_id.to_string();
         let pid_key = id.as_bytes();
         let primary = tip.primary()?;
-        let pr = primary.pr.to_string();
+        let pr = primary.pr.clone();
         batch.insert(
             &ks.tips,
             pid_key,
             ser(&TipState {
                 principal_id: tip.principal_id.clone(),
                 pr: pr.clone(),
-                sr: tip.srs.first().map(ToString::to_string),
-                ar: tip.ars.first().map(ToString::to_string),
-                cr: primary.cr.map(ToString::to_string),
-                commit_id: primary.commit_id.to_string(),
+                sr: tip.srs.first().cloned(),
+                ar: tip.ars.first().cloned(),
+                cr: primary.cr.cloned(),
+                commit_id: primary.commit_id.clone(),
                 commit_count,
                 last_updated: tip.timestamp,
             })?,

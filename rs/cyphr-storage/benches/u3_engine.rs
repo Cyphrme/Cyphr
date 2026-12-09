@@ -127,7 +127,7 @@ async fn run(n: usize) {
     row(n, "read /tip (get_tip)", "replayed 0, O(1) rows", c);
 
     let tip = e.get_tip(&id).await.expect("tip").expect("some");
-    let anchor: TaggedDigest = tip.commit_id.parse().expect("commit id digest");
+    let anchor: TaggedDigest = tip.commit_id;
     let c = measure(&e, &d, 5, || async {
         e.get_served_patch(&id, Some(&anchor), None)
             .await

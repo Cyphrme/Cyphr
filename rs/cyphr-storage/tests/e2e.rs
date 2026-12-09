@@ -156,7 +156,7 @@ async fn run_e2e_round_trip(pool: &Pool, test: &test_fixtures::intent::TestInten
     if !commit_vec.is_empty() {
         let commit0 = &commit_vec[0];
         eprintln!(
-            "  [0] commit_id={}, as={:?}, pr={}",
+            "  [0] commit_id={}, as={:?}, pr={:?}",
             commit0.commit_id, commit0.auth_root, commit0.pr
         );
     }

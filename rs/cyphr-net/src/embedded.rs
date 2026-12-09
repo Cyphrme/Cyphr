@@ -208,8 +208,9 @@ impl<C: Connector, S: VerifierStore> GossipTips<'_, C, S> {
         let tip = record.principal().zip(pulled_at).map(|(b, at)| {
             // Its own members are followed at their tips too (SPEC 10.7):
             // the core retrieves them through this source.
+            let dead: Vec<String> = record.dead_keys().map(|(tmb, _)| tmb.to_b64()).collect();
             let tip = Tip::new(b, at)
-                .with_revoked(record.dead_keys().map(|(tmb, _)| tmb))
+                .with_revoked(dead.iter().map(String::as_str))
                 .following_kt();
             if report.forked { tip.in_error() } else { tip }
         });

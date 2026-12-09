@@ -320,7 +320,8 @@ async fn served(
         .await
         .expect("tip")
         .expect("stored")
-        .commit_id;
+        .commit_id
+        .to_string();
     let heads = e.assess(&rig.id).await.expect("assess").heads;
     (tip, rig.verdict(e).await, heads)
 }

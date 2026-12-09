@@ -22,7 +22,7 @@
 use cyphr::{HashAlg, PrincipalGenesis};
 use cyphr_storage::blob::{Blake3Hash, BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::StorageEngine;
-use cyphr_storage::index::{IndexableCommit, IndexableCoz, MemoryIndexer};
+use cyphr_storage::index::{IndexableCommit, IndexableCoz, MemoryIndexer, NonEmpty};
 
 /// Mirrors the private `COMMIT_MANIFEST_KIND` constant in
 /// `rs/cyphr-storage/src/engine/records.rs`.
@@ -67,14 +67,14 @@ fn make_commit(principal_id: &PrincipalGenesis, seq: u64, timestamp: i64) -> Ind
         pg: Vec::new(),
         manifest: None,
         principal_id: principal_id.clone(),
-        commit_ids: vec![tag(&format!("commit-{principal_id}-{seq}"))],
+        commit_ids: NonEmpty::one(tag(&format!("commit-{principal_id}-{seq}"))),
         sequence: seq,
         pre: if seq == 0 {
             None
         } else {
             Some(tag(&format!("pr-{principal_id}-{}", seq - 1)))
         },
-        prs: vec![tag(&format!("pr-{principal_id}-{seq}"))],
+        prs: NonEmpty::one(tag(&format!("pr-{principal_id}-{seq}"))),
         srs: vec![tag(&format!("sr-{principal_id}-{seq}"))],
         ars: vec![tag(&format!("ar-{principal_id}-{seq}"))],
         crs: vec![tag(&format!("cr-{principal_id}-{seq}"))],
@@ -141,7 +141,7 @@ async fn crash_heals_at_plain_engine_open() {
              visible with no explicit recovery call",
         );
     assert_eq!(tip.commit_count, 1);
-    assert_eq!(tip.pr, commit.prs[0].to_string());
+    assert_eq!(tip.pr, *commit.prs.first());
 }
 
 /// Independent opens of the same

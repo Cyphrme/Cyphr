@@ -204,7 +204,7 @@ pub struct ResyncRecord {
     /// The canonical id of the principal whose tip the PoP asserts.
     pub principal_id: cyphr::PrincipalGenesis,
     /// The asserted tip's PR: the coz's `id`.
-    pub tip: String,
+    pub tip: TaggedDigest,
     /// The verified proof's canonical `{pay, sig}` coz
     /// ([`cyphr::resync::VerifiedResync::evidence`]).
     pub evidence: Box<serde_json::value::RawValue>,
@@ -234,7 +234,7 @@ impl ResyncRecord {
     pub(super) fn check(&self) -> Result<(), ResyncCheckError> {
         let key = self.key.to_key()?;
         let resync = cyphr::resync::parse_resync(self.evidence.get().as_bytes())?.verify(&key)?;
-        if resync.id().to_string() != self.tip {
+        if *resync.id() != self.tip {
             return Err(ResyncCheckError::TipMismatch);
         }
         Ok(())

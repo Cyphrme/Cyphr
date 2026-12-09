@@ -146,6 +146,13 @@ pub enum EngineError {
         max: usize,
     },
 
+    /// The genesis the caller names is not the one the principal stands
+    /// on, whether the store's record or the genesis its first commit
+    /// discloses: the offered chain is not held under an id its genesis
+    /// does not derive.
+    #[error("the genesis offered is not the principal's: {0}")]
+    GenesisMismatch(String),
+
     /// The invite was already spent: a token is good for one admission.
     #[error("the invite is already spent")]
     InviteSpent,

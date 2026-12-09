@@ -35,7 +35,7 @@ fn authority() -> &'static (PeerKey, Vec<u8>) {
         let kp = coz::Alg::Ed25519.generate_keypair();
         (
             PeerKey {
-                alg: kp.alg.name().to_string(),
+                alg: kp.alg,
                 pub_key: kp.pub_bytes.clone(),
             },
             kp.prv_bytes.clone(),
@@ -126,7 +126,7 @@ fuzz_target!(|data: &[u8]| {
         digest(&mut u)
     };
     let pay = json!({
-        "alg": key.alg,
+        "alg": key.alg.name(),
         "typ": "cyphr-server/receipt/tip",
         "pg": format!("SHA-256:{pr}"),
         "sequence": sequence(&mut u),
@@ -136,7 +136,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(pay_bytes) = serde_json::to_vec(&pay) else {
         return;
     };
-    let Some((sig, _)) = coz::sign_json(&pay_bytes, &key.alg, prv, &key.pub_key) else {
+    let Some((sig, _)) = coz::sign_json(&pay_bytes, key.alg.name(), prv, &key.pub_key) else {
         return;
     };
     let entries: Vec<Value> = (0..u8::arbitrary(&mut u).unwrap_or(0) % 4)

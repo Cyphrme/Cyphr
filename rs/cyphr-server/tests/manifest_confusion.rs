@@ -30,7 +30,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use cyphr_server::{AppState, build_router};
 use cyphr_storage::blob::Blake3Hash;
-use cyphr_storage::index::{IndexableCommit, IndexableCoz, Indexer, TipState};
+use cyphr_storage::index::{IndexableCommit, IndexableCoz, Indexer, NonEmpty, TipState};
 
 mod common;
 
@@ -81,10 +81,10 @@ impl Forge {
             pg: self.pg.clone(),
             manifest: None,
             principal_id: self.principal_id.clone(),
-            commit_ids: vec![self.commit_id.parse().expect("digest")],
+            commit_ids: NonEmpty::one(self.commit_id.parse().expect("digest")),
             sequence: self.sequence,
             pre: None,
-            prs: vec![fake_digest(0xF1).parse().expect("digest")],
+            prs: NonEmpty::one(fake_digest(0xF1).parse().expect("digest")),
             srs: vec![fake_digest(0xF2).parse().expect("digest")],
             ars: vec![fake_digest(0xF3).parse().expect("digest")],
             crs: vec![fake_digest(0xF4).parse().expect("digest")],
@@ -127,7 +127,7 @@ fn with_forged_manifest(body: &str, forge: &Forge) -> String {
 }
 
 /// Principal summaries as comparable `(id, pr, commit_count)` triples.
-async fn principals(state: &AppState) -> Vec<(PrincipalGenesis, String, u64)> {
+async fn principals(state: &AppState) -> Vec<(PrincipalGenesis, cyphr::state::TaggedDigest, u64)> {
     let mut p: Vec<_> = cyphr_storage::index::conformance::all_principals(state.engine.indexer())
         .await
         .unwrap()
@@ -145,7 +145,7 @@ struct World {
     pool: test_fixtures::Pool,
     victim: PrincipalGenesis,
     before: TipState,
-    before_principals: Vec<(PrincipalGenesis, String, u64)>,
+    before_principals: Vec<(PrincipalGenesis, cyphr::state::TaggedDigest, u64)>,
     _dir: tempfile::TempDir,
 }
 
@@ -177,7 +177,7 @@ async fn world() -> World {
 impl World {
     /// Index principals other than the attacker's own, which the crafted
     /// push legitimately creates when it is accepted.
-    async fn others(&self) -> Vec<(PrincipalGenesis, String, u64)> {
+    async fn others(&self) -> Vec<(PrincipalGenesis, cyphr::state::TaggedDigest, u64)> {
         let attacker = genesis_push_id(&self.pool, "alice", "carol").await;
         let mut p = principals(&self.state).await;
         p.retain(|x| x.0 != attacker);
@@ -342,7 +342,7 @@ async fn pushed_coz_cannot_plant_a_pg_alias_on_rebuild() {
 #[tokio::test]
 async fn pushed_coz_cannot_redirect_victim_digest_on_rebuild() {
     let w = world().await;
-    let digest: cyphr::state::TaggedDigest = w.before.commit_id.parse().unwrap();
+    let digest = w.before.commit_id.clone();
     let entity_before = w
         .state
         .engine
@@ -354,7 +354,7 @@ async fn pushed_coz_cannot_redirect_victim_digest_on_rebuild() {
     let bytes_before = w.state.engine.get_entity(&digest).await.unwrap().unwrap();
 
     let mut forge = Forge::naming(&fake_pg(0xE0), 0xE1);
-    forge.commit_id = w.before.commit_id.clone();
+    forge.commit_id = w.before.commit_id.to_string();
     forge.blob_hash = w.attacker_blob_hash().await;
     w.push_forged(&forge).await;
 

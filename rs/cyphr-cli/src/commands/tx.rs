@@ -129,11 +129,12 @@ pub fn verify(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
         return Ok(());
     };
     // The stored PR is labelled; compare on the algorithm it names.
-    let stored: cyphr::state::TaggedDigest =
-        last_commit.pr.parse().map_err(|e| Error::PrMismatch {
+    let Some(stored) = last_commit.pr.clone() else {
+        return Err(Error::PrMismatch {
             computed: String::new(),
-            stored: format!("{} (not a labelled digest: {e})", last_commit.pr),
-        })?;
+            stored: "(no PR on the last line)".to_string(),
+        });
+    };
     let computed_bytes = principal.pr().get(stored.alg());
     if computed_bytes != Some(stored.as_bytes()) {
         let computed = computed_bytes

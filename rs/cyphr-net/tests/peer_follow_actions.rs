@@ -116,7 +116,7 @@ proptest! {
             prop_assert!(first.is_ok(), "first follow of {:?}: {:?}", order, first);
             let tip = held.held_tip().expect("tip");
             prop_assert_eq!(tip.commits, k + 1);
-            prop_assert_eq!(&tip.pr, &h.pr);
+            prop_assert_eq!(tip.pr.to_string(), h.pr.clone());
             let second = held.follow(&pipe).await;
             prop_assert!(second.is_ok(), "second follow of {:?}: {:?}", order, second);
             prop_assert_eq!(held.held_tip().expect("tip"), tip);
@@ -147,7 +147,7 @@ proptest! {
             prop_assert!(grown.is_ok(), "growth of {:?}: {:?}", order, grown);
             let tip = held.held_tip().expect("tip");
             prop_assert_eq!(tip.commits, k + 1);
-            prop_assert_eq!(&tip.pr, &h.pr);
+            prop_assert_eq!(tip.pr.to_string(), h.pr.clone());
             Ok::<(), TestCaseError>(())
         })?;
     }

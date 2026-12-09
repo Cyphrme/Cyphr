@@ -66,6 +66,7 @@ impl Rig {
             .expect("tip")
             .expect("stored")
             .commit_id
+            .to_string()
     }
 
     /// The canonical fork this file starts from: the chain through

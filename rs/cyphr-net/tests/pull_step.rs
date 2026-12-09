@@ -330,8 +330,11 @@ async fn pull_classifies_peers_from_the_own_record() {
         PeerStanding::Extended { added: 2 }
     ));
     let tip = rec.tip().expect("tip");
-    assert_eq!((tip.commits, tip.commit_id.as_str()), (4, ahead.tip()));
-    assert_eq!(tip.pr, ahead.prs[3]);
+    assert_eq!(
+        (tip.commits, tip.commit_id.to_string().as_str()),
+        (4, ahead.tip())
+    );
+    assert_eq!(tip.pr.to_string(), ahead.prs[3]);
     assert!(report.forks.is_empty() && report.revoked.is_empty());
     assert_eq!(a.served("/patch"), 1, "one patch, from the verifier's tip");
 
@@ -384,13 +387,16 @@ async fn pull_reports_a_fork_with_both_commits_and_keeps_the_record() {
     assert_eq!(report.forks.len(), 1);
     let fork = &report.forks[0];
     assert_eq!(fork.height, 2);
-    assert_eq!(fork.pre.as_deref(), Some(main.prs[1].as_str()));
-    let mut seen = fork.commits.clone();
+    assert_eq!(
+        fork.pre.as_ref().map(ToString::to_string).as_deref(),
+        Some(main.prs[1].as_str())
+    );
+    let mut seen = fork.commits.clone().map(|c| c.to_string());
     seen.sort();
     let mut want = [main.tip().to_owned(), rival.tip().to_owned()];
     want.sort();
     assert_eq!(seen, want, "both commits are named");
-    assert_eq!(rec.tip().expect("tip").commit_id, main.tip());
+    assert_eq!(rec.tip().expect("tip").commit_id.to_string(), main.tip());
 
     // One peer that holds both branches proves it without a second peer.
     let mut both = Fake::new(&pg, &main);
@@ -399,7 +405,7 @@ async fn pull_reports_a_fork_with_both_commits_and_keeps_the_record() {
     let mut rec = record(&pg, &g);
     let report = pull(&mut rec, &[peer("both", &both).await.as_peer()]).await;
     assert_eq!(report.forks.len(), 1);
-    assert_eq!(rec.tip().expect("tip").commit_id, main.tip());
+    assert_eq!(rec.tip().expect("tip").commit_id.to_string(), main.tip());
 
     // Claimed heads and an item that does not replay are not evidence: the
     // rival's blobs are swapped for the genesis commit's.
@@ -411,7 +417,7 @@ async fn pull_reports_a_fork_with_both_commits_and_keeps_the_record() {
     let mut rec = record(&pg, &g);
     let report = pull(&mut rec, &[peer("liar", &liar).await.as_peer()]).await;
     assert!(report.forks.is_empty(), "{:?}", report.forks);
-    assert_eq!(rec.tip().expect("tip").commit_id, main.tip());
+    assert_eq!(rec.tip().expect("tip").commit_id.to_string(), main.tip());
 }
 
 /// Claim: a verified naked revoke makes the key inactive for everything the
@@ -474,8 +480,10 @@ async fn record_cutoff_is_its_receipt_and_one_revoke_stands() {
     let again = pull(&mut rec, &[peer("relay", &relay).await.as_peer()]).await;
     assert!(again.revoked.is_empty(), "a repeat adds nothing");
     assert_eq!(
-        rec.dead_keys().collect::<Vec<_>>(),
-        vec![(k1.tmb.to_b64().as_str(), clock())],
+        rec.dead_keys()
+            .map(|(tmb, cutoff)| (tmb.to_b64(), cutoff.0))
+            .collect::<Vec<_>>(),
+        vec![(k1.tmb.to_b64(), clock())],
         "the cutoff is the record's clock, not an rvk"
     );
 }
@@ -538,7 +546,7 @@ async fn anchor_accepts_the_anchored_opener_and_refuses_the_other() {
             standing(&report, "anchored"),
             PeerStanding::Extended { added: 1 }
         ));
-        assert_eq!(rec.tip().expect("tip").commit_id, by_a.tip());
+        assert_eq!(rec.tip().expect("tip").commit_id.to_string(), by_a.tip());
     }
 }
 
@@ -695,7 +703,7 @@ async fn anchor_refuses_a_sibling_principal_on_the_same_key() {
         standing(&report, "honest"),
         PeerStanding::Extended { added: 1 }
     ));
-    assert_eq!(rec.tip().expect("tip").commit_id, own.tip());
+    assert_eq!(rec.tip().expect("tip").commit_id.to_string(), own.tip());
 }
 
 /// Claim: a verifier that keeps its record between pulls pays for what is
@@ -836,14 +844,14 @@ async fn a_record_resumed_from_a_verified_state_pulls_as_a_replayed_one_does() {
     let mut rec = resumed(&pg, &held).await;
     let report = pull(&mut rec, &[peer("both", &both).await.as_peer()]).await;
     assert_eq!(report.forks.len(), 1, "evidence read below the state");
-    assert_eq!(rec.tip().expect("tip").commit_id, main.tip());
+    assert_eq!(rec.tip().expect("tip").commit_id.to_string(), main.tip());
 
     let p_rival = Fake::new(&pg, &rival);
     let mut rec = resumed(&pg, &held).await;
     let report = pull(&mut rec, &[peer("rival", &p_rival).await.as_peer()]).await;
     assert!(matches!(standing(&report, "rival"), PeerStanding::Forked));
     assert_eq!(report.forks[0].height, 2);
-    assert_eq!(rec.tip().expect("tip").commit_id, main.tip());
+    assert_eq!(rec.tip().expect("tip").commit_id.to_string(), main.tip());
 }
 
 /// Claim: a peer serves every action bundle it holds with each patch, and a
@@ -939,5 +947,5 @@ async fn held_actions_are_not_replayed_and_the_whole_chain_path_counts_what_it_a
         "{:?}",
         standing(&report, "whole")
     );
-    assert_eq!(rec.tip().expect("tip").commit_id, longer.tip());
+    assert_eq!(rec.tip().expect("tip").commit_id.to_string(), longer.tip());
 }

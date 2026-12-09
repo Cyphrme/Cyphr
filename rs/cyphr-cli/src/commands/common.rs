@@ -420,17 +420,22 @@ pub fn save_principal_to_engine<S: cyphr::eml::Storage>(
             }
             let bundle = commit.bundle();
 
-            // Resolve the genesis from what this caller knows locally (its
-            // genesis key); the engine reads a stored principal's genesis
-            // from its first commit anyway.
-            let genesis = match resolve_local_genesis(principal, keystore) {
-                Ok(genesis) => genesis,
-                Err(_) => {
-                    extract_genesis_from_commits(std::slice::from_ref(commit), Some(keystore))?
-                },
+            // The engine reads a stored principal's genesis from its first
+            // commit and refuses a different one, so only a principal it
+            // does not hold yet is offered the genesis this caller knows
+            // locally (its genesis key).
+            let genesis = if engine.get_tip(&principal_id).await?.is_some() {
+                None
+            } else {
+                Some(match resolve_local_genesis(principal, keystore) {
+                    Ok(genesis) => genesis,
+                    Err(_) => {
+                        extract_genesis_from_commits(std::slice::from_ref(commit), Some(keystore))?
+                    },
+                })
             };
 
-            match submit_wire(engine, &principal_id, Some(genesis), &bundle).await {
+            match submit_wire(engine, &principal_id, genesis, &bundle).await {
                 Ok(_) => {},
                 Err(e) => return Err(e.into()),
             }
@@ -452,10 +457,10 @@ pub fn get_commits_from_engine(
             .iter()
             .map(|entry| {
                 Ok(CommitEntry {
-                    commit_id: entry.commit.commit_id.clone(),
+                    commit_id: entry.commit.commit_id.to_string(),
                     auth_root: entry.commit.ar.clone(),
                     sr: entry.commit.sr.clone(),
-                    pr: entry.commit.pr.clone(),
+                    pr: Some(entry.commit.pr.clone()),
                     ..CommitEntry::from_bundle(entry.bundle.wire()).map_err(crate::Error::Json)?
                 })
             })
@@ -487,7 +492,7 @@ pub async fn raw_chain(
         .entries
         .into_iter()
         .map(|entry| RawCommit {
-            commit_id: entry.commit.commit_id,
+            commit_id: entry.commit.commit_id.to_string(),
             bundle: entry.bundle,
         })
         .collect())
@@ -570,7 +575,7 @@ pub async fn submit_wire(
     principal_id: &PrincipalGenesis,
     genesis: Option<Genesis>,
     bundle: &WireBundle,
-) -> Result<cyphr_storage::engine::IngestResult, cyphr_storage::engine::EngineError> {
+) -> Result<cyphr_storage::engine::Ingested, cyphr_storage::engine::EngineError> {
     use cyphr::replay::Bundle;
     match bundle.decode()? {
         Bundle::Commit(commit) => engine.submit_commit(principal_id, genesis, &commit).await,

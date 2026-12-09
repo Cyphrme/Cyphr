@@ -220,7 +220,7 @@ async fn tip(state: &AppState, id: &PrincipalGenesis) -> Option<String> {
         .get_tip(id)
         .await
         .expect("tip")
-        .map(|t| t.commit_id)
+        .map(|t| t.commit_id.to_string())
 }
 
 struct Rig {

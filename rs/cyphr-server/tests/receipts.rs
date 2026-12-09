@@ -205,7 +205,7 @@ async fn commit_receipt_with_sentinel_empty_cr_signs_typed_absence_not_empty_str
         1_700_000_000,
         &vector_pr(),
         0,
-        VECTOR_COMMIT_ID,
+        &vector_commit_id(),
         &roots,
     )
     .await
@@ -445,14 +445,26 @@ fn vector_pr() -> cyphr::PrincipalGenesis {
         .expect("32 bytes is SHA-256's digest length")
 }
 
-const VECTOR_COMMIT_ID: &str = "SHA-256:xqpTU08NP55MvCAHpMiZN5BIhRgwvHJ5_waQpeDzNao";
+fn digest(text: &str) -> cyphr::state::TaggedDigest {
+    text.parse().expect("a labelled digest")
+}
+
+fn vector_commit_id() -> cyphr::state::TaggedDigest {
+    digest("SHA-256:xqpTU08NP55MvCAHpMiZN5BIhRgwvHJ5_waQpeDzNao")
+}
 
 fn vector_roots() -> cyphr_server::receipt::Roots {
     cyphr_server::receipt::Roots {
-        pr: "SHA-256:GOJBQfC618_bQh9QHQ5ZCWwH1I6tbtDx9-RP1i6Rcjc".to_string(),
-        sr: Some("SHA-256:GX18yag2JnVI-w51geLW-RyoggGMxjmIsBJhuzNfaBI".to_string()),
-        ar: Some("SHA-256:GX18yag2JnVI-w51geLW-RyoggGMxjmIsBJhuzNfaBI".to_string()),
-        cr: Some("SHA-256:xqpTU08NP55MvCAHpMiZN5BIhRgwvHJ5_waQpeDzNao".to_string()),
+        pr: digest("SHA-256:GOJBQfC618_bQh9QHQ5ZCWwH1I6tbtDx9-RP1i6Rcjc"),
+        sr: Some(digest(
+            "SHA-256:GX18yag2JnVI-w51geLW-RyoggGMxjmIsBJhuzNfaBI",
+        )),
+        ar: Some(digest(
+            "SHA-256:GX18yag2JnVI-w51geLW-RyoggGMxjmIsBJhuzNfaBI",
+        )),
+        cr: Some(digest(
+            "SHA-256:xqpTU08NP55MvCAHpMiZN5BIhRgwvHJ5_waQpeDzNao",
+        )),
     }
 }
 
@@ -501,7 +513,7 @@ async fn commit_receipt_matches_golden_vector() {
         1_700_000_000,
         &vector_pr(),
         0,
-        VECTOR_COMMIT_ID,
+        &vector_commit_id(),
         &vector_roots(),
     )
     .await
@@ -528,7 +540,7 @@ async fn tip_report_matches_golden_vector() {
         1_700_000_000,
         &vector_pr(),
         0,
-        VECTOR_COMMIT_ID,
+        &vector_commit_id(),
         &vector_roots(),
         1,
         1_700_000_000,

@@ -390,7 +390,7 @@ fn is_indexed(state: &MemoryState, commit: &IndexableCommit) -> Result<bool, Ind
     else {
         return Ok(false);
     };
-    if commit.primary()?.commit_id.to_string() == held.commit_id {
+    if *commit.primary()?.commit_id == held.commit_id {
         return Ok(true);
     }
     Err(IndexerError::Consistency(format!(
@@ -424,17 +424,17 @@ fn index_one(state: &mut MemoryState, commit: &IndexableCommit) -> Result<(), In
     claims_conflict(state, commit)?;
     let entries = digest_entries(commit)?;
 
-    let primary_cid = primary.commit_id.to_string();
-    let primary_pr = primary.pr.to_string();
-    let primary_sr = commit.srs.first().map(ToString::to_string);
-    let primary_ar = commit.ars.first().map(ToString::to_string);
-    let primary_cr = primary.cr.map(ToString::to_string);
+    let primary_cid = primary.commit_id.clone();
+    let primary_pr = primary.pr.clone();
+    let primary_sr = commit.srs.first().cloned();
+    let primary_ar = commit.ars.first().cloned();
+    let primary_cr = primary.cr.cloned();
 
     // Build CommitRef.
     let commit_ref = CommitRef {
         commit_id: primary_cid.clone(),
         sequence: commit.sequence,
-        pre: commit.pre.as_ref().map(ToString::to_string),
+        pre: commit.pre.clone(),
         pr: primary_pr.clone(),
         sr: primary_sr.clone(),
         ar: primary_ar.clone(),
@@ -514,7 +514,7 @@ fn index_one(state: &mut MemoryState, commit: &IndexableCommit) -> Result<(), In
     for key in &commit.keys {
         state
             .key_holders
-            .entry(key.thumbprint.clone())
+            .entry(key.thumbprint.to_b64())
             .or_default()
             .insert(commit.principal_id.clone());
     }

@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use cyphr::replay::BundleRef;
+use cyphr::state::TaggedDigest;
 
 use super::*;
 
@@ -21,31 +22,76 @@ const MANIFEST_SLACK_BYTES: u64 = 4096;
 /// larger one is refused before anything is stored.
 pub const DEFAULT_MAX_ACTION_BYTES: usize = 64 * 1024;
 
-/// Result from [`StorageEngine::ingest_commit`] and
-/// [`StorageEngine::submit_commit`].
+/// What [`StorageEngine::ingest_commit`] and
+/// [`StorageEngine::submit_commit`] stored: a commit, or data actions that
+/// formed none.
 #[derive(Debug, Clone)]
-pub struct IngestResult {
-    /// The canonical (genesis-derived) id the commit was stored under, which
-    /// may differ from the spelling the caller submitted. Read back under
-    /// this id: a claimed alias can stop resolving once the commit moves
-    /// the principal's state.
-    pub principal_id: PrincipalGenesis,
+pub enum Ingested {
+    /// A commit was formed and stored.
+    Commit {
+        /// The canonical (genesis-derived) id the commit was stored under,
+        /// which may differ from the spelling the caller submitted. Read
+        /// back under this id: a claimed alias can stop resolving once the
+        /// commit moves the principal's state.
+        principal_id: PrincipalGenesis,
+        /// BLAKE3 hashes of the stored blobs.
+        blob_hashes: Vec<Blake3Hash>,
+        /// BLAKE3 hash of this commit's durable [`CommitManifest`] blob.
+        manifest_hash: Blake3Hash,
+        /// The tip this commit produced, computed during ingest from the
+        /// same replayed state the index entry is written from, so a caller
+        /// can report the committed state without re-reading the index (a
+        /// re-read is a fallible step AFTER the commit is durable).
+        tip: CommittedTip,
+    },
+    /// Data actions were stored: no commit was formed, so there is no
+    /// commit manifest (the actions are kept under an action manifest
+    /// instead).
+    Actions {
+        /// The canonical id the actions were stored under.
+        principal_id: PrincipalGenesis,
+        /// BLAKE3 hashes of the stored blobs.
+        blob_hashes: Vec<Blake3Hash>,
+        /// The principal's unchanged tip, or `None` if it has no committed
+        /// state.
+        tip: Option<CommittedTip>,
+    },
+}
+
+impl Ingested {
+    /// The canonical id the bundle was stored under.
+    #[must_use]
+    pub fn principal_id(&self) -> &PrincipalGenesis {
+        match self {
+            Self::Commit { principal_id, .. } | Self::Actions { principal_id, .. } => principal_id,
+        }
+    }
+
     /// BLAKE3 hashes of the stored blobs.
-    pub blob_hashes: Vec<Blake3Hash>,
-    /// BLAKE3 hash of this commit's durable [`CommitManifest`] blob.
-    ///
-    /// `None` for an action-only bundle (`submit_commit`'s action-only
-    /// branch): no commit was formed, so there is no commit manifest (its
-    /// actions are kept under an action manifest instead).
-    pub manifest_hash: Option<Blake3Hash>,
-    /// The tip this commit produced, computed during ingest from the same
-    /// replayed state the index entry is written from, so a caller can
-    /// report the committed state without re-reading the index (a re-read
-    /// is a fallible step AFTER the commit is durable).
-    ///
-    /// For an action-only bundle no commit was formed, so this is the
-    /// principal's unchanged tip, or `None` if it has no committed state.
-    pub tip: Option<CommittedTip>,
+    #[must_use]
+    pub fn blob_hashes(&self) -> &[Blake3Hash] {
+        match self {
+            Self::Commit { blob_hashes, .. } | Self::Actions { blob_hashes, .. } => blob_hashes,
+        }
+    }
+
+    /// The principal's tip after the write, if it has committed state.
+    #[must_use]
+    pub fn tip(&self) -> Option<&CommittedTip> {
+        match self {
+            Self::Commit { tip, .. } => Some(tip),
+            Self::Actions { tip, .. } => tip.as_ref(),
+        }
+    }
+
+    /// The commit manifest's hash, for a commit.
+    #[must_use]
+    pub fn manifest_hash(&self) -> Option<&Blake3Hash> {
+        match self {
+            Self::Commit { manifest_hash, .. } => Some(manifest_hash),
+            Self::Actions { .. } => None,
+        }
+    }
 }
 
 /// The principal's tip immediately after one accepted commit, as the
@@ -54,17 +100,17 @@ pub struct IngestResult {
 pub struct CommittedTip {
     /// The commit's 0-indexed position in the principal's chain.
     pub sequence: u64,
-    /// Commit ID (tagged digest).
-    pub commit_id: String,
+    /// Commit ID.
+    pub commit_id: TaggedDigest,
     /// Principal Root after the commit.
-    pub pr: String,
+    pub pr: TaggedDigest,
     /// State Root after the commit (`None` if absent).
-    pub sr: Option<String>,
+    pub sr: Option<TaggedDigest>,
     /// Auth Root after the commit (`None` if absent).
-    pub ar: Option<String>,
+    pub ar: Option<TaggedDigest>,
     /// Commit Root after the commit (`None` if the EML log has no leaf
     /// yet).
-    pub cr: Option<String>,
+    pub cr: Option<TaggedDigest>,
 }
 
 impl CommittedTip {
@@ -80,11 +126,11 @@ impl CommittedTip {
         let primary = commit.primary()?;
         Ok(Self {
             sequence: commit.sequence,
-            commit_id: primary.commit_id.to_string(),
-            pr: primary.pr.to_string(),
-            sr: commit.srs.first().map(ToString::to_string),
-            ar: commit.ars.first().map(ToString::to_string),
-            cr: primary.cr.map(ToString::to_string),
+            commit_id: primary.commit_id.clone(),
+            pr: primary.pr.clone(),
+            sr: commit.srs.first().cloned(),
+            ar: commit.ars.first().cloned(),
+            cr: primary.cr.cloned(),
         })
     }
 }
@@ -136,7 +182,7 @@ pub(crate) struct StagedBuild<'p, T: cyphr::eml::Storage> {
 
 /// What one admission resolves to, type-erased ([`StorageEngine::admit`]).
 type AdmitFuture<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<(IngestResult, bool), EngineError>> + Send + 'a>,
+    Box<dyn std::future::Future<Output = Result<(Ingested, bool), EngineError>> + Send + 'a>,
 >;
 
 /// A peer's resync proofs for one principal and the chain they were served
@@ -179,7 +225,7 @@ pub struct BundleAnswer {
     /// whose extension changes the verdict (rule X).
     pub paired: bool,
     /// What the engine did with it.
-    pub result: Result<IngestResult, EngineError>,
+    pub result: Result<Ingested, EngineError>,
 }
 
 /// The engine's answers to a [`PulledOffer`], one per bundle and proof, in
@@ -598,7 +644,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         bundle: &CommitBundle,
         build: StagedBuild<'_, T>,
-    ) -> Result<IngestResult, EngineError> {
+    ) -> Result<Ingested, EngineError> {
         let StagedBuild {
             commit,
             staged,
@@ -614,7 +660,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         bundle: &CommitBundle,
         commit: IndexableCommit,
-    ) -> Result<IngestResult, EngineError> {
+    ) -> Result<Ingested, EngineError> {
         self.ingest::<cyphr::eml::MemoryStorage>(bundle, commit, None, &[])
             .await
     }
@@ -703,7 +749,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         commit: IndexableCommit,
         staged: Option<cyphr::replay::StagedBundle<'_, T>>,
         embedded: &[EmbeddedPin],
-    ) -> Result<IngestResult, EngineError> {
+    ) -> Result<Ingested, EngineError> {
         // The one exclusive claim (a PG alias) is checked before the first
         // durable write: a refused commit must leave no blob or manifest
         // for a later rebuild to trip over. Two ingests for different
@@ -771,17 +817,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .await?;
         // A commit refused while the principal was in Error and kept as
         // evidence is now canonical: it is listed once, as the chain.
-        if let Some(id) = commit.commit_ids.first() {
-            self.indexer
-                .drop_branch(&commit.principal_id, id, &DeriveToken::new())
-                .await?;
-        }
+        self.indexer
+            .drop_branch(
+                &commit.principal_id,
+                commit.commit_ids.first(),
+                &DeriveToken::new(),
+            )
+            .await?;
 
-        Ok(IngestResult {
+        Ok(Ingested::Commit {
             principal_id: commit.principal_id.clone(),
             blob_hashes,
-            manifest_hash: Some(manifest_hash),
-            tip: Some(CommittedTip::of(&commit)?),
+            manifest_hash,
+            tip: CommittedTip::of(&commit)?,
         })
     }
 
@@ -831,12 +879,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal_id: &PrincipalGenesis,
         genesis: Option<crate::Genesis>,
         commit: &CommitBundle,
-    ) -> Result<IngestResult, EngineError> {
+    ) -> Result<Ingested, EngineError> {
         // Type-erased: the write path's future is deep enough that proving
         // it `Send` at a caller that spawns a push overflows the compiler's
         // limit, so it is proved once, here.
         let write: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<IngestResult, EngineError>> + Send + '_>,
+            Box<dyn std::future::Future<Output = Result<Ingested, EngineError>> + Send + '_>,
         > = Box::pin(self.submit_commit_with(
             principal_id,
             genesis,
@@ -860,9 +908,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal_id: &PrincipalGenesis,
         genesis: Option<crate::Genesis>,
         actions: &cyphr::replay::ActionBundle,
-    ) -> Result<IngestResult, EngineError> {
+    ) -> Result<Ingested, EngineError> {
         let write: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<IngestResult, EngineError>> + Send + '_>,
+            Box<dyn std::future::Future<Output = Result<Ingested, EngineError>> + Send + '_>,
         > = Box::pin(self.submit_commit_with(
             principal_id,
             genesis,
@@ -894,9 +942,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         genesis: Option<crate::Genesis>,
         commit: &CommitBundle,
         token_hash: &[u8; 32],
-    ) -> Result<IngestResult, EngineError> {
+    ) -> Result<Ingested, EngineError> {
         let write: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<IngestResult, EngineError>> + Send + '_>,
+            Box<dyn std::future::Future<Output = Result<Ingested, EngineError>> + Send + '_>,
         > = Box::pin(self.submit_commit_with(
             principal_id,
             genesis,
@@ -928,7 +976,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         genesis: Option<crate::Genesis>,
         parent: &CommitBundle,
         commit: &CommitBundle,
-    ) -> Result<IngestResult, EngineError> {
+    ) -> Result<Ingested, EngineError> {
         match self
             .submit_commit_with(
                 principal_id,
@@ -971,7 +1019,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         bundle: BundleRef<'_>,
         parent: Option<&CommitBundle>,
         invite: Option<&[u8; 32]>,
-    ) -> Result<IngestResult, EngineError> {
+    ) -> Result<Ingested, EngineError> {
         self.writable()?;
         self.ensure_healed().await?;
 
@@ -1045,7 +1093,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 // state the replay does not build ([`Kept::embeds`]).
                 if remember
                     && !embeds
-                    && let Some(tip) = &result.tip
+                    && let Some(tip) = result.tip()
                     && let Some(count) = tip.sequence.checked_add(1)
                 {
                     let embeds = principal.has_kt_digests();
@@ -1091,16 +1139,28 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let (genesis, new_key) = match stored.as_ref() {
             // The record decides a stored principal's genesis: its first
             // commit, whatever genesis the caller names.
-            Some(stored_id) => (self.genesis_of_stored(stored_id).await?, None),
+            Some(stored_id) => {
+                let held = self.genesis_of_stored(stored_id).await?;
+                if let Some(given) = &genesis {
+                    same_genesis(given, &held, "its stored record stands on")?;
+                }
+                (held, None)
+            },
             None => {
                 // A new principal: these blobs are its genesis commit, and
                 // the keys their `key/create`s disclose are its genesis.
                 // Only when they disclose none does the caller's genesis
                 // stand, for the core to refuse the commit with its reason.
                 let commit = bundle.as_commit();
-                let disclosed = commit.and_then(|c| disclosed_genesis(&c.to_wire()));
+                let disclosed = commit.and_then(disclosed_genesis);
                 let genesis = match (disclosed, genesis, commit) {
-                    (Some(disclosed), ..) => disclosed?,
+                    (Some(disclosed), given, _) => {
+                        let disclosed = disclosed?;
+                        if let Some(given) = &given {
+                            same_genesis(given, &disclosed, "its first commit discloses")?;
+                        }
+                        disclosed
+                    },
                     (None, Some(given), _) => given,
                     // Actions alone are not a genesis that failed to
                     // disclose its keys: the principal has no genesis
@@ -1145,7 +1205,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         w: &Write<'_>,
         principal: &mut cyphr::Principal<S>,
         stored_any: &mut bool,
-    ) -> Result<(IngestResult, bool), EngineError> {
+    ) -> Result<(Ingested, bool), EngineError> {
         // Type-erased: the auto-trait proof that a push is `Send` runs
         // through both admissions and otherwise exceeds the compiler's
         // recursion limit for a caller with a concrete storage type, so each
@@ -1169,7 +1229,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         bundle: &CommitBundle,
         principal: &mut cyphr::Principal<S>,
         stored_any: &mut bool,
-    ) -> Result<(IngestResult, bool), EngineError> {
+    ) -> Result<(Ingested, bool), EngineError> {
         let (principal_id, next_seq) = (w.principal_id, w.next_seq);
         // Key death (SPEC 6.4), read under the lock. A revoke recorded
         // concurrently is not serialized with it (it takes no principal
@@ -1242,7 +1302,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         bundle: &cyphr::replay::ActionBundle,
         principal: &mut cyphr::Principal<S>,
         stored_any: &mut bool,
-    ) -> Result<(IngestResult, bool), EngineError> {
+    ) -> Result<(Ingested, bool), EngineError> {
         let (principal_id, tip_before) = (w.principal_id, w.tip_before);
         // Whether every action the bundle carries is one the principal
         // already holds: a client cannot tell which actions a peer holds,
@@ -1329,10 +1389,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // The actions are held on the state already: it is the
         // kept state of the next write.
         Ok((
-            IngestResult {
+            Ingested::Actions {
                 principal_id: principal_id.clone(),
                 blob_hashes,
-                manifest_hash: None,
                 tip,
             },
             embedded.is_empty(),
@@ -1348,7 +1407,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         bundle: &CommitBundle,
         principal: &mut cyphr::Principal<S>,
         refused: EngineError,
-    ) -> Result<(IngestResult, bool), EngineError> {
+    ) -> Result<(Ingested, bool), EngineError> {
         let (principal_id, parent, tip_before) = (w.principal_id, w.parent, w.tip_before);
         let genesis = &w.genesis;
         // A genesis commit pushed to a principal that has one is a
@@ -1506,7 +1565,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub(super) fn keep(
         &self,
         state: cyphr::PrincipalState,
-        tip: &str,
+        tip: &TaggedDigest,
         count: u64,
         embeds: bool,
         write: &WriteLock<'_>,
@@ -1516,7 +1575,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         }
         let kept = Kept {
             state,
-            tip: tip.to_string(),
+            tip: tip.clone(),
             embeds,
         };
         self.kept.put(kept, write);
@@ -1652,7 +1711,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if !principal.has_kt_digests() {
             return Ok(Vec::new());
         }
-        let cozies = bundle.kind().cozies();
+        let kind = bundle.kind();
+        let cozies = kind.cozies();
         // With every signer a key of the principal now, none can be an
         // embedded principal's and there is nothing to follow, which saves
         // every embedded principal's replay. A key the bundle introduces
@@ -1684,9 +1744,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // principal now, none the bundle introduces, one a member held.
         let state = principal.state();
         let next = principal.commits().count() as u64;
-        if !cyphr::replay::via_embedded(state, bundle, |tmb| {
+        let introduced = |coz: &cyphr::replay::StoredCoz| match kind {
+            cyphr::replay::BundleRef::Commit(c) => c.introduced_key(coz).map(cyphr::Key::tmb),
+            cyphr::replay::BundleRef::Actions(_) => None,
+        };
+        let signed = cozies.iter().map(|c| (&c.header().tmb, introduced(c)));
+        let via = cyphr::fork::Via::of(state, signed, |tmb| {
             cyphr::fork::key_before(state, next, tmb)
-        }) {
+        });
+        if via != cyphr::fork::Via::Embedded {
             return Ok(Vec::new());
         }
         let mut pins: Vec<EmbeddedPin> = Vec::new();
@@ -1858,8 +1924,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let extracted_keys: Vec<crate::PublicKeyInfo> = bundle
             .introduced_keys()
             .map(|key| crate::PublicKeyInfo {
-                thumbprint: key.tmb().to_b64(),
-                algorithm: key.alg().to_string(),
+                thumbprint: key.tmb().clone(),
+                algorithm: key.signing_alg(),
                 public_key: Base64UrlUnpadded::encode_string(key.pub_key()),
             })
             .collect();
@@ -1889,10 +1955,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .commits()
             .last()
             .ok_or(EngineError::Protocol(cyphr::Error::MissingCommit))?;
-        let commit_ids = multihash_all(&commit.tr().0)?;
+        let commit_ids = multihash_nonempty(&commit.tr().0, "commit id")?;
         let ar = multihash_opt(commit.auth_root().map(|a| a.as_multihash()))?;
         let sr = multihash_opt(commit.sr().map(|s| s.as_multihash()))?;
-        let pr = multihash_all(commit.pr().as_multihash())?;
+        let pr = multihash_nonempty(commit.pr().as_multihash(), "principal root")?;
         let cr = multihash_opt(principal.cr().map(|c| c.as_multihash()))?;
 
         let pg = match principal.pg() {
@@ -1991,12 +2057,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 /// first gives the same state whether it is read as a genesis key or as one
 /// added in the genesis commit.
 pub(super) fn disclosed_genesis(
-    bundle: &WireBundle,
+    bundle: &CommitBundle,
 ) -> Option<Result<crate::Genesis, EngineError>> {
-    // A bundle that does not decode discloses nothing: the admission or the
-    // replay that follows names what is malformed.
-    let decoded = bundle.decode_commit().ok()?;
-    let keys = match decoded.genesis()?.keys {
+    let keys = match bundle.genesis()?.keys {
         Ok(keys) => keys,
         Err(_) => {
             return Some(Err(EngineError::MalformedBlob(
@@ -2011,6 +2074,27 @@ pub(super) fn disclosed_genesis(
             keys.into_iter().cloned().collect(),
         ))),
     }
+}
+
+/// `offered` is the genesis `held` is: the same genesis key, the one a
+/// principal's id derives from.
+///
+/// # Errors
+///
+/// [`EngineError::GenesisMismatch`] naming where `held` was read from.
+fn same_genesis(
+    offered: &crate::Genesis,
+    held: &crate::Genesis,
+    source: &str,
+) -> Result<(), EngineError> {
+    let key = |g: &crate::Genesis| g.key().map(|k| k.tmb().clone());
+    let (offered, held) = (key(offered), key(held));
+    if offered.map(|t| t.to_b64()) == held.map(|t| t.to_b64()) {
+        return Ok(());
+    }
+    Err(EngineError::GenesisMismatch(format!(
+        "the genesis key offered is not the one {source}"
+    )))
 }
 
 /// The refusal of a first bundle that discloses no genesis.

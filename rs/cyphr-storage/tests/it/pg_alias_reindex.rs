@@ -261,8 +261,8 @@ async fn commit_pre_is_the_previous_commits_pr() {
     assert_eq!(chain[0].pre, None, "commit 0 has no predecessor");
     for n in 1..chain.len() {
         assert_eq!(
-            chain[n].pre.as_deref(),
-            Some(chain[n - 1].pr.as_str()),
+            chain[n].pre.as_ref(),
+            Some(&chain[n - 1].pr),
             "commit {n}: pre must be commit {}'s PR (own PR is {})",
             n - 1,
             chain[n].pr
@@ -410,8 +410,9 @@ async fn non_pr_digest_of_latest_commit_is_refused_without_replay() {
     let before = gets.load(std::sync::atomic::Ordering::SeqCst);
     let sr = entry.sr.clone().expect("a live principal has an SR");
     let ar = entry.auth_root.clone().expect("a live principal has an AR");
-    for digest in [&entry.commit_id, &sr, &ar] {
-        assert_ne!(digest, &entry.pr, "premise: {digest} is not the PR");
+    let pr = entry.pr.as_ref().expect("a commit line carries its PR");
+    for digest in [entry.commit_id.clone(), sr.to_string(), ar.to_string()] {
+        assert_ne!(digest, pr.to_string(), "premise: {digest} is not the PR");
         let spelling: cyphr::PrincipalGenesis = digest.parse().expect("a labelled digest");
         assert!(!pg.contains(&spelling), "premise: {spelling} is not the PG");
         let resolved = engine
