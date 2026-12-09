@@ -813,7 +813,7 @@ mod tests {
             ar: LABELLED.into(),
         };
         let got = PeerTip {
-            principal_id: LABELLED.parse().expect("a labelled id"),
+            pg: LABELLED.parse().expect("a labelled id"),
             tip: tip.clone(),
             heads: vec![tip],
             head_heights: vec![3],

@@ -251,7 +251,7 @@ async fn fetch_from_hostile(
     Ok(fetch_patch(
         &conn,
         &PatchRequest {
-            principal_id: &pg,
+            pg: &pg,
             anchor: None,
         },
         BindingPolicy::Required(BindingKind::NoiseHandshakeHash),

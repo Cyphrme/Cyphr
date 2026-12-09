@@ -225,7 +225,7 @@ impl ChainView {
         // by its genesis key's PR (SPEC 5.1).
         let derived = match chain.pg() {
             Some(g) => Ok(g.clone()),
-            None => genesis.pr_id().map_err(|e| e.to_string()),
+            None => genesis.implicit_pg().map_err(|e| e.to_string()),
         };
         let derives = derived.is_ok_and(|g| {
             cyphr::StateDigest::as_multihash(&g).matches(cyphr::StateDigest::as_multihash(pg))

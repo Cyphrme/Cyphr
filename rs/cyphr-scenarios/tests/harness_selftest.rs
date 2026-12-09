@@ -196,7 +196,7 @@ async fn harness_peer_view_reads_the_peer_itself() {
     assert_eq!(
         PeerTip::parse(&envelope),
         Some(PeerTip {
-            principal_id: "SHA-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            pg: "SHA-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
                 .parse()
                 .expect("labelled id"),
             tip: Tip("C2".into()),
@@ -221,7 +221,7 @@ async fn harness_peer_view_reads_the_peer_itself() {
     assert_eq!(
         PeerTip::parse(&error),
         Some(PeerTip {
-            principal_id: "SHA-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            pg: "SHA-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
                 .parse()
                 .expect("labelled id"),
             tip: Tip("C3".into()),
