@@ -4,7 +4,7 @@ use cyphr::replay::{CommitBundle, WireBundle};
 use super::error::EngineError;
 use super::ingest::Ingested;
 use super::records::{COMMIT_MANIFEST_KIND, COMMIT_MANIFEST_PREFIX, CommitManifest, Shape};
-use super::{StorageEngine, genesis_principal_id};
+use super::{StorageEngine, genesis_pg};
 use crate::blob::{BlobStore, MemoryBlobStore};
 use crate::index::{
     DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite, MemoryIndexer, NonEmpty,
@@ -72,23 +72,23 @@ pub(super) fn contested_pg() -> PrincipalGenesis {
 
 /// Build test metadata for a commit of the test principal `principal`.
 fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
-    let principal_id = principal;
+    let pg = principal;
     let dummy_hash = crate::blob::Blake3Hash::from_bytes([0; 32]);
     IndexableCommit {
-        pg: Vec::new(),
+        pg_variants: Vec::new(),
         manifest: None,
-        principal_id: pid(principal_id),
-        commit_ids: NonEmpty::one(dig_typed(&format!("commit-{principal_id}-{seq}"))),
+        pg: pid(pg),
+        commit_ids: NonEmpty::one(dig_typed(&format!("commit-{pg}-{seq}"))),
         sequence: seq,
         pre: if seq == 0 {
             None
         } else {
-            Some(dig_typed(&format!("pr-{principal_id}-{}", seq - 1)))
+            Some(dig_typed(&format!("pr-{pg}-{}", seq - 1)))
         },
-        prs: NonEmpty::one(dig_typed(&format!("pr-{principal_id}-{seq}"))),
-        srs: vec![dig_typed(&format!("sr-{principal_id}-{seq}"))],
-        ars: vec![dig_typed(&format!("ar-{principal_id}-{seq}"))],
-        crs: vec![dig_typed(&format!("cr-{principal_id}-{seq}"))],
+        prs: NonEmpty::one(dig_typed(&format!("pr-{pg}-{seq}"))),
+        srs: vec![dig_typed(&format!("sr-{pg}-{seq}"))],
+        ars: vec![dig_typed(&format!("ar-{pg}-{seq}"))],
+        crs: vec![dig_typed(&format!("cr-{pg}-{seq}"))],
         // The two cozies of a [`placeholder_commit`]: a mutation, then the
         // closing `commit/create`.
         blob_hashes: vec![dummy_hash, dummy_hash],
@@ -96,7 +96,7 @@ fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
             .into_iter()
             .map(|typ| IndexableCoz {
                 blob_hash: dummy_hash,
-                czd: dig_typed(&format!("czd-{principal_id}-{seq}-{typ}")),
+                czd: dig_typed(&format!("czd-{pg}-{seq}-{typ}")),
                 typ: format!("cyphr.me/cyphr/{typ}"),
                 // base64url of "thumbprint"
                 tmb: coz::Thumbprint::from_bytes(b"thumbprint".to_vec()),
@@ -164,7 +164,7 @@ async fn ingest_two_then_get_patch_full() {
         .await
         .expect("get_patch failed");
 
-    assert_eq!(patch.principal_id, pid("alice"));
+    assert_eq!(patch.pg, pid("alice"));
     assert_eq!(patch.entries.len(), 2);
 
     // Verify blob content is fetched correctly.
@@ -328,8 +328,7 @@ async fn rebuild_from_scratch_drops_entries_no_manifest_backs() {
     let mut principal = cyphr::Principal::implicit(pool_key_to_domain(golden))
         .await
         .unwrap();
-    let alice =
-        genesis_principal_id(&crate::Genesis::Implicit(pool_key_to_domain(golden))).unwrap();
+    let alice = genesis_pg(&crate::Genesis::Implicit(pool_key_to_domain(golden))).unwrap();
     let blobs = test_fixtures::bundle::genesis_bundle(
         &mut principal,
         &test_fixtures::kit::Kp::of(&pool, "golden"),
@@ -416,7 +415,7 @@ async fn submit_commit_refuses_id_not_derived_from_genesis() {
     let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
     let commits = fixture["commits"].as_array().unwrap();
     let genesis = make_genesis(genesis_keys);
-    let derived = genesis_principal_id(&genesis).unwrap();
+    let derived = genesis_pg(&genesis).unwrap();
     let wrong = pid("unrelated");
     assert_ne!(wrong, derived);
 
@@ -464,7 +463,7 @@ async fn alias_conflict_is_refused_before_anything_is_written() {
         .await
         .unwrap();
     let mut a1 = make_meta("alice", 1, 2);
-    a1.pg = pg.clone();
+    a1.pg_variants = pg.clone();
     engine
         .ingest_metadata(&placeholder_commit(2), a1)
         .await
@@ -480,7 +479,7 @@ async fn alias_conflict_is_refused_before_anything_is_written() {
     };
     let before = stored(&blobs).await;
     let mut b1 = make_meta("bob", 1, 4);
-    b1.pg = pg;
+    b1.pg_variants = pg;
     let err = engine
         .ingest_metadata(&placeholder_commit(4), b1)
         .await
@@ -505,7 +504,7 @@ async fn alias_conflict_is_refused_before_anything_is_written() {
             .await
             .expect("a fresh engine heals")
             .expect("served");
-        assert_eq!(tip.principal_id, pid(who));
+        assert_eq!(tip.pg, pid(who));
     }
 }
 
@@ -528,7 +527,7 @@ async fn rebuild_quarantines_a_contested_pg_alias() {
         let engine = test_engine();
         for (i, who) in order.iter().enumerate() {
             let mut meta = make_meta(who, 0, 10);
-            meta.pg = pg.clone();
+            meta.pg_variants = pg.clone();
             engine
                 .store_blobs_and_manifest(&placeholder_commit(i as i64), meta, 1, &[])
                 .await
@@ -541,7 +540,7 @@ async fn rebuild_quarantines_a_contested_pg_alias() {
         assert_eq!(report.indexed, 1);
         let q: Vec<&QuarantinedManifest> = report.quarantined.iter().collect();
         assert_eq!(q.len(), 1, "{report:?}");
-        assert_eq!(q[0].principal_id, Some(pid("bob")));
+        assert_eq!(q[0].pg, Some(pid("bob")));
         assert!(matches!(q[0].reason, QuarantineReason::Conflict(_)));
         reports.push(
             engine
@@ -549,7 +548,7 @@ async fn rebuild_quarantines_a_contested_pg_alias() {
                 .get_tip(&contested_pg())
                 .await
                 .unwrap()
-                .map(|t| t.principal_id),
+                .map(|t| t.pg),
         );
     }
     assert_eq!(reports[0], Some(pid("alice")));

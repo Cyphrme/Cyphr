@@ -52,7 +52,7 @@ async fn earlier_commit_reads_cost_no_replay() {
 
     let at = &recorded[1];
     let tip = TipState {
-        principal_id: rig.id.clone(),
+        pg: rig.id.clone(),
         pr: at.pr.clone(),
         sr: at.sr.clone(),
         ar: at.ar.clone(),

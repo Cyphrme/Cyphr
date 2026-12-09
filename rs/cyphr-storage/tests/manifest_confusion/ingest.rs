@@ -22,7 +22,7 @@ async fn crafted_transaction_blob_cannot_rewrite_another_principals_tip() {
     let attacker_fx = load_golden("mutations", "transaction_sequence_replay");
     let (ag, aid) = genesis_of(&attacker_fx);
     let first = &attacker_fx["commits"][0];
-    let blobs = craft(raw_blobs(first), &forged(&before.principal_id, 2, 0x10));
+    let blobs = craft(raw_blobs(first), &forged(&before.pg, 2, 0x10));
     let _accepted_or_refused = submit(&e, &aid, &ag, &blobs).await;
 
     e.rebuild_index_from_manifests().await.unwrap();
@@ -162,7 +162,7 @@ async fn via_action_only_bundle_cannot_plant_aliases_or_digests() {
     let before = principals(&e).await;
 
     let mut hostile = forged(&aid, 0, 0x40);
-    hostile.pg = vec![victim.clone(), fake_pg(0x41)];
+    hostile.pg_variants = vec![victim.clone(), fake_pg(0x41)];
     let blobs = craft(
         raw_blobs_disclosing_genesis(&fx, &fx["commits"][1]),
         &hostile,
@@ -173,7 +173,7 @@ async fn via_action_only_bundle_cannot_plant_aliases_or_digests() {
 
     assert!(e.get_tip(&fake_pg(0x41)).await.unwrap().is_none());
     assert_eq!(
-        e.get_tip(&victim).await.unwrap().unwrap().principal_id,
+        e.get_tip(&victim).await.unwrap().unwrap().pg,
         victim,
         "the victim id must still name the victim"
     );

@@ -87,7 +87,7 @@ fn craft_with(
     let target = [victim.clone(), own.clone(), fake_pg(0x70)][h.target].clone();
     let mut commit = forged(&target, h.sequence, h.tag);
     if h.pg_victim {
-        commit.pg = vec![victim.clone(), fake_pg(h.tag ^ 9)];
+        commit.pg_variants = vec![victim.clone(), fake_pg(h.tag ^ 9)];
     }
     let mut bytes = craft(blobs, &commit);
     if h.escaped_key {
@@ -204,7 +204,7 @@ async fn rebuild_quarantines_manifest_not_bound_to_its_blobs() {
         matches!(report.quarantined[0].reason, QuarantineReason::Unbound(_)),
         "{report:?}"
     );
-    assert_eq!(report.quarantined[0].principal_id.as_ref(), Some(&phantom));
+    assert_eq!(report.quarantined[0].pg.as_ref(), Some(&phantom));
     assert!(
         principals(&e).await.iter().any(|p| p.0 != phantom),
         "the honest principal still rebuilt"

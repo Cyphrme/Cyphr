@@ -19,7 +19,7 @@ use crate::blob::{Blake3Hash, BlobStore, BlobStoreError};
 use crate::engine::error::EngineError;
 use crate::engine::ingest::Ingested;
 use crate::engine::tests::{MemoryBlobStore, contested_pg, load_pool, make_meta, pid, test_engine};
-use crate::engine::{StorageEngine, genesis_principal_id};
+use crate::engine::{StorageEngine, genesis_pg};
 use crate::index::{IndexableCommit, MemoryIndexer, NonEmpty};
 
 const NOW: i64 = 1_700_100_000;
@@ -148,7 +148,7 @@ impl BlobStore for GatedBlobs {
 
 fn meta_claiming_pg(id: &str) -> IndexableCommit {
     let mut m = make_meta(id, 0, 1000);
-    m.pg = vec![contested_pg()];
+    m.pg_variants = vec![contested_pg()];
     m
 }
 
@@ -289,7 +289,7 @@ async fn submit<B: BlobStore>(
 async fn rekey_divergent_no_nonce_commit_0_is_refused_as_a_fork() {
     let pool = load_pool();
     let g = Kp::of(&pool, "golden");
-    let tmb = genesis_principal_id(&crate::Genesis::Implicit(g.key())).expect("id");
+    let tmb = genesis_pg(&crate::Genesis::Implicit(g.key())).expect("id");
     let engine = test_engine();
     let (_, first, _) = genesis_commit(&g, NOW).await;
     submit(&engine, &tmb, &first).await.expect("first");

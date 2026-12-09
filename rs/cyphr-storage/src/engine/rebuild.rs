@@ -89,7 +89,7 @@ pub struct QuarantinedManifest {
     /// BLAKE3 hash of the manifest blob.
     pub manifest: Blake3Hash,
     /// The principal id the manifest claims, when it parsed far enough.
-    pub principal_id: Option<PrincipalGenesis>,
+    pub pg: Option<PrincipalGenesis>,
     /// Why it was left out.
     pub reason: QuarantineReason,
 }
@@ -154,7 +154,7 @@ pub(super) fn walk_chains(
         .chain(branches.into_iter().map(|(h, m)| (true, h, m)));
     for (branch, hash, manifest) in tagged {
         by_principal
-            .entry(manifest.commit.principal_id.clone())
+            .entry(manifest.commit.pg.clone())
             .or_default()
             .entry(manifest.commit.sequence)
             .or_default()
@@ -172,17 +172,14 @@ pub(super) fn walk_chains(
             .as_ref()
             .is_some_and(|pre| held.commit.prs.contains(pre))
     };
-    for (principal_id, mut positions) in by_principal {
+    for (pg, mut positions) in by_principal {
         for held in positions.values_mut() {
             held.sort_by_key(|(branch, hash, _)| (*branch, *hash.as_bytes()));
         }
-        let walked = !unbound.contains_key(&principal_id);
+        let walked = !unbound.contains_key(&pg);
         // The head the fork rule names, where PoPs are held and it is
         // Active.
-        let head = match asserted
-            .get(&principal_id)
-            .filter(|prs| walked && !prs.is_empty())
-        {
+        let head = match asserted.get(&pg).filter(|prs| walked && !prs.is_empty()) {
             None => None,
             Some(prs) => {
                 let held: Vec<Held> = positions
@@ -236,9 +233,9 @@ pub(super) fn walk_chains(
         }
     }
     walk.canonical.sort_by(|(ha, a), (hb, b)| {
-        (a.commit.sequence, &a.commit.principal_id, ha.as_bytes()).cmp(&(
+        (a.commit.sequence, &a.commit.pg, ha.as_bytes()).cmp(&(
             b.commit.sequence,
-            &b.commit.principal_id,
+            &b.commit.pg,
             hb.as_bytes(),
         ))
     });
@@ -269,29 +266,27 @@ impl Verdict {
     fn quarantine(
         &mut self,
         manifest: Blake3Hash,
-        principal_id: Option<PrincipalGenesis>,
+        pg: Option<PrincipalGenesis>,
         reason: QuarantineReason,
     ) {
         self.quarantined.push(QuarantinedManifest {
             manifest,
-            principal_id,
+            pg,
             reason,
         });
     }
 
     /// The chain broke at `sequence`, or earlier: keep the earliest.
-    fn break_chain_from(&mut self, principal_id: &PrincipalGenesis, sequence: u64) {
+    fn break_chain_from(&mut self, pg: &PrincipalGenesis, sequence: u64) {
         self.broken_from
-            .entry(principal_id.clone())
+            .entry(pg.clone())
             .and_modify(|from| *from = (*from).min(sequence))
             .or_insert(sequence);
     }
 
     /// The chain broke at `sequence`, met in order: the first stands.
-    fn break_chain_at(&mut self, principal_id: &PrincipalGenesis, sequence: u64) {
-        self.broken_from
-            .entry(principal_id.clone())
-            .or_insert(sequence);
+    fn break_chain_at(&mut self, pg: &PrincipalGenesis, sequence: u64) {
+        self.broken_from.entry(pg.clone()).or_insert(sequence);
     }
 
     /// Quarantine the commits of each principal in `unbound`.
@@ -301,13 +296,13 @@ impl Verdict {
         unbound: &HashMap<PrincipalGenesis, String>,
     ) {
         for (hash, manifest) in manifests {
-            if let Some(why) = unbound.get(&manifest.commit.principal_id) {
+            if let Some(why) = unbound.get(&manifest.commit.pg) {
                 self.quarantine(
                     *hash,
-                    Some(manifest.commit.principal_id.clone()),
+                    Some(manifest.commit.pg.clone()),
                     QuarantineReason::Unbound(why.clone()),
                 );
-                self.break_chain_from(&manifest.commit.principal_id, manifest.commit.sequence);
+                self.break_chain_from(&manifest.commit.pg, manifest.commit.sequence);
             }
         }
     }
@@ -341,7 +336,7 @@ impl Scan {
                     let signer = key.tmb().clone();
                     index
                         .keep_resync(
-                            &r.principal_id,
+                            &r.pg,
                             &ResyncRow {
                                 pr: pr.clone(),
                                 signer: signer.clone(),
@@ -352,7 +347,7 @@ impl Scan {
                         .await?;
                     self.found
                         .asserted
-                        .entry(r.principal_id)
+                        .entry(r.pg)
                         .or_default()
                         .push(cyphr::fork::Asserted { pr, signer });
                 },
@@ -475,7 +470,7 @@ impl Scan {
             },
             Ok(m) => self.verdict.quarantine(
                 hash,
-                Some(m.principal_id),
+                Some(m.pg),
                 QuarantineReason::Malformed(format!("action manifest of kind {}", m.kind)),
             ),
             Err(e) => {
@@ -612,7 +607,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         for q in &report.quarantined {
             tracing::warn!(
                 manifest = %q.manifest,
-                principal = ?q.principal_id,
+                principal = ?q.pg,
                 reason = ?q.reason,
                 "manifest quarantined: left out of the index"
             );
@@ -690,9 +685,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         } = found;
 
         manifests.sort_by(|(ha, a), (hb, b)| {
-            (a.commit.sequence, &a.commit.principal_id, ha.as_bytes()).cmp(&(
+            (a.commit.sequence, &a.commit.pg, ha.as_bytes()).cmp(&(
                 b.commit.sequence,
-                &b.commit.principal_id,
+                &b.commit.pg,
                 hb.as_bytes(),
             ))
         });
@@ -710,7 +705,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         } = walk_chains(manifests, branch_manifests, &unbound, &asserted)?;
         let mut held = HeldRoots::new();
         for (_, m) in manifests.iter().chain(&branch_manifests) {
-            held.entry(m.commit.principal_id.clone())
+            held.entry(m.commit.pg.clone())
                 .or_default()
                 .push(held_of(&m.commit, &m.embedded)?);
         }
@@ -814,13 +809,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     Ok(()) => scan.found.branch_manifests.push((hash, m)),
                     Err(reason) => {
                         scan.verdict
-                            .quarantine(hash, Some(m.commit.principal_id.clone()), reason);
+                            .quarantine(hash, Some(m.commit.pg.clone()), reason);
                     },
                 }
             },
             Ok(m) => scan.verdict.quarantine(
                 hash,
-                Some(m.commit.principal_id),
+                Some(m.commit.pg),
                 QuarantineReason::Malformed(format!("branch manifest of kind {}", m.kind)),
             ),
             Err(e) => {
@@ -849,10 +844,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // Where a later read finds this commit's frame.
         manifest.commit.manifest = Some(hash);
         if let Err(reason) = self.check_manifest_supported(&hash, &manifest).await? {
-            let principal_id = manifest.commit.principal_id;
-            scan.verdict
-                .break_chain_from(&principal_id, manifest.commit.sequence);
-            scan.verdict.quarantine(hash, Some(principal_id), reason);
+            let pg = manifest.commit.pg;
+            scan.verdict.break_chain_from(&pg, manifest.commit.sequence);
+            scan.verdict.quarantine(hash, Some(pg), reason);
             return Ok(());
         }
         scan.found.manifests.push((hash, manifest));
@@ -892,17 +886,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         for (hash, manifest) in manifests {
             let hash = *hash;
             let commit = &manifest.commit;
-            if unbound.contains_key(&commit.principal_id) {
+            if unbound.contains_key(&commit.pg) {
                 continue;
             }
             if verdict
                 .broken_from
-                .get(&commit.principal_id)
+                .get(&commit.pg)
                 .is_some_and(|from| commit.sequence > *from)
             {
                 verdict.quarantine(
                     hash,
-                    Some(commit.principal_id.clone()),
+                    Some(commit.pg.clone()),
                     QuarantineReason::Orphaned(
                         "an earlier commit of this principal was quarantined".into(),
                     ),
@@ -920,10 +914,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             if let Err(why) = refused {
                 verdict.quarantine(
                     hash,
-                    Some(commit.principal_id.clone()),
+                    Some(commit.pg.clone()),
                     QuarantineReason::Unreplayable(why),
                 );
-                verdict.break_chain_at(&commit.principal_id, commit.sequence);
+                verdict.break_chain_at(&commit.pg, commit.sequence);
                 continue;
             }
             if Self::index_manifest(index, hash, commit, verdict).await? {
@@ -947,7 +941,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if let Err(crate::index::IndexerError::Consistency(_)) = written {
             written = index
                 .replace_chain_from(
-                    &commit.principal_id,
+                    &commit.pg,
                     commit.sequence,
                     std::slice::from_ref(commit),
                     &DeriveToken::new(),
@@ -960,8 +954,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             Err(crate::index::IndexerError::Consistency(why)) => QuarantineReason::Fork(why),
             Err(e) => return Err(e.into()),
         };
-        verdict.quarantine(hash, Some(commit.principal_id.clone()), reason);
-        verdict.break_chain_at(&commit.principal_id, commit.sequence);
+        verdict.quarantine(hash, Some(commit.pg.clone()), reason);
+        verdict.break_chain_at(&commit.pg, commit.sequence);
         Ok(false)
     }
 
@@ -979,17 +973,17 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         quarantined: &mut Vec<QuarantinedManifest>,
     ) -> Result<(), EngineError> {
         let token = DeriveToken::new();
-        for (principal_id, history) in histories {
+        for (pg, history) in histories {
             let mut orphaned = |bundle: HeldActions, reason| {
                 quarantined.push(QuarantinedManifest {
                     manifest: bundle.manifest,
-                    principal_id: Some(principal_id.clone()),
+                    pg: Some(pg.clone()),
                     reason,
                 });
             };
             let no_chain = || QuarantineReason::Orphaned("its principal has no chain".into());
             if pass.replay {
-                let Some(principal) = pass.replays.get_mut(&principal_id) else {
+                let Some(principal) = pass.replays.get_mut(&pg) else {
                     for bundle in history {
                         orphaned(bundle, no_chain());
                     }
@@ -1007,13 +1001,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         Ok(_) => {
                             index
                                 .keep_action(
-                                    &principal_id,
+                                    &pg,
                                     &bundle.manifest,
-                                    &action_index_entries(
-                                        &principal_id,
-                                        &bundle.blobs,
-                                        &bundle.bundle,
-                                    )?,
+                                    &action_index_entries(&pg, &bundle.blobs, &bundle.bundle)?,
                                     &token,
                                 )
                                 .await?;
@@ -1021,13 +1011,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         Err(e) => orphaned(bundle, QuarantineReason::Unreplayable(e.to_string())),
                     }
                 }
-            } else if index.get_tip(&principal_id).await?.is_some() {
+            } else if index.get_tip(&pg).await?.is_some() {
                 for bundle in history {
                     index
                         .keep_action(
-                            &principal_id,
+                            &pg,
                             &bundle.manifest,
-                            &action_index_entries(&principal_id, &bundle.blobs, &bundle.bundle)?,
+                            &action_index_entries(&pg, &bundle.blobs, &bundle.bundle)?,
                             &token,
                         )
                         .await?;
@@ -1056,7 +1046,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let mut reject = |reason| {
                 quarantined.push(QuarantinedManifest {
                     manifest: hash,
-                    principal_id: Some(manifest.principal_id.clone()),
+                    pg: Some(manifest.pg.clone()),
                     reason,
                 });
             };
@@ -1078,7 +1068,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             }
             match action_bundle(blobs) {
                 Ok(bundle) => histories
-                    .entry(manifest.principal_id.clone())
+                    .entry(manifest.pg.clone())
                     .or_default()
                     .push(HeldActions {
                         manifest: hash,
@@ -1112,23 +1102,21 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         loop {
             let page = index.principals_after(after.as_ref(), PAGE).await?;
             for summary in &page {
-                let wanted = derived.get(&summary.principal_id);
-                for row in index.branches(&summary.principal_id).await? {
+                let wanted = derived.get(&summary.pg);
+                for row in index.branches(&summary.pg).await? {
                     if wanted.is_none_or(|rows| rows.iter().all(|r| r.id != row.id)) {
-                        index
-                            .drop_branch(&summary.principal_id, &row.id, &token)
-                            .await?;
+                        index.drop_branch(&summary.pg, &row.id, &token).await?;
                     }
                 }
             }
             match page.last() {
-                Some(last) => after = Some(last.principal_id.clone()),
+                Some(last) => after = Some(last.pg.clone()),
                 None => break,
             }
         }
-        for (principal_id, rows) in &derived {
+        for (pg, rows) in &derived {
             for row in rows {
-                index.keep_branch(principal_id, row, &token).await?;
+                index.keep_branch(pg, row, &token).await?;
             }
         }
         Ok(())
@@ -1175,7 +1163,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let fork = kind == COMMIT_MANIFEST_KIND
                 && match &commit.pre {
                     None => commit.sequence == 0,
-                    Some(_) => held.get(&commit.principal_id).is_some_and(|of_principal| {
+                    Some(_) => held.get(&commit.pg).is_some_and(|of_principal| {
                         of_principal.iter().any(|parent| child.extends(parent))
                     }),
                 };
@@ -1189,13 +1177,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let mut reject = |reason: QuarantineReason| {
                 quarantined.push(QuarantinedManifest {
                     manifest: hash,
-                    principal_id: Some(commit.principal_id.clone()),
+                    pg: Some(commit.pg.clone()),
                     reason,
                 });
             };
             let from = commit.sequence.saturating_sub(1);
             let chain = self
-                .chain(&commit.principal_id, Some(from), Some(commit.sequence))
+                .chain(&commit.pg, Some(from), Some(commit.sequence))
                 .await?;
             // A branch past the canonical head (refused while the principal
             // was in Error) has no canonical commit at its position; its
@@ -1210,11 +1198,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let parent = chain.iter().find(|c| c.sequence + 1 == commit.sequence);
             let on_branch = |pre: &TaggedDigest| {
                 commit.sequence > 0
-                    && kept_prs.contains(&(
-                        commit.principal_id.clone(),
-                        commit.sequence - 1,
-                        pre.clone(),
-                    ))
+                    && kept_prs.contains(&(commit.pg.clone(), commit.sequence - 1, pre.clone()))
             };
             if commit.pre.as_ref() != parent.map(|c| &c.pr)
                 && !commit.pre.as_ref().is_some_and(on_branch)
@@ -1225,7 +1209,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 ));
                 continue;
             }
-            let of_principal = kept.entry(commit.principal_id.clone()).or_default();
+            let of_principal = kept.entry(commit.pg.clone()).or_default();
             if of_principal
                 .iter()
                 .any(|b| b.id.to_string() == tip && b.sequence == commit.sequence)
@@ -1244,7 +1228,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 },
             }
             for pr in &commit.prs {
-                kept_prs.insert((commit.principal_id.clone(), commit.sequence, pr.clone()));
+                kept_prs.insert((commit.pg.clone(), commit.sequence, pr.clone()));
             }
         }
         Ok(kept)
@@ -1270,22 +1254,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let mut firsts: HashMap<&PrincipalGenesis, &CommitManifest> = HashMap::new();
         for (_, manifest) in manifests {
             if manifest.commit.sequence == 0 {
-                firsts
-                    .entry(&manifest.commit.principal_id)
-                    .or_insert(manifest);
+                firsts.entry(&manifest.commit.pg).or_insert(manifest);
             }
         }
         let mut unbound = HashMap::new();
-        let mut principals: Vec<&PrincipalGenesis> = manifests
-            .iter()
-            .map(|(_, m)| &m.commit.principal_id)
-            .collect();
+        let mut principals: Vec<&PrincipalGenesis> =
+            manifests.iter().map(|(_, m)| &m.commit.pg).collect();
         principals.sort_unstable();
         principals.dedup();
-        for principal_id in principals {
-            let Some(first) = firsts.get(principal_id) else {
+        for pg in principals {
+            let Some(first) = firsts.get(pg) else {
                 unbound.insert(
-                    principal_id.clone(),
+                    pg.clone(),
                     "no sequence-0 manifest for the principal".to_string(),
                 );
                 continue;
@@ -1309,7 +1289,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 None => continue,
                 Some(Err(e)) => {
                     unbound.insert(
-                        principal_id.clone(),
+                        pg.clone(),
                         format!("genesis not derivable from its blobs: {e}"),
                     );
                     continue;
@@ -1322,9 +1302,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // Strict by decision: the project is pre-1.0 with nothing
             // deployed, so a store keyed by a PG-to-be exists only in test
             // runs and needs no lenient branch.
-            if derived.as_ref() != Some(principal_id) {
+            if derived.as_ref() != Some(pg) {
                 unbound.insert(
-                    principal_id.clone(),
+                    pg.clone(),
                     "its first commit does not derive this id as its key".to_string(),
                 );
             }
@@ -1358,7 +1338,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 )));
             },
         };
-        let principal = match replays.entry(commit.principal_id.clone()) {
+        let principal = match replays.entry(commit.pg.clone()) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
                 let Some(genesis) = disclosed_genesis(bundle.decoded()) else {
@@ -1383,13 +1363,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if let Err(e) = self.apply_pins(principal, pins, &manifest.embedded).await {
             return Ok(Err(format!("an embedded principal does not replay: {e}")));
         }
-        let built = Self::build_commit(
-            principal,
-            bundle.decoded(),
-            &commit.principal_id,
-            commit.sequence,
-        )
-        .await;
+        let built =
+            Self::build_commit(principal, bundle.decoded(), &commit.pg, commit.sequence).await;
         let StagedBuild {
             commit: mut replayed,
             staged,
@@ -1519,14 +1494,14 @@ fn drop_unreadable(
         let Err(why) = held_of(&m.commit, &m.embedded) else {
             return true;
         };
-        let principal_id = m.commit.principal_id.clone();
-        if !unbound.contains_key(&principal_id) {
+        let pg = m.commit.pg.clone();
+        if !unbound.contains_key(&pg) {
             if canonical {
-                verdict.break_chain_from(&principal_id, m.commit.sequence);
+                verdict.break_chain_from(&pg, m.commit.sequence);
             }
             verdict.quarantine(
                 *hash,
-                Some(principal_id),
+                Some(pg),
                 QuarantineReason::Malformed(format!("commit manifest {hash}: {why}")),
             );
         }

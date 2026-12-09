@@ -108,18 +108,18 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// rule X, run over the held commits plus the offer.
     pub(super) async fn changes_verdict(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         offer: &[(&IndexableCommit, &[EmbeddedPin])],
     ) -> Result<bool, EngineError> {
         let lowest = offer.iter().map(|(c, _)| c.sequence).min();
         let before = self
-            .assessed(principal_id, &self.held_with(principal_id, lowest).await?)
+            .assessed(pg, &self.held_with(pg, lowest).await?)
             .await?;
-        let mut held = self.held_with(principal_id, lowest).await?;
+        let mut held = self.held_with(pg, lowest).await?;
         for (commit, embedded) in offer {
             held.push(held_of(commit, embedded)?);
         }
-        let after = self.assessed(principal_id, &held).await?;
+        let after = self.assessed(pg, &held).await?;
         Ok(after.consensus != before.consensus || after.fork_point != before.fork_point)
     }
 
@@ -136,17 +136,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> Result<(), EngineError> {
         let tip = commit.primary()?.commit_id.clone();
         let canonical = self
-            .chain(
-                &commit.principal_id,
-                Some(commit.sequence),
-                Some(commit.sequence),
-            )
+            .chain(&commit.pg, Some(commit.sequence), Some(commit.sequence))
             .await?;
         if canonical.first().is_some_and(|c| c.commit_id == tip) {
             return Ok(());
         }
         let signer = commit_signer(&commit)?;
-        let rows = self.retained_rows(&commit.principal_id).await?;
+        let rows = self.retained_rows(&commit.pg).await?;
         // This very commit is already retained.
         if rows
             .iter()
@@ -157,7 +153,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let capped = !force && !has_slot(&rows, &held_of(&commit, embedded)?, &signer)?;
         if capped
             && !self
-                .changes_verdict(&commit.principal_id, &[(&commit, embedded)])
+                .changes_verdict(&commit.pg, &[(&commit, embedded)])
                 .await?
         {
             return Err(EngineError::BranchLimit {
@@ -165,7 +161,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             });
         }
         let seen = self.receipt_time()?;
-        let principal_id = commit.principal_id.clone();
+        let pg = commit.pg.clone();
         let (stored, manifest) = self
             .store_manifest(bundle, commit, RecordKind::BranchManifest, seen, embedded)
             .await?;
@@ -178,7 +174,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.note_self_revokes(&stored, seen, manifest).await?;
         self.indexer
             .keep_branch(
-                &principal_id,
+                &pg,
                 &row_of(&stored, seen, manifest, embedded)?,
                 &DeriveToken::new(),
             )
@@ -186,7 +182,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // The retained set just changed, which can lower where the fork rule
         // reads from: read it now, under the write lock, so no reader pays
         // for it. A failure is the next reader's to meet.
-        let _ = self.held(&principal_id).await;
+        let _ = self.held(&pg).await;
         Ok(())
     }
 }

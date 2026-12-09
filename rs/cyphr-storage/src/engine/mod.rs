@@ -158,7 +158,7 @@ pub trait LogFactory<S>: Send + Sync {
     /// # Errors
     ///
     /// [`LogError::Record`]: why the record cannot be read.
-    fn generation(&self, principal_id: &PrincipalGenesis) -> Result<u64, LogError>;
+    fn generation(&self, pg: &PrincipalGenesis) -> Result<u64, LogError>;
 
     /// Open generation `generation` of `principal_id`'s log, independent
     /// of every other principal's and generation's. A generation above the
@@ -167,7 +167,7 @@ pub trait LogFactory<S>: Send + Sync {
     /// # Errors
     ///
     /// [`LogError::Open`]: why the log cannot be opened.
-    fn open(&self, principal_id: &PrincipalGenesis, generation: u64) -> Result<S, LogError>;
+    fn open(&self, pg: &PrincipalGenesis, generation: u64) -> Result<S, LogError>;
 
     /// Make `generation` the current generation of `principal_id`'s log,
     /// retiring the older ones.
@@ -176,11 +176,7 @@ pub trait LogFactory<S>: Send + Sync {
     ///
     /// [`LogError::Record`]: why the record cannot be written, or [`LogError::Retire`] an older
     /// generation cannot be dropped.
-    fn retire_below(
-        &self,
-        principal_id: &PrincipalGenesis,
-        generation: u64,
-    ) -> Result<(), LogError>;
+    fn retire_below(&self, pg: &PrincipalGenesis, generation: u64) -> Result<(), LogError>;
 
     /// Whether a log outlives the principal that wrote it, so that opening
     /// it again finds the leaves it was given. Only then can a kept
@@ -197,23 +193,19 @@ pub trait LogFactory<S>: Send + Sync {
 pub struct MemoryLogs;
 
 impl LogFactory<cyphr::eml::MemoryStorage> for MemoryLogs {
-    fn generation(&self, _principal_id: &PrincipalGenesis) -> Result<u64, LogError> {
+    fn generation(&self, _pg: &PrincipalGenesis) -> Result<u64, LogError> {
         Ok(0)
     }
 
     fn open(
         &self,
-        _principal_id: &PrincipalGenesis,
+        _pg: &PrincipalGenesis,
         _generation: u64,
     ) -> Result<cyphr::eml::MemoryStorage, LogError> {
         Ok(cyphr::eml::MemoryStorage::new())
     }
 
-    fn retire_below(
-        &self,
-        _principal_id: &PrincipalGenesis,
-        _generation: u64,
-    ) -> Result<(), LogError> {
+    fn retire_below(&self, _pg: &PrincipalGenesis, _generation: u64) -> Result<(), LogError> {
         Ok(())
     }
 
@@ -612,14 +604,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// engine makes goes through here.
     async fn chain(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: Option<u64>,
         to: Option<u64>,
     ) -> Result<Vec<CommitRef>, crate::index::IndexerError> {
-        let rows = self
-            .indexer
-            .get_commit_chain(principal_id, from, to)
-            .await?;
+        let rows = self.indexer.get_commit_chain(pg, from, to).await?;
         self.counters.add(Counter::ChainRowsRead, rows.len() as u64);
         Ok(rows)
     }
@@ -629,12 +618,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// now). A cache of the replay of the stored chain, exposed so a test
     /// can hold it to that.
     #[cfg(any(test, feature = "test-utils"))]
-    pub async fn kept_state(
-        &self,
-        principal_id: &PrincipalGenesis,
-    ) -> Option<cyphr::PrincipalState> {
-        let key = self.resolve_key(principal_id).await.ok()?;
-        let stored = key.as_ref().unwrap_or(principal_id);
+    pub async fn kept_state(&self, pg: &PrincipalGenesis) -> Option<cyphr::PrincipalState> {
+        let key = self.resolve_key(pg).await.ok()?;
+        let stored = key.as_ref().unwrap_or(pg);
         let lock = self.principal_lock(stored);
         let write = Self::lock_writes(&lock, stored).await;
         let tip = self.indexer.get_tip(stored).await.ok()??;
@@ -661,13 +647,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// # Errors
     ///
     /// As [`Self::load_principal`].
-    pub async fn at_tip(
-        &self,
-        principal_id: &PrincipalGenesis,
-    ) -> Result<Option<AtTip<S>>, EngineError> {
+    pub async fn at_tip(&self, pg: &PrincipalGenesis) -> Result<Option<AtTip<S>>, EngineError> {
         self.ensure_healed().await?;
-        let key = self.resolve_key(principal_id).await?;
-        let stored = key.as_ref().unwrap_or(principal_id);
+        let key = self.resolve_key(pg).await?;
+        let stored = key.as_ref().unwrap_or(pg);
         // Asked before the lock is made: an id that names nothing must not
         // grow the lock map.
         if self.indexer.get_tip(stored).await?.is_none() {
@@ -737,8 +720,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// # Errors
     ///
     /// The index's fault.
-    pub async fn action_count(&self, principal_id: &PrincipalGenesis) -> Result<u64, EngineError> {
-        Ok(self.indexer.action_count(principal_id).await?)
+    pub async fn action_count(&self, pg: &PrincipalGenesis) -> Result<u64, EngineError> {
+        Ok(self.indexer.action_count(pg).await?)
     }
 
     /// Call `each` with the hash and bytes of every naked-revoke record in
@@ -811,9 +794,9 @@ pub enum RecordScanError<E> {
 ///
 /// `NoActiveKeys` for an explicit genesis listing no key; otherwise the
 /// protocol error genesis construction raises.
-pub fn genesis_principal_id(genesis: &crate::Genesis) -> Result<PrincipalGenesis, EngineError> {
+pub fn genesis_pg(genesis: &crate::Genesis) -> Result<PrincipalGenesis, EngineError> {
     let key = genesis.key().ok_or(cyphr::Error::NoActiveKeys)?;
-    Ok(cyphr::PrincipalState::genesis(key.clone())?.pr_id()?)
+    Ok(cyphr::PrincipalState::genesis(key.clone())?.implicit_pg()?)
 }
 
 /// Each variant of a [`MultihashDigest`] as its own single-variant id: the

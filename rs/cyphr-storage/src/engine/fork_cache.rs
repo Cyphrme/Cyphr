@@ -42,25 +42,25 @@ impl ForkCaches {
         }
     }
 
-    fn touch(&mut self, principal_id: &PrincipalGenesis) {
-        self.order.retain(|id| id != principal_id);
-        self.order.push_back(principal_id.clone());
+    fn touch(&mut self, pg: &PrincipalGenesis) {
+        self.order.retain(|id| id != pg);
+        self.order.push_back(pg.clone());
     }
 
     /// The entry of `principal_id`, marked as just used.
-    fn get(&mut self, principal_id: &PrincipalGenesis) -> Option<&ForkCache> {
-        if self.entries.contains_key(principal_id) {
-            self.touch(principal_id);
+    fn get(&mut self, pg: &PrincipalGenesis) -> Option<&ForkCache> {
+        if self.entries.contains_key(pg) {
+            self.touch(pg);
         }
-        self.entries.get(principal_id)
+        self.entries.get(pg)
     }
 
-    fn put(&mut self, principal_id: &PrincipalGenesis, cache: ForkCache) {
+    fn put(&mut self, pg: &PrincipalGenesis, cache: ForkCache) {
         if self.capacity == 0 {
             return;
         }
-        self.entries.insert(principal_id.clone(), cache);
-        self.touch(principal_id);
+        self.entries.insert(pg.clone(), cache);
+        self.touch(pg);
         while self.entries.len() > self.capacity {
             match self.order.pop_front() {
                 Some(oldest) => self.entries.remove(&oldest),
@@ -131,7 +131,7 @@ impl BranchStore {
     /// `from` and holds at most `count` commits; marked as just used.
     pub(super) fn cached_fork(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: u64,
         count: u64,
         tip_id: &TaggedDigest,
@@ -139,7 +139,7 @@ impl BranchStore {
         self.forks
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .get(principal_id)
+            .get(pg)
             .filter(|c| c.from <= from && c.count <= count)
             .map(|c| CachedFork {
                 count: c.count,
@@ -152,7 +152,7 @@ impl BranchStore {
     /// `from` to its tip `tip_id` of `count` commits.
     pub(super) fn cache_fork(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: u64,
         count: u64,
         tip_id: &TaggedDigest,
@@ -162,7 +162,7 @@ impl BranchStore {
             return;
         }
         self.forks.lock().unwrap_or_else(|p| p.into_inner()).put(
-            principal_id,
+            pg,
             ForkCache {
                 from,
                 count,

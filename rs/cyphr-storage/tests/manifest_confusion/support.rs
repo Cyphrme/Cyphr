@@ -3,7 +3,7 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::{Blake3Hash, MemoryBlobStore};
-use cyphr_storage::engine::{EngineError, StorageEngine, genesis_principal_id};
+use cyphr_storage::engine::{EngineError, StorageEngine, genesis_pg};
 use cyphr_storage::index::{IndexableCommit, IndexableCoz, MemoryIndexer, NonEmpty};
 use proptest::prelude::*;
 use test_fixtures::PushWire as _;
@@ -37,7 +37,7 @@ pub(crate) fn genesis_of(fixture: &serde_json::Value) -> (Genesis, cyphr::Princi
     )
     .expect("key binds its tmb");
     let g = Genesis::Implicit(key);
-    let id = genesis_principal_id(&g).expect("genesis id");
+    let id = genesis_pg(&g).expect("genesis id");
     (g, id)
 }
 
@@ -119,16 +119,12 @@ pub(crate) fn fake_tagged(tag: u8) -> cyphr::state::TaggedDigest {
 }
 
 /// A forged commit naming `principal_id`, at `sequence`.
-pub(crate) fn forged(
-    principal_id: &cyphr::PrincipalGenesis,
-    sequence: u64,
-    tag: u8,
-) -> IndexableCommit {
+pub(crate) fn forged(pg: &cyphr::PrincipalGenesis, sequence: u64, tag: u8) -> IndexableCommit {
     let hash = Blake3Hash::from_bytes([tag; 32]);
     IndexableCommit {
-        pg: Vec::new(),
+        pg_variants: Vec::new(),
         manifest: None,
-        principal_id: principal_id.clone(),
+        pg: pg.clone(),
         commit_ids: NonEmpty::one(fake_tagged(tag)),
         sequence,
         pre: None,
@@ -216,7 +212,7 @@ pub(crate) async fn principals(
         .await
         .unwrap()
         .into_iter()
-        .map(|s| (s.principal_id, s.pr, s.commit_count))
+        .map(|s| (s.pg, s.pr, s.commit_count))
         .collect();
     p.sort();
     p

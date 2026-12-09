@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, BlobStoreError, MemoryBlobStore};
-use cyphr_storage::engine::{EngineError, Ingested, StorageEngine, genesis_principal_id};
+use cyphr_storage::engine::{EngineError, Ingested, StorageEngine, genesis_pg};
 use cyphr_storage::index::{Indexer, IndexerWrite, MemoryIndexer};
 use test_fixtures::PushWire as _;
 use test_fixtures::kit::{Kp, b64};
@@ -83,7 +83,7 @@ pub async fn established<B: BlobStore, I: Indexer + IndexerWrite>(
     e: &StorageEngine<B, I>,
     pk: &Kp,
 ) -> (cyphr::PrincipalGenesis, cyphr::Principal) {
-    let id = genesis_principal_id(&Genesis::Implicit(pk.key())).unwrap();
+    let id = genesis_pg(&Genesis::Implicit(pk.key())).unwrap();
     let mut client = cyphr::Principal::implicit(pk.key()).await.unwrap();
     let blobs = test_fixtures::bundle::genesis_bundle(&mut client, pk, &[], T)
         .await
@@ -293,7 +293,7 @@ pub async fn holder_ids<B: BlobStore, I: Indexer + IndexerWrite>(
         .await
         .unwrap()
         .into_iter()
-        .filter_map(|h| h.principal_id)
+        .filter_map(|h| h.pg)
         .collect()
 }
 
@@ -471,15 +471,15 @@ async fn snapshot<B: BlobStore, I: Indexer + IndexerWrite>(
     let mut principals = cyphr_storage::index::conformance::all_principals(e.indexer())
         .await
         .unwrap();
-    principals.sort_by(|a, b| a.principal_id.cmp(&b.principal_id));
+    principals.sort_by(|a, b| a.pg.cmp(&b.pg));
     for p in &principals {
         out.push(format!(
             "{p:?} {:?}",
-            e.indexer().get_tip(&p.principal_id).await.unwrap()
+            e.indexer().get_tip(&p.pg).await.unwrap()
         ));
         for c in e
             .indexer()
-            .get_commit_chain(&p.principal_id, None, None)
+            .get_commit_chain(&p.pg, None, None)
             .await
             .unwrap()
         {

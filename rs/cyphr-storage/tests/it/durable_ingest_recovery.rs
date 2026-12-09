@@ -54,9 +54,8 @@ async fn freeze_create_commit_survives_reload() {
     let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
     assert_eq!(keys.len(), 1, "fixture uses implicit single-key genesis");
     let genesis = Genesis::Implicit(keys[0].clone());
-    let principal_id =
-        cyphr_storage::engine::genesis_principal_id(&genesis).expect("genesis-derived id");
-    let principal_id = &principal_id;
+    let pg = cyphr_storage::engine::genesis_pg(&genesis).expect("genesis-derived id");
+    let pg = &pg;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("db");
@@ -74,7 +73,7 @@ async fn freeze_create_commit_survives_reload() {
     for commit in commits {
         let bundle = build_bundle(commit);
         engine
-            .push_wire(principal_id, Some(genesis.clone()), &bundle)
+            .push_wire(pg, Some(genesis.clone()), &bundle)
             .await
             .expect("submit_commit failed: freeze/create must be applied as a transaction");
     }
@@ -83,7 +82,7 @@ async fn freeze_create_commit_survives_reload() {
     // the in-memory scope used during ingest -- this proves the freeze
     // was actually persisted, not just applied transiently.
     let reloaded = engine
-        .load_principal(principal_id, genesis)
+        .load_principal(pg, genesis)
         .await
         .expect("load_principal failed");
 
@@ -110,9 +109,8 @@ async fn rebuild_index_from_manifests_survives_index_deletion() {
 
     let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
     let genesis = Genesis::Disclosed(keys);
-    let principal_id =
-        cyphr_storage::engine::genesis_principal_id(&genesis).expect("genesis-derived id");
-    let principal_id = &principal_id;
+    let pg = cyphr_storage::engine::genesis_pg(&genesis).expect("genesis-derived id");
+    let pg = &pg;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("db");
@@ -130,18 +128,18 @@ async fn rebuild_index_from_manifests_survives_index_deletion() {
     for commit in commits {
         let bundle = build_bundle(commit);
         engine
-            .push_wire(principal_id, Some(genesis.clone()), &bundle)
+            .push_wire(pg, Some(genesis.clone()), &bundle)
             .await
             .expect("submit_commit failed");
     }
 
     let original_tip = engine
-        .get_tip(principal_id)
+        .get_tip(pg)
         .await
         .expect("get_tip failed")
         .expect("tip should exist");
     let original_chain = engine
-        .get_patch(principal_id, None, None)
+        .get_patch(pg, None, None)
         .await
         .expect("get_patch failed")
         .entries;
@@ -169,7 +167,7 @@ async fn rebuild_index_from_manifests_survives_index_deletion() {
     assert!(
         recovery_engine
             .indexer()
-            .get_tip(principal_id)
+            .get_tip(pg)
             .await
             .unwrap()
             .is_none(),
@@ -187,7 +185,7 @@ async fn rebuild_index_from_manifests_survives_index_deletion() {
     );
 
     let recovered_tip = recovery_engine
-        .get_tip(principal_id)
+        .get_tip(pg)
         .await
         .expect("get_tip failed")
         .expect("tip should exist after rebuild");
@@ -197,7 +195,7 @@ async fn rebuild_index_from_manifests_survives_index_deletion() {
     assert_eq!(recovered_tip.commit_count, original_tip.commit_count);
 
     let recovered_chain = recovery_engine
-        .get_patch(principal_id, None, None)
+        .get_patch(pg, None, None)
         .await
         .expect("get_patch failed")
         .entries;

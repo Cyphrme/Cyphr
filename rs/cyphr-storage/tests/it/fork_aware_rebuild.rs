@@ -303,26 +303,26 @@ mod eml {
     impl LogFactory<FjallStorage> for Recorded {
         fn generation(
             &self,
-            principal_id: &PrincipalGenesis,
+            pg: &PrincipalGenesis,
         ) -> Result<u64, cyphr_storage::engine::LogError> {
-            self.logs.generation(principal_id)
+            self.logs.generation(pg)
         }
 
         fn open(
             &self,
-            principal_id: &PrincipalGenesis,
+            pg: &PrincipalGenesis,
             generation: u64,
         ) -> Result<FjallStorage, cyphr_storage::engine::LogError> {
             self.opened.lock().expect("lock").push(generation);
-            self.logs.open(principal_id, generation)
+            self.logs.open(pg, generation)
         }
 
         fn retire_below(
             &self,
-            principal_id: &PrincipalGenesis,
+            pg: &PrincipalGenesis,
             generation: u64,
         ) -> Result<(), cyphr_storage::engine::LogError> {
-            self.logs.retire_below(principal_id, generation)
+            self.logs.retire_below(pg, generation)
         }
     }
 

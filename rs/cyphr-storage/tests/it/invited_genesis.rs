@@ -22,7 +22,7 @@ const TOKEN: [u8; 32] = [7; 32];
 async fn principal() -> (cyphr::PrincipalGenesis, Genesis, WireBundle) {
     let k = Kp::generate();
     let genesis = Genesis::Implicit(k.key());
-    let id = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
+    let id = cyphr_storage::engine::genesis_pg(&genesis).expect("id");
     let mut p = cyphr::Principal::implicit(k.key()).await.expect("p");
     p.commit_genesis(&k.signer(), &[], NOW, "cyphr.me")
         .await

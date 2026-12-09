@@ -1048,7 +1048,7 @@ mod retained {
         let signers: Vec<Kp> = (0..SIGNERS).map(|_| Kp::generate()).collect();
         let mut base = genesis_of(&[&golden], NOW).await;
         let genesis = Genesis::Implicit(golden.key());
-        let id = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
+        let id = cyphr_storage::engine::genesis_pg(&genesis).expect("id");
         for (i, k) in signers.iter().enumerate() {
             create_key(&mut base, &golden, k, NOW + 1 + i as i64).await;
         }

@@ -122,10 +122,10 @@ pub enum EngineError {
     /// The principal is in Error (SPEC 15.5: an unresolved fork) and the
     /// bundle does not resolve it, so it is refused. A refused commit that
     /// verifies on a held branch is kept as evidence.
-    #[error("principal {principal_id} is in Error: only a fork resolution is admitted")]
+    #[error("principal {pg} is in Error: only a fork resolution is admitted")]
     Errored {
         /// The principal's storage key.
-        principal_id: cyphr::PrincipalGenesis,
+        pg: cyphr::PrincipalGenesis,
     },
 
     /// The engine takes only the chain and the bundle carries data actions:

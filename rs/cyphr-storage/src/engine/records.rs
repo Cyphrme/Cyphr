@@ -202,7 +202,8 @@ pub const RESYNC_RECORD_PREFIX: &[u8] = b"\0cyphr-storage/resync-record/v1\0";
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ResyncRecord {
     /// The canonical id of the principal whose tip the PoP asserts.
-    pub principal_id: cyphr::PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: cyphr::PrincipalGenesis,
     /// The asserted tip's PR: the coz's `id`.
     pub tip: TaggedDigest,
     /// The verified proof's canonical `{pay, sig}` coz
@@ -362,7 +363,8 @@ pub const ACTION_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/action-manifest/v2\0
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActionManifest {
     pub kind: String,
-    pub principal_id: cyphr::PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: cyphr::PrincipalGenesis,
     pub blob_hashes: Vec<Blake3Hash>,
     /// As on [`CommitManifest`]: the embedded principals the actions were
     /// judged through, absent (and the manifest byte-identical to one

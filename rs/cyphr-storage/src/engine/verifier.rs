@@ -394,7 +394,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> Result<(), EngineError> {
         self.writable()?;
         self.ensure_healed().await?;
-        let pg = self.canonical_principal_id(pg).await?;
+        let pg = self.canonical_pg(pg).await?;
         let lock = self.named_lock(LockKey::Resync(pg.to_string(), proof.id().to_string()));
         let _one_record = lock.lock().await;
         if self.is_asserted(&pg, proof.id(), proof.tmb()).await? {

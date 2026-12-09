@@ -45,7 +45,7 @@ async fn counts_after(n: usize) -> (usize, usize) {
     for i in 0..n {
         let k = Kp::generate();
         let genesis = Genesis::Implicit(k.key());
-        let id = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
+        let id = cyphr_storage::engine::genesis_pg(&genesis).expect("id");
         let mut base = cyphr::Principal::implicit(k.key()).await.expect("genesis");
         let now = NOW + 1000 * i as i64;
         base.commit_genesis(&k.signer(), &[], now, "cyphr.me")

@@ -152,7 +152,7 @@ fn age_index(index_dir: &std::path::Path, version: Option<u64>) {
 async fn legacy_store_index_is_rebuilt_from_blobs() {
     let fx = golden("freeze_create_transitions_to_frozen");
     let genesis = genesis_of(&fx);
-    let pid = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
+    let pid = cyphr_storage::engine::genesis_pg(&genesis).expect("id");
     let dir = tempfile::tempdir().expect("tempdir");
 
     let engine = open_durable(dir.path());
@@ -219,7 +219,7 @@ fn digest(tag: u8) -> cyphr::state::TaggedDigest {
 async fn a_manifest_posing_as_a_wire_blob_is_quarantined_not_read() {
     let hash = Blake3Hash::from_bytes([7; 32]);
     let commit = IndexableCommit {
-        principal_id: cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![1; 32])
+        pg: cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![1; 32])
             .expect("valid id"),
         commit_ids: NonEmpty::one(digest(2)),
         sequence: 0,
@@ -240,7 +240,7 @@ async fn a_manifest_posing_as_a_wire_blob_is_quarantined_not_read() {
         }],
         timestamp: 1,
         keys: Vec::new(),
-        pg: Vec::new(),
+        pg_variants: Vec::new(),
         manifest: None,
     };
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
@@ -278,7 +278,7 @@ async fn unknown_engine_blob_version_is_quarantined() {
 
     let fx = golden("freeze_create_transitions_to_frozen");
     let genesis = genesis_of(&fx);
-    let pid = cyphr_storage::engine::genesis_principal_id(&genesis).expect("id");
+    let pid = cyphr_storage::engine::genesis_pg(&genesis).expect("id");
     let engine = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
     for commit in fx["commits"].as_array().unwrap() {
         engine
@@ -331,7 +331,7 @@ async fn unknown_engine_blob_version_is_quarantined() {
 async fn an_indexable_commit_keeps_its_stored_bytes() {
     let hash = Blake3Hash::from_bytes([7; 32]);
     let commit = IndexableCommit {
-        principal_id: cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![1; 32])
+        pg: cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![1; 32])
             .expect("valid id"),
         commit_ids: NonEmpty::one(digest(2)),
         sequence: 1,
@@ -353,7 +353,7 @@ async fn an_indexable_commit_keeps_its_stored_bytes() {
         }],
         timestamp: 1,
         keys: Vec::new(),
-        pg: Vec::new(),
+        pg_variants: Vec::new(),
         manifest: None,
     };
     assert_eq!(

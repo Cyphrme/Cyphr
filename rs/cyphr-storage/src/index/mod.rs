@@ -154,14 +154,14 @@ pub fn digest_entries(commit: &IndexableCommit) -> Result<Vec<(String, EntityRef
         blob_hash,
         entity_type,
         sequence: Some(commit.sequence),
-        principal_id: Some(commit.principal_id.clone()),
+        pg: Some(commit.pg.clone()),
         principal_root,
     };
     let mut entries = coz_entries(
         &commit.cozies,
         EntityType::Transaction,
         Some(commit.sequence),
-        &commit.principal_id,
+        &commit.pg,
     );
     for variant in commit
         .commit_ids
@@ -194,7 +194,7 @@ fn coz_entries(
     cozies: &[IndexableCoz],
     entity_type: EntityType,
     sequence: Option<u64>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> Vec<(String, EntityRef)> {
     let mut entries = Vec::new();
     for coz in cozies {
@@ -209,7 +209,7 @@ fn coz_entries(
                     blob_hash: coz.blob_hash,
                     entity_type,
                     sequence,
-                    principal_id: Some(principal_id.clone()),
+                    pg: Some(pg.clone()),
                     principal_root: false,
                 },
             ));
@@ -221,11 +221,8 @@ fn coz_entries(
 /// The digests the actions of an action bundle resolve under, held by
 /// `principal_id`; what [`IndexerWrite::keep_action`] indexes.
 #[must_use]
-pub fn action_entries(
-    principal_id: &PrincipalGenesis,
-    cozies: &[IndexableCoz],
-) -> Vec<(String, EntityRef)> {
-    coz_entries(cozies, EntityType::Action, None, principal_id)
+pub fn action_entries(pg: &PrincipalGenesis, cozies: &[IndexableCoz]) -> Vec<(String, EntityRef)> {
+    coz_entries(cozies, EntityType::Action, None, pg)
 }
 
 /// Refuse a [`IndexerWrite::replace_chain_from`] call that would not leave
@@ -236,14 +233,14 @@ pub fn action_entries(
 ///
 /// [`IndexerError::Consistency`] naming the defect.
 pub fn check_replacement(
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     sequence: u64,
     held: u64,
     commits: &[IndexableCommit],
 ) -> Result<(), IndexerError> {
     let refuse = |why: String| {
         Err(IndexerError::Consistency(format!(
-            "replacing the chain of {principal_id} from {sequence}: {why}"
+            "replacing the chain of {pg} from {sequence}: {why}"
         )))
     };
     if commits.is_empty() {
@@ -253,8 +250,8 @@ pub fn check_replacement(
         return refuse(format!("the indexed chain holds only {held} commits"));
     }
     for (offset, commit) in (0u64..).zip(commits) {
-        if commit.principal_id != *principal_id {
-            return refuse(format!("a commit of {}", commit.principal_id));
+        if commit.pg != *pg {
+            return refuse(format!("a commit of {}", commit.pg));
         }
         if commit.sequence != sequence + offset {
             return refuse(format!("a commit at {} out of order", commit.sequence));
@@ -272,7 +269,7 @@ pub fn check_replacement(
 pub fn merge_holder(holders: &mut Vec<EntityRef>, new: EntityRef) {
     match holders
         .iter_mut()
-        .find(|h| h.principal_id == new.principal_id && h.entity_type == new.entity_type)
+        .find(|h| h.pg == new.pg && h.entity_type == new.entity_type)
     {
         Some(held) if new.sequence > held.sequence => *held = new,
         Some(held) if new.sequence == held.sequence => held.principal_root |= new.principal_root,
@@ -280,11 +277,7 @@ pub fn merge_holder(holders: &mut Vec<EntityRef>, new: EntityRef) {
         None => holders.push(new),
     }
     holders.sort_by(|a, b| {
-        (&a.principal_id, a.entity_type as u8, a.sequence).cmp(&(
-            &b.principal_id,
-            b.entity_type as u8,
-            b.sequence,
-        ))
+        (&a.pg, a.entity_type as u8, a.sequence).cmp(&(&b.pg, b.entity_type as u8, b.sequence))
     });
 }
 
@@ -317,7 +310,7 @@ pub trait Indexer: Send + Sync {
     /// forged label resolves to nothing.
     fn get_tip(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Option<TipState>, IndexerError>> + Send;
 
     /// Whether the principal stored under exactly `principal_id` has
@@ -326,7 +319,7 @@ pub trait Indexer: Send + Sync {
     /// Derived state, rebuilt with the index (I1).
     fn is_pg_established(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<bool, IndexerError>> + Send;
 
     /// Retrieve the commit chain between two sequence numbers.
@@ -336,7 +329,7 @@ pub trait Indexer: Send + Sync {
     /// extends to the current tip. Resolves aliases as [`Self::get_tip`].
     fn get_commit_chain(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: Option<u64>,
         to: Option<u64>,
     ) -> impl std::future::Future<Output = Result<Vec<CommitRef>, IndexerError>> + Send;
@@ -404,13 +397,13 @@ pub trait Indexer: Send + Sync {
     /// and then commit id. A cache of the branch manifests (I1).
     fn branches(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<BranchRow>, IndexerError>> + Send;
 
     /// How many rivals [`Self::branches`] lists.
     fn branch_count(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<usize, IndexerError>> + Send;
 
     /// The cutoff of a key a naked revoke or a commit's own revoke ended,
@@ -428,7 +421,7 @@ pub trait Indexer: Send + Sync {
     /// Root.
     fn resyncs(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<ResyncRow>, IndexerError>> + Send;
 
     /// The action manifests held for `principal_id`, by hash, in no
@@ -436,7 +429,7 @@ pub trait Indexer: Send + Sync {
     /// bundle. A cache of the action manifests in the blob store (I1).
     fn actions(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send;
 
     /// The fork records held for `principal_id`, by hash, in no promised
@@ -444,16 +437,16 @@ pub trait Indexer: Send + Sync {
     /// fork. A cache of the fork records in the blob store (I1).
     fn fork_records(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send;
 
     /// How many manifests [`Self::actions`] lists, counted without loading
     /// them: a quota reads this on every write.
     fn action_count(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<u64, IndexerError>> + Send {
-        let held = self.actions(principal_id);
+        let held = self.actions(pg);
         async move { Ok(held.await?.len() as u64) }
     }
 
@@ -468,7 +461,7 @@ pub trait Indexer: Send + Sync {
     /// position records in the blob store (I1).
     fn position_of(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Option<PositionRow>, IndexerError>> + Send;
 }
 
@@ -520,7 +513,7 @@ pub trait IndexerWrite: Send + Sync {
     /// [`Self::index_commit`]. Nothing is written on error.
     fn replace_chain_from(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         sequence: u64,
         commits: &[IndexableCommit],
         token: &DeriveToken,
@@ -555,7 +548,7 @@ pub trait IndexerWrite: Send + Sync {
     /// commit already held is replaced by the same row.
     fn keep_branch(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         row: &BranchRow,
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
@@ -565,7 +558,7 @@ pub trait IndexerWrite: Send + Sync {
     /// afterwards, and a commit not held is not an error.
     fn drop_branch(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         commit_id: &TaggedDigest,
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
@@ -587,7 +580,7 @@ pub trait IndexerWrite: Send + Sync {
     /// another row.
     fn keep_resync(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         row: &ResyncRow,
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
@@ -600,7 +593,7 @@ pub trait IndexerWrite: Send + Sync {
     /// digests of its commits, so every held coz resolves.
     fn keep_action(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         manifest: &Blake3Hash,
         entries: &[(String, EntityRef)],
         token: &DeriveToken,
@@ -613,7 +606,7 @@ pub trait IndexerWrite: Send + Sync {
     /// still resolves under. A manifest not held is not an error.
     fn drop_action(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         manifest: &Blake3Hash,
         entries: &[(String, EntityRef)],
         token: &DeriveToken,
@@ -623,7 +616,7 @@ pub trait IndexerWrite: Send + Sync {
     /// Idempotent by record hash.
     fn keep_fork_record(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         record: &Blake3Hash,
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
@@ -641,7 +634,7 @@ pub trait IndexerWrite: Send + Sync {
     /// held, as [`Self::keep_pin`] does.
     fn keep_position(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         row: &PositionRow,
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;

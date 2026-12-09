@@ -82,10 +82,10 @@ struct TipFailsAfterStore {
 impl Indexer for TipFailsAfterStore {
     fn get_tip(
         &self,
-        principal_id: &cyphr::PrincipalGenesis,
+        pg: &cyphr::PrincipalGenesis,
     ) -> impl Future<Output = Result<Option<TipState>, IndexerError>> + Send {
         let fail = self.stored.load(Ordering::SeqCst);
-        let inner = self.inner.get_tip(principal_id);
+        let inner = self.inner.get_tip(pg);
         async move {
             if fail {
                 return Err(IndexerError::Backend("injected get_tip fault".into()));
@@ -96,18 +96,18 @@ impl Indexer for TipFailsAfterStore {
 
     fn is_pg_established(
         &self,
-        principal_id: &cyphr::PrincipalGenesis,
+        pg: &cyphr::PrincipalGenesis,
     ) -> impl Future<Output = Result<bool, IndexerError>> + Send {
-        self.inner.is_pg_established(principal_id)
+        self.inner.is_pg_established(pg)
     }
 
     fn get_commit_chain(
         &self,
-        principal_id: &cyphr::PrincipalGenesis,
+        pg: &cyphr::PrincipalGenesis,
         from: Option<u64>,
         to: Option<u64>,
     ) -> impl Future<Output = Result<Vec<CommitRef>, IndexerError>> + Send {
-        self.inner.get_commit_chain(principal_id, from, to)
+        self.inner.get_commit_chain(pg, from, to)
     }
 
     fn resolve_digest(
@@ -242,13 +242,12 @@ impl IndexerWrite for TipFailsAfterStore {
 
     fn replace_chain_from(
         &self,
-        principal_id: &cyphr::PrincipalGenesis,
+        pg: &cyphr::PrincipalGenesis,
         sequence: u64,
         commits: &[IndexableCommit],
         token: &DeriveToken,
     ) -> impl Future<Output = Result<(), IndexerError>> + Send {
-        self.inner
-            .replace_chain_from(principal_id, sequence, commits, token)
+        self.inner.replace_chain_from(pg, sequence, commits, token)
     }
 
     fn clear(&self, token: &DeriveToken) -> impl Future<Output = Result<(), IndexerError>> + Send {

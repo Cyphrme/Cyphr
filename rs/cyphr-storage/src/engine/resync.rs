@@ -32,7 +32,7 @@ pub(super) type Asserted = HashMap<PrincipalGenesis, Vec<cyphr::fork::Asserted>>
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResyncReceipt {
     /// The principal's storage key.
-    pub principal_id: cyphr::PrincipalGenesis,
+    pub pg: cyphr::PrincipalGenesis,
     /// The asserted tip's PR.
     pub id: TaggedDigest,
     /// `false` when this signer's PoP for this tip was already held:
@@ -50,7 +50,7 @@ type Carried = Vec<(IndexableCommit, Vec<EmbeddedPin>)>;
 /// lock, shared by the steps that follow.
 #[derive(Clone, Copy)]
 struct ResyncCall<'a> {
-    principal_id: &'a PrincipalGenesis,
+    pg: &'a PrincipalGenesis,
     genesis: &'a crate::Genesis,
     stored: &'a StoredChain,
     rivals: &'a [Retained],
@@ -99,25 +99,26 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// proof.
     pub async fn submit_resync(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         resync: &ParsedResync,
         line: &[CommitBundle],
     ) -> Result<ResyncReceipt, EngineError> {
         self.writable()?;
         self.ensure_healed().await?;
-        let principal_id = self.stored_id(principal_id).await?.ok_or_else(|| {
-            EngineError::NotFound(format!("no principal {principal_id} is stored"))
-        })?;
-        let principal_id = &principal_id;
+        let pg = self
+            .stored_id(pg)
+            .await?
+            .ok_or_else(|| EngineError::NotFound(format!("no principal {pg} is stored")))?;
+        let pg = &pg;
         // A proof naming any hash family's spelling of a held PR asserts
         // that tip, as the first spelling does.
-        let named = self.held_spelling(principal_id, resync.id()).await?;
+        let named = self.held_spelling(pg, resync.id()).await?;
         let resync = &match named {
             Some(held) => resync.clone().naming(held),
             None => resync.clone(),
         };
         let receipt = |stored, promoted| ResyncReceipt {
-            principal_id: principal_id.clone(),
+            pg: pg.clone(),
             id: resync.id().clone(),
             stored,
             promoted,
@@ -126,30 +127,24 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // Cheapest refusals first, before the line is read and before the
         // principal's write lock is taken, so a refusal costs what the
         // sender's PoP costs and not what its line does.
-        self.refuse_resync_early(principal_id, resync).await?;
-        if self
-            .is_asserted(principal_id, resync.id(), resync.tmb())
-            .await?
-        {
+        self.refuse_resync_early(pg, resync).await?;
+        if self.is_asserted(pg, resync.id(), resync.tmb()).await? {
             return Ok(receipt(false, false));
         }
 
-        let genesis = self.genesis_of_stored(principal_id).await?;
-        let lock = self.principal_lock(principal_id);
-        let write = Self::lock_writes(&lock, principal_id).await;
+        let genesis = self.genesis_of_stored(pg).await?;
+        let lock = self.principal_lock(pg);
+        let write = Self::lock_writes(&lock, pg).await;
         // Held across the line work below: this signer's PoP for this tip
         // that landed while this one waited for the lock leaves nothing to
         // do.
-        if self
-            .is_asserted(principal_id, resync.id(), resync.tmb())
-            .await?
-        {
+        if self.is_asserted(pg, resync.id(), resync.tmb()).await? {
             return Ok(receipt(false, false));
         }
-        let stored = self.stored_entries(principal_id, None).await?;
-        let rivals = self.retained(principal_id).await?;
+        let stored = self.stored_entries(pg, None).await?;
+        let rivals = self.retained(pg).await?;
         let call = ResyncCall {
-            principal_id,
+            pg,
             genesis: &genesis,
             stored: &stored,
             rivals: &rivals,
@@ -159,26 +154,23 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
         // The chain's state, read once under the lock: the signer and the
         // verdict both judge against it, and it is kept back below.
-        let tip =
-            self.indexer.get_tip(principal_id).await?.ok_or_else(|| {
-                EngineError::NotFound(format!("principal {principal_id} has no tip"))
-            })?;
-        let chain = self
-            .verified(principal_id, Some(&genesis), &tip, &write)
-            .await?;
+        let tip = self
+            .indexer
+            .get_tip(pg)
+            .await?
+            .ok_or_else(|| EngineError::NotFound(format!("principal {pg} has no tip")))?;
+        let chain = self.verified(pg, Some(&genesis), &tip, &write).await?;
         let state = chain.principal.state();
 
         let (key, carried) = self.resync_signer(&call, state).await?;
         let verdict = self
-            .resync_verdict(principal_id, resync, &key, &carried, &tip)
+            .resync_verdict(pg, resync, &key, &carried, &tip)
             .await?;
 
         let built: Vec<IndexableCommit> = carried.iter().map(|(c, _)| c.clone()).collect();
         // I1 order: the carried commits, then the record, then the chain.
-        self.keep_carried(principal_id, carried, line, verdict.force)
-            .await?;
-        self.keep_resync_record(principal_id, &verdict.proof)
-            .await?;
+        self.keep_carried(pg, carried, line, verdict.force).await?;
+        self.keep_resync_record(pg, &verdict.proof).await?;
         if !verdict.promote {
             // The chain is unchanged: its state stands for the next use.
             self.keep(
@@ -200,20 +192,20 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// held commit.
     async fn held_spelling(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         id: &TaggedDigest,
     ) -> Result<Option<TaggedDigest>, EngineError> {
         for holder in self.indexer.resolve_digest_holders(id).await? {
-            if holder.principal_id.as_ref() != Some(principal_id) || !holder.principal_root {
+            if holder.pg.as_ref() != Some(pg) || !holder.principal_root {
                 continue;
             }
             let Some(at) = holder.sequence else { continue };
-            let at_seq = self.chain(principal_id, Some(at), Some(at)).await?;
+            let at_seq = self.chain(pg, Some(at), Some(at)).await?;
             if let Some(first) = at_seq.first() {
                 return Ok(Some(first.pr.clone()));
             }
         }
-        for rival in self.retained(principal_id).await? {
+        for rival in self.retained(pg).await? {
             if rival.prs.contains(id) {
                 return Ok(Some(rival.pr.clone()));
             }
@@ -227,16 +219,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// dead at receipt.
     async fn refuse_resync_early(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         resync: &ParsedResync,
     ) -> Result<(), EngineError> {
-        let ever_held = match self.at_tip(principal_id).await? {
+        let ever_held = match self.at_tip(pg).await? {
             Some(at_tip) => at_tip.ever_held_keys().contains(resync.tmb()),
             None => false,
         };
         if !ever_held {
             let retained_key = self
-                .retained(principal_id)
+                .retained(pg)
                 .await?
                 .iter()
                 .flat_map(|r| r.keys.iter())
@@ -265,7 +257,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         state: &cyphr::PrincipalState,
     ) -> Result<(cyphr::Key, Carried), EngineError> {
         let ResyncCall {
-            principal_id,
+            pg,
             genesis,
             stored,
             rivals,
@@ -284,7 +276,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             Ok((key, Vec::new()))
         } else if let Some(rival) = rivals.iter().find(|r| r.pr == *tip_id) {
             let principal = self
-                .replay_line(principal_id, genesis, stored, rivals, rival)
+                .replay_line(pg, genesis, stored, rivals, rival)
                 .await?
                 .ok_or_else(|| {
                     EngineError::MalformedBlob(format!(
@@ -300,7 +292,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         } else {
             let attached = self
                 .attach_line(
-                    principal_id,
+                    pg,
                     genesis,
                     stored,
                     rivals,
@@ -314,7 +306,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         "the line does not extend a held commit up to {tip_id}"
                     ))
                 })?;
-            self.refuse_dead_arrivals(principal_id, line, attached.commits.len())
+            self.refuse_dead_arrivals(pg, line, attached.commits.len())
                 .await?;
             let key = Self::active_key(&attached.principal, resync.tmb())?;
             Ok((key, attached.commits))
@@ -326,16 +318,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// commit already held is not judged again (SPEC 14.12).
     async fn refuse_dead_arrivals(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         line: &[CommitBundle],
         count: usize,
     ) -> Result<(), EngineError> {
         for bundle in line.iter().take(count) {
             let hashes = blob_hashes_of(bundle);
-            let held = self
-                .is_retained(principal_id, &hashes, &Shape::of(bundle))
-                .await?
-                || self.is_already_stored(principal_id, bundle).await?;
+            let held = self.is_retained(pg, &hashes, &Shape::of(bundle)).await?
+                || self.is_already_stored(pg, bundle).await?;
             if !held {
                 self.refuse_dead(bundle).await?;
             }
@@ -348,15 +338,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// past the caps (it changes the standing or the fork point).
     async fn resync_verdict(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         pop: &ParsedResync,
         key: &cyphr::Key,
         carried: &Carried,
         tip: &TipState,
     ) -> Result<ResyncVerdict, EngineError> {
         let lowest = carried.iter().map(|(c, _)| c.sequence).min();
-        let mut asserted = self.asserted(principal_id).await?;
-        let held = self.held_with(principal_id, lowest).await?;
+        let mut asserted = self.asserted(pg).await?;
+        let held = self.held_with(pg, lowest).await?;
         let before = assessment(&held, &asserted);
         let tip_id = tip.commit_id.to_string();
         let chain_tip = Some(tip_id.as_str());
@@ -397,7 +387,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// caps. A refusal is answered through the principal's state.
     async fn keep_carried(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         carried: Carried,
         line: &[CommitBundle],
         force: bool,
@@ -407,7 +397,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 .keep_branch_with(bundle, commit, embedded.as_slice(), force)
                 .await
             {
-                return Err(self.answer_in_error(principal_id, refusal).await);
+                return Err(self.answer_in_error(pg, refusal).await);
             }
         }
         Ok(())
@@ -417,16 +407,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// tip it asserts.
     async fn keep_resync_record(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         proof: &VerifiedResync,
     ) -> Result<(), EngineError> {
-        let bytes = encode_resync_record(principal_id, proof)?;
+        let bytes = encode_resync_record(pg, proof)?;
         self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
         let record = self.put_counted(&bytes).await?;
         self.persist_record().await?;
         self.indexer
             .keep_resync(
-                principal_id,
+                pg,
                 &ResyncRow {
                     pr: proof.id().clone(),
                     signer: proof.tmb().clone(),
@@ -447,23 +437,23 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         built: Vec<IndexableCommit>,
     ) -> Result<(), EngineError> {
         let ResyncCall {
-            principal_id,
+            pg,
             genesis,
             stored,
             ..
         } = *call;
         let head = head.ok_or_else(|| {
             EngineError::Indexer(crate::index::IndexerError::Consistency(format!(
-                "the resync of {principal_id} promotes with no head"
+                "the resync of {pg} promotes with no head"
             )))
         })?;
-        let rivals = self.retained(principal_id).await?;
+        let rivals = self.retained(pg).await?;
         let rival = rivals
             .iter()
             .find(|r| r.tip.tip.to_string() == head)
             .ok_or_else(|| {
                 EngineError::Indexer(crate::index::IndexerError::Consistency(format!(
-                    "the head {head} of {principal_id} is neither the chain's tip nor retained"
+                    "the head {head} of {pg} is neither the chain's tip nor retained"
                 )))
             })?;
         // A line this call carried whole was applied once already, to verify
@@ -480,7 +470,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             (retained_line, built)
         } else {
             let replayed = self
-                .replay_line(principal_id, genesis, stored, &rivals, rival)
+                .replay_line(pg, genesis, stored, &rivals, rival)
                 .await?
                 .ok_or_else(|| {
                     EngineError::MalformedBlob(format!(
@@ -489,7 +479,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 })?;
             (replayed.line, replayed.line_commits)
         };
-        self.promote_branch(principal_id, genesis, &line, &mut line_commits, None)
+        self.promote_branch(pg, genesis, &line, &mut line_commits, None)
             .await?;
         Ok(())
     }
@@ -498,11 +488,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// Root and the thumbprint that signed it.
     pub(super) async fn asserted(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<Vec<cyphr::fork::Asserted>, EngineError> {
         Ok(self
             .indexer
-            .resyncs(principal_id)
+            .resyncs(pg)
             .await?
             .into_iter()
             .map(|row| cyphr::fork::Asserted {
@@ -516,12 +506,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// held: a proof is identified by the pair, not the root.
     pub(super) async fn is_asserted(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         pr: &TaggedDigest,
         signer: &coz::Thumbprint,
     ) -> Result<bool, EngineError> {
         Ok(self
-            .asserted(principal_id)
+            .asserted(pg)
             .await?
             .iter()
             .any(|held| held.pr == *pr && held.signer == *signer))
@@ -530,13 +520,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// The resync PoPs held for `principal_id`, one per asserted tip and signer, as
     /// the `{pay, sig}` coz each arrived in: what a peer fetches to reach
     /// the same verdict ([`Self::submit_resync`]).
-    pub async fn resyncs(
-        &self,
-        principal_id: &PrincipalGenesis,
-    ) -> Result<Vec<VerifiedResync>, EngineError> {
-        let principal_id = self.canonical_principal_id(principal_id).await?;
+    pub async fn resyncs(&self, pg: &PrincipalGenesis) -> Result<Vec<VerifiedResync>, EngineError> {
+        let pg = self.canonical_pg(pg).await?;
         let mut proofs = Vec::new();
-        for row in self.indexer.resyncs(&principal_id).await? {
+        for row in self.indexer.resyncs(&pg).await? {
             let data = self.blob_store.get(&row.record).await?.ok_or_else(|| {
                 EngineError::MalformedBlob(format!(
                     "resync record {} is not in the blob store",
@@ -562,7 +549,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 /// The resync record blob of a verified proof: its canonical evidence and
 /// the key it verified under, so a rebuild checks it without replaying.
 pub(super) fn encode_resync_record(
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     proof: &VerifiedResync,
 ) -> Result<Vec<u8>, EngineError> {
     let evidence = serde_json::from_slice(&proof.evidence())
@@ -570,7 +557,7 @@ pub(super) fn encode_resync_record(
     encode_as(
         RecordKind::Resync,
         &ResyncRecord {
-            principal_id: principal_id.clone(),
+            pg: pg.clone(),
             tip: proof.id().clone(),
             evidence,
             key: KeyEntry::of(proof.key()),

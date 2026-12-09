@@ -9,7 +9,7 @@ use cyphr::replay::CommitBundle;
 use cyphr::state::{StateDigest, TaggedDigest};
 
 use super::error::EngineError;
-use super::genesis_principal_id;
+use super::genesis_pg;
 use super::read::replay_first;
 use crate::blob::Blake3Hash;
 use crate::index::IndexableCoz;
@@ -54,7 +54,7 @@ pub(super) fn no_disclosed_genesis() -> EngineError {
 
 /// The storage key a principal's first bundle derives, a
 /// function of the record alone (I1). A genesis commit (SPEC 5.1) keys it
-/// by its PG, in the spelling of [`genesis_principal_id`] (the first active
+/// by its PG, in the spelling of [`genesis_pg`] (the first active
 /// algorithm); the PG is the state at `principal/create`, so a nonce in the
 /// genesis commit already makes it unique (5.1: "a nonce embedding for a
 /// unique PG"). A bundle of data actions alone forms no commit: a Level 1/2
@@ -77,7 +77,7 @@ pub(super) async fn record_ids(
     let principal = replay_first(genesis, bundle).await?;
     let Some(pg) = principal.pg() else {
         let id = (principal.commits().next().is_none())
-            .then(|| genesis_principal_id(genesis).ok())
+            .then(|| genesis_pg(genesis).ok())
             .flatten()?;
         return Some((id.clone(), id));
     };
@@ -112,7 +112,7 @@ pub(super) fn native_czd(coz: &cyphr::replay::StoredCoz) -> Result<TaggedDigest,
 /// by the same holder rule as a commit's cozies (`blobs` are the actions'
 /// blob hashes, in bundle order).
 pub(super) fn action_index_entries(
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     blobs: &[Blake3Hash],
     bundle: &cyphr::replay::ActionBundle,
 ) -> Result<Vec<(String, crate::index::EntityRef)>, EngineError> {
@@ -132,7 +132,7 @@ pub(super) fn action_index_entries(
             })
         })
         .collect::<Result<_, EngineError>>()?;
-    Ok(crate::index::action_entries(principal_id, &cozies))
+    Ok(crate::index::action_entries(pg, &cozies))
 }
 
 /// The wire bytes of a commit's cozies, in bundle order: the blobs the

@@ -98,46 +98,46 @@ impl Default for MemoryIndexer {
 impl Indexer for MemoryIndexer {
     fn get_tip(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Option<TipState>, IndexerError>> + Send {
-        let principal_id = principal_id.clone();
+        let pg = pg.clone();
         async move {
             let state = self
                 .state
                 .read()
                 .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-            Ok(state.tips.get(state.canonical(&principal_id)).cloned())
+            Ok(state.tips.get(state.canonical(&pg)).cloned())
         }
     }
 
     fn is_pg_established(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<bool, IndexerError>> + Send {
-        let principal_id = principal_id.clone();
+        let pg = pg.clone();
         async move {
             let state = self
                 .state
                 .read()
                 .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-            Ok(state.established.contains(&principal_id))
+            Ok(state.established.contains(&pg))
         }
     }
 
     fn get_commit_chain(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         from: Option<u64>,
         to: Option<u64>,
     ) -> impl std::future::Future<Output = Result<Vec<CommitRef>, IndexerError>> + Send {
-        let principal_id = principal_id.clone();
+        let pg = pg.clone();
         async move {
             let state = self
                 .state
                 .read()
                 .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
 
-            let Some(commits) = state.commits.get(state.canonical(&principal_id)) else {
+            let Some(commits) = state.commits.get(state.canonical(&pg)) else {
                 return Ok(Vec::new());
             };
 
@@ -255,18 +255,15 @@ impl Indexer for MemoryIndexer {
 
     fn branches(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<BranchRow>, IndexerError>> + Send {
-        let principal_id = principal_id.clone();
+        let pg = pg.clone();
         async move {
             let state = self
                 .state
                 .read()
                 .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-            let mut rows = state
-                .branches
-                .get(&principal_id)
-                .map_or_else(Vec::new, Clone::clone);
+            let mut rows = state.branches.get(&pg).map_or_else(Vec::new, Clone::clone);
             rows.sort_by_key(|r| (r.sequence, r.id.to_string()));
             Ok(rows)
         }
@@ -274,15 +271,15 @@ impl Indexer for MemoryIndexer {
 
     fn branch_count(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<usize, IndexerError>> + Send {
-        let principal_id = principal_id.clone();
+        let pg = pg.clone();
         async move {
             let state = self
                 .state
                 .read()
                 .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-            Ok(state.branches.get(&principal_id).map_or(0, Vec::len))
+            Ok(state.branches.get(&pg).map_or(0, Vec::len))
         }
     }
 
@@ -310,50 +307,41 @@ impl Indexer for MemoryIndexer {
 
     fn resyncs(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<ResyncRow>, IndexerError>> + Send {
-        let principal_id = principal_id.clone();
+        let pg = pg.clone();
         async move {
             let state = self
                 .state
                 .read()
                 .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-            let mut rows = state
-                .resyncs
-                .get(&principal_id)
-                .map_or_else(Vec::new, Clone::clone);
+            let mut rows = state.resyncs.get(&pg).map_or_else(Vec::new, Clone::clone);
             rows.sort_by_key(|r| r.pr.to_string());
             Ok(rows)
         }
     }
 
-    async fn actions(
-        &self,
-        principal_id: &PrincipalGenesis,
-    ) -> Result<Vec<Blake3Hash>, IndexerError> {
+    async fn actions(&self, pg: &PrincipalGenesis) -> Result<Vec<Blake3Hash>, IndexerError> {
         let state = self
             .state
             .read()
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
         let mut held: Vec<Blake3Hash> = state
             .actions
-            .get(principal_id)
+            .get(pg)
             .map_or_else(Vec::new, |held| held.iter().copied().collect());
         held.sort_by_key(|h| *h.as_bytes());
         Ok(held)
     }
 
-    async fn fork_records(
-        &self,
-        principal_id: &PrincipalGenesis,
-    ) -> Result<Vec<Blake3Hash>, IndexerError> {
+    async fn fork_records(&self, pg: &PrincipalGenesis) -> Result<Vec<Blake3Hash>, IndexerError> {
         let state = self
             .state
             .read()
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
         let mut held: Vec<Blake3Hash> = state
             .forks
-            .get(principal_id)
+            .get(pg)
             .map_or_else(Vec::new, |held| held.iter().copied().collect());
         held.sort_by_key(|h| *h.as_bytes());
         Ok(held)
@@ -369,13 +357,13 @@ impl Indexer for MemoryIndexer {
 
     async fn position_of(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
     ) -> Result<Option<PositionRow>, IndexerError> {
         let state = self
             .state
             .read()
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-        Ok(state.positions.get(principal_id).cloned())
+        Ok(state.positions.get(pg).cloned())
     }
 }
 
@@ -385,7 +373,7 @@ impl Indexer for MemoryIndexer {
 fn is_indexed(state: &MemoryState, commit: &IndexableCommit) -> Result<bool, IndexerError> {
     let Some(held) = state
         .commits
-        .get(&commit.principal_id)
+        .get(&commit.pg)
         .and_then(|chain| chain.iter().find(|c| c.sequence == commit.sequence))
     else {
         return Ok(false);
@@ -395,7 +383,7 @@ fn is_indexed(state: &MemoryState, commit: &IndexableCommit) -> Result<bool, Ind
     }
     Err(IndexerError::Consistency(format!(
         "principal {} already has commit {} at sequence {}; refusing a rival commit there",
-        commit.principal_id, held.commit_id, commit.sequence
+        commit.pg, held.commit_id, commit.sequence
     )))
 }
 
@@ -403,15 +391,15 @@ fn is_indexed(state: &MemoryState, commit: &IndexableCommit) -> Result<bool, Ind
 /// such a write names no new truth, it rewrites an old one. The only
 /// exclusive claim; digests name sets of holders.
 fn claims_conflict(state: &MemoryState, commit: &IndexableCommit) -> Result<(), IndexerError> {
-    for pr in commit.pg.iter().filter(|pr| **pr != commit.principal_id) {
+    for pr in commit.pg_variants.iter().filter(|pr| **pr != commit.pg) {
         let owner = state
             .aliases
             .get(pr)
             .or_else(|| state.principals.get_key_value(pr).map(|(k, _)| k));
-        if owner.is_some_and(|o| *o != commit.principal_id) {
+        if owner.is_some_and(|o| *o != commit.pg) {
             return Err(IndexerError::Conflict(format!(
                 "PG alias {pr} already names another principal; refusing to re-point it to {}",
-                commit.principal_id
+                commit.pg
             )));
         }
     }
@@ -446,26 +434,23 @@ fn index_one(state: &mut MemoryState, commit: &IndexableCommit) -> Result<(), In
     // Append to commit chain.
     state
         .commits
-        .entry(commit.principal_id.clone())
+        .entry(commit.pg.clone())
         .or_default()
         .push(commit_ref);
 
     // Update or create principal summary.
-    let commit_count = state
-        .commits
-        .get(&commit.principal_id)
-        .map_or(0, |c| c.len() as u64);
+    let commit_count = state.commits.get(&commit.pg).map_or(0, |c| c.len() as u64);
 
     state
         .principals
-        .entry(commit.principal_id.clone())
+        .entry(commit.pg.clone())
         .and_modify(|ps| {
             ps.pr = primary_pr.clone();
             ps.commit_count = commit_count;
             ps.last_updated = commit.timestamp;
         })
         .or_insert_with(|| PrincipalSummary {
-            principal_id: commit.principal_id.clone(),
+            pg: commit.pg.clone(),
             pr: primary_pr.clone(),
             commit_count,
             created: commit.timestamp,
@@ -474,23 +459,21 @@ fn index_one(state: &mut MemoryState, commit: &IndexableCommit) -> Result<(), In
 
     // Alias each PG variant to the principal. The conflict check
     // above guarantees none names anyone else.
-    for pr in &commit.pg {
-        if *pr != commit.principal_id {
-            state
-                .aliases
-                .insert(pr.clone(), commit.principal_id.clone());
+    for pr in &commit.pg_variants {
+        if *pr != commit.pg {
+            state.aliases.insert(pr.clone(), commit.pg.clone());
         }
     }
 
-    if !commit.pg.is_empty() {
-        state.established.insert(commit.principal_id.clone());
+    if !commit.pg_variants.is_empty() {
+        state.established.insert(commit.pg.clone());
     }
 
     // Update tip.
     state.tips.insert(
-        commit.principal_id.clone(),
+        commit.pg.clone(),
         TipState {
-            principal_id: commit.principal_id.clone(),
+            pg: commit.pg.clone(),
             pr: primary_pr,
             sr: primary_sr,
             ar: primary_ar,
@@ -516,17 +499,17 @@ fn index_one(state: &mut MemoryState, commit: &IndexableCommit) -> Result<(), In
             .key_holders
             .entry(key.thumbprint.to_b64())
             .or_default()
-            .insert(commit.principal_id.clone());
+            .insert(commit.pg.clone());
     }
 
     state.written.insert(
-        (commit.principal_id.clone(), commit.sequence),
+        (commit.pg.clone(), commit.sequence),
         Written {
             entries,
             pg: commit
-                .pg
+                .pg_variants
                 .iter()
-                .filter(|pr| **pr != commit.principal_id)
+                .filter(|pr| **pr != commit.pg)
                 .cloned()
                 .collect(),
         },
@@ -576,7 +559,7 @@ impl IndexerWrite for MemoryIndexer {
 
     async fn replace_chain_from(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         sequence: u64,
         commits: &[IndexableCommit],
         _token: &DeriveToken,
@@ -585,11 +568,8 @@ impl IndexerWrite for MemoryIndexer {
             .state
             .write()
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-        let held = state
-            .commits
-            .get(principal_id)
-            .map_or(0, |c| c.len() as u64);
-        check_replacement(principal_id, sequence, held, commits)?;
+        let held = state.commits.get(pg).map_or(0, |c| c.len() as u64);
+        check_replacement(pg, sequence, held, commits)?;
         for commit in commits {
             claims_conflict(&state, commit)?;
         }
@@ -597,13 +577,13 @@ impl IndexerWrite for MemoryIndexer {
         let state = &mut *state;
         let mut touched = std::collections::HashSet::new();
         for at in sequence..held {
-            let Some(written) = state.written.remove(&(principal_id.clone(), at)) else {
+            let Some(written) = state.written.remove(&(pg.clone(), at)) else {
                 continue;
             };
             for (digest, holder) in written.entries {
                 if let Some(holders) = state.digest_index.get_mut(&digest) {
                     holders.retain(|h| {
-                        h.principal_id != holder.principal_id
+                        h.pg != holder.pg
                             || h.entity_type != holder.entity_type
                             || h.sequence < Some(sequence)
                     });
@@ -614,7 +594,7 @@ impl IndexerWrite for MemoryIndexer {
                 state.aliases.remove(pr);
             }
             if !written.pg.is_empty() {
-                state.established.remove(principal_id);
+                state.established.remove(pg);
             }
         }
         // A kept commit may hold a withdrawn digest too (a repeated root):
@@ -622,7 +602,7 @@ impl IndexerWrite for MemoryIndexer {
         for at in 0..sequence {
             for (digest, holder) in state
                 .written
-                .get(&(principal_id.clone(), at))
+                .get(&(pg.clone(), at))
                 .map_or(&[][..], |w| w.entries.as_slice())
             {
                 if touched.contains(&(digest.clone(), holder.entity_type as u8)) {
@@ -634,11 +614,11 @@ impl IndexerWrite for MemoryIndexer {
             }
         }
         state.digest_index.retain(|_, holders| !holders.is_empty());
-        if let Some(chain) = state.commits.get_mut(principal_id) {
+        if let Some(chain) = state.commits.get_mut(pg) {
             chain.truncate(sequence as usize);
         }
         if sequence == 0 {
-            state.principals.remove(principal_id);
+            state.principals.remove(pg);
         }
         for commit in commits {
             index_one(state, commit)?;
@@ -692,7 +672,7 @@ impl IndexerWrite for MemoryIndexer {
 
     async fn keep_branch(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         row: &BranchRow,
         _token: &DeriveToken,
     ) -> Result<(), IndexerError> {
@@ -700,7 +680,7 @@ impl IndexerWrite for MemoryIndexer {
             .state
             .write()
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-        let rows = state.branches.entry(principal_id.clone()).or_default();
+        let rows = state.branches.entry(pg.clone()).or_default();
         rows.retain(|r| r.id != row.id);
         rows.push(row.clone());
         Ok(())
@@ -708,7 +688,7 @@ impl IndexerWrite for MemoryIndexer {
 
     async fn drop_branch(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         commit_id: &TaggedDigest,
         _token: &DeriveToken,
     ) -> Result<(), IndexerError> {
@@ -716,7 +696,7 @@ impl IndexerWrite for MemoryIndexer {
             .state
             .write()
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-        if let Some(rows) = state.branches.get_mut(principal_id) {
+        if let Some(rows) = state.branches.get_mut(pg) {
             rows.retain(|r| r.id != *commit_id);
         }
         Ok(())
@@ -743,7 +723,7 @@ impl IndexerWrite for MemoryIndexer {
 
     async fn keep_resync(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         row: &ResyncRow,
         _token: &DeriveToken,
     ) -> Result<(), IndexerError> {
@@ -751,7 +731,7 @@ impl IndexerWrite for MemoryIndexer {
             .state
             .write()
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-        let rows = state.resyncs.entry(principal_id.clone()).or_default();
+        let rows = state.resyncs.entry(pg.clone()).or_default();
         rows.retain(|r| r.pr != row.pr || r.signer != row.signer);
         rows.push(row.clone());
         Ok(())
@@ -759,7 +739,7 @@ impl IndexerWrite for MemoryIndexer {
 
     async fn keep_action(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         manifest: &Blake3Hash,
         entries: &[(String, EntityRef)],
         _token: &DeriveToken,
@@ -776,7 +756,7 @@ impl IndexerWrite for MemoryIndexer {
         }
         state
             .actions
-            .entry(principal_id.clone())
+            .entry(pg.clone())
             .or_default()
             .insert(*manifest);
         Ok(())
@@ -784,7 +764,7 @@ impl IndexerWrite for MemoryIndexer {
 
     async fn drop_action(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         manifest: &Blake3Hash,
         entries: &[(String, EntityRef)],
         _token: &DeriveToken,
@@ -795,15 +775,13 @@ impl IndexerWrite for MemoryIndexer {
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
         for (digest, holder) in entries {
             if let Some(holders) = state.digest_index.get_mut(digest) {
-                holders.retain(|h| {
-                    h.principal_id != holder.principal_id || h.entity_type != holder.entity_type
-                });
+                holders.retain(|h| h.pg != holder.pg || h.entity_type != holder.entity_type);
                 if holders.is_empty() {
                     state.digest_index.remove(digest);
                 }
             }
         }
-        if let Some(held) = state.actions.get_mut(principal_id) {
+        if let Some(held) = state.actions.get_mut(pg) {
             held.remove(manifest);
         }
         Ok(())
@@ -811,7 +789,7 @@ impl IndexerWrite for MemoryIndexer {
 
     async fn keep_fork_record(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         record: &Blake3Hash,
         _token: &DeriveToken,
     ) -> Result<(), IndexerError> {
@@ -819,11 +797,7 @@ impl IndexerWrite for MemoryIndexer {
             .state
             .write()
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-        state
-            .forks
-            .entry(principal_id.clone())
-            .or_default()
-            .insert(*record);
+        state.forks.entry(pg.clone()).or_default().insert(*record);
         Ok(())
     }
 
@@ -843,7 +817,7 @@ impl IndexerWrite for MemoryIndexer {
 
     async fn keep_position(
         &self,
-        principal_id: &PrincipalGenesis,
+        pg: &PrincipalGenesis,
         row: &PositionRow,
         _token: &DeriveToken,
     ) -> Result<(), IndexerError> {
@@ -851,7 +825,7 @@ impl IndexerWrite for MemoryIndexer {
             .state
             .write()
             .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
-        state.positions.insert(principal_id.clone(), row.clone());
+        state.positions.insert(pg.clone(), row.clone());
         Ok(())
     }
 }

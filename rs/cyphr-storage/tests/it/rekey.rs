@@ -5,7 +5,7 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
-use cyphr_storage::engine::genesis_principal_id;
+use cyphr_storage::engine::genesis_pg;
 use test_fixtures::PushWire as _;
 use test_fixtures::bundle::genesis_bundle;
 
@@ -89,7 +89,7 @@ async fn resolve_all(
 ) -> Vec<(PrincipalGenesis, Option<u64>)> {
     let mut out = Vec::new();
     for pg in pgs {
-        let id = engine.canonical_principal_id(pg).await.expect("resolve");
+        let id = engine.canonical_pg(pg).await.expect("resolve");
         let count = engine
             .get_tip(pg)
             .await
@@ -101,7 +101,7 @@ async fn resolve_all(
 }
 
 async fn resolve_one(engine: &Engine, id: &PrincipalGenesis) -> PrincipalGenesis {
-    engine.canonical_principal_id(id).await.expect("resolve")
+    engine.canonical_pg(id).await.expect("resolve")
 }
 
 /// Claim (I1 and SPEC be0663f 5.1 l764): two principals on one key that
@@ -118,7 +118,7 @@ async fn resolve_one(engine: &Engine, id: &PrincipalGenesis) -> PrincipalGenesis
 async fn rekey_nonce_siblings_stay_distinct_through_a_reindex() {
     let pool = test_fixtures::Pool::load_default();
     let g = Kp::of(&pool, "golden");
-    let tmb_id = genesis_principal_id(&cyphr_storage::Genesis::Implicit(g.key())).expect("id");
+    let tmb_id = genesis_pg(&cyphr_storage::Genesis::Implicit(g.key())).expect("id");
     let engine = engine();
     let built = [
         nonce_principal(&g, 0x11, 1).await,
@@ -159,7 +159,7 @@ async fn rekey_nonce_siblings_stay_distinct_through_a_reindex() {
 async fn rekey_no_nonce_principal_is_keyed_by_its_genesis_pr() {
     let pool = test_fixtures::Pool::load_default();
     let g = Kp::of(&pool, "golden");
-    let tmb = genesis_principal_id(&cyphr_storage::Genesis::Implicit(g.key())).expect("id");
+    let tmb = genesis_pg(&cyphr_storage::Genesis::Implicit(g.key())).expect("id");
     let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     let blobs = genesis_bundle(&mut p, &g, &[], NOW)
         .await
@@ -171,7 +171,7 @@ async fn rekey_no_nonce_principal_is_keyed_by_its_genesis_pr() {
         .push_wire(&tmb, None, &blobs)
         .await
         .expect("under tmb")
-        .principal_id()
+        .pg()
         .clone();
     assert_eq!(reported, tmb, "report is the key");
     assert_eq!(resolve_one(&e, &tmb).await, tmb);
@@ -193,7 +193,7 @@ async fn rekey_no_nonce_principal_is_keyed_by_its_genesis_pr() {
 async fn rekey_nonce_principal_is_keyed_and_reported_by_its_pg() {
     let pool = test_fixtures::Pool::load_default();
     let g = Kp::of(&pool, "golden");
-    let tmb = genesis_principal_id(&cyphr_storage::Genesis::Implicit(g.key())).expect("id");
+    let tmb = genesis_pg(&cyphr_storage::Genesis::Implicit(g.key())).expect("id");
     let (p, post_genesis, pg) = nonce_principal(&g, 0x66, 2).await;
     assert_ne!(
         post_genesis, pg,
@@ -204,12 +204,12 @@ async fn rekey_nonce_principal_is_keyed_and_reported_by_its_pg() {
     let mut reported = Vec::new();
     for i in 0..3 {
         let r = engine.push_wire(&pg, None, &commit_wire(&p, i)).await;
-        reported.push(r.expect("commit").principal_id().clone());
+        reported.push(r.expect("commit").pg().clone());
     }
     assert_eq!(reported, vec![pg.clone(); 3], "report is the PG");
-    assert_eq!(engine.canonical_principal_id(&pg).await.expect("id"), pg);
+    assert_eq!(engine.canonical_pg(&pg).await.expect("id"), pg);
     let tip = engine.get_tip(&pg).await.expect("tip").expect("stored");
-    assert_eq!((tip.principal_id, tip.commit_count), (pg.clone(), 3));
+    assert_eq!((tip.pg, tip.commit_count), (pg.clone(), 3));
     for other in [&post_genesis, &tmb] {
         assert!(
             engine.get_tip(other).await.expect("tip").is_none(),
@@ -225,7 +225,7 @@ async fn rekey_nonce_principal_is_keyed_and_reported_by_its_pg() {
 async fn rekey_nonce_principal_claimed_by_bare_tmb_is_refused() {
     let pool = test_fixtures::Pool::load_default();
     let g = Kp::of(&pool, "golden");
-    let tmb = genesis_principal_id(&cyphr_storage::Genesis::Implicit(g.key())).expect("id");
+    let tmb = genesis_pg(&cyphr_storage::Genesis::Implicit(g.key())).expect("id");
     let (p, ..) = nonce_principal(&g, 0x55, 0).await;
     let engine = engine();
     let got = engine.push_wire(&tmb, None, &commit_wire(&p, 0)).await;

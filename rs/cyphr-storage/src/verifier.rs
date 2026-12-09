@@ -313,7 +313,7 @@ fn answers_of(answers: &PulledAnswers) -> impl Iterator<Item = &EngineError> {
 /// opener is unreadable. Nothing is applied after it.
 pub async fn apply_pull<B, I, S>(
     engine: &StorageEngine<B, I, S>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     pulled: &Pulled<'_>,
     policy: &PullPolicy<'_>,
 ) -> Result<Applied, PullFault>
@@ -346,17 +346,13 @@ where
             (Err(_), UnreadableOpener::Skip) => continue,
             (Err(why), UnreadableOpener::Refuse) => {
                 return Err(PullFault::Opener {
-                    member: record.principal_id().clone(),
+                    member: record.pg().clone(),
                     why: why.to_owned(),
                 });
             },
         };
-        let answers = engine
-            .store_located(record.principal_id(), opener, &commits)
-            .await;
-        applied
-            .located
-            .push((record.principal_id().clone(), answers));
+        let answers = engine.store_located(record.pg(), opener, &commits).await;
+        applied.located.push((record.pg().clone(), answers));
     }
 
     // A located principal the store could not keep ends the pull: the store
@@ -382,7 +378,7 @@ where
     let none: &[CommitBundle] = &[];
     applied.answers = engine
         .ingest_pulled(
-            principal_id,
+            pg,
             &PulledOffer {
                 genesis,
                 commits: if offered { &commits } else { none },
