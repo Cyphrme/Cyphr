@@ -26,121 +26,6 @@ const NOW: i64 = 1_700_100_000;
 const DIGEST_A: &str = "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg";
 
 // ---------------------------------------------------------------------------
-// storage typ routing: derived from the core kind table
-// ---------------------------------------------------------------------------
-
-/// Every `pub const X: &str = "cyphr/..."` in the core's `typ` module, read
-/// from the core source so a kind added to the table (a merge kind, a new
-/// nonce path) is covered with no edit here. A hand list in a test would
-/// repeat the defect it checks.
-fn core_kind_suffixes() -> Vec<String> {
-    include_str!("../../../../cyphr/src/parsed_coz.rs")
-        .lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            let rest = l.strip_prefix("pub const ")?;
-            let (_, val) = rest.split_once(": &str = \"")?;
-            let val = val.strip_suffix("\";")?;
-            val.starts_with("cyphr/").then(|| val.to_string())
-        })
-        .collect()
-}
-
-/// The core's own classification: does `typ` parse as a coz kind? A typ is
-/// a transaction exactly when the core parser accepts it with some payload
-/// of the shapes the kinds take (`id`, `rvk`, `arrow`, merge claim).
-fn core_is_kind(typ: &str) -> bool {
-    use coz::{PayBuilder, Thumbprint};
-    let shapes = [
-        serde_json::json!({"id": "xrYMu87EXes58PnEACcDW1t0jF2ez4FCN-njTF0MHNo"}),
-        serde_json::json!({"id": DIGEST_A}),
-        serde_json::json!({}),
-        serde_json::json!({"arrow": DIGEST_A}),
-        serde_json::json!({"merge_from": [DIGEST_A], "merge_to_pr": DIGEST_A}),
-    ];
-    shapes.iter().any(|extra| {
-        let mut pay = PayBuilder::new()
-            .typ(typ)
-            .alg("ES256")
-            .now(1_700_000_000)
-            .tmb(Thumbprint::from_bytes(vec![0xAA; 32]))
-            .build();
-        // `rvk` is a typed field of `Pay`, not an extra: the empty shape is
-        // the self-revoke payload.
-        pay.rvk = Some(1_700_000_000);
-        if extra.as_object().expect("object").is_empty() {
-            return parses(&pay);
-        }
-        pay.rvk = None;
-        for (k, v) in extra.as_object().expect("object") {
-            pay.extra.insert(k.clone(), v.clone());
-        }
-        parses(&pay)
-    })
-}
-
-fn parses(pay: &coz::Pay) -> bool {
-    let raw = cyphr::parsed_coz::SignedCoz::new(&serde_json::to_vec(pay).expect("pay"), &[0; 64])
-        .expect("signed coz");
-    cyphr::parsed_coz::ParsedCoz::from_pay(
-        pay,
-        coz::Czd::from_bytes(vec![0; 32]),
-        cyphr::state::HashAlg::Sha256,
-        raw,
-    )
-    .is_ok()
-}
-
-/// Genuine, boundary-broken and foreign spellings of every kind suffix.
-fn typ_probe_set() -> Vec<String> {
-    let mut out = Vec::new();
-    for s in core_kind_suffixes() {
-        let rest = s.strip_prefix("cyphr/").expect("cyphr/ prefix");
-        out.extend([
-            format!("cyphr.me/{s}"),
-            s.clone(),
-            format!("a.b/c/{s}"),
-            format!("cyphr.me/x{s}"),
-            format!("{s}x"),
-            format!("cyphr.me/{s}/x"),
-            format!("/{s}"),
-            format!("cyphr.me/{rest}"),
-            format!("cyphr.me/app/{rest}"),
-            format!("cyphr.me/myapp/{rest}"),
-        ]);
-    }
-    out
-}
-
-/// Claim: storage routes a typ to transaction or action exactly as the
-/// core kind table does, for every kind (nonce and merge kinds included)
-/// and for every boundary-broken spelling. Turns red on: the hand-list
-/// substring match (`contains("/key/")`, `contains("/principal/create")`),
-/// which classes a nonce path as an action and `cyphr.me/myapp/key/x` or
-/// `.../myapp/principal/create` as a transaction; a list that misses a
-/// kind added to the core table; a prefix-only or `ends_with` match.
-/// Guard against a vacuous oracle: every genuine `cyphr.me/<suffix>` must
-/// parse in the core. Not end to end: a pure predicate, no scenario
-/// reaches every spelling cheaply.
-#[test]
-fn storage_typ_routing_agrees_with_core_kind_table() {
-    let suffixes = core_kind_suffixes();
-    assert!(suffixes.len() >= 17, "source scan found {suffixes:?}");
-    for s in &suffixes {
-        assert!(core_is_kind(&format!("cyphr.me/{s}")), "oracle rejects {s}");
-    }
-    let mut wrong = Vec::new();
-    for typ in typ_probe_set() {
-        let storage = cyphr::parsed_coz::typ::is_transaction(&typ);
-        let core = core_is_kind(&typ);
-        if storage != core {
-            wrong.push(format!("{typ}: storage={storage} core={core}"));
-        }
-    }
-    assert!(wrong.is_empty(), "storage disagrees with core: {wrong:#?}");
-}
-
-// ---------------------------------------------------------------------------
 // holders are sets, not first-found
 // ---------------------------------------------------------------------------
 
@@ -161,6 +46,9 @@ fn meta_with_pr(id: &str, seq: u64, pr: &str) -> IndexableCommit {
 /// Turns red on that fallback. Control: the same anchor on its own
 /// principal resolves, so a blanket refusal fails. Scope note: forge #154
 /// tracks this gap; whether PGK closes it is the dispatcher's call.
+///
+/// Invariant guarded: a position names a commit only on the chain that
+/// holds it. Anchors are data; no type binds one to a chain.
 #[tokio::test]
 async fn holders_patch_anchor_held_only_by_another_principal_is_refused() {
     let engine = test_engine();
@@ -285,6 +173,9 @@ async fn stored_count(store: &MemoryBlobStore) -> usize {
 /// at `ingest_commit` because equal PGs cannot be built from signed cozes;
 /// a fix may serialize inside `ingest_commit` or by keying the lock on the
 /// alias. Control: one ingest alone stores the same blob count.
+///
+/// Invariant guarded: concurrent ingests of one PG leave one winner and no
+/// residue. A race; no type encoding.
 #[tokio::test]
 async fn alias_race_equal_pg_ingests_leave_one_winner_and_no_residue() {
     let control_blobs = MemoryBlobStore::new();

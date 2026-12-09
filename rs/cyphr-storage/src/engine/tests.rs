@@ -141,6 +141,9 @@ fn placeholder_commit(now: i64) -> CommitBundle {
 /// chain): `get_patch` returns every commit's blobs in sequence order.
 /// Unit: raw `ingest_commit` with placeholder blobs isolates the patch
 /// assembly from signature work the signed end-to-end tests already do.
+///
+/// Invariant guarded: a patch lists every commit of a chain in sequence
+/// order. Patch assembly over hand-built index metadata has no type encoding.
 #[tokio::test]
 async fn ingest_two_then_get_patch_full() {
     let engine = test_engine();
@@ -179,6 +182,9 @@ async fn ingest_two_then_get_patch_full() {
 /// AFTER position 0, through `to = Some(3)`. `make_meta`'s default `prs`
 /// value is a placeholder string, not a parseable `TaggedDigest`, so only
 /// position 0's `prs` is overridden with a real, resolvable digest.
+///
+/// Invariant guarded: a digest-anchored range resumes after the anchor
+/// position and ends at `to`. No type encoding; the anchor is data.
 #[tokio::test]
 async fn get_patch_with_range() {
     let engine = test_engine();
@@ -208,6 +214,9 @@ async fn get_patch_with_range() {
 /// An anchor digest never indexed for ANY principal must refuse, not
 /// silently degrade to a full resync (an unrecognized anchor is not
 /// evidence of a position, sequence zero least of all).
+///
+/// Invariant guarded: an anchor no principal holds is refused, never read
+/// as a full resync. No type encoding; the anchor is data.
 #[tokio::test]
 async fn get_patch_unknown_anchor_is_not_found() {
     let engine = test_engine();
@@ -306,6 +315,9 @@ fn build_bundle(commit: &serde_json::Value) -> WireBundle {
 /// is the number of manifests replayed. Turns red if the `clear` is dropped
 /// (the orphan stays indexed). End-to-end scenario: yes, a stale index
 /// healed through the public recovery entry point.
+///
+/// Invariant guarded: the index is a cache of the manifests (I1), so a
+/// scratch rebuild leaves no entry without one. A crash-state test, not a type.
 #[tokio::test]
 async fn rebuild_from_scratch_drops_entries_no_manifest_backs() {
     let engine = test_engine();
@@ -735,6 +747,10 @@ mod fork_state_from_the_fork_down {
         ///
         /// A unit test of the pure rule: an engine holds only one of the
         /// two readings, so no route can compare them.
+        ///
+        /// Invariant guarded: the fork rule over the tail from the lowest retained
+        /// branch answers as it does over the whole chain. Two readings of one rule,
+        /// not a type.
         #[test]
         fn the_fork_rule_answers_alike(
             len in 1u64..10,
