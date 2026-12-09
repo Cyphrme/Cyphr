@@ -519,3 +519,6 @@ pub(crate) async fn sign_patch_envelope(
         },
     }
 }
+
+#[cfg(test)]
+mod tests;
