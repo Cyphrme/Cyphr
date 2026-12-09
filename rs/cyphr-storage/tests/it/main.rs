@@ -15,6 +15,7 @@ mod branch_store;
 mod ceiling;
 mod clock_floor;
 mod commit_identity;
+mod committed_tip;
 mod dead_key_arrival;
 mod durable_ingest_recovery;
 mod exact_pay_bytes;
