@@ -34,7 +34,7 @@ async fn a_second_signers_proof_on_a_held_root_is_stored_and_selects_it() {
         .await
         .expect("premise: a speaking proof is accepted");
     assert!(
-        first.stored,
+        first.stored(),
         "premise: the first proof is stored: {first:?}"
     );
 
@@ -52,7 +52,7 @@ async fn a_second_signers_proof_on_a_held_root_is_stored_and_selects_it() {
         .await
         .expect("a proof by another signer on the same root is accepted");
     assert!(
-        got.stored,
+        got.stored(),
         "a different signer on a held root is a new proof: {got:?}"
     );
     let assessed = e.assess(&rig.id).await.expect("assess");
@@ -94,7 +94,7 @@ async fn a_proof_naming_any_hash_variant_of_a_held_pr_is_resolved() {
         got.push(
             e.submit_resync_json(&m.id, &proof, &[])
                 .await
-                .map(|r| r.stored)
+                .map(|r| r.stored())
                 .map_err(|err| format!("{spelling}: {err}")),
         );
     }
@@ -133,7 +133,7 @@ async fn a_proof_naming_any_hash_variant_of_a_retained_rival_is_resolved() {
         got.push(
             e.submit_resync_json(&m.id, &proof, &[])
                 .await
-                .map(|r| (r.stored, r.promoted))
+                .map(|r| (r.stored(), r.promoted()))
                 .map_err(|err| format!("{spelling}: {err}")),
         );
     }

@@ -173,7 +173,7 @@ async fn the_owners_pop_for_the_kept_line_changes_nothing() {
         .submit_resync_json(&s.rig.id, &p, &[])
         .await
         .expect("the owner's PoP is accepted");
-    assert!(first.stored && !first.promoted, "{first:?}");
+    assert!(first.stored() && !first.promoted(), "{first:?}");
     let after = e.assess(&s.rig.id).await.expect("assess");
     assert_eq!(
         (after.heads, after.consensus),
@@ -183,7 +183,7 @@ async fn the_owners_pop_for_the_kept_line_changes_nothing() {
         .submit_resync_json(&s.rig.id, &p, &[])
         .await
         .expect("a repeat is accepted");
-    assert!(!again.stored && !again.promoted, "{again:?}");
+    assert!(!again.stored() && !again.promoted(), "{again:?}");
 }
 
 /// T3, control. In an unresolved fork (both branches extended: Error) a PoP
@@ -208,7 +208,7 @@ async fn a_pop_in_an_unresolved_fork_still_resolves_it() {
         .submit_resync_json(&rig.id, &p, &[])
         .await
         .expect("the exit stays open");
-    assert!(got.promoted, "{got:?}");
+    assert!(got.promoted(), "{got:?}");
     let a = e.assess(&rig.id).await.expect("assess");
     assert_eq!(
         (
