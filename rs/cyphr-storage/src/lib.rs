@@ -57,8 +57,9 @@ pub struct CommitEntry {
     pub txs: Vec<Vec<RawCoz>>,
     /// Key material introduced in this commit.
     pub keys: Vec<KeyEntry>,
-    /// Commit ID: the commit's TR (empty on an action-only line).
-    pub commit_id: String,
+    /// Commit ID: the commit's TR; `None` on an action-only line, written
+    /// as the empty string.
+    pub commit_id: Option<TaggedDigest>,
     /// Auth Root after this commit; `None` when the commit left the
     /// principal with no key (Dead, SPEC §3.7), written as JSON `null`.
     pub auth_root: Option<TaggedDigest>,
@@ -109,7 +110,8 @@ struct Line {
     actions: Vec<RawCoz>,
     txs: Vec<Vec<RawCoz>>,
     keys: Vec<KeyEntry>,
-    commit_id: String,
+    #[serde(with = "empty_is_none")]
+    commit_id: Option<TaggedDigest>,
     // No `default`: an absent root is `null`, and a missing field is a
     // malformed line, not an absent root.
     #[serde(rename = "ar", deserialize_with = "required_nullable")]
@@ -141,7 +143,7 @@ fn required_nullable<'de, D: serde::Deserializer<'de>>(
     <Option<TaggedDigest> as serde::Deserialize>::deserialize(deserializer)
 }
 
-/// A root that is the empty string when the line records none.
+/// A digest that is the empty string when the line records none.
 mod empty_is_none {
     use cyphr::state::TaggedDigest;
     use serde::{Deserialize as _, Deserializer, Serializer};

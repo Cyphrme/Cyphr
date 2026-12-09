@@ -736,17 +736,16 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
         all.extend(self.branches.values().chain(extra).cloned());
         let asserted: Vec<cyphr::fork::Asserted> = self.asserted.iter().cloned().collect();
         let assessed = cyphr::fork::assessment(&all, &asserted);
-        let abandoned: std::collections::BTreeSet<&str> = assessed
+        let abandoned: std::collections::BTreeSet<&cyphr::state::TaggedDigest> = assessed
             .forks
             .iter()
             .filter_map(|c| Some((c, c.kept.as_ref()?)))
             .flat_map(|(c, kept)| c.commits.iter().filter(move |id| *id != kept))
-            .map(String::as_str)
             .collect();
         self.branches
             .values()
             .chain(extra)
-            .filter(|h| abandoned.contains(h.id().to_string().as_str()))
+            .filter(|h| abandoned.contains(h.id()))
             .map(|h| h.id().to_string())
             .collect()
     }
@@ -859,7 +858,12 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
         // (SPEC 17.3): neither this relying party nor a server keeps a
         // record of it.
         if challenged {
-            let Ok(login::Freshness::Challenge { nonce, challenge }) = verified.freshness() else {
+            let Ok(login::Freshness::Challenge {
+                nonce,
+                challenge,
+                pay,
+            }) = verified.freshness()
+            else {
                 return Err(Refusal::ChallengeInvalid);
             };
             let (nonce, expires) = login::challenge_to_spend(
@@ -867,6 +871,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
                 verified.audience(),
                 nonce,
                 challenge,
+                pay,
                 now,
             )
             .map_err(|_| Refusal::ChallengeInvalid)?;
@@ -1004,8 +1009,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
                 chain
                     .iter()
                     .find(|c| c.position() == at)
-                    .map(|c| c.id().to_string())
-                    .as_ref()
+                    .map(cyphr::fork::Held::id)
                     != Some(kept)
             })
             .then_some(Refusal::LostBranch)

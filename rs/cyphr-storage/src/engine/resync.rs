@@ -35,11 +35,34 @@ pub struct ResyncReceipt {
     pub pg: cyphr::PrincipalGenesis,
     /// The asserted tip's PR.
     pub id: TaggedDigest,
-    /// `false` when this signer's PoP for this tip was already held:
-    /// nothing was stored.
-    pub stored: bool,
+    /// What was done with the PoP.
+    pub outcome: ResyncOutcome,
+}
+
+/// What a PoP did: the three states `stored` and `promoted` can take
+/// together (a promoted PoP is always stored).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResyncOutcome {
+    /// This signer's PoP for this tip was already held: nothing was stored.
+    AlreadyHeld,
+    /// The PoP and its line are kept; the line did not become the chain.
+    Kept,
     /// The PoP made the line it asserts the principal's chain.
-    pub promoted: bool,
+    Promoted,
+}
+
+impl ResyncReceipt {
+    /// Whether the PoP was stored by this call.
+    #[must_use]
+    pub fn stored(&self) -> bool {
+        self.outcome != ResyncOutcome::AlreadyHeld
+    }
+
+    /// Whether the PoP made the line it asserts the principal's chain.
+    #[must_use]
+    pub fn promoted(&self) -> bool {
+        self.outcome == ResyncOutcome::Promoted
+    }
 }
 
 /// The commits a PoP's line carries that were not held, with the embedded
@@ -111,11 +134,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             Some(held) => resync.clone().naming(held),
             None => resync.clone(),
         };
-        let receipt = |stored, promoted| ResyncReceipt {
+        let receipt = |outcome| ResyncReceipt {
             pg: pg.clone(),
             id: resync.id().clone(),
-            stored,
-            promoted,
+            outcome,
         };
 
         // Cheapest refusals first, before the line is read and before the
@@ -123,7 +145,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // sender's PoP costs and not what its line does.
         self.refuse_resync_early(pg, resync).await?;
         if self.is_asserted(pg, resync.id(), resync.tmb()).await? {
-            return Ok(receipt(false, false));
+            return Ok(receipt(ResyncOutcome::AlreadyHeld));
         }
 
         let genesis = self.genesis_of_stored(pg).await?;
@@ -133,7 +155,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // that landed while this one waited for the lock leaves nothing to
         // do.
         if self.is_asserted(pg, resync.id(), resync.tmb()).await? {
-            return Ok(receipt(false, false));
+            return Ok(receipt(ResyncOutcome::AlreadyHeld));
         }
         let stored = self.stored_entries(pg, None).await?;
         let rivals = self.retained(pg).await?;
@@ -174,11 +196,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 chain.embeds,
                 &write,
             );
-            return Ok(receipt(true, false));
+            return Ok(receipt(ResyncOutcome::Kept));
         }
         self.promote_asserted_line(&call, verdict.head, built)
             .await?;
-        Ok(receipt(true, true))
+        Ok(receipt(ResyncOutcome::Promoted))
     }
 
     /// The spelling the chain, or else a retained rival, states for the held
@@ -365,7 +387,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             },
         };
         let after = assessment(&with_line, &asserted);
-        let head = after.heads.first().cloned();
+        let head = after.heads.first().map(ToString::to_string);
         let promote = after.consensus == Consensus::Active && head.as_deref() != chain_tip;
         let force =
             promote || after.consensus != before.consensus || after.fork_point != before.fork_point;

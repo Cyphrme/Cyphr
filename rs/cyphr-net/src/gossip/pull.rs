@@ -16,7 +16,7 @@ use super::{PinnedPeer, VerifierStore};
 use crate::connector::Connector;
 use crate::embedded::{DEFAULT_MAX_LOCATED, GossipTips};
 use crate::extension::{ExtensionFailure, ExtensionOffer, verify_extension_at};
-use crate::patch::{ActionBundle, PatchEntry, PatchFailure, percent_encode_query_value};
+use crate::patch::{ActionBlobs, PatchEntry, PatchFailure, percent_encode_query_value};
 use crate::peer::{PeerFailure, defect_failure};
 
 /// Pull from every peer, in order, into `record`.
@@ -224,6 +224,7 @@ pub(super) async fn reach<C: Connector, S: VerifierStore, T: TipSource>(
         Some(held) => Some(
             held.principal
                 .pr_tagged()
+                .and_then(|pr| pr.parse::<cyphr::state::TaggedDigest>())
                 .map_err(|source| PeerFailure::Replay {
                     commit: held.principal.commit_count(),
                     source,
@@ -410,7 +411,7 @@ pub(super) async fn compare_whole_chain<C: Connector, S: VerifierStore, T: TipSo
 pub(super) async fn compare_chain<T: TipSource>(
     record: &mut Record,
     entries: &[PatchEntry],
-    actions: &[ActionBundle],
+    actions: &[ActionBlobs],
     branches: &mut Vec<HeldCommit>,
     tips: &mut T,
 ) -> Result<(PeerStanding, Vec<ForkFinding>), PeerFailure> {

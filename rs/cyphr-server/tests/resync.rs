@@ -213,7 +213,15 @@ async fn a_pop_resolves_a_both_extended_fork_and_keeps_the_other_branch() {
     // which was held as evidence while in Error, not the asserted L_4.
     let want = commit_id(&f.l_states[2]);
     assert_eq!(
-        state.engine.assess(&f.id).await.expect("assess").heads,
+        state
+            .engine
+            .assess(&f.id)
+            .await
+            .expect("assess")
+            .heads
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
         vec![want.clone()]
     );
     assert!(
@@ -257,7 +265,14 @@ async fn a_gossiping_peer_in_error_reaches_active_on_the_asserted_tip() {
         .round(&b, &[cyphr_server::gossip::Peer::new(url, peer)])
         .await;
     assert_eq!(
-        b.engine.assess(&f.id).await.expect("assess").heads,
+        b.engine
+            .assess(&f.id)
+            .await
+            .expect("assess")
+            .heads
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
         vec![commit_id(&f.l_states[1])],
         "the peer is Active on the asserted tip"
     );
@@ -357,7 +372,15 @@ async fn a_witness_in_error_reaches_active_on_the_asserted_tip() {
     assert_eq!(status, StatusCode::OK, "{body:?}");
     cyphr_server::gossip::fetch_from_peers(&witness, &f.id).await;
     assert_eq!(
-        witness.engine.assess(&f.id).await.expect("assess").heads,
+        witness
+            .engine
+            .assess(&f.id)
+            .await
+            .expect("assess")
+            .heads
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
         vec![commit_id(&f.l_states[1])],
         "the witness is Active on the asserted tip"
     );

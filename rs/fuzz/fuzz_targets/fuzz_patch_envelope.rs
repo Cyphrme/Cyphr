@@ -3,7 +3,7 @@
 use std::sync::OnceLock;
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr_net::{PeerKey, verify_patch_body};
+use cyphr_net::verify_patch_body;
 use libfuzzer_sys::arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
 use serde_json::{Value, json};
@@ -29,15 +29,12 @@ use serde_json::{Value, json};
 // comparison and the entry decoding rather than stopping at the signature.
 
 /// One authority keypair, generated once per fuzzer process.
-fn authority() -> &'static (PeerKey, Vec<u8>) {
-    static KEY: OnceLock<(PeerKey, Vec<u8>)> = OnceLock::new();
+fn authority() -> &'static (cyphr::Key, Vec<u8>) {
+    static KEY: OnceLock<(cyphr::Key, Vec<u8>)> = OnceLock::new();
     KEY.get_or_init(|| {
         let kp = coz::Alg::Ed25519.generate_keypair();
         (
-            PeerKey {
-                alg: kp.alg,
-                pub_key: kp.pub_bytes.clone(),
-            },
+            cyphr::Key::from_pub_key(kp.alg.name(), kp.pub_bytes.clone()).expect("a key"),
             kp.prv_bytes.clone(),
         )
     })
@@ -126,7 +123,7 @@ fuzz_target!(|data: &[u8]| {
         digest(&mut u)
     };
     let pay = json!({
-        "alg": key.alg.name(),
+        "alg": key.signing_alg().name(),
         "typ": "cyphr-server/receipt/tip",
         "pg": format!("SHA-256:{pr}"),
         "sequence": sequence(&mut u),
@@ -136,7 +133,8 @@ fuzz_target!(|data: &[u8]| {
     let Ok(pay_bytes) = serde_json::to_vec(&pay) else {
         return;
     };
-    let Some((sig, _)) = test_fixtures::sign_unchecked(key.alg.name(), prv, &pay_bytes) else {
+    let Some((sig, _)) = test_fixtures::sign_unchecked(key.signing_alg().name(), prv, &pay_bytes)
+    else {
         return;
     };
     let entries: Vec<Value> = (0..u8::arbitrary(&mut u).unwrap_or(0) % 4)

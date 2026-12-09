@@ -5,8 +5,8 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::{
-    HELD_REPORT_TYP, PatchFailure, PeerKey, TipAnswer, verify_authenticated_envelope,
-    verify_held_envelope, verify_patch_body,
+    HELD_REPORT_TYP, PatchFailure, TipAnswer, verify_authenticated_envelope, verify_held_envelope,
+    verify_patch_body,
 };
 use serde_json::{Value, json};
 use test_fixtures::kit::b64;
@@ -16,17 +16,14 @@ fn digest(b: u8) -> String {
 }
 
 struct Authority {
-    key: PeerKey,
+    key: cyphr::Key,
     kp: coz::KeyPair,
 }
 
 fn authority() -> Authority {
     let kp = coz::Alg::Ed25519.generate_keypair();
     Authority {
-        key: PeerKey {
-            alg: kp.alg,
-            pub_key: kp.pub_bytes.clone(),
-        },
+        key: cyphr::Key::from_pub_key(kp.alg.name(), kp.pub_bytes.clone()).expect("a key"),
         kp,
     }
 }

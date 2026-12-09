@@ -128,12 +128,15 @@ async fn s6_4_one_key_cannot_revoke_another() {
     let mut names_a = revoke_pay(&b, T, json!(T));
     names_a["id"] = json!(a.tmb.to_b64());
     let r1 = commit_one(&mut p, &b, sign(&b, names_a), None, T + 1).await;
-    assert!(r1.is_err(), "b revoked a through `id`: {r1:?}");
+    assert!(
+        matches!(r1, Err(cyphr::Error::MalformedPayload)),
+        "b revoked a through `id`: {r1:?}"
+    );
 
     let claims_a = revoke_pay(&a, T, json!(T));
     let r2 = commit_one(&mut p, &b, sign(&b, claims_a), None, T + 1).await;
     assert!(
-        r2.is_err(),
+        matches!(r2, Err(cyphr::Error::InvalidSignature)),
         "b's signature was accepted as a's revoke: {r2:?}"
     );
 
@@ -160,10 +163,35 @@ async fn s6_4_revoke_now_upper_bound_is_inclusive() {
     revoke_outcome_at(Some(runaway), |b| revoke_pay(b, MAX_SAFE, json!(1)))
         .await
         .expect("a revoke at now = 2^53 - 1 is in range");
+    let over = revoke_outcome_at(Some(runaway), |b| revoke_pay(b, MAX_SAFE + 1, json!(1))).await;
     assert!(
-        revoke_outcome_at(Some(runaway), |b| revoke_pay(b, MAX_SAFE + 1, json!(1)))
-            .await
-            .is_err(),
-        "a revoke at now = 2^53 was accepted"
+        matches!(over, Err(cyphr::Error::MalformedPayload)),
+        "a revoke at now = 2^53 was accepted: {over:?}"
+    );
+}
+
+/// Backs SPEC 19.1 (`KEY_REVOKED`: the signing key was revoked): two
+/// distinct self-revokes by one key are both verified while it is active,
+/// then applied in order. The second finds the key already revoked, so the
+/// refusal is `KeyRevoked`, not `UnknownKey` (the key is on the revoked
+/// record, not a stranger). Verifying first is what reaches `apply` with a
+/// signer that has since been revoked; `verify_and_apply` stops earlier, at
+/// signer resolution. Turns red while `revoke_key` looks the key up before
+/// consulting `ever_revoked`.
+#[tokio::test]
+async fn s19_1_a_second_self_revoke_is_key_revoked() {
+    let (mut p, _a, b) = two_key_principal().await;
+    let mut scope = p.begin_commit();
+    let (pay, sig, czd) = sign(&b, revoke_pay(&b, T, json!(T)));
+    let first = scope.verify(&pay, &sig, czd, None).expect("first verifies");
+    let (pay, sig, czd) = sign(&b, revoke_pay(&b, T + 1, json!(T + 1)));
+    let second = scope
+        .verify(&pay, &sig, czd, None)
+        .expect("second verifies");
+    scope.apply(first).expect("the first self-revoke applies");
+    let r = scope.apply(second);
+    assert!(
+        matches!(r, Err(cyphr::error::Error::KeyRevoked)),
+        "the second revoke of a revoked key: {r:?}"
     );
 }

@@ -186,25 +186,15 @@ pub(crate) async fn replay_commit<S: cyphr::eml::Storage>(
 /// it: a core rule the coz breaks (or a key whose `tmb` is not its `pub`'s)
 /// is a protocol refusal, anything else a malformed coz.
 fn wire_error(e: cyphr::replay::WireError, commit: usize, coz: Option<usize>) -> LoadError {
-    use cyphr::replay::WireError;
-    match e {
-        WireError::Key(p) | WireError::Protocol(p) => LoadError::Protocol(p),
-        WireError::Shape(shape) => LoadError::Protocol(shape.into()),
-        WireError::EmptyBundle => LoadError::Protocol(cyphr::Error::EmptyCommit),
-        other @ (WireError::NotJson
-        | WireError::MissingPay
-        | WireError::BadSig
-        | WireError::Header(_)
-        | WireError::KeyFields
-        | WireError::Misplaced
-        | WireError::EmptyTransaction
-        | WireError::Rider
-        | WireError::StrayKeys
-        | WireError::MissingKey
-        | WireError::CzdMismatch
-        | WireError::CadMismatch
-        | WireError::StrayKey { .. }
-        | WireError::DuplicateKeyEntry { .. }) => LoadError::MalformedBlob {
+    use cyphr::replay::{Refusal, WireError};
+    // An empty bundle is the empty commit it would have to be, not a
+    // malformed blob: the corpus pins `err_empty_commit` on this answer.
+    if matches!(e, WireError::EmptyBundle) {
+        return LoadError::Protocol(cyphr::Error::EmptyCommit);
+    }
+    match e.refusal() {
+        Refusal::Protocol(p) => LoadError::Protocol(p),
+        Refusal::Malformed(other) => LoadError::MalformedBlob {
             commit,
             coz,
             message: other.to_string(),

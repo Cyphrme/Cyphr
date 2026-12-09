@@ -65,7 +65,7 @@ use kept::{
 };
 use locks::{Durability, LockKey, PrincipalLocks};
 pub use quotas::{BRANCH_DEPTH, BRANCH_LIMIT, BRANCH_PER_KEY};
-pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry};
+pub use read::{DerivedRoots, Located, PatchActions, PatchFork, PatchResponse, StoredEntry};
 use rebuild::HealGate;
 pub use rebuild::{QuarantineReason, QuarantinedManifest, RebuildReport};
 use records::*;
@@ -78,10 +78,10 @@ pub use records::{
     encode_record,
 };
 pub use records::{
-    ActionManifest, CommitManifest, EmbeddedPin, PinRecord, PositionRecord, Record, RecordKind,
-    ResyncRecord, RevokeRecord, Shape, decode_record,
+    ActionManifest, CommitManifest, EmbeddedPin, Pin, PinRecord, PositionRecord, Record,
+    RecordKind, ResyncRecord, RevokeRecord, Shape, decode_record,
 };
-pub use resync::ResyncReceipt;
+pub use resync::{ResyncOutcome, ResyncReceipt};
 pub use verifier::{Advance, HeldPosition};
 
 use crate::KeyEntry;

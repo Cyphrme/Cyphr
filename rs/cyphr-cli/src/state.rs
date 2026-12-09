@@ -34,6 +34,26 @@ pub struct VerifierState {
     pub principals: BTreeMap<cyphr::PrincipalGenesis, PrincipalState>,
 }
 
+/// How a peer stood at the last ask, stored as one lowercase word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Standing {
+    /// Its record is the one held.
+    Current,
+    /// Its record extends the one held.
+    Extended,
+    /// Its record is a prefix of the one held.
+    Behind,
+    /// Its record forks from the one held.
+    Forked,
+    /// It gave no usable answer.
+    Failed,
+    /// A standing this build does not know, which is not a clean one;
+    /// also what a file written by a build that knew more reads as.
+    #[serde(other)]
+    Unknown,
+}
+
 /// How one peer last stood, on the verifier's own clock.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerSeen {
@@ -41,8 +61,8 @@ pub struct PeerSeen {
     pub answered_at: Option<i64>,
     /// When the verifier last asked.
     pub asked_at: i64,
-    /// `current`, `extended`, `behind`, `forked` or `failed`.
-    pub standing: String,
+    /// How it stood.
+    pub standing: Standing,
     /// Why it failed, when it did.
     pub detail: Option<String>,
 }
@@ -53,7 +73,7 @@ pub struct PeerSeen {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecoveryChoice {
     /// The branch head trusted.
-    pub head: String,
+    pub head: cyphr::state::TaggedDigest,
     /// Why, in the viewer's words.
     pub reason: Option<String>,
     /// When the choice was made (verifier clock, Unix seconds).

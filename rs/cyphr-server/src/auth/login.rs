@@ -25,7 +25,7 @@ use cyphr::PrincipalGenesis;
 use cyphr::state::TaggedDigest;
 use cyphr_net::login::{self, LoginRequest, ParsedRequest, VerifiedRequest};
 use cyphr_storage::engine::EngineError;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::token::{Binding, Permission, Permissions};
 use super::{ServerIdentity, Signing, server_now};
@@ -55,6 +55,11 @@ pub enum LoginError {
     /// The request body was not valid JSON in the expected Coz shape.
     #[error("login payload is not valid JSON in the expected shape ({})", super::json_fault(.0))]
     Malformed(#[from] serde_json::Error),
+
+    /// A member is written twice in the request body: which one the signer
+    /// meant is unknowable, so none is read.
+    #[error("login payload repeats a member")]
+    RepeatedMember,
 
     /// A required field was absent from the signed payload.
     #[error("login payload is missing required field `{0}`")]
@@ -191,18 +196,59 @@ impl AuthorizedLogin {
 /// This deliberately does *not* verify the signature or touch the
 /// principal -- those need the loaded principal's keyring and are
 /// [`authorize_login`]'s responsibility.
+///
+/// `body` is the request as received: the signature is verified over the
+/// pay as it was written, never a re-serialization of what parsed.
 pub fn parse_login(
     request: &LoginRequest,
+    body: &str,
     server_audience: &str,
 ) -> Result<ParsedRequest, LoginError> {
+    // A repeated member is its own defect: serde would keep the last one,
+    // and the signer's bytes would no longer be the ones read.
+    if matches!(
+        cyphr::parsed_coz::parse_pay(body.as_bytes()),
+        Err(cyphr::Error::DuplicatePayMember)
+    ) {
+        return Err(LoginError::RepeatedMember);
+    }
     // A wrong-typed standard claim is a malformed body (400), not a missing
     // field (401), whatever its value; the error never echoes the value.
     serde_json::from_value::<coz::Pay>(request.coz.pay.clone())?;
-    let parsed = login::parse_request(request)?;
+    let received = received_pays(body)?;
+    let parsed = login::parse_request_over(request, received.pay, received.challenge_pay)?;
     if parsed.audience() != server_audience {
         return Err(LoginError::AudienceMismatch);
     }
     Ok(parsed)
+}
+
+/// The pays of a login body as received, byte for byte: the request's, and
+/// the returned challenge's if it carries one.
+struct ReceivedPays {
+    pay: Vec<u8>,
+    challenge_pay: Option<Vec<u8>>,
+}
+
+fn received_pays(body: &str) -> Result<ReceivedPays, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct Challenge {
+        pay: Box<serde_json::value::RawValue>,
+    }
+    #[derive(Deserialize)]
+    struct Members {
+        pay: Option<Box<serde_json::value::RawValue>>,
+        challenge: Option<Challenge>,
+    }
+    let members: Members = serde_json::from_str(body)?;
+    Ok(ReceivedPays {
+        pay: members
+            .pay
+            .map_or_else(Vec::new, |pay| pay.get().as_bytes().to_vec()),
+        challenge_pay: members
+            .challenge
+            .map(|challenge| challenge.pay.get().as_bytes().to_vec()),
+    })
 }
 
 /// Verify a parsed login against the *claimed* principal: the signing key
@@ -263,17 +309,28 @@ pub struct LoginResponse {
     pub token: String,
 }
 
-/// A login rejection is authentication failure (401); only a genuinely
-/// malformed request body is a 400. Every distinct [`LoginError`] keeps
+/// A login rejection is authentication failure (401); only a malformed
+/// request (a body that is not a login, a missing field, a typ that is no
+/// login request, no audience) is a 400. Every distinct [`LoginError`] keeps
 /// its own message so the specific reason is still observable, without
 /// conflating an audience or principal mismatch with a parse error.
 impl From<LoginError> for AppError {
     fn from(err: LoginError) -> Self {
         match err {
-            LoginError::Malformed(_) | LoginError::PgMalformed(_) => {
-                AppError::bad_request(err.to_string())
-            },
-            _ => AppError::unauthorized(err.to_string()),
+            LoginError::Malformed(_)
+            | LoginError::RepeatedMember
+            | LoginError::MissingField(_)
+            | LoginError::PgMalformed(_)
+            | LoginError::NotALogin
+            | LoginError::AudienceMissing => AppError::bad_request(err.to_string()),
+            LoginError::AudienceMismatch
+            | LoginError::InvalidSignature
+            | LoginError::KeyNotActive
+            | LoginError::PrincipalNotActive
+            | LoginError::KeyNakedRevoked
+            | LoginError::TimestampOutOfWindow
+            | LoginError::ChallengeInvalid
+            | LoginError::ChannelMismatch(_) => AppError::unauthorized(err.to_string()),
         }
     }
 }
@@ -374,7 +431,7 @@ pub async fn login(
     })?;
 
     // One schema parse + audience binding for both flows.
-    let parsed = parse_login(&request, audience)?;
+    let parsed = parse_login(&request, &body, audience)?;
 
     // Read the *claimed* principal and gate on it: key active in it, and
     // it is Active. The verified state at its tip, from the same engine
@@ -450,7 +507,11 @@ pub async fn login(
 
     // Replay defense: the two flows diverge only here.
     match parsed.freshness().map_err(LoginError::from)? {
-        login::Freshness::Challenge { nonce, challenge } => {
+        login::Freshness::Challenge {
+            nonce,
+            challenge,
+            pay,
+        } => {
             // Verified first, spent last: a login that fails any earlier gate
             // never burns the challenge, and a spent one is durable before the
             // token is issued.
@@ -459,6 +520,7 @@ pub async fn login(
                 parsed.audience(),
                 nonce,
                 challenge,
+                pay,
                 now,
             )
             .map_err(LoginError::from)?;

@@ -1074,7 +1074,7 @@ async fn a_spliced_opening_is_refused() {
     let (first, second) = (w.opening(0).clone(), w.opening(1).clone());
     *w.opening(0) = second;
     *w.opening(1) = first;
-    assert!(chain_member(&p, &w, 1).is_err());
+    assert_eq!(chain_member(&p, &w, 1), Err(Cause::Path));
 }
 
 // A commit's arrow is on its last coz; the replace coz before it carries
@@ -1144,8 +1144,9 @@ async fn the_stitch_list_cannot_be_edited_into_a_false_certificate() {
     // Dropping the only stitch of an index only the retired family covers.
     let (p, mut dropped) = genuine().await;
     dropped.0["stitches"] = json!([]);
-    assert!(
-        chain_member(&p, &dropped, 2).is_err(),
+    assert_eq!(
+        chain_member(&p, &dropped, 2),
+        Err(Cause::Family),
         "the tip has no SHA-512 root"
     );
 
@@ -1168,7 +1169,7 @@ async fn the_stitch_list_cannot_be_edited_into_a_false_certificate() {
             for (what, w) in [("front", front), ("back", back)] {
                 for j in (0..9u64).filter(|&j| j != i) {
                     let r = member_with(&Anchor::of_chain(d.state()), 9, &w, j, &bundle_of(&d, j));
-                    assert!(r.is_err(), "{what} extra on {i} proved {j}");
+                    assert_eq!(r, Err(Cause::Family), "{what} extra on {i} proved {j}");
                 }
             }
         }
@@ -1435,7 +1436,10 @@ async fn a_two_component_arrow_is_not_misread() {
     let r = scope
         .finalize_with_software(&a.signer(), at(2), AUTHORITY)
         .await;
-    assert!(r.is_err(), "a commit with no mutation was admitted");
+    assert!(
+        matches!(r, Err(cyphr::Error::EmptyCommit)),
+        "a commit with no mutation was admitted: {r:?}"
+    );
 }
 
 // ---- multi-coz commits ----

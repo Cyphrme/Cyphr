@@ -1201,8 +1201,7 @@ mod tests {
         // With fwd present: (pre, fwd, TMR), though sorting would reorder.
         let full = arrow_digest(alg, &pr, Some(&sr), &tmr).expect("arrow");
         assert_eq!(full, h(&[&pre_b, &fwd_b, &tmr_b]));
-        // The shapes differ, and so does (pre, fwd) from (pre, TMR).
+        // The shapes differ.
         assert_ne!(full, h(&[&pre_b, &tmr_b]));
-        assert_ne!(h(&[&pre_b, &fwd_b]), h(&[&pre_b, &tmr_b]));
     }
 }

@@ -29,7 +29,7 @@ use crate::commands::common::{
 };
 use crate::keystore::KeyBackend;
 use crate::net::PeerError;
-use crate::state::{PeerSeen, PrincipalState, RecoveryChoice, VerifierState, path_for};
+use crate::state::{PeerSeen, PrincipalState, RecoveryChoice, Standing, VerifierState, path_for};
 use crate::{Cli, Error};
 
 /// The CLI's store over the engine it opens.
@@ -190,7 +190,7 @@ impl<'a> Round<'a> {
 
     /// The record the local store holds, replayed from the anchor.
     async fn replayed(&self) -> crate::Result<Record> {
-        use cyphr_net::{ActionBundle, PatchEntry};
+        use cyphr_net::{ActionBlobs, PatchEntry};
         let patch = if self.store.get_tip(self.pg).await?.is_some() {
             Some(self.store.get_patch(self.pg, None, None).await?)
         } else {
@@ -209,11 +209,11 @@ impl<'a> Round<'a> {
                     .collect()
             })
             .unwrap_or_default();
-        let actions: Vec<ActionBundle> = patch
+        let actions: Vec<ActionBlobs> = patch
             .map(|p| {
                 p.actions
                     .into_iter()
-                    .map(|a| ActionBundle { blobs: Ok(a.blobs) })
+                    .map(|a| ActionBlobs { blobs: Ok(a.blobs) })
                     .collect()
             })
             .unwrap_or_default();
@@ -298,15 +298,15 @@ impl<'a> Round<'a> {
     }
 }
 
-fn standing_of(s: &PeerStanding) -> (&'static str, Option<String>) {
+fn standing_of(s: &PeerStanding) -> (Standing, Option<String>) {
     match s {
-        PeerStanding::Current => ("current", None),
-        PeerStanding::Extended { .. } => ("extended", None),
-        PeerStanding::Behind { .. } => ("behind", None),
-        PeerStanding::Forked => ("forked", None),
-        PeerStanding::Failed(f) => ("failed", Some(f.to_string())),
+        PeerStanding::Current => (Standing::Current, None),
+        PeerStanding::Extended { .. } => (Standing::Extended, None),
+        PeerStanding::Behind { .. } => (Standing::Behind, None),
+        PeerStanding::Forked => (Standing::Forked, None),
+        PeerStanding::Failed(f) => (Standing::Failed, Some(f.to_string())),
         // A standing this build does not know is not a clean one.
-        _ => ("unknown", None),
+        _ => (Standing::Unknown, None),
     }
 }
 
@@ -322,9 +322,9 @@ fn failure_kind(f: &PeerFailure) -> &'static str {
 /// How a fork ended (SPEC 15.8): a chain continued past one branch.
 pub(super) struct Resolution {
     /// The fork commit the chain kept.
-    pub(super) kept: String,
+    pub(super) kept: cyphr::state::TaggedDigest,
     /// The fork commit it abandoned.
-    pub(super) abandoned: String,
+    pub(super) abandoned: cyphr::state::TaggedDigest,
     /// The key that settled the fork: the signer of the commit extending
     /// the kept one, or of the commit that removed the rival's signer;
     /// `None` when no commit did (a naked revoke).
@@ -362,7 +362,7 @@ pub(super) struct HeldRevoke {
 /// resolved once it settled, and unresolved again should it stand once
 /// more.
 fn resolution_of(
-    commits: &[String; 2],
+    commits: &[cyphr::state::TaggedDigest; 2],
     assessed: &Assessment,
     principal: &crate::commands::common::CliPrincipal,
 ) -> crate::Result<Option<Resolution>> {
@@ -392,8 +392,8 @@ fn resolution_of(
         abandoned,
         by: contest
             .by
-            .as_deref()
-            .map(|tmb| labelled_held(principal, tmb))
+            .as_ref()
+            .map(|tmb| labelled_held(principal, &tmb.to_b64()))
             .transpose()?,
     }))
 }
@@ -408,12 +408,7 @@ pub(super) async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, 
     let record = round.record().await?;
     let mut forks = Vec::new();
     for contest in assessed.forks.iter().filter(|c| c.commits.len() >= 2) {
-        let Some(alg) = contest
-            .commits
-            .first()
-            .and_then(|c| c.parse::<cyphr::state::TaggedDigest>().ok())
-            .map(|d| d.alg())
-        else {
+        let Some(alg) = contest.commits.first().map(cyphr::state::TaggedDigest::alg) else {
             continue;
         };
         // Each retained rival at this position names the fork's other side:
@@ -423,7 +418,6 @@ pub(super) async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, 
                 .rival
                 .decoded()
                 .commit_id(alg)
-                .map(|id| id.to_string())
                 .filter(|id| contest.commits.contains(id))
             else {
                 continue;
@@ -439,18 +433,11 @@ pub(super) async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, 
                 Some(principal) => resolution_of(&commits, &assessed, principal)?,
                 None => None,
             };
-            let [Ok(first), Ok(second)] = commits.each_ref().map(|c| c.parse()) else {
-                continue;
-            };
-            let pre = match contest.pre.as_deref().map(str::parse).transpose() {
-                Ok(pre) => pre,
-                Err(_) => continue,
-            };
             forks.push(HeldFork {
                 height: usize::try_from(contest.sequence).unwrap_or(usize::MAX),
-                pre,
+                pre: contest.pre.clone(),
                 resolution,
-                commits: [first, second],
+                commits,
                 rival: found.rival.clone(),
                 first_seen: found.rival_seen,
             });
@@ -696,7 +683,7 @@ async fn settle(
         .or_insert_with(PrincipalState::default);
     for o in &report.peers {
         let (standing, detail) = standing_of(&o.standing);
-        let answered_at = (standing != "failed")
+        let answered_at = (standing != Standing::Failed)
             .then_some(now)
             .or_else(|| entry.peers.get(&o.peer).and_then(|p| p.answered_at));
         entry.peers.insert(
@@ -704,7 +691,7 @@ async fn settle(
             PeerSeen {
                 answered_at,
                 asked_at: now,
-                standing: standing.to_owned(),
+                standing,
                 detail,
             },
         );
@@ -713,7 +700,7 @@ async fn settle(
         entry.peers.entry(peer.clone()).or_insert(PeerSeen {
             answered_at: None,
             asked_at: now,
-            standing: "failed".into(),
+            standing: Standing::Failed,
             detail: Some(why.clone()),
         });
     }
@@ -831,7 +818,7 @@ pub(super) fn fork_views(forks: &[HeldFork]) -> Vec<ForkView> {
         .iter()
         .map(|f| ForkView {
             height: u64::try_from(f.height).unwrap_or(u64::MAX),
-            heads: f.commits.each_ref().map(ToString::to_string),
+            heads: f.commits.clone(),
             kept: f.resolution.as_ref().map(|r| r.kept.clone()),
         })
         .collect()
@@ -845,11 +832,11 @@ struct HumanRecovery(Option<RecoveryChoice>);
 
 impl Recovery for HumanRecovery {
     fn review(&self, _pg: &PrincipalGenesis, _protocol: Consensus, forks: &[ForkView]) -> Review {
-        match self.0.as_ref().filter(|c| {
-            forks
-                .iter()
-                .any(|f| f.alternatives().contains(&c.head.as_str()))
-        }) {
+        match self
+            .0
+            .as_ref()
+            .filter(|c| forks.iter().any(|f| f.alternatives().contains(&&c.head)))
+        {
             Some(c) => {
                 let why = c
                     .reason

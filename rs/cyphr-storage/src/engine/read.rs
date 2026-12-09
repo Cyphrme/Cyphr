@@ -23,6 +23,18 @@ use crate::KeyEntry;
 use crate::blob::{Blake3Hash, BlobStore};
 use crate::index::{CommitRef, DeriveToken, IndexableCommit, Indexer, IndexerWrite, TipState};
 
+/// What a digest names among the principals this engine holds
+/// ([`StorageEngine::locate_principal`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Located {
+    /// Exactly one principal.
+    One(PrincipalGenesis),
+    /// No principal held.
+    None,
+    /// Several principals held a principal root of this digest: no one tip.
+    Several,
+}
+
 /// A commit's metadata paired with its bundle.
 ///
 /// The bundle's cozies, in bundle order ([`WireBundle::cozies`]), are the
@@ -56,13 +68,55 @@ pub struct PatchResponse {
     pub fork: Option<PatchFork>,
 }
 
-/// An Error principal's patch beyond the common chain.
+/// An Error principal's patch beyond the common chain: the branches from
+/// the fork point, exactly one of them the canonical one.
 #[derive(Debug, Clone)]
 pub struct PatchFork {
     /// Where the branches part.
     pub fork_point: ForkPoint,
-    /// Each branch, ordered by head commit id.
-    pub branches: Vec<PatchBranch>,
+    /// The branch the engine's index serves.
+    pub canonical: PatchBranch,
+    /// The other branches, ordered by head commit id.
+    pub others: Vec<PatchBranch>,
+}
+
+impl PatchFork {
+    /// The fork of `branches` parting at `fork_point`.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::Storage`] unless exactly one branch is canonical.
+    pub(super) fn new(
+        fork_point: ForkPoint,
+        mut branches: Vec<PatchBranch>,
+    ) -> Result<Self, EngineError> {
+        let mut marked = branches
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.canonical)
+            .map(|(at, _)| at);
+        let at = marked.next();
+        let only_one = marked.next().is_none();
+        match at {
+            Some(at) if only_one => Ok(Self {
+                fork_point,
+                canonical: branches.remove(at),
+                others: branches,
+            }),
+            _ => Err(EngineError::Storage(
+                "an Error principal's branches do not hold exactly one canonical".into(),
+            )),
+        }
+    }
+
+    /// Every branch, ordered by head commit id.
+    #[must_use]
+    pub fn into_branches(self) -> Vec<PatchBranch> {
+        let mut all = self.others;
+        all.push(self.canonical);
+        all.sort_by(|a, b| a.head.cmp(&b.head));
+        all
+    }
 }
 
 /// One accepted action-only bundle (SPEC 4.8.1): its actions are recorded
@@ -387,10 +441,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         }
 
         let fork = match error {
-            Some((fork_point, heads)) => Some(PatchFork {
-                branches: self.branches_of(pg, &fork_point, &heads).await?,
-                fork_point,
-            }),
+            Some((fork_point, heads)) => Some(PatchFork::new(
+                fork_point.clone(),
+                self.branches_of(pg, &fork_point, &heads).await?,
+            )?),
             None => None,
         };
 
@@ -971,7 +1025,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let (bundle, frame) = self.commit_bundle_framed(pg, commit_ref).await?;
             stored.entries.push(replay_entry(
                 bundle.wire(),
-                &commit_ref.commit_id.to_string(),
+                Some(&commit_ref.commit_id),
                 Some(&commit_ref.pr),
             )?);
             stored.prs.push(commit_ref.pr.clone());
@@ -1020,7 +1074,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         for pin in pins {
             let tip = self.pinned_tip(source, pin).await?;
             principal
-                .reveal_embedded(&pin.member, cyphr::Tracking::Pin(Box::new(tip)))
+                .reveal_embedded(&pin.member.to_string(), cyphr::Tracking::Pin(Box::new(tip)))
                 .map_err(EngineError::Protocol)?;
         }
         Ok(())
@@ -1037,12 +1091,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Box<dyn std::future::Future<Output = Result<cyphr::Tip, EngineError>> + Send + 'a>,
     > {
         Box::pin(async move {
-            let b = self.state_at(source, &pin.member, &pin.b).await?;
+            let (member, at) = (pin.member.to_string(), pin.b.to_string());
+            let b = self.state_at(source, &member, &at).await?;
             let mut tip = cyphr::Tip::new(&b, 0);
             for below in &pin.via {
                 let inner = self.pinned_tip(source, below).await?;
                 tip = tip
-                    .with_pinned_member(&below.member, inner)
+                    .with_pinned_member(&below.member.to_string(), inner)
                     .map_err(EngineError::Protocol)?;
             }
             Ok(tip)
@@ -1182,18 +1237,29 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         member: &str,
     ) -> Result<Option<PrincipalGenesis>, EngineError> {
-        let Ok(named) = member.parse::<PrincipalGenesis>() else {
+        let Ok(named) = member.parse::<TaggedDigest>() else {
             return Ok(None);
         };
-        if let Some(id) = self.stored_id(&named).await? {
-            return Ok(Some(id));
+        Ok(match self.locate_principal(&named).await? {
+            Located::One(id) => Some(id),
+            Located::None | Located::Several => None,
+        })
+    }
+
+    /// [`principal_named`](Self::principal_named) for a digest already
+    /// parsed, keeping apart the two ways it can fail to name one principal
+    /// ([`Located`]): a reader that answers the caller (`GET /tip?pr=`)
+    /// reports several holders, where the embedding locator fails closed.
+    pub async fn locate_principal(&self, named: &TaggedDigest) -> Result<Located, EngineError> {
+        let Ok(pg) = PrincipalGenesis::from_digest(named.alg(), named.as_bytes().to_vec()) else {
+            return Ok(Located::None);
+        };
+        if let Some(id) = self.stored_id(&pg).await? {
+            return Ok(Located::One(id));
         }
-        let Ok(digest) = member.parse::<TaggedDigest>() else {
-            return Ok(None);
-        };
         let mut holders: Vec<PrincipalGenesis> = self
             .indexer
-            .resolve_digest_holders(&digest)
+            .resolve_digest_holders(named)
             .await?
             .into_iter()
             .filter(|h| h.principal_root)
@@ -1202,8 +1268,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         holders.sort_unstable();
         holders.dedup();
         match holders.as_slice() {
-            [one] => self.stored_id(one).await,
-            _ => Ok(None),
+            [one] => Ok(self
+                .stored_id(one)
+                .await?
+                .map_or(Located::None, Located::One)),
+            [] => Ok(Located::None),
+            _ => Ok(Located::Several),
         }
     }
 
@@ -1239,11 +1309,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> Result<(crate::CommitEntry, Vec<EmbeddedPin>), EngineError> {
         let bundle = self.manifest_bundle(manifest).await?;
         let primary = manifest.commit.primary()?;
-        let entry = replay_entry(
-            bundle.wire(),
-            &primary.commit_id.to_string(),
-            Some(primary.pr),
-        )?;
+        let entry = replay_entry(bundle.wire(), Some(primary.commit_id), Some(primary.pr))?;
         Ok((entry, manifest.embedded.clone()))
     }
 
@@ -1333,7 +1399,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 HeldOrigin::Canonical(c) => {
                     let (bundle, frame) = self.commit_bundle_framed(&id, c).await?;
                     (
-                        replay_entry(bundle.wire(), &c.commit_id.to_string(), Some(&c.pr))?,
+                        replay_entry(bundle.wire(), Some(&c.commit_id), Some(&c.pr))?,
                         frame.embedded,
                     )
                 },
@@ -1343,7 +1409,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         EngineError::MalformedBlob(format!("retained commit {}: {e}", r.tip.tip))
                     })?;
                     (
-                        replay_entry(bundle.wire(), &r.tip.tip.to_string(), Some(&r.pr))?,
+                        replay_entry(bundle.wire(), Some(&r.tip.tip), Some(&r.pr))?,
                         r.embedded.clone(),
                     )
                 },
@@ -1548,14 +1614,15 @@ pub(super) fn replay_order(bundles: &mut [HeldActions]) {
 /// commit's bundle. State digest fields are inert during replay.
 pub(super) fn replay_entry(
     bundle: &WireBundle,
-    commit_id: &str,
+    commit_id: Option<&TaggedDigest>,
     pr: Option<&TaggedDigest>,
 ) -> Result<crate::CommitEntry, EngineError> {
     let entry = crate::CommitEntry::from_bundle(bundle).map_err(|e| {
-        EngineError::MalformedBlob(format!("commit {commit_id} blob is not valid JSON: {e}"))
+        let named = commit_id.map_or_else(String::new, |id| format!(" {id}"));
+        EngineError::MalformedBlob(format!("commit{named} blob is not valid JSON: {e}"))
     })?;
     Ok(crate::CommitEntry {
-        commit_id: commit_id.to_string(),
+        commit_id: commit_id.cloned(),
         pr: pr.cloned(),
         ..entry
     })
@@ -1570,7 +1637,7 @@ pub(super) async fn replay_first(
     let mut principal = cyphr::Principal::implicit(genesis.key()?.clone())
         .await
         .ok()?;
-    let entry = replay_entry(&bundle.to_wire(), "", None).ok()?;
+    let entry = replay_entry(&bundle.to_wire(), None, None).ok()?;
     crate::import::replay_commits(&mut principal, &[entry])
         .await
         .ok()?;

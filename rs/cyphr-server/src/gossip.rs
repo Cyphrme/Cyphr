@@ -559,10 +559,10 @@ async fn round_principal(
     }
     for answer in &answers.resyncs {
         match answer {
-            Ok(receipt) if receipt.promoted => {
+            Ok(receipt) if receipt.promoted() => {
                 info!(principal = %pg, "a resync proof made its line the chain");
             },
-            Ok(receipt) if receipt.stored => {
+            Ok(receipt) if receipt.stored() => {
                 info!(principal = %pg, "a resync proof stored")
             },
             Ok(_) => {},

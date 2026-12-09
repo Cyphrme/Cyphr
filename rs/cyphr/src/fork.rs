@@ -31,7 +31,7 @@ pub struct Assessment {
     /// The heads, sorted: the leaf the walk ends at while Active; in Error,
     /// the leaves at or above the contest the walk cannot pass, whatever
     /// their heights.
-    pub heads: Vec<String>,
+    pub heads: Vec<TaggedDigest>,
     /// Every position where two or more held commits share a `pre`, in
     /// position order.
     pub forks: Vec<Contest>,
@@ -58,20 +58,20 @@ pub struct Contest {
     /// The commit position they take.
     pub sequence: u64,
     /// The Principal Root they share; `None` at sequence 0.
-    pub pre: Option<String>,
+    pub pre: Option<TaggedDigest>,
     /// Their commit ids, sorted.
-    pub commits: Vec<String>,
+    pub commits: Vec<TaggedDigest>,
     /// The commit the fork rule's walk follows here; `None` where the walk
     /// stops, or follows none of them.
-    pub kept: Option<String>,
+    pub kept: Option<TaggedDigest>,
     /// The key that settled it: the first signer of the walked commit
     /// extending the kept one. `None` while the fork stands, or when no
     /// commit settled it (a revoke left the kept commit alone).
-    pub by: Option<String>,
+    pub by: Option<Thumbprint>,
     /// For each commit here the walk passed over, the tips of its branch:
     /// the held leaves at or above it, sorted. Empty while the fork
     /// stands.
-    pub abandoned: std::collections::BTreeMap<String, Vec<String>>,
+    pub abandoned: std::collections::BTreeMap<TaggedDigest, Vec<TaggedDigest>>,
 }
 
 /// The keys `commit` adds to the key set of the fork point beneath it.
@@ -683,19 +683,16 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
                         .filter(|h| h.id != k.id)
                         .map(|h| {
                             let tips = leaves_above(vec![*h]);
-                            (
-                                h.id.to_string(),
-                                tips.iter().map(ToString::to_string).collect(),
-                            )
+                            (h.id.clone(), tips.into_iter().collect())
                         })
                         .collect()
                 })
                 .unwrap_or_default();
             Contest {
                 sequence,
-                pre: pre.map(ToString::to_string),
-                commits: commits.keys().map(|id| id.to_string()).collect(),
-                kept: kept.map(|k| k.id.to_string()),
+                pre: pre.cloned(),
+                commits: commits.keys().map(|&id| id.clone()).collect(),
+                kept: kept.map(|k| k.id.clone()),
                 by: kept.and_then(|k| settled_by_extension(held, k, &walked)),
                 abandoned,
             }
@@ -705,17 +702,14 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
     let Some((height, pre, rivals)) = stopped else {
         return Assessment {
             consensus: Consensus::Active,
-            heads: at.map(|h| h.id.to_string()).into_iter().collect(),
+            heads: at.map(|h| h.id.clone()).into_iter().collect(),
             forks,
             fork_point: None,
         };
     };
     Assessment {
         consensus: Consensus::Error,
-        heads: leaves_above(rivals)
-            .iter()
-            .map(ToString::to_string)
-            .collect(),
+        heads: leaves_above(rivals).into_iter().collect(),
         forks,
         fork_point: Some(ForkPoint { height, pre }),
     }
@@ -727,10 +721,10 @@ fn settled_by_extension(
     held: &[Held],
     kept: &Held,
     walked: &HashSet<&TaggedDigest>,
-) -> Option<String> {
+) -> Option<Thumbprint> {
     held.iter()
         .find(|c| walked.contains(&c.id) && c.extends(kept))
-        .and_then(|c| c.authorship.signers.first().map(Thumbprint::to_b64))
+        .and_then(|c| c.authorship.signers.first().cloned())
 }
 
 /// The lowest position [`assessment`] must read to answer as it does over

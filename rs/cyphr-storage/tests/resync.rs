@@ -57,7 +57,13 @@ impl Rig {
     }
 
     async fn heads(&self, e: &Engine) -> Vec<String> {
-        e.assess(&self.id).await.expect("assess").heads
+        e.assess(&self.id)
+            .await
+            .expect("assess")
+            .heads
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
     }
 
     async fn tip_id(&self, e: &Engine) -> String {
@@ -295,27 +301,32 @@ async fn an_unfit_pop_is_refused_and_stores_nothing() {
     // only by a later commit of the canonical chain.
     let fit = pop(&rig.keys[1], &l[1], at);
     let before = (rig.blobs(&e).await, rig.verdict(&e).await);
-    let arms: [(&str, serde_json::Value, Vec<WireBundle>); 3] = [
+    type Kind = fn(&EngineError) -> bool;
+    let arms: [(&str, serde_json::Value, Vec<WireBundle>, Kind); 3] = [
         (
             "signer not active at the tip",
             pop(&rig.keys[2], &l[1], at),
             vec![],
+            |e| matches!(e, EngineError::Protocol(cyphr::Error::UnknownKey)),
         ),
         (
             "tip not held and no line",
             pop(&rig.keys[1], &unheld[1], at),
             vec![],
+            |e| matches!(e, EngineError::NotFound(_)),
         ),
         (
             "id is no PR of this principal",
             pop_over(&rig.keys[1], &stranger, at),
             vec![],
+            |e| matches!(e, EngineError::NotFound(_)),
         ),
     ];
-    for (why, bad, line) in &arms {
+    for (why, bad, line, kind) in &arms {
+        let refused = rig.submit_resync(&e, bad, line).await;
         assert!(
-            rig.submit_resync(&e, bad, line).await.is_err(),
-            "{why}: refused"
+            refused.as_ref().is_err_and(kind),
+            "{why}: refused with the wrong kind: {refused:?}"
         );
         assert_eq!(
             (rig.blobs(&e).await, rig.verdict(&e).await),
@@ -328,9 +339,10 @@ async fn an_unfit_pop_is_refused_and_stores_nothing() {
         .expect("revoke");
     let revoked = pop(&rig.keys[0], &l[1], at);
     let before = (rig.blobs(&e).await, rig.verdict(&e).await);
+    let refused = rig.submit_resync(&e, &revoked, &[]).await;
     assert!(
-        rig.submit_resync(&e, &revoked, &[]).await.is_err(),
-        "a revoked signer at `now`: refused"
+        matches!(refused, Err(EngineError::DeadKey { .. })),
+        "a revoked signer at `now`: refused: {refused:?}"
     );
     assert_eq!(
         (rig.blobs(&e).await, rig.verdict(&e).await),
@@ -363,9 +375,10 @@ async fn a_tip_past_retained_depth_is_promoted_with_its_line() {
         let sel = rig.keys[0].tmb.to_b64();
         let tip_pop = pop(&rig.keys[0], &line[selected - 1], NOW + 900);
         let tip_id = commit_id(&line[selected - 1]);
+        let refused = rig.submit_resync(&e, &tip_pop, &[]).await;
         assert!(
-            rig.submit_resync(&e, &tip_pop, &[]).await.is_err(),
-            "{displaced}/{selected}: the tip is not held and no line comes"
+            matches!(refused, Err(EngineError::NotFound(_))),
+            "{displaced}/{selected}: the tip is not held and no line comes: {refused:?}"
         );
         rig.submit_resync(&e, &tip_pop, &bundles(&line))
             .await

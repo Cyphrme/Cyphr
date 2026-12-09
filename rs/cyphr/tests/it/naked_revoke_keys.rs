@@ -122,3 +122,75 @@ fn evidence_is_the_stored_coz_form_with_the_key_appended() {
         String::from_utf8_lossy(&want)
     );
 }
+
+/// A signed naked revoke of `golden` whose pay is the standard one with
+/// `edit` applied, and the envelope that discloses `golden`.
+fn signed_with(edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Value {
+    let pool = pool();
+    let golden = Kp::of(&pool, "golden");
+    let mut pay = json!({
+        "alg": golden.alg,
+        "now": 1_700_000_000,
+        "rvk": 1_700_000_000,
+        "tmb": golden.tmb.to_b64(),
+        "typ": "cyphr.me/cyphr/key/revoke",
+    });
+    edit(pay.as_object_mut().expect("object"));
+    pay.as_object_mut().expect("object").sort_keys();
+    let bytes = serde_json::to_vec(&pay).expect("pay");
+    let (sig, _) = test_fixtures::sign_unchecked(&golden.alg, golden.prv(), &bytes).expect("sign");
+    json!({
+        "pay": pay,
+        "sig": Base64UrlUnpadded::encode_string(&sig),
+        "keys": [{"alg": golden.alg, "pub": b64(&golden.pubb)}],
+    })
+}
+
+/// Backs SPEC 6.4 (`rvk` and `now` "must be a positive integer less than
+/// 2^53 - 1"): a naked revoke is held to the range the chain's `key/revoke`
+/// already enforces on `now`. Each signed revoke below carries a valid
+/// `rvk` and a `now` of 0, -1 or 2^53 and must be refused as malformed (or a
+/// bad `rvk`-range value), never verified. Controls: `now` at 1 and at
+/// 2^53 - 1 verify, and an absent `now` still does (pinned elsewhere).
+/// Turns red while `parse_naked_revoke` range-checks `rvk` alone.
+#[test]
+fn a_present_naked_revoke_now_is_range_checked() {
+    for now in [1_i64, 9_007_199_254_740_991] {
+        let r = verify_naked_revoke(&signed_with(|p| {
+            p.insert("now".into(), json!(now));
+        }));
+        assert!(r.is_ok(), "control, now = {now}: {r:?}");
+    }
+    let r = verify_naked_revoke(&signed_with(|p| {
+        p.remove("now");
+    }));
+    assert!(r.is_ok(), "control, absent now: {r:?}");
+
+    for now in [0_i64, -1, 9_007_199_254_740_992] {
+        let r = verify_naked_revoke(&signed_with(|p| {
+            p.insert("now".into(), json!(now));
+        }));
+        assert!(
+            matches!(r, Err(RevokeFailure::Malformed(_) | RevokeFailure::BadRvk)),
+            "now = {now} must be refused as out of range: {r:?}"
+        );
+    }
+}
+
+/// Backs SPEC 6.4 (a revoke is signed by the key it revokes: `id`, which
+/// names another key, is not a revoke member): a naked revoke carrying an
+/// `id` member, validly signed by the revoked key, is `Malformed`, as the
+/// chain's `key/revoke` refuses it. Turns red while `parse_naked_revoke`
+/// ignores `id`.
+#[test]
+fn a_naked_revoke_naming_an_id_is_malformed() {
+    let pool = pool();
+    let other = Kp::of(&pool, "key_a").tmb.to_b64();
+    let r = verify_naked_revoke(&signed_with(|p| {
+        p.insert("id".into(), json!(other));
+    }));
+    assert!(
+        matches!(r, Err(RevokeFailure::Malformed(_))),
+        "an `id` member must be refused: {r:?}"
+    );
+}

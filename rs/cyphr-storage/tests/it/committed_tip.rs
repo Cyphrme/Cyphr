@@ -17,7 +17,7 @@ async fn the_tip_a_commit_reports_is_the_tip_the_index_serves() {
             .push_wire(&rig.id, Some(rig.genesis.clone()), &last(state))
             .await
             .expect("canonical chain");
-        let reported = admitted.tip().expect("a commit forms a tip");
+        let reported = admitted.tip();
         let indexed = e.get_tip(&rig.id).await.expect("get_tip").expect("indexed");
         assert_eq!(reported.sequence, indexed.commit_count - 1);
         assert_eq!(reported.commit_id, indexed.commit_id);

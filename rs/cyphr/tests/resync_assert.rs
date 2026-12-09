@@ -182,7 +182,7 @@ fn read(held: &[Held], asserted: &[String]) -> Verdict {
         Consensus::Active => {
             assert_eq!(a.heads.len(), 1, "Active has one head");
             Verdict::Active {
-                head: a.heads[0].clone(),
+                head: a.heads[0].to_string(),
             }
         },
         Consensus::Error => {
@@ -190,7 +190,7 @@ fn read(held: &[Held], asserted: &[String]) -> Verdict {
             Verdict::Error {
                 height: fp.height,
                 pre: fp.pre.map(|p| p.to_string()),
-                heads: a.heads,
+                heads: a.heads.iter().map(ToString::to_string).collect(),
             }
         },
     }

@@ -29,6 +29,7 @@ mod header_parity;
 mod index_tables;
 mod invited_genesis;
 mod line_wire_labels;
+mod locate_principal;
 mod lock_map;
 mod mixed_algorithm_genesis;
 mod no_replay;

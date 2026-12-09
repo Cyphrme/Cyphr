@@ -358,11 +358,12 @@ impl std::fmt::Display for CozKind {
 // ParsedCoz
 // ============================================================================
 
-/// A verified coz.
+/// A coz parsed into a kind and its fields.
 ///
-/// This struct can only be created through `verify_coz()` which
-/// ensures the signature is valid. Fields are crate-internal to prevent
-/// external code from constructing unverified cozies.
+/// [`verify_coz`](crate::verify_coz) builds one after checking the
+/// signature; [`from_pay`](Self::from_pay) builds one without. Fields are
+/// crate-internal, and only a [`VerifiedCoz`](crate::VerifiedCoz) applies
+/// to a chain.
 #[derive(Debug, Clone)]
 pub struct ParsedCoz {
     /// ParsedCoz kind.
@@ -385,10 +386,11 @@ pub struct ParsedCoz {
 }
 
 impl ParsedCoz {
-    /// Parse a coz from an already-verified Pay message.
+    /// Parse a coz from a [`Pay`] message, without checking any signature.
     ///
-    /// The `pay` must already be parsed and verified. The `raw` coz
-    /// is stored for export/re-verification.
+    /// The result is not verified: the caller holds the `pay`'s signature
+    /// check. The public apply path takes a [`VerifiedCoz`](crate::VerifiedCoz),
+    /// so an unverified `ParsedCoz` cannot enter a chain.
     ///
     /// Note: Prefer using `verify_coz` which ensures consistency.
     ///
@@ -406,10 +408,6 @@ impl ParsedCoz {
         let typ = pay.typ.as_ref().ok_or(Error::MalformedPayload)?;
 
         let kind = Self::parse_kind(pay, typ, hash_alg)?;
-        // SPEC §6.4: `now` on a revoke has the same range as `rvk`.
-        if matches!(kind, CozKind::SelfRevoke { .. }) && !coz::is_valid_rvk(now) {
-            return Err(Error::MalformedPayload);
-        }
         // SPEC 4.3: `arrow` belongs to `commit/create` alone, which is how a
         // commit is finalized. A coz of any other typ carrying it would read
         // as a finalizer (`Transaction::is_commit`) without being one.
@@ -489,9 +487,7 @@ impl ParsedCoz {
                 if !coz::is_valid_rvk(rvk) {
                     return Err(Error::MalformedPayload);
                 }
-                if pay.extra.contains_key("id") {
-                    return Err(Error::MalformedPayload);
-                }
+                check_revoke_members(pay)?;
                 Ok(CozKind::SelfRevoke { rvk })
             },
             // Genesis finalization (SPEC §5.1): `id` is final AS (becomes PR)
@@ -499,7 +495,7 @@ impl ParsedCoz {
                 id: Self::extract_as(pay)?,
             }),
             Tag::CommitCreate => Ok(CozKind::CommitCreate {
-                arrow: Self::extract_arrow(pay)?.ok_or(Error::MalformedPayload)?,
+                arrow: Self::extract_arrow(pay)?,
             }),
             Tag::PrincipalDelete => Ok(CozKind::PrincipalDelete {
                 id: Self::extract_pr(pay)?,
@@ -629,30 +625,36 @@ impl ParsedCoz {
         Ok(MergeClaim { from, to_pr })
     }
 
-    // Extract optional `arrow` field.
+    /// Extract the `arrow` field of a `commit/create`.
     ///
     /// Per SPEC §4.4, the last coz in a commit contains `"arrow":<Digest>`
-    /// in `alg:digest` format. Returns `Ok(None)` if the field is absent.
-    fn extract_arrow(pay: &Pay) -> Result<Option<crate::multihash::MultihashDigest>> {
+    /// in `alg:digest` format. Absent or not a digest string is
+    /// `MalformedPayload`.
+    fn extract_arrow(pay: &Pay) -> Result<crate::multihash::MultihashDigest> {
         use crate::multihash::MultihashDigest;
         use crate::state::TaggedDigest;
 
-        let Some(arrow_value) = pay.extra.get("arrow") else {
-            return Ok(None);
-        };
-
-        if arrow_value.is_boolean() {
-            return Ok(None);
-        }
-
-        let arrow_str = arrow_value.as_str().ok_or(Error::MalformedPayload)?;
+        let arrow_str = pay
+            .extra
+            .get("arrow")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(Error::MalformedPayload)?;
         let tagged: TaggedDigest = arrow_str.parse().map_err(|_| Error::MalformedPayload)?;
 
-        Ok(Some(
-            MultihashDigest::from_single(tagged.alg(), tagged.as_bytes().to_vec())
-                .map_err(|_| Error::MalformedPayload)?,
-        ))
+        MultihashDigest::from_single(tagged.alg(), tagged.as_bytes().to_vec())
+            .map_err(|_| Error::MalformedPayload)
     }
+}
+
+/// The members a revoke pay may and may not carry beyond `rvk` (SPEC 6.4),
+/// one rule for the chain's `key/revoke` and the naked revoke: a present
+/// `now` has the range of `rvk`, and `id`, which names another key, is not
+/// a revoke member. An absent `now` is the caller's to judge.
+pub(crate) fn check_revoke_members(pay: &Pay) -> Result<()> {
+    if pay.now.is_some_and(|now| !coz::is_valid_rvk(now)) || pay.extra.contains_key("id") {
+        return Err(Error::MalformedPayload);
+    }
+    Ok(())
 }
 
 // ============================================================================

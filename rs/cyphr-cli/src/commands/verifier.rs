@@ -362,18 +362,20 @@ pub fn recover(cli: &Cli, pg: &PrincipalGenesis, action: &Recover<'_>) -> crate:
     entry.recovery = match *action {
         Recover::Clear => None,
         Recover::Choose { head, reason } => {
-            if !fork_views(&forks)
-                .iter()
-                .any(|f| f.alternatives().contains(&head))
-            {
+            let views = fork_views(&forks);
+            let chosen = head
+                .parse::<cyphr::state::TaggedDigest>()
+                .ok()
+                .filter(|h| views.iter().any(|f| f.alternatives().contains(&h)));
+            let Some(chosen) = chosen else {
                 return Err(Error::InvalidArgument(format!(
                     "{head} is not a head of a fork held for {pg} that the protocol leaves open \
                      to choice (either head of an unresolved fork, the abandoned head of a \
                      resolved one): run `verify` first"
                 )));
-            }
+            };
             Some(RecoveryChoice {
-                head: head.to_owned(),
+                head: chosen,
                 reason: reason.map(str::to_owned),
                 chosen_at: current_timestamp(),
             })

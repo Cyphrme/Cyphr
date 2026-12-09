@@ -1112,7 +1112,8 @@ SPEC 15.8, line 2827. Disposition: `covered`.
 - spec-text: In both cases, the abandoned branch's transactions become permanently invalid.
 - tests:
   - `rs/cyphr/tests/spec_conformance.rs::s2_3_2_second_commit_on_a_stale_pre_is_rejected`
-- fails when: an abandoned branch's commit is accepted onto the chosen chain (core replay; the witness-side half is line 2814).
+  - `rs/cyphr-storage/tests/resync.rs::an_action_signed_by_a_key_of_the_abandoned_branch_stops_counting`
+- fails when: an abandoned branch's commit is accepted onto the chosen chain (core replay; the witness-side half is line 2814), or an action of the abandoned branch still counts after the other is promoted.
 
 ```claim
 kind: requirement
@@ -1128,8 +1129,9 @@ SPEC 15.8, line 2828. Disposition: `covered`.
 - disposition: covered
 - spec-text: Keys that were only added in the abandoned branch are not part of KR. Witnesses
 - tests:
-  - `rs/cyphr/tests/spec_conformance.rs::s2_3_2_second_commit_on_a_stale_pre_is_rejected`
-- fails when: a key added only in the abandoned branch becomes active on the chosen chain (the test asserts it stays inactive).
+  - `rs/cyphr-storage/tests/resync.rs::an_action_signed_by_a_key_of_the_abandoned_branch_stops_counting`
+  - `rs/cyphr-storage/tests/it/resync_rival_signer.rs::a_rival_only_key_extending_and_signing_a_pop_selects_nothing`
+- fails when: a key added only in the abandoned branch counts on the chosen chain (an action it signed still counts after the promotion, or a rival-only key's extension and proof select the rival).
 
 ```claim
 kind: requirement
@@ -1267,7 +1269,9 @@ SPEC 17.2, line 3059. Disposition: `covered`.
 - tests:
   - `rs/cyphr-server/tests/login.rs::login_rejects_frozen_principal`
   - `rs/cyphr-server/tests/login.rs::login_rejects_deleted_principal`
-- fails when: a Frozen or Deleted principal gets a token. The Errored case has no test: the core carries no Errored flag (fork findings live in the fork assessment), so no principal can be Errored there (line 2814).
+  - `rs/cyphr-server/tests/login.rs::login_rejects_errored_principal`
+  - `rs/cyphr-server/tests/login.rs::a_session_ends_when_its_principal_is_errored`
+- fails when: a Frozen, Deleted or Errored principal gets a token, or a session opened before the principal left Active still works afterwards. Errored is the fork verdict the engine holds (line 2814), not a lifecycle state of the core.
 
 ```claim
 kind: requirement
@@ -1338,7 +1342,9 @@ SPEC 17.2, line 3083. Disposition: `covered`.
 - tests:
   - `rs/cyphr-server/tests/login.rs::login_rejects_frozen_principal`
   - `rs/cyphr-server/tests/login.rs::login_rejects_deleted_principal`
-- fails when: a Frozen or Deleted principal gets a token. The Errored case has no test: the core carries no Errored flag (fork findings live in the fork assessment), so no principal can be Errored there (line 2814).
+  - `rs/cyphr-server/tests/login.rs::login_rejects_errored_principal`
+  - `rs/cyphr-server/tests/login.rs::a_session_ends_when_its_principal_is_errored`
+- fails when: a Frozen, Deleted or Errored principal gets a token, or a session opened before the principal left Active still works afterwards. Errored is the fork verdict the engine holds (line 2814), not a lifecycle state of the core.
 
 ```claim
 kind: requirement

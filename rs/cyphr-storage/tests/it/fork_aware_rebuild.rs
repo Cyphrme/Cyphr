@@ -143,7 +143,7 @@ impl Scenario {
         self.push(&other, &self.b).await.expect("B");
         let c = self.push(&other, &self.c).await.expect("C");
         copy(&other, &e, &c).await;
-        (e, c.tip().expect("tip").commit_id.to_string())
+        (e, c.tip().commit_id.to_string())
     }
 }
 
@@ -237,7 +237,7 @@ async fn two_extended_heads_mark_the_principal_error() {
     let a2 = s.push(&e, &s.a2).await;
     // The index of `e` still serves A, so A2 is accepted as its tip.
     let a2 = a2.expect("A2 extends the served A");
-    let a2_id = a2.tip().expect("tip").commit_id.to_string();
+    let a2_id = a2.tip().commit_id.to_string();
 
     let fresh = Engine::new(e.blob_store().clone(), MemoryIndexer::new());
     let served = fresh.get_tip(&s.id).await.expect("tip").expect("stored");

@@ -15,11 +15,34 @@ use super::{EngineError, QuarantineReason, StorageEngine};
 use crate::KeyEntry;
 use crate::blob::{Blake3Hash, BlobStore};
 use crate::index::{IndexableCommit, Indexer, IndexerWrite};
-/// Discriminator embedded in every [`CommitManifest`]. Since manifests
-/// moved behind [`COMMIT_MANIFEST_PREFIX`] it no longer separates them from
-/// wire blobs; it survives as the shape of a manifest-shaped wire blob,
-/// which a rebuild quarantines.
-pub(super) const COMMIT_MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v2";
+/// The `kind` member every manifest carries, stored as the string each
+/// variant renames to. Since manifests moved behind their record prefixes
+/// it no longer separates them from wire blobs; it survives as the shape
+/// of a manifest-shaped wire blob, which a rebuild quarantines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ManifestKind {
+    /// A chain commit's [`CommitManifest`].
+    #[serde(rename = "cyphr-storage/commit-manifest/v2")]
+    Commit,
+    /// A [`CommitManifest`] that records a retained branch instead of a
+    /// chain commit.
+    #[serde(rename = "cyphr-storage/branch-manifest/v2")]
+    Branch,
+    /// An [`ActionManifest`].
+    #[serde(rename = "cyphr-storage/action-manifest/v2")]
+    Action,
+}
+
+impl ManifestKind {
+    /// The string the kind is stored as.
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Commit => "cyphr-storage/commit-manifest/v2",
+            Self::Branch => "cyphr-storage/branch-manifest/v2",
+            Self::Action => "cyphr-storage/action-manifest/v2",
+        }
+    }
+}
 
 /// Marks a blob as a [`CommitManifest`]: every stored manifest is these
 /// bytes followed by its JSON.
@@ -49,7 +72,7 @@ pub const COMMIT_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/commit-manifest/v2\0
 /// Stored as [`COMMIT_MANIFEST_PREFIX`] followed by this struct's JSON.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CommitManifest {
-    pub kind: String,
+    pub kind: ManifestKind,
     pub commit: IndexableCommit,
     /// How the commit's blobs group into its bundle; required, so a
     /// manifest written before grouping was recorded is malformed rather
@@ -81,8 +104,8 @@ pub struct CommitManifest {
 /// not by whatever B pinned of C once.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EmbeddedPin {
-    pub member: String,
-    pub b: String,
+    pub member: TaggedDigest,
+    pub b: TaggedDigest,
     pub via: Vec<EmbeddedPin>,
 }
 
@@ -147,12 +170,8 @@ pub(super) enum ShapeFault {
     Decode(String),
 }
 
-/// Discriminator of a [`CommitManifest`] that records a retained branch
-/// instead of a chain commit.
-pub(super) const BRANCH_MANIFEST_KIND: &str = "cyphr-storage/branch-manifest/v2";
-
 /// Marks a blob as a retained-branch manifest: these bytes followed by a
-/// [`CommitManifest`]'s JSON whose `kind` is [`BRANCH_MANIFEST_KIND`].
+/// [`CommitManifest`]'s JSON whose `kind` is [`ManifestKind::Branch`].
 ///
 /// A keyspace distinct from [`COMMIT_MANIFEST_PREFIX`] is the whole
 /// mechanism: [`StorageEngine::rebuild_index_with_report`] indexes exactly
@@ -250,18 +269,77 @@ pub const PIN_RECORD_PREFIX: &[u8] = b"\0cyphr-storage/pin-record/v1\0";
 /// time is: the signed statement names no URL, so the binding cannot
 /// follow from it. A forgetting is a record with no `pg`, since the blob
 /// store has no delete.
+///
+/// Stored as `{url, seq, pg, evidence}`, a forgetting with a `null` `pg`
+/// and an empty `evidence`: the shape [`PinWire`] keeps, so a record keeps
+/// reading as written.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "PinWire", into = "PinWire")]
 pub struct PinRecord {
     /// The URL, as the verifier was configured with it.
     pub url: String,
     /// How many pin records the URL has had, this one included, from 1: a
     /// rebuild takes the greatest.
     pub seq: u64,
-    /// The principal the URL answered as; `None` once forgotten.
-    pub pg: Option<cyphr::PrincipalGenesis>,
-    /// The verified statement the pin rests on, as received, base64url;
-    /// empty for a forgetting.
-    pub evidence: String,
+    /// What the URL was pinned to, or that it was forgotten.
+    pub pin: Pin,
+}
+
+/// What a pin record states of its URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pin {
+    /// The URL answered as `pg`.
+    Pinned {
+        /// The principal the URL answered as.
+        pg: cyphr::PrincipalGenesis,
+        /// The verified statement the pin rests on, as received,
+        /// base64url.
+        evidence: String,
+    },
+    /// The URL was forgotten.
+    Unpinned,
+}
+
+/// The stored bytes of a [`PinRecord`]: a forgetting is no `pg` and no
+/// evidence, which the record type cannot say any other way.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PinWire {
+    url: String,
+    seq: u64,
+    pg: Option<cyphr::PrincipalGenesis>,
+    evidence: String,
+}
+
+impl From<PinRecord> for PinWire {
+    fn from(record: PinRecord) -> Self {
+        let (pg, evidence) = match record.pin {
+            Pin::Pinned { pg, evidence } => (Some(pg), evidence),
+            Pin::Unpinned => (None, String::new()),
+        };
+        Self {
+            url: record.url,
+            seq: record.seq,
+            pg,
+            evidence,
+        }
+    }
+}
+
+impl TryFrom<PinWire> for PinRecord {
+    type Error = &'static str;
+
+    fn try_from(wire: PinWire) -> Result<Self, Self::Error> {
+        let pin = match (wire.pg, wire.evidence) {
+            (Some(pg), evidence) => Pin::Pinned { pg, evidence },
+            (None, evidence) if evidence.is_empty() => Pin::Unpinned,
+            (None, _) => return Err("a forgotten pin carries evidence"),
+        };
+        Ok(Self {
+            url: wire.url,
+            seq: wire.seq,
+            pin,
+        })
+    }
 }
 
 /// Marks a blob as a position record: these bytes followed by the JSON of
@@ -347,9 +425,6 @@ pub enum ForkEntry {
     Overflow,
 }
 
-/// Discriminator of an [`ActionManifest`].
-pub(super) const ACTION_MANIFEST_KIND: &str = "cyphr-storage/action-manifest/v2";
-
 /// Marks a blob as an [`ActionManifest`]: these bytes followed by its
 /// JSON. A keyspace of its own, separated from wire blobs as
 /// [`COMMIT_MANIFEST_PREFIX`] is, so a rebuild never reads one as a commit.
@@ -361,7 +436,7 @@ pub const ACTION_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/action-manifest/v2\0
 /// commits are in, each judged at its own `now` (SPEC 6.5).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActionManifest {
-    pub kind: String,
+    pub kind: ManifestKind,
     #[serde(rename = "principal_id")]
     pub pg: cyphr::PrincipalGenesis,
     pub blob_hashes: Vec<Blake3Hash>,
@@ -546,11 +621,11 @@ pub(super) fn is_manifest_shaped(data: &[u8]) -> bool {
     /// A kind and a commit, whatever else the blob carries.
     #[derive(serde::Deserialize)]
     struct Shaped {
-        kind: String,
+        kind: ManifestKind,
         #[serde(rename = "commit")]
         _commit: IndexableCommit,
     }
-    serde_json::from_slice::<Shaped>(data).is_ok_and(|m| m.kind == COMMIT_MANIFEST_KIND)
+    serde_json::from_slice::<Shaped>(data).is_ok_and(|m| m.kind == ManifestKind::Commit)
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {

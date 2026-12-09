@@ -93,7 +93,7 @@ impl Chain {
     async fn push(&self, e: &Engine, bundle: &WireBundle) -> Result<String, String> {
         e.push_wire(&self.id, Some(self.genesis.clone()), bundle)
             .await
-            .map(|r| r.tip().expect("tip").commit_id.to_string())
+            .map(|r| r.tip().commit_id.to_string())
             .map_err(|e| e.to_string())
     }
 

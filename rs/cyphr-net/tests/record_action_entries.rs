@@ -161,7 +161,7 @@ async fn an_action_only_entry_cannot_make_a_post_fork_key_extend() {
 async fn settled_by(
     keys: &(Kp, Kp, Kp),
     riding: bool,
-) -> Result<(Vec<coz::Thumbprint>, bool, Option<String>), PeerFailure> {
+) -> Result<(Vec<coz::Thumbprint>, bool, Option<coz::Thumbprint>), PeerFailure> {
     let (alice, bob, dave) = keys;
     let (mut line, pg) = chain(alice, &[(alice, bob), (alice, dave)]).await;
     if riding {

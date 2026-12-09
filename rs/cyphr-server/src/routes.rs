@@ -13,6 +13,7 @@ use cyphr::PrincipalGenesis;
 use cyphr::state::TaggedDigest;
 use cyphr_net::evidence::EvidenceItem;
 use cyphr_net::wire::{Branch, ForkPatch, HeldHead, PatchBody, ServedActions, ServedCommit};
+use cyphr_storage::engine::{EngineError, Located};
 use cyphr_storage::index::types::TipState;
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +45,26 @@ pub struct TipQuery {
     #[serde(rename = "pg")]
     genesis: Option<PrincipalGenesis>,
     /// The principal that held a principal root, tagged (SPEC 13).
-    pr: Option<String>,
+    #[serde(default, deserialize_with = "labelled_root")]
+    pr: Option<TaggedDigest>,
+}
+
+/// A `pr` query value as a labelled digest: a bare or garbled one is a
+/// malformed request that shows the labelled form, never a lookup that
+/// found nothing.
+fn labelled_root<'de, D>(de: D) -> Result<Option<TaggedDigest>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(de)?
+        .map(|raw| {
+            raw.parse().map_err(|e| {
+                serde::de::Error::custom(format!(
+                    "pr is not a labelled principal root (ALG:digest): {e}"
+                ))
+            })
+        })
+        .transpose()
 }
 
 /// Query parameters for `GET /revoked`.
@@ -364,12 +384,18 @@ async fn tip_principal(
 ) -> Result<PrincipalGenesis, AppError> {
     match TipSelector::try_from(query)? {
         TipSelector::Pg(pg) => Ok(pg),
-        TipSelector::Pr(pr) => state
+        TipSelector::Pr(pr) => match state
             .engine
-            .principal_named(&pr)
+            .locate_principal(&pr)
             .await
             .map_err(AppError::engine)?
-            .ok_or_else(|| AppError::not_found(format!("no principal named {pr}"))),
+        {
+            Located::One(pg) => Ok(pg),
+            Located::None => Err(AppError::not_found(format!("no principal named {pr}"))),
+            Located::Several => Err(AppError::engine(EngineError::Ambiguous(format!(
+                "several principals held {pr}"
+            )))),
+        },
     }
 }
 
@@ -378,7 +404,7 @@ enum TipSelector {
     /// The principal by its genesis identifier.
     Pg(PrincipalGenesis),
     /// The principal that held this Principal Root, tagged.
-    Pr(String),
+    Pr(TaggedDigest),
 }
 
 impl TryFrom<TipQuery> for TipSelector {
@@ -660,7 +686,7 @@ pub async fn proof(
     };
     let certificate = log.prove(size, &claim).await.map_err(|e| match &e {
         cyphr::proof::ProveError::Question(_) => AppError::unprocessable(e.to_string()),
-        _ => AppError::internal(e.to_string()),
+        cyphr::proof::ProveError::Unavailable(_) => AppError::internal(e.to_string()),
     })?;
     let mut payload = serde_json::json!({
         "certificate": serde_json::to_value(&certificate)
@@ -785,13 +811,14 @@ pub async fn resync(
         .submit_resync(&request.pg, &proof, &line)
         .await
         .map_err(AppError::engine)?;
+    let (stored, promoted) = (receipt.stored(), receipt.promoted());
     Ok((
         StatusCode::OK,
         Json(Envelope::unsigned(ResyncResponse {
             pg: receipt.pg,
-            id: receipt.id.clone(),
-            stored: receipt.stored,
-            promoted: receipt.promoted,
+            id: receipt.id,
+            stored,
+            promoted,
         })),
     ))
 }
@@ -829,12 +856,9 @@ pub async fn patch(
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
-    // Retyped from a bare sequence to a content digest (SPEC 13: the anchor is
-    // a PR). Parsed here, once, at the same boundary the
-    // existing `GET /e/{digest}` handler (`entity`, below) parses a digest
-    // path parameter -- a malformed anchor is refused with the app's JSON
-    // error envelope, not axum's generic query-rejection, matching that
-    // precedent exactly (parse, don't validate).
+    // The anchor is a PR (SPEC 13), parsed once here as `GET /e/{digest}`
+    // (`entity`, below) parses its path digest: a malformed one is refused
+    // with the app's JSON error envelope, not axum's query rejection.
     let anchor: Option<cyphr::state::TaggedDigest> = match &query.from {
         Some(raw) => Some(
             raw.parse()
@@ -849,10 +873,8 @@ pub async fn patch(
         .await
         .map_err(AppError::engine)?;
 
-    // Fetched unconditionally (not just when entries are empty, as before):
-    // the not-found check below still needs it, and the signing step after
-    // now needs it too -- one fetch serves both instead of two call sites
-    // each deciding independently whether a tip lookup is warranted.
+    // One tip fetch serves both the not-found check below and the signing
+    // step after it.
     let tip = state
         .engine
         .get_tip(&query.pg)
@@ -887,8 +909,9 @@ pub async fn patch(
     let in_error = response.fork.is_some();
     let fork = match response.fork {
         Some(fork) => {
+            let fork_point = fork.fork_point.clone();
             let branches = fork
-                .branches
+                .into_branches()
                 .into_iter()
                 .map(|b| Branch {
                     head: b.head,
@@ -900,7 +923,7 @@ pub async fn patch(
                         .collect(),
                 })
                 .collect();
-            Some(ForkPatch::new(fork.fork_point, branches).map_err(|e| {
+            Some(ForkPatch::new(fork_point, branches).map_err(|e| {
                 AppError::internal(format!("the engine's branches are no fork: {e}"))
             })?)
         },
@@ -1049,9 +1072,7 @@ pub async fn push(
     }
     .map_err(AppError::engine)?;
 
-    let tip = result.tip().ok_or_else(|| {
-        AppError::bad_request("bundle formed no commit and the principal has no committed state")
-    })?;
+    let tip = result.tip();
     let signer = state.attestor_signer();
     let (envelope, receipt_unavailable) =
         push_response(&result, tip, crate::auth::server_now(), signer.as_deref()).await;

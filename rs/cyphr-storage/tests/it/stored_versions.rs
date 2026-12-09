@@ -27,7 +27,7 @@ type Durable =
 /// A bundle line as the CLI's `export` writes it.
 fn entry() -> CommitEntry {
     CommitEntry {
-        commit_id: "c".into(),
+        commit_id: Some(test_fixtures::td("c")),
         auth_root: Some(test_fixtures::td("a")),
         sr: Some(test_fixtures::td("s")),
         pr: Some(test_fixtures::td("p")),
@@ -360,4 +360,88 @@ async fn an_indexable_commit_keeps_its_stored_bytes() {
         serde_json::to_string(&commit).expect("json"),
         r#"{"principal_id":"SHA-256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","commit_ids":["SHA-256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA"],"sequence":1,"pre":"SHA-256:IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIA","prs":["SHA-256:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA"],"srs":["SHA-256:EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA"],"ars":["SHA-256:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA"],"crs":["SHA-256:GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGA"],"blob_hashes":[[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7]],"cozies":[{"blob_hash":[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],"czd":"SHA-256:HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHA","typ":"cyphr.me/cyphr/key/create","tmb":"dGh1bWJwcmludGRHaHRZbkJ5YVc1MFpHaHQ","alg":"Ed25519","now":1,"payload":null}],"timestamp":1,"keys":[],"pg":[]}"#
     );
+}
+
+/// Reading `stored` as a `T` and writing it back gives `stored`, byte for
+/// byte: the record keeps reading as written and a rebuild writes what the
+/// first ingest wrote, whatever types the fields are held as.
+fn assert_keeps_its_stored_bytes<T>(stored: &str)
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let read: T = serde_json::from_str(stored).expect("the stored bytes read");
+    assert_eq!(serde_json::to_string(&read).expect("write"), stored);
+}
+
+/// Claim (I1): the pins a commit's manifest embeds, nested through `via`,
+/// encode to the bytes manifests already stored hold: a member and a `b`
+/// as labelled digest strings, `via` an array of the same.
+///
+/// Turns red if a member is renamed or reordered, a digest is written in
+/// another spelling, or `via` is dropped when empty.
+#[test]
+fn an_embedded_pin_keeps_its_stored_bytes() {
+    assert_keeps_its_stored_bytes::<cyphr_storage::engine::EmbeddedPin>(
+        r#"{"member":"SHA-256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","b":"SHA-256:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI","via":[{"member":"SHA-256:AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM","b":"SHA-256:BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ","via":[]}]}"#,
+    );
+}
+
+/// Claim (I1): a manifest's `kind` is written as the string it always was,
+/// for a chain commit, a retained branch and a batch of actions, so a store
+/// written by one build rebuilds under the next.
+///
+/// Turns red if a kind is renamed, or written as another shape than the
+/// bare string.
+#[test]
+fn a_manifest_kind_keeps_its_stored_bytes() {
+    let commit = r#"{"principal_id":"SHA-256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","commit_ids":["SHA-256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA"],"sequence":1,"pre":"SHA-256:IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIA","prs":["SHA-256:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA"],"srs":["SHA-256:EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA"],"ars":["SHA-256:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA"],"crs":["SHA-256:GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGA"],"blob_hashes":[[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7]],"cozies":[{"blob_hash":[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],"czd":"SHA-256:HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHA","typ":"cyphr.me/cyphr/key/create","tmb":"dGh1bWJwcmludGRHaHRZbkJ5YVc1MFpHaHQ","alg":"Ed25519","now":1,"payload":null}],"timestamp":1,"keys":[],"pg":[]}"#;
+    for kind in ["commit-manifest", "branch-manifest"] {
+        assert_keeps_its_stored_bytes::<cyphr_storage::engine::CommitManifest>(&format!(
+            r#"{{"kind":"cyphr-storage/{kind}/v2","commit":{commit},"shape":{{"actions":0,"txs":[1]}},"seen":1}}"#
+        ));
+    }
+    assert_keeps_its_stored_bytes::<cyphr_storage::engine::ActionManifest>(
+        r#"{"kind":"cyphr-storage/action-manifest/v2","principal_id":"SHA-256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","blob_hashes":[]}"#,
+    );
+}
+
+/// Claim (I1): a pin record encodes to fixed bytes in both of its states: a
+/// pinned URL (its principal and the evidence it rests on) and a
+/// forgetting (a `null` principal and an empty evidence string).
+///
+/// Turns red if the two states are written as a different shape, or a
+/// field is renamed, reordered or dropped.
+#[test]
+fn a_pin_record_keeps_its_stored_bytes() {
+    assert_keeps_its_stored_bytes::<cyphr_storage::engine::PinRecord>(
+        r#"{"url":"https://a.example","seq":3,"pg":"SHA-256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","evidence":"eyJwYXkiOnt9fQ"}"#,
+    );
+    assert_keeps_its_stored_bytes::<cyphr_storage::engine::PinRecord>(
+        r#"{"url":"https://a.example","seq":4,"pg":null,"evidence":""}"#,
+    );
+}
+
+/// Claim: an exported bundle line encodes to fixed bytes, a line with every
+/// root and a line that records none (a Dead commit's `null` roots, no PR as
+/// the empty string), so a file exported by one build imports into the next.
+///
+/// Turns red if a member is renamed, reordered or re-typed, or a missing
+/// root is written other than as `null` (AR, SR) or `""` (PR).
+#[test]
+fn an_exported_commit_line_keeps_its_stored_bytes() {
+    let digest = |n: u8| format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&[n; 32]));
+    let line = |ar: Option<u8>, sr: Option<u8>, pr: Option<u8>| {
+        let root = |d: Option<u8>| d.map_or("null".to_owned(), |n| format!("\"{}\"", digest(n)));
+        format!(
+            r#"{{"v":2,"txs":[],"keys":[],"commit_id":"{}","ar":{},"sr":{},"pr":"{}"}}"#,
+            digest(9),
+            root(ar),
+            root(sr),
+            pr.map_or(String::new(), digest)
+        )
+    };
+    for stored in [line(Some(1), Some(2), Some(3)), line(None, None, None)] {
+        let read = CommitEntry::from_json(&stored).expect("the stored line reads");
+        assert_eq!(read.to_json().expect("write"), stored);
+    }
 }

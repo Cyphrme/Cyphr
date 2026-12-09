@@ -3,7 +3,7 @@
 //! Everything here is pure computation over bytes the [`Connector`]
 //! returned: the same body verifies identically whatever carried it.
 //!
-//! When an [`PeerKey`] is supplied, the response's signed statement
+//! When a peer's [`cyphr::Key`] is supplied, the response's signed statement
 //! must verify against it, canonicalize via [`TipReport::parse`], and
 //! attest to the principal actually requested -- see
 //! [`verify_authenticated_envelope`]. A genuine, validly-signed report for
@@ -33,15 +33,6 @@ use crate::wire::{ForkPatch, PatchBody};
 /// (`docs/specs/http-envelope.md`).
 pub(crate) const ENVELOPE_VERSION: u64 = 1;
 
-/// The key of a peer's server principal a signed statement must verify against.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeerKey {
-    /// The key's signature algorithm.
-    pub alg: coz::Alg,
-    /// The key's public key bytes.
-    pub pub_key: Vec<u8>,
-}
-
 /// One `/patch` request.
 #[derive(Debug, Clone, Copy)]
 pub struct PatchRequest<'a> {
@@ -49,7 +40,7 @@ pub struct PatchRequest<'a> {
     pub pg: &'a PrincipalGenesis,
     /// The resync anchor: the caller's current tip PR digest, absent when
     /// it holds nothing yet and wants a full resync from genesis.
-    pub anchor: Option<&'a str>,
+    pub anchor: Option<&'a cyphr::state::TaggedDigest>,
 }
 
 impl PatchRequest<'_> {
@@ -61,7 +52,10 @@ impl PatchRequest<'_> {
     pub fn target(&self) -> String {
         let pr = percent_encode_query_value(&self.pg.to_string());
         match self.anchor {
-            Some(anchor) => format!("/patch?pg={pr}&from={}", percent_encode_query_value(anchor)),
+            Some(anchor) => format!(
+                "/patch?pg={pr}&from={}",
+                percent_encode_query_value(&anchor.to_string())
+            ),
             None => format!("/patch?pg={pr}"),
         }
     }
@@ -131,7 +125,7 @@ pub struct PatchEntry {
 /// One decoded action-only bundle (SPEC 4.8.1): data actions, not
 /// chained, each authorized by the key active at its own `now` (SPEC 6.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActionBundle {
+pub struct ActionBlobs {
     /// The decoded action blobs, or why they cannot be applied.
     pub blobs: Result<Vec<Vec<u8>>, EntryDefect>,
 }
@@ -139,7 +133,7 @@ pub struct ActionBundle {
 /// One step of replaying a patch.
 pub(crate) enum Step<'a> {
     /// An action-only bundle.
-    Actions(&'a ActionBundle),
+    Actions(&'a ActionBlobs),
     /// The commit at this absolute chain position.
     Commit(usize, &'a PatchEntry),
 }
@@ -152,7 +146,7 @@ pub(crate) enum Step<'a> {
 pub(crate) fn replay_order<'a>(
     held: usize,
     entries: &'a [PatchEntry],
-    actions: &'a [ActionBundle],
+    actions: &'a [ActionBlobs],
 ) -> Vec<Step<'a>> {
     entries
         .iter()
@@ -177,7 +171,7 @@ pub struct VerifiedPatch {
     pub fork: Option<ForkPatch<PatchEntry>>,
     /// The action-only bundles, in wire order; empty from a peer that
     /// serves none.
-    pub actions: Vec<ActionBundle>,
+    pub actions: Vec<ActionBlobs>,
     /// The authenticated tip report; `Some` exactly when an
     /// [`PeerKey`] was supplied.
     pub report: Option<TipReport>,
@@ -274,7 +268,7 @@ pub async fn fetch_patch<C: Connector>(
     connector: &C,
     request: &PatchRequest<'_>,
     policy: BindingPolicy,
-    expected: Option<&PeerKey>,
+    expected: Option<&cyphr::Key>,
 ) -> Result<VerifiedPatch, PatchFailure> {
     check_binding(connector, policy)?;
     let body = connector.exchange(&Request::get(request.target())).await?;
@@ -296,7 +290,7 @@ pub async fn fetch_patch_keyed<C: Connector>(
     connector: &C,
     request: &PatchRequest<'_>,
     policy: BindingPolicy,
-    keys: impl Fn(&coz::Thumbprint) -> Option<PeerKey>,
+    keys: impl Fn(&coz::Thumbprint) -> Option<cyphr::Key>,
 ) -> Result<VerifiedPatch, PatchFailure> {
     check_binding(connector, policy)?;
     let body = connector.exchange(&Request::get(request.target())).await?;
@@ -372,8 +366,10 @@ fn check_binding<C: Connector>(connector: &C, policy: BindingPolicy) -> Result<(
 pub fn verify_patch_body(
     body: &[u8],
     pg: &PrincipalGenesis,
-    expected: Option<&PeerKey>,
+    expected: Option<&cyphr::Key>,
 ) -> Result<VerifiedPatch, PatchFailure> {
+    let pay = received_statement_pay(body);
+    let pay = pay.as_deref();
     let mut body: Value = serde_json::from_slice(body)
         .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))?;
 
@@ -403,8 +399,8 @@ pub fn verify_patch_body(
     let in_error = payload.is_some_and(|p| p.get("branches").is_some());
     let (report, held) = match expected {
         None => (None, None),
-        Some(key) if in_error => (None, Some(verify_held_envelope(&body, key, pg)?)),
-        Some(key) => (Some(verify_authenticated_envelope(&body, key, pg)?), None),
+        Some(key) if in_error => (None, Some(held_over(&body, pay, key, pg)?)),
+        Some(key) => (Some(authenticated_over(&body, pay, key, pg)?), None),
     };
 
     // The envelope is settled; the payload is read by value, once.
@@ -422,7 +418,7 @@ pub fn verify_patch_body(
         actions: payload
             .actions
             .iter()
-            .map(|a| ActionBundle {
+            .map(|a| ActionBlobs {
                 blobs: decode_blobs(a),
             })
             .collect(),
@@ -509,10 +505,23 @@ pub enum Statement {
 /// [`PatchFailure::MalformedReport`] or [`PatchFailure::PrincipalMismatch`].
 pub fn verify_authenticated_envelope(
     body: &Value,
-    expected: &PeerKey,
+    expected: &cyphr::Key,
     pg: &PrincipalGenesis,
 ) -> Result<TipReport, PatchFailure> {
-    let coz = signed_by(body, expected)?;
+    authenticated_over(body, None, expected, pg)
+}
+
+/// [`verify_authenticated_envelope`] with the statement's pay as received
+/// (`pay`, from [`received_statement_pay`]) when the body was read from
+/// bytes; `None` for a body built as a [`Value`], whose only spelling is
+/// its serialization.
+fn authenticated_over(
+    body: &Value,
+    pay: Option<&[u8]>,
+    expected: &cyphr::Key,
+    pg: &PrincipalGenesis,
+) -> Result<TipReport, PatchFailure> {
+    let coz = signed_by(body, pay, expected)?;
     let report = TipReport::parse(&coz).map_err(|_| PatchFailure::MalformedReport)?;
 
     // `report.pg` is the labelled id the statement attests: it must be
@@ -535,10 +544,21 @@ pub fn verify_authenticated_envelope(
 /// also for a statement that is not a held report.
 pub fn verify_held_envelope(
     body: &Value,
-    expected: &PeerKey,
+    expected: &cyphr::Key,
     pg: &PrincipalGenesis,
 ) -> Result<HeldReport, PatchFailure> {
-    let coz = signed_by(body, expected)?;
+    held_over(body, None, expected, pg)
+}
+
+/// [`verify_held_envelope`] over the pay as received, as
+/// [`authenticated_over`] is.
+fn held_over(
+    body: &Value,
+    pay: Option<&[u8]>,
+    expected: &cyphr::Key,
+    pg: &PrincipalGenesis,
+) -> Result<HeldReport, PatchFailure> {
+    let coz = signed_by(body, pay, expected)?;
     let report = HeldReport::parse(&coz).map_err(|_| PatchFailure::MalformedReport)?;
     if report.pg != *pg {
         return Err(PatchFailure::PrincipalMismatch);
@@ -546,20 +566,49 @@ pub fn verify_held_envelope(
     Ok(report)
 }
 
+/// The pay of the signed statement of an envelope read from `body`, as the
+/// signer wrote it: the bytes its signature is checked over, never a
+/// re-serialization of the parsed pay (a `\u` escape or a number spelled
+/// another way would no longer be what was signed). `None` when the body
+/// carries no signed statement.
+#[must_use]
+pub(crate) fn received_statement_pay(body: &[u8]) -> Option<Vec<u8>> {
+    #[derive(Deserialize)]
+    struct Coz {
+        pay: Box<serde_json::value::RawValue>,
+    }
+    #[derive(Deserialize)]
+    struct Slot {
+        coz: Option<Coz>,
+    }
+    #[derive(Deserialize)]
+    struct Envelope {
+        statement: Option<Slot>,
+    }
+    let envelope: Envelope = serde_json::from_slice(body).ok()?;
+    let coz = envelope.statement?.coz?;
+    Some(coz.pay.get().as_bytes().to_vec())
+}
+
 /// The envelope's signed statement, once it verifies under `expected` by
 /// the core's one signature rule: the statement must name that key (`alg`
 /// and `tmb`) and be signed by it.
-fn signed_by(body: &Value, expected: &PeerKey) -> Result<coz::CozJson, PatchFailure> {
+fn signed_by(
+    body: &Value,
+    pay: Option<&[u8]>,
+    expected: &cyphr::Key,
+) -> Result<coz::CozJson, PatchFailure> {
     let statement: Option<Statement> = body
         .get("statement")
         .and_then(|s| Statement::deserialize(s).ok());
     let Some(Statement::Signed(coz)) = statement else {
         return Err(PatchFailure::EnvelopeUnsignedOrMisSigned);
     };
-    let verified = cyphr::Key::from_pub_key(expected.alg.name(), expected.pub_key.clone())
-        .ok()
-        .zip(serde_json::to_vec(&coz.pay).ok())
-        .is_some_and(|(key, pay)| cyphr::parsed_coz::verify_signed(&pay, &coz.sig, &key).is_ok());
+    let verified = match pay {
+        Some(received) => Some(received.to_vec()),
+        None => serde_json::to_vec(&coz.pay).ok(),
+    }
+    .is_some_and(|pay| cyphr::parsed_coz::verify_signed(&pay, &coz.sig, expected).is_ok());
     if !verified {
         return Err(PatchFailure::EnvelopeUnsignedOrMisSigned);
     }

@@ -21,7 +21,8 @@ use cyphr::eml::MemoryStorage;
 use cyphr::parsed_coz::CozHeader;
 use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{
-    ActionBundle, Bundle, BundleId, CommitBundle, CommitWire, WireBundle, WireError, replay_held,
+    ActionBundle, Bundle, BundleId, CommitBundle, CommitWire, Refusal, WireBundle, WireError,
+    replay_held,
 };
 use cyphr::revoke::{
     Cutoff, DeadKeys, ParsedRevoke, RevokeFailure, VerifiedRevoke, parse_naked_revoke,
@@ -34,7 +35,7 @@ use serde_json::Value;
 use crate::connector::{BindingPolicy, Connector};
 use crate::evidence::tagged_pr;
 use crate::patch::{
-    EntryDefect, PatchFailure, PatchRequest, PeerKey, Statement, Step, fetch_patch, replay_order,
+    EntryDefect, PatchFailure, PatchRequest, Statement, Step, fetch_patch, replay_order,
     verify_authenticated_envelope,
 };
 use crate::report::TipReport;
@@ -380,15 +381,23 @@ impl PeerChain {
     /// held chain lets sign ([`signing_key`](Self::signing_key)) and the
     /// statement must name that key and verify under it, by the core's one
     /// signature rule. Returns the signer and the date it states, if any.
+    ///
+    /// `received` is the statement's pay as received when the caller read it
+    /// from bytes ([`received_statement_pay`](crate::patch::received_statement_pay)),
+    /// the bytes the signature covers; `None` checks the pay as parsed.
     pub(crate) fn verify_statement(
         &self,
         coz: &coz::CozJson,
+        received: Option<&[u8]>,
     ) -> Result<(coz::Thumbprint, Option<i64>), PeerFailure> {
         let refused = || PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned);
         let pay: coz::Pay = serde_json::from_value(coz.pay.clone()).map_err(|_| refused())?;
         let tmb = pay.tmb.ok_or_else(refused)?;
         let key = self.signing_key(&tmb)?;
-        let bytes = serde_json::to_vec(&coz.pay).map_err(|_| refused())?;
+        let bytes = match received {
+            Some(received) => received.to_vec(),
+            None => serde_json::to_vec(&coz.pay).map_err(|_| refused())?,
+        };
         cyphr::parsed_coz::verify_signed(&bytes, &coz.sig, key)
             .map(drop)
             .map_err(|_| refused())?;
@@ -628,11 +637,7 @@ impl PeerChain {
             .map_err(|_| PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned))?;
         let tmb = header.tmb;
         let key = self.signing_key(&tmb)?;
-        let authority = PeerKey {
-            alg: key.signing_alg(),
-            pub_key: key.pub_key().to_vec(),
-        };
-        verify_authenticated_envelope(body, &authority, pg).map_err(PeerFailure::Tip)
+        verify_authenticated_envelope(body, key, pg).map_err(PeerFailure::Tip)
     }
 
     /// [`verify_tip`](Self::verify_tip), following the peer first when the
@@ -701,23 +706,40 @@ pub(crate) enum EntryRefusal {
 /// refusal of its pay header.
 pub(crate) fn decode_entry(bundle: &WireBundle) -> Result<Bundle, EntryRefusal> {
     bundle.decode().map_err(|e| match e.error {
-        WireError::Header(source) | WireError::Protocol(source) => EntryRefusal::Replay(source),
-        WireError::Shape(shape) => EntryRefusal::Replay(shape.into()),
-        WireError::NotJson => EntryRefusal::Malformed("blob is not JSON"),
-        WireError::MissingPay => EntryRefusal::Malformed("no pay"),
-        WireError::BadSig => EntryRefusal::Malformed("sig is not base64url"),
-        WireError::KeyFields | WireError::Key(_) => EntryRefusal::Malformed("a key is malformed"),
-        WireError::Misplaced => EntryRefusal::Malformed("a coz is in the wrong part of the bundle"),
-        WireError::EmptyTransaction => EntryRefusal::Malformed("a transaction holds no coz"),
-        WireError::Rider => EntryRefusal::Malformed("a commit carries data actions"),
-        WireError::EmptyBundle => EntryRefusal::Malformed("the bundle holds no coz"),
-        WireError::StrayKeys => EntryRefusal::Malformed("an action-only bundle carries keys"),
+        // A pay header the core refuses is the core's refusal here, where
+        // the classifier calls it malformed: a peer's entry names it.
+        WireError::Header(source) => EntryRefusal::Replay(source),
+        other => match other.refusal() {
+            Refusal::Protocol(source) => EntryRefusal::Replay(source),
+            Refusal::Malformed(defect) => EntryRefusal::Malformed(malformed_text(&defect)),
+        },
+    })
+}
+
+/// What a peer is told of a wire defect the classifier calls malformed. The
+/// defects `refusal` classes as protocol (and `Header`, taken by its own
+/// arm) never reach it.
+fn malformed_text(defect: &WireError) -> &'static str {
+    match defect {
+        WireError::NotJson => "blob is not JSON",
+        WireError::MissingPay => "no pay",
+        WireError::BadSig => "sig is not base64url",
+        WireError::KeyFields => "a key is malformed",
+        WireError::Misplaced => "a coz is in the wrong part of the bundle",
+        WireError::EmptyTransaction => "a transaction holds no coz",
+        WireError::Rider => "a commit carries data actions",
+        WireError::EmptyBundle => "the bundle holds no coz",
+        WireError::StrayKeys => "an action-only bundle carries keys",
         WireError::MissingKey
         | WireError::CzdMismatch
         | WireError::CadMismatch
         | WireError::StrayKey { .. }
-        | WireError::DuplicateKeyEntry { .. } => EntryRefusal::Malformed("malformed coz"),
-    })
+        | WireError::DuplicateKeyEntry { .. }
+        | WireError::Protocol(_)
+        | WireError::Header(_)
+        | WireError::Key(_)
+        | WireError::Shape(_) => "malformed coz",
+    }
 }
 
 /// The failure a defective commit entry is, at chain position `index`: a
@@ -728,7 +750,12 @@ pub(crate) fn defect_failure(index: usize, defect: EntryDefect) -> PeerFailure {
             commit: index,
             source: shape.into(),
         },
-        _ => PeerFailure::Entry { index, defect },
+        EntryDefect::NoBlobsArray
+        | EntryDefect::BadBlobEncoding
+        | EntryDefect::EmptyBlobs
+        | EntryDefect::Rider
+        | EntryDefect::NoSequence
+        | EntryDefect::SequenceMismatch => PeerFailure::Entry { index, defect },
     }
 }
 

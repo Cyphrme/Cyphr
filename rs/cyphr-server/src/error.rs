@@ -297,10 +297,14 @@ impl AppError {
                 message: err.to_string(),
                 kind: None,
             },
-            // `BlobStore`, `Indexer`, `Load`, `Storage`, and any
-            // variant added later (the enum is non-exhaustive): an unclassified
-            // engine failure is the server's, never the caller's.
-            _ => {
+            // A fault of the store, or of the node's own replay of what it
+            // stored: the server's, never the caller's.
+            EngineError::BlobStore(_)
+            | EngineError::Indexer(_)
+            | EngineError::DurabilityLost(_)
+            | EngineError::Load(_)
+            | EngineError::EmbeddedPinLost { .. }
+            | EngineError::Storage(_) => {
                 tracing::error!(error = %err, "internal engine error");
                 Self::internal("internal storage error")
             },
@@ -334,7 +338,14 @@ impl AppError {
             EngineError::Protocol(cyphr::Error::CozReuse) => Some("coz_reuse"),
             EngineError::Protocol(cyphr::Error::GenesisIncomplete) => Some("genesis_incomplete"),
             EngineError::Protocol(_) => Some("protocol"),
-            _ => None,
+            EngineError::BlobStore(_)
+            | EngineError::Indexer(_)
+            | EngineError::DurabilityLost(_)
+            | EngineError::Load(_)
+            | EngineError::DeadKey { .. }
+            | EngineError::DeathSetFull { .. }
+            | EngineError::EmbeddedPinLost { .. }
+            | EngineError::Storage(_) => None,
         }
     }
 }
@@ -345,8 +356,9 @@ mod tests {
 
     use super::*;
 
-    /// Backs: a spent invite presented again is a 409 of kind `invite_spent`,
-    /// not the 500 catch-all.
+    /// Backs: a spent invite reaching the engine (a concurrent second
+    /// admission; the route's own check answers a plain second use with
+    /// 403 first) is a 409 of kind `invite_spent`, not the 500 catch-all.
     #[test]
     fn a_spent_invite_maps_to_conflict() {
         let mapped = AppError::engine(EngineError::InviteSpent);
@@ -362,18 +374,5 @@ mod tests {
         let mapped = AppError::engine(EngineError::Protocol(cyphr::Error::EmbedUnresolved));
         assert_eq!(mapped.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(mapped.kind, None);
-    }
-
-    /// Backs: a data action over the per-action limit is a 413 of kind
-    /// `action_too_large`, not the 500 catch-all.
-    #[test]
-    fn an_oversize_action_maps_to_payload_too_large() {
-        let mapped = AppError::engine(EngineError::ActionTooLarge {
-            index: 0,
-            size: 70_000,
-            max: 65_536,
-        });
-        assert_eq!(mapped.status, StatusCode::PAYLOAD_TOO_LARGE);
-        assert_eq!(mapped.kind, Some("action_too_large"));
     }
 }

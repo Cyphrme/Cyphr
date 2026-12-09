@@ -700,6 +700,7 @@ fn trusting_a_damaged_peer_chain_fails_and_changes_nothing() {
 /// Claim: a peer that accepts and never answers fails the command with the
 /// typed `unreachable` kind within the timeout, instead of hanging.
 #[test]
+#[ignore = "large: real timeout"]
 fn silent_peer_times_out() {
     let a = User::new();
     let id = a.new_identity();

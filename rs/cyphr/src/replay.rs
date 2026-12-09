@@ -110,6 +110,46 @@ pub enum WireError {
     },
 }
 
+/// How an edge answers a [`WireError`]: the core rule the blob breaks, or
+/// a blob that is malformed before any protocol rule applies.
+#[derive(Debug)]
+pub enum Refusal {
+    /// A core rule the coz or bundle breaks, with its kind.
+    Protocol(Error),
+    /// A blob the core cannot read as a coz or bundle; the defect names it.
+    Malformed(WireError),
+}
+
+impl WireError {
+    /// The one classification every edge answers a wire defect by: a
+    /// refusal the core states as a protocol [`Error`] (an unsupported
+    /// algorithm, a key that is not its `tmb`, a shape that is no commit)
+    /// is [`Refusal::Protocol`]; every other defect, a missing pay header
+    /// member included, is [`Refusal::Malformed`].
+    #[must_use]
+    pub fn refusal(self) -> Refusal {
+        match self {
+            Self::Protocol(e) | Self::Key(e) => Refusal::Protocol(e),
+            Self::Shape(shape) => Refusal::Protocol(shape.into()),
+            other @ (Self::NotJson
+            | Self::MissingPay
+            | Self::BadSig
+            | Self::Header(_)
+            | Self::KeyFields
+            | Self::Misplaced
+            | Self::EmptyTransaction
+            | Self::EmptyBundle
+            | Self::Rider
+            | Self::StrayKeys
+            | Self::MissingKey
+            | Self::CzdMismatch
+            | Self::CadMismatch
+            | Self::StrayKey { .. }
+            | Self::DuplicateKeyEntry { .. }) => Refusal::Malformed(other),
+        }
+    }
+}
+
 /// One entry of a bundle's `keys` (SPEC 4.6.2, 5.2): the full public key a
 /// key-introducing coz names by `tmb` only. Unsigned material, bound to the
 /// signed pay by its thumbprint.

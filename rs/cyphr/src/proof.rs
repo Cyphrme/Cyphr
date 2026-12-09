@@ -151,8 +151,10 @@ impl From<Cause> for ProofError {
 }
 
 /// Why a certificate cannot be built.
+///
+/// Not `non_exhaustive`: the one edge that answers it names each variant,
+/// so a new cause is a compile error there, not a silent 500.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum ProveError {
     /// The claim asks for what the log does not answer: an index or size
     /// past it, a log whose last commit left no keys and no data (so no State Root to

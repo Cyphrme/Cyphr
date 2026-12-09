@@ -322,7 +322,14 @@ async fn served(
         .expect("stored")
         .commit_id
         .to_string();
-    let heads = e.assess(&rig.id).await.expect("assess").heads;
+    let heads = e
+        .assess(&rig.id)
+        .await
+        .expect("assess")
+        .heads
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
     (tip, rig.verdict(e).await, heads)
 }
 
@@ -413,7 +420,10 @@ async fn an_answer_that_rotates_its_key_is_kept_like_one_that_does_not() {
     for (name, e) in [("saw J first", &h), ("saw the owner first", &g)] {
         let a = e.assess(&rig.id).await.expect("assess");
         assert_eq!(
-            (a.consensus, a.heads),
+            (
+                a.consensus,
+                a.heads.iter().map(ToString::to_string).collect::<Vec<_>>()
+            ),
             (Consensus::Active, vec![commit_id(&j[1])]),
             "{name}: the owner's rotated key selects nothing"
         );

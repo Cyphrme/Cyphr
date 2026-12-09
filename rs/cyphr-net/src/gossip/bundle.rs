@@ -10,7 +10,7 @@ use super::revokes::*;
 use super::verdict::*;
 use super::{PinError, VerifierStore};
 use crate::exchange::ExchangeBundle;
-use crate::patch::{ActionBundle, EntryDefect, PatchEntry};
+use crate::patch::{ActionBlobs, EntryDefect, PatchEntry};
 
 /// Take in what an exchange file carries about the principal: each of its
 /// chains compared with the record as a peer's whole chain is, and its
@@ -33,10 +33,10 @@ pub async fn import_bundle(
                 bundle: CommitWire::try_from(b.clone()).map_err(|e| EntryDefect::of_wire(&e)),
             })
             .collect();
-        let actions: Vec<ActionBundle> = chain
+        let actions: Vec<ActionBlobs> = chain
             .actions
             .iter()
-            .map(|a| ActionBundle { blobs: a.decoded() })
+            .map(|a| ActionBlobs { blobs: a.decoded() })
             .collect();
         let mut outcome = PeerOutcome {
             peer: BUNDLE_PEER.to_owned(),

@@ -118,6 +118,11 @@ async fn assert_refused_too_large(
         StatusCode::PAYLOAD_TOO_LARGE,
         "ActionTooLarge: {reply:?}"
     );
+    assert_eq!(
+        crate::common::envelope_payload(&reply)["kind"],
+        "action_too_large",
+        "{reply:?}"
+    );
     assert!(
         reply.to_string().contains("byte limit"),
         "the body is the ActionTooLarge message: {reply:?}"

@@ -150,9 +150,25 @@ impl PreparedCoz {
     ///
     /// The core's refusal of the pay (an `alg` outside its table).
     pub fn finish(self, sig: Vec<u8>) -> Result<StoredCoz> {
+        use crate::replay::WireError;
         StoredCoz::new(&self.pay_json, sig).map_err(|e| match e {
-            crate::replay::WireError::Protocol(e) | crate::replay::WireError::Header(e) => e,
-            _ => Error::MalformedPayload,
+            WireError::Protocol(e) | WireError::Header(e) => e,
+            WireError::NotJson
+            | WireError::MissingPay
+            | WireError::BadSig
+            | WireError::KeyFields
+            | WireError::Key(_)
+            | WireError::Misplaced
+            | WireError::EmptyTransaction
+            | WireError::Shape(_)
+            | WireError::EmptyBundle
+            | WireError::Rider
+            | WireError::StrayKeys
+            | WireError::MissingKey
+            | WireError::CzdMismatch
+            | WireError::CadMismatch
+            | WireError::StrayKey { .. }
+            | WireError::DuplicateKeyEntry { .. } => Error::MalformedPayload,
         })
     }
 

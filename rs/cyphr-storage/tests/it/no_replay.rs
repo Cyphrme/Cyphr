@@ -41,7 +41,7 @@ async fn earlier_commit_reads_cost_no_replay() {
             .push_wire(&rig.id, Some(rig.genesis.clone()), &last(s))
             .await
             .expect("canonical chain");
-        recorded.push(admitted.tip().expect("tip").clone());
+        recorded.push(admitted.tip().clone());
     }
 
     let e = open();

@@ -21,7 +21,7 @@ use cyphr::{PrincipalGenesis, PrincipalRoot};
 use super::StorageEngine;
 use super::error::EngineError;
 use super::locks::LockKey;
-use super::records::{PinRecord, PositionRecord, RecordKind, encode_as};
+use super::records::{Pin, PinRecord, PositionRecord, RecordKind, encode_as};
 use crate::blob::{Blake3Hash, BlobStore};
 use crate::index::{DeriveToken, Indexer, IndexerWrite, PinRow, PositionRow, ResyncRow};
 
@@ -77,7 +77,10 @@ impl PinRecord {
         (
             self.url,
             PinRow {
-                pg: self.pg,
+                pg: match self.pin {
+                    Pin::Pinned { pg, .. } => Some(pg),
+                    Pin::Unpinned => None,
+                },
                 seq: self.seq,
                 record,
             },
@@ -302,8 +305,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 &PinRecord {
                     url: url.to_owned(),
                     seq,
-                    pg: Some(to.pg.clone()),
-                    evidence: Base64UrlUnpadded::encode_string(evidence),
+                    pin: Pin::Pinned {
+                        pg: to.pg.clone(),
+                        evidence: Base64UrlUnpadded::encode_string(evidence),
+                    },
                 },
             )?;
             self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
@@ -357,8 +362,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             &PinRecord {
                 url: url.to_owned(),
                 seq,
-                pg: None,
-                evidence: String::new(),
+                pin: Pin::Unpinned,
             },
         )?;
         self.ensure_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;

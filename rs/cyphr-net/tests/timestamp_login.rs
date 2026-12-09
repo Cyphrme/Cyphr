@@ -117,11 +117,19 @@ async fn a_timestamp_login_signs_in_exactly_within_the_window() {
         rp.sign_in(&wrong_audience).await,
         Err(Refusal::AudienceMismatch)
     );
+    // A stranger's key signs a login that claims `g`'s principal: signed
+    // over that claim, so the refusal is the key the chain lacks, not a
+    // signature that no longer matches.
     let stranger = Kp::generate();
     let mut impostor = timestamp_login(&stranger, AUDIENCE, clock()).await;
     impostor.coz.pay["pg"] = g.pg().to_string().into();
-    assert!(
-        rp.sign_in(&impostor).await.is_err(),
+    let pay = serde_json::to_vec(&impostor.coz.pay).expect("pay");
+    let (sig, _) =
+        test_fixtures::sign_unchecked(&stranger.alg, stranger.prv(), &pay).expect("signs");
+    impostor.coz.sig = sig;
+    assert_eq!(
+        rp.sign_in(&impostor).await,
+        Err(Refusal::KeyNotActive),
         "a key the chain lacks"
     );
 }

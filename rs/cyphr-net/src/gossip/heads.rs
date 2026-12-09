@@ -11,7 +11,7 @@ use super::record::*;
 use super::{Attested, PinnedPeer};
 use crate::connector::{Connector, Request};
 use crate::patch::{
-    ENVELOPE_VERSION, PatchEntry, PatchFailure, PatchRequest, PeerKey, Statement, VerifiedPatch,
+    ENVELOPE_VERSION, PatchEntry, PatchFailure, PatchRequest, Statement, VerifiedPatch,
     percent_encode_query_value, verify_patch_body,
 };
 use crate::peer::{PeerChain, PeerFailure};
@@ -55,9 +55,17 @@ impl<'a, S: VerifierStore> Session<'a, S> {
 pub(super) async fn accept_statement<S: VerifierStore>(
     session: &Session<'_, S>,
     coz: &coz::CozJson,
+    pay: Option<&[u8]>,
 ) -> Result<(coz::Thumbprint, i64), PeerFailure> {
-    let (by, now) =
-        check_statement(session.url, session.chain, coz, session.pins, session.clock).await?;
+    let (by, now) = check_statement(
+        session.url,
+        session.chain,
+        coz,
+        pay,
+        session.pins,
+        session.clock,
+    )
+    .await?;
     let current = session
         .current
         .lock()
@@ -155,7 +163,7 @@ pub async fn peer_heads<C: Connector, S: VerifierStore>(
 pub async fn peer_patch<C: Connector, S: VerifierStore>(
     peer: &PinnedPeer<'_, C>,
     pg: &PrincipalGenesis,
-    anchor: Option<&str>,
+    anchor: Option<&cyphr::state::TaggedDigest>,
     pins: &S,
     clock: Clock,
 ) -> Result<VerifiedPatch, PeerFailure> {
@@ -169,6 +177,8 @@ pub(super) struct Answer {
     /// these bytes, so it is never parsed and written back.
     pub(super) payload: Box<serde_json::value::RawValue>,
     pub(super) statement: Statement,
+    /// The statement's pay as received, the bytes its signature covers.
+    pub(super) statement_pay: Option<Vec<u8>>,
 }
 
 /// Fetch `target` and split the envelope. The payload is the peer's
@@ -180,6 +190,7 @@ pub(super) async fn fetch_answer<C: Connector>(
     target: &str,
 ) -> Result<Answer, PatchFailure> {
     let body = connector.exchange(&Request::get(target)).await?;
+    let statement_pay = crate::patch::received_statement_pay(&body);
     #[derive(serde::Deserialize)]
     struct Envelope {
         v: Option<Value>,
@@ -207,7 +218,11 @@ pub(super) async fn fetch_answer<C: Connector>(
         .as_ref()
         .and_then(|s| Statement::deserialize(s).ok())
         .unwrap_or(Statement::Unsigned);
-    Ok(Answer { payload, statement })
+    Ok(Answer {
+        payload,
+        statement,
+        statement_pay,
+    })
 }
 
 /// The payload of `target`, for answers the reader verifies itself.
@@ -283,13 +298,17 @@ async fn signed_tip<C: Connector, S: VerifierStore>(
     session: &Session<'_, S>,
     target: &str,
 ) -> Result<(coz::CozJson, Value, coz::Thumbprint, i64), PeerFailure> {
-    let Answer { payload, statement } = fetch_answer(connector, target).await?;
+    let Answer {
+        payload,
+        statement,
+        statement_pay,
+    } = fetch_answer(connector, target).await?;
     let payload: Value = serde_json::from_str(payload.get())
         .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))?;
     let Statement::Signed(coz) = statement else {
         return Err(PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned));
     };
-    let (by, now) = accept_statement(session, &coz).await?;
+    let (by, now) = accept_statement(session, &coz, statement_pay.as_deref()).await?;
     Ok((coz, payload, by, now))
 }
 
@@ -332,13 +351,14 @@ pub(super) async fn signed_patch<C: Connector, S: VerifierStore>(
     connector: &C,
     session: &Session<'_, S>,
     pg: &PrincipalGenesis,
-    anchor: Option<&str>,
+    anchor: Option<&cyphr::state::TaggedDigest>,
 ) -> Result<VerifiedPatch, PeerFailure> {
     let request = PatchRequest { pg, anchor };
     let body = connector
         .exchange(&Request::get(request.target()))
         .await
         .map_err(PatchFailure::from)?;
+    let received = crate::patch::received_statement_pay(&body);
     let envelope: Value = serde_json::from_slice(&body)
         .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))?;
     let Some(Statement::Signed(coz)) = envelope
@@ -347,13 +367,9 @@ pub(super) async fn signed_patch<C: Connector, S: VerifierStore>(
     else {
         return Err(PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned));
     };
-    let (by, _) = accept_statement(session, &coz).await?;
+    let (by, _) = accept_statement(session, &coz, received.as_deref()).await?;
     let key = session.chain.active_key(&by)?;
-    let key = PeerKey {
-        alg: key.signing_alg(),
-        pub_key: key.pub_key().to_vec(),
-    };
-    let mut verified = verify_patch_body(&body, pg, Some(&key))?;
+    let mut verified = verify_patch_body(&body, pg, Some(key))?;
     verified.binding = connector.channel_binding().cloned();
     Ok(verified)
 }

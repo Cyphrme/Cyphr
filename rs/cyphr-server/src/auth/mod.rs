@@ -565,9 +565,10 @@ mod tests {
     /// wrong-typed payload field is a typed refusal that does not echo it.
     #[test]
     fn malformed_login_payload_does_not_echo_values() {
-        let request: cyphr_net::login::LoginRequest =
-            serde_json::from_str(r#"{"pay":{"tmb":424242424242},"sig":"AAAA"}"#).expect("shape");
-        let login = login::parse_login(&request, "cyphr.me").expect_err("tmb must be a string");
+        let body = r#"{"pay":{"tmb":424242424242},"sig":"AAAA"}"#;
+        let request: cyphr_net::login::LoginRequest = serde_json::from_str(body).expect("shape");
+        let login =
+            login::parse_login(&request, body, "cyphr.me").expect_err("tmb must be a string");
         assert!(matches!(login, login::LoginError::Malformed(_)));
         assert!(!login.to_string().contains("424242424242"), "{login}");
     }

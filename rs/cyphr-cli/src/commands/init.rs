@@ -55,8 +55,8 @@ pub fn upgrade(cli: &Cli, pg: &PrincipalGenesis) -> crate::Result<()> {
     save_principal_to_engine(&store, &keystore, &principal)?;
     let commit_id = cyphr_storage::export_commits(&principal)?
         .into_iter()
-        .rfind(|l| !l.commit_id.is_empty())
-        .map(|l| l.commit_id)
+        .rfind(|l| l.commit_id.is_some())
+        .and_then(|l| l.commit_id)
         .ok_or_else(|| Error::EmptyHistory(pg.to_string()))?;
     match cli.format {
         OutputFormat::Json => outln!(

@@ -20,10 +20,9 @@ use super::error::EngineError;
 use super::ingest::StagedBuild;
 use super::read::{ActionHistory, HeldActions, PinSource, action_bundle, replay_order};
 use super::records::{
-    ACTION_MANIFEST_KIND, ActionManifest, BRANCH_MANIFEST_KIND, COMMIT_MANIFEST_KIND,
-    CommitManifest, ENGINE_BLOB_NAMESPACE, ForkRecord, PinRecord, PositionRecord,
-    REVOKE_RECORD_V1_PREFIX, RecordKind, ResyncRecord, RevokeRecord, SPENT_CHALLENGE_PREFIX,
-    SPENT_INVITE_PREFIX, ShapeFault, decode_as, is_manifest_shaped,
+    ActionManifest, CommitManifest, ENGINE_BLOB_NAMESPACE, ForkRecord, ManifestKind, PinRecord,
+    PositionRecord, REVOKE_RECORD_V1_PREFIX, RecordKind, ResyncRecord, RevokeRecord,
+    SPENT_CHALLENGE_PREFIX, SPENT_INVITE_PREFIX, ShapeFault, decode_as, is_manifest_shaped,
 };
 use super::resync::Asserted;
 use super::verifier::VerifierRows;
@@ -201,7 +200,7 @@ pub(super) fn walk_chains(
                 let named = successor.filter(|s| s.commit.sequence == sequence + 1);
                 let at_head = |m: &CommitManifest| {
                     head.as_ref()
-                        .is_some_and(|h| m.commit.commit_ids.first().to_string() == *h)
+                        .is_some_and(|h| m.commit.commit_ids.first() == h)
                 };
                 // Above the named head no position is on the chain.
                 let pick = if successor.is_none() && head.is_some() {
@@ -465,13 +464,13 @@ impl Scan {
     /// Actions are not chained: a bad action manifest costs only itself.
     fn action(&mut self, hash: Blake3Hash, data: &[u8]) {
         match decode_as::<ActionManifest>(RecordKind::ActionManifest, data) {
-            Ok(m) if m.kind == ACTION_MANIFEST_KIND => {
+            Ok(m) if m.kind == ManifestKind::Action => {
                 self.found.action_manifests.push((hash, m));
             },
             Ok(m) => self.verdict.quarantine(
                 hash,
                 Some(m.pg),
-                QuarantineReason::Malformed(format!("action manifest of kind {}", m.kind)),
+                QuarantineReason::Malformed(format!("action manifest of kind {}", m.kind.as_str())),
             ),
             Err(e) => {
                 self.verdict
@@ -768,7 +767,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         data: &[u8],
     ) -> Result<(), EngineError> {
         match decode_as::<CommitManifest>(RecordKind::BranchManifest, data) {
-            Ok(mut m) if m.kind == BRANCH_MANIFEST_KIND => {
+            Ok(mut m) if m.kind == ManifestKind::Branch => {
                 m.commit.manifest = Some(hash);
                 match self.check_manifest_supported(&hash, &m).await? {
                     Ok(()) => scan.found.branch_manifests.push((hash, m)),
@@ -781,7 +780,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             Ok(m) => scan.verdict.quarantine(
                 hash,
                 Some(m.commit.pg),
-                QuarantineReason::Malformed(format!("branch manifest of kind {}", m.kind)),
+                QuarantineReason::Malformed(format!("branch manifest of kind {}", m.kind.as_str())),
             ),
             Err(e) => {
                 scan.verdict
@@ -1125,7 +1124,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // held commit is fork evidence: whatever keeps it out of the
             // branch table, it is reported as a fork, never as damage.
             let child = held_of(&commit, &embedded)?;
-            let fork = kind == COMMIT_MANIFEST_KIND
+            let fork = kind == ManifestKind::Commit
                 && match &commit.pre {
                     None => commit.sequence == 0,
                     Some(_) => held.get(&commit.pg).is_some_and(|of_principal| {

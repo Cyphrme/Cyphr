@@ -65,7 +65,7 @@ async fn refusals(
         .collect();
     let entry = CommitEntry {
         txs,
-        commit_id: "SHA-256:c".into(),
+        commit_id: Some(test_fixtures::td("c")),
         pr: Some(test_fixtures::td("p")),
         ..CommitEntry::default()
     };

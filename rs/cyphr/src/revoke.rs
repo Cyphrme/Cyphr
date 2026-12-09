@@ -268,6 +268,8 @@ pub fn parse_naked_revoke(bytes: &[u8]) -> Result<ParsedRevoke, RevokeFailure> {
             max: coz::RVK_MAX_SIZE,
         });
     }
+    crate::parsed_coz::check_revoke_members(&parsed)
+        .map_err(|_| RevokeFailure::Malformed("revoke now is out of range or id is present"))?;
     let tmb = Base64UrlUnpadded::decode_vec(text(pay.get("tmb"), "pay names no tmb")?)
         .map(Thumbprint::from_bytes)
         .map_err(|_| RevokeFailure::Malformed("tmb is not base64url"))?;
@@ -326,29 +328,5 @@ impl ParsedRevoke {
             rvk: self.rvk,
             evidence,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dead_keys_keep_the_earliest_cutoff_and_stop_from_it() {
-        let a = Thumbprint::from_bytes(vec![1; 32]);
-        let b = Thumbprint::from_bytes(vec![2; 32]);
-        let mut dead = DeadKeys::default();
-        assert_eq!(dead.cutoff(&a), None);
-        assert!(!dead.stops(&a, None));
-
-        assert!(dead.note(&a, Cutoff(100)));
-        assert!(!dead.note(&a, Cutoff(50)), "a second note is not first");
-        assert!(!dead.note(&a, Cutoff(200)));
-        assert_eq!(dead.cutoff(&a), Some(Cutoff(50)));
-
-        assert!(dead.stops(&a, None));
-        assert!(dead.stops(&a, Some(50)));
-        assert!(!dead.stops(&a, Some(49)));
-        assert!(!dead.stops(&b, Some(1_000)), "another key is not stopped");
     }
 }

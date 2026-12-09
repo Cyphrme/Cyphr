@@ -28,7 +28,7 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(body) = std::str::from_utf8(rest)
             && let Ok(coz_json) = serde_json::from_str::<LoginRequest>(body)
         {
-            let _ = parse_login(&coz_json, AUDIENCE);
+            let _ = parse_login(&coz_json, body, AUDIENCE);
         }
         return;
     }
@@ -75,14 +75,14 @@ fuzz_target!(|data: &[u8]| {
         );
     }
     let sig = Vec::<u8>::arbitrary(&mut u).unwrap_or_default();
-    let _ = parse_login(
-        &LoginRequest {
-            coz: coz::CozJson {
-                pay: Value::Object(pay),
-                sig,
-            },
-            challenge: None,
+    let request = LoginRequest {
+        coz: coz::CozJson {
+            pay: Value::Object(pay),
+            sig,
         },
-        AUDIENCE,
-    );
+        challenge: None,
+    };
+    if let Ok(body) = serde_json::to_string(&request) {
+        let _ = parse_login(&request, &body, AUDIENCE);
+    }
 });

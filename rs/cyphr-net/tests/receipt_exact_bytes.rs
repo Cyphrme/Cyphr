@@ -4,7 +4,7 @@
 //! re-signed, does not.
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
-use cyphr_net::{PatchFailure, PeerKey, verify_authenticated_envelope};
+use cyphr_net::{PatchFailure, verify_authenticated_envelope};
 
 fn pg() -> String {
     format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&[1u8; 32]))
@@ -24,10 +24,8 @@ fn body(pay: &str, sig: &[u8]) -> serde_json::Value {
 #[test]
 fn a_receipt_is_verified_over_the_received_member_order() {
     let kp = coz::Alg::Ed25519.generate_keypair();
-    let key = PeerKey {
-        alg: coz::Alg::Ed25519,
-        pub_key: kp.pub_bytes.clone(),
-    };
+    let key =
+        cyphr::Key::from_pub_key(coz::Alg::Ed25519.name(), kp.pub_bytes.clone()).expect("a key");
     let tmb = kp
         .alg
         .compute_thumbprint(&kp.pub_bytes)

@@ -13,15 +13,12 @@ mod common;
 use common::{Kp, sign_as, subject};
 use cyphr_net::transport::{BindStatement, Role, assemble_statement, statement_pay};
 use cyphr_net::{
-    HELD_REPORT_TYP, PatchFailure, PeerKey, verify_authenticated_envelope, verify_held_envelope,
+    HELD_REPORT_TYP, PatchFailure, verify_authenticated_envelope, verify_held_envelope,
 };
 use serde_json::{Value, json};
 
-fn peer_key(k: &Kp) -> PeerKey {
-    PeerKey {
-        alg: coz::Alg::from_str(&k.alg).expect("a known algorithm"),
-        pub_key: k.pubb.clone(),
-    }
+fn peer_key(k: &Kp) -> cyphr::Key {
+    cyphr::Key::from_pub_key(&k.alg, k.pubb.clone()).expect("a key")
 }
 
 /// A responder statement signed by `signer` whose pay names `named` as the

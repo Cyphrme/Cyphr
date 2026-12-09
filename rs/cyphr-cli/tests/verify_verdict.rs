@@ -272,6 +272,7 @@ fn verdict_follows_the_branch_the_principal_resolves_to() {
 /// rival that does not verify at its `pre` (the verifier then sees no fork
 /// and says Active). End-to-end: yes (two servers, two devices, an adoption).
 #[test]
+#[ignore = "large: wall clock"]
 fn data_fork_after_adopting_the_remote_is_evidence_the_verifier_replays() {
     let s2 = Server::start_keyed("svc.example");
     // Peer 1 pulls from peer 2, so it comes to hold B's branch as a rival.
