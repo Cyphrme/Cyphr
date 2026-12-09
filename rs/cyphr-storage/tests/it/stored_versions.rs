@@ -27,7 +27,7 @@ type Durable =
 /// A bundle line as the CLI's `export` writes it.
 fn entry() -> CommitEntry {
     CommitEntry {
-        commit_id: "c".into(),
+        commit_id: Some(test_fixtures::td("c")),
         auth_root: Some(test_fixtures::td("a")),
         sr: Some(test_fixtures::td("s")),
         pr: Some(test_fixtures::td("p")),

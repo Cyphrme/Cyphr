@@ -181,8 +181,8 @@ fn commit(cli: &Cli, pg: &PrincipalGenesis, signer_tmb: &str, upgrade: bool) -> 
 
     let commit_id = cyphr_storage::export_commits(&principal)?
         .into_iter()
-        .rfind(|l| !l.commit_id.is_empty())
-        .map(|l| l.commit_id)
+        .rfind(|l| l.commit_id.is_some())
+        .and_then(|l| l.commit_id)
         .ok_or_else(|| Error::EmptyHistory(pg.to_string()))?;
     let out = json!({"identity": pg, "dr": dr, "commit_id": commit_id});
     emit(cli, &out, || {

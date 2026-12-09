@@ -855,7 +855,11 @@ mod retained {
             let found = branch_manifests(&e).await;
             assert_eq!(found.len(), 1, "{round}: one durable branch manifest");
             let m = &found[0];
-            assert_eq!(first_digest(m, "commit_ids"), entry.commit_id, "{round}");
+            assert_eq!(
+                Some(first_digest(m, "commit_ids")),
+                entry.commit_id.as_ref().map(ToString::to_string),
+                "{round}"
+            );
             assert_eq!(
                 Some(first_digest(m, "prs")),
                 entry.pr.as_ref().map(ToString::to_string),
@@ -875,7 +879,7 @@ mod retained {
             assert!(
                 ingested
                     .iter()
-                    .any(|b| b.0 == entry.commit_id && !b.3 && b.1.as_deref() == Some(&f.pre)),
+                    .any(|b| Some(&b.0) == entry.commit_id.as_ref().map(ToString::to_string).as_ref() && !b.3 && b.1.as_deref() == Some(&f.pre)),
                 "{round}: the listing reports the derived rival: {ingested:?}"
             );
         }

@@ -408,7 +408,8 @@ async fn non_pr_digest_of_latest_commit_is_refused_without_replay() {
     let sr = entry.sr.clone().expect("a live principal has an SR");
     let ar = entry.auth_root.clone().expect("a live principal has an AR");
     let pr = entry.pr.as_ref().expect("a commit line carries its PR");
-    for digest in [entry.commit_id.clone(), sr.to_string(), ar.to_string()] {
+    let commit_id = entry.commit_id.as_ref().expect("a commit line has its id");
+    for digest in [commit_id.to_string(), sr.to_string(), ar.to_string()] {
         assert_ne!(digest, pr.to_string(), "premise: {digest} is not the PR");
         let spelling: cyphr::PrincipalGenesis = digest.parse().expect("a labelled digest");
         assert!(!pg.contains(&spelling), "premise: {spelling} is not the PG");

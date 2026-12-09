@@ -109,7 +109,7 @@ fn commit_line(commit: &cyphr::Commit) -> Result<CommitEntry, ExportError> {
         actions: Vec::new(),
         txs,
         keys,
-        commit_id: tagged(&commit.tr().0)?.to_string(),
+        commit_id: Some(tagged(&commit.tr().0)?),
         auth_root: commit
             .auth_root()
             .map(|a| tagged(a.as_multihash()))

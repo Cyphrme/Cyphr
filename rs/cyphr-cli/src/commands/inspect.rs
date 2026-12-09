@@ -48,8 +48,8 @@ pub fn run(cli: &Cli, pg: &PrincipalGenesis) -> crate::Result<()> {
                 "commit_count": principal.commits().count(),
                 "tip": cyphr_storage::export_commits(&principal)?
                     .into_iter()
-                    .rfind(|l| !l.commit_id.is_empty())
-                    .map(|l| l.commit_id),
+                    .rfind(|l| l.commit_id.is_some())
+                    .and_then(|l| l.commit_id),
             });
             outln!("{}", serde_json::to_string_pretty(&output)?);
         },

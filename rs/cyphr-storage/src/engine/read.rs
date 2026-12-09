@@ -1025,7 +1025,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let (bundle, frame) = self.commit_bundle_framed(pg, commit_ref).await?;
             stored.entries.push(replay_entry(
                 bundle.wire(),
-                &commit_ref.commit_id.to_string(),
+                Some(&commit_ref.commit_id),
                 Some(&commit_ref.pr),
             )?);
             stored.prs.push(commit_ref.pr.clone());
@@ -1307,7 +1307,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let primary = manifest.commit.primary()?;
         let entry = replay_entry(
             bundle.wire(),
-            &primary.commit_id.to_string(),
+            Some(&primary.commit_id),
             Some(primary.pr),
         )?;
         Ok((entry, manifest.embedded.clone()))
@@ -1399,7 +1399,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 HeldOrigin::Canonical(c) => {
                     let (bundle, frame) = self.commit_bundle_framed(&id, c).await?;
                     (
-                        replay_entry(bundle.wire(), &c.commit_id.to_string(), Some(&c.pr))?,
+                        replay_entry(bundle.wire(), Some(&c.commit_id), Some(&c.pr))?,
                         frame.embedded,
                     )
                 },
@@ -1409,7 +1409,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         EngineError::MalformedBlob(format!("retained commit {}: {e}", r.tip.tip))
                     })?;
                     (
-                        replay_entry(bundle.wire(), &r.tip.tip.to_string(), Some(&r.pr))?,
+                        replay_entry(bundle.wire(), Some(&r.tip.tip), Some(&r.pr))?,
                         r.embedded.clone(),
                     )
                 },
@@ -1614,14 +1614,15 @@ pub(super) fn replay_order(bundles: &mut [HeldActions]) {
 /// commit's bundle. State digest fields are inert during replay.
 pub(super) fn replay_entry(
     bundle: &WireBundle,
-    commit_id: &str,
+    commit_id: Option<&TaggedDigest>,
     pr: Option<&TaggedDigest>,
 ) -> Result<crate::CommitEntry, EngineError> {
     let entry = crate::CommitEntry::from_bundle(bundle).map_err(|e| {
-        EngineError::MalformedBlob(format!("commit {commit_id} blob is not valid JSON: {e}"))
+        let named = commit_id.map_or_else(String::new, |id| format!(" {id}"));
+        EngineError::MalformedBlob(format!("commit{named} blob is not valid JSON: {e}"))
     })?;
     Ok(crate::CommitEntry {
-        commit_id: commit_id.to_string(),
+        commit_id: commit_id.cloned(),
         pr: pr.cloned(),
         ..entry
     })
@@ -1636,7 +1637,7 @@ pub(super) async fn replay_first(
     let mut principal = cyphr::Principal::implicit(genesis.key()?.clone())
         .await
         .ok()?;
-    let entry = replay_entry(&bundle.to_wire(), "", None).ok()?;
+    let entry = replay_entry(&bundle.to_wire(), None, None).ok()?;
     crate::import::replay_commits(&mut principal, &[entry])
         .await
         .ok()?;
