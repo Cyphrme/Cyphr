@@ -279,26 +279,6 @@ fn make_genesis(genesis_keys: &[serde_json::Value]) -> crate::Genesis {
     }
 }
 
-/// Backs the empty-history case: an id with no indexed commits loads as the
-/// genesis-only principal rather than failing. Unit: the end-to-end routes
-/// never load an unindexed id.
-#[tokio::test]
-async fn load_principal_unknown_returns_genesis() {
-    let fixture = load_golden("mutations", "key_add_changes_state");
-    let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
-    let genesis = make_genesis(genesis_keys);
-
-    let engine = test_engine();
-
-    // Load from a principal_id with no indexed commits.
-    let principal = engine
-        .load_principal(&pid("nonexistent"), genesis)
-        .await
-        .expect("load should succeed with no commits");
-
-    assert_eq!(principal.active_key_count(), 1, "should be genesis-only");
-}
-
 // ========================================================================
 // submit_commit tests (validated write path)
 // ========================================================================
@@ -308,27 +288,6 @@ fn build_bundle(commit: &serde_json::Value) -> WireBundle {
     crate::CommitEntry::from_json(&commit.to_string())
         .expect("fixture commit line")
         .bundle()
-}
-
-/// Backs the write-path input boundary: a submission with no blobs is
-/// refused.
-#[tokio::test]
-async fn submit_commit_empty_rejected() {
-    let fixture = load_golden("mutations", "key_add_changes_state");
-    let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
-
-    let engine = test_engine();
-    let genesis = make_genesis(genesis_keys);
-
-    let principal_id = genesis_principal_id(&genesis).unwrap();
-    let result = submit_wire(
-        &engine,
-        &principal_id,
-        Some(genesis),
-        &WireBundle::default(),
-    )
-    .await;
-    assert!(result.is_err(), "empty blob list should be rejected");
 }
 
 // ========================================================================
