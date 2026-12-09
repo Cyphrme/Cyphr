@@ -22,7 +22,7 @@ use super::{PinError, VerifierStore};
 use crate::embedded::follow_kt;
 use crate::evidence::{pg_names, tagged_pr};
 use crate::extension::{ExtensionOffer, confirm_extension};
-use crate::patch::{ActionBundle, PatchEntry, Step, replay_order};
+use crate::patch::{ActionBlobs, PatchEntry, Step, replay_order};
 use crate::peer::{EntryRefusal, PeerFailure, decode_entry, defect_failure, entry_failure};
 
 /// Most patch entries one pull replays from one peer; the same bound
@@ -148,7 +148,7 @@ impl Record {
         anchor: Anchor,
         clock: Clock,
         entries: &[PatchEntry],
-        actions: &[ActionBundle],
+        actions: &[ActionBlobs],
     ) -> Result<Self, PeerFailure> {
         Self::from_entries_with(
             pg,
@@ -173,7 +173,7 @@ impl Record {
         anchor: Anchor,
         clock: Clock,
         entries: &[PatchEntry],
-        actions: &[ActionBundle],
+        actions: &[ActionBlobs],
         budget: usize,
         tips: &mut T,
     ) -> Result<Self, PeerFailure> {
@@ -631,7 +631,7 @@ impl Record {
     pub(super) async fn extend<T: TipSource>(
         &mut self,
         entries: &[PatchEntry],
-        actions: &[ActionBundle],
+        actions: &[ActionBlobs],
         claim: Option<&ExtensionOffer>,
         tips: &mut T,
     ) -> Result<(), PeerFailure> {
@@ -654,7 +654,7 @@ impl Record {
     pub(super) async fn replay_full<T: TipSource>(
         &self,
         entries: &[PatchEntry],
-        actions: &[ActionBundle],
+        actions: &[ActionBlobs],
         tips: &mut T,
     ) -> Result<Held, PeerFailure> {
         let root = match &self.anchor {
@@ -700,7 +700,7 @@ impl Held {
     pub(super) async fn replay<T: TipSource>(
         &mut self,
         entries: &[PatchEntry],
-        actions: &[ActionBundle],
+        actions: &[ActionBlobs],
         (tally, budget): (&AtomicU64, usize),
         tips: &mut T,
     ) -> Result<(), PeerFailure> {
@@ -830,7 +830,7 @@ impl Held {
     pub(super) async fn extend<T: TipSource>(
         &mut self,
         entries: &[PatchEntry],
-        actions: &[ActionBundle],
+        actions: &[ActionBlobs],
         claim: Option<&ExtensionOffer>,
         clock: Clock,
         (tally, budget): (&AtomicU64, usize),

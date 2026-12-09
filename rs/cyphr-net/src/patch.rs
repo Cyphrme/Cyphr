@@ -125,7 +125,7 @@ pub struct PatchEntry {
 /// One decoded action-only bundle (SPEC 4.8.1): data actions, not
 /// chained, each authorized by the key active at its own `now` (SPEC 6.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActionBundle {
+pub struct ActionBlobs {
     /// The decoded action blobs, or why they cannot be applied.
     pub blobs: Result<Vec<Vec<u8>>, EntryDefect>,
 }
@@ -133,7 +133,7 @@ pub struct ActionBundle {
 /// One step of replaying a patch.
 pub(crate) enum Step<'a> {
     /// An action-only bundle.
-    Actions(&'a ActionBundle),
+    Actions(&'a ActionBlobs),
     /// The commit at this absolute chain position.
     Commit(usize, &'a PatchEntry),
 }
@@ -146,7 +146,7 @@ pub(crate) enum Step<'a> {
 pub(crate) fn replay_order<'a>(
     held: usize,
     entries: &'a [PatchEntry],
-    actions: &'a [ActionBundle],
+    actions: &'a [ActionBlobs],
 ) -> Vec<Step<'a>> {
     entries
         .iter()
@@ -171,7 +171,7 @@ pub struct VerifiedPatch {
     pub fork: Option<ForkPatch<PatchEntry>>,
     /// The action-only bundles, in wire order; empty from a peer that
     /// serves none.
-    pub actions: Vec<ActionBundle>,
+    pub actions: Vec<ActionBlobs>,
     /// The authenticated tip report; `Some` exactly when an
     /// [`PeerKey`] was supplied.
     pub report: Option<TipReport>,
@@ -418,7 +418,7 @@ pub fn verify_patch_body(
         actions: payload
             .actions
             .iter()
-            .map(|a| ActionBundle {
+            .map(|a| ActionBlobs {
                 blobs: decode_blobs(a),
             })
             .collect(),

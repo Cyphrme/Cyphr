@@ -50,7 +50,7 @@ pub use connector::{
 #[cfg(feature = "http")]
 pub use http::{HttpConnector, HttpOptions, MAX_RESPONSE_BYTES};
 pub use patch::{
-    ActionBundle, EntryDefect, PatchEntry, PatchFailure, PatchRequest, Statement,
+    ActionBlobs, EntryDefect, PatchEntry, PatchFailure, PatchRequest, Statement,
     VerifiedPatch, fetch_patch, fetch_patch_keyed, fetch_tip_body, statement_signer,
     verify_authenticated_envelope, verify_held_envelope, verify_patch_body,
 };

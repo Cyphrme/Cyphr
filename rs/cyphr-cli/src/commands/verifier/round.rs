@@ -192,7 +192,7 @@ impl<'a> Round<'a> {
 
     /// The record the local store holds, replayed from the anchor.
     async fn replayed(&self) -> crate::Result<Record> {
-        use cyphr_net::{ActionBundle, PatchEntry};
+        use cyphr_net::{ActionBlobs, PatchEntry};
         let patch = if self.store.get_tip(self.pg).await?.is_some() {
             Some(self.store.get_patch(self.pg, None, None).await?)
         } else {
@@ -211,11 +211,11 @@ impl<'a> Round<'a> {
                     .collect()
             })
             .unwrap_or_default();
-        let actions: Vec<ActionBundle> = patch
+        let actions: Vec<ActionBlobs> = patch
             .map(|p| {
                 p.actions
                     .into_iter()
-                    .map(|a| ActionBundle { blobs: Ok(a.blobs) })
+                    .map(|a| ActionBlobs { blobs: Ok(a.blobs) })
                     .collect()
             })
             .unwrap_or_default();
