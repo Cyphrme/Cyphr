@@ -191,6 +191,8 @@ fn body(principal_id: &PrincipalGenesis, bundle: &WireBundle) -> String {
 /// Turns red if a data action moves PR on its own (step 1), if `ds/create`
 /// is unknown or refused, or if DR is recomputed from held actions instead
 /// of taken from the signed `id` (steps 2, 3). End to end: yes.
+// @docket: sc-l689 :: scripts/docket-run sc-l689
+// @docket: sc-l248 :: scripts/docket-run sc-l248
 #[tokio::test]
 async fn data_root_enters_pr_only_by_a_signed_ds_create() {
     let pool = test_fixtures::Pool::load_default();

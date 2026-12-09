@@ -718,6 +718,7 @@ async fn token_key_revoked_session_refused_at_push() {
 /// the `typ` binding is dropped from `verify_token` (the push then
 /// succeeds with 201). Characterization (green today). Complements the
 /// `verify_token` unit test, which cannot see the route. End to end: yes.
+// @docket: signon-token-kind-binding :: scripts/docket-run signon-token-kind-binding
 #[tokio::test]
 async fn bearer_refuses_server_signed_non_token() {
     let pool = test_fixtures::Pool::load_default();

@@ -64,6 +64,8 @@ declare -A CLAIMS_INDEX=(
   [sc-l1287]="_claim_sc_l1287"
   [sc-l1300]="_claim_sc_l1300"
   [sc-l298]="_claim_sc_l298"
+  [sc-l248]="_claim_sc_l248"
+  [sc-l689]="_claim_sc_l689"
   [sc-l1869]="_claim_sc_l1869"
   [sc-l1673]="_claim_sc_l1673"
   [sc-l1674]="_claim_sc_l1674"
@@ -181,6 +183,14 @@ _claim_sc_l240=(
 )
 _claim_sc_l246=(
   "cargo test --manifest-path rs/Cargo.toml -p cyphr --test spec_conformance s2_3_2_inactive_key_cannot_authorize_its_own_admission -- --exact"
+)
+_claim_sc_l248=(
+  "cargo test --manifest-path rs/Cargo.toml -p cyphr-server --test data_root data_root_enters_pr_only_by_a_signed_ds_create -- --exact"
+  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test negative_vectors forged_action_spliced_before_delete_commit_leaves_pr -- --exact"
+)
+_claim_sc_l689=(
+  "cargo test --manifest-path rs/Cargo.toml -p cyphr-server --test data_root data_root_enters_pr_only_by_a_signed_ds_create -- --exact"
+  "cargo test --manifest-path rs/Cargo.toml -p cyphr --test golden_fixtures test_golden_actions -- --exact"
 )
 _claim_sc_l592=(
   "cargo test --manifest-path rs/Cargo.toml -p cyphr --test spec_conformance s4_6_commit_coz_must_be_last_in_txs -- --exact"
