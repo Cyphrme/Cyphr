@@ -42,8 +42,6 @@ pub use branches::{
     BranchEntry, BranchTip, ErrorState, ForkEvidence, ForkView, HeldHead, PatchBranch, Recovery,
     Review,
 };
-use branches::{Retained, held_of};
-use canonical::{disclosed_genesis, no_disclosed_genesis, record_key};
 use ceiling::Ceiling;
 pub use ceiling::{
     DEFAULT_MIN_FREE_FRACTION, DEFAULT_RECHECK_EVERY_WRITES, FilesystemSpace, FixedSpace,
@@ -51,15 +49,12 @@ pub use ceiling::{
 };
 use cyphr::PrincipalGenesis;
 pub use cyphr::fork::{Assessment, Consensus, Contest, ForkPoint};
-use cyphr::fork::{Held, assessment};
-use cyphr::replay::{CommitBundle, CommitWire, WireBundle};
-use cyphr::revoke::Cutoff;
-use cyphr::state::{StateDigest, TaggedDigest};
+use cyphr::replay::CommitBundle;
+use cyphr::state::TaggedDigest;
 pub use death::HeldRevoke;
-use death::{self_revoked_keys, thumbprint_of};
+use death::thumbprint_of;
 pub use error::EngineError;
 use fork_cache::BranchStore;
-use ingest::StagedBuild;
 pub use ingest::{
     BundleAnswer, CommittedTip, DEFAULT_MAX_ACTION_BYTES, Ingested, PulledAnswers, PulledOffer,
     ResyncOffer,
@@ -70,7 +65,6 @@ use kept::{
 };
 use locks::{Durability, LockKey, PrincipalLocks};
 pub use quotas::{BRANCH_DEPTH, BRANCH_LIMIT, BRANCH_PER_KEY};
-use read::{ActionHistory, HeldActions, PinSource, StoredChain, action_bundle, replay_order};
 pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry};
 use rebuild::HealGate;
 pub use rebuild::{QuarantineReason, QuarantinedManifest, RebuildReport};
@@ -87,17 +81,12 @@ pub use records::{
     ActionManifest, CommitManifest, EmbeddedPin, PinRecord, PositionRecord, Record, RecordKind,
     ResyncRecord, RevokeRecord, Shape, decode_record,
 };
-use resync::Asserted;
 pub use resync::ResyncReceipt;
-use verifier::VerifierRows;
 pub use verifier::{Advance, HeldPosition};
 
 use crate::KeyEntry;
 use crate::blob::{Blake3Hash, BlobStore};
-use crate::index::{
-    BranchRow, CommitRef, DeriveToken, IndexableCommit, Indexer, IndexerWrite, NonEmpty, ResyncRow,
-    TipState,
-};
+use crate::index::{CommitRef, IndexableCommit, Indexer, IndexerWrite, NonEmpty};
 
 /// The key entries of a commit's index keys: what the engine keeps of a
 /// bundle's `keys` (`alg`, `pub`, `tmb`; `tag` and `now` are unsigned

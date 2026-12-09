@@ -7,7 +7,12 @@
 //! verifies then, so the record is dead weight a later sweep may drop, but
 //! nothing depends on its going.
 
-use super::*;
+use super::StorageEngine;
+use super::error::EngineError;
+use super::locks::LockKey;
+use super::records::spent_challenge_record;
+use crate::blob::BlobStore;
+use crate::index::{Indexer, IndexerWrite};
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
     /// Spend the login challenge with `nonce`, once: durable before this

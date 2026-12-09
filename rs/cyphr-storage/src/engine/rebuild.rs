@@ -7,9 +7,29 @@
 
 use std::collections::HashMap;
 
-use super::branches::row_of;
-use super::canonical::action_index_entries;
-use super::*;
+use cyphr::PrincipalGenesis;
+use cyphr::fork::{Consensus, Held, assessment};
+use cyphr::replay::CommitWire;
+use cyphr::revoke::Cutoff;
+use cyphr::state::TaggedDigest;
+
+use super::branches::{held_of, row_of};
+use super::canonical::{action_index_entries, disclosed_genesis, record_key};
+use super::death::self_revoked_keys;
+use super::error::EngineError;
+use super::ingest::StagedBuild;
+use super::read::{ActionHistory, HeldActions, PinSource, action_bundle, replay_order};
+use super::records::{
+    ACTION_MANIFEST_KIND, ActionManifest, BRANCH_MANIFEST_KIND, COMMIT_MANIFEST_KIND,
+    CommitManifest, ENGINE_BLOB_NAMESPACE, ForkRecord, PinRecord, PositionRecord,
+    REVOKE_RECORD_V1_PREFIX, RecordKind, ResyncRecord, RevokeRecord, SPENT_CHALLENGE_PREFIX,
+    SPENT_INVITE_PREFIX, ShapeFault, decode_as, is_manifest_shaped,
+};
+use super::resync::Asserted;
+use super::verifier::VerifierRows;
+use super::{StorageEngine, key_entries};
+use crate::blob::{Blake3Hash, BlobStore};
+use crate::index::{BranchRow, DeriveToken, IndexableCommit, Indexer, IndexerWrite, ResyncRow};
 
 /// Set once the engine has healed its index ([`StorageEngine::ensure_healed`]):
 /// per instance rather than per backend, since another instance over the

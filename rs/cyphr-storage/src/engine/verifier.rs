@@ -15,10 +15,15 @@ use std::collections::HashMap;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::multihash::MultihashDigest;
 use cyphr::resync::VerifiedResync;
+use cyphr::state::TaggedDigest;
 use cyphr::{PrincipalGenesis, PrincipalRoot};
 
-use super::*;
-use crate::index::{PinRow, PositionRow};
+use super::StorageEngine;
+use super::error::EngineError;
+use super::locks::LockKey;
+use super::records::{PinRecord, PositionRecord, RecordKind, encode_as};
+use crate::blob::{Blake3Hash, BlobStore};
+use crate::index::{DeriveToken, Indexer, IndexerWrite, PinRow, PositionRow, ResyncRow};
 
 /// How far a verifier verified a principal's chain, as the engine holds it:
 /// the principal, the commits verified, the Principal Root after the last,
