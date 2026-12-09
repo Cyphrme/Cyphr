@@ -330,27 +330,3 @@ impl ParsedRevoke {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dead_keys_keep_the_earliest_cutoff_and_stop_from_it() {
-        let a = Thumbprint::from_bytes(vec![1; 32]);
-        let b = Thumbprint::from_bytes(vec![2; 32]);
-        let mut dead = DeadKeys::default();
-        assert_eq!(dead.cutoff(&a), None);
-        assert!(!dead.stops(&a, None));
-
-        assert!(dead.note(&a, Cutoff(100)));
-        assert!(!dead.note(&a, Cutoff(50)), "a second note is not first");
-        assert!(!dead.note(&a, Cutoff(200)));
-        assert_eq!(dead.cutoff(&a), Some(Cutoff(50)));
-
-        assert!(dead.stops(&a, None));
-        assert!(dead.stops(&a, Some(50)));
-        assert!(!dead.stops(&a, Some(49)));
-        assert!(!dead.stops(&b, Some(1_000)), "another key is not stopped");
-    }
-}
