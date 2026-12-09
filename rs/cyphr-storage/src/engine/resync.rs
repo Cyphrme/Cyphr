@@ -11,6 +11,7 @@ use cyphr::fork::{Judged, SignerAt, judge_pop};
 use cyphr::resync::{ParsedResync, VerifiedResync};
 
 use super::branches::{Retained, retained_line};
+use super::ingest::blob_hashes_of;
 use super::*;
 
 /// The Principal Roots each principal's held resync proofs assert, as a
@@ -45,7 +46,7 @@ struct ResyncCall<'a> {
     stored: &'a StoredChain,
     rivals: &'a [Retained],
     resync: &'a ParsedResync,
-    line: &'a [WireBundle],
+    line: &'a [CommitBundle],
 }
 
 /// What a PoP does to the verdict over everything held.
@@ -136,8 +137,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         {
             return Ok(receipt(false, false));
         }
-        // The peer's line in its one stored form.
-        let line = line.iter().map(CommitBundle::to_wire).collect::<Vec<_>>();
         let stored = self.stored_entries(principal_id, None).await?;
         let rivals = self.retained(principal_id).await?;
         let call = ResyncCall {
@@ -146,7 +145,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             stored: &stored,
             rivals: &rivals,
             resync,
-            line: &line,
+            line,
         };
 
         // The chain's state, read once under the lock: the signer and the
@@ -321,14 +320,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     async fn refuse_dead_arrivals(
         &self,
         principal_id: &PrincipalGenesis,
-        line: &[WireBundle],
+        line: &[CommitBundle],
         count: usize,
     ) -> Result<(), EngineError> {
         for bundle in line.iter().take(count) {
-            let hashes: Vec<Blake3Hash> = bundle
-                .cozies()
-                .map(|b| Blake3Hash::from_bytes(*blake3::hash(b).as_bytes()))
-                .collect();
+            let hashes = blob_hashes_of(bundle);
             let held = self
                 .is_retained(principal_id, &hashes, &Shape::of(bundle))
                 .await?
@@ -395,7 +391,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         carried: Carried,
-        line: &[WireBundle],
+        line: &[CommitBundle],
         force: bool,
     ) -> Result<(), EngineError> {
         for ((commit, embedded), bundle) in carried.into_iter().zip(line) {

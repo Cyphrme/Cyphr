@@ -968,7 +968,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> Result<(), EngineError> {
         let token = DeriveToken::new();
         for (principal_id, history) in histories {
-            let mut orphaned = |bundle: ActionBundle, reason| {
+            let mut orphaned = |bundle: HeldActions, reason| {
                 quarantined.push(QuarantinedManifest {
                     manifest: bundle.manifest,
                     principal_id: Some(principal_id.clone()),
@@ -1068,7 +1068,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 Ok(bundle) => histories
                     .entry(manifest.principal_id.clone())
                     .or_default()
-                    .push(ActionBundle {
+                    .push(HeldActions {
                         manifest: hash,
                         blobs: manifest.blob_hashes,
                         embedded: manifest.embedded,
@@ -1278,11 +1278,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 );
                 continue;
             };
-            let bundle = self.manifest_bundle(first).await?;
+            // Blobs that form no commit disclose no genesis, and this pass
+            // does not judge them (the replaying rebuild quarantines them).
+            let bundle = match self.manifest_commit(first).await? {
+                Ok(bundle) => bundle,
+                Err(ShapeFault::Decode(_)) => continue,
+                Err(count) => {
+                    return Err(EngineError::MalformedBlob(format!("a commit manifest: {count}")));
+                },
+            };
             // Without a disclosed genesis the id cannot be proven from
             // blobs; this pass does not judge it (the replaying rebuild
             // quarantines it).
-            let genesis = match disclosed_genesis(&bundle) {
+            let genesis = match disclosed_genesis(bundle.wire()) {
                 Some(Ok(genesis)) => genesis,
                 None => continue,
                 Some(Err(e)) => {
@@ -1296,7 +1304,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             // The key is a function of the record (I1: not of what a
             // manifest claims), so that one commit is replayed, not the
             // chain ([`record_key`]).
-            let derived = record_key(&genesis, &bundle).await;
+            let derived = record_key(&genesis, bundle.decoded()).await;
             // Strict by decision: the project is pre-1.0 with nothing
             // deployed, so a store keyed by a PG-to-be exists only in test
             // runs and needs no lenient branch.
@@ -1325,11 +1333,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         pins: &PinSource<'_>,
     ) -> Result<Result<(), String>, EngineError> {
         let commit = &manifest.commit;
-        let bundle = self.manifest_bundle(manifest).await?;
+        let bundle = match self.manifest_commit(manifest).await? {
+            Ok(bundle) => bundle,
+            Err(ShapeFault::Decode(why)) => {
+                return Ok(Err(format!("its blobs do not replay: {why}")));
+            },
+            Err(count) => {
+                return Err(EngineError::MalformedBlob(format!("a commit manifest: {count}")));
+            },
+        };
         let principal = match replays.entry(commit.principal_id.clone()) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
-                let Some(genesis) = disclosed_genesis(&bundle) else {
+                let Some(genesis) = disclosed_genesis(bundle.wire()) else {
                     return Ok(Err("its first commit discloses no genesis".into()));
                 };
                 let opened = match genesis {
@@ -1352,14 +1368,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return Ok(Err(format!("an embedded principal does not replay: {e}")));
         }
         let built =
-            Self::build_commit(principal, &bundle, &commit.principal_id, commit.sequence).await;
+            Self::build_commit(principal, bundle.decoded(), &commit.principal_id, commit.sequence)
+                .await;
         let StagedBuild {
             commit: mut replayed,
             staged,
             ..
         } = match built {
-            Ok(Some(build)) => build,
-            Ok(None) => return Ok(Err("its blobs form no commit".into())),
+            Ok(build) => build,
             Err(e) => return Ok(Err(format!("its blobs do not replay: {e}"))),
         };
         if let Err(e) = staged.commit().await {
@@ -1384,16 +1400,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub(super) async fn manifest_bundle(
         &self,
         manifest: &CommitManifest,
-    ) -> Result<WireBundle, EngineError> {
+    ) -> Result<CommitWire, EngineError> {
+        self.manifest_commit(manifest)
+            .await?
+            .map_err(|e| EngineError::MalformedBlob(format!("a commit manifest: {e}")))
+    }
+
+    /// [`Self::manifest_bundle`], with the blobs that form no commit left
+    /// to the caller: a rebuild quarantines them, a read refuses them.
+    pub(super) async fn manifest_commit(
+        &self,
+        manifest: &CommitManifest,
+    ) -> Result<Result<CommitWire, ShapeFault>, EngineError> {
         let blobs = self.read_blobs(&manifest.commit.blob_hashes).await?;
-        manifest
+        Ok(manifest
             .shape
-            .group(blobs, key_entries(&manifest.commit.keys))
-            .ok_or_else(|| {
-                EngineError::MalformedBlob(
-                    "a commit manifest's shape groups a different number of blobs".into(),
-                )
-            })
+            .commit(blobs, key_entries(&manifest.commit.keys)))
     }
 
     /// Discard the index and rebuild it from every durable manifest.

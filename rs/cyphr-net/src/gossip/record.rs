@@ -737,13 +737,13 @@ impl Held {
                         defect: *defect,
                     })?;
                     let only = WireBundle::actions(blobs.clone());
-                    // A bundle already held is not replayed twice: a peer
-                    // serves every action it holds with each patch.
-                    if self.holds_actions(&only) {
-                        continue;
-                    }
                     let decoded =
                         decode_entry(&only).map_err(|refusal| entry_failure(index, refusal))?;
+                    // A bundle already held is not replayed twice: a peer
+                    // serves every action it holds with each patch.
+                    if self.holds_actions(&decoded) {
+                        continue;
+                    }
                     replay_following(&mut self.principal, &decoded, budget, tips)
                         .await
                         .map_err(|refusal| entry_failure(index, refusal))?;
@@ -812,16 +812,14 @@ impl Held {
         self.principal.commit_at(index).and_then(commit_id_of)
     }
 
-    /// Whether every action of `only` is one the principal already holds.
-    pub(super) fn holds_actions(&self, only: &WireBundle) -> bool {
-        let Ok(decoded) = only.decode() else {
-            return false;
-        };
-        let actions = decoded.action_cozies();
-        !actions.is_empty()
-            && actions
+    /// Whether `decoded` is data actions the principal already holds, every
+    /// one.
+    pub(super) fn holds_actions(&self, decoded: &cyphr::replay::Bundle) -> bool {
+        decoded.as_actions().is_some_and(|only| {
+            only.actions()
                 .iter()
                 .all(|a| self.principal.has_included(a.czd().as_bytes()))
+        })
     }
 
     /// Each commit as the pair a chain is compared by.

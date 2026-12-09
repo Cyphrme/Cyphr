@@ -2259,7 +2259,7 @@ async fn a_bundle_as_served_carries_what_the_transaction_root_needs() {
             let served: WireBundle =
                 serde_json::from_value(serde_json::to_value(&wire).expect("serializes"))
                     .expect("parses");
-            let bundle = served.decode().expect("decodes");
+            let bundle = served.decode_commit().expect("decodes");
             let (closing, mutations) = bundle.txs().split_last().expect("a commit transaction");
             let tx = |cozies: &[cyphr::replay::StoredCoz], f: HashAlg| {
                 let czds: Vec<_> = cozies

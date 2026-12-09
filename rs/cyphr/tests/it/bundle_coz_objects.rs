@@ -95,7 +95,7 @@ async fn decode_encode_decode_is_the_identity_on_coz_bytes_and_commit_id() {
         .await
         .expect("genesis");
     let id = genesis
-        .decode()
+        .decode_commit()
         .expect("decode")
         .commit_id(HashAlg::Sha256)
         .expect("a commit id");
@@ -138,7 +138,10 @@ async fn decode_encode_decode_is_the_identity_on_coz_bytes_and_commit_id() {
         "a coz changed on a round trip"
     );
     assert_eq!(
-        twice.decode().expect("decode").commit_id(HashAlg::Sha256),
+        twice
+            .decode_commit()
+            .expect("decode")
+            .commit_id(HashAlg::Sha256),
         Some(id),
         "the commit id changed on a round trip"
     );

@@ -574,6 +574,13 @@ mod eml {
                 e: &[(String, cyphr_storage::index::EntityRef)],
                 t: &Tok
             ) -> R<()>;
+            drop_action(
+                &self,
+                id: &Pg,
+                m: &Blake3Hash,
+                e: &[(String, cyphr_storage::index::EntityRef)],
+                t: &Tok
+            ) -> R<()>;
             keep_fork_record(&self, id: &Pg, r: &Blake3Hash, t: &Tok) -> R<()>;
             keep_pin(&self, url: &str, r: &cyphr_storage::index::PinRow, t: &Tok) -> R<()>;
             keep_position(&self, id: &Pg, r: &cyphr_storage::index::PositionRow, t: &Tok) -> R<()>;

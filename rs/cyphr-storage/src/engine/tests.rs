@@ -2,15 +2,6 @@ use super::*;
 use crate::blob::MemoryBlobStore;
 use crate::index::MemoryIndexer;
 
-/// A bundle of `blobs`, each coz a transaction of its own: the raw shape
-/// the index-path tests store, which never verify a commit.
-pub(super) fn singles<B: AsRef<[u8]>>(blobs: &[B]) -> WireBundle {
-    WireBundle {
-        txs: blobs.iter().map(|b| vec![b.as_ref().to_vec()]).collect(),
-        ..WireBundle::default()
-    }
-}
-
 /// A wire bundle submitted as the kind it decodes to, as a push route does.
 pub(super) async fn submit_wire<B: BlobStore, I: Indexer + IndexerWrite>(
     engine: &StorageEngine<B, I>,
@@ -90,17 +81,22 @@ fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
         srs: vec![dig_typed(&format!("sr-{principal_id}-{seq}"))],
         ars: vec![dig_typed(&format!("ar-{principal_id}-{seq}"))],
         crs: vec![dig_typed(&format!("cr-{principal_id}-{seq}"))],
-        blob_hashes: vec![dummy_hash],
-        cozies: vec![IndexableCoz {
-            blob_hash: dummy_hash,
-            czd: dig_typed(&format!("czd-{principal_id}-{seq}")),
-            typ: "cyphr.me/cyphr/commit/create".to_string(),
-            // base64url of "thumbprint"
-            tmb: coz::Thumbprint::from_bytes(b"thumbprint".to_vec()),
-            alg: coz::Alg::Ed25519,
-            now: timestamp,
-            payload: None,
-        }],
+        // The two cozies of a [`placeholder_commit`]: a mutation, then the
+        // closing `commit/create`.
+        blob_hashes: vec![dummy_hash, dummy_hash],
+        cozies: ["key/create", "commit/create"]
+            .into_iter()
+            .map(|typ| IndexableCoz {
+                blob_hash: dummy_hash,
+                czd: dig_typed(&format!("czd-{principal_id}-{seq}-{typ}")),
+                typ: format!("cyphr.me/cyphr/{typ}"),
+                // base64url of "thumbprint"
+                tmb: coz::Thumbprint::from_bytes(b"thumbprint".to_vec()),
+                alg: coz::Alg::Ed25519,
+                now: timestamp,
+                payload: None,
+            })
+            .collect(),
         timestamp,
         keys: Vec::new(),
     }
@@ -109,7 +105,7 @@ fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
 /// A commit that decodes as one (a mutation, then a closing `commit/create`;
 /// no signature is checked here), so a stored placeholder reads back as a
 /// commit.
-fn placeholder_commit(now: i64) -> WireBundle {
+fn placeholder_commit(now: i64) -> CommitBundle {
     let coz = |typ: &str, extra: serde_json::Value| {
         let mut pay = serde_json::json!({
             "alg": "ES256", "now": now, "tmb": "dGh1bWJwcmludA", "typ": typ,
@@ -119,13 +115,18 @@ fn placeholder_commit(now: i64) -> WireBundle {
             .extend(extra.as_object().cloned().unwrap_or_default());
         serde_json::to_vec(&serde_json::json!({ "pay": pay, "sig": "c2ln" })).expect("coz json")
     };
-    singles(&[
-        coz("cyphr.me/cyphr/key/create", serde_json::json!({})),
-        coz(
-            "cyphr.me/cyphr/commit/create",
-            serde_json::json!({ "arrow": format!("SHA-256:{}", "A".repeat(43)) }),
-        ),
-    ])
+    WireBundle {
+        txs: vec![
+            vec![coz("cyphr.me/cyphr/key/create", serde_json::json!({}))],
+            vec![coz(
+                "cyphr.me/cyphr/commit/create",
+                serde_json::json!({ "arrow": format!("SHA-256:{}", "A".repeat(43)) }),
+            )],
+        ],
+        ..WireBundle::default()
+    }
+    .decode_commit()
+    .expect("a placeholder commit decodes")
 }
 
 /// Backs the sync patch (user-visible: a peer pulls a principal's whole
@@ -156,8 +157,8 @@ async fn ingest_two_then_get_patch_full() {
     assert_eq!(patch.entries.len(), 2);
 
     // Verify blob content is fetched correctly.
-    assert_eq!(patch.entries[0].bundle.wire().txs, bundle_0.txs);
-    assert_eq!(patch.entries[1].bundle.wire().txs, bundle_1.txs);
+    assert_eq!(patch.entries[0].bundle.wire().txs, bundle_0.to_wire().txs);
+    assert_eq!(patch.entries[1].bundle.wire().txs, bundle_1.to_wire().txs);
 
     // Verify ordering.
     assert_eq!(patch.entries[0].commit.sequence, 0);
@@ -203,7 +204,7 @@ async fn get_patch_with_range() {
 async fn get_patch_unknown_anchor_is_not_found() {
     let engine = test_engine();
     engine
-        .ingest_metadata(&singles(&[b"alice-genesis"]), make_meta("alice", 0, 1000))
+        .ingest_metadata(&placeholder_commit(1000), make_meta("alice", 0, 1000))
         .await
         .expect("ingest");
 
@@ -473,18 +474,18 @@ async fn alias_conflict_is_refused_before_anything_is_written() {
     let engine = StorageEngine::new(blobs.clone(), MemoryIndexer::new());
     let pg = vec![contested_pg()];
 
-    let a0: Vec<&[u8]> = vec![b"{\"pay\":{\"now\":1}}"];
     engine
-        .ingest_metadata(&singles(&a0), make_meta("alice", 0, 1))
+        .ingest_metadata(&placeholder_commit(1), make_meta("alice", 0, 1))
         .await
         .unwrap();
     let mut a1 = make_meta("alice", 1, 2);
     a1.pg = pg.clone();
-    let a1b: Vec<&[u8]> = vec![b"{\"pay\":{\"now\":2}}"];
-    engine.ingest_metadata(&singles(&a1b), a1).await.unwrap();
-    let b0: Vec<&[u8]> = vec![b"{\"pay\":{\"now\":3}}"];
     engine
-        .ingest_metadata(&singles(&b0), make_meta("bob", 0, 3))
+        .ingest_metadata(&placeholder_commit(2), a1)
+        .await
+        .unwrap();
+    engine
+        .ingest_metadata(&placeholder_commit(3), make_meta("bob", 0, 3))
         .await
         .unwrap();
 
@@ -495,9 +496,8 @@ async fn alias_conflict_is_refused_before_anything_is_written() {
     let before = stored(&blobs).await;
     let mut b1 = make_meta("bob", 1, 4);
     b1.pg = pg;
-    let b1b: Vec<&[u8]> = vec![b"{\"pay\":{\"now\":4}}"];
     let err = engine
-        .ingest_metadata(&singles(&b1b), b1)
+        .ingest_metadata(&placeholder_commit(4), b1)
         .await
         .expect_err("alias held by alice");
     assert!(
@@ -539,11 +539,10 @@ async fn rebuild_quarantines_a_contested_pg_alias() {
     for order in [["alice", "bob"], ["bob", "alice"]] {
         let engine = test_engine();
         for (i, who) in order.iter().enumerate() {
-            let blob = format!("{{\"pay\":{{\"now\":{i}}}}}");
             let mut meta = make_meta(who, 0, 10);
             meta.pg = pg.clone();
             engine
-                .store_blobs_and_manifest(&singles(&[blob.as_bytes()]), meta, 1, &[])
+                .store_blobs_and_manifest(&placeholder_commit(i as i64), meta, 1, &[])
                 .await
                 .unwrap();
         }
@@ -582,10 +581,9 @@ async fn rebuild_indexes_a_gapless_prefix_when_a_manifest_is_unsupported() {
     use super::QuarantineReason;
     let engine = test_engine();
     for (seq, now) in [(0u64, 1), (2, 3)] {
-        let blob = format!("{{\"pay\":{{\"now\":{now}}}}}");
         engine
             .store_blobs_and_manifest(
-                &singles(&[blob.as_bytes()]),
+                &placeholder_commit(now),
                 make_meta("alice", seq, now),
                 1,
                 &[],
@@ -650,10 +648,9 @@ async fn rebuild_indexes_a_gapless_prefix_when_a_manifest_is_unsupported() {
 async fn rebuild_keeps_a_rival_manifest_at_one_position_as_a_branch() {
     let engine = test_engine();
     for (seq, now) in [(0u64, 1), (1, 2), (2, 3)] {
-        let blob = format!("{{\"pay\":{{\"now\":{now}}}}}");
         engine
             .store_blobs_and_manifest(
-                &singles(&[blob.as_bytes()]),
+                &placeholder_commit(now),
                 make_meta("alice", seq, now),
                 1,
                 &[],
@@ -665,7 +662,7 @@ async fn rebuild_keeps_a_rival_manifest_at_one_position_as_a_branch() {
     rival.commit_ids = vec![dig_typed("commit-alice-rival")];
     rival.prs = vec![dig_typed("pr-alice-rival")];
     engine
-        .store_blobs_and_manifest(&singles(&[b"{\"pay\":{\"now\":9}}"]), rival, 1, &[])
+        .store_blobs_and_manifest(&placeholder_commit(9), rival, 1, &[])
         .await
         .unwrap();
 
@@ -696,10 +693,9 @@ async fn rebuild_keeps_a_rival_manifest_at_one_position_as_a_branch() {
 async fn rebuild_with_rivals(rivals: Vec<IndexableCommit>) -> (super::RebuildReport, Vec<String>) {
     let engine = test_engine();
     for (seq, now) in [(0u64, 1), (1, 2), (2, 3)] {
-        let blob = format!("{{\"pay\":{{\"now\":{now}}}}}");
         engine
             .store_blobs_and_manifest(
-                &singles(&[blob.as_bytes()]),
+                &placeholder_commit(now),
                 make_meta("alice", seq, now),
                 1,
                 &[],
@@ -708,9 +704,8 @@ async fn rebuild_with_rivals(rivals: Vec<IndexableCommit>) -> (super::RebuildRep
             .unwrap();
     }
     for rival in rivals {
-        let blob = format!("{{\"pay\":{{\"now\":{}}}}}", rival.timestamp);
         engine
-            .store_blobs_and_manifest(&singles(&[blob.as_bytes()]), rival, 1, &[])
+            .store_blobs_and_manifest(&placeholder_commit(rival.timestamp), rival, 1, &[])
             .await
             .unwrap();
     }

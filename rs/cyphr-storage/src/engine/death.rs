@@ -7,7 +7,7 @@
 //! [`StorageEngine::note_revoke`], the one way a naked revoke is recorded;
 //! nothing of it is held in memory.
 
-use cyphr::replay::WireBundle;
+use cyphr::replay::{BundleRef, Decoded};
 use cyphr::revoke::{Cutoff, VerifiedRevoke};
 
 use super::{
@@ -100,12 +100,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// verdict is the core's ([`Cutoff::stops`]); the cutoffs are read from
     /// the index's death table, so a fault reading it is an error here, not
     /// a key taken for alive.
-    pub(super) async fn refuse_dead(&self, bundle: &WireBundle) -> Result<(), EngineError> {
-        // A bundle that does not decode is refused by the admission that
-        // follows; this gate only names a dead key.
-        let Ok(decoded) = bundle.decode() else {
-            return Ok(());
-        };
+    pub(super) async fn refuse_dead(&self, bundle: &impl Decoded) -> Result<(), EngineError> {
         let mut cutoffs = Cutoffs::default();
         // A data action a dead key signs is refused as the core refuses one
         // signed by a key revoked in the chain: `KeyRevoked`. That is the
@@ -114,21 +109,29 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // principal's is answered `KeyRevoked` here too, where a live key
         // it never held is answered `UnknownKey` by the core: a client sees
         // the revoke, not the absence, when both are true.
-        for coz in decoded.action_cozies() {
-            let header = coz.header();
-            if cutoffs.stops(self, &header.tmb, header.now).await? {
-                return Err(EngineError::Protocol(cyphr::Error::KeyRevoked));
-            }
-        }
-        for coz in decoded.txs().iter().flatten() {
-            let header = coz.header();
-            let self_revoke =
-                cyphr::parsed_coz::typ::has_suffix(&header.typ, cyphr::parsed_coz::typ::KEY_REVOKE);
-            if !self_revoke && cutoffs.stops(self, &header.tmb, header.now).await? {
-                return Err(EngineError::DeadKey {
-                    key: header.tmb.to_b64(),
-                });
-            }
+        match bundle.kind() {
+            BundleRef::Actions(actions) => {
+                for coz in actions.actions() {
+                    let header = coz.header();
+                    if cutoffs.stops(self, &header.tmb, header.now).await? {
+                        return Err(EngineError::Protocol(cyphr::Error::KeyRevoked));
+                    }
+                }
+            },
+            BundleRef::Commit(commit) => {
+                for coz in commit.txs().iter().flatten() {
+                    let header = coz.header();
+                    let self_revoke = cyphr::parsed_coz::typ::has_suffix(
+                        &header.typ,
+                        cyphr::parsed_coz::typ::KEY_REVOKE,
+                    );
+                    if !self_revoke && cutoffs.stops(self, &header.tmb, header.now).await? {
+                        return Err(EngineError::DeadKey {
+                            key: header.tmb.to_b64(),
+                        });
+                    }
+                }
+            },
         }
         Ok(())
     }

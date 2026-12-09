@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use cyphr::fork::{Authorship, Parent, parent_of};
 
+use super::ingest::blob_hashes_of;
 use super::*;
 
 /// A commit that was ever canonical is never removed, by a cap or
@@ -813,15 +814,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         genesis: crate::Genesis,
-        bundle: &WireBundle,
+        bundle: &CommitBundle,
         signers: &[coz::Thumbprint],
     ) -> Result<bool, EngineError> {
         // Pushed again, a held rival is answered as the fork it is; the
         // canonical commit pushed again is no rival.
-        let hashes: Vec<Blake3Hash> = bundle
-            .cozies()
-            .map(|b| Blake3Hash::from_bytes(*blake3::hash(b).as_bytes()))
-            .collect();
+        let hashes = blob_hashes_of(bundle);
         if self
             .is_retained(principal_id, &hashes, &Shape::of(bundle))
             .await?
@@ -857,7 +855,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             else {
                 continue;
             };
-            if let Some(Some(build)) = refusal_or_fault(
+            if let Some(build) = refusal_or_fault(
                 Self::build_commit(&mut candidate, bundle, principal_id, position as u64).await,
             )? {
                 // Writing the evidence is best-effort (a refusal that cannot
@@ -893,29 +891,26 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         tip: &cyphr::PrincipalState,
-        bundle: &WireBundle,
-        extra: &[KeyEntry],
+        bundle: &CommitBundle,
+        extra: &[cyphr::Key],
     ) -> Result<Option<Vec<coz::Thumbprint>>, EngineError> {
-        let Ok(decoded) = bundle.decode() else {
-            return Ok(None);
-        };
-        let mut also: Vec<cyphr::Key> = extra.iter().filter_map(|k| k.to_key().ok()).collect();
+        let mut also: Vec<cyphr::Key> = extra.to_vec();
         for rival in self.retained(principal_id).await? {
             also.extend(rival.keys.iter().filter_map(|k| k.to_key().ok()));
         }
-        if cyphr::replay::bundle_signers(tip, &decoded, &also).is_err() {
+        if cyphr::replay::bundle_signers(tip, bundle, &also).is_err() {
             return Ok(None);
         }
         // A key the bundle introduces that the principal does not hold yet
         // is no signer to look for in the states below the fork; one it
         // holds already is.
-        let introduced: Vec<coz::Thumbprint> = decoded
+        let introduced: Vec<coz::Thumbprint> = bundle
             .introduced_keys()
             .map(|k| k.tmb().clone())
             .filter(|t| tip.get_key(t).is_none() && also.iter().all(|k| k.tmb() != t))
             .collect();
         let mut signers: Vec<coz::Thumbprint> = Vec::new();
-        for coz in decoded.txs().iter().flatten() {
+        for coz in bundle.txs().iter().flatten() {
             let tmb = &coz.header().tmb;
             if !introduced.contains(tmb) && !signers.contains(tmb) {
                 signers.push(tmb.clone());
@@ -957,8 +952,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         genesis: &crate::Genesis,
-        parent: &WireBundle,
-        bundle: &WireBundle,
+        parent: &CommitBundle,
+        bundle: &CommitBundle,
         tip: &cyphr::PrincipalState,
     ) -> Result<PairKept, EngineError> {
         if self.pair_root_held(principal_id, parent).await? {
@@ -969,8 +964,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Some(root_signers) = self.tx_signers(principal_id, tip, parent, &[]).await? else {
             return Ok(PairKept::No);
         };
+        let root_keys: Vec<cyphr::Key> = parent.introduced_keys().cloned().collect();
         if self
-            .tx_signers(principal_id, tip, bundle, &parent.keys)
+            .tx_signers(principal_id, tip, bundle, &root_keys)
             .await?
             .is_none()
         {
@@ -1019,12 +1015,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     async fn pair_root_held(
         &self,
         principal_id: &PrincipalGenesis,
-        parent: &WireBundle,
+        parent: &CommitBundle,
     ) -> Result<bool, EngineError> {
-        let hashes: Vec<Blake3Hash> = parent
-            .cozies()
-            .map(|b| Blake3Hash::from_bytes(*blake3::hash(b).as_bytes()))
-            .collect();
+        let hashes = blob_hashes_of(parent);
         Ok(self
             .is_retained(principal_id, &hashes, &Shape::of(parent))
             .await?
@@ -1038,7 +1031,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         candidate: &mut cyphr::Principal,
-        (parent, bundle): (&WireBundle, &WireBundle),
+        (parent, bundle): (&CommitBundle, &CommitBundle),
         position: u64,
         held: &mut HeldCache<S>,
     ) -> Result<Option<BuiltPair>, EngineError> {
@@ -1049,7 +1042,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         else {
             return Ok(None);
         };
-        let Some(Some(root)) =
+        let Some(root) =
             refusal_or_fault(Self::build_commit(candidate, parent, principal_id, position).await)?
         else {
             return Ok(None);
@@ -1070,7 +1063,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         else {
             return Ok(None);
         };
-        let Some(Some(ext)) = refusal_or_fault(
+        let Some(ext) = refusal_or_fault(
             Self::build_commit(candidate, bundle, principal_id, position + 1).await,
         )?
         else {
@@ -1140,7 +1133,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         genesis: &crate::Genesis,
-        (parent, bundle): (&WireBundle, &WireBundle),
+        (parent, bundle): (&CommitBundle, &CommitBundle),
         pair: BuiltPair,
         selects_extension: bool,
     ) -> Result<PairKept, EngineError> {
@@ -1261,15 +1254,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         }
         let mut bundles = Vec::with_capacity(line.len());
         for r in &line {
-            bundles.push(
-                r.shape
-                    .group(self.read_blobs(&r.blobs).await?, r.keys.clone())
-                    .ok_or_else(|| {
-                        EngineError::MalformedBlob(
-                            "a retained branch's shape groups a different number of blobs".into(),
-                        )
-                    })?,
-            );
+            bundles.push(retained_commit(r, self.read_blobs(&r.blobs).await?)?);
         }
         let mut principal = self
             .state_after(principal_id, genesis, stored, upto, &mut None)
@@ -1288,8 +1273,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             {
                 return Ok(None);
             }
-            let Ok(Some(staged)) =
-                Self::build_commit(&mut principal, b, principal_id, r.tip.sequence).await
+            let Ok(staged) =
+                Self::build_commit(&mut principal, b.decoded(), principal_id, r.tip.sequence)
+                    .await
             else {
                 return Ok(None);
             };
@@ -1336,7 +1322,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         principal_id: &PrincipalGenesis,
         genesis: &crate::Genesis,
-        bundle: &WireBundle,
+        bundle: &CommitBundle,
     ) -> Result<Option<IngestResult>, EngineError> {
         let rivals = self.retained(principal_id).await?;
         if rivals.is_empty() || self.is_already_stored(principal_id, bundle).await? {
@@ -1365,8 +1351,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             else {
                 continue;
             };
-            let Ok(Some(next)) =
-                Self::build_commit(&mut principal, bundle, principal_id, at + 1).await
+            let Ok(next) = Self::build_commit(&mut principal, bundle, principal_id, at + 1).await
             else {
                 continue;
             };
@@ -1420,7 +1405,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         genesis: &crate::Genesis,
         line: &[Retained],
         line_commits: &mut [IndexableCommit],
-        next: Option<(&WireBundle, IndexableCommit, &[EmbeddedPin])>,
+        next: Option<(&CommitBundle, IndexableCommit, &[EmbeddedPin])>,
     ) -> Result<IngestResult, EngineError> {
         let Some(base) = line.first().map(|r| r.tip.sequence) else {
             return Err(EngineError::InvalidInput(
@@ -1547,7 +1532,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         stored: &StoredChain,
         rivals: &[Retained],
         tip: &cyphr::PrincipalState,
-        line: &[WireBundle],
+        line: &[CommitBundle],
         target: &str,
     ) -> Result<Option<Attached>, EngineError> {
         let Some(first) = line.first() else {
@@ -1603,7 +1588,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         principal_id: &PrincipalGenesis,
         parent: &cyphr::Principal,
         sequence: u64,
-        line: &[WireBundle],
+        line: &[CommitBundle],
         target: &str,
         held: &mut HeldCache<S>,
     ) -> Result<Option<Attached>, EngineError> {
@@ -1616,7 +1601,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             else {
                 return Ok(None);
             };
-            let Ok(Some(build)) =
+            let Ok(build) =
                 Self::build_commit(&mut principal, bundle, principal_id, sequence + i as u64).await
             else {
                 return Ok(None);
@@ -1639,7 +1624,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// a storage fault is logged, never answered in its place.
     pub(super) async fn keep_evidence(
         &self,
-        bundle: &WireBundle,
+        bundle: &CommitBundle,
         commit: IndexableCommit,
         embedded: &[EmbeddedPin],
     ) {
@@ -1664,12 +1649,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub(super) async fn is_already_stored(
         &self,
         principal_id: &PrincipalGenesis,
-        bundle: &WireBundle,
+        bundle: &CommitBundle,
     ) -> Result<bool, EngineError> {
-        let hashes: Vec<Blake3Hash> = bundle
-            .cozies()
-            .map(|b| Blake3Hash::from_bytes(*blake3::hash(b).as_bytes()))
-            .collect();
+        let hashes = blob_hashes_of(bundle);
         // The same cozies grouped otherwise are another commit (its arrow
         // binds another TMR), so the grouping is part of the identity.
         let shape = Shape::of(bundle);
@@ -1685,10 +1667,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if !self.indexer.is_blob_indexed(last).await? {
             return Ok(false);
         }
-        let Ok(decoded) = bundle.decode() else {
-            return Ok(false);
-        };
-        let Some(coz) = decoded.cozies().last() else {
+        let Some(coz) = bundle.cozies().last() else {
             return Ok(false);
         };
         // The index files a coz under its czd in its own hash family.
@@ -1725,7 +1704,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// [`EngineError::BranchLimit`] and stores nothing.
     pub(super) async fn keep_branch(
         &self,
-        bundle: &WireBundle,
+        bundle: &CommitBundle,
         commit: IndexableCommit,
         embedded: &[EmbeddedPin],
     ) -> Result<(), EngineError> {
@@ -1758,7 +1737,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// changes either; a forced commit counts toward the quotas.
     pub(super) async fn keep_branch_with(
         &self,
-        bundle: &WireBundle,
+        bundle: &CommitBundle,
         commit: IndexableCommit,
         embedded: &[EmbeddedPin],
         force: bool,
@@ -2387,15 +2366,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 /// The commit a retained branch stored as `blobs`: grouped by its shape and
 /// held only as a commit.
 fn retained_commit(retained: &Retained, blobs: Vec<Vec<u8>>) -> Result<CommitWire, EngineError> {
-    let wire = retained
+    retained
         .shape
-        .group(blobs, retained.keys.clone())
-        .ok_or_else(|| {
-            EngineError::MalformedBlob(
-                "a retained branch's shape groups a different number of blobs".into(),
-            )
-        })?;
-    CommitWire::try_from(wire).map_err(|e| {
-        EngineError::MalformedBlob(format!("a retained branch's commit is no commit: {e}"))
-    })
+        .commit(blobs, retained.keys.clone())
+        .map_err(|e| EngineError::MalformedBlob(format!("a retained branch: {e}")))
 }
