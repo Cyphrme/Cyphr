@@ -1308,7 +1308,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let primary = manifest.commit.primary()?;
         let entry = replay_entry(
             bundle.wire(),
-            Some(&primary.commit_id),
+            Some(primary.commit_id),
             Some(primary.pr),
         )?;
         Ok((entry, manifest.embedded.clone()))
