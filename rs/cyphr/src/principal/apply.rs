@@ -6,7 +6,7 @@
 
 use coz::Thumbprint;
 
-use super::{Arrival, GenesisProgress, Principal, PrincipalCore, PrincipalState, Standing};
+use super::{Arrival, GenesisProgress, Principal, PrincipalCore, PrincipalState};
 use crate::commit::{Commit, CommitScope, PendingCommit};
 use crate::commit_root::{CommitRoot, CommitTrees};
 use crate::error::{Error, Result};
@@ -581,43 +581,32 @@ impl PrincipalState {
     /// Close (SPEC §11.4): permitted from Active or Frozen, rejected if
     /// already Deleted ([no-transactions-on-deleted] applied to itself).
     fn apply_principal_delete(&mut self, id: &PrincipalRoot) -> Result<()> {
-        if self.standing.is_deleted() {
-            return Err(Error::AlreadyDeleted);
-        }
+        let next = self.standing.delete()?;
         if !id.0.matches(&self.pr.0) {
             return Err(Error::StateMismatch);
         }
-        // Deleted subsumes Frozen (SPEC §11.2 mutual exclusivity).
-        self.core_unjudged_mut().standing = Standing::Deleted {
-            pending_finalize: true,
-        };
+        self.core_unjudged_mut().standing = next;
         Ok(())
     }
 
     /// Self-freeze (SPEC §14.9.1): rejected if already Deleted or already
     /// Frozen.
     fn apply_freeze_create(&mut self, id: &PrincipalRoot) -> Result<()> {
-        match self.standing {
-            Standing::Deleted { .. } => return Err(Error::AlreadyDeleted),
-            Standing::Frozen => return Err(Error::AlreadyFrozen),
-            Standing::Active => {},
-        }
+        let next = self.standing.freeze()?;
         if !id.0.matches(&self.pr.0) {
             return Err(Error::StateMismatch);
         }
-        self.core_unjudged_mut().standing = Standing::Frozen;
+        self.core_unjudged_mut().standing = next;
         Ok(())
     }
 
     /// Thaw (SPEC §14.9.3): requires currently Frozen.
     fn apply_freeze_delete(&mut self, id: &PrincipalRoot) -> Result<()> {
-        if !self.standing.is_frozen() {
-            return Err(Error::NotFrozen);
-        }
+        let next = self.standing.thaw()?;
         if !id.0.matches(&self.pr.0) {
             return Err(Error::StateMismatch);
         }
-        self.core_unjudged_mut().standing = Standing::Active;
+        self.core_unjudged_mut().standing = next;
         Ok(())
     }
 
