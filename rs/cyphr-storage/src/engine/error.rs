@@ -183,25 +183,10 @@ impl From<cyphr::replay::BundleWireError> for EngineError {
     /// algorithm, a key that is not its `tmb`, a shape that is no commit),
     /// else a malformed blob naming the coz or the keys at fault.
     fn from(e: cyphr::replay::BundleWireError) -> Self {
-        use cyphr::replay::WireError;
-        match e.error {
-            WireError::Key(p) | WireError::Protocol(p) => Self::Protocol(p),
-            WireError::Shape(shape) => Self::Protocol(shape.into()),
-            other @ (WireError::NotJson
-            | WireError::MissingPay
-            | WireError::BadSig
-            | WireError::Header(_)
-            | WireError::KeyFields
-            | WireError::Misplaced
-            | WireError::EmptyTransaction
-            | WireError::EmptyBundle
-            | WireError::Rider
-            | WireError::StrayKeys
-            | WireError::MissingKey
-            | WireError::CzdMismatch
-            | WireError::CadMismatch
-            | WireError::StrayKey { .. }
-            | WireError::DuplicateKeyEntry { .. }) => match e.coz {
+        use cyphr::replay::Refusal;
+        match e.error.refusal() {
+            Refusal::Protocol(p) => Self::Protocol(p),
+            Refusal::Malformed(other) => match e.coz {
                 Some(i) => Self::MalformedBlob(format!("blob {i}: {other}")),
                 None => Self::MalformedBlob(format!("keys: {other}")),
             },
