@@ -75,10 +75,16 @@ use rebuild::HealGate;
 pub use rebuild::{QuarantineReason, QuarantinedManifest, RebuildReport};
 use records::*;
 pub use records::{
-    ACTION_MANIFEST_PREFIX, ActionManifest, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX,
-    CommitManifest, EmbeddedPin, PIN_RECORD_PREFIX, POSITION_RECORD_PREFIX, PinRecord,
-    PositionRecord, RESYNC_RECORD_PREFIX, REVOKE_RECORD_PREFIX, Record, RecordKind, ResyncRecord,
-    RevokeRecord, SPENT_INVITE_PREFIX, Shape, decode_record, encode_record,
+    ActionManifest, CommitManifest, EmbeddedPin, PinRecord, PositionRecord, Record, RecordKind,
+    ResyncRecord, RevokeRecord, Shape, decode_record,
+};
+// What only a test builds or reads by hand: the keyspace prefixes and the
+// record writer. A production caller reads a record through the engine.
+#[cfg(any(test, feature = "test-utils"))]
+pub use records::{
+    ACTION_MANIFEST_PREFIX, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX, PIN_RECORD_PREFIX,
+    POSITION_RECORD_PREFIX, RESYNC_RECORD_PREFIX, REVOKE_RECORD_PREFIX, SPENT_INVITE_PREFIX,
+    encode_record,
 };
 use resync::Asserted;
 pub use resync::ResyncReceipt;
@@ -724,15 +730,88 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.counters.get(Counter::LogAppendFailures)
     }
 
-    /// Get a reference to the underlying blob store.
+    /// The principals held, `limit` at a time in id order, after `after`
+    /// (`None` for the first page), each with its commit count.
+    ///
+    /// # Errors
+    ///
+    /// The index's fault.
+    pub async fn principals_after(
+        &self,
+        after: Option<&PrincipalGenesis>,
+        limit: usize,
+    ) -> Result<Vec<crate::index::PrincipalSummary>, EngineError> {
+        Ok(self.indexer.principals_after(after, limit).await?)
+    }
+
+    /// How many action-only bundles `principal_id` holds, counted without
+    /// loading them.
+    ///
+    /// # Errors
+    ///
+    /// The index's fault.
+    pub async fn action_count(&self, principal_id: &PrincipalGenesis) -> Result<u64, EngineError> {
+        Ok(self.indexer.action_count(principal_id).await?)
+    }
+
+    /// Call `each` with the hash and bytes of every naked-revoke record in
+    /// the blob store: the key death set, which no commit carries.
+    ///
+    /// # Errors
+    ///
+    /// [`RecordScanError::Store`] when the blob store cannot be listed or
+    /// read, [`RecordScanError::Each`] with `each`'s own refusal.
+    pub async fn for_each_revoke_record<E>(
+        &self,
+        mut each: impl FnMut(&Blake3Hash, &[u8]) -> Result<(), E>,
+    ) -> Result<(), RecordScanError<E>> {
+        let hashes = self
+            .blob_store
+            .iter()
+            .await
+            .map_err(RecordScanError::Listing)?;
+        for hash in hashes {
+            let hash = hash.map_err(RecordScanError::Listing)?;
+            let Some(blob) = self
+                .blob_store
+                .get(&hash)
+                .await
+                .map_err(RecordScanError::Reading)?
+            else {
+                continue;
+            };
+            if RecordKind::of(&blob) == Some(RecordKind::Revoke) {
+                each(&hash, &blob).map_err(RecordScanError::Each)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The underlying blob store, for tests that read what the engine wrote.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn blob_store(&self) -> &B {
         &self.blob_store
     }
 
-    /// Get a reference to the underlying indexer.
+    /// The underlying indexer, for tests that read what the engine wrote.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn indexer(&self) -> &I {
         &self.indexer
     }
+}
+
+/// Why [`StorageEngine::for_each_revoke_record`] stopped.
+#[derive(Debug, thiserror::Error)]
+pub enum RecordScanError<E> {
+    /// The blob store could not be listed.
+    #[error("listing the stored records: {0}")]
+    Listing(crate::blob::BlobStoreError),
+    /// A listed record could not be read.
+    #[error("reading a stored record: {0}")]
+    Reading(crate::blob::BlobStoreError),
+    /// The caller's own refusal.
+    #[error("{0}")]
+    Each(E),
 }
 
 /// The id `genesis` derives (SPEC §3.1): the Principal Root of its genesis

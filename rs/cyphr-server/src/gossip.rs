@@ -259,7 +259,6 @@ impl Gossip {
         loop {
             let page = match state
                 .engine
-                .indexer()
                 .principals_after(after.as_ref(), crate::ops::PRINCIPAL_PAGE)
                 .await
             {

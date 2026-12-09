@@ -454,8 +454,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Result<axum::Router, Box<dyn st
                 .get_tip(&id)
                 .await?
                 .map_or(0, |tip| tip.commit_count);
-            let actions =
-                cyphr_storage::index::Indexer::action_count(state.engine.indexer(), &id).await?;
+            let actions = state.engine.action_count(&id).await?;
             Ok(commits.saturating_add(actions))
         })
     });

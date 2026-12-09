@@ -17,12 +17,36 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// ago and across restarts; [`EngineError::StorageFull`] when the record
     /// would pass the ceiling; a storage error otherwise.
     pub async fn spend_invite(&self, token_hash: &[u8; 32]) -> Result<(), EngineError> {
-        // Held across the check and the write, so two spends of one token
+        if self
+            .spend_once(
+                LockKey::Invite(*token_hash),
+                &spent_invite_record(token_hash),
+            )
+            .await?
+        {
+            Ok(())
+        } else {
+            Err(EngineError::InviteSpent)
+        }
+    }
+
+    /// Spend what `record` names once, under `lock`: durable before this
+    /// returns, `true` when this call spent it and `false` when it was
+    /// already spent. The one spend of invites and login challenges.
+    pub(super) async fn spend_once(
+        &self,
+        lock: LockKey,
+        record: &[u8],
+    ) -> Result<bool, EngineError> {
+        // Held across the check and the write, so two spends of one record
         // cannot both find it unspent.
-        let lock = self.named_lock(LockKey::Invite(*token_hash));
+        let lock = self.named_lock(lock);
         let _one_spend = lock.lock().await;
-        self.put_spent(token_hash).await?;
-        self.persist_record().await
+        if !self.put_once(record).await? {
+            return Ok(false);
+        }
+        self.persist_record().await?;
+        Ok(true)
     }
 
     /// Put the spent record of `token_hash`, refusing a token already spent.
