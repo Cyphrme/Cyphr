@@ -13,6 +13,7 @@ use cyphr::PrincipalGenesis;
 use cyphr::state::TaggedDigest;
 use cyphr_net::evidence::EvidenceItem;
 use cyphr_net::wire::{Branch, ForkPatch, HeldHead, PatchBody, ServedActions, ServedCommit};
+use cyphr_storage::engine::{EngineError, Located};
 use cyphr_storage::index::types::TipState;
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +45,26 @@ pub struct TipQuery {
     #[serde(rename = "pg")]
     genesis: Option<PrincipalGenesis>,
     /// The principal that held a principal root, tagged (SPEC 13).
-    pr: Option<String>,
+    #[serde(default, deserialize_with = "labelled_root")]
+    pr: Option<TaggedDigest>,
+}
+
+/// A `pr` query value as a labelled digest: a bare or garbled one is a
+/// malformed request that shows the labelled form, never a lookup that
+/// found nothing.
+fn labelled_root<'de, D>(de: D) -> Result<Option<TaggedDigest>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(de)?
+        .map(|raw| {
+            raw.parse().map_err(|e| {
+                serde::de::Error::custom(format!(
+                    "`{raw}` is not a labelled principal root (ALG:digest): {e}"
+                ))
+            })
+        })
+        .transpose()
 }
 
 /// Query parameters for `GET /revoked`.
@@ -364,12 +384,18 @@ async fn tip_principal(
 ) -> Result<PrincipalGenesis, AppError> {
     match TipSelector::try_from(query)? {
         TipSelector::Pg(pg) => Ok(pg),
-        TipSelector::Pr(pr) => state
+        TipSelector::Pr(pr) => match state
             .engine
-            .principal_named(&pr)
+            .locate_principal(&pr)
             .await
             .map_err(AppError::engine)?
-            .ok_or_else(|| AppError::not_found(format!("no principal named {pr}"))),
+        {
+            Located::One(pg) => Ok(pg),
+            Located::None => Err(AppError::not_found(format!("no principal named {pr}"))),
+            Located::Several => Err(AppError::engine(EngineError::Ambiguous(format!(
+                "several principals held {pr}"
+            )))),
+        },
     }
 }
 
@@ -378,7 +404,7 @@ enum TipSelector {
     /// The principal by its genesis identifier.
     Pg(PrincipalGenesis),
     /// The principal that held this Principal Root, tagged.
-    Pr(String),
+    Pr(TaggedDigest),
 }
 
 impl TryFrom<TipQuery> for TipSelector {

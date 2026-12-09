@@ -23,6 +23,18 @@ use crate::KeyEntry;
 use crate::blob::{Blake3Hash, BlobStore};
 use crate::index::{CommitRef, DeriveToken, IndexableCommit, Indexer, IndexerWrite, TipState};
 
+/// What a digest names among the principals this engine holds
+/// ([`StorageEngine::locate_principal`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Located {
+    /// Exactly one principal.
+    One(PrincipalGenesis),
+    /// No principal held.
+    None,
+    /// Several principals held a principal root of this digest: no one tip.
+    Several,
+}
+
 /// A commit's metadata paired with its bundle.
 ///
 /// The bundle's cozies, in bundle order ([`WireBundle::cozies`]), are the
@@ -1182,18 +1194,29 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         &self,
         member: &str,
     ) -> Result<Option<PrincipalGenesis>, EngineError> {
-        let Ok(named) = member.parse::<PrincipalGenesis>() else {
+        let Ok(named) = member.parse::<TaggedDigest>() else {
             return Ok(None);
         };
-        if let Some(id) = self.stored_id(&named).await? {
-            return Ok(Some(id));
+        Ok(match self.locate_principal(&named).await? {
+            Located::One(id) => Some(id),
+            Located::None | Located::Several => None,
+        })
+    }
+
+    /// [`principal_named`](Self::principal_named) for a digest already
+    /// parsed, keeping apart the two ways it can fail to name one principal
+    /// ([`Located`]): a reader that answers the caller (`GET /tip?pr=`)
+    /// reports several holders, where the embedding locator fails closed.
+    pub async fn locate_principal(&self, named: &TaggedDigest) -> Result<Located, EngineError> {
+        let Ok(pg) = PrincipalGenesis::from_digest(named.alg(), named.as_bytes().to_vec()) else {
+            return Ok(Located::None);
+        };
+        if let Some(id) = self.stored_id(&pg).await? {
+            return Ok(Located::One(id));
         }
-        let Ok(digest) = member.parse::<TaggedDigest>() else {
-            return Ok(None);
-        };
         let mut holders: Vec<PrincipalGenesis> = self
             .indexer
-            .resolve_digest_holders(&digest)
+            .resolve_digest_holders(named)
             .await?
             .into_iter()
             .filter(|h| h.principal_root)
@@ -1202,8 +1225,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         holders.sort_unstable();
         holders.dedup();
         match holders.as_slice() {
-            [one] => self.stored_id(one).await,
-            _ => Ok(None),
+            [one] => Ok(self.stored_id(one).await?.map_or(Located::None, Located::One)),
+            [] => Ok(Located::None),
+            _ => Ok(Located::Several),
         }
     }
 

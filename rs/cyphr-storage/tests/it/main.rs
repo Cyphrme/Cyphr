@@ -35,6 +35,7 @@ mod no_replay;
 mod no_resident_fork_state;
 mod pay_roundtrip_replay;
 mod pg_alias_reindex;
+mod locate_principal;
 mod pulled_resync_fault;
 mod record_codec;
 mod refused_bundle_fault;

@@ -65,7 +65,7 @@ use kept::{
 };
 use locks::{Durability, LockKey, PrincipalLocks};
 pub use quotas::{BRANCH_DEPTH, BRANCH_LIMIT, BRANCH_PER_KEY};
-pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry};
+pub use read::{DerivedRoots, Located, PatchActions, PatchFork, PatchResponse, StoredEntry};
 use rebuild::HealGate;
 pub use rebuild::{QuarantineReason, QuarantinedManifest, RebuildReport};
 use records::*;
