@@ -188,3 +188,48 @@ async fn a_well_formed_fork_create_transaction_is_refused_for_its_typ() {
         }
     }
 }
+
+/// Claim: a `key/create` and a `key/replace` whose introduced key carries a
+/// revocation mark are each refused with exactly `KeyRevoked` and change
+/// nothing. The mark rides the unsigned sidecar; admitting it would put a
+/// revoked key into the key set without it being in `auth.revoked`, so roots
+/// diverge from a replay that never sees the mark. Both arms refuse it today
+/// (through `add_key`); this pins that across extracting one introduce-key
+/// validator.
+///
+/// Pin for the revocation-mark refusal reached by the `KeyCreate` and
+/// `KeyReplace` arms of `apply.rs`: red if either arm stops refusing it.
+#[tokio::test]
+async fn an_introduced_key_marked_revoked_is_refused_by_create_and_replace() {
+    let (a, b, new) = (Kp::generate(), Kp::generate(), Kp::generate());
+    let marked = new
+        .key()
+        .with_revocation(cyphr::key::Revocation { rvk: T, by: None });
+
+    let b64 = new.tmb.to_b64();
+    let create = |now| {
+        sign(
+            &a,
+            json!({"alg": a.alg, "id": b64, "now": now, "tmb": a.tmb.to_b64(),
+                   "typ": "cyphr.me/cyphr/key/create"}),
+        )
+    };
+    let replace = |now| {
+        sign(
+            &b,
+            json!({"alg": b.alg, "id": b64, "now": now, "tmb": b.tmb.to_b64(),
+                   "typ": "cyphr.me/cyphr/key/replace"}),
+        )
+    };
+
+    for (name, coz) in [("key/create", create(T + 1)), ("key/replace", replace(T + 1))] {
+        let mut p = principal_of(&[&a, &b]).await;
+        let before = snapshot(&p);
+        let r = commit_one(&mut p, &a, coz, Some(marked.clone()), T + 2).await;
+        assert!(
+            matches!(r, Err(Error::KeyRevoked)),
+            "{name} of a revocation-marked key: expected KeyRevoked, got {r:?}"
+        );
+        assert_eq!(before, snapshot(&p), "{name}: a refused commit changed state");
+    }
+}
