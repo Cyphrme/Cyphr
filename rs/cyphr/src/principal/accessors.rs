@@ -61,7 +61,7 @@ impl PrincipalState {
     ///
     /// Returns `EmptyMultihash` if the state digest has no variants.
     pub fn pr_tagged(&self) -> Result<String> {
-        Ok(self.pr_id()?.to_string())
+        Ok(self.implicit_pg()?.to_string())
     }
 
     /// The current Principal Root, in the first active algorithm only, as
@@ -73,7 +73,7 @@ impl PrincipalState {
     ///
     /// Returns `EmptyMultihash` or `MissingVariant` if the state digest has
     /// no variant for that algorithm.
-    pub fn pr_id(&self) -> Result<crate::state::PrincipalGenesis> {
+    pub fn implicit_pg(&self) -> Result<crate::state::PrincipalGenesis> {
         let first_alg = self.hash_alg();
         let bytes = self.pr.0.get_or_err(first_alg)?;
         crate::state::PrincipalGenesis::from_digest(first_alg, bytes.to_vec())
