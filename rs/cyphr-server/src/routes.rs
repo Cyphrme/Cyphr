@@ -60,7 +60,7 @@ where
         .map(|raw| {
             raw.parse().map_err(|e| {
                 serde::de::Error::custom(format!(
-                    "`{raw}` is not a labelled principal root (ALG:digest): {e}"
+                    "pr is not a labelled principal root (ALG:digest): {e}"
                 ))
             })
         })
