@@ -25,9 +25,8 @@ fn enc(id: &str) -> String {
 ///
 /// Turns red if: `pr` is not a query parameter of `/tip` (the request is a
 /// 400 for want of `pg`), a historical PR is not honoured, or an unknown
-/// root is answered as a tip. A PR two principals hold is also 404 by the
-/// engine's locator; it is not built here (it needs two principals sharing
-/// a state root) and is pinned by the storage locator's own tests.
+/// root is answered as a tip. A PR two principals hold is pinned by
+/// `tip_of_a_root_two_principals_held_is_a_conflict`.
 /// End-to-end scenario: yes (HTTP pushes of real signed chains).
 #[tokio::test]
 async fn tip_locates_a_principal_by_a_root_it_held() {
@@ -136,4 +135,81 @@ async fn tip_refuses_a_malformed_pr_with_the_labelled_form() {
             "{what}: the refusal must show the labelled form: {error}"
         );
     }
+}
+
+/// Backs the engine locator's three-way answer at the route: a root that
+/// two principals held is 409 of kind `ambiguous`, not the 404 of a root
+/// no one held. Two honest chains never share a root, so the second holder
+/// is written straight to the index, as a collision or a store fault would
+/// leave it; the storage locator's own test pins the same case below HTTP.
+/// Turns red while the route reads several holders as none.
+#[tokio::test]
+async fn tip_of_a_root_two_principals_held_is_a_conflict() {
+    use cyphr_storage::index::{
+        DeriveToken, IndexableCommit, IndexableCoz, IndexerWrite, NonEmpty, labelled_digest,
+    };
+    use cyphr_storage::blob::Blake3Hash;
+
+    let (state, _dir) = keyless_server();
+    let app = build_router(state.clone());
+    let pool = test_fixtures::Pool::load_default();
+    let id = golden_pg(&pool).await;
+    let (status, body) = post_json(
+        app.clone(),
+        "/push",
+        build_genesis_push_body(&pool, &id, GENESIS_NOW).await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body:?}");
+    let pr: cyphr::state::TaggedDigest = envelope_payload(&body)["roots"]["pr"]
+        .as_str()
+        .expect("pr")
+        .parse()
+        .expect("a labelled root");
+    let query = format!("/tip?pr={}", enc(&pr.to_string()));
+    assert_eq!(
+        get_json(app.clone(), &query).await.0,
+        StatusCode::OK,
+        "control: one holder"
+    );
+
+    let twin = cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![7; 32])
+        .expect("an id");
+    let blob = Blake3Hash::from_bytes([7; 32]);
+    state
+        .engine
+        .indexer()
+        .index_commit(
+            &IndexableCommit {
+                pg: twin,
+                commit_ids: NonEmpty::one(labelled_digest("twin-commit")),
+                sequence: 0,
+                pre: None,
+                prs: NonEmpty::one(pr),
+                srs: Vec::new(),
+                ars: Vec::new(),
+                crs: Vec::new(),
+                blob_hashes: vec![blob],
+                cozies: vec![IndexableCoz {
+                    blob_hash: blob,
+                    czd: labelled_digest("twin-coz"),
+                    typ: "cyphr.me/cyphr/key/create".into(),
+                    tmb: serde_json::from_str("\"dGh1bWJwcmludGRHaHRZbkJ5YVc1MFpHaHQ\"")
+                        .expect("base64url"),
+                    alg: coz::Alg::Ed25519,
+                    now: GENESIS_NOW,
+                    payload: None,
+                }],
+                timestamp: GENESIS_NOW,
+                keys: Vec::new(),
+                pg_variants: Vec::new(),
+                manifest: None,
+            },
+            &DeriveToken::for_conformance_tests(),
+        )
+        .await
+        .expect("the index takes a second holder");
+    let (status, body) = get_json(app, &query).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body:?}");
+    assert_eq!(envelope_payload(&body)["kind"], "ambiguous", "{body:?}");
 }
