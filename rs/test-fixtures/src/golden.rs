@@ -293,6 +293,28 @@ type PeerBuild<'f> = std::pin::Pin<
 
 type SignResult = Result<(String, Vec<u8>, String, coz::Czd, Option<GoldenKey>), Error>;
 
+/// Sign `pay` through the checked `coz::sign_json`, which refuses a `now` or
+/// `rvk` outside `0..=2^53-1`: an honest intent that states one fails
+/// generation instead of getting a signature.
+fn sign_honest(
+    pay: &[u8],
+    alg: &str,
+    prv: &[u8],
+    pub_key: &[u8],
+    test_name: &str,
+) -> Result<(Vec<u8>, coz::Cad), Error> {
+    if coz::Alg::from_str(alg).is_none() {
+        return Err(Error::UnsupportedAlgorithm {
+            alg: alg.to_string(),
+        });
+    }
+    coz::sign_json(pay, alg, prv, pub_key).ok_or_else(|| Error::Generation {
+        name: test_name.to_string(),
+        reason: "the pay is not signable: now or rvk outside 0..=2^53-1, or the key does not load"
+            .to_string(),
+    })
+}
+
 impl<'a> Generator<'a> {
     /// Create a new generator with the given key pool.
     pub fn new(pool: &'a Pool) -> Self {
@@ -1217,8 +1239,7 @@ impl<'a> Generator<'a> {
                 })?;
 
                 let (sig_bytes, cad) =
-                    coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
-                        .expect("sign: unknown alg, unusable key, or now/rvk outside 0..=2^53-1");
+                    sign_honest(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes, test_name)?;
                 let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).unwrap();
 
                 let new_key = if (tx_cz.typ.ends_with("key/create")
@@ -1993,10 +2014,8 @@ impl<'a> Generator<'a> {
             })?;
 
         // Sign using coz
-        let (sig_bytes, cad) = coz::sign_json(&pay_json, &signer.alg, &prv_bytes, &pub_bytes)
-            .ok_or_else(|| Error::UnsupportedAlgorithm {
-                alg: signer.alg.clone(),
-            })?;
+        let (sig_bytes, cad) =
+            sign_honest(&pay_json, &signer.alg, &prv_bytes, &pub_bytes, test_name)?;
 
         // Compute czd = H(cad || sig)
         let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).ok_or_else(|| {
@@ -2228,10 +2247,8 @@ impl<'a> Generator<'a> {
             })?;
 
         // Sign using coz
-        let (sig_bytes, cad) = coz::sign_json(pay_json, &signer.alg, &prv_bytes, &pub_bytes)
-            .ok_or_else(|| Error::UnsupportedAlgorithm {
-                alg: signer.alg.clone(),
-            })?;
+        let (sig_bytes, cad) =
+            sign_honest(pay_json, &signer.alg, &prv_bytes, &pub_bytes, test_name)?;
 
         // Compute czd = H(cad || sig)
         let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).ok_or_else(|| {
