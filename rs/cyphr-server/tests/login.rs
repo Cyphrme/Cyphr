@@ -1000,41 +1000,48 @@ async fn create_key_push(
     push_body(id, &bundle)
 }
 
-/// Backs SPEC 17.2 ("Principal lifecycle state is Active (reject Frozen,
-/// Deleted, Errored, etc.)"): a principal in Error by a fork, two commits
-/// on each branch, one branch per genesis key, refuses a login by either
-/// key. Turns red if login consults only the lifecycle base state, which
-/// stays Active under a fork. End to end: yes.
-#[tokio::test]
-async fn login_rejects_errored_principal() {
-    let state = login_state();
-    let pool = test_fixtures::Pool::load_default();
+/// Push the genesis of a fresh principal (`golden` + `eve_ed25519`) and
+/// return its id with the genesis-state principal to fork from.
+async fn push_genesis(
+    state: &Arc<AppState>,
+    pool: &test_fixtures::Pool,
+) -> (cyphr::PrincipalGenesis, cyphr::Principal) {
     let app = build_router(state.clone());
-    let (golden, eve) = ("golden", "eve_ed25519");
-
-    let key = |name: &str| Kp::of(&pool, name).key();
-    let mut shared = cyphr::Principal::implicit(key(golden))
+    let key = |name: &str| Kp::of(pool, name).key();
+    let mut shared = cyphr::Principal::implicit(key("golden"))
         .await
         .expect("genesis");
     let genesis = test_fixtures::bundle::genesis_bundle(
         &mut shared,
-        &Kp::of(&pool, golden),
-        &[key(eve)],
+        &Kp::of(pool, "golden"),
+        &[key("eve_ed25519")],
         1_700_000_000,
     )
     .await
     .expect("genesis commit");
     let id = test_fixtures::bundle::genesis_id(&genesis).expect("PG");
-    let (status, _) = post_json(app.clone(), "/push", push_body(&id, &genesis)).await;
+    let (status, _) = post_json(app, "/push", push_body(&id, &genesis)).await;
     assert_eq!(status, StatusCode::CREATED, "genesis");
+    (id, shared)
+}
 
+/// Drive the principal `shared` (pushed as `id`) into Error by a fork, two
+/// commits on each branch, through the real push path.
+async fn fork_into_error_from(
+    state: &Arc<AppState>,
+    pool: &test_fixtures::Pool,
+    id: &cyphr::PrincipalGenesis,
+    shared: &cyphr::Principal,
+) {
+    let app = build_router(state.clone());
+    let (golden, eve) = ("golden", "eve_ed25519");
     // Branch A is golden's, branch B is eve's; each gets two commits.
     let mut a = shared.fork().await.expect("fork");
     let mut b = shared.fork().await.expect("fork");
-    let a1 = create_key_push(&mut a, &pool, golden, "key_a", 1_700_000_003, &id).await;
-    let b1 = create_key_push(&mut b, &pool, eve, "key_b", 1_700_000_004, &id).await;
-    let b2 = create_key_push(&mut b, &pool, eve, "carol", 1_700_000_005, &id).await;
-    let a2 = create_key_push(&mut a, &pool, golden, "bob", 1_700_000_006, &id).await;
+    let a1 = create_key_push(&mut a, pool, golden, "key_a", 1_700_000_003, id).await;
+    let b1 = create_key_push(&mut b, pool, eve, "key_b", 1_700_000_004, id).await;
+    let b2 = create_key_push(&mut b, pool, eve, "carol", 1_700_000_005, id).await;
+    let a2 = create_key_push(&mut a, pool, golden, "bob", 1_700_000_006, id).await;
     let mut statuses = Vec::new();
     for body in [a1, b1, b2, a2] {
         statuses.push(post_json(app.clone(), "/push", body).await.0);
@@ -1049,6 +1056,30 @@ async fn login_rejects_errored_principal() {
         ],
         "A, B (rival), B2 (resolves for B), A2 (rival)"
     );
+}
+
+/// A fresh principal in Error by a fork.
+async fn fork_into_error(
+    state: &Arc<AppState>,
+    pool: &test_fixtures::Pool,
+) -> cyphr::PrincipalGenesis {
+    let (id, shared) = push_genesis(state, pool).await;
+    fork_into_error_from(state, pool, &id, &shared).await;
+    id
+}
+
+/// Backs SPEC 17.2 ("Principal lifecycle state is Active (reject Frozen,
+/// Deleted, Errored, etc.)"): a principal in Error by a fork, two commits
+/// on each branch, one branch per genesis key, refuses a login by either
+/// key. Turns red if login consults only the lifecycle base state, which
+/// stays Active under a fork. End to end: yes.
+#[tokio::test]
+async fn login_rejects_errored_principal() {
+    let state = login_state();
+    let pool = test_fixtures::Pool::load_default();
+    let app = build_router(state.clone());
+    let (golden, eve) = ("golden", "eve_ed25519");
+    let id = fork_into_error(&state, &pool).await;
     let claimed = id.to_string();
     assert!(
         state.engine.is_errored(&id).await.expect("verdict"),
@@ -1062,6 +1093,106 @@ async fn login_rejects_errored_principal() {
             status,
             StatusCode::UNAUTHORIZED,
             "{signer}: an Errored principal must refuse login: {json:?}"
+        );
+    }
+}
+
+// ========================================================================
+// A session ends when its principal leaves Active
+// ========================================================================
+
+/// A bearer token a real login would have earned for `golden` on `pg`.
+fn golden_session_token(state: &AppState, pg: &cyphr::PrincipalGenesis) -> String {
+    let pool = test_fixtures::Pool::load_default();
+    let tmb = Kp::of(&pool, "golden").key().tmb_tagged().expect("tmb");
+    common::issue_token(
+        state.identity().expect("keyed state"),
+        pg,
+        AUDIENCE,
+        &tmb,
+        &[],
+        now_secs(),
+        600,
+    )
+}
+
+/// The `/auth/session` refusal of `token`: its status and error text.
+async fn session_refusal(state: &Arc<AppState>, token: &str) -> (StatusCode, String) {
+    let (status, json) = post_json(
+        build_router(state.clone()),
+        "/auth/session",
+        token.to_owned(),
+    )
+    .await;
+    let error = json["payload"]["error"]
+        .as_str()
+        .or_else(|| json["error"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    (status, error)
+}
+
+/// Backs SPEC 17.2 (login rejects an Errored principal) and SPEC 15.5
+/// Error ("no new transactions or actions are processed"): a session opened
+/// before the principal forked into Error is refused afterwards, on
+/// `/auth/session` and as the token of a push, as `PrincipalNotActive`
+/// (401). Turns red while `check_session_key` consults only the lifecycle
+/// base state, which stays Active under a fork.
+#[tokio::test]
+async fn a_session_ends_when_its_principal_is_errored() {
+    let state = login_state();
+    let pool = test_fixtures::Pool::load_default();
+    let (pg, shared) = push_genesis(&state, &pool).await;
+    let token = golden_session_token(&state, &pg);
+    let (status, error) = session_refusal(&state, &token).await;
+    assert_eq!(status, StatusCode::OK, "control, Active: {error}");
+
+    fork_into_error_from(&state, &pool, &pg, &shared).await;
+    assert!(
+        state.engine.is_errored(&pg).await.expect("verdict"),
+        "the fork must have put the principal in Error"
+    );
+    let (status, error) = session_refusal(&state, &token).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{error}");
+    assert!(
+        error.contains("not in an active lifecycle state"),
+        "must be PrincipalNotActive: {error}"
+    );
+
+    let mut p = cyphr::Principal::implicit(Kp::of(&pool, "golden").key())
+        .await
+        .expect("genesis");
+    let again =
+        test_fixtures::bundle::genesis_bundle(&mut p, &Kp::of(&pool, "golden"), &[], 1_700_000_000)
+            .await
+            .expect("genesis commit");
+    let mut body: serde_json::Value =
+        serde_json::from_str(&push_body(&pg, &again)).expect("push body");
+    body["token"] = token.into();
+    let (status, json) = post_json(build_router(state), "/push", body.to_string()).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "token-gated push: {json:?}"
+    );
+}
+
+/// Control for the above, same rule for the states `require_active` already
+/// covers: a session of a Frozen or Deleted principal is refused with 401.
+#[tokio::test]
+async fn a_session_ends_when_its_principal_is_frozen_or_deleted() {
+    for fixture in [
+        "freeze_create_transitions_to_frozen",
+        "principal_delete_transitions_to_deleted",
+    ] {
+        let state = login_state();
+        let pg = bootstrap_lifecycle(&state, fixture).await;
+        let token = golden_session_token(&state, &pg);
+        let (status, error) = session_refusal(&state, &token).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{fixture}: {error}");
+        assert!(
+            error.contains("bearer token rejected"),
+            "{fixture}: refused as a session, not by accident: {error}"
         );
     }
 }
