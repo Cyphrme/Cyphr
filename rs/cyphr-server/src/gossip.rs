@@ -56,16 +56,15 @@ use cyphr::state::TaggedDigest;
 use cyphr_net::gossip::PinError;
 use cyphr_net::{
     Attested, ChainSource, Connector, GossipTips, HttpConnector, PatchEntry, PeerAddr, PeerHeads,
-    PinnedPeer, Record, branch_bundles, fetch_resyncs, peer_heads, peer_patch, pin,
-    pull_with, verified_revokes,
+    PinnedPeer, Record, branch_bundles, fetch_resyncs, peer_heads, peer_patch, pin, pull_with,
+    verified_revokes,
 };
 use cyphr_storage::engine::ResyncOffer;
+pub use cyphr_storage::verifier::EngineStore;
 use cyphr_storage::verifier::{GenesisSource, PullPolicy, Pulled, UnreadableOpener, apply_pull};
 use tracing::{debug, error, info, warn};
 
 use crate::AppState;
-
-pub use cyphr_storage::verifier::EngineStore;
 
 /// The server's verifier state: the engine it stores its principals in.
 type ServerStore = EngineStore<

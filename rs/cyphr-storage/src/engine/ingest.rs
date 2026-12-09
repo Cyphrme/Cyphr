@@ -1100,7 +1100,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 let commit = bundle.as_commit();
                 let disclosed = commit.and_then(|c| disclosed_genesis(&c.to_wire()));
                 let genesis = match (disclosed, genesis, commit) {
-                    (Some(disclosed), _, _) => disclosed?,
+                    (Some(disclosed), ..) => disclosed?,
                     (None, Some(given), _) => given,
                     // Actions alone are not a genesis that failed to
                     // disclose its keys: the principal has no genesis
@@ -1967,7 +1967,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Some(actions) = bundle.as_actions() else {
             return Ok(());
         };
-        for (index, size) in actions.actions().iter().map(|a| a.to_wire().len()).enumerate() {
+        for (index, size) in actions
+            .actions()
+            .iter()
+            .map(|a| a.to_wire().len())
+            .enumerate()
+        {
             if size > max {
                 return Err(EngineError::ActionTooLarge { index, size, max });
             }
@@ -2119,7 +2124,10 @@ pub(super) fn blob_hashes_of(commit: &CommitBundle) -> Vec<Blake3Hash> {
 pub(super) fn coz_blobs_of<'a>(
     cozies: impl IntoIterator<Item = &'a cyphr::replay::StoredCoz>,
 ) -> Vec<Vec<u8>> {
-    cozies.into_iter().map(cyphr::replay::StoredCoz::to_wire).collect()
+    cozies
+        .into_iter()
+        .map(cyphr::replay::StoredCoz::to_wire)
+        .collect()
 }
 
 /// Record the authorizing path `hops` (each a member and the PR it stood

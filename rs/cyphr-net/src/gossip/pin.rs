@@ -202,7 +202,6 @@ pub trait VerifierStore {
         &self,
         pg: &PrincipalGenesis,
     ) -> impl Future<Output = Result<(), PinError>> + Send;
-
 }
 
 /// Where a relying party keeps the login challenges it spent, apart from

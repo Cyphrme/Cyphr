@@ -1284,7 +1284,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 Ok(bundle) => bundle,
                 Err(ShapeFault::Decode(_)) => continue,
                 Err(count) => {
-                    return Err(EngineError::MalformedBlob(format!("a commit manifest: {count}")));
+                    return Err(EngineError::MalformedBlob(format!(
+                        "a commit manifest: {count}"
+                    )));
                 },
             };
             // Without a disclosed genesis the id cannot be proven from
@@ -1339,7 +1341,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 return Ok(Err(format!("its blobs do not replay: {why}")));
             },
             Err(count) => {
-                return Err(EngineError::MalformedBlob(format!("a commit manifest: {count}")));
+                return Err(EngineError::MalformedBlob(format!(
+                    "a commit manifest: {count}"
+                )));
             },
         };
         let principal = match replays.entry(commit.principal_id.clone()) {
@@ -1367,9 +1371,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if let Err(e) = self.apply_pins(principal, pins, &manifest.embedded).await {
             return Ok(Err(format!("an embedded principal does not replay: {e}")));
         }
-        let built =
-            Self::build_commit(principal, bundle.decoded(), &commit.principal_id, commit.sequence)
-                .await;
+        let built = Self::build_commit(
+            principal,
+            bundle.decoded(),
+            &commit.principal_id,
+            commit.sequence,
+        )
+        .await;
         let StagedBuild {
             commit: mut replayed,
             staged,

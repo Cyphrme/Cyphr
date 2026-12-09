@@ -522,7 +522,11 @@ async fn an_action_signed_by_a_key_of_the_abandoned_branch_stops_counting() {
     };
     assert_eq!(counted().await, 1, "premise: its signer is on the chain");
     let served = async || e.get_patch(&rig.id, None, None).await.expect("patch");
-    assert_eq!(served().await.actions.len(), 1, "premise: the action is served");
+    assert_eq!(
+        served().await.actions.len(),
+        1,
+        "premise: the action is served"
+    );
 
     for s in &b {
         let _ = rig.submit(&e, &last(s)).await;

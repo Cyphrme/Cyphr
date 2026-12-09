@@ -5,8 +5,8 @@
 //! stands on.
 
 use std::collections::HashMap;
-use super::ingest::action_index_entries;
 
+use super::ingest::action_index_entries;
 use super::*;
 
 /// A commit's metadata paired with its bundle.
@@ -850,8 +850,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         genesis: &crate::Genesis,
     ) -> Result<(), EngineError> {
         let mut principal =
-            Self::principal_from_genesis(genesis.clone(), cyphr::eml::MemoryStorage::new())
-                .await?;
+            Self::principal_from_genesis(genesis.clone(), cyphr::eml::MemoryStorage::new()).await?;
         let stored = self.stored_entries(principal_id, None).await?;
         let source = PinSource::stored();
         for (position, (entry, pins)) in stored.entries.iter().zip(&stored.pins).enumerate() {
@@ -881,10 +880,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .collect();
         let token = DeriveToken::new();
         for action in refused {
-            let entries: Vec<_> = action_index_entries(principal_id, &action.blobs, &action.bundle)?
-                .into_iter()
-                .filter(|(digest, _)| !kept.contains(digest))
-                .collect();
+            let entries: Vec<_> =
+                action_index_entries(principal_id, &action.blobs, &action.bundle)?
+                    .into_iter()
+                    .filter(|(digest, _)| !kept.contains(digest))
+                    .collect();
             self.indexer
                 .drop_action(principal_id, &action.manifest, &entries, &token)
                 .await?;
@@ -1430,9 +1430,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             self.genesis_of_stored(&stored_id).await
         } else {
             // New principal — the caller's own first bundle is its first commit.
-            let first = submitted.first().ok_or_else(|| {
-                EngineError::NotFound("no blobs to resolve genesis from".into())
-            })?;
+            let first = submitted
+                .first()
+                .ok_or_else(|| EngineError::NotFound("no blobs to resolve genesis from".into()))?;
             Self::genesis_from_bundle(&first.to_wire())
         }
     }
@@ -1496,9 +1496,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// ([`disclosed_genesis`]). Every chain begins with a genesis commit
     /// whose `key/create`s disclose its keys (SPEC 5.1), so a bundle that
     /// discloses none names no principal.
-    pub(super) fn genesis_from_bundle(
-        bundle: &WireBundle,
-    ) -> Result<crate::Genesis, EngineError> {
+    pub(super) fn genesis_from_bundle(bundle: &WireBundle) -> Result<crate::Genesis, EngineError> {
         disclosed_genesis(bundle).unwrap_or_else(|| Err(no_disclosed_genesis()))
     }
 }

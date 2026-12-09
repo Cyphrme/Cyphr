@@ -74,10 +74,6 @@ pub use read::{DerivedRoots, PatchActions, PatchFork, PatchResponse, StoredEntry
 use rebuild::HealGate;
 pub use rebuild::{QuarantineReason, QuarantinedManifest, RebuildReport};
 use records::*;
-pub use records::{
-    ActionManifest, CommitManifest, EmbeddedPin, PinRecord, PositionRecord, Record, RecordKind,
-    ResyncRecord, RevokeRecord, Shape, decode_record,
-};
 // What only a test builds or reads by hand: the keyspace prefixes and the
 // record writer. A production caller reads a record through the engine.
 #[cfg(any(test, feature = "test-utils"))]
@@ -85,6 +81,10 @@ pub use records::{
     ACTION_MANIFEST_PREFIX, BRANCH_MANIFEST_PREFIX, COMMIT_MANIFEST_PREFIX, PIN_RECORD_PREFIX,
     POSITION_RECORD_PREFIX, RESYNC_RECORD_PREFIX, REVOKE_RECORD_PREFIX, SPENT_INVITE_PREFIX,
     encode_record,
+};
+pub use records::{
+    ActionManifest, CommitManifest, EmbeddedPin, PinRecord, PositionRecord, Record, RecordKind,
+    ResyncRecord, RevokeRecord, Shape, decode_record,
 };
 use resync::Asserted;
 pub use resync::ResyncReceipt;

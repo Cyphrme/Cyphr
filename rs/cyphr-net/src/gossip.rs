@@ -64,9 +64,7 @@ pub use fork::branch_bundles;
 pub(crate) use fork::{fork_items, reload};
 pub(crate) use heads::peer_locates;
 pub use heads::{PeerHeads, peer_heads, peer_patch};
-pub use pin::{
-    ChallengeStore, Peer, PeerAddr, PinError, Pinned, PinnedPeer, VerifierStore, pin,
-};
+pub use pin::{ChallengeStore, Peer, PeerAddr, PinError, Pinned, PinnedPeer, VerifierStore, pin};
 pub use pull::{pull, pull_with};
 pub use record::{Anchor, ChainSource, DEFAULT_PATCH_CAP, Record, RecordTip, opener_of};
 pub use revokes::{fetch_resyncs, fetch_revoked, verified_revokes};

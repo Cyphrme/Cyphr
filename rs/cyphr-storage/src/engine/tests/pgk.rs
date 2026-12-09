@@ -290,10 +290,7 @@ async fn alias_race_equal_pg_ingests_leave_one_winner_and_no_residue() {
         MemoryIndexer::new(),
     );
     control
-        .ingest_metadata(
-            &super::placeholder_commit(1),
-            meta_claiming_pg("alice"),
-        )
+        .ingest_metadata(&super::placeholder_commit(1), meta_claiming_pg("alice"))
         .await
         .expect("control ingest");
     let one_winner_blobs = stored_count(&control_blobs).await;
@@ -307,10 +304,7 @@ async fn alias_race_equal_pg_ingests_leave_one_winner_and_no_residue() {
         },
         MemoryIndexer::new(),
     );
-    let (first, second) = (
-        super::placeholder_commit(1),
-        super::placeholder_commit(2),
-    );
+    let (first, second) = (super::placeholder_commit(1), super::placeholder_commit(2));
     let (a, b) = tokio::join!(
         engine.ingest_metadata(&first, meta_claiming_pg("alice")),
         engine.ingest_metadata(&second, meta_claiming_pg("bob")),

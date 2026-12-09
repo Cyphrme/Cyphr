@@ -1274,8 +1274,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 return Ok(None);
             }
             let Ok(staged) =
-                Self::build_commit(&mut principal, b.decoded(), principal_id, r.tip.sequence)
-                    .await
+                Self::build_commit(&mut principal, b.decoded(), principal_id, r.tip.sequence).await
             else {
                 return Ok(None);
             };
