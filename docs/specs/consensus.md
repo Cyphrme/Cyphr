@@ -455,3 +455,53 @@ attempts) as the Resync → Error trigger.
 > "maximum jump distances" concern witness implementation logic. They
 > are deferred until the witness interactions and sync protocols are
 > specified.
+
+## Implementation Notes
+
+### Fork assessment
+
+`cyphr::fork::assessment` (`rs/cyphr/src/fork.rs`) reads a principal's forks
+from its held commits (SPEC §15.5-15.8). A child of a contest (two or more held
+commits over one `pre`) is _extended_ when a held commit names its Principal
+Root as `pre`. The walk starts from a virtual root whose children are the held
+commits with no held parent (the genesis commits of a whole record) and, at a
+contest, follows the one child that is extended. Where none is, or more than
+one is, the principal is in Error and the walk stops: a fork is an error until
+the principal resolves it by extending one branch and not the other (SPEC
+§15.8). Two extended branches are both out of compliance whatever their
+heights, and no later commit leaves that state. Contests off the walked line do
+not count.
+
+- **Heads.** While Active the head is the leaf the walk ends at. In Error the
+  heads are the leaves at or above the children of the contest the walk cannot
+  pass, sorted: each is a tip the principal can assert to resolve.
+- **Who speaks.** Only a key in the key set at a contest's fork point speaks
+  for the principal there (Rule F; SPEC §15.8: keys only added in the abandoned
+  branch are not part of KR). An extending commit counts as the extension of a
+  child only when none of its signers is a key the child commit introduces and
+  none was authorized through an embedded principal; a proof of possession
+  selects a child only when it speaks. Such an act contests and selects
+  nothing, and the commit stays held. A key a branch deletes and adds back does
+  not speak there, which fails closed.
+- **Asserted proofs.** The held `resync/create` proofs of possession (SPEC
+  §15.8 item 2) are each the Principal Root of the held commit they name and
+  its signer. At a contest, the children whose subtree holds an asserted commit
+  decide it: one is followed whatever is extended elsewhere, so a later
+  extension of the abandoned branch does not re-open the fork; more than one is
+  Error for good, since no commit or proof leaves it; none falls back to the
+  extension rule above. Assertions at or below the fork point, or naming
+  nothing held, select no child and change nothing. The heads in Error stay
+  every leaf at or above the stopping contest's children, asserted or not.
+- **No retrospection.** Every held commit counts: each was admitted when it
+  arrived, a revoke only gates what arrives after it, and a held message is
+  never judged again (SPEC §14.12). A signature from a key's active period
+  stands after the key is deleted or replaced (SPEC §6.2). A key deleted in a
+  commit is state of that branch only; a key revoked, naked or inside a commit,
+  is the node's: it stops what the key dates at or after the receipt, on every
+  branch (SPEC §6.4).
+
+The assessment is a pure function of the held commits, so a live engine and one
+rebuilt from the blobs answer alike: whether a candidate commit would leave
+Error is this function over the held commits plus the candidate, and a verifier
+holding the same commits reaches the same verdict, heads and selections as a
+peer. Held order and duplicates change nothing.
