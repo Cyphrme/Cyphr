@@ -5,8 +5,8 @@
 
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::{
-    HELD_REPORT_TYP, PatchFailure, TipAnswer, verify_authenticated_envelope,
-    verify_held_envelope, verify_patch_body,
+    HELD_REPORT_TYP, PatchFailure, TipAnswer, verify_authenticated_envelope, verify_held_envelope,
+    verify_patch_body,
 };
 use serde_json::{Value, json};
 use test_fixtures::kit::b64;

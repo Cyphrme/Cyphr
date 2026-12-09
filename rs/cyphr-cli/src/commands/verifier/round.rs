@@ -29,9 +29,7 @@ use crate::commands::common::{
 };
 use crate::keystore::KeyBackend;
 use crate::net::PeerError;
-use crate::state::{
-    PeerSeen, PrincipalState, RecoveryChoice, Standing, VerifierState, path_for,
-};
+use crate::state::{PeerSeen, PrincipalState, RecoveryChoice, Standing, VerifierState, path_for};
 use crate::{Cli, Error};
 
 /// The CLI's store over the engine it opens.
@@ -834,11 +832,11 @@ struct HumanRecovery(Option<RecoveryChoice>);
 
 impl Recovery for HumanRecovery {
     fn review(&self, _pg: &PrincipalGenesis, _protocol: Consensus, forks: &[ForkView]) -> Review {
-        match self.0.as_ref().filter(|c| {
-            forks
-                .iter()
-                .any(|f| f.alternatives().contains(&&c.head))
-        }) {
+        match self
+            .0
+            .as_ref()
+            .filter(|c| forks.iter().any(|f| f.alternatives().contains(&&c.head)))
+        {
             Some(c) => {
                 let why = c
                     .reason

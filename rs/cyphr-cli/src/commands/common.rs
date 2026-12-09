@@ -175,9 +175,7 @@ fn entry_key(entry: &cyphr_storage::KeyEntry) -> crate::Result<Key> {
     use cyphr::replay::Refusal;
     entry.to_key().map_err(|e| match e.refusal() {
         Refusal::Protocol(refusal) => refusal.into(),
-        Refusal::Malformed(other) => {
-            Error::InvalidArgument(format!("key {}: {other}", entry.tmb))
-        },
+        Refusal::Malformed(other) => Error::InvalidArgument(format!("key {}: {other}", entry.tmb)),
     })
 }
 

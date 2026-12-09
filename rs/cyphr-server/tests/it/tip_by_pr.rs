@@ -145,10 +145,10 @@ async fn tip_refuses_a_malformed_pr_with_the_labelled_form() {
 /// Turns red while the route reads several holders as none.
 #[tokio::test]
 async fn tip_of_a_root_two_principals_held_is_a_conflict() {
+    use cyphr_storage::blob::Blake3Hash;
     use cyphr_storage::index::{
         DeriveToken, IndexableCommit, IndexableCoz, IndexerWrite, NonEmpty, labelled_digest,
     };
-    use cyphr_storage::blob::Blake3Hash;
 
     let (state, _dir) = keyless_server();
     let app = build_router(state.clone());
@@ -173,8 +173,8 @@ async fn tip_of_a_root_two_principals_held_is_a_conflict() {
         "control: one holder"
     );
 
-    let twin = cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![7; 32])
-        .expect("an id");
+    let twin =
+        cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![7; 32]).expect("an id");
     let blob = Blake3Hash::from_bytes([7; 32]);
     state
         .engine

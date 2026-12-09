@@ -24,8 +24,8 @@ fn body(pay: &str, sig: &[u8]) -> serde_json::Value {
 #[test]
 fn a_receipt_is_verified_over_the_received_member_order() {
     let kp = coz::Alg::Ed25519.generate_keypair();
-    let key = cyphr::Key::from_pub_key(coz::Alg::Ed25519.name(), kp.pub_bytes.clone())
-        .expect("a key");
+    let key =
+        cyphr::Key::from_pub_key(coz::Alg::Ed25519.name(), kp.pub_bytes.clone()).expect("a key");
     let tmb = kp
         .alg
         .compute_thumbprint(&kp.pub_bytes)

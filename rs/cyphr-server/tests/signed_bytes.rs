@@ -441,19 +441,17 @@ async fn a_login_challenge_is_verified_over_the_received_bytes() {
         let (status, reply) = post(&state, "/auth/challenge", String::new()).await;
         assert_eq!(status, StatusCode::OK, "{reply:?}");
         let challenge = common::envelope_payload(&reply)["challenge"].clone();
-        let nonce = challenge["pay"]["nonce"].as_str().expect("nonce").to_owned();
+        let nonce = challenge["pay"]["nonce"]
+            .as_str()
+            .expect("nonce")
+            .to_owned();
         let pay = serde_json::to_string(&challenge["pay"]).expect("pay");
         (pay, nonce)
     };
 
     let (pay, nonce) = issue().await;
     let (sig, _) = test_fixtures::sign_unchecked(&alg, &prv, pay.as_bytes()).expect("sign");
-    let (status, reply) = post(
-        &state,
-        "/auth/login",
-        login_with(&pay, &b64(&sig), &nonce),
-    )
-    .await;
+    let (status, reply) = post(&state, "/auth/login", login_with(&pay, &b64(&sig), &nonce)).await;
     assert_eq!(status, StatusCode::OK, "control, plain pay: {reply:?}");
 
     let (pay, nonce) = issue().await;

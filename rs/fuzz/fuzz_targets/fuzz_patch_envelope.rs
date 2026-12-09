@@ -133,7 +133,8 @@ fuzz_target!(|data: &[u8]| {
     let Ok(pay_bytes) = serde_json::to_vec(&pay) else {
         return;
     };
-    let Some((sig, _)) = test_fixtures::sign_unchecked(key.signing_alg().name(), prv, &pay_bytes) else {
+    let Some((sig, _)) = test_fixtures::sign_unchecked(key.signing_alg().name(), prv, &pay_bytes)
+    else {
         return;
     };
     let entries: Vec<Value> = (0..u8::arbitrary(&mut u).unwrap_or(0) % 4)

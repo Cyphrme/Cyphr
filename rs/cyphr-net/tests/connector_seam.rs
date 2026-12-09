@@ -11,8 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::{
     BindingError, BindingKind, BindingPolicy, ChannelBinding, ConnectError, Connector,
-    HttpConnector, PatchFailure, PatchRequest, Request, fetch_patch,
-    verify_authenticated_envelope,
+    HttpConnector, PatchFailure, PatchRequest, Request, fetch_patch, verify_authenticated_envelope,
 };
 use test_fixtures::kit::b64;
 
@@ -40,7 +39,8 @@ fn authority() -> Authority {
 
 fn sign(auth: &Authority, pay: serde_json::Value) -> serde_json::Value {
     let bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _) = test_fixtures::sign_unchecked(auth.key.signing_alg().name(), &auth.prv, &bytes).unwrap();
+    let (sig, _) =
+        test_fixtures::sign_unchecked(auth.key.signing_alg().name(), &auth.prv, &bytes).unwrap();
     serde_json::json!({
         "kind": "signed",
         "coz": { "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig) },

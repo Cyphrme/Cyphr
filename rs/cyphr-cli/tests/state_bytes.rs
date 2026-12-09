@@ -10,9 +10,8 @@ use cyphr_cli::state::PeerSeen;
 #[test]
 fn a_peer_standing_keeps_its_stored_bytes() {
     for standing in ["current", "extended", "behind", "forked", "failed"] {
-        let stored = format!(
-            r#"{{"answered_at":5,"asked_at":6,"standing":"{standing}","detail":null}}"#
-        );
+        let stored =
+            format!(r#"{{"answered_at":5,"asked_at":6,"standing":"{standing}","detail":null}}"#);
         let read: PeerSeen = serde_json::from_str(&stored).expect("the stored bytes read");
         assert_eq!(serde_json::to_string(&read).expect("write"), stored);
     }

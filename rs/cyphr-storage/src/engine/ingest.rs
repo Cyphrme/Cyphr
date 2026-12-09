@@ -19,7 +19,7 @@ use super::kept::{Counter, Kept, Verified, VerifiedFuture};
 use super::locks::{Lock, LockKey};
 use super::read::{DerivedRoots, HeldCache, HeldRead, HeldTips};
 use super::records::{
-    ActionManifest, CommitManifest, ManifestKind, EmbeddedPin, RecordKind, Shape, encode_as,
+    ActionManifest, CommitManifest, EmbeddedPin, ManifestKind, RecordKind, Shape, encode_as,
 };
 use super::{
     StorageEngine, genesis_pg, multihash_all, multihash_nonempty, multihash_opt, variant_ids,

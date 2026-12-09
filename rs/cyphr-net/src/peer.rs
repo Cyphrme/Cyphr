@@ -21,7 +21,8 @@ use cyphr::eml::MemoryStorage;
 use cyphr::parsed_coz::CozHeader;
 use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{
-    ActionBundle, Bundle, BundleId, CommitBundle, CommitWire, Refusal, WireBundle, WireError, replay_held,
+    ActionBundle, Bundle, BundleId, CommitBundle, CommitWire, Refusal, WireBundle, WireError,
+    replay_held,
 };
 use cyphr::revoke::{
     Cutoff, DeadKeys, ParsedRevoke, RevokeFailure, VerifiedRevoke, parse_naked_revoke,
