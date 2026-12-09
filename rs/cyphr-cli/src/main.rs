@@ -49,6 +49,26 @@ fn run_on_runtime(cli: Cli) -> cyphr_cli::Result<Exit> {
     })
 }
 
+/// The inputs of a verifier round, from the flags `verify`, `watch` and
+/// `audit` share.
+fn inputs<'a>(
+    identity: &'a cyphr::PrincipalGenesis,
+    peers: &'a [String],
+    anchor: &'a Option<String>,
+    choices: &'a Option<std::path::PathBuf>,
+    freshness_secs: &Option<u64>,
+    embed: &cyphr_cli::EmbedFlags,
+) -> Inputs<'a> {
+    Inputs {
+        identity,
+        peers,
+        anchor: anchor.as_deref(),
+        choices: choices.as_deref(),
+        freshness: *freshness_secs,
+        embed: *embed,
+    }
+}
+
 /// Run the command; the three that report a verdict return its exit, the rest
 /// end clean when they end at all.
 fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
@@ -124,42 +144,36 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
             choices,
             freshness_secs,
             embed,
-        }
-        | Commands::Watch {
+        } => verifier::verify(
+            &cli,
+            &inputs(identity, peer, anchor, choices, freshness_secs, embed),
+        ),
+        Commands::Watch {
             identity,
             peer,
             anchor,
             choices,
             freshness_secs,
             embed,
-            ..
-        }
-        | Commands::Audit {
+            interval_secs,
+            rounds,
+        } => verifier::watch(
+            &cli,
+            &inputs(identity, peer, anchor, choices, freshness_secs, embed),
+            *interval_secs,
+            *rounds,
+        ),
+        Commands::Audit {
             identity,
             peer,
             anchor,
             choices,
             freshness_secs,
             embed,
-        } => {
-            let inputs = Inputs {
-                identity,
-                peers: peer,
-                anchor: anchor.as_deref(),
-                choices: choices.as_deref(),
-                freshness: *freshness_secs,
-                embed: *embed,
-            };
-            match &cli.command {
-                Commands::Watch {
-                    interval_secs,
-                    rounds,
-                    ..
-                } => verifier::watch(&cli, &inputs, *interval_secs, *rounds),
-                Commands::Audit { .. } => verifier::audit(&cli, &inputs),
-                _ => verifier::verify(&cli, &inputs),
-            }
-        },
+        } => verifier::audit(
+            &cli,
+            &inputs(identity, peer, anchor, choices, freshness_secs, embed),
+        ),
         Commands::Unpin { peer } => clean(verifier::unpin(&cli, peer)),
         Commands::Recover {
             identity,
