@@ -133,7 +133,11 @@ async fn both_signers_proofs_on_one_root_survive_a_restart() {
         resync_by(&k3, &f.abandoned.prs[2], T0 + 90),
         resync_by(&g, &f.abandoned.prs[2], T0 + 91),
     ];
-    let silent = forked_peer(&pg, &f.standing, &f.abandoned, 2);
+    let mut silent = forked_peer(&pg, &f.standing, &f.abandoned, 2);
+    // The peers number their entries as they like: the fork evidence the
+    // party keeps is of its own commits, whatever a peer declares.
+    serving.seq_shift = 100;
+    silent.seq_shift = 100;
     let (first, second) = (
         peer("p1", &serving, restart_clock).await,
         peer("p2", &silent, restart_clock).await,

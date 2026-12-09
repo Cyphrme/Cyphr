@@ -471,12 +471,14 @@ pub(crate) fn fork_items(
     };
     let mut items = Vec::new();
     for fork in &report.forks {
+        // Our commit at the height is the record's own, never an entry a
+        // peer numbered so.
         let ours = record
-            .entries()
-            .iter()
-            .find(|e| e.sequence == fork.height as u64)
-            .and_then(|e| e.bundle.as_ref().ok());
-        let (Some(ours), Some(held)) = (ours, held_of(&fork.rival)) else {
+            .held
+            .as_ref()
+            .and_then(|h| h.principal.commit_at(fork.height))
+            .and_then(|c| CommitWire::of_commit(c).ok());
+        let (Some(ours), Some(held)) = (ours.as_ref(), held_of(&fork.rival)) else {
             continue;
         };
         if let Some(bytes) = item(fork.height, &fork.pre, ours, &fork.rival) {
