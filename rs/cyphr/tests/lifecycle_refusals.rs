@@ -159,3 +159,87 @@ async fn absent_nonce_delete_is_a_typed_refusal() {
     let r = commit(&mut p, &ks[0], delete, T + 10).await;
     assert!(matches!(r, Err(Error::UnknownNonce)), "{r:?}");
 }
+
+/// The gate table's rows the tests above leave unpinned, under Deleted: the
+/// kinds exempt from the deleted gate answer from their own arm
+/// (`principal/delete` is `AlreadyDeleted`, `freeze/delete` is `NotFrozen`
+/// because Deleted clears Frozen). The delete's own finalizer is accepted
+/// by the delete commit itself, and a bare finalizer in a later commit is
+/// pinned in the crate's lifecycle unit tests, which alone can reach one.
+#[tokio::test]
+async fn a_deleted_principal_answers_exempt_kinds_from_their_own_arm() {
+    let (mut p, ks) = principal(1).await;
+    let delete = lifecycle(&p, &ks[0], "principal/delete", T + 10);
+    commit(&mut p, &ks[0], delete, T + 10)
+        .await
+        .expect("delete");
+
+    let again = lifecycle(&p, &ks[0], "principal/delete", T + 20);
+    let r = commit(&mut p, &ks[0], again, T + 20).await;
+    assert!(matches!(r, Err(Error::AlreadyDeleted)), "delete: {r:?}");
+
+    let thaw = lifecycle(&p, &ks[0], "freeze/delete", T + 20);
+    let r = commit(&mut p, &ks[0], thaw, T + 20).await;
+    assert!(matches!(r, Err(Error::NotFrozen)), "thaw: {r:?}");
+}
+
+/// The Frozen rows no other test pins through signed cozies: a nonce, a
+/// merge, a data root and a key replace are each refused `Frozen` (SPEC
+/// 2.3.2); the refusal leaves the principal frozen.
+#[tokio::test]
+async fn a_frozen_principal_refuses_nonce_merge_data_root_and_replace() {
+    let (mut p, ks) = principal(1).await;
+    let freeze = lifecycle(&p, &ks[0], "freeze/create", T + 10);
+    commit(&mut p, &ks[0], freeze, T + 10)
+        .await
+        .expect("freeze");
+
+    let pr = p.pr_tagged().expect("pr");
+    let successor = Kp::generate();
+    let digest = format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&[0xDD; 32]));
+    let refused = [
+        (
+            "nonce/create",
+            sign(
+                &ks[0],
+                json!({"id": digest, "now": T + 20,
+                       "typ": format!("{AUTH}/cyphr/AT/KT/nonce/create")}),
+            ),
+            None,
+        ),
+        (
+            "merge",
+            sign(
+                &ks[0],
+                json!({"merge_from": [pr], "merge_to_pr": pr, "now": T + 20,
+                       "typ": format!("{AUTH}/cyphr/principal/merge")}),
+            ),
+            None,
+        ),
+        (
+            "ds/create",
+            sign(
+                &ks[0],
+                json!({"id": digest, "now": T + 20,
+                       "typ": format!("{AUTH}/cyphr/ds/create")}),
+            ),
+            None,
+        ),
+        (
+            "key/replace",
+            sign(
+                &ks[0],
+                json!({"id": Base64UrlUnpadded::encode_string(successor.tmb.as_bytes()),
+                       "now": T + 20, "typ": format!("{AUTH}/cyphr/key/replace")}),
+            ),
+            Some(successor.key()),
+        ),
+    ];
+    for (name, coz, key) in refused {
+        let mut scope = p.begin_commit();
+        let r = scope.verify_and_apply(&coz.0, &coz.1, coz.2, key);
+        assert!(matches!(r, Err(Error::Frozen)), "{name}: {r:?}");
+        drop(scope);
+        assert!(p.is_frozen(), "{name}");
+    }
+}
