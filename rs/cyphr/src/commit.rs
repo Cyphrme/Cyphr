@@ -304,21 +304,14 @@ impl PendingCommit {
 
 /// Compute the Arrow digest `MR(pre, fwd, TMR)` (SPEC §4.2) at `alg`.
 ///
-/// The components are hashed in that order, not sorted. SPEC §3.7 sorts
-/// an MR's children "unless sort order is otherwise defined"; §4.2
-/// defines the order by naming the three roles `pre`, `fwd` and TMR.
-/// Sorting would leave the roles unbound: `pre` and `fwd` could swap and
-/// still recompute the signed arrow. An absent `fwd` is omitted (§3.7),
-/// leaving `(pre, TMR)`.
-///
-/// The single definition shared by the write path
-/// ([`CommitScope::prepare_commit`]), the pre-finalize check
-/// ([`CommitScope::matches_arrow`]) and the verifier
-/// (`PrincipalState::stage_commit`), so the Arrow a commit signs and the one
-/// it is checked against cannot drift apart. Each component is resolved
-/// through [`MultihashDigest::arrow_component_bytes`], which covers a
-/// component that does not carry `alg` (e.g. a `pre` predating the
-/// signer's algorithm).
+/// The components hash in that order, unsorted: §3.7 sorts an MR's children
+/// "unless sort order is otherwise defined", and §4.2 defines it by naming the
+/// roles `pre`, `fwd` and TMR. Sorting would let `pre` and `fwd` swap and
+/// still recompute the signed arrow. An absent `fwd` is omitted (§3.7).
+/// The one definition shared by the write path, the pre-finalize check and
+/// the verifier, so the arrow a commit signs and the one it is checked
+/// against cannot drift apart. Each component resolves through
+/// [`MultihashDigest::arrow_component_bytes`], which covers one that lacks `alg`.
 ///
 /// [`MultihashDigest::arrow_component_bytes`]: crate::multihash::MultihashDigest::arrow_component_bytes
 ///
@@ -350,37 +343,12 @@ pub(crate) fn arrow_digest(
 
 /// A scoped commit builder that holds an exclusive borrow of a `Principal`.
 ///
-/// Created via [`Principal::begin_commit()`]. Transactions are applied with
-/// [`apply()`](Self::apply), and the commit is finalized by calling
-/// [`finalize()`](Self::finalize) which consumes the scope and returns a
-/// reference to the new [`Commit`].
-///
-/// # Typestate Enforcement
-///
-/// The borrow checker ensures that while a `CommitScope` exists:
-/// - No external code can read or mutate the `Principal`
-/// - Intermediate state (after apply but before finalize) is unobservable
-///
-/// This structurally prevents the "pending commit trap" where consumers
-/// forget to finalize after applying cozies.
-///
-/// # Single-ParsedCoz Convenience
-///
-/// For the common case of applying a single coz as an atomic commit,
-/// use [`Principal::apply_transaction()`] instead of creating a scope manually.
-///
-/// # Example
-///
-/// ```ignore
-/// // Multi-coz commit:
-/// let mut scope = principal.begin_commit();
-/// scope.apply(vtx1)?;
-/// scope.apply(vtx2)?;
-/// let commit = scope.finalize().await?;
-///
-/// // Single-coz commit (convenience):
-/// let commit = principal.apply_transaction(vtx).await?;
-/// ```
+/// Created via [`Principal::begin_commit()`]; transactions go in with
+/// [`apply()`](Self::apply) and [`finalize()`](Self::finalize) consumes the
+/// scope and returns the new [`Commit`]. While it exists nothing else can read
+/// or mutate the `Principal`, so intermediate state is unobservable and a
+/// commit cannot be left applied but unfinalized. For a single coz use
+/// [`Principal::apply_transaction()`].
 #[must_use = "a CommitScope must be finalized via .finalize() to produce a Commit"]
 pub struct CommitScope<'a, S: eml::Storage = eml::MemoryStorage> {
     principal: &'a mut crate::principal::Principal<S>,

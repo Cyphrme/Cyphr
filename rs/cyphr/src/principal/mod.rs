@@ -54,7 +54,7 @@ pub const DEFAULT_MAX_CLOCK_SKEW: u64 = 360;
 /// Largest valid `now`, 2^53 - 1 (SPEC 6.4: an integer in `1..2^53-1`, the
 /// range every JSON consumer reads exactly). Spec 4.1 states no range for a
 /// coz `now`; applying the 6.4 range to every coz is the implementation's
-/// reading, pending the spec author's answer.
+/// reading.
 pub const MAX_NOW: i64 = (1 << 53) - 1;
 
 /// Wall-clock Unix seconds. A clock before the epoch reads 0, which refuses
@@ -320,24 +320,16 @@ impl std::ops::Deref for PrincipalState {
 /// log it owns, generic over the storage backend `S` of that log (defaults
 /// to [`eml::MemoryStorage`]).
 ///
-/// The principal is the one writer of its log. Every read accessor is on
-/// [`PrincipalState`], reached through `Deref`; mutation goes through the
-/// principal's own methods, so state and log cannot be separated or swapped.
+/// The one writer of its log: reads are on [`PrincipalState`] through
+/// `Deref` and mutation goes through the principal's own methods, so state
+/// and log cannot be separated or swapped. Log access is `async` and `Send`
+/// whenever `S` is; a [`crate::signer::Signer`]'s `sign` future is
+/// deliberately not `Send`, which the prepare, sign, finish split keeps out of
+/// every core future except the generic conveniences that await it.
 ///
-/// # Async and `Send`
-///
-/// Everything that reads or writes the log is `async`. The storage bound
-/// `eml::Storage: Send + Sync` makes those futures `Send` whenever `S` is,
-/// so a multi-threaded runtime can drive them. A [`crate::signer::Signer`]'s
-/// `sign` future is deliberately not `Send`; the prepare, sign, finish
-/// split keeps it out of every core future except the generic
-/// conveniences that await it.
-///
-/// # No `Clone`
-///
-/// A principal is copied only by [`Self::fork`], where its storage copies
-/// into an independent store ([`crate::commit_root::ForkStorage`]). Cloning
-/// a handle to a shared durable store would make two writers of one log.
+/// No `Clone`: a copy exists only via [`Self::fork`], which copies storage
+/// into an independent store ([`crate::commit_root::ForkStorage`]); cloning a
+/// handle to a shared durable store would make two writers of one log.
 pub struct Principal<S: eml::Storage = eml::MemoryStorage> {
     state: PrincipalState,
     log: crate::commit_root::CommitTrees<S>,

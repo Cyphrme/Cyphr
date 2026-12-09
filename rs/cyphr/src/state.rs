@@ -103,11 +103,9 @@ impl StateDigest for PrincipalRoot {
 
 /// Principal Genesis (PG) - SPEC §3.7.1
 ///
-/// The first PR ever computed. Permanent, never changes.
-///
-/// The digest is private, so no caller outside this crate can hold a
-/// genesis with no variants: each constructor refuses one, and `Display`
-/// never prints an empty string. Neither of these builds one:
+/// The first PR ever computed. Permanent, never changes. The digest is
+/// private, so no caller can hold a genesis with no variants. Neither of
+/// these builds one:
 ///
 /// ```compile_fail,E0423
 /// use cyphr::{MultihashDigest, PrincipalGenesis};
@@ -120,16 +118,10 @@ impl StateDigest for PrincipalRoot {
 /// let _ = &pg.0;
 /// ```
 ///
-/// # Equality
-///
-/// A principal id is its canonical spelling, the single `ALG:digest` that
-/// `Display` prints: the first variant in the digest's own order, which is
-/// the algorithm `active_algs` names. `Eq`, `Hash` and `Ord` are defined on
-/// that spelling alone, so a genesis holding several variants equals the id
-/// parsed from its own printed form, hashes the same, and sorts with it.
-/// Whether two ids name one principal by a shared hash variant is a
-/// question about roots, [`MultihashDigest::matches`], which is not an
-/// equivalence and so is not `Eq`.
+/// `Eq`, `Hash` and `Ord` are defined on the canonical spelling alone (the
+/// single `ALG:digest` that `Display` prints), so a genesis equals the id
+/// parsed from its printed form. Whether two ids share a hash variant is a
+/// question about roots, [`MultihashDigest::matches`], not an equivalence.
 #[derive(Debug, Clone)]
 pub struct PrincipalGenesis(MultihashDigest);
 

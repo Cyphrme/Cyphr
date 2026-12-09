@@ -66,22 +66,11 @@ impl<K: Clone + Ord, V: Clone> Absorb for BTreeMap<K, V> {
 ///
 /// # Segment bound
 ///
-/// Segments are size-tiered: after every [`Self::settle`], each segment
-/// weighs more than twice the one after it. Settle pushes the additions as
-/// a segment, then while `2 * newest >= previous` merges the newest into
-/// the previous (by move if nothing else holds them, else by copying).
-///
-/// - Count: with `S` segments the oldest weighs more than `2^(S-1)` times the newest, which weighs
-///   at least 1, so `n > 2^(S-1)` and `S <= log2(n) + 1`, whoever else shares the segments. A point
-///   read pays that factor, a range read an S-way merge.
-/// - Copy: the newest segment is always unique (settle just made it), so a merge moves it, and only
-///   `make_mut(previous)` can copy, and only when another state shares `previous`. The merge
-///   condition gives `previous <= 2 * newest`, so a copy costs at most `2 * newest` items, and the
-///   merged segment weighs at least `1.5 * previous`. A copied item's segment therefore grows at
-///   least 1.5-fold per copy: at most `log_{1.5}(n)` copies per item per lineage of states, and
-///   O(log n) amortised per item added. A single write can still cascade (binary-counter style) and
-///   copy O(n) once, but only after the writes that built the tiers it merges, and never the large
-///   forked history under a small write.
+/// Segments are size-tiered: after every [`Self::settle`] each weighs more than
+/// twice the one after it, so `S <= log2(n) + 1` segments and a point read pays
+/// that factor. A merge copies at most `2 * newest` items, and only when
+/// another state shares `previous`, so copying is O(log n) amortised per item
+/// added; the derivation is in `docs/specs/state-tree.md`.
 #[derive(Clone)]
 pub struct Grown<C: Absorb> {
     settled: Vec<Arc<C>>,

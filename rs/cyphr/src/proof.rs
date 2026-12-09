@@ -3,64 +3,18 @@
 //!
 //! A [`Root`] is what a holder pins: the Principal Root at a size. An
 //! [`Anchor`] says which roots the verifier trusts. A [`Certificate`] is
-//! time-free plain data a prover builds and a verifier checks against an
-//! anchor: every proof is `PR` -(open)-> `CR` -(hop)*-> terminal, where a
-//! hop is an EML step within one family followed by a stitch (the Principal
-//! Tree opening at `s - 1`) into the arrow's family. The Principal Tree
-//! root's children are carried at each end.
+//! time-free plain data a prover builds and [`verify`] checks against an
+//! anchor: every proof is `PR` -(open)-> `CR` -(hop)*-> terminal, a hop being
+//! an EML step within one family followed by a stitch (the Principal Tree
+//! opening at `s - 1`) into the arrow's family. The wire form is in
+//! `docs/specs/proof-portability.md`.
 //!
-//! # What a thin client can and cannot establish
-//!
-//! A client that pins one [`Root`] (by other means: a root it was given
-//! out of band, or one it replayed) can check, with [`verify`], that a
-//! commit is in the log that root commits to ([`Claim::Member`], given the
-//! commit itself), and that a longer head extends it ([`Claim::Extends`]). A
-//! server serves the certificates (`GET /proof`) and the head (`GET /tip`'s `root`); a
-//! holder of a principal builds them with [`Principal::prove`](crate::Principal::prove)
-//! and reads roots with [`Principal::root_at`](crate::Principal::root_at).
-//!
-//! It cannot establish that its pinned root is the principal's *current*
-//! one: a certificate is time-free, and a server may serve a log that is
-//! older than the principal's real state. Freshness needs a witness, a
-//! party the client trusts to say what the latest root is; it is not
-//! something a certificate can show. Nor does a verified extension advance
-//! the pin: an `Ok` from an `Extends` claim steers what to fetch and does
-//! not vouch for what the peer added.
-//!
-//! # Wire form
-//!
-//! JSON, every byte string base64url without padding, every family named
-//! by its Coz name:
-//!
-//! ```text
-//! certificate := {
-//!   "top":  { "pt_children": children },   // PR at the head size -> CR
-//!   "base": { "pt_children": children },   // extension only: PR at `from` -> CR
-//!   "stitches": [ stitch ],
-//!   "terminal": path | consistency
-//! }
-//! stitch   := { "alg", "leaf": path, "opening": {
-//!   "tr_map", "coz",
-//!   "txs": [[bytes]],                   // each mutation transaction's czds, in order
-//!   "fwd_variants": [[alg, bytes]],     // the forward State Root's variants, empty when absent
-//!   "pt_children": children } }            // PR_{s-1}'s Principal Tree root, as below
-//! children    := { "<family>": [bytes] }  // the Principal Tree root's child digests in
-//!                                         // that family, in fold order: SR, CR, then PR nonces
-//! path        := { "alg", "index", "size", "steps": [step] }
-//! step        := { "position", "siblings": [bytes] }
-//! consistency := { "alg", "boundary_hash", "peak_path": [step],
-//!                  "new_peaks": [bytes], "split_index" }
-//! ```
-//!
-//! The arrow is `H_G(pre || fwd? || TMR)` in SPEC 4.2 order. TMR is
-//! recomputed from the czds the opening carries (the same czds the leaf's
-//! transaction root is made of), never carried; `pre` is derived from the
-//! Principal Tree children (each family's list folds to `PR_{s-1}`'s), not
-//! carried either. Every digest on the wire (the children, `fwd_variants`)
-//! has the width of its declared family, checked at parse. A list is at
-//! least SR and CR and at most 257 digests, and never one digest repeated (SPEC 3.7
-//! collapses it); a family the pinned Principal
-//! Root does not carry is refused, as is a missing one.
+//! A client pinning one [`Root`] can check that a commit is in the log that
+//! root commits to ([`Claim::Member`]) and that a longer head extends it
+//! ([`Claim::Extends`]). It cannot establish that the root is the principal's
+//! *current* one: a certificate is time-free and a server may serve an older
+//! log, so freshness needs a witness. A verified extension does not advance
+//! the pin: it steers what to fetch and does not vouch for what the peer added.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
