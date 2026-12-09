@@ -470,7 +470,7 @@ impl Scan {
             Ok(m) => self.verdict.quarantine(
                 hash,
                 Some(m.pg),
-                QuarantineReason::Malformed(format!("action manifest of kind {:?}", m.kind)),
+                QuarantineReason::Malformed(format!("action manifest of kind {}", m.kind.as_str())),
             ),
             Err(e) => {
                 self.verdict
@@ -780,7 +780,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             Ok(m) => scan.verdict.quarantine(
                 hash,
                 Some(m.commit.pg),
-                QuarantineReason::Malformed(format!("branch manifest of kind {:?}", m.kind)),
+                QuarantineReason::Malformed(format!("branch manifest of kind {}", m.kind.as_str())),
             ),
             Err(e) => {
                 scan.verdict

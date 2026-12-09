@@ -33,6 +33,17 @@ pub enum ManifestKind {
     Action,
 }
 
+impl ManifestKind {
+    /// The string the kind is stored as.
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Commit => "cyphr-storage/commit-manifest/v2",
+            Self::Branch => "cyphr-storage/branch-manifest/v2",
+            Self::Action => "cyphr-storage/action-manifest/v2",
+        }
+    }
+}
+
 /// Marks a blob as a [`CommitManifest`]: every stored manifest is these
 /// bytes followed by its JSON.
 ///
