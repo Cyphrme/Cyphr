@@ -322,9 +322,9 @@ fn failure_kind(f: &PeerFailure) -> &'static str {
 /// How a fork ended (SPEC 15.8): a chain continued past one branch.
 pub(super) struct Resolution {
     /// The fork commit the chain kept.
-    pub(super) kept: String,
+    pub(super) kept: cyphr::state::TaggedDigest,
     /// The fork commit it abandoned.
-    pub(super) abandoned: String,
+    pub(super) abandoned: cyphr::state::TaggedDigest,
     /// The key that settled the fork: the signer of the commit extending
     /// the kept one, or of the commit that removed the rival's signer;
     /// `None` when no commit did (a naked revoke).
@@ -386,9 +386,9 @@ fn resolution_of(
         .get(side)
         .and_then(|tips| tips.first())
         .unwrap_or(side)
-        .to_string();
+        .clone();
     Ok(Some(Resolution {
-        kept: kept.to_string(),
+        kept,
         abandoned,
         by: contest
             .by
@@ -818,7 +818,7 @@ pub(super) fn fork_views(forks: &[HeldFork]) -> Vec<ForkView> {
         .iter()
         .map(|f| ForkView {
             height: u64::try_from(f.height).unwrap_or(u64::MAX),
-            heads: f.commits.each_ref().map(ToString::to_string),
+            heads: f.commits.clone(),
             kept: f.resolution.as_ref().map(|r| r.kept.clone()),
         })
         .collect()
@@ -835,7 +835,7 @@ impl Recovery for HumanRecovery {
         match self.0.as_ref().filter(|c| {
             forks
                 .iter()
-                .any(|f| f.alternatives().contains(&c.head.as_str()))
+                .any(|f| f.alternatives().contains(&&c.head))
         }) {
             Some(c) => {
                 let why = c

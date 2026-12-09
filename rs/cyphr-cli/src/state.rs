@@ -53,7 +53,7 @@ pub struct PeerSeen {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecoveryChoice {
     /// The branch head trusted.
-    pub head: String,
+    pub head: cyphr::state::TaggedDigest,
     /// Why, in the viewer's words.
     pub reason: Option<String>,
     /// When the choice was made (verifier clock, Unix seconds).

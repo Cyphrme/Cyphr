@@ -242,10 +242,10 @@ pub struct ForkView {
     /// The commit position both commits take.
     pub height: u64,
     /// The two commit ids.
-    pub heads: [String; 2],
+    pub heads: [TaggedDigest; 2],
     /// The head the chain kept, once it continued past one branch (SPEC
     /// 15.8); `None` while the fork is unresolved.
-    pub kept: Option<String>,
+    pub kept: Option<TaggedDigest>,
 }
 
 impl ForkView {
@@ -253,11 +253,10 @@ impl ForkView {
     /// answer: both while the fork is unresolved, else only the abandoned
     /// one (trusting the kept head is the protocol's own answer).
     #[must_use]
-    pub fn alternatives(&self) -> Vec<&str> {
+    pub fn alternatives(&self) -> Vec<&TaggedDigest> {
         self.heads
             .iter()
-            .map(String::as_str)
-            .filter(|h| self.kept.as_deref() != Some(h))
+            .filter(|h| self.kept.as_ref() != Some(*h))
             .collect()
     }
 }
@@ -267,7 +266,7 @@ impl ForkView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Review {
     /// The branch head the strategy trusts, if it chose one.
-    pub trusted: Option<String>,
+    pub trusted: Option<TaggedDigest>,
     /// Why, or that nothing was chosen, in words for the viewer.
     pub note: String,
 }
