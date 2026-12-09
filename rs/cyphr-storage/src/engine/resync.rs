@@ -78,21 +78,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// the commits from a held commit up to it; a line is verified as any
     /// commit is, and its unheld commits are kept within the caps, or past
     /// them when the proof would change the standing or the fork point (rule
-    /// X). Where the fork rule over everything held is Active on a line that
-    /// is not the chain, that line becomes the chain outside the caps and the
-    /// displaced chain is retained. The signer's key must not be dead at `now`
-    /// (SPEC 6.4); a PoP by a signer who already has one for the tip stores
-    /// nothing.
+    /// X). Where the fork rule is Active on a line that is not the chain, that
+    /// line becomes the chain outside the caps and the displaced chain is
+    /// retained. The signer's key must not be dead at `now` (SPEC 6.4); a PoP
+    /// by a signer who already has one for the tip stores nothing.
     ///
     /// # Errors
     ///
     /// [`EngineError::InvalidInput`] for a malformed proof,
     /// [`EngineError::NotFound`] for a principal not stored or a tip neither
-    /// held nor carried, [`EngineError::Protocol`] when the signer is no active
-    /// key at the tip or its signature does not verify,
-    /// [`EngineError::DeadKey`] for a revoked signer, and
-    /// [`EngineError::BranchLimit`] for a line the caps refuse that changes
-    /// nothing. A refusal stores nothing of the proof.
+    /// held nor carried, [`EngineError::Protocol`] for an inactive signer key
+    /// or bad signature, [`EngineError::DeadKey`] for a revoked signer, and
+    /// [`EngineError::BranchLimit`] for a line the caps refuse. A refusal
+    /// stores nothing.
     pub async fn submit_resync(
         &self,
         pg: &PrincipalGenesis,

@@ -1,32 +1,21 @@
 //! # Index
 //!
 //! Backend-agnostic trait for indexing Cyphr commits: a secondary projection
-//! of the BlobStore, always rebuildable from blobs, that serves the tip
-//! lookups, chain traversal and digest resolution the content-addressed
-//! layer cannot. [`MemoryIndexer`] is the `HashMap` test backend and
-//! `FjallIndexer` (in `cyphr-index-fjall`) the production one.
+//! of the BlobStore, always rebuildable from blobs ([`MemoryIndexer`] for
+//! tests, `FjallIndexer` in `cyphr-index-fjall` for production).
 //!
-//! ## Write invariant
-//!
-//! Every write must originate from the engine's derivation path
-//! (`StorageEngine::ingest_commit`, `rebuild_index_from_manifests`,
-//! `rebuild_index_from_scratch`), never from an out-of-crate caller. Sealing
-//! [`IndexerWrite`] would stop a foreign impl but not calls on a legitimate
-//! one, so every write method takes a [`DeriveToken`]: a public type (a
-//! foreign backend must implement the trait) whose private field only this
-//! crate can construct. The doctest below is the proof: the call an
-//! out-of-crate caller would write must not compile.
+//! Every write must come from the engine's derivation path
+//! (`StorageEngine::ingest_commit`, `rebuild_index_from_*`). Sealing
+//! [`IndexerWrite`] would not stop calls on a foreign impl, so every write
+//! method takes a [`DeriveToken`], public with a private field only this
+//! crate can construct; the doctest below must not compile.
 //!
 //! ```compile_fail
 //! use cyphr_storage::index::{DeriveToken, IndexerWrite, MemoryIndexer};
 //!
 //! let indexer = MemoryIndexer::new();
-//! // An out-of-crate caller must not be able to reach the index's write
-//! // surface directly -- only the engine's derivation path may call
-//! // `clear` (or `index_commit`), and both require a `DeriveToken` this
-//! // crate cannot mint (`DeriveToken::new` is private to cyphr-storage).
-//! // Constructing the call is enough to prove reachability; it need not
-//! // be awaited or executed.
+//! // Only the engine's derivation path may call `clear` or `index_commit`:
+//! // both need a `DeriveToken`, whose constructor is private to this crate.
 //! let _forged_token = DeriveToken::new();
 //! let _write_reachable_from_outside = indexer.clear(&_forged_token);
 //! ```

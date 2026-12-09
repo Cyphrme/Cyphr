@@ -472,15 +472,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// Ingest a pre-validated commit: store its blobs, write the durable
-    /// [`CommitManifest`] (the crash-safe commit point, see
-    /// [`Self::store_blobs_and_manifest`]), then record the index entries.
-    /// Returns the BLAKE3 hashes of the stored blobs.
-    ///
-    /// It validates no signature or state transition; that is
-    /// [`Self::submit_commit`]'s protocol layer. It takes no lock of its own:
-    /// the read-then-write against the indexer's tip is safe only because its
-    /// sole caller holds the principal's serialization lock, hence
-    /// `pub(crate)`:
+    /// [`CommitManifest`] (the crash-safe commit point), then record the index
+    /// entries; returns the blob hashes. It validates nothing (that is
+    /// [`Self::submit_commit`]'s protocol layer) and holds no lock: its
+    /// read-then-write against the indexer's tip is safe only because its sole
+    /// caller holds the principal's serialization lock, hence `pub(crate)`:
     ///
     /// ```compile_fail
     /// # async fn f(
@@ -669,24 +665,20 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
     /// Submit a commit for protocol validation and persistence: the validated
     /// write path, the engine's primary API in authority mode. Each incoming
-    /// raw coz blob is verified through [`CommitScope`] before any
-    /// persistence occurs.
+    /// raw coz blob is verified through [`CommitScope`] before any persistence
+    /// occurs: genesis is resolved (from the argument, storage or the
+    /// submitted blobs), the verified principal at its tip is taken
+    /// ([`Self::verified`]) or built from genesis, the bundle's actions are
+    /// recorded, and each transaction's cozies are verified (an introduced key
+    /// comes from the bundle's `keys`) and applied as one transaction.
     ///
-    /// The flow: resolve genesis (from the argument, storage or the submitted
-    /// blobs); take the verified principal at its tip ([`Self::verified`]) or
-    /// build one from genesis; record the bundle's actions; verify each
-    /// transaction's cozies (a coz's introduced key comes from the bundle's
-    /// `keys`) and apply them as one transaction (`scope.apply_tx()`);
-    /// finalize the scope; store blobs and index through `ingest_commit`.
-    ///
-    /// * `pg` is the principal's PG (SPEC 5.1 step 3; for one that never committed, its genesis PR,
-    ///   the `tmb` by singleton promotion, SPEC 3.1), labelled (`ALG:digest`) or bare, or any
-    ///   variant of a stored principal's PG; any other id is [`EngineError::InvalidInput`]. The
-    ///   storage key and the id reported back is the labelled PG ([`record_key`]).
-    /// * `genesis` is how the principal was created, or `None` to detect it from storage or the
-    ///   submitted blobs.
-    /// * `bundle` is the pushed bundle (SPEC 4.6.2); `actions` are recorded before the
-    ///   transactions.
+    /// `pg` is the principal's PG (SPEC 5.1 step 3; for one that never
+    /// committed, its genesis PR, SPEC 3.1), labelled (`ALG:digest`) or bare,
+    /// or any variant of a stored principal's PG; any other id is
+    /// [`EngineError::InvalidInput`]. The storage key and the id reported back
+    /// is the labelled PG ([`record_key`]). `genesis` is how the principal was
+    /// created, or `None` to detect it from storage or the blobs; `bundle` is
+    /// the pushed bundle (SPEC 4.6.2).
     ///
     /// # Errors
     ///
