@@ -4,8 +4,10 @@ use crate::blob::BlobStoreError;
 use crate::index::IndexerError;
 
 /// Errors from [`super::StorageEngine`] operations.
+///
+/// Not `non_exhaustive`: the server's two mappings of it name every
+/// variant, so a new one is a compile error there and never an unseen 500.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum EngineError {
     /// Propagated from the blob store backend.
     #[error("blob store: {0}")]
