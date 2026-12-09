@@ -164,7 +164,7 @@ impl Kp {
     }
 
     /// Sign `pay_json` as this key does: the signature and the pay's `cad`,
-    /// as [`coz::sign_json`] gives them. For tests that sign a pay of their
+    /// as the range-checked coz signer gives them. For tests that sign a pay of their
     /// own making.
     ///
     /// # Panics
@@ -172,7 +172,8 @@ impl Kp {
     /// If the key is public-only, or the pay is not a signable JSON object.
     #[must_use]
     pub fn sign_bytes(&self, pay_json: &[u8]) -> (Vec<u8>, Vec<u8>) {
-        let (sig, cad) = coz::sign_json(pay_json, &self.alg, self.prv(), &self.pubb).expect("sign");
+        let (sig, cad) =
+            crate::sign::sign_unchecked(&self.alg, self.prv(), pay_json).expect("sign");
         (sig, cad.as_ref().to_vec())
     }
 
@@ -222,7 +223,7 @@ pub fn pop_over(signer: &Kp, id: &str, now: i64) -> Value {
         "tmb": signer.tmb.to_b64(), "typ": "cyphr.me/cyphr/resync/create"
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
+    let (sig, _) = crate::sign::sign_unchecked(&signer.alg, signer.prv(), &pay).expect("sign");
     json!({
         "pay": serde_json::from_slice::<Value>(&pay).expect("pay json"),
         "sig": b64(&sig),

@@ -1217,7 +1217,7 @@ impl<'a> Generator<'a> {
                 })?;
 
                 let (sig_bytes, cad) =
-                    coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes).unwrap();
+                    crate::sign::sign_unchecked(&signer.alg, &prv_bytes, &pay_vec).unwrap();
                 let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).unwrap();
 
                 let new_key = if (tx_cz.typ.ends_with("key/create")
@@ -1985,14 +1985,13 @@ impl<'a> Generator<'a> {
             name: test_name.to_string(),
             reason: format!("invalid prv base64: {}", e),
         })?;
-        let pub_bytes =
-            Base64UrlUnpadded::decode_vec(&signer.pub_key).map_err(|e| Error::Generation {
-                name: test_name.to_string(),
-                reason: format!("invalid pub base64: {}", e),
-            })?;
+        Base64UrlUnpadded::decode_vec(&signer.pub_key).map_err(|e| Error::Generation {
+            name: test_name.to_string(),
+            reason: format!("invalid pub base64: {}", e),
+        })?;
 
         // Sign using coz
-        let (sig_bytes, cad) = coz::sign_json(&pay_json, &signer.alg, &prv_bytes, &pub_bytes)
+        let (sig_bytes, cad) = crate::sign::sign_unchecked(&signer.alg, &prv_bytes, &pay_json)
             .ok_or_else(|| Error::UnsupportedAlgorithm {
                 alg: signer.alg.clone(),
             })?;
@@ -2220,14 +2219,13 @@ impl<'a> Generator<'a> {
             reason: format!("invalid prv base64: {}", e),
         })?;
 
-        let pub_bytes =
-            Base64UrlUnpadded::decode_vec(&signer.pub_key).map_err(|e| Error::Generation {
-                name: test_name.to_string(),
-                reason: format!("invalid pub base64: {}", e),
-            })?;
+        Base64UrlUnpadded::decode_vec(&signer.pub_key).map_err(|e| Error::Generation {
+            name: test_name.to_string(),
+            reason: format!("invalid pub base64: {}", e),
+        })?;
 
         // Sign using coz
-        let (sig_bytes, cad) = coz::sign_json(pay_json, &signer.alg, &prv_bytes, &pub_bytes)
+        let (sig_bytes, cad) = crate::sign::sign_unchecked(&signer.alg, &prv_bytes, pay_json)
             .ok_or_else(|| Error::UnsupportedAlgorithm {
                 alg: signer.alg.clone(),
             })?;
