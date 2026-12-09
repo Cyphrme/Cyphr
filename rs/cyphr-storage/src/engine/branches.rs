@@ -212,11 +212,7 @@ pub(super) fn row_of(
     Ok(BranchRow {
         sequence: commit.sequence,
         id: primary.commit_id.clone(),
-        pre: commit
-            .pre
-            .as_deref()
-            .map(|pre| labelled("pre", pre))
-            .transpose()?,
+        pre: commit.pre.clone(),
         pr: primary.pr.clone(),
         signed: signed_thumbprints(&signed_of(commit))?,
         introduced: introduced_thumbprints(commit)?,
@@ -515,11 +511,7 @@ pub(super) fn held_of(
     held_stored(
         commit.sequence,
         primary.commit_id.clone(),
-        commit
-            .pre
-            .as_deref()
-            .map(|pre| labelled("pre", pre))
-            .transpose()?,
+        commit.pre.clone(),
         primary.pr.clone(),
         signed_thumbprints(&signed_of(commit))?,
         introduced_thumbprints(commit)?,

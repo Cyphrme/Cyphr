@@ -360,7 +360,7 @@ pub(super) fn self_revoked_keys(
         .filter(|coz| {
             cyphr::parsed_coz::typ::has_suffix(&coz.typ, cyphr::parsed_coz::typ::KEY_REVOKE)
         })
-        .map(|coz| thumbprint_of(&coz.tmb))
+        .map(|coz| Ok(coz.tmb.clone()))
 }
 
 /// The thumbprint a base64url string names: the spelling the index rows

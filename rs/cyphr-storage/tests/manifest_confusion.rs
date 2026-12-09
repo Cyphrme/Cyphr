@@ -167,10 +167,10 @@ fn forged(principal_id: &cyphr::PrincipalGenesis, sequence: u64, tag: u8) -> Ind
         blob_hashes: vec![hash],
         cozies: vec![IndexableCoz {
             blob_hash: hash,
-            czd: fake_digest(tag ^ 5),
+            czd: fake_tagged(tag ^ 5),
             typ: "cyphr.me/cyphr/key/create".to_string(),
-            tmb: "forged".to_string(),
-            alg: "Ed25519".to_string(),
+            tmb: coz::Thumbprint::from_bytes(b"forged".to_vec()),
+            alg: coz::Alg::Ed25519,
             now: 1,
             payload: None,
         }],
@@ -1213,7 +1213,7 @@ async fn rebuild_quarantines_manifest_not_bound_to_its_blobs() {
     let mut foreign = forged(&phantom, 0, 0x71);
     for czd in [0x72, 0x73] {
         let mut more = foreign.cozies[0].clone();
-        more.czd = fake_digest(czd);
+        more.czd = fake_tagged(czd);
         foreign.cozies.push(more);
     }
     for (coz, hash) in foreign.cozies.iter_mut().zip(&genuine) {

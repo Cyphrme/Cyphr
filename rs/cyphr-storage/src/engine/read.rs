@@ -213,7 +213,7 @@ pub(super) struct Frame {
 pub(super) type Signed = Vec<String>;
 
 pub(super) fn signed_of(commit: &IndexableCommit) -> Signed {
-    commit.cozies.iter().map(|c| c.tmb.clone()).collect()
+    commit.cozies.iter().map(|c| c.tmb.to_b64()).collect()
 }
 
 /// An action-only bundle read back for replay.
@@ -1226,7 +1226,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         Ok(HeldCommit {
                             sequence: m.commit.sequence,
                             pr: m.commit.primary()?.pr.to_string(),
-                            pre: m.commit.pre.clone(),
+                            pre: m.commit.pre.as_ref().map(ToString::to_string),
                             origin: HeldOrigin::Manifest(m),
                         })
                     })

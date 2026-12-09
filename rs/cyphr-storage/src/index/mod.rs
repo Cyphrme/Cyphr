@@ -199,7 +199,7 @@ fn coz_entries(
 ) -> Vec<(String, EntityRef)> {
     let mut entries = Vec::new();
     for coz in cozies {
-        for digest in [coz.blob_hash.to_string(), coz.czd.clone()] {
+        for digest in [coz.blob_hash.to_string(), coz.czd.to_string()] {
             entries.push((
                 digest.clone(),
                 EntityRef {

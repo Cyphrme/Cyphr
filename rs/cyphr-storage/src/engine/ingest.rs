@@ -1791,7 +1791,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .keep_action(
                 principal_id,
                 &hash,
-                &action_index_entries(principal_id, &blob_hashes, &decoded),
+                &action_index_entries(principal_id, &blob_hashes, &decoded)?,
                 &DeriveToken::new(),
             )
             .await?;
@@ -1850,9 +1850,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let commit_pre = if next_seq == 0 {
             None
         } else {
-            format_multihash_all(principal.pr().as_multihash())?
-                .first()
-                .cloned()
+            multihash_all(principal.pr().as_multihash())?
+                .into_iter()
+                .next()
         };
         let had_pg = principal.pg().is_some();
         let staged = cyphr::replay::stage_bundle(principal, &decoded)
@@ -1881,10 +1881,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         for coz in cozies {
             indexed.push(IndexableCoz {
                 blob_hash: Blake3Hash::from_bytes([0; 32]), // filled in by ingest_commit
-                czd: native_czd(coz),
+                czd: native_czd(coz)?,
                 typ: coz.header().typ.clone(),
-                tmb: coz.header().tmb.to_b64(),
-                alg: coz.alg().to_string(),
+                tmb: coz.header().tmb.clone(),
+                alg: coz.signing_alg(),
                 now: coz.header().now,
                 payload: serde_json::to_string(coz.pay()).ok(),
             });
@@ -2045,13 +2045,9 @@ pub(super) fn is_genesis_bundle(bundle: &WireBundle) -> bool {
 /// so the one a stranger names it by. Commit cozies and actions share it;
 /// converting to the principal's primary family (SPEC 12.1 equivalence is
 /// for roots) would file a coz under a digest nobody computed from its bytes.
-fn native_czd(coz: &cyphr::replay::StoredCoz) -> String {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    format!(
-        "{}:{}",
-        coz.hash_alg(),
-        Base64UrlUnpadded::encode_string(coz.czd().as_bytes())
-    )
+fn native_czd(coz: &cyphr::replay::StoredCoz) -> Result<TaggedDigest, EngineError> {
+    TaggedDigest::new(coz.hash_alg(), coz.czd().as_bytes().to_vec())
+        .map_err(|e| EngineError::MalformedBlob(format!("a coz's czd is no digest: {e}")))
 }
 
 /// The digests an action bundle's actions resolve under, held by
@@ -2062,22 +2058,22 @@ pub(super) fn action_index_entries(
     principal_id: &PrincipalGenesis,
     blobs: &[Blake3Hash],
     bundle: &cyphr::replay::Bundle,
-) -> Vec<(String, crate::index::EntityRef)> {
+) -> Result<Vec<(String, crate::index::EntityRef)>, EngineError> {
     let cozies: Vec<IndexableCoz> = bundle
         .action_cozies()
         .iter()
         .zip(blobs)
-        .map(|(coz, blob)| IndexableCoz {
+        .map(|(coz, blob)| Ok(IndexableCoz {
             blob_hash: *blob,
-            czd: native_czd(coz),
+            czd: native_czd(coz)?,
             typ: coz.header().typ.clone(),
-            tmb: coz.header().tmb.to_b64(),
-            alg: coz.alg().to_string(),
+            tmb: coz.header().tmb.clone(),
+            alg: coz.signing_alg(),
             now: coz.header().now,
             payload: None,
-        })
-        .collect();
-    crate::index::action_entries(principal_id, &cozies)
+        }))
+        .collect::<Result<_, EngineError>>()?;
+    Ok(crate::index::action_entries(principal_id, &cozies))
 }
 
 /// A canonical bundle decoded for the core.
