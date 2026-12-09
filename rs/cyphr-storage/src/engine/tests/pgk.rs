@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
+use test_fixtures::kit::Kp;
 
 use crate::blob::{Blake3Hash, BlobStore, BlobStoreError};
 use crate::engine::error::EngineError;
@@ -346,34 +347,9 @@ async fn alias_race_equal_pg_ingests_leave_one_winner_and_no_residue() {
 // Guarantees (characterization: green now, must stay green after rekey)
 // ---------------------------------------------------------------------------
 
-struct Kp {
-    alg: String,
-    prv: Vec<u8>,
-    pubb: Vec<u8>,
-    tmb: coz::Thumbprint,
-}
-
-fn kp(pool: &test_fixtures::Pool, name: &str) -> Kp {
-    let pk = pool.get(name).expect("pool key");
-    Kp {
-        alg: pk.alg.clone(),
-        prv: Base64UrlUnpadded::decode_vec(pk.prv.as_ref().expect("prv")).expect("prv b64"),
-        pubb: Base64UrlUnpadded::decode_vec(&pk.pub_key).expect("pub b64"),
-        tmb: pk.compute_tmb().expect("tmb"),
-    }
-}
-
-fn key_of(k: &Kp) -> cyphr::Key {
-    cyphr::Key::new(k.alg.clone(), k.tmb.clone(), k.pubb.clone()).expect("key binds its tmb")
-}
-
-fn soft(k: &Kp) -> cyphr::signer::SoftwareSigner {
-    cyphr::signer::SoftwareSigner::new(&k.alg, &k.prv, &k.pubb, &k.tmb)
-}
-
 fn signed(g: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&bytes, &g.alg, &g.prv, &g.pubb).expect("sign");
+    let (sig, cad) = coz::sign_json(&bytes, &g.alg, g.prv(), &g.pubb).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     (bytes, sig, czd)
 }
@@ -389,10 +365,8 @@ fn wire_blobs(p: &cyphr::Principal, i: usize) -> WireBundle {
 /// after that commit. Its PG, and so its key, is the bare-tmb id whatever
 /// `now` is; distinct `now` values give distinct commits at position 0.
 async fn genesis_commit(g: &Kp, now: i64) -> (cyphr::Principal, WireBundle, PrincipalGenesis) {
-    let mut p = cyphr::Principal::implicit(key_of(g))
-        .await
-        .expect("genesis");
-    p.commit_genesis(&soft(g), &[], now, "cyphr.me")
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
+    p.commit_genesis(&g.signer(), &[], now, "cyphr.me")
         .await
         .expect("genesis commit");
     let blobs = wire_blobs(&p, 0);
@@ -421,12 +395,10 @@ async fn nonce_principal(
             "now": now, "tmb": g.tmb.to_b64(), "typ": "cyphr.me/cyphr/AT/KT/nonce/create",
         })
     };
-    let mut p = cyphr::Principal::implicit(key_of(g))
-        .await
-        .expect("genesis");
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
     let mut scope = p.begin_commit();
     scope
-        .create_genesis_keys(&soft(g), &[], NOW, "cyphr.me")
+        .create_genesis_keys(&g.signer(), &[], NOW, "cyphr.me")
         .await
         .expect("genesis key/create");
     let (pay, sig, czd) = signed(g, nonce_pay(nonce, NOW));
@@ -435,11 +407,11 @@ async fn nonce_principal(
         .expect("nonce");
     let pg = scope.genesis_id().await.expect("PG");
     scope
-        .create_principal(&soft(g), NOW, "cyphr.me")
+        .create_principal(&g.signer(), NOW, "cyphr.me")
         .await
         .expect("principal/create");
     scope
-        .finalize_with_software(&soft(g), NOW, "cyphr.me")
+        .finalize_with_software(&g.signer(), NOW, "cyphr.me")
         .await
         .expect("finalize genesis");
     let post_genesis = PrincipalGenesis::from_initial(p.pr()).expect("pr as an id");
@@ -451,7 +423,7 @@ async fn nonce_principal(
             .verify_and_apply(&pay, &sig, czd, None)
             .expect("nonce");
         scope
-            .finalize_with_software(&soft(g), now, "cyphr.me")
+            .finalize_with_software(&g.signer(), now, "cyphr.me")
             .await
             .expect("finalize");
     }
@@ -471,8 +443,8 @@ async fn nonce_principal(
 #[tokio::test]
 async fn rekey_nonce_siblings_stay_distinct_through_a_reindex() {
     let pool = load_pool();
-    let g = kp(&pool, "golden");
-    let tmb_id = genesis_principal_id(&crate::Genesis::Implicit(key_of(&g))).expect("id");
+    let g = Kp::of(&pool, "golden");
+    let tmb_id = genesis_principal_id(&crate::Genesis::Implicit(g.key())).expect("id");
     let engine = test_engine();
     let built = [
         nonce_principal(&g, 0x11, 1).await,
@@ -545,8 +517,8 @@ async fn submit<B: BlobStore>(
 #[tokio::test]
 async fn rekey_no_nonce_principal_is_keyed_by_its_genesis_pr() {
     let pool = load_pool();
-    let g = kp(&pool, "golden");
-    let tmb = genesis_principal_id(&crate::Genesis::Implicit(key_of(&g))).expect("id");
+    let g = Kp::of(&pool, "golden");
+    let tmb = genesis_principal_id(&crate::Genesis::Implicit(g.key())).expect("id");
     let (_, blobs, pr) = genesis_commit(&g, NOW).await;
     assert_ne!(pr, tmb, "premise: commit 0 moves the PR off the tmb");
     let e = test_engine();
@@ -581,8 +553,8 @@ async fn resolve_one(
 #[tokio::test]
 async fn rekey_nonce_principal_is_keyed_and_reported_by_its_pg() {
     let pool = load_pool();
-    let g = kp(&pool, "golden");
-    let tmb = genesis_principal_id(&crate::Genesis::Implicit(key_of(&g))).expect("id");
+    let g = Kp::of(&pool, "golden");
+    let tmb = genesis_principal_id(&crate::Genesis::Implicit(g.key())).expect("id");
     let (p, post_genesis, pg) = nonce_principal(&g, 0x66, 2).await;
     assert_ne!(
         post_genesis, pg,
@@ -616,8 +588,8 @@ async fn rekey_nonce_principal_is_keyed_and_reported_by_its_pg() {
 #[tokio::test]
 async fn rekey_divergent_no_nonce_commit_0_is_refused_as_a_fork() {
     let pool = load_pool();
-    let g = kp(&pool, "golden");
-    let tmb = genesis_principal_id(&crate::Genesis::Implicit(key_of(&g))).expect("id");
+    let g = Kp::of(&pool, "golden");
+    let tmb = genesis_principal_id(&crate::Genesis::Implicit(g.key())).expect("id");
     let engine = test_engine();
     let (_, first, _) = genesis_commit(&g, NOW).await;
     submit(&engine, &tmb, &first).await.expect("first");
@@ -644,8 +616,8 @@ async fn rekey_divergent_no_nonce_commit_0_is_refused_as_a_fork() {
 #[tokio::test]
 async fn rekey_nonce_principal_claimed_by_bare_tmb_is_refused() {
     let pool = load_pool();
-    let g = kp(&pool, "golden");
-    let tmb = genesis_principal_id(&crate::Genesis::Implicit(key_of(&g))).expect("id");
+    let g = Kp::of(&pool, "golden");
+    let tmb = genesis_principal_id(&crate::Genesis::Implicit(g.key())).expect("id");
     let (p, ..) = nonce_principal(&g, 0x55, 0).await;
     let engine = test_engine();
     let got = submit(&engine, &tmb, &wire_blobs(&p, 0)).await;
