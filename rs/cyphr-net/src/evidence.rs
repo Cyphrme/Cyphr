@@ -46,7 +46,7 @@ const MAX_COMMIT_BLOBS: usize = 1024;
 pub enum EvidenceFailure {
     /// The item is not the shape evidence has.
     #[error("malformed evidence item: {0}")]
-    Malformed(&'static str),
+    Malformed(std::borrow::Cow<'static, str>),
     /// The item is about another principal.
     #[error("the item is about another principal")]
     OtherPrincipal,
@@ -159,7 +159,7 @@ impl Rivalry {
             (None, None) => Ok(Self::AtGenesis { a, b }),
             (Some(height), Some(pre)) => Ok(Self::After { height, pre, a, b }),
             _ => Err(EvidenceFailure::Malformed(
-                "pre is null exactly at height 0",
+                "pre is null exactly at height 0".into(),
             )),
         }
     }
@@ -254,14 +254,14 @@ impl TryFrom<EvidenceIn> for EvidenceItem {
 
     fn try_from(wire: EvidenceIn) -> Result<Self, EvidenceFailure> {
         if wire.kind != FORK_KIND {
-            return Err(EvidenceFailure::Malformed("unknown kind"));
+            return Err(EvidenceFailure::Malformed("unknown kind".into()));
         }
         let seen = match (wire.a_seen, wire.b_seen) {
             (Some(a), Some(b)) => Some([a, b]),
             (None, None) => None,
             _ => {
                 return Err(EvidenceFailure::Malformed(
-                    "a_seen and b_seen are stated together",
+                    "a_seen and b_seen are stated together".into(),
                 ));
             },
         };
@@ -269,7 +269,7 @@ impl TryFrom<EvidenceIn> for EvidenceItem {
         // decoded: an item that cannot be one is not worth decoding.
         if (wire.height == 0) != wire.pre.is_none() {
             return Err(EvidenceFailure::Malformed(
-                "pre is null exactly at height 0",
+                "pre is null exactly at height 0".into(),
             ));
         }
         Ok(Self {
@@ -310,8 +310,9 @@ impl EvidenceItem {
     ///
     /// [`EvidenceFailure::Malformed`] for anything that is not an item.
     pub fn parse(item: &Value) -> Result<Self, EvidenceFailure> {
+        // Serde's text names the member and the type it wanted.
         let wire = EvidenceIn::deserialize(item)
-            .map_err(|_| EvidenceFailure::Malformed("not a principal-fork item"))?;
+            .map_err(|e| EvidenceFailure::Malformed(e.to_string().into()))?;
         Self::try_from(wire)
     }
 }
@@ -320,16 +321,20 @@ impl EvidenceItem {
 /// with the core error its replay named (`which` is `a` or `b`).
 fn commit_blobs(commit: &Value, which: &'static str) -> Result<CommitWire, EvidenceFailure> {
     if !commit.get("txs").is_some_and(Value::is_array) {
-        return Err(EvidenceFailure::Malformed("commit has no txs array"));
+        return Err(EvidenceFailure::Malformed("commit has no txs array".into()));
     }
     let bundle = WireBundle::deserialize(commit)
-        .map_err(|_| EvidenceFailure::Malformed("commit is not a bundle of coz objects"))?;
+        .map_err(|_| EvidenceFailure::Malformed("commit is not a bundle of coz objects".into()))?;
     if !bundle.actions.is_empty() {
-        return Err(EvidenceFailure::Malformed("commit carries data actions"));
+        return Err(EvidenceFailure::Malformed(
+            "commit carries data actions".into(),
+        ));
     }
     let count = bundle.cozies().count();
     if count == 0 || count > MAX_COMMIT_BLOBS {
-        return Err(EvidenceFailure::Malformed("commit blob count out of range"));
+        return Err(EvidenceFailure::Malformed(
+            "commit blob count out of range".into(),
+        ));
     }
     CommitWire::try_from(bundle).map_err(|e| {
         use cyphr::replay::WireError;
@@ -341,7 +346,7 @@ fn commit_blobs(commit: &Value, which: &'static str) -> Result<CommitWire, Evide
             WireError::Protocol(source) | WireError::Header(source) => {
                 EvidenceFailure::CommitRefused { which, source }
             },
-            WireError::Rider => EvidenceFailure::Malformed("commit carries data actions"),
+            WireError::Rider => EvidenceFailure::Malformed("commit carries data actions".into()),
             WireError::NotJson
             | WireError::MissingPay
             | WireError::BadSig
@@ -356,7 +361,7 @@ fn commit_blobs(commit: &Value, which: &'static str) -> Result<CommitWire, Evide
             | WireError::CadMismatch
             | WireError::StrayKey { .. }
             | WireError::DuplicateKeyEntry { .. } => {
-                EvidenceFailure::Malformed("commit is not a bundle of coz objects")
+                EvidenceFailure::Malformed("commit is not a bundle of coz objects".into())
             },
         }
     })

@@ -373,14 +373,14 @@ pub(super) async fn evidence<C: Connector>(
     );
     let Ok(payload) = payload_of(connector, &target).await else {
         outcome.rejected_evidence.push(EvidenceFailure::Malformed(
-            "the evidence could not be fetched",
+            "the evidence could not be fetched".into(),
         ));
         return;
     };
     let Some(items) = payload.get("items").and_then(Value::as_array) else {
         outcome
             .rejected_evidence
-            .push(EvidenceFailure::Malformed("items is not an array"));
+            .push(EvidenceFailure::Malformed("items is not an array".into()));
         return;
     };
     // Only the record's commits up to the deepest fork an item names are
@@ -397,7 +397,7 @@ pub(super) async fn evidence<C: Connector>(
         Err(why) => {
             outcome
                 .rejected_evidence
-                .push(EvidenceFailure::Malformed(why));
+                .push(EvidenceFailure::Malformed(why.into()));
             return;
         },
     };
