@@ -222,8 +222,6 @@ async fn e2e_dynamic_round_trip() {
 fn load_error_name(e: &LoadError) -> &'static str {
     match e {
         LoadError::NoGenesisKeys => "NoGenesisKeys",
-        LoadError::MissingTimestamp { .. } => "MissingTimestamp",
-        LoadError::MissingSig { .. } => "MissingSig",
         LoadError::InvalidSignature { .. } => "InvalidSignature",
         LoadError::UnknownSigner { .. } => "UnknownSigner",
         LoadError::Protocol(e) => match e {
@@ -241,8 +239,6 @@ fn load_error_name(e: &LoadError) -> &'static str {
             cyphr::Error::GenesisIncomplete => "GenesisIncomplete",
             _ => "UnknownProtocolError",
         },
-        LoadError::Json { .. } => "JsonError",
-        LoadError::InvalidKeyMaterial { .. } => "InvalidKeyMaterial",
         _ => "UnknownLoadError",
     }
 }

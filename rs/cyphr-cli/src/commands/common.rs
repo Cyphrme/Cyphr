@@ -129,7 +129,7 @@ pub fn extract_genesis_from_commits(
     let named = |tmb: &str| first_commit.keys.iter().find(|k| k.tmb == tmb);
     let decoded = first_commit
         .bundle()
-        .decode()
+        .decode_commit()
         .map_err(|e| Error::InvalidArgument(format!("the first commit does not decode: {e}")))?;
 
     // When keystore is available, prefer signer-based lookup.
@@ -153,7 +153,7 @@ pub fn extract_genesis_from_commits(
 
     // No keystore or signer lookup failed: the keys the genesis commit
     // discloses.
-    let mut genesis_keys: Vec<Key> = match decoded.genesis_keys() {
+    let mut genesis_keys: Vec<Key> = match decoded.genesis().map(|g| g.keys) {
         Some(Ok(keys)) => keys.into_iter().cloned().collect(),
         Some(Err(e)) => return Err(Error::InvalidArgument(format!("the first commit: {e}"))),
         None => Vec::new(),

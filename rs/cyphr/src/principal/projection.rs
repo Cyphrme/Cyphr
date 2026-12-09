@@ -76,7 +76,7 @@ impl PrincipalState {
                 .collect(),
             shown: self.actions().map(|a| a.czd().as_bytes()).collect(),
             included,
-            lifecycle: (self.deleted, self.frozen),
+            lifecycle: (self.standing.is_deleted(), self.standing.is_frozen()),
             latest_timestamp: self.latest_timestamp,
         }
     }

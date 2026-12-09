@@ -918,18 +918,12 @@ pub(super) fn opener_key(entries: &[PatchEntry]) -> Result<Key, PeerFailure> {
 ///
 /// What is wrong with the commit as a genesis commit.
 pub fn opener_of(bundle: &cyphr::replay::CommitBundle) -> Result<Key, &'static str> {
-    let opener = bundle
-        .cozies()
-        .next()
-        .map(|c| &c.header().tmb)
-        .ok_or("the genesis commit has no opener")?;
-    bundle
-        .genesis_keys()
-        .and_then(Result::ok)
-        .unwrap_or_default()
-        .into_iter()
-        .find(|k| k.tmb() == opener)
-        .cloned()
+    let facts = bundle.genesis();
+    facts
+        .as_ref()
+        .and_then(|g| g.keys.as_ref().ok().map(|keys| (g.opener, keys)))
+        .and_then(|(opener, keys)| keys.iter().find(|k| k.tmb() == opener))
+        .map(|k| (*k).clone())
         .ok_or("the genesis commit does not carry its opener's key")
 }
 

@@ -248,7 +248,7 @@ async fn ingest(engine: &Engine, chain: &Chain) -> cyphr::PrincipalGenesis {
     bundles.sort_by_key(|b| {
         b.decode()
             .ok()
-            .and_then(|d| d.cozies().map(|c| c.header().now).min())
+            .and_then(|d| cyphr::replay::Decoded::kind(&d).cozies().into_iter().map(|c| c.header().now).min())
     });
     for (i, bundle) in bundles.into_iter().enumerate() {
         engine
@@ -358,7 +358,7 @@ async fn check_kept_chain(chain: &Chain) -> usize {
         ordered.sort_by_key(|b| {
             b.decode()
                 .ok()
-                .and_then(|d| d.cozies().map(|c| c.header().now).min())
+                .and_then(|d| cyphr::replay::Decoded::kind(&d).cozies().into_iter().map(|c| c.header().now).min())
         });
         for (i, bundle) in ordered.into_iter().enumerate() {
             // A chain that starts with data actions alone is refused

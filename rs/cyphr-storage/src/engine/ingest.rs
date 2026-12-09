@@ -1995,8 +1995,8 @@ pub(super) fn disclosed_genesis(
 ) -> Option<Result<crate::Genesis, EngineError>> {
     // A bundle that does not decode discloses nothing: the admission or the
     // replay that follows names what is malformed.
-    let decoded = bundle.decode().ok()?;
-    let keys = match decoded.genesis_keys()? {
+    let decoded = bundle.decode_commit().ok()?;
+    let keys = match decoded.genesis()?.keys {
         Ok(keys) => keys,
         Err(_) => {
             return Some(Err(EngineError::MalformedBlob(
