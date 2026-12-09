@@ -1268,7 +1268,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         holders.sort_unstable();
         holders.dedup();
         match holders.as_slice() {
-            [one] => Ok(self.stored_id(one).await?.map_or(Located::None, Located::One)),
+            [one] => Ok(self
+                .stored_id(one)
+                .await?
+                .map_or(Located::None, Located::One)),
             [] => Ok(Located::None),
             _ => Ok(Located::Several),
         }
@@ -1306,11 +1309,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> Result<(crate::CommitEntry, Vec<EmbeddedPin>), EngineError> {
         let bundle = self.manifest_bundle(manifest).await?;
         let primary = manifest.commit.primary()?;
-        let entry = replay_entry(
-            bundle.wire(),
-            Some(primary.commit_id),
-            Some(primary.pr),
-        )?;
+        let entry = replay_entry(bundle.wire(), Some(primary.commit_id), Some(primary.pr))?;
         Ok((entry, manifest.embedded.clone()))
     }
 

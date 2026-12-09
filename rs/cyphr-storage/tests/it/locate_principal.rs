@@ -12,7 +12,6 @@
 use std::future::Future;
 
 use cyphr::PrincipalGenesis;
-use test_fixtures::PushWire as _;
 use cyphr::revoke::Cutoff;
 use cyphr::state::{HashAlg, TaggedDigest};
 use cyphr_storage::blob::{Blake3Hash, MemoryBlobStore};
@@ -21,6 +20,7 @@ use cyphr_storage::index::{
     BranchRow, CommitRef, Death, DeriveToken, EntityRef, IndexableCommit, Indexer, IndexerError,
     IndexerWrite, MemoryIndexer, PrincipalSummary, ResyncRow, TipState,
 };
+use test_fixtures::PushWire as _;
 
 use crate::common::*;
 
@@ -326,9 +326,7 @@ async fn a_root_one_principal_held_names_it() {
         Located::One(rig.id.clone())
     );
     assert_eq!(
-        e.principal_named(&shared.to_string())
-            .await
-            .expect("named"),
+        e.principal_named(&shared.to_string()).await.expect("named"),
         Some(rig.id)
     );
 }
@@ -343,14 +341,11 @@ async fn a_root_several_principals_held_names_several() {
         Located::Several
     );
     assert_eq!(
-        e.principal_named(&shared.to_string())
-            .await
-            .expect("named"),
+        e.principal_named(&shared.to_string()).await.expect("named"),
         None,
         "the embedding locator fails closed (SPEC 10.3)"
     );
-    let unknown = TaggedDigest::new(HashAlg::Sha256, vec![9; 32])
-        .expect("a digest");
+    let unknown = TaggedDigest::new(HashAlg::Sha256, vec![9; 32]).expect("a digest");
     assert_eq!(
         e.locate_principal(&unknown).await.expect("locate"),
         Located::None

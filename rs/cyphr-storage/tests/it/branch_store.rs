@@ -877,9 +877,10 @@ mod retained {
             );
             assert_eq!(m["commit"]["pre"], f.pre, "{round}");
             assert!(
-                ingested
-                    .iter()
-                    .any(|b| Some(&b.0) == entry.commit_id.as_ref().map(ToString::to_string).as_ref() && !b.3 && b.1.as_deref() == Some(&f.pre)),
+                ingested.iter().any(|b| Some(&b.0)
+                    == entry.commit_id.as_ref().map(ToString::to_string).as_ref()
+                    && !b.3
+                    && b.1.as_deref() == Some(&f.pre)),
                 "{round}: the listing reports the derived rival: {ingested:?}"
             );
         }
