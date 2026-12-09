@@ -98,9 +98,11 @@ struct Verified {
 }
 
 /// Check a request against `identity` at time `now`; every refusal names
-/// the rule it breaks.
+/// the rule it breaks. `written` is the request's `pay` as the signer wrote
+/// it, the bytes the signature covers.
 fn verify_request(
     request: &Value,
+    written: &[u8],
     authority: &str,
     pg: &PrincipalGenesis,
     now: i64,
@@ -157,7 +159,7 @@ fn verify_request(
     }
     let disclosed = cyphr::Key::from_pub_key(alg, pub_key.clone())
         .map_err(|e| refuse(format!("the disclosed key is unusable: {e}")))?;
-    if cyphr::parsed_coz::verify_signed(&serde_json::to_vec(pay)?, &sig, &disclosed).is_err() {
+    if cyphr::parsed_coz::verify_signed(written, &sig, &disclosed).is_err() {
         return Err(refuse(
             "the signature does not verify: no proof of possession".into(),
         ));
@@ -196,8 +198,22 @@ pub fn accept(
     file: &std::path::Path,
     window: u64,
 ) -> crate::Result<()> {
-    let request: Value = serde_json::from_slice(&std::fs::read(file)?)?;
-    let v = verify_request(&request, &cli.authority, pg, current_timestamp(), window)?;
+    let text = std::fs::read(file)?;
+    let request: Value = serde_json::from_slice(&text)?;
+    #[derive(serde::Deserialize)]
+    struct Written {
+        pay: Option<Box<serde_json::value::RawValue>>,
+    }
+    let written: Written = serde_json::from_slice(&text)?;
+    let written = written.pay.ok_or(Error::MissingField("pay"))?;
+    let v = verify_request(
+        &request,
+        written.get().as_bytes(),
+        &cli.authority,
+        pg,
+        current_timestamp(),
+        window,
+    )?;
 
     let keystore = super::common::open_backend(cli)?;
     let store = parse_or_create_store(cli)?;
