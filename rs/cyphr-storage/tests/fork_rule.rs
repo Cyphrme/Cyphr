@@ -270,6 +270,32 @@ async fn a_taller_extension_of_a_both_extended_fork_is_refused() {
     }
 }
 
+/// A both-extended fork that took a refused taller extension is still
+/// served as a patch, one branch marked canonical (SPEC 15.7.1). The
+/// extension is held as evidence but never indexed, so the indexed tip is
+/// on a branch whose head is the extension, not the tip itself.
+/// Turns red when the canonical branch is taken to be the one whose head
+/// is the indexed tip, which leaves the extended branch unmarked.
+#[tokio::test]
+async fn a_refused_extension_leaves_the_fork_servable() {
+    // 1, 2 over genesis; 3 over 1; 4 over 2; 5 over 3 (the taller branch).
+    let w = world(&[0, 0, 1, 2, 3], &[0, 1, 0, 1, 0]).await;
+    for order in [[1, 3, 2, 4], [2, 4, 1, 3]] {
+        let e = engine();
+        w.push(&e, 0).await.expect("genesis commit");
+        for n in order {
+            let _ = w.push(&e, n).await;
+        }
+        let _ = w.push(&e, 5).await;
+        let served = e
+            .get_served_patch(&w.id, None, None)
+            .await
+            .unwrap_or_else(|why| panic!("order {order:?}: {why:?}"));
+        let fork = served.fork.expect("an Error principal serves its fork");
+        assert_eq!(fork.into_branches().len(), 2, "order {order:?}");
+    }
+}
+
 /// With neither branch extended a single commit on either resolves, and
 /// the other branch stays held as evidence; one extension of the abandoned
 /// branch afterwards re-opens the fork, though the chosen branch is taller.

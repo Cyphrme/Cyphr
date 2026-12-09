@@ -332,9 +332,9 @@ pub struct BranchEntry {
 pub struct PatchBranch {
     /// The branch's head commit id.
     pub head: TaggedDigest,
-    /// Whether this is the head of the chain the engine's index serves
-    /// (what `/branches` marks canonical): the chain `/evidence` items are
-    /// stated against. Exactly one branch is.
+    /// Whether the chain the engine's index serves runs through this
+    /// branch (the head `/branches` marks canonical is on it): the chain
+    /// `/evidence` items are stated against. Exactly one branch is.
     pub canonical: bool,
     /// The branch's commits, lowest first.
     pub entries: Vec<BranchEntry>,
@@ -1712,9 +1712,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     bundle,
                 });
             }
+            // A refused extension is held beyond the indexed tip, so the
+            // branch the index serves is the one the tip lies on, whatever
+            // its head.
+            let canonical = indexed_head
+                .as_ref()
+                .is_some_and(|tip| entries.iter().any(|e| e.commit_id == *tip));
             branches.push(PatchBranch {
                 head: head.commit_id.clone(),
-                canonical: indexed_head.as_ref() == Some(&head.commit_id),
+                canonical,
                 entries,
             });
         }
