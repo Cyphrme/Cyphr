@@ -29,7 +29,9 @@ use crate::commands::common::{
 };
 use crate::keystore::KeyBackend;
 use crate::net::PeerError;
-use crate::state::{PeerSeen, PrincipalState, RecoveryChoice, VerifierState, path_for};
+use crate::state::{
+    PeerSeen, PrincipalState, RecoveryChoice, Standing, VerifierState, path_for,
+};
 use crate::{Cli, Error};
 
 /// The CLI's store over the engine it opens.
@@ -298,15 +300,15 @@ impl<'a> Round<'a> {
     }
 }
 
-fn standing_of(s: &PeerStanding) -> (&'static str, Option<String>) {
+fn standing_of(s: &PeerStanding) -> (Standing, Option<String>) {
     match s {
-        PeerStanding::Current => ("current", None),
-        PeerStanding::Extended { .. } => ("extended", None),
-        PeerStanding::Behind { .. } => ("behind", None),
-        PeerStanding::Forked => ("forked", None),
-        PeerStanding::Failed(f) => ("failed", Some(f.to_string())),
+        PeerStanding::Current => (Standing::Current, None),
+        PeerStanding::Extended { .. } => (Standing::Extended, None),
+        PeerStanding::Behind { .. } => (Standing::Behind, None),
+        PeerStanding::Forked => (Standing::Forked, None),
+        PeerStanding::Failed(f) => (Standing::Failed, Some(f.to_string())),
         // A standing this build does not know is not a clean one.
-        _ => ("unknown", None),
+        _ => (Standing::Unknown, None),
     }
 }
 
@@ -683,7 +685,7 @@ async fn settle(
         .or_insert_with(PrincipalState::default);
     for o in &report.peers {
         let (standing, detail) = standing_of(&o.standing);
-        let answered_at = (standing != "failed")
+        let answered_at = (standing != Standing::Failed)
             .then_some(now)
             .or_else(|| entry.peers.get(&o.peer).and_then(|p| p.answered_at));
         entry.peers.insert(
@@ -691,7 +693,7 @@ async fn settle(
             PeerSeen {
                 answered_at,
                 asked_at: now,
-                standing: standing.to_owned(),
+                standing,
                 detail,
             },
         );
@@ -700,7 +702,7 @@ async fn settle(
         entry.peers.entry(peer.clone()).or_insert(PeerSeen {
             answered_at: None,
             asked_at: now,
-            standing: "failed".into(),
+            standing: Standing::Failed,
             detail: Some(why.clone()),
         });
     }
