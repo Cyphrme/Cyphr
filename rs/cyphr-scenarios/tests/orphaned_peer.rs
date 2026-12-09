@@ -53,6 +53,7 @@ fn kill_peer_of(data: &str) {
 /// End-to-end: yes (real helper process, real server). Turns red if the peer
 /// still answers after the bound.
 #[test]
+#[ignore = "large: real process death"]
 fn a_killed_harness_leaves_no_peer_behind() {
     let mut helper = Command::new(std::env::current_exe().expect("this test binary"))
         .args([

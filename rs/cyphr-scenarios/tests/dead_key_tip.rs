@@ -26,6 +26,7 @@ use cyphr_scenarios::{Capability, Harness};
 const NEXT_SECOND: Duration = Duration::from_millis(1100);
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: wall clock"]
 async fn verifier_refuses_a_dead_keys_tip_commit() {
     let h = Harness::start(&["p1", "p2"]).await.expect("start peers");
     h.require(&[

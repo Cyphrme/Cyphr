@@ -127,6 +127,7 @@ fn pairing_refuses_a_request_whose_proof_of_possession_fails() {
 
 /// SPEC 17.3: a bounded timestamp window refuses a stale request.
 #[test]
+#[ignore = "large: wall clock"]
 fn pairing_refuses_a_stale_request() {
     let laptop = User::new();
     let phone = User::new();

@@ -49,6 +49,7 @@ async fn harness_offline_node_refuses_connections() {
 
 // Claim: delay and drop shape traffic, so scenarios can model slow and lossy links.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "large: real delay and drop"]
 async fn harness_delay_and_drop_shape_traffic() {
     let h = Harness::start(&["p1"]).await.expect("start peer");
     let via = h.route("bob", "p1").await;
