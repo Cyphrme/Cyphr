@@ -406,10 +406,6 @@ impl ParsedCoz {
         let typ = pay.typ.as_ref().ok_or(Error::MalformedPayload)?;
 
         let kind = Self::parse_kind(pay, typ, hash_alg)?;
-        // SPEC §6.4: `now` on a revoke has the same range as `rvk`.
-        if matches!(kind, CozKind::SelfRevoke { .. }) && !coz::is_valid_rvk(now) {
-            return Err(Error::MalformedPayload);
-        }
         // SPEC 4.3: `arrow` belongs to `commit/create` alone, which is how a
         // commit is finalized. A coz of any other typ carrying it would read
         // as a finalizer (`Transaction::is_commit`) without being one.
@@ -489,9 +485,7 @@ impl ParsedCoz {
                 if !coz::is_valid_rvk(rvk) {
                     return Err(Error::MalformedPayload);
                 }
-                if pay.extra.contains_key("id") {
-                    return Err(Error::MalformedPayload);
-                }
+                check_revoke_members(pay)?;
                 Ok(CozKind::SelfRevoke { rvk })
             },
             // Genesis finalization (SPEC §5.1): `id` is final AS (becomes PR)
@@ -653,6 +647,17 @@ impl ParsedCoz {
                 .map_err(|_| Error::MalformedPayload)?,
         ))
     }
+}
+
+/// The members a revoke pay may and may not carry beyond `rvk` (SPEC 6.4),
+/// one rule for the chain's `key/revoke` and the naked revoke: a present
+/// `now` has the range of `rvk`, and `id`, which names another key, is not
+/// a revoke member. An absent `now` is the caller's to judge.
+pub(crate) fn check_revoke_members(pay: &Pay) -> Result<()> {
+    if pay.now.is_some_and(|now| !coz::is_valid_rvk(now)) || pay.extra.contains_key("id") {
+        return Err(Error::MalformedPayload);
+    }
+    Ok(())
 }
 
 // ============================================================================

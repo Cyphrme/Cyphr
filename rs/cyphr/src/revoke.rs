@@ -268,6 +268,8 @@ pub fn parse_naked_revoke(bytes: &[u8]) -> Result<ParsedRevoke, RevokeFailure> {
             max: coz::RVK_MAX_SIZE,
         });
     }
+    crate::parsed_coz::check_revoke_members(&parsed)
+        .map_err(|_| RevokeFailure::Malformed("revoke now is out of range or id is present"))?;
     let tmb = Base64UrlUnpadded::decode_vec(text(pay.get("tmb"), "pay names no tmb")?)
         .map(Thumbprint::from_bytes)
         .map_err(|_| RevokeFailure::Malformed("tmb is not base64url"))?;
