@@ -9,7 +9,9 @@
 //! retrievals, and a member it did not reach is [`Error::EmbedUnresolved`], a
 //! signer not resolvable now, never a refusal.
 //!
-//! Only PG and PR follow a tip (10.7; the "AR" of 10.3 is an editorial slip).
+//! Only PG and PR follow a tip (SPEC 10.7). 10.3 also lists AR; the code
+//! follows 10.7 pending that open question
+//! (`docs/architecture/equivocation-detection.md`).
 //! A revealed digest follows with [`Tracking::Follow`] or is force-pinned with
 //! [`Tracking::Pin`]; tips arrive through [`TipSource`], so the core reaches no
 //! network and reads no clock. An unrevealed digest is opaque and authorizes
