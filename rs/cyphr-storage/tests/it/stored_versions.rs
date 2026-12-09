@@ -386,6 +386,25 @@ fn an_embedded_pin_keeps_its_stored_bytes() {
     );
 }
 
+/// Claim (I1): a manifest's `kind` is written as the string it always was,
+/// for a chain commit, a retained branch and a batch of actions, so a store
+/// written by one build rebuilds under the next.
+///
+/// Turns red if a kind is renamed, or written as another shape than the
+/// bare string.
+#[test]
+fn a_manifest_kind_keeps_its_stored_bytes() {
+    let commit = r#"{"principal_id":"SHA-256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","commit_ids":["SHA-256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA"],"sequence":1,"pre":"SHA-256:IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIA","prs":["SHA-256:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA"],"srs":["SHA-256:EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA"],"ars":["SHA-256:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA"],"crs":["SHA-256:GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGA"],"blob_hashes":[[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7]],"cozies":[{"blob_hash":[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],"czd":"SHA-256:HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHA","typ":"cyphr.me/cyphr/key/create","tmb":"dGh1bWJwcmludGRHaHRZbkJ5YVc1MFpHaHQ","alg":"Ed25519","now":1,"payload":null}],"timestamp":1,"keys":[],"pg":[]}"#;
+    for kind in ["commit-manifest", "branch-manifest"] {
+        assert_keeps_its_stored_bytes::<cyphr_storage::engine::CommitManifest>(&format!(
+            r#"{{"kind":"cyphr-storage/{kind}/v2","commit":{commit},"shape":{{"actions":0,"txs":[1]}},"seen":1}}"#
+        ));
+    }
+    assert_keeps_its_stored_bytes::<cyphr_storage::engine::ActionManifest>(
+        r#"{"kind":"cyphr-storage/action-manifest/v2","principal_id":"SHA-256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","blob_hashes":[]}"#,
+    );
+}
+
 /// Claim (I1): a pin record encodes to fixed bytes in both of its states: a
 /// pinned URL (its principal and the evidence it rests on) and a
 /// forgetting (a `null` principal and an empty evidence string).

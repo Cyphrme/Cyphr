@@ -3,7 +3,7 @@ use cyphr::replay::{CommitBundle, WireBundle};
 
 use super::error::EngineError;
 use super::ingest::Ingested;
-use super::records::{COMMIT_MANIFEST_KIND, COMMIT_MANIFEST_PREFIX, CommitManifest, Shape};
+use super::records::{COMMIT_MANIFEST_PREFIX, CommitManifest, ManifestKind, Shape};
 use super::{StorageEngine, genesis_pg};
 use crate::blob::{BlobStore, MemoryBlobStore};
 use crate::index::{
@@ -589,7 +589,7 @@ async fn rebuild_indexes_a_gapless_prefix_when_a_manifest_is_unsupported() {
     serde_json::to_writer(
         &mut bytes,
         &CommitManifest {
-            kind: COMMIT_MANIFEST_KIND.into(),
+            kind: ManifestKind::Commit,
             commit: lost,
             shape: Shape {
                 actions: 0,

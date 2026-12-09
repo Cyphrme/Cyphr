@@ -19,8 +19,7 @@ use super::kept::{Counter, Kept, Verified, VerifiedFuture};
 use super::locks::{Lock, LockKey};
 use super::read::{DerivedRoots, HeldCache, HeldRead, HeldTips};
 use super::records::{
-    ACTION_MANIFEST_KIND, ActionManifest, BRANCH_MANIFEST_KIND, COMMIT_MANIFEST_KIND,
-    CommitManifest, EmbeddedPin, RecordKind, Shape, encode_as,
+    ActionManifest, CommitManifest, ManifestKind, EmbeddedPin, RecordKind, Shape, encode_as,
 };
 use super::{
     StorageEngine, genesis_pg, multihash_all, multihash_nonempty, multihash_opt, variant_ids,
@@ -455,10 +454,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // from the blob store alone.
         let manifest = CommitManifest {
             kind: match kind {
-                RecordKind::BranchManifest => BRANCH_MANIFEST_KIND,
-                _ => COMMIT_MANIFEST_KIND,
-            }
-            .to_string(),
+                RecordKind::BranchManifest => ManifestKind::Branch,
+                _ => ManifestKind::Commit,
+            },
             commit: commit.clone(),
             shape: Shape::of(bundle),
             seen,
@@ -1660,7 +1658,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             blob_hashes.push(self.put_counted(blob).await?);
         }
         let manifest = ActionManifest {
-            kind: ACTION_MANIFEST_KIND.to_string(),
+            kind: ManifestKind::Action,
             pg: pg.clone(),
             blob_hashes: blob_hashes.clone(),
             embedded: embedded.to_vec(),

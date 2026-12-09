@@ -15,11 +15,23 @@ use super::{EngineError, QuarantineReason, StorageEngine};
 use crate::KeyEntry;
 use crate::blob::{Blake3Hash, BlobStore};
 use crate::index::{IndexableCommit, Indexer, IndexerWrite};
-/// Discriminator embedded in every [`CommitManifest`]. Since manifests
-/// moved behind [`COMMIT_MANIFEST_PREFIX`] it no longer separates them from
-/// wire blobs; it survives as the shape of a manifest-shaped wire blob,
-/// which a rebuild quarantines.
-pub(super) const COMMIT_MANIFEST_KIND: &str = "cyphr-storage/commit-manifest/v2";
+/// The `kind` member every manifest carries, stored as the string each
+/// variant renames to. Since manifests moved behind their record prefixes
+/// it no longer separates them from wire blobs; it survives as the shape
+/// of a manifest-shaped wire blob, which a rebuild quarantines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ManifestKind {
+    /// A chain commit's [`CommitManifest`].
+    #[serde(rename = "cyphr-storage/commit-manifest/v2")]
+    Commit,
+    /// A [`CommitManifest`] that records a retained branch instead of a
+    /// chain commit.
+    #[serde(rename = "cyphr-storage/branch-manifest/v2")]
+    Branch,
+    /// An [`ActionManifest`].
+    #[serde(rename = "cyphr-storage/action-manifest/v2")]
+    Action,
+}
 
 /// Marks a blob as a [`CommitManifest`]: every stored manifest is these
 /// bytes followed by its JSON.
@@ -49,7 +61,7 @@ pub const COMMIT_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/commit-manifest/v2\0
 /// Stored as [`COMMIT_MANIFEST_PREFIX`] followed by this struct's JSON.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CommitManifest {
-    pub kind: String,
+    pub kind: ManifestKind,
     pub commit: IndexableCommit,
     /// How the commit's blobs group into its bundle; required, so a
     /// manifest written before grouping was recorded is malformed rather
@@ -147,12 +159,8 @@ pub(super) enum ShapeFault {
     Decode(String),
 }
 
-/// Discriminator of a [`CommitManifest`] that records a retained branch
-/// instead of a chain commit.
-pub(super) const BRANCH_MANIFEST_KIND: &str = "cyphr-storage/branch-manifest/v2";
-
 /// Marks a blob as a retained-branch manifest: these bytes followed by a
-/// [`CommitManifest`]'s JSON whose `kind` is [`BRANCH_MANIFEST_KIND`].
+/// [`CommitManifest`]'s JSON whose `kind` is [`ManifestKind::Branch`].
 ///
 /// A keyspace distinct from [`COMMIT_MANIFEST_PREFIX`] is the whole
 /// mechanism: [`StorageEngine::rebuild_index_with_report`] indexes exactly
@@ -406,9 +414,6 @@ pub enum ForkEntry {
     Overflow,
 }
 
-/// Discriminator of an [`ActionManifest`].
-pub(super) const ACTION_MANIFEST_KIND: &str = "cyphr-storage/action-manifest/v2";
-
 /// Marks a blob as an [`ActionManifest`]: these bytes followed by its
 /// JSON. A keyspace of its own, separated from wire blobs as
 /// [`COMMIT_MANIFEST_PREFIX`] is, so a rebuild never reads one as a commit.
@@ -420,7 +425,7 @@ pub const ACTION_MANIFEST_PREFIX: &[u8] = b"\0cyphr-storage/action-manifest/v2\0
 /// commits are in, each judged at its own `now` (SPEC 6.5).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActionManifest {
-    pub kind: String,
+    pub kind: ManifestKind,
     #[serde(rename = "principal_id")]
     pub pg: cyphr::PrincipalGenesis,
     pub blob_hashes: Vec<Blake3Hash>,
@@ -605,11 +610,11 @@ pub(super) fn is_manifest_shaped(data: &[u8]) -> bool {
     /// A kind and a commit, whatever else the blob carries.
     #[derive(serde::Deserialize)]
     struct Shaped {
-        kind: String,
+        kind: ManifestKind,
         #[serde(rename = "commit")]
         _commit: IndexableCommit,
     }
-    serde_json::from_slice::<Shaped>(data).is_ok_and(|m| m.kind == COMMIT_MANIFEST_KIND)
+    serde_json::from_slice::<Shaped>(data).is_ok_and(|m| m.kind == ManifestKind::Commit)
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
