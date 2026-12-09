@@ -414,7 +414,7 @@ async fn attested_roots(state: &Arc<AppState>, t: &TipState) -> Result<Roots, Ap
 /// the claim set `/tip` and `/patch` both need (identity, entry/root
 /// binding, `now`), factored out so `/patch`'s envelope signing (K10) reuses
 /// exactly `/tip`'s signing path rather than a second one. Returns `Ok(None)`
-/// when the server holds no signing identity (the legacy unsigned path).
+/// when the server holds no signing identity (the unsigned path).
 pub(crate) async fn sign_tip_attestation(
     state: &Arc<AppState>,
     t: &TipState,

@@ -856,12 +856,9 @@ pub async fn patch(
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
-    // Retyped from a bare sequence to a content digest (SPEC 13: the anchor is
-    // a PR). Parsed here, once, at the same boundary the
-    // existing `GET /e/{digest}` handler (`entity`, below) parses a digest
-    // path parameter -- a malformed anchor is refused with the app's JSON
-    // error envelope, not axum's generic query-rejection, matching that
-    // precedent exactly (parse, don't validate).
+    // The anchor is a PR (SPEC 13), parsed once here as `GET /e/{digest}`
+    // (`entity`, below) parses its path digest: a malformed one is refused
+    // with the app's JSON error envelope, not axum's query rejection.
     let anchor: Option<cyphr::state::TaggedDigest> = match &query.from {
         Some(raw) => Some(
             raw.parse()
@@ -876,10 +873,8 @@ pub async fn patch(
         .await
         .map_err(AppError::engine)?;
 
-    // Fetched unconditionally (not just when entries are empty, as before):
-    // the not-found check below still needs it, and the signing step after
-    // now needs it too -- one fetch serves both instead of two call sites
-    // each deciding independently whether a tip lookup is warranted.
+    // One tip fetch serves both the not-found check below and the signing
+    // step after it.
     let tip = state
         .engine
         .get_tip(&query.pg)
