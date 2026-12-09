@@ -858,7 +858,12 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
         // (SPEC 17.3): neither this relying party nor a server keeps a
         // record of it.
         if challenged {
-            let Ok(login::Freshness::Challenge { nonce, challenge }) = verified.freshness() else {
+            let Ok(login::Freshness::Challenge {
+                nonce,
+                challenge,
+                pay,
+            }) = verified.freshness()
+            else {
                 return Err(Refusal::ChallengeInvalid);
             };
             let (nonce, expires) = login::challenge_to_spend(
@@ -866,6 +871,7 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
                 verified.audience(),
                 nonce,
                 challenge,
+                pay,
                 now,
             )
             .map_err(|_| Refusal::ChallengeInvalid)?;

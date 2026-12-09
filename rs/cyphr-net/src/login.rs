@@ -171,6 +171,9 @@ pub struct ParsedRequest {
     pay_bytes: Vec<u8>,
     sig: Vec<u8>,
     challenge: Option<CozJson>,
+    /// The challenge's pay as received, when the request was read from
+    /// bytes: what the issuer's signature covers.
+    challenge_pay: Option<Vec<u8>>,
 }
 
 impl ParsedRequest {
@@ -278,6 +281,8 @@ pub enum Freshness<'a> {
         nonce: &'a str,
         /// The challenge returned.
         challenge: &'a CozJson,
+        /// Its pay as received, if the request was read from bytes.
+        pay: Option<&'a [u8]>,
     },
     /// Neither: the timestamp window decides.
     Window,
@@ -293,7 +298,11 @@ impl VerifiedRequest {
     pub fn freshness(&self) -> Result<Freshness<'_>, VerifyError> {
         match (self.0.nonce(), self.0.challenge()) {
             (None, None) => Ok(Freshness::Window),
-            (Some(nonce), Some(challenge)) => Ok(Freshness::Challenge { nonce, challenge }),
+            (Some(nonce), Some(challenge)) => Ok(Freshness::Challenge {
+                nonce,
+                challenge,
+                pay: self.0.challenge_pay.as_deref(),
+            }),
             _ => Err(VerifyError::ChallengeInvalid),
         }
     }
@@ -313,13 +322,14 @@ fn str_claim<'a>(pay: &'a Value, name: &'static str) -> Result<&'a str, VerifyEr
 pub fn parse_request(request: &LoginRequest) -> Result<ParsedRequest, VerifyError> {
     let pay_bytes =
         serde_json::to_vec(&request.coz.pay).map_err(|_| VerifyError::MissingField("pay"))?;
-    parse_request_over(request, pay_bytes)
+    parse_request_over(request, pay_bytes, None)
 }
 
 /// [`parse_request`] for a request read from bytes received: the signature
 /// is later checked over `pay_bytes`, the pay as the signer wrote it, since
 /// a re-serialization of the parsed pay can spell it differently (a `\u`
-/// escape) than what was signed.
+/// escape) than what was signed. `challenge_pay` is the returned
+/// challenge's pay as written, likewise.
 ///
 /// # Errors
 ///
@@ -327,6 +337,7 @@ pub fn parse_request(request: &LoginRequest) -> Result<ParsedRequest, VerifyErro
 pub fn parse_request_over(
     request: &LoginRequest,
     pay_bytes: Vec<u8>,
+    challenge_pay: Option<Vec<u8>>,
 ) -> Result<ParsedRequest, VerifyError> {
     let pay = &request.coz.pay;
     let typ = pay
@@ -373,6 +384,7 @@ pub fn parse_request_over(
         pay_bytes,
         sig: request.coz.sig.clone(),
         challenge: request.challenge.clone(),
+        challenge_pay,
     })
 }
 
@@ -498,17 +510,25 @@ pub fn issue_challenge(
 /// # Errors
 ///
 /// [`VerifyError::ChallengeInvalid`] for anything else.
+///
+/// `received` is the challenge's pay as written when the caller read it
+/// from bytes, the bytes the issuer's signature covers; `None` checks the
+/// pay as parsed.
 pub fn verify_challenge(
     issuer: &dyn Issuer,
     audience: &str,
     challenge: &CozJson,
+    received: Option<&[u8]>,
     now: i64,
 ) -> Result<(String, i64), VerifyError> {
     let pay = &challenge.pay;
     let typ_ok = pay.get("typ").and_then(Value::as_str)
         == Some(format!("{audience}{CHALLENGE_TYP_SUFFIX}").as_str());
     let issued = pay.get("now").and_then(Value::as_i64);
-    let pay_bytes = serde_json::to_vec(pay).map_err(|_| VerifyError::ChallengeInvalid)?;
+    let pay_bytes = match received {
+        Some(received) => received.to_vec(),
+        None => serde_json::to_vec(pay).map_err(|_| VerifyError::ChallengeInvalid)?,
+    };
     let signed = cyphr::Key::from_pub_key(issuer.alg(), issuer.pub_key().to_vec())
         .and_then(|key| cyphr::parsed_coz::verify_signed(&pay_bytes, &challenge.sig, &key))
         .is_ok();
@@ -546,10 +566,16 @@ pub fn redeem_challenge(
     spent: &mut SpentChallenges,
     now: i64,
 ) -> Result<(), VerifyError> {
-    let Freshness::Challenge { nonce, challenge } = request.freshness()? else {
+    let Freshness::Challenge {
+        nonce,
+        challenge,
+        pay,
+    } = request.freshness()?
+    else {
         return Err(VerifyError::ChallengeInvalid);
     };
-    let (nonce, expires) = challenge_to_spend(issuer, request.audience(), nonce, challenge, now)?;
+    let (nonce, expires) =
+        challenge_to_spend(issuer, request.audience(), nonce, challenge, pay, now)?;
     spent.spend(&nonce, expires, now)
 }
 
@@ -566,9 +592,10 @@ pub fn challenge_to_spend(
     audience: &str,
     nonce: &str,
     challenge: &CozJson,
+    received: Option<&[u8]>,
     now: i64,
 ) -> Result<(String, i64), VerifyError> {
-    let (challenge_nonce, expires) = verify_challenge(issuer, audience, challenge, now)?;
+    let (challenge_nonce, expires) = verify_challenge(issuer, audience, challenge, received, now)?;
     if nonce != challenge_nonce {
         return Err(VerifyError::ChallengeInvalid);
     }
@@ -802,7 +829,7 @@ mod tests {
         ) {
             let issuer = issuer();
             let challenge = issue_challenge(&issuer, "svc.example", issued).expect("issues");
-            let verdict = verify_challenge(&issuer, "svc.example", &challenge, now);
+            let verdict = verify_challenge(&issuer, "svc.example", &challenge, None, now);
             prop_assert_eq!(
                 verdict.is_ok(),
                 issued <= now && now < issued + CHALLENGE_TTL_SECS

@@ -406,3 +406,68 @@ async fn a_patch_statement_is_verified_over_the_received_bytes() {
         assert!(verified.is_ok(), "{what} statement: {:?}", verified.err());
     }
 }
+
+/// Claim: the challenge a login returns is verified over the pay the server
+/// signed as received, as the login's own pay is: the issued challenge
+/// re-signed by the server key with one ASCII character of its `typ`
+/// written as a `\u` escape redeems, and so does the challenge as issued
+/// (the control). serde would print the escaped character back plain,
+/// which no longer matches what the issuer signed.
+/// Turns red while the challenge is verified over `serde_json::to_vec` of
+/// the parsed pay.
+#[tokio::test]
+async fn a_login_challenge_is_verified_over_the_received_bytes() {
+    let (state, pg, _pr, dir) = rig().await;
+    let golden = Kp::pool("golden");
+    let (alg, prv) = common::server_key(dir.path());
+
+    let login_with = |challenge_pay: &str, challenge_sig: &str, nonce: &str| {
+        let members = [
+            ("alg", golden.alg.clone().into()),
+            ("challenge", nonce.into()),
+            ("now", wall_clock().into()),
+            ("pg", pg.to_string().into()),
+            ("tmb", golden.tmb.to_b64().into()),
+            (
+                "typ",
+                format!("{AUDIENCE}/user/login/request/create").into(),
+            ),
+        ];
+        let (pay, signed) = spell(&members, Form::Spaced, "now");
+        format!(
+            r#"{{"pay":{pay},"sig":"{}","challenge":{{"pay":{challenge_pay},"sig":"{challenge_sig}"}}}}"#,
+            sig_of(&golden, &signed)
+        )
+    };
+    let issue = || async {
+        let (status, reply) = post(&state, "/auth/challenge", String::new()).await;
+        assert_eq!(status, StatusCode::OK, "{reply:?}");
+        let challenge = common::envelope_payload(&reply)["challenge"].clone();
+        let nonce = challenge["pay"]["nonce"].as_str().expect("nonce").to_owned();
+        let pay = serde_json::to_string(&challenge["pay"]).expect("pay");
+        (pay, nonce)
+    };
+
+    let (pay, nonce) = issue().await;
+    let (sig, _) = test_fixtures::sign_unchecked(&alg, &prv, pay.as_bytes()).expect("sign");
+    let (status, reply) = post(
+        &state,
+        "/auth/login",
+        login_with(&pay, &b64(&sig), &nonce),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "control, plain pay: {reply:?}");
+
+    let (pay, nonce) = issue().await;
+    let plain = format!(r#""typ":"{AUDIENCE}"#);
+    let escaped = pay.replacen(&plain, &plain.replacen('c', "\\u0063", 1), 1);
+    assert_ne!(escaped, pay, "the escape must change the spelling: {pay}");
+    let (sig, _) = test_fixtures::sign_unchecked(&alg, &prv, escaped.as_bytes()).expect("sign");
+    let (status, reply) = post(
+        &state,
+        "/auth/login",
+        login_with(&escaped, &b64(&sig), &nonce),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "escaped pay: {reply:?}");
+}

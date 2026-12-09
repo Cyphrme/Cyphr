@@ -215,23 +215,40 @@ pub fn parse_login(
     // A wrong-typed standard claim is a malformed body (400), not a missing
     // field (401), whatever its value; the error never echoes the value.
     serde_json::from_value::<coz::Pay>(request.coz.pay.clone())?;
-    let parsed = login::parse_request_over(request, received_pay(body)?)?;
+    let received = received_pays(body)?;
+    let parsed = login::parse_request_over(request, received.pay, received.challenge_pay)?;
     if parsed.audience() != server_audience {
         return Err(LoginError::AudienceMismatch);
     }
     Ok(parsed)
 }
 
-/// The `pay` of a login body as received, byte for byte.
-fn received_pay(body: &str) -> Result<Vec<u8>, serde_json::Error> {
+/// The pays of a login body as received, byte for byte: the request's, and
+/// the returned challenge's if it carries one.
+struct ReceivedPays {
+    pay: Vec<u8>,
+    challenge_pay: Option<Vec<u8>>,
+}
+
+fn received_pays(body: &str) -> Result<ReceivedPays, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct Challenge {
+        pay: Box<serde_json::value::RawValue>,
+    }
     #[derive(Deserialize)]
     struct Members {
         pay: Option<Box<serde_json::value::RawValue>>,
+        challenge: Option<Challenge>,
     }
     let members: Members = serde_json::from_str(body)?;
-    Ok(members
-        .pay
-        .map_or_else(Vec::new, |pay| pay.get().as_bytes().to_vec()))
+    Ok(ReceivedPays {
+        pay: members
+            .pay
+            .map_or_else(Vec::new, |pay| pay.get().as_bytes().to_vec()),
+        challenge_pay: members
+            .challenge
+            .map(|challenge| challenge.pay.get().as_bytes().to_vec()),
+    })
 }
 
 /// Verify a parsed login against the *claimed* principal: the signing key
@@ -490,7 +507,11 @@ pub async fn login(
 
     // Replay defense: the two flows diverge only here.
     match parsed.freshness().map_err(LoginError::from)? {
-        login::Freshness::Challenge { nonce, challenge } => {
+        login::Freshness::Challenge {
+            nonce,
+            challenge,
+            pay,
+        } => {
             // Verified first, spent last: a login that fails any earlier gate
             // never burns the challenge, and a spent one is durable before the
             // token is issued.
@@ -499,6 +520,7 @@ pub async fn login(
                 parsed.audience(),
                 nonce,
                 challenge,
+                pay,
                 now,
             )
             .map_err(LoginError::from)?;
