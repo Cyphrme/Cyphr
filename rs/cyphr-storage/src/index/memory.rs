@@ -782,6 +782,33 @@ impl IndexerWrite for MemoryIndexer {
         Ok(())
     }
 
+    async fn drop_action(
+        &self,
+        principal_id: &PrincipalGenesis,
+        manifest: &Blake3Hash,
+        entries: &[(String, EntityRef)],
+        _token: &DeriveToken,
+    ) -> Result<(), IndexerError> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|e| IndexerError::Backend(format!("lock poisoned: {e}")))?;
+        for (digest, holder) in entries {
+            if let Some(holders) = state.digest_index.get_mut(digest) {
+                holders.retain(|h| {
+                    h.principal_id != holder.principal_id || h.entity_type != holder.entity_type
+                });
+                if holders.is_empty() {
+                    state.digest_index.remove(digest);
+                }
+            }
+        }
+        if let Some(held) = state.actions.get_mut(principal_id) {
+            held.remove(manifest);
+        }
+        Ok(())
+    }
+
     async fn keep_fork_record(
         &self,
         principal_id: &PrincipalGenesis,

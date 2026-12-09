@@ -482,7 +482,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 })?;
             (replayed.line, replayed.line_commits)
         };
-        self.promote_branch(principal_id, &line, &mut line_commits, None)
+        self.promote_branch(principal_id, genesis, &line, &mut line_commits, None)
             .await?;
         Ok(())
     }

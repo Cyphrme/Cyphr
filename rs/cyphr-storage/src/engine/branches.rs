@@ -1397,6 +1397,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             return self
                 .promote_branch(
                     principal_id,
+                    genesis,
                     &line,
                     &mut line_commits,
                     Some((bundle, next_commit, &embedded)),
@@ -1416,6 +1417,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     pub(super) async fn promote_branch(
         &self,
         principal_id: &PrincipalGenesis,
+        genesis: &crate::Genesis,
         line: &[Retained],
         line_commits: &mut [IndexableCommit],
         next: Option<(&WireBundle, IndexableCommit, &[EmbeddedPin])>,
@@ -1511,6 +1513,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         }
         for row in &displaced {
             self.indexer.keep_branch(principal_id, row, &token).await?;
+        }
+        // The key timeline changed under the held actions: one signed by a
+        // key only the displaced chain had is no longer admitted.
+        if !displaced.is_empty() {
+            self.drop_unreplayable_actions(principal_id, genesis)
+                .await?;
         }
         let head = chain.last().ok_or_else(|| {
             EngineError::InvalidInput("a promotion names no retained commit".into())

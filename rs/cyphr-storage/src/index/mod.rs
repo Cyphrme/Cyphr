@@ -604,6 +604,19 @@ pub trait IndexerWrite: Send + Sync {
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 
+    /// Stop holding the action manifest `manifest` of `principal_id`: the
+    /// chain it was admitted under was displaced and its signer is no key
+    /// of the chain that replaced it. `entries` are the digests
+    /// [`Self::keep_action`] indexed for it, minus any another held action
+    /// still resolves under. A manifest not held is not an error.
+    fn drop_action(
+        &self,
+        principal_id: &PrincipalGenesis,
+        manifest: &Blake3Hash,
+        entries: &[(String, EntityRef)],
+        token: &DeriveToken,
+    ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
+
     /// Hold the fork record `record` as one of `principal_id`'s.
     /// Idempotent by record hash.
     fn keep_fork_record(

@@ -5,6 +5,7 @@
 //! stands on.
 
 use std::collections::HashMap;
+use super::ingest::action_index_entries;
 
 use super::*;
 
@@ -799,31 +800,96 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // Held actions are held as they are, with no verdict: whether one
         // counts is read from the key timeline, whatever order they are
         // taken in.
+        self.replay_held_actions(principal_id, &mut principal, &source)
+            .await?;
+
+        Ok(principal)
+    }
+
+    /// Hold `principal_id`'s stored action-only bundles on `principal`, and
+    /// return the ones that do not replay onto it (logged; their blobs stay
+    /// stored, I1).
+    pub(super) async fn replay_held_actions<T: cyphr::eml::Storage>(
+        &self,
+        principal_id: &PrincipalGenesis,
+        principal: &mut cyphr::Principal<T>,
+        source: &PinSource<'_>,
+    ) -> Result<ActionHistory, EngineError> {
+        let mut refused = ActionHistory::new();
         for held in self.action_history(principal_id).await? {
-            if let Err(why) = self
-                .apply_pins(&mut principal, &source, &held.embedded)
-                .await
-            {
+            if let Err(why) = self.apply_pins(principal, source, &held.embedded).await {
                 tracing::warn!(
                     principal = %principal_id,
                     manifest = %held.manifest,
                     error = %why,
                     "an embedded principal a stored action bundle was judged through does not replay; left out of DT"
                 );
+                refused.push(held);
                 continue;
             }
-            match cyphr::replay::replay_held(&mut principal, &held.bundle).await {
-                Ok(_) => {},
-                Err(refused) => tracing::warn!(
+            if let Err(why) = cyphr::replay::replay_held(principal, &held.bundle).await {
+                tracing::warn!(
                     principal = %principal_id,
                     manifest = %held.manifest,
-                    error = %refused,
+                    error = %why,
                     "a stored action bundle does not replay; left out of DT"
-                ),
+                );
+                refused.push(held);
             }
         }
+        Ok(refused)
+    }
 
-        Ok(principal)
+    /// Stop holding the action bundles that do not replay onto the chain
+    /// the index now holds for `principal_id`: a data action from a branch
+    /// that lost is not kept, so it is not served and a rebuild agrees
+    /// (SPEC 15.8). Their blobs stay stored (I1).
+    pub(super) async fn drop_unreplayable_actions(
+        &self,
+        principal_id: &PrincipalGenesis,
+        genesis: &crate::Genesis,
+    ) -> Result<(), EngineError> {
+        let mut principal =
+            Self::principal_from_genesis(genesis.clone(), cyphr::eml::MemoryStorage::new())
+                .await?;
+        let stored = self.stored_entries(principal_id, None).await?;
+        let source = PinSource::stored();
+        for (position, (entry, pins)) in stored.entries.iter().zip(&stored.pins).enumerate() {
+            self.replay_pinned(&mut principal, &source, entry, pins, position, true)
+                .await?;
+        }
+        let refused = self
+            .replay_held_actions(principal_id, &mut principal, &source)
+            .await?;
+        if refused.is_empty() {
+            return Ok(());
+        }
+        let refused_manifests: std::collections::HashSet<_> =
+            refused.iter().map(|a| a.manifest).collect();
+        // A digest another held action still resolves under stays held.
+        let kept: std::collections::HashSet<String> = self
+            .action_history(principal_id)
+            .await?
+            .iter()
+            .filter(|a| !refused_manifests.contains(&a.manifest))
+            .flat_map(|a| {
+                action_index_entries(principal_id, &a.blobs, &a.bundle)
+                    .into_iter()
+                    .flatten()
+            })
+            .map(|(digest, _)| digest)
+            .collect();
+        let token = DeriveToken::new();
+        for action in refused {
+            let entries: Vec<_> = action_index_entries(principal_id, &action.blobs, &action.bundle)?
+                .into_iter()
+                .filter(|(digest, _)| !kept.contains(digest))
+                .collect();
+            self.indexer
+                .drop_action(principal_id, &action.manifest, &entries, &token)
+                .await?;
+        }
+        Ok(())
     }
 
     /// The action manifests the index holds for `principal_id`, read back
