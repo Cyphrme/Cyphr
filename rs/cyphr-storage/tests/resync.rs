@@ -550,4 +550,8 @@ async fn an_action_signed_by_a_key_of_the_abandoned_branch_stops_counting() {
     );
     e.rebuild_index_from_scratch().await.expect("rebuild");
     assert_eq!(counted().await, 0, "a rebuild agrees");
+    assert!(
+        served().await.actions.is_empty(),
+        "a rebuild does not serve it"
+    );
 }
