@@ -46,7 +46,7 @@ const DEFAULT_FRESHNESS_SECS: u64 = 300;
 /// What a run was told: the flags, with the choices file behind them.
 pub struct Inputs<'a> {
     /// The identity (the principal's genesis, base64url).
-    pub identity: &'a PrincipalGenesis,
+    pub pg: &'a PrincipalGenesis,
     /// `--peer` flags.
     pub peers: &'a [String],
     /// `--anchor`.
@@ -185,7 +185,7 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
     let round = match Round::open(
         cli,
         Arc::clone(&store),
-        inputs.identity,
+        inputs.pg,
         anchor.as_deref(),
         freshness,
         embed,
@@ -194,11 +194,11 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
         // First contact with no anchor and no history: the genesis commit a
         // peer serves is a hint, reported as one, never as trust.
         Err(Error::AnchorRule(_)) if anchor.is_none() => {
-            let first = block_on(genesis_hint(inputs.identity, &peers, &verifier))?;
+            let first = block_on(genesis_hint(inputs.pg, &peers, &verifier))?;
             Round::open(
                 cli,
                 Arc::clone(&store),
-                inputs.identity,
+                inputs.pg,
                 None,
                 freshness,
                 embed,
@@ -214,12 +214,12 @@ fn verify_once(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Value> {
 /// each was pinned as signed it: the one place a verifier with no anchor
 /// and no history can read an opener from.
 async fn genesis_hint(
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     peers: &[PinnedPeer<'_, HttpConnector>],
     store: &Store,
 ) -> Option<WireBundle> {
     for peer in peers {
-        if let Ok(patch) = peer_patch(peer, identity, None, store, system_clock).await
+        if let Ok(patch) = peer_patch(peer, pg, None, store, system_clock).await
             && let Some(Ok(first)) = patch.entries.into_iter().next().map(|e| e.bundle)
         {
             return Some(first.into_wire());
@@ -297,7 +297,7 @@ pub fn audit(cli: &Cli, inputs: &Inputs<'_>) -> crate::Result<Exit> {
     let round = Round::open(
         cli,
         Arc::new(parse_store(cli)?),
-        inputs.identity,
+        inputs.pg,
         None,
         DEFAULT_FRESHNESS_SECS,
         EmbedLimits::default(),
@@ -345,20 +345,20 @@ pub enum Recover<'a> {
 /// a principal in Error, or one whose fork was resolved fraudulently (the
 /// abandoned head is then the choice). Local only: it touches the verifier state file and
 /// nothing a server or a commit sees.
-pub fn recover(cli: &Cli, identity: &PrincipalGenesis, action: &Recover<'_>) -> crate::Result<()> {
+pub fn recover(cli: &Cli, pg: &PrincipalGenesis, action: &Recover<'_>) -> crate::Result<()> {
     let path = path_for(store_path(cli)?);
     let mut state = VerifierState::load(&path)?;
     let round = Round::open(
         cli,
         Arc::new(parse_store(cli)?),
-        identity,
+        pg,
         None,
         DEFAULT_FRESHNESS_SECS,
         EmbedLimits::default(),
         None,
     )?;
     let (forks, _) = block_on(held_of(&round))??;
-    let entry = state.principals.entry(identity.clone()).or_default();
+    let entry = state.principals.entry(pg.clone()).or_default();
     entry.recovery = match *action {
         Recover::Clear => None,
         Recover::Choose { head, reason } => {
@@ -367,8 +367,8 @@ pub fn recover(cli: &Cli, identity: &PrincipalGenesis, action: &Recover<'_>) -> 
                 .any(|f| f.alternatives().contains(&head))
             {
                 return Err(Error::InvalidArgument(format!(
-                    "{head} is not a head of a fork held for {identity} that the protocol leaves \
-                     open to choice (either head of an unresolved fork, the abandoned head of a \
+                    "{head} is not a head of a fork held for {pg} that the protocol leaves open \
+                     to choice (either head of an unresolved fork, the abandoned head of a \
                      resolved one): run `verify` first"
                 )));
             }
@@ -379,7 +379,7 @@ pub fn recover(cli: &Cli, identity: &PrincipalGenesis, action: &Recover<'_>) -> 
             })
         },
     };
-    let out = json!({"identity": identity, "recovery": entry.recovery});
+    let out = json!({"identity": pg, "recovery": entry.recovery});
     state.save(&path)?;
     emit(cli, &out, || match &out["recovery"] {
         Value::Null => outln!("recovery choice cleared: no branch chosen"),
@@ -389,11 +389,11 @@ pub fn recover(cli: &Cli, identity: &PrincipalGenesis, action: &Recover<'_>) -> 
 
 /// `cyphr gossip export`: the record, the other branch of each fork held,
 /// and the naked revokes held, as one file.
-pub fn export(cli: &Cli, identity: &PrincipalGenesis, file: &std::path::Path) -> crate::Result<()> {
+pub fn export(cli: &Cli, pg: &PrincipalGenesis, file: &std::path::Path) -> crate::Result<()> {
     let round = Round::open(
         cli,
         Arc::new(parse_store(cli)?),
-        identity,
+        pg,
         None,
         DEFAULT_FRESHNESS_SECS,
         EmbedLimits::default(),
@@ -402,7 +402,7 @@ pub fn export(cli: &Cli, identity: &PrincipalGenesis, file: &std::path::Path) ->
     let (held_forks, held_revoked) = block_on(held_of(&round))??;
     let record = block_on(round.record())??;
     if record.tip().is_none() {
-        return Err(Error::EmptyHistory(identity.to_string()));
+        return Err(Error::EmptyHistory(pg.to_string()));
     }
     let forks: Vec<cyphr_net::ForkFinding> = held_forks
         .iter()
@@ -417,7 +417,7 @@ pub fn export(cli: &Cli, identity: &PrincipalGenesis, file: &std::path::Path) ->
     let revoked = held_revoked.iter().map(|r| r.envelope.clone()).collect();
     let bundle = ExchangeBundle::export(&record, &forks, revoked);
     std::fs::write(file, serde_json::to_vec_pretty(&bundle)?)?;
-    let out = json!({"identity": identity, "file": file.display().to_string(),
+    let out = json!({"identity": pg, "file": file.display().to_string(),
         "chains": bundle.chains.len(), "revoked": bundle.revoked.len()});
     emit(cli, &out, || {
         outln!(
@@ -432,7 +432,7 @@ pub fn export(cli: &Cli, identity: &PrincipalGenesis, file: &std::path::Path) ->
 /// if each chain in it were a peer.
 pub fn import(
     cli: &Cli,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     file: &std::path::Path,
     anchor: Option<&str>,
 ) -> crate::Result<()> {
@@ -447,16 +447,16 @@ pub fn import(
     let round = Round::open(
         cli,
         store,
-        identity,
+        pg,
         anchor,
         DEFAULT_FRESHNESS_SECS,
         EmbedLimits::default(),
         first,
     )?;
-    if bundle.principal_id != *round.identity {
+    if bundle.pg != *round.pg {
         return Err(Error::InvalidArgument(format!(
-            "the bundle is of {}, not {identity}",
-            bundle.principal_id
+            "the bundle is of {}, not {pg}",
+            bundle.pg
         )));
     }
     let out = block_on(import_round(&round, &bundle))??;

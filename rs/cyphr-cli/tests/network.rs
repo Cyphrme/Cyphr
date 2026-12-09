@@ -933,9 +933,9 @@ fn typed_error_import_unknown_bundle_version() {
     let other = TempDir::new().unwrap();
     std::fs::copy(a.keystore(), other.path().join("keys.json")).unwrap();
     let cli = lib_cli(other.path(), &["key", "generate"]);
-    let identity: cyphr::PrincipalGenesis = id.parse().expect("identity");
-    let err = commands::verifier::import(&cli, &identity, &bundle, None)
-        .expect_err("v=99 must be refused");
+    let pg: cyphr::PrincipalGenesis = id.parse().expect("identity");
+    let err =
+        commands::verifier::import(&cli, &pg, &bundle, None).expect_err("v=99 must be refused");
     assert!(
         matches!(err, Error::BundleVersion { found: 99, .. }),
         "unknown bundle version must be Error::BundleVersion: {err:?}"

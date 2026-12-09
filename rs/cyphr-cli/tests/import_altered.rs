@@ -34,7 +34,7 @@ fn exported() -> (User, String, Value) {
 /// the canonical chain's commit ids (empty when no blob of the principal
 /// survives).
 fn held(user: &User, id: &str) -> Vec<String> {
-    let identity: PrincipalGenesis = id.parse().expect("identity");
+    let pg: PrincipalGenesis = id.parse().expect("identity");
     let engine =
         commands::common::open_store(&user.dir.path().join("data"), false).expect("open the store");
     tokio::runtime::Builder::new_multi_thread()
@@ -46,7 +46,7 @@ fn held(user: &User, id: &str) -> Vec<String> {
                 .rebuild_index_from_scratch()
                 .await
                 .expect("rebuild the index from the blobs");
-            commands::common::raw_chain(&engine, &identity).await
+            commands::common::raw_chain(&engine, &pg).await
         })
         .expect("chain")
         .into_iter()

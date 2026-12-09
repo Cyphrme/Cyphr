@@ -92,7 +92,7 @@ fn generate(cli: &Cli, algo: &str, tag: Option<&str>) -> crate::Result<()> {
 /// Add a key to an identity.
 fn add(
     cli: &Cli,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     key_tmb: Option<&str>,
     signer_tmb: &str,
     authority: &str,
@@ -101,7 +101,7 @@ fn add(
     let mut keystore = super::common::open_backend(cli)?;
     // Only the first commit of an identity makes a store.
     let store = parse_store_for_commit(cli, upgrade)?;
-    let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
+    let mut principal = load_principal_from_engine(&store, &keystore, pg)?;
     // Refused before a key is generated or anything is signed.
     if principal.pg().is_none() && !upgrade {
         return Err(crate::Error::NoGenesisCommit { upgradable: true });
@@ -142,7 +142,7 @@ fn add(
     match cli.format {
         OutputFormat::Json => {
             let output = serde_json::json!({
-                "identity": identity,
+                "identity": pg,
                 "added_key": labelled_key(&new_key)?,
                 "signed_by": labelled_tmb(&keystore, signer_tmb)?,
             });
@@ -150,7 +150,7 @@ fn add(
         },
         OutputFormat::Table => {
             outln!("Added key to identity");
-            outln!("  identity: {identity}");
+            outln!("  identity: {pg}");
             outln!("  key: {}", labelled_key(&new_key)?);
             outln!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
         },
@@ -162,14 +162,14 @@ fn add(
 /// Revoke a key from an identity.
 fn revoke(
     cli: &Cli,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     key_tmb: &str,
     signer_tmb: &str,
     authority: &str,
 ) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
     let store = parse_store(cli)?;
-    let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
+    let mut principal = load_principal_from_engine(&store, &keystore, pg)?;
 
     apply_key_revoke(&mut principal, &keystore, key_tmb, signer_tmb, authority)?;
 
@@ -179,7 +179,7 @@ fn revoke(
     match cli.format {
         OutputFormat::Json => {
             let output = serde_json::json!({
-                "identity": identity,
+                "identity": pg,
                 "revoked_key": labelled_held(&principal, key_tmb)?,
                 "signed_by": labelled_tmb(&keystore, signer_tmb)?,
             });
@@ -187,7 +187,7 @@ fn revoke(
         },
         OutputFormat::Table => {
             outln!("Revoked key from identity");
-            outln!("  identity: {identity}");
+            outln!("  identity: {pg}");
             outln!("  key: {}", labelled_held(&principal, key_tmb)?);
             outln!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
         },
@@ -199,14 +199,14 @@ fn revoke(
 /// Remove a key from an identity without marking it compromised.
 fn delete(
     cli: &Cli,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     key_tmb: &str,
     signer_tmb: &str,
     authority: &str,
 ) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
     let store = parse_store(cli)?;
-    let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
+    let mut principal = load_principal_from_engine(&store, &keystore, pg)?;
 
     apply_key_delete(&mut principal, &keystore, key_tmb, signer_tmb, authority)?;
     save_principal_to_engine(&store, &keystore, &principal)?;
@@ -214,7 +214,7 @@ fn delete(
     match cli.format {
         OutputFormat::Json => {
             let output = serde_json::json!({
-                "identity": identity,
+                "identity": pg,
                 "deleted_key": labelled_held(&principal, key_tmb)?,
                 "signed_by": labelled_tmb(&keystore, signer_tmb)?,
             });
@@ -222,7 +222,7 @@ fn delete(
         },
         OutputFormat::Table => {
             outln!("Deleted key from identity");
-            outln!("  identity: {identity}");
+            outln!("  identity: {pg}");
             outln!("  key: {}", labelled_held(&principal, key_tmb)?);
             outln!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
         },
@@ -233,7 +233,7 @@ fn delete(
 /// Swap the signing key for a new one in one commit.
 fn replace(
     cli: &Cli,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     key_tmb: Option<&str>,
     signer_tmb: &str,
     now: Option<i64>,
@@ -241,7 +241,7 @@ fn replace(
 ) -> crate::Result<()> {
     let mut keystore = super::common::open_backend(cli)?;
     let store = parse_store(cli)?;
-    let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
+    let mut principal = load_principal_from_engine(&store, &keystore, pg)?;
 
     let (new_key_tmb, new_key) = match key_tmb {
         Some(tmb) => (tmb.to_string(), load_key_from_keystore(&keystore, tmb)?),
@@ -265,7 +265,7 @@ fn replace(
     match cli.format {
         OutputFormat::Json => {
             let output = serde_json::json!({
-                "identity": identity,
+                "identity": pg,
                 "replaced_key": labelled_tmb(&keystore, signer_tmb)?,
                 "new_key": labelled_key(&new_key)?,
             });
@@ -273,7 +273,7 @@ fn replace(
         },
         OutputFormat::Table => {
             outln!("Replaced key of identity");
-            outln!("  identity: {identity}");
+            outln!("  identity: {pg}");
             outln!("  old key: {}", labelled_tmb(&keystore, signer_tmb)?);
             outln!("  new key: {}", labelled_key(&new_key)?);
         },
@@ -551,8 +551,8 @@ pub(crate) fn apply_key_revoke(
 }
 
 /// List keys - from keystore if identity is None, from identity if provided.
-fn list(cli: &Cli, identity: Option<&PrincipalGenesis>) -> crate::Result<()> {
-    match identity {
+fn list(cli: &Cli, pg: Option<&PrincipalGenesis>) -> crate::Result<()> {
+    match pg {
         None => list_keystore(cli),
         Some(pr) => list_identity(cli, pr),
     }
@@ -605,10 +605,10 @@ fn list_keystore(cli: &Cli) -> crate::Result<()> {
 }
 
 /// List keys for an identity.
-fn list_identity(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
+fn list_identity(cli: &Cli, pg: &PrincipalGenesis) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
     let store = parse_store(cli)?;
-    let principal = load_principal_from_engine(&store, &keystore, identity)?;
+    let principal = load_principal_from_engine(&store, &keystore, pg)?;
 
     let active: Vec<_> = principal.active_keys().collect();
 
@@ -625,13 +625,13 @@ fn list_identity(cli: &Cli, identity: &PrincipalGenesis) -> crate::Result<()> {
                 })
                 .collect::<crate::Result<_>>()?;
             let output = serde_json::json!({
-                "identity": identity,
+                "identity": pg,
                 "active_keys": keys,
             });
             outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            outln!("Active keys for {identity}:");
+            outln!("Active keys for {pg}:");
             for key in active {
                 let tag_str = key.tag().unwrap_or("-");
                 outln!("  {} ({}) [{}]", labelled_key(key)?, key.alg(), tag_str);

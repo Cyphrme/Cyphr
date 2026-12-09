@@ -20,7 +20,7 @@ use crate::{Cli, Error, OutputFormat};
 /// The arguments of `cyphr login`.
 pub struct Request<'a> {
     /// Principal Genesis, as the user spelled it.
-    pub identity: &'a PrincipalGenesis,
+    pub pg: &'a PrincipalGenesis,
     /// Thumbprint of the signing key.
     pub signer: &'a str,
     /// The service signed in to.
@@ -85,7 +85,7 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
     let request: LoginRequest = block_on(login::sign_request(
         &signer,
         req.audience,
-        req.identity,
+        req.pg,
         current_timestamp(),
         challenge.as_ref(),
         channel.as_deref(),
@@ -98,17 +98,17 @@ pub fn run(cli: &Cli, req: &Request<'_>) -> crate::Result<()> {
                 .parse()
                 .map_err(|e: cyphr::Error| Error::Signing(e.to_string()))?;
             let expected = login::ExpectedToken {
-                principal: req.identity,
+                principal: req.pg,
                 login_key: &login_key,
                 audience: req.audience,
                 now: current_timestamp(),
             };
             let token = block_on(peer.login(&request, pinned, pins, &expected))??;
-            json!({"identity": req.identity, "tmb": labelled_tmb(&keystore, req.signer)?, "audience": req.audience,
+            json!({"identity": req.pg, "tmb": labelled_tmb(&keystore, req.signer)?, "audience": req.audience,
                 "peer": peer_url, "token": token})
         },
         _ => {
-            json!({"identity": req.identity, "tmb": labelled_tmb(&keystore, req.signer)?, "audience": req.audience,
+            json!({"identity": req.pg, "tmb": labelled_tmb(&keystore, req.signer)?, "audience": req.audience,
             "login": request})
         },
     };

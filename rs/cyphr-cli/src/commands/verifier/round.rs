@@ -42,7 +42,7 @@ pub(super) type Store = EngineStore<
 /// Everything a round needs that does not change during it.
 pub(super) struct Round<'a> {
     cli: &'a Cli,
-    pub(super) identity: &'a PrincipalGenesis,
+    pub(super) pg: &'a PrincipalGenesis,
     store: Arc<CliStorageEngine>,
     anchor: Anchor,
     anchor_value: String,
@@ -101,7 +101,7 @@ fn anchor_rule(value: &str) -> Error {
 /// opener the first commit held or offered discloses (`hint`).
 fn choose_anchor(
     keystore: &impl KeyBackend,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     given: Option<&str>,
     first: Option<&WireBundle>,
 ) -> crate::Result<(Anchor, String, &'static str)> {
@@ -120,7 +120,7 @@ fn choose_anchor(
         // The principal genesis alone is no anchor.
         if value
             .parse::<PrincipalGenesis>()
-            .is_ok_and(|pg| pg == *identity)
+            .is_ok_and(|parsed| parsed == *pg)
         {
             return Err(anchor_rule(value));
         }
@@ -130,7 +130,7 @@ fn choose_anchor(
             "pinned",
         ));
     }
-    if let Some(key) = keystore_key(keystore, &crate::commands::common::keystore_name(identity)?) {
+    if let Some(key) = keystore_key(keystore, &crate::commands::common::keystore_name(pg)?) {
         let tmb = labelled_key(&key)?;
         return Ok((Anchor::GenesisKey(key), tmb, "trusted-genesis"));
     }
@@ -140,8 +140,8 @@ fn choose_anchor(
             Ok((Anchor::GenesisKey(key), tmb, "hint"))
         },
         None => Err(Error::AnchorRule(format!(
-            "no anchor for {identity}: name one with --anchor or the choices file, hold its \
-             genesis key in the keystore, or import a bundle that carries its genesis commit"
+            "no anchor for {pg}: name one with --anchor or the choices file, hold its genesis key \
+             in the keystore, or import a bundle that carries its genesis commit"
         ))),
     }
 }
@@ -150,20 +150,20 @@ impl<'a> Round<'a> {
     pub(super) fn open(
         cli: &'a Cli,
         store: Arc<CliStorageEngine>,
-        identity: &'a PrincipalGenesis,
+        pg: &'a PrincipalGenesis,
         anchor_given: Option<&str>,
         freshness: u64,
         embed: EmbedLimits,
         offered_first: Option<&WireBundle>,
     ) -> crate::Result<Self> {
         let keystore = crate::commands::common::open_backend(cli)?;
-        let local = block_on(raw_chain(&store, identity))??;
+        let local = block_on(raw_chain(&store, pg))??;
         let first = local.first().map(|c| c.bundle.wire()).or(offered_first);
         let (anchor, anchor_value, anchor_source) =
-            choose_anchor(&keystore, identity, anchor_given, first)?;
+            choose_anchor(&keystore, pg, anchor_given, first)?;
         Ok(Self {
             cli,
-            identity,
+            pg,
             store,
             anchor,
             anchor_value,
@@ -191,8 +191,8 @@ impl<'a> Round<'a> {
     /// The record the local store holds, replayed from the anchor.
     async fn replayed(&self) -> crate::Result<Record> {
         use cyphr_net::{ActionBundle, PatchEntry};
-        let patch = if self.store.get_tip(self.identity).await?.is_some() {
-            Some(self.store.get_patch(self.identity, None, None).await?)
+        let patch = if self.store.get_tip(self.pg).await?.is_some() {
+            Some(self.store.get_patch(self.pg, None, None).await?)
         } else {
             None
         };
@@ -221,11 +221,11 @@ impl<'a> Round<'a> {
         // tip the store holds of that principal, as it was admitted.
         let mut tips = StoreTips {
             store: &self.store,
-            identity: self.identity,
+            pg: self.pg,
             failed: None,
         };
         let replayed = Record::from_entries_with(
-            self.identity,
+            self.pg,
             self.anchor.clone(),
             system_clock,
             &entries,
@@ -242,7 +242,7 @@ impl<'a> Round<'a> {
         replayed.map_err(|e| {
             Error::InvalidArgument(format!(
                 "the local history of {} does not replay from the anchor: {e}",
-                self.identity
+                self.pg
             ))
         })
     }
@@ -273,7 +273,7 @@ impl<'a> Round<'a> {
         };
         let applied = apply_pull(
             &self.store,
-            self.identity,
+            self.pg,
             &Pulled {
                 revokes: &[],
                 located: embedded,
@@ -403,8 +403,8 @@ fn resolution_of(
 /// paired with the retained rival's bundle, and each key the principal ever
 /// held that has a revoke record.
 pub(super) async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, Vec<HeldRevoke>)> {
-    let assessed = round.store.assess(round.identity).await?;
-    let (_, evidence) = round.store.fork_evidence(round.identity).await?;
+    let assessed = round.store.assess(round.pg).await?;
+    let (_, evidence) = round.store.fork_evidence(round.pg).await?;
     let record = round.record().await?;
     let mut forks = Vec::new();
     for contest in assessed.forks.iter().filter(|c| c.commits.len() >= 2) {
@@ -493,18 +493,18 @@ struct Gathered {
 }
 
 /// The tips of embedded principals the verifier's store holds, for the
-/// replay of the principal `identity` that embeds them (SPEC 10.7). A store
+/// replay of the principal `pg` that embeds them (SPEC 10.7). A store
 /// that cannot be read gives no tip, which authorizes nothing, and the first
 /// such fault is kept in `failed` for the caller to return.
 struct StoreTips<'a> {
     store: &'a CliStorageEngine,
-    identity: &'a PrincipalGenesis,
+    pg: &'a PrincipalGenesis,
     failed: Option<EngineError>,
 }
 
 impl TipSource for StoreTips<'_> {
     async fn tip(&mut self, member: &str) -> Option<Tip> {
-        match self.store.embedded_tip(member, self.identity).await {
+        match self.store.embedded_tip(member, self.pg).await {
             Ok(tip) => tip,
             Err(fault) => {
                 self.failed.get_or_insert(fault);
@@ -560,13 +560,13 @@ pub(super) async fn pull_round(
     // verdict below reads them.
     let mut resyncs: Vec<(Vec<Box<serde_json::value::RawValue>>, Vec<CommitBundle>)> = Vec::new();
     for peer in peers {
-        let Ok(pops) = fetch_resyncs(peer.connector, round.identity).await else {
+        let Ok(pops) = fetch_resyncs(peer.connector, round.pg).await else {
             continue;
         };
         if pops.is_empty() {
             continue;
         }
-        let Ok(patch) = peer_patch(peer, round.identity, None, &store, system_clock).await else {
+        let Ok(patch) = peer_patch(peer, round.pg, None, &store, system_clock).await else {
             continue;
         };
         let chain: Vec<CommitBundle> = patch
@@ -685,14 +685,14 @@ async fn settle(
     // What the store holds now, branches kept as a peer keeps them: its
     // canonical chain is the record, and its assessment the verdict.
     let record = round.record().await?;
-    let assessed = round.store.assess(round.identity).await?;
+    let assessed = round.store.assess(round.pg).await?;
     let tip = record
         .tip()
-        .ok_or_else(|| Error::EmptyHistory(round.identity.to_string()))?;
+        .ok_or_else(|| Error::EmptyHistory(round.pg.to_string()))?;
 
     let entry = state
         .principals
-        .entry(round.identity.clone())
+        .entry(round.pg.clone())
         .or_insert_with(PrincipalState::default);
     for o in &report.peers {
         let (standing, detail) = standing_of(&o.standing);
@@ -776,7 +776,7 @@ async fn settle(
         })
         .collect();
     let out = json!({
-        "identity": round.identity,
+        "identity": round.pg,
         "tip": tip.commit_id,
         "commits": tip.commits,
         "added": added,
@@ -794,7 +794,7 @@ async fn settle(
         // When the anchor is the identity itself the check cannot fail, so
         // it vouches for nothing.
         "anchor": {"value": round.anchor_value, "source": round.anchor_source,
-            "is_identity": round.identity.to_string() == round.anchor_value},
+            "is_identity": round.pg.to_string() == round.anchor_value},
         "verdict": match assessed.consensus {
             Consensus::Active => "Active",
             Consensus::Error => "Error",
@@ -808,7 +808,7 @@ async fn settle(
     // a principal in Error, and for any viewer choice still in force (a
     // resolved fork's abandoned head included).
     let review = HumanRecovery(entry.recovery.clone()).review(
-        round.identity,
+        round.pg,
         assessed.consensus,
         &fork_views(&forks),
     );
@@ -844,12 +844,7 @@ pub(super) fn fork_views(forks: &[HeldFork]) -> Vec<ForkView> {
 struct HumanRecovery(Option<RecoveryChoice>);
 
 impl Recovery for HumanRecovery {
-    fn review(
-        &self,
-        _principal_id: &PrincipalGenesis,
-        _protocol: Consensus,
-        forks: &[ForkView],
-    ) -> Review {
+    fn review(&self, _pg: &PrincipalGenesis, _protocol: Consensus, forks: &[ForkView]) -> Review {
         match self.0.as_ref().filter(|c| {
             forks
                 .iter()

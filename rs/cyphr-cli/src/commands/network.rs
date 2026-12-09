@@ -116,22 +116,21 @@ fn divergence_report(local: &[RawCommit], theirs: &[CommitWire], parts: usize) -
 /// what it holds, which would remove the resend and with it the question.
 pub fn push(
     cli: &Cli,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     peer_url: &str,
     assert_local: bool,
 ) -> crate::Result<Exit> {
     let store = Arc::new(parse_store(cli)?);
     let verifier = EngineStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
-    let principal_id = identity;
     let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
     // Loaded ahead of the async block: loading drives its own runtime.
-    let principal = load_principal_from_engine(&store, &keystore, identity)?;
+    let principal = load_principal_from_engine(&store, &keystore, pg)?;
 
     let pushed = block_on(async {
-        let local = raw_chain(&store, principal_id).await?;
+        let local = raw_chain(&store, pg).await?;
         if local.is_empty() {
-            return Err(Error::EmptyHistory(identity.to_string()));
+            return Err(Error::EmptyHistory(pg.to_string()));
         }
         // What the peer holds decides what to send; a tip the local
         // history does not contain means the peer is ahead of, or on a
@@ -143,7 +142,7 @@ pub fn push(
         // caps, or reads Error; none of that is for this sender to judge.
         let mut forking: Option<String> = None;
         let mut in_error = false;
-        let start = match peer.tip(identity).await? {
+        let start = match peer.tip(pg).await? {
             None => 0,
             Some(tip) => match held_position(&tip, &local) {
                 Some(i) => i + 1,
@@ -154,7 +153,7 @@ pub fn push(
                     // choice to make: refused unless `--assert-local`,
                     // which sends them whatever their number.
                     let held = describe(&tip);
-                    let theirs = peer.chain(identity, &verifier).await?.commits;
+                    let theirs = peer.chain(pg, &verifier).await?.commits;
                     let same = |a: &CommitWire, b: &RawCommit| {
                         b.commit_id
                             .parse::<TaggedDigest>()
@@ -208,7 +207,7 @@ pub fn push(
             let offered_pair = parent.is_some();
             match peer
                 .push_commit_with_parent(
-                    identity,
+                    pg,
                     commit.bundle.wire(),
                     parent.take().map(CommitWire::wire),
                 )
@@ -232,7 +231,7 @@ pub fn push(
                 // with this commit among its heads, the fork was taken and the
                 // push is done; otherwise the peer did not take it.
                 Err(PeerError::Stale { .. }) if forking.is_some() => {
-                    if fork_kept(peer.tip(identity).await?.as_ref(), &local, i) {
+                    if fork_kept(peer.tip(pg).await?.as_ref(), &local, i) {
                         in_error = true;
                         continue;
                     }
@@ -260,7 +259,7 @@ pub fn push(
                 Err(PeerError::Refused { kind, .. })
                     if kind.as_deref() == Some(COZ_REUSE)
                         && peer
-                            .tip(identity)
+                            .tip(pg)
                             .await?
                             .and_then(|tip| held_position(&tip, &local))
                             .is_some_and(|held| held >= i) => {},
@@ -268,10 +267,7 @@ pub fn push(
             }
         }
         for blob in actions {
-            match peer
-                .push_commit(identity, &WireBundle::actions(vec![blob]))
-                .await
-            {
+            match peer.push_commit(pg, &WireBundle::actions(vec![blob])).await {
                 Ok(()) => sent_actions += 1,
                 // An action is refused while the peer is in Error.
                 Err(PeerError::Status { status: 423, .. }) => in_error = true,
@@ -294,7 +290,7 @@ pub fn push(
     } else {
         "accepted"
     };
-    let out = json!({"identity": identity, "peer": peer_url, "pushed": count,
+    let out = json!({"identity": pg, "peer": peer_url, "pushed": count,
         "actions": actions, "tip": tip, "status": status});
     emit(cli, &out, || {
         outln!("Push {status}: {count} commit(s), {actions} action(s) sent to {peer_url}");
@@ -363,26 +359,25 @@ fn sign_resync(
 /// over everything it holds.
 pub fn resync(
     cli: &Cli,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     peer_url: &str,
     signer: Option<&str>,
 ) -> crate::Result<()> {
     let store = Arc::new(parse_store(cli)?);
     let verifier = EngineStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
-    let principal_id = identity;
     let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
     // Loaded ahead of the async block: loading drives its own runtime.
-    let principal = load_principal_from_engine(&store, &keystore, identity)?;
+    let principal = load_principal_from_engine(&store, &keystore, pg)?;
 
     let (tmb, proof, tip) = sign_resync(cli, &keystore, &principal, signer)?;
 
     let (answer, sent) = block_on(async {
-        let local = raw_chain(&store, principal_id).await?;
+        let local = raw_chain(&store, pg).await?;
         if local.is_empty() {
-            return Err(Error::EmptyHistory(identity.to_string()));
+            return Err(Error::EmptyHistory(pg.to_string()));
         }
-        let start = match peer.tip(identity).await? {
+        let start = match peer.tip(pg).await? {
             None => 0,
             Some(TipAnswer::Error { fork_point, .. }) => {
                 usize::try_from(fork_point.height).map_or(local.len(), |h| h.min(local.len()))
@@ -390,7 +385,7 @@ pub fn resync(
             Some(tip) => match held_position(&tip, &local) {
                 Some(i) => i + 1,
                 None => {
-                    let theirs = peer.chain(identity, &verifier).await?.commits;
+                    let theirs = peer.chain(pg, &verifier).await?.commits;
                     let same = |a: &CommitWire, b: &RawCommit| {
                         b.commit_id
                             .parse::<TaggedDigest>()
@@ -410,11 +405,11 @@ pub fn resync(
             .iter()
             .map(|c| c.bundle.wire().clone())
             .collect();
-        let answer = peer.post_resync(identity, &proof.to_wire(), &line).await?;
+        let answer = peer.post_resync(pg, &proof.to_wire(), &line).await?;
         Ok::<_, Error>((answer, line.len()))
     })??;
 
-    let out = json!({"identity": identity, "peer": peer_url, "tip": tip, "signer": super::common::labelled_tmb(&keystore, &tmb)?,
+    let out = json!({"identity": pg, "peer": peer_url, "tip": tip, "signer": super::common::labelled_tmb(&keystore, &tmb)?,
         "line": sent, "stored": answer["stored"], "promoted": answer["promoted"]});
     emit(cli, &out, || {
         outln!("Resync of {tip} sent to {peer_url} ({sent} commit(s) of line)");
@@ -430,19 +425,18 @@ pub fn resync(
 /// it as a resync does ([`trust_peer_line`]). Nothing stored is removed.
 pub fn fetch(
     cli: &Cli,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     peer_url: &str,
     trust_remote: bool,
 ) -> crate::Result<()> {
     let store = Arc::new(parse_or_create_store(cli)?);
     let verifier = EngineStore::new(Arc::clone(&store));
     let keystore = super::common::open_backend(cli)?;
-    let principal_id = identity;
     let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
 
     let (history, local, diverged) = block_on(async {
-        let history = peer.chain(identity, &verifier).await?;
-        let local = raw_chain(&store, principal_id).await?;
+        let history = peer.chain(pg, &verifier).await?;
+        let local = raw_chain(&store, pg).await?;
         let diverged = first_divergence(&local, &history.commits);
         Ok::<_, Error>((history, local, diverged))
     })??;
@@ -455,9 +449,9 @@ pub fn fetch(
             }
             .into());
         }
-        let fetched = trust_peer_line(cli, &store, &keystore, identity, history, height)?;
+        let fetched = trust_peer_line(cli, &store, &keystore, pg, history, height)?;
         let retained = local.len() - height;
-        let out = json!({"identity": identity, "peer": peer_url, "fetched": fetched,
+        let out = json!({"identity": pg, "peer": peer_url, "fetched": fetched,
             "retained": retained, "promoted": true});
         return emit(cli, &out, || {
             outln!("Fetched {fetched} commit(s) from {peer_url}");
@@ -465,21 +459,21 @@ pub fn fetch(
         });
     }
 
-    let genesis = local_genesis(&keystore, identity)?;
+    let genesis = local_genesis(&keystore, pg)?;
     let PeerHistory {
         commits: theirs,
         actions,
     } = history;
     let fetched = block_on(submit_history(
         &store,
-        principal_id,
+        pg,
         genesis,
         &theirs,
         &actions,
         local.len(),
     ))??;
 
-    let out = json!({"identity": identity, "peer": peer_url, "fetched": fetched});
+    let out = json!({"identity": pg, "peer": peer_url, "fetched": fetched});
     emit(cli, &out, || {
         outln!("Fetched {fetched} commit(s) from {peer_url}");
     })
@@ -502,7 +496,7 @@ fn trust_peer_line(
     cli: &Cli,
     store: &super::common::CliStorageEngine,
     keystore: &impl KeyBackend,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     history: PeerHistory,
     common: usize,
 ) -> crate::Result<usize> {
@@ -512,9 +506,9 @@ fn trust_peer_line(
     } = history;
     // A multi-key principal's identity is its PG, not a keystore key, so
     // its genesis comes from the stored history.
-    let genesis = match local_genesis(keystore, identity)? {
+    let genesis = match local_genesis(keystore, pg)? {
         Some(g) => g,
-        None => block_on(store.resolve_genesis(identity, &[]))??,
+        None => block_on(store.resolve_genesis(pg, &[]))??,
     };
     let remote = block_on(replay_line(&genesis, &theirs))??;
     let (_, proof, _) = sign_resync(cli, keystore, &remote, None)?;
@@ -524,7 +518,7 @@ fn trust_peer_line(
     let receipt = block_on(async {
         let receipt = store
             .submit_resync(
-                identity,
+                pg,
                 &parsed,
                 &theirs[common..]
                     .iter()
@@ -532,13 +526,13 @@ fn trust_peer_line(
                     .collect::<Vec<_>>(),
             )
             .await?;
-        submit_history(store, identity, Some(genesis), &[], &actions, 0).await?;
+        submit_history(store, pg, Some(genesis), &[], &actions, 0).await?;
         Ok::<_, Error>(receipt)
     })??;
     if !receipt.promoted {
         return Err(Error::InvalidArgument(format!(
-            "the peer's line was kept but did not become the chain of {identity} (stored: {}); \
-             the principal is still in Error",
+            "the peer's line was kept but did not become the chain of {pg} (stored: {}); the \
+             principal is still in Error",
             receipt.stored
         )));
     }

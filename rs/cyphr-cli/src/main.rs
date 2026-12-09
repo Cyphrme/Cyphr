@@ -52,7 +52,7 @@ fn run_on_runtime(cli: Cli) -> cyphr_cli::Result<Exit> {
 /// The inputs of a verifier round, from the flags `verify`, `watch` and
 /// `audit` share.
 fn inputs<'a>(
-    identity: &'a cyphr::PrincipalGenesis,
+    pg: &'a cyphr::PrincipalGenesis,
     peers: &'a [String],
     anchor: &'a Option<String>,
     choices: &'a Option<std::path::PathBuf>,
@@ -60,7 +60,7 @@ fn inputs<'a>(
     embed: &cyphr_cli::EmbedFlags,
 ) -> Inputs<'a> {
     Inputs {
-        identity,
+        pg,
         peers,
         anchor: anchor.as_deref(),
         choices: choices.as_deref(),
@@ -108,7 +108,7 @@ fn run(cli: Cli) -> cyphr_cli::Result<Exit> {
         } => clean(commands::login::run(
             &cli,
             &commands::login::Request {
-                identity,
+                pg: identity,
                 signer,
                 audience,
                 peer: peer.as_deref(),

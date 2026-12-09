@@ -306,7 +306,7 @@ pub fn open_store(path: &std::path::Path, total_check: bool) -> crate::Result<Cl
 /// `keystore` by its still-immutable thumbprint) -- byte-identical to what
 /// `init` computed and showed the user, regardless of how many mutations
 /// this principal has since accumulated.
-pub fn get_principal_id_from_principal<S: cyphr::eml::Storage>(
+pub fn get_pg_from_principal<S: cyphr::eml::Storage>(
     principal: &cyphr::Principal<S>,
     keystore: &impl KeyBackend,
 ) -> crate::Result<PrincipalGenesis> {
@@ -315,15 +315,15 @@ pub fn get_principal_id_from_principal<S: cyphr::eml::Storage>(
     }
 
     let genesis_key = load_key_from_keystore(keystore, principal.genesis_key())?;
-    Ok(cyphr::PrincipalState::genesis(genesis_key)?.pr_id()?)
+    Ok(cyphr::PrincipalState::genesis(genesis_key)?.implicit_pg()?)
 }
 
 /// The name a keystore holds a Level 1 identity's genesis key under: the
 /// thumbprint, which is the digest of the id itself (SPEC 3.1).
-pub fn keystore_name(identity: &PrincipalGenesis) -> crate::Result<String> {
+pub fn keystore_name(pg: &PrincipalGenesis) -> crate::Result<String> {
     use cyphr::StateDigest;
     Ok(Base64UrlUnpadded::encode_string(
-        identity.as_multihash().first_variant()?,
+        pg.as_multihash().first_variant()?,
     ))
 }
 
@@ -333,13 +333,13 @@ pub fn keystore_name(identity: &PrincipalGenesis) -> crate::Result<String> {
 pub fn load_principal_from_engine(
     engine: &CliStorageEngine,
     keystore: &impl KeyBackend,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> crate::Result<CliPrincipal> {
     block_on(async {
-        if let Some(at_tip) = engine.at_tip(identity).await? {
+        if let Some(at_tip) = engine.at_tip(pg).await? {
             return Ok(at_tip.detach().await?);
         }
-        keystore_principal(keystore, identity).await
+        keystore_principal(keystore, pg).await
     })?
 }
 
@@ -350,18 +350,18 @@ pub fn load_principal_from_engine(
 /// from. Reads only the keystore; no store is opened.
 pub fn load_principal_from_keystore(
     keystore: &impl KeyBackend,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> crate::Result<CliPrincipal> {
-    block_on(keystore_principal(keystore, identity))?
+    block_on(keystore_principal(keystore, pg))?
 }
 
 async fn keystore_principal(
     keystore: &impl KeyBackend,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> crate::Result<CliPrincipal> {
-    let tmb = keystore_name(identity)?;
+    let tmb = keystore_name(pg)?;
     if keystore.public(&tmb).is_err() {
-        return Err(crate::Error::UnresolvableGenesis(identity.to_string()));
+        return Err(crate::Error::UnresolvableGenesis(pg.to_string()));
     }
     let genesis_key = load_key_from_keystore(keystore, &tmb)?;
     Ok(cyphr::Principal::implicit(genesis_key).await?)
@@ -399,9 +399,9 @@ pub fn save_principal_to_engine<S: cyphr::eml::Storage>(
     principal: &cyphr::Principal<S>,
 ) -> crate::Result<()> {
     block_on(async {
-        let principal_id = get_principal_id_from_principal(principal, keystore)?;
+        let pg = get_pg_from_principal(principal, keystore)?;
 
-        let tip = engine.get_tip(&principal_id).await?;
+        let tip = engine.get_tip(&pg).await?;
 
         let stored_count = tip.map(|t| t.commit_count as usize).unwrap_or(0);
 
@@ -424,7 +424,7 @@ pub fn save_principal_to_engine<S: cyphr::eml::Storage>(
             // commit and refuses a different one, so only a principal it
             // does not hold yet is offered the genesis this caller knows
             // locally (its genesis key).
-            let genesis = if engine.get_tip(&principal_id).await?.is_some() {
+            let genesis = if engine.get_tip(&pg).await?.is_some() {
                 None
             } else {
                 Some(match resolve_local_genesis(principal, keystore) {
@@ -435,7 +435,7 @@ pub fn save_principal_to_engine<S: cyphr::eml::Storage>(
                 })
             };
 
-            match submit_wire(engine, &principal_id, genesis, &bundle).await {
+            match submit_wire(engine, &pg, genesis, &bundle).await {
                 Ok(_) => {},
                 Err(e) => return Err(e.into()),
             }
@@ -448,10 +448,10 @@ pub fn save_principal_to_engine<S: cyphr::eml::Storage>(
 /// Retrieve all commits for an identity from the storage engine.
 pub fn get_commits_from_engine(
     engine: &CliStorageEngine,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> crate::Result<Vec<CommitEntry>> {
     block_on(async {
-        let patch = engine.get_patch(identity, None, None).await?;
+        let patch = engine.get_patch(pg, None, None).await?;
         patch
             .entries
             .iter()
@@ -481,13 +481,13 @@ pub struct RawCommit {
 /// when the store holds nothing for `principal_id`.
 pub async fn raw_chain(
     engine: &CliStorageEngine,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> crate::Result<Vec<RawCommit>> {
-    if engine.get_tip(principal_id).await?.is_none() {
+    if engine.get_tip(pg).await?.is_none() {
         return Ok(Vec::new());
     }
     Ok(engine
-        .get_patch(principal_id, None, None)
+        .get_patch(pg, None, None)
         .await?
         .entries
         .into_iter()
@@ -503,9 +503,9 @@ pub async fn raw_chain(
 /// genesis must come from stored blobs or the peer's.
 pub fn local_genesis(
     keystore: &impl KeyBackend,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
 ) -> crate::Result<Option<Genesis>> {
-    let tmb = keystore_name(identity)?;
+    let tmb = keystore_name(pg)?;
     if keystore.public(&tmb).is_ok() {
         return Ok(Some(Genesis::Implicit(load_key_from_keystore(
             keystore, &tmb,
@@ -552,12 +552,12 @@ pub fn labelled_czd(alg: cyphr::HashAlg, czd: &coz::Czd) -> crate::Result<String
 /// ignored (SPEC 6.2); a stranger key's is not.
 async fn signed_by_held_key(
     engine: &CliStorageEngine,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     blob: &[u8],
 ) -> crate::Result<bool> {
     let coz = cyphr::replay::StoredCoz::from_wire(blob)
         .map_err(|e| cyphr_storage::engine::EngineError::MalformedBlob(e.to_string()))?;
-    let Some(principal) = engine.at_tip(principal_id).await? else {
+    let Some(principal) = engine.at_tip(pg).await? else {
         return Ok(false);
     };
     Ok(principal.held_key(&coz.header().tmb))
@@ -572,14 +572,14 @@ async fn signed_by_held_key(
 /// The engine's answer to a bundle that does not decode, or to the write.
 pub async fn submit_wire(
     engine: &CliStorageEngine,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     genesis: Option<Genesis>,
     bundle: &WireBundle,
 ) -> Result<cyphr_storage::engine::Ingested, cyphr_storage::engine::EngineError> {
     use cyphr::replay::Bundle;
     match bundle.decode()? {
-        Bundle::Commit(commit) => engine.submit_commit(principal_id, genesis, &commit).await,
-        Bundle::Actions(actions) => engine.submit_actions(principal_id, genesis, &actions).await,
+        Bundle::Commit(commit) => engine.submit_commit(pg, genesis, &commit).await,
+        Bundle::Actions(actions) => engine.submit_actions(pg, genesis, &actions).await,
     }
 }
 
@@ -590,7 +590,7 @@ pub async fn submit_wire(
 /// this history is ignored (SPEC 6.2). Returns the commits applied.
 pub async fn submit_history(
     engine: &CliStorageEngine,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     genesis: Option<Genesis>,
     commits: &[CommitWire],
     actions: &[Vec<Vec<u8>>],
@@ -599,17 +599,16 @@ pub async fn submit_history(
     let mut applied = 0;
     for bundle in commits.iter().skip(from) {
         engine
-            .submit_commit(principal_id, genesis.clone(), bundle.decoded())
+            .submit_commit(pg, genesis.clone(), bundle.decoded())
             .await?;
         applied += 1;
     }
     for blob in actions.iter().flatten() {
         let one = WireBundle::actions(vec![blob.clone()]);
-        match submit_wire(engine, principal_id, genesis.clone(), &one).await {
+        match submit_wire(engine, pg, genesis.clone(), &one).await {
             Ok(_) => {},
             Err(cyphr_storage::engine::EngineError::Protocol(e))
-                if e.is_inactive_signer()
-                    && signed_by_held_key(engine, principal_id, blob).await? => {},
+                if e.is_inactive_signer() && signed_by_held_key(engine, pg, blob).await? => {},
             Err(e) => return Err(e.into()),
         }
     }

@@ -27,7 +27,7 @@ struct Held {
 }
 
 fn held(user: &User, id: &str) -> Held {
-    let identity: PrincipalGenesis = id.parse().expect("identity");
+    let pg: PrincipalGenesis = id.parse().expect("identity");
     let engine =
         commands::common::open_store(&user.dir.path().join("data"), false).expect("open the store");
     tokio::runtime::Builder::new_multi_thread()
@@ -35,7 +35,7 @@ fn held(user: &User, id: &str) -> Held {
         .build()
         .expect("runtime")
         .block_on(async {
-            let mut commits: BTreeSet<String> = commands::common::raw_chain(&engine, &identity)
+            let mut commits: BTreeSet<String> = commands::common::raw_chain(&engine, &pg)
                 .await
                 .expect("canonical chain")
                 .into_iter()
@@ -43,14 +43,14 @@ fn held(user: &User, id: &str) -> Held {
                 .collect();
             commits.extend(
                 engine
-                    .list_branches(&identity)
+                    .list_branches(&pg)
                     .await
                     .expect("retained branches")
                     .into_iter()
                     .map(|b| b.tip.to_string()),
             );
             let actions = engine
-                .get_patch(&identity, None, None)
+                .get_patch(&pg, None, None)
                 .await
                 .expect("patch")
                 .actions

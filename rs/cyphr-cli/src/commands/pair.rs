@@ -39,7 +39,7 @@ fn pairing_typ(authority: &str) -> String {
 /// request for `identity` with it.
 pub fn request(
     cli: &Cli,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     algo: &str,
     tag: Option<&str>,
     file: Option<&std::path::Path>,
@@ -50,7 +50,7 @@ pub fn request(
     let public = keystore.public(&tmb)?;
 
     let mut fields = serde_json::Map::new();
-    fields.insert("pg".into(), Value::String(identity.to_string()));
+    fields.insert("pg".into(), Value::String(pg.to_string()));
     let request = super::data::sign(
         &signer,
         &pairing_typ(&cli.authority),
@@ -77,13 +77,13 @@ pub fn request(
                 serde_json::to_string_pretty(&serde_json::json!({
                     "tmb": labelled_tmb(&keystore, &tmb)?,
                     "alg": public.alg,
-                    "identity": identity,
+                    "identity": pg,
                 }))?
             ),
             OutputFormat::Table => {
                 outln!("Pairing request signed by the new key");
                 outln!("  key: {}", labelled_tmb(&keystore, &tmb)?);
-                outln!("  for: {identity}");
+                outln!("  for: {pg}");
             },
         }
     }
@@ -102,7 +102,7 @@ struct Verified {
 fn verify_request(
     request: &Value,
     authority: &str,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     now: i64,
     window: u64,
 ) -> crate::Result<Verified> {
@@ -143,9 +143,9 @@ fn verify_request(
             pairing_typ(authority)
         )));
     }
-    if text("pg")? != identity.to_string() {
+    if text("pg")? != pg.to_string() {
         return Err(refuse(format!(
-            "it is for principal `{}`, not `{identity}`",
+            "it is for principal `{}`, not `{pg}`",
             text("pg")?
         )));
     }
@@ -191,23 +191,17 @@ fn decode(v: &Value, name: &'static str) -> crate::Result<Vec<u8>> {
 /// `identity` as a `key/create` signed by `signer_tmb`.
 pub fn accept(
     cli: &Cli,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     signer_tmb: &str,
     file: &std::path::Path,
     window: u64,
 ) -> crate::Result<()> {
     let request: Value = serde_json::from_slice(&std::fs::read(file)?)?;
-    let v = verify_request(
-        &request,
-        &cli.authority,
-        identity,
-        current_timestamp(),
-        window,
-    )?;
+    let v = verify_request(&request, &cli.authority, pg, current_timestamp(), window)?;
 
     let keystore = super::common::open_backend(cli)?;
     let store = parse_or_create_store(cli)?;
-    let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
+    let mut principal = load_principal_from_engine(&store, &keystore, pg)?;
     let key = cyphr::Key::from_pub_key(v.alg, v.pub_key)?.with_first_seen(current_timestamp());
     apply_key_create(
         &mut principal,
@@ -223,14 +217,14 @@ pub fn accept(
         OutputFormat::Json => outln!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "identity": identity,
+                "identity": pg,
                 "added_key": labelled_key(&key)?,
                 "signed_by": labelled_tmb(&keystore, signer_tmb)?,
             }))?
         ),
         OutputFormat::Table => {
             outln!("Accepted pairing request");
-            outln!("  identity: {identity}");
+            outln!("  identity: {pg}");
             outln!("  key: {}", labelled_key(&key)?);
             outln!("  signed by: {}", labelled_tmb(&keystore, signer_tmb)?);
         },

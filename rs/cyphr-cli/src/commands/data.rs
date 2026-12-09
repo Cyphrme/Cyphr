@@ -13,8 +13,8 @@ use cyphr_net::TipAnswer;
 use serde_json::{Map, Value, json};
 
 use super::common::{
-    CliPrincipal, block_on, current_timestamp, get_principal_id_from_principal,
-    load_principal_from_engine, local_genesis, parse_store_for_commit, save_principal_to_engine,
+    CliPrincipal, block_on, current_timestamp, get_pg_from_principal, load_principal_from_engine,
+    local_genesis, parse_store_for_commit, save_principal_to_engine,
 };
 use crate::keystore::KeyBackend;
 use crate::net::Peer;
@@ -81,7 +81,7 @@ fn emit(cli: &Cli, value: &Value, table: impl FnOnce()) -> crate::Result<()> {
 /// the local DT and keep it in the store as an action-only bundle.
 fn action(
     cli: &Cli,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     signer_tmb: &str,
     msg: &str,
     now: Option<i64>,
@@ -94,7 +94,7 @@ fn action(
     let mut recorded = None;
     if !sign_only {
         let store = parse_store_for_commit(cli, upgrade)?;
-        let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
+        let mut principal = load_principal_from_engine(&store, &keystore, pg)?;
         if principal.pg().is_none() {
             if !upgrade {
                 return Err(Error::NoGenesisCommit { upgradable: true });
@@ -121,18 +121,18 @@ fn action(
             signed.czd().clone(),
         ))??;
 
-        let principal_id = get_principal_id_from_principal(&principal, &keystore)?;
-        let genesis = local_genesis(&keystore, identity)?;
+        let derived_pg = get_pg_from_principal(&principal, &keystore)?;
+        let genesis = local_genesis(&keystore, pg)?;
         let bundle = cyphr::replay::WireBundle::actions(vec![signed.to_wire()]);
         block_on(super::common::submit_wire(
             &store,
-            &principal_id,
+            &derived_pg,
             genesis,
             &bundle,
         ))??;
     }
 
-    let out = json!({"identity": identity, "czd": czd, "recorded": !sign_only,
+    let out = json!({"identity": pg, "czd": czd, "recorded": !sign_only,
         "coz": wire_value(&signed)?});
     emit(cli, &out, || {
         outln!("Signed data action {czd}");
@@ -169,15 +169,10 @@ pub(crate) fn apply_ds_create(
 
 /// `cyphr data commit`: sign a `ds/create` whose `id` is MR over the DT
 /// this client holds, finalized as one commit; that `id` becomes DR.
-fn commit(
-    cli: &Cli,
-    identity: &PrincipalGenesis,
-    signer_tmb: &str,
-    upgrade: bool,
-) -> crate::Result<()> {
+fn commit(cli: &Cli, pg: &PrincipalGenesis, signer_tmb: &str, upgrade: bool) -> crate::Result<()> {
     let keystore = super::common::open_backend(cli)?;
     let store = parse_store_for_commit(cli, upgrade)?;
-    let mut principal = load_principal_from_engine(&store, &keystore, identity)?;
+    let mut principal = load_principal_from_engine(&store, &keystore, pg)?;
     if principal.pg().is_none() && upgrade {
         super::init::commit_genesis(&mut principal, &keystore, &[], &cli.authority)?;
     }
@@ -188,8 +183,8 @@ fn commit(
         .into_iter()
         .rfind(|l| !l.commit_id.is_empty())
         .map(|l| l.commit_id)
-        .ok_or_else(|| Error::EmptyHistory(identity.to_string()))?;
-    let out = json!({"identity": identity, "dr": dr, "commit_id": commit_id});
+        .ok_or_else(|| Error::EmptyHistory(pg.to_string()))?;
+    let out = json!({"identity": pg, "dr": dr, "commit_id": commit_id});
     emit(cli, &out, || {
         outln!("Included DR {dr} by ds/create");
         outln!("  commit: {commit_id}");
@@ -200,7 +195,7 @@ fn commit(
 /// --sign-only` prints it) to a peer as an action-only bundle.
 fn submit(
     cli: &Cli,
-    identity: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     peer_url: &str,
     file: &std::path::Path,
 ) -> crate::Result<()> {
@@ -210,15 +205,15 @@ fn submit(
     let blob = serde_json::to_vec(coz)?;
     let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
     let tip = block_on(async {
-        peer.push_commit(identity, &cyphr::replay::WireBundle::actions(vec![blob]))
+        peer.push_commit(pg, &cyphr::replay::WireBundle::actions(vec![blob]))
             .await?;
-        peer.tip(identity).await
+        peer.tip(pg).await
     })??;
     // Only an Active peer has one tip to report.
     let tip = match tip {
         Some(TipAnswer::Active { commit_id }) => Some(commit_id.to_string()),
         Some(TipAnswer::Error { .. }) | None => None,
     };
-    let out = json!({"identity": identity, "peer": peer_url, "status": "accepted", "tip": tip});
+    let out = json!({"identity": pg, "peer": peer_url, "status": "accepted", "tip": tip});
     emit(cli, &out, || outln!("Action accepted by {peer_url}"))
 }
