@@ -60,6 +60,7 @@ mod startup_warnings;
 mod storage_ceiling;
 mod tip_attest;
 mod tip_by_pr;
+mod token_claims;
 mod token_exact_bytes;
 mod upstream_cleartext;
 mod version_check;
