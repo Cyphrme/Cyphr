@@ -731,12 +731,9 @@ pub async fn evidence(
     let items = forks
         .into_iter()
         .map(|f| {
-            let pre = f
-                .pre
-                .as_deref()
-                .map(str::parse)
-                .transpose()
-                .map_err(|e| AppError::internal(format!("a stored fork's pre is no digest: {e}")))?;
+            let pre = f.pre.as_deref().map(str::parse).transpose().map_err(|e| {
+                AppError::internal(format!("a stored fork's pre is no digest: {e}"))
+            })?;
             EvidenceItem::fork(principal.clone(), f.sequence, pre, f.canonical, f.rival)
                 .map(|mut item| {
                     item.seen = Some([f.canonical_seen, f.rival_seen]);
@@ -1076,7 +1073,14 @@ pub async fn patch(
     let entries = response
         .entries
         .into_iter()
-        .map(|e| served(&e.commit.commit_id, e.commit.sequence, &e.commit.pr, e.bundle))
+        .map(|e| {
+            served(
+                &e.commit.commit_id,
+                e.commit.sequence,
+                &e.commit.pr,
+                e.bundle,
+            )
+        })
         .collect::<Result<_, _>>()?;
     let in_error = response.fork.is_some();
     let fork = match response.fork {

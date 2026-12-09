@@ -202,7 +202,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let at_seq = self.chain(principal_id, Some(at), Some(at)).await?;
             if let Some(first) = at_seq.first() {
                 return first.pr.parse().map(Some).map_err(|e| {
-                    EngineError::MalformedBlob(format!("the PR of commit {at} is held as {}: {e}", first.pr))
+                    EngineError::MalformedBlob(format!(
+                        "the PR of commit {at} is held as {}: {e}",
+                        first.pr
+                    ))
                 });
             }
         }

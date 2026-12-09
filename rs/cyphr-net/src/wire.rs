@@ -8,10 +8,10 @@
 //! decodes the entries itself ([`ForkPatch`] is generic over what an entry
 //! is read as).
 
+use cyphr::PrincipalGenesis;
 use cyphr::fork::ForkPoint;
 use cyphr::replay::CommitWire;
 use cyphr::state::TaggedDigest;
-use cyphr::PrincipalGenesis;
 use serde::{Deserialize, Serialize};
 
 /// One commit of a served chain: its identity and its bundle in the push

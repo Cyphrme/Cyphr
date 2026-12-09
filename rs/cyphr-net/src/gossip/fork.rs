@@ -297,7 +297,13 @@ pub(super) async fn locate_fork<C: Connector>(
     let ours = context.get(height).and_then(|e| e.bundle.clone().ok())?;
     let proved = |rival: &CommitWire| {
         let pre = pre.as_deref().map(str::parse).transpose().ok()?;
-        EvidenceItem::fork(record.id.clone(), height as u64, pre, ours.clone(), rival.clone())
+        EvidenceItem::fork(
+            record.id.clone(),
+            height as u64,
+            pre,
+            ours.clone(),
+            rival.clone(),
+        )
     };
     // The prefix is replayed once, by the first attempt; a second reuses it.
     let mut state = None;

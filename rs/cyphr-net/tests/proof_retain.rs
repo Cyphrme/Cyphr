@@ -11,9 +11,8 @@ mod fork_mirror;
 mod gossip;
 
 use common::*;
-use cyphr_net::Refusal;
+use cyphr_net::{Refusal, VerifierStore as _};
 use fork_mirror::*;
-use cyphr_net::VerifierStore as _;
 use gossip::MemPins;
 use serde_json::Value;
 
@@ -154,7 +153,10 @@ async fn both_signers_proofs_on_one_root_survive_a_restart() {
             serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v["kind"] == "principal-fork")
         })
         .collect();
-    assert!(!items.is_empty(), "premise: the party kept the fork it proved");
+    assert!(
+        !items.is_empty(),
+        "premise: the party kept the fork it proved"
+    );
     for bytes in items {
         let item: cyphr_net::evidence::EvidenceItem =
             serde_json::from_slice(&bytes).expect("a kept item is an evidence item");

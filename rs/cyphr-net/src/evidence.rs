@@ -29,8 +29,8 @@ use std::num::NonZeroU64;
 
 use cyphr::eml::MemoryStorage;
 use cyphr::replay::{BundleId, CommitWire, WireBundle};
-use cyphr::{Principal, PrincipalGenesis, StateDigest as _};
 use cyphr::state::TaggedDigest;
+use cyphr::{Principal, PrincipalGenesis, StateDigest as _};
 use serde::Deserialize as _;
 use serde_json::Value;
 
@@ -598,8 +598,7 @@ pub async fn verify_fork_items(
             },
         };
         let verified = async {
-            let proof =
-                verify_item_reusing(&item, pg, base, entries, &mut prefix_state).await?;
+            let proof = verify_item_reusing(&item, pg, base, entries, &mut prefix_state).await?;
             // The rival is the commit `rival_id` names; its bundle is the
             // item side at that position, so bundle, id and PR agree.
             let at = rival_id(&proof, chain_ids)

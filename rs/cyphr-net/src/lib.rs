@@ -50,13 +50,13 @@ pub use connector::{
 #[cfg(feature = "http")]
 pub use http::{HttpConnector, HttpOptions, MAX_RESPONSE_BYTES};
 pub use patch::{
-    ActionBundle, EntryDefect, PatchEntry, PatchFailure, PatchRequest,
-    PeerKey, Statement, VerifiedPatch, fetch_patch, fetch_patch_keyed, fetch_tip_body,
-    statement_signer, verify_authenticated_envelope, verify_held_envelope, verify_patch_body,
+    ActionBundle, EntryDefect, PatchEntry, PatchFailure, PatchRequest, PeerKey, Statement,
+    VerifiedPatch, fetch_patch, fetch_patch_keyed, fetch_tip_body, statement_signer,
+    verify_authenticated_envelope, verify_held_envelope, verify_patch_body,
 };
 pub use peer::{HeldTip, PeerChain, PeerFailure, PeerLimits};
 pub use report::{
-    COMMIT_RECEIPT_TYP, HELD_REPORT_TYP, HeldReport, HeldReportParseError,
-    SERVER_REPORT_TYP, ServerReport, ServerReportParseError, TIP_REPORT_TYP,
-    TipAnswer, TipReport, TipReportParseError, TipReportRoots,
+    COMMIT_RECEIPT_TYP, HELD_REPORT_TYP, HeldReport, HeldReportParseError, SERVER_REPORT_TYP,
+    ServerReport, ServerReportParseError, TIP_REPORT_TYP, TipAnswer, TipReport,
+    TipReportParseError, TipReportRoots,
 };

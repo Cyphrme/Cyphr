@@ -101,7 +101,8 @@ async fn verdict(
     let a = state.engine.assess(id).await.expect("assess");
     (
         a.consensus == cyphr_storage::engine::Consensus::Error,
-        a.fork_point.map(|f| (f.height, f.pre.map(|p| p.to_string()))),
+        a.fork_point
+            .map(|f| (f.height, f.pre.map(|p| p.to_string()))),
     )
 }
 
