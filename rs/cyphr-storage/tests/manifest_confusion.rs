@@ -34,7 +34,7 @@ use cyphr_storage::blob::{Blake3Hash, MemoryBlobStore};
 use cyphr_storage::engine::{EngineError, QuarantineReason, StorageEngine, genesis_principal_id};
 use cyphr_storage::index::{
     CommitRef, DeriveToken, EntityRef, IndexableCommit, IndexableCoz, Indexer, IndexerError,
-    IndexerWrite, MemoryIndexer, PrincipalSummary, TipState,
+    IndexerWrite, MemoryIndexer, NonEmpty, PrincipalSummary, TipState,
 };
 use proptest::prelude::*;
 use test_fixtures::PushWire as _;
@@ -157,10 +157,10 @@ fn forged(principal_id: &cyphr::PrincipalGenesis, sequence: u64, tag: u8) -> Ind
         pg: Vec::new(),
         manifest: None,
         principal_id: principal_id.clone(),
-        commit_ids: vec![fake_tagged(tag)],
+        commit_ids: NonEmpty::one(fake_tagged(tag)),
         sequence,
         pre: None,
-        prs: vec![fake_tagged(tag ^ 1)],
+        prs: NonEmpty::one(fake_tagged(tag ^ 1)),
         srs: vec![fake_tagged(tag ^ 2)],
         ars: vec![fake_tagged(tag ^ 3)],
         crs: vec![fake_tagged(tag ^ 4)],
@@ -237,7 +237,9 @@ async fn submit_honest(
     (g, id)
 }
 
-async fn principals(engine: &Engine) -> Vec<(cyphr::PrincipalGenesis, String, u64)> {
+async fn principals(
+    engine: &Engine,
+) -> Vec<(cyphr::PrincipalGenesis, cyphr::state::TaggedDigest, u64)> {
     let mut p: Vec<_> = cyphr_storage::index::conformance::all_principals(engine.indexer())
         .await
         .unwrap()
@@ -512,7 +514,7 @@ async fn submit_reporting(e: &Engine, blobs: &[Vec<u8>]) -> Result<Vec<Blake3Has
     let (g, id) = genesis_of(&fx);
     e.push_wire(&id, Some(g), &wire(blobs))
         .await
-        .map(|r| r.blob_hashes)
+        .map(|r| r.blob_hashes().to_vec())
 }
 
 /// Claim: the store holds the canonical coz the signature
@@ -992,8 +994,8 @@ async fn action_only_no_error_after_store() {
         "control: the bundle's blobs were stored"
     );
     let result = result.expect("a stored action-only bundle must be reported as stored");
-    assert_eq!(result.blob_hashes.len(), blobs.len());
-    assert!(result.manifest_hash.is_none());
+    assert_eq!(result.blob_hashes().len(), blobs.len());
+    assert!(result.manifest_hash().is_none());
 }
 
 /// c-i1. Claim: a manifest-shaped blob in the wire store (a forged coz,
@@ -1369,7 +1371,7 @@ mod replay {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
     use cyphr_storage::Genesis;
     use cyphr_storage::blob::{Blake3Hash, BlobStore, BlobStoreError, MemoryBlobStore};
-    use cyphr_storage::engine::{EngineError, IngestResult, StorageEngine, genesis_principal_id};
+    use cyphr_storage::engine::{EngineError, Ingested, StorageEngine, genesis_principal_id};
     use cyphr_storage::index::{Indexer, IndexerWrite, MemoryIndexer};
     use test_fixtures::PushWire as _;
     use test_fixtures::kit::{Kp, b64};
@@ -1408,7 +1410,7 @@ mod replay {
         e: &StorageEngine<B, I>,
         id: &cyphr::PrincipalGenesis,
         blobs: &[Vec<u8>],
-    ) -> Result<IngestResult, EngineError> {
+    ) -> Result<Ingested, EngineError> {
         let mixed = super::wire(blobs);
         if mixed.actions.is_empty() || mixed.txs.is_empty() {
             return e.push_wire(id, None, &mixed).await;
@@ -1486,7 +1488,7 @@ mod replay {
         /// The replayed coz's czd.
         pub czd: cyphr::state::TaggedDigest,
         /// The victim's own push, made after the attacker replayed first.
-        pub victim_push: Result<IngestResult, EngineError>,
+        pub victim_push: Result<Ingested, EngineError>,
     }
 
     fn tagged(czd: &coz::Czd) -> cyphr::state::TaggedDigest {
@@ -1854,9 +1856,7 @@ mod replay {
                 .into_iter()
                 .flatten()
                 {
-                    if let Ok(t) = d.parse::<cyphr::state::TaggedDigest>() {
-                        probes.push(t);
-                    }
+                    probes.push(d.clone());
                 }
             }
         }
@@ -2093,10 +2093,11 @@ async fn replayed_key_create_sidecar_cannot_split_the_czd() {
     let attacker = push(&e, &aid, &[evil, cc_blob(c)]).await.unwrap();
 
     assert_eq!(
-        victim.blob_hashes[0], attacker.blob_hashes[0],
+        victim.blob_hashes()[0],
+        attacker.blob_hashes()[0],
         "one czd, two blobs"
     );
-    let stored = cyphr_storage::blob::BlobStore::get(e.blob_store(), &victim.blob_hashes[0])
+    let stored = cyphr_storage::blob::BlobStore::get(e.blob_store(), &victim.blob_hashes()[0])
         .await
         .unwrap()
         .unwrap();

@@ -79,14 +79,14 @@ fn action_line(
         actions: vec![action.raw().wire().to_owned()],
         auth_root: before.and_then(|c| c.auth_root.clone()),
         sr: before.and_then(|c| c.sr.clone()),
-        pr: before.map(|c| c.pr.clone()).unwrap_or_default(),
+        pr: before.and_then(|c| c.pr.clone()),
         ..CommitEntry::default()
     })
 }
 
 /// A line holding only `principal`'s current roots.
 fn roots_line<S: eml::Storage>(principal: &Principal<S>) -> Result<CommitEntry, ExportError> {
-    let tagged = |m: &cyphr::multihash::MultihashDigest| m.tagged_first().map(|t| t.to_string());
+    let tagged = |m: &cyphr::multihash::MultihashDigest| m.tagged_first();
     Ok(CommitEntry {
         auth_root: principal
             .auth_root()
@@ -96,7 +96,7 @@ fn roots_line<S: eml::Storage>(principal: &Principal<S>) -> Result<CommitEntry, 
             .sr()
             .map(|s| tagged(s.as_multihash()))
             .transpose()?,
-        pr: tagged(principal.pr().as_multihash())?,
+        pr: Some(tagged(principal.pr().as_multihash())?),
         ..CommitEntry::default()
     })
 }
@@ -118,17 +118,17 @@ fn commit_line(commit: &cyphr::Commit) -> Result<CommitEntry, ExportError> {
 
     // Roots absent after a dying commit (SPEC 3.7) export as `None`,
     // which serializes as JSON `null`.
-    let tagged = |m: &cyphr::multihash::MultihashDigest| m.tagged_first().map(|t| t.to_string());
+    let tagged = |m: &cyphr::multihash::MultihashDigest| m.tagged_first();
     Ok(CommitEntry {
         actions: Vec::new(),
         txs,
         keys,
-        commit_id: tagged(&commit.tr().0)?,
+        commit_id: tagged(&commit.tr().0)?.to_string(),
         auth_root: commit
             .auth_root()
             .map(|a| tagged(a.as_multihash()))
             .transpose()?,
         sr: commit.sr().map(|s| tagged(s.as_multihash())).transpose()?,
-        pr: tagged(commit.pr().as_multihash())?,
+        pr: Some(tagged(commit.pr().as_multihash())?),
     })
 }

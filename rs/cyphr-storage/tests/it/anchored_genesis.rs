@@ -2,9 +2,10 @@
 //! genesis is not the pulled principal's: the engine does not hold a chain
 //! under an id its offered genesis does not derive.
 
-use cyphr::revoke::Cutoff;
 use cyphr::replay::BundleRef;
+use cyphr::revoke::Cutoff;
 use cyphr_storage::Genesis;
+use cyphr_storage::engine::EngineError;
 use cyphr_storage::verifier::{GenesisSource, PullPolicy, Pulled, UnreadableOpener, apply_pull};
 
 use crate::common::*;
@@ -44,6 +45,14 @@ async fn a_pull_anchored_on_another_principals_genesis_is_refused() {
         applied.answers.commits.iter().all(|a| a.result.is_err()),
         "a chain offered under a foreign anchor was accepted: {:?}",
         applied.answers.commits
+    );
+    assert!(
+        matches!(
+            applied.answers.commits[0].result,
+            Err(EngineError::GenesisMismatch(_))
+        ),
+        "the genesis commit is refused as a foreign genesis: {:?}",
+        applied.answers.commits[0]
     );
     for s in &rig.states {
         assert!(!rig.holds(&e, s).await, "a refused commit is held");

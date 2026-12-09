@@ -16,7 +16,7 @@ use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, MemoryBlobStore};
 use cyphr_storage::engine::{QuarantineReason, StorageEngine};
-use cyphr_storage::index::{IndexableCommit, IndexableCoz, Indexer, MemoryIndexer};
+use cyphr_storage::index::{IndexableCommit, IndexableCoz, Indexer, MemoryIndexer, NonEmpty};
 use cyphr_storage::{BundleError, CommitEntry, Genesis};
 use fjall::{Database, KeyspaceCreateOptions, PersistMode};
 use test_fixtures::PushWire as _;
@@ -28,9 +28,9 @@ type Durable =
 fn entry() -> CommitEntry {
     CommitEntry {
         commit_id: "c".into(),
-        auth_root: Some("a".into()),
-        sr: Some("s".into()),
-        pr: "p".into(),
+        auth_root: Some(test_fixtures::td("a")),
+        sr: Some(test_fixtures::td("s")),
+        pr: Some(test_fixtures::td("p")),
         ..CommitEntry::default()
     }
 }
@@ -221,10 +221,10 @@ async fn a_manifest_posing_as_a_wire_blob_is_quarantined_not_read() {
     let commit = IndexableCommit {
         principal_id: cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![1; 32])
             .expect("valid id"),
-        commit_ids: vec![digest(2)],
+        commit_ids: NonEmpty::one(digest(2)),
         sequence: 0,
         pre: None,
-        prs: vec![digest(3)],
+        prs: NonEmpty::one(digest(3)),
         srs: vec![digest(4)],
         ars: vec![digest(5)],
         crs: vec![digest(6)],
@@ -333,10 +333,10 @@ async fn an_indexable_commit_keeps_its_stored_bytes() {
     let commit = IndexableCommit {
         principal_id: cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![1; 32])
             .expect("valid id"),
-        commit_ids: vec![digest(2)],
+        commit_ids: NonEmpty::one(digest(2)),
         sequence: 1,
         pre: Some(digest(8)),
-        prs: vec![digest(3)],
+        prs: NonEmpty::one(digest(3)),
         srs: vec![digest(4)],
         ars: vec![digest(5)],
         crs: vec![digest(6)],

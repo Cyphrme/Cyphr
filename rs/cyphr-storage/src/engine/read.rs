@@ -62,13 +62,13 @@ pub struct PatchActions {
 /// Post-commit roots re-derived directly from the authoritative blob store.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DerivedRoots {
-    pub pr: String,
+    pub pr: TaggedDigest,
     /// `None` for a Dead principal with no data.
-    pub sr: Option<String>,
+    pub sr: Option<TaggedDigest>,
     /// `None` for a Dead principal.
-    pub ar: Option<String>,
+    pub ar: Option<TaggedDigest>,
     /// `None` while no commit has populated the EML log.
-    pub cr: Option<String>,
+    pub cr: Option<TaggedDigest>,
 }
 
 /// Stored commits of one principal, replayable: each commit's entry and
@@ -78,15 +78,15 @@ pub(super) struct StoredChain {
     pub(super) entries: Vec<crate::CommitEntry>,
     pub(super) pins: Vec<Vec<EmbeddedPin>>,
     /// Each commit's PR, the first (primary) spelling.
-    pub(super) prs: Vec<String>,
+    pub(super) prs: Vec<TaggedDigest>,
 }
 
 /// A commit B holds, canonical or retained: what walking a PR's ancestry by
 /// `pre` needs to know before loading it.
 pub(super) struct HeldCommit<'m> {
     pub(super) sequence: u64,
-    pub(super) pr: String,
-    pub(super) pre: Option<String>,
+    pub(super) pr: TaggedDigest,
+    pub(super) pre: Option<TaggedDigest>,
     pub(super) origin: HeldOrigin<'m>,
 }
 
@@ -211,10 +211,10 @@ pub(super) struct Frame {
 
 /// The thumbprints that signed a commit's cozies, in coz order: who
 /// settled a fork ([`Contest::by`]).
-pub(super) type Signed = Vec<String>;
+pub(super) type Signed = Vec<coz::Thumbprint>;
 
 pub(super) fn signed_of(commit: &IndexableCommit) -> Signed {
-    commit.cozies.iter().map(|c| c.tmb.to_b64()).collect()
+    commit.cozies.iter().map(|c| c.tmb.clone()).collect()
 }
 
 /// An action-only bundle read back for replay.
@@ -983,8 +983,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let (bundle, frame) = self.commit_bundle_framed(principal_id, commit_ref).await?;
             stored.entries.push(replay_entry(
                 bundle.wire(),
-                &commit_ref.commit_id,
-                &commit_ref.pr,
+                &commit_ref.commit_id.to_string(),
+                Some(&commit_ref.pr),
             )?);
             stored.prs.push(commit_ref.pr.clone());
             stored.pins.push(frame.embedded);
@@ -1142,7 +1142,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         if let Some(state) = memo.at.get(b) {
             return Ok(Some(state.clone()));
         }
-        if !memo.chain.prs.iter().any(|pr| pr == b) {
+        if !memo.chain.prs.iter().any(|pr| pr.to_string() == b) {
             return Ok(None);
         }
         while let (Some(entry), Some(pins)) = (
@@ -1171,7 +1171,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let first = chain.entries.first().ok_or_else(|| {
             EngineError::NotFound(format!("embedded principal {member} has no commits"))
         })?;
-        let first = first.bundle();
+        let first = first.bundle().decode_commit().map_err(|e| {
+            EngineError::MalformedBlob(format!("the first commit of {member} does not decode: {e}"))
+        })?;
         let genesis = Self::genesis_from_bundle(&first)?;
         let principal =
             Self::principal_from_genesis(genesis, cyphr::eml::MemoryStorage::new()).await?;
@@ -1239,7 +1241,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .filter(|(_, m)| m.commit.principal_id == named)
         {
             let (entry, pins) = self.manifest_entry(manifest).await?;
-            chain.prs.push(entry.pr.clone());
+            chain.prs.extend(entry.pr.clone());
             chain.entries.push(entry);
             chain.pins.push(pins);
         }
@@ -1255,7 +1257,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let entry = replay_entry(
             bundle.wire(),
             &primary.commit_id.to_string(),
-            &primary.pr.to_string(),
+            Some(&primary.pr),
         )?;
         Ok((entry, manifest.embedded.clone()))
     }
@@ -1291,8 +1293,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     .map(|(_, m)| {
                         Ok(HeldCommit {
                             sequence: m.commit.sequence,
-                            pr: m.commit.primary()?.pr.to_string(),
-                            pre: m.commit.pre.as_ref().map(ToString::to_string),
+                            pr: m.commit.primary()?.pr.clone(),
+                            pre: m.commit.pre.clone(),
                             origin: HeldOrigin::Manifest(m),
                         })
                     })
@@ -1328,7 +1330,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 (id, held)
             },
         };
-        let mut at = held.iter().find(|h| h.pr == b).ok_or_else(lost)?;
+        let mut at = held
+            .iter()
+            .find(|h| h.pr.to_string() == b)
+            .ok_or_else(lost)?;
         let mut line = vec![at];
         while let Some(pre) = &at.pre {
             at = held
@@ -1343,7 +1348,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 HeldOrigin::Canonical(c) => {
                     let (bundle, frame) = self.commit_bundle_framed(&id, c).await?;
                     (
-                        replay_entry(bundle.wire(), &c.commit_id, &c.pr)?,
+                        replay_entry(bundle.wire(), &c.commit_id.to_string(), Some(&c.pr))?,
                         frame.embedded,
                     )
                 },
@@ -1353,7 +1358,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         EngineError::MalformedBlob(format!("retained commit {}: {e}", r.tip.tip))
                     })?;
                     (
-                        replay_entry(bundle.wire(), &r.tip.tip, &r.pr)?,
+                        replay_entry(bundle.wire(), &r.tip.tip.to_string(), Some(&r.pr))?,
                         r.embedded.clone(),
                     )
                 },
@@ -1379,9 +1384,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Some(tip) = self.get_tip(principal_id).await? else {
             return Ok(0);
         };
-        let Ok(alg) = tip.commit_id.parse::<TaggedDigest>().map(|d| d.alg()) else {
-            return Ok(0);
-        };
+        let alg = tip.commit_id.alg();
         for (i, bundle) in chain.iter().enumerate() {
             let Some(id) = bundle.commit_id(alg) else {
                 return Ok(i);
@@ -1433,7 +1436,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let first = submitted
                 .first()
                 .ok_or_else(|| EngineError::NotFound("no blobs to resolve genesis from".into()))?;
-            Self::genesis_from_bundle(&first.to_wire())
+            Self::genesis_from_bundle(first)
         }
     }
 
@@ -1448,7 +1451,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             EngineError::NotFound(format!("principal {stored_id} has no stored commits"))
         })?;
         let bundle = self.commit_bundle(stored_id, first_commit).await?;
-        Self::genesis_from_bundle(bundle.wire())
+        Self::genesis_from_bundle(bundle.decoded())
     }
 
     /// The id under which `principal_id` is stored, if a principal is.
@@ -1496,7 +1499,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// ([`disclosed_genesis`]). Every chain begins with a genesis commit
     /// whose `key/create`s disclose its keys (SPEC 5.1), so a bundle that
     /// discloses none names no principal.
-    pub(super) fn genesis_from_bundle(bundle: &WireBundle) -> Result<crate::Genesis, EngineError> {
+    pub(super) fn genesis_from_bundle(
+        bundle: &CommitBundle,
+    ) -> Result<crate::Genesis, EngineError> {
         disclosed_genesis(bundle).unwrap_or_else(|| Err(no_disclosed_genesis()))
     }
 }
@@ -1504,27 +1509,24 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 pub(super) fn roots_of<T: cyphr::eml::Storage>(
     principal: &cyphr::Principal<T>,
 ) -> Result<DerivedRoots, EngineError> {
-    let pr = format_multihash_all(principal.pr().as_multihash())?
+    let pr = multihash_all(principal.pr().as_multihash())?
         .into_iter()
         .next()
         .ok_or_else(|| EngineError::InvalidInput("empty PR".into()))?;
 
     // SR and AR are absent for a Dead principal (SPEC 3.7: an empty
     // component is omitted).
-    let sr = format_multihash_opt(principal.sr().map(|s| s.as_multihash()))?
+    let sr = multihash_opt(principal.sr().map(|s| s.as_multihash()))?
         .into_iter()
         .next();
 
-    let ar = format_multihash_opt(principal.auth_root().map(|a| a.as_multihash()))?
+    let ar = multihash_opt(principal.auth_root().map(|a| a.as_multihash()))?
         .into_iter()
         .next();
 
-    let cr = match principal.cr() {
-        Some(cr_obj) => format_multihash_all(cr_obj.as_multihash())?
-            .into_iter()
-            .next(),
-        None => None,
-    };
+    let cr = multihash_opt(principal.cr().map(|c| c.as_multihash()))?
+        .into_iter()
+        .next();
 
     Ok(DerivedRoots { pr, sr, ar, cr })
 }
@@ -1565,14 +1567,14 @@ pub(super) fn replay_order(bundles: &mut [HeldActions]) {
 pub(super) fn replay_entry(
     bundle: &WireBundle,
     commit_id: &str,
-    pr: &str,
+    pr: Option<&TaggedDigest>,
 ) -> Result<crate::CommitEntry, EngineError> {
     let entry = crate::CommitEntry::from_bundle(bundle).map_err(|e| {
         EngineError::MalformedBlob(format!("commit {commit_id} blob is not valid JSON: {e}"))
     })?;
     Ok(crate::CommitEntry {
         commit_id: commit_id.to_string(),
-        pr: pr.to_string(),
+        pr: pr.cloned(),
         ..entry
     })
 }
@@ -1586,7 +1588,7 @@ pub(super) async fn replay_first(
     let mut principal = cyphr::Principal::implicit(genesis.key()?.clone())
         .await
         .ok()?;
-    let entry = replay_entry(&bundle.to_wire(), "", "").ok()?;
+    let entry = replay_entry(&bundle.to_wire(), "", None).ok()?;
     crate::import::replay_commits(&mut principal, &[entry])
         .await
         .ok()?;

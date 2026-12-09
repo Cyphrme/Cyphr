@@ -78,10 +78,10 @@ pub fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
 
     IndexableCommit {
         principal_id: principal_id.clone(),
-        commit_ids: vec![labelled(&format!("commit-{name}-{seq}"))],
+        commit_ids: NonEmpty::one(labelled(&format!("commit-{name}-{seq}"))),
         sequence: seq,
         pre: None,
-        prs: vec![labelled(&format!("pr-{name}-{seq}"))],
+        prs: NonEmpty::one(labelled(&format!("pr-{name}-{seq}"))),
         srs: vec![labelled(&format!("sr-{name}-{seq}"))],
         ars: vec![labelled(&format!("ar-{name}-{seq}"))],
         crs: vec![labelled(&format!("cr-{name}-{seq}"))],
@@ -117,16 +117,10 @@ pub async fn index_commit_and_get_tip<I: Indexer + IndexerWrite>(indexer: &I) {
         .expect("tip should exist");
 
     assert_eq!(tip.principal_id, pid("alice"));
-    assert_eq!(tip.pr, tagged_digest("pr-alice-0"));
-    assert_eq!(
-        tip.sr.as_deref(),
-        Some(labelled("sr-alice-0").to_string().as_str())
-    );
-    assert_eq!(
-        tip.ar.as_deref(),
-        Some(labelled("ar-alice-0").to_string().as_str())
-    );
-    assert_eq!(tip.commit_id, labelled("commit-alice-0").to_string());
+    assert_eq!(tip.pr, labelled("pr-alice-0"));
+    assert_eq!(tip.sr, Some(labelled("sr-alice-0")));
+    assert_eq!(tip.ar, Some(labelled("ar-alice-0")));
+    assert_eq!(tip.commit_id, labelled("commit-alice-0"));
     assert_eq!(tip.commit_count, 1);
     assert_eq!(tip.last_updated, 1000);
 }
@@ -189,7 +183,7 @@ pub async fn tip_updates_on_subsequent_commits<I: Indexer + IndexerWrite>(indexe
         .expect("tip should exist");
 
     assert_eq!(tip.commit_count, 2);
-    assert_eq!(tip.pr, tagged_digest("pr-alice-1"));
+    assert_eq!(tip.pr, labelled("pr-alice-1"));
     assert_eq!(tip.last_updated, 2000);
 }
 
@@ -297,7 +291,7 @@ pub async fn resolve_digest_returns_indexed_position<I: Indexer + IndexerWrite>(
         .expect("parse tagged digest");
 
     let mut commit = make_commit("alice", 2, 3000);
-    commit.prs = vec![real_pr.clone()];
+    commit.prs = NonEmpty::one(real_pr.clone());
 
     indexer
         .index_commit(&commit, &DeriveToken::for_conformance_tests())
@@ -391,49 +385,51 @@ pub async fn principal_summary_tracks_creation_time<I: Indexer + IndexerWrite>(i
 /// (the index records introductions, not what is active now).
 pub async fn is_key_held_tracks_introductions<I: Indexer + IndexerWrite>(indexer: &I) {
     let token = DeriveToken::for_conformance_tests();
+    let (held_tmb, next_tmb) = (death_tmb(1).to_b64(), death_tmb(2).to_b64());
     let held = PublicKeyInfo {
-        thumbprint: "tmb-held".to_string(),
-        algorithm: "ED25519".to_string(),
+        thumbprint: death_tmb(1),
+        algorithm: coz::Alg::Ed25519,
         public_key: "pub-held".to_string(),
     };
     let successor = PublicKeyInfo {
-        thumbprint: "tmb-next".to_string(),
-        algorithm: "ED25519".to_string(),
+        thumbprint: death_tmb(2),
+        algorithm: coz::Alg::Ed25519,
         public_key: "pub-next".to_string(),
     };
 
-    assert!(!indexer.is_key_held("tmb-held").await.unwrap());
+    assert!(!indexer.is_key_held(&held_tmb).await.unwrap());
 
     let mut first = make_commit("alice", 0, 1000);
     first.keys.push(held.clone());
     indexer.index_commit(&first, &token).await.unwrap();
-    assert!(indexer.is_key_held("tmb-held").await.unwrap());
+    assert!(indexer.is_key_held(&held_tmb).await.unwrap());
     assert!(
-        !indexer.is_key_held("tmb-next").await.unwrap(),
+        !indexer.is_key_held(&next_tmb).await.unwrap(),
         "a key nobody introduced is not held"
     );
 
     let mut other = make_commit("carol", 0, 1500);
     other.keys.push(held.clone());
     indexer.index_commit(&other, &token).await.unwrap();
-    assert!(indexer.is_key_held("tmb-held").await.unwrap());
+    assert!(indexer.is_key_held(&held_tmb).await.unwrap());
 
     // alice rotates to a successor; the earlier key is still held, by her
     // history and by carol's.
     let mut rotate = make_commit("alice", 1, 2000);
     rotate.keys.push(successor);
     indexer.index_commit(&rotate, &token).await.unwrap();
-    assert!(indexer.is_key_held("tmb-held").await.unwrap());
-    assert!(indexer.is_key_held("tmb-next").await.unwrap());
+    assert!(indexer.is_key_held(&held_tmb).await.unwrap());
+    assert!(indexer.is_key_held(&next_tmb).await.unwrap());
 
     indexer.clear(&token).await.unwrap();
-    assert!(!indexer.is_key_held("tmb-held").await.unwrap());
+    assert!(!indexer.is_key_held(&held_tmb).await.unwrap());
 }
 
 pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
+    let tmb = death_tmb(3).to_b64();
     let key_info = PublicKeyInfo {
-        thumbprint: "tmb123".to_string(),
-        algorithm: "ED25519".to_string(),
+        thumbprint: death_tmb(3),
+        algorithm: coz::Alg::Ed25519,
         public_key: "pubkey123".to_string(),
     };
 
@@ -444,8 +440,8 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
 
     // Initially, blob is not indexed, key is not found
     assert!(!indexer.is_blob_indexed(&blob_hash).await.unwrap());
-    assert!(!indexer.is_key_held("tmb123").await.unwrap());
-    assert!(indexer.key_holders("tmb123").await.unwrap().is_empty());
+    assert!(!indexer.is_key_held(&tmb).await.unwrap());
+    assert!(indexer.key_holders(&tmb).await.unwrap().is_empty());
 
     // Index the commit
     indexer
@@ -455,9 +451,9 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
 
     // Now, blob is indexed, key is found
     assert!(indexer.is_blob_indexed(&blob_hash).await.unwrap());
-    assert!(indexer.is_key_held("tmb123").await.unwrap());
+    assert!(indexer.is_key_held(&tmb).await.unwrap());
     assert_eq!(
-        indexer.key_holders("tmb123").await.unwrap(),
+        indexer.key_holders(&tmb).await.unwrap(),
         vec![pid("alice")],
         "the key names the principal that introduced it"
     );
@@ -470,7 +466,7 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
         .unwrap();
     let mut both = vec![pid("alice"), pid("carol")];
     both.sort();
-    assert_eq!(indexer.key_holders("tmb123").await.unwrap(), both);
+    assert_eq!(indexer.key_holders(&tmb).await.unwrap(), both);
 
     // Let's test get_commit_chain
     for seq in 0..5 {
@@ -508,8 +504,8 @@ pub async fn new_indexer_methods<I: Indexer + IndexerWrite>(indexer: &I) {
 
     // After clear, blob is not indexed, key is not found, tip is None, chain is empty
     assert!(!indexer.is_blob_indexed(&blob_hash).await.unwrap());
-    assert!(!indexer.is_key_held("tmb123").await.unwrap());
-    assert!(indexer.key_holders("tmb123").await.unwrap().is_empty());
+    assert!(!indexer.is_key_held(&tmb).await.unwrap());
+    assert!(indexer.key_holders(&tmb).await.unwrap().is_empty());
     assert!(indexer.get_tip(&pid("alice")).await.unwrap().is_none());
     assert!(
         indexer
@@ -963,7 +959,7 @@ pub async fn index_commit_idempotency_is_keyed_by_chain_position<I: Indexer + In
     let token = DeriveToken::for_conformance_tests();
     let first = make_commit("alice", 0, 1000);
     let mut rival = make_commit("alice", 0, 2000);
-    rival.commit_ids = vec![labelled("commit-rival")];
+    rival.commit_ids = NonEmpty::one(labelled("commit-rival"));
     indexer.index_commit(&first, &token).await.unwrap();
     indexer
         .index_commit(&first, &token)
@@ -980,7 +976,7 @@ pub async fn index_commit_idempotency_is_keyed_by_chain_position<I: Indexer + In
         .await
         .unwrap();
     assert_eq!(chain.len(), 1, "one chain position, one entry: {chain:?}");
-    assert_eq!(chain[0].commit_id, labelled("commit-alice-0").to_string());
+    assert_eq!(chain[0].commit_id, labelled("commit-alice-0"));
     let tip = indexer.get_tip(&pid("alice")).await.unwrap().unwrap();
     assert_eq!(tip.commit_count, 1);
     assert_eq!(tip.last_updated, 1000, "a rival position moved the tip");
@@ -1045,7 +1041,7 @@ pub async fn replace_chain_from_repoints_the_chain<I: Indexer + IndexerWrite>(in
         state_root_commit("alice", 1, &sr),
         make_commit("alice", 2, 1002),
     ];
-    held[2].prs = vec![typed(&gone)];
+    held[2].prs = NonEmpty::one(typed(&gone));
     for c in &held {
         indexer.index_commit(c, &token).await.unwrap();
     }
@@ -1080,7 +1076,7 @@ pub async fn replace_chain_from_repoints_the_chain<I: Indexer + IndexerWrite>(in
         .replace_chain_from(&pid("alice"), 1, &[rival(1), rival(2)], &token)
         .await
         .expect("replace");
-    let ids: Vec<String> = indexer
+    let ids: Vec<TaggedDigest> = indexer
         .get_commit_chain(&pid("alice"), None, None)
         .await
         .unwrap()
@@ -1090,15 +1086,15 @@ pub async fn replace_chain_from_repoints_the_chain<I: Indexer + IndexerWrite>(in
     assert_eq!(
         ids,
         [
-            labelled("commit-alice-0").to_string(),
-            labelled("commit-alice-rival-1").to_string(),
-            labelled("commit-alice-rival-2").to_string()
+            labelled("commit-alice-0"),
+            labelled("commit-alice-rival-1"),
+            labelled("commit-alice-rival-2")
         ]
     );
     let tip = indexer.get_tip(&pid("alice")).await.unwrap().unwrap();
     assert_eq!(
         (tip.commit_id, tip.commit_count, tip.last_updated),
-        (labelled("commit-alice-rival-2").to_string(), 3, 2002)
+        (labelled("commit-alice-rival-2"), 3, 2002)
     );
     let gone: TaggedDigest = gone.parse().unwrap();
     assert!(
@@ -1141,7 +1137,7 @@ pub async fn kept_actions_resolve_by_digest<I: Indexer + IndexerWrite>(fresh: &I
         (
             digest.to_string(),
             EntityRef {
-                digest: digest.to_string(),
+                digest: IndexedDigest::Digest(digest.clone()),
                 blob_hash: blob,
                 entity_type: EntityType::Action,
                 sequence: None,

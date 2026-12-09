@@ -57,7 +57,7 @@ use cyphr_blob_fjall::FjallBlobStore;
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::blob::{Blake3Hash, BlobStore};
 use cyphr_storage::engine::StorageEngine;
-use cyphr_storage::index::{IndexableCommit, IndexableCoz, PublicKeyInfo};
+use cyphr_storage::index::{IndexableCommit, IndexableCoz, NonEmpty, PublicKeyInfo};
 use fjall::KeyspaceCreateOptions;
 
 /// Mirrors the private `COMMIT_MANIFEST_KIND` constant in
@@ -132,14 +132,14 @@ fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
             vec![name.as_bytes()[0]; 32],
         )
         .expect("valid id"),
-        commit_ids: vec![tag(&format!("commit-{name}-{seq}"))],
+        commit_ids: NonEmpty::one(tag(&format!("commit-{name}-{seq}"))),
         sequence: seq,
         pre: if seq == 0 {
             None
         } else {
             Some(tag(&format!("pr-{name}-{}", seq - 1)))
         },
-        prs: vec![tag(&format!("pr-{name}-{seq}"))],
+        prs: NonEmpty::one(tag(&format!("pr-{name}-{seq}"))),
         srs: vec![tag(&format!("sr-{name}-{seq}"))],
         ars: vec![tag(&format!("ar-{name}-{seq}"))],
         crs: vec![tag(&format!("cr-{name}-{seq}"))],
@@ -155,11 +155,10 @@ fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
         }],
         timestamp,
         keys: vec![PublicKeyInfo {
-            thumbprint:
-                <coz::base64ct::Base64UrlUnpadded as coz::base64ct::Encoding>::encode_string(
-                    format!("thumbprint-{name}-{seq}").as_bytes(),
-                ),
-            algorithm: "ED25519".to_string(),
+            thumbprint: coz::Thumbprint::from_bytes(
+                format!("thumbprint-{name}-{seq}").into_bytes(),
+            ),
+            algorithm: coz::Alg::Ed25519,
             public_key: format!("pubkey-{name}-{seq}"),
         }],
     }

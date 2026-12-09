@@ -54,7 +54,7 @@ pub use death::HeldRevoke;
 use death::{self_revoked_keys, thumbprint_of};
 pub use error::EngineError;
 pub use ingest::{
-    BundleAnswer, CommittedTip, DEFAULT_MAX_ACTION_BYTES, IngestResult, PulledAnswers, PulledOffer,
+    BundleAnswer, CommittedTip, DEFAULT_MAX_ACTION_BYTES, Ingested, PulledAnswers, PulledOffer,
     ResyncOffer,
 };
 use ingest::{
@@ -95,7 +95,7 @@ use crate::KeyEntry;
 use crate::blob::{Blake3Hash, BlobStore};
 use crate::index::{
     BranchRow, CommitRef, DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite,
-    ResyncRow, TipState,
+    NonEmpty, ResyncRow, TipState,
 };
 
 /// The key entries of a commit's index keys: what the engine keeps of a
@@ -104,9 +104,9 @@ use crate::index::{
 fn key_entries(keys: &[crate::PublicKeyInfo]) -> Vec<KeyEntry> {
     keys.iter()
         .map(|k| KeyEntry {
-            alg: k.algorithm.clone(),
+            alg: k.algorithm.name().to_string(),
             pub_key: k.public_key.clone(),
-            tmb: k.thumbprint.clone(),
+            tmb: k.thumbprint.to_b64(),
             tag: None,
             now: None,
         })
@@ -126,10 +126,7 @@ fn commit_signer(commit: &IndexableCommit) -> Result<coz::Thumbprint, EngineErro
         .ok_or_else(|| {
         EngineError::MalformedBlob(format!(
             "commit {} has no closing commit/create coz",
-            commit
-                .commit_ids
-                .first()
-                .map_or_else(String::new, ToString::to_string)
+            commit.commit_ids.first()
         ))
     })?;
     thumbprint_of(tmb)
@@ -317,12 +314,12 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// The four roots at each commit this engine admitted or derived,
     /// by principal id and commit id: a commit's roots depend on its
     /// history alone, so an entry is exact for the commit that names it.
-    roots_at: BoundedCache<(PrincipalGenesis, String), DerivedRoots>,
+    roots_at: BoundedCache<(PrincipalGenesis, TaggedDigest), DerivedRoots>,
     /// Principal states a search for a rival's fork point read, by principal
     /// and the Principal Root of the last commit each folds: a bounded read
     /// cache of what a replay of the stored chain derives (I1). A miss
     /// replays from storage.
-    states: BoundedCache<(PrincipalGenesis, String), Arc<cyphr::Principal>>,
+    states: BoundedCache<(PrincipalGenesis, Option<TaggedDigest>), Arc<cyphr::Principal>>,
     /// Whether a record sync has failed, and the gate that orders syncs
     /// ([`Self::persist_record`]).
     durability: Durability,
@@ -847,26 +844,25 @@ fn multihash_all(mh: &cyphr::multihash::MultihashDigest) -> Result<Vec<TaggedDig
     mh.algorithms().map(|alg| Ok(mh.tagged(alg)?)).collect()
 }
 
+/// [`multihash_all`] for a digest an indexed commit cannot lack: a commit
+/// with no variant of it is not one an index holds.
+fn multihash_nonempty(
+    mh: &cyphr::multihash::MultihashDigest,
+    what: &str,
+) -> Result<NonEmpty<TaggedDigest>, EngineError> {
+    NonEmpty::new(multihash_all(mh)?).map_err(|_| {
+        EngineError::from(crate::index::IndexerError::Consistency(format!(
+            "commit has no {what}"
+        )))
+    })
+}
+
 /// [`multihash_all`] for a root that may be absent: an absent root has no
 /// variants, which readers treat as "no such root".
 fn multihash_opt(
     mh: Option<&cyphr::multihash::MultihashDigest>,
 ) -> Result<Vec<TaggedDigest>, EngineError> {
     mh.map_or_else(|| Ok(Vec::new()), multihash_all)
-}
-
-/// [`multihash_all`] as the `"alg:base64url"` strings the index tips hold.
-fn format_multihash_all(
-    mh: &cyphr::multihash::MultihashDigest,
-) -> Result<Vec<String>, EngineError> {
-    Ok(multihash_all(mh)?.iter().map(ToString::to_string).collect())
-}
-
-/// [`multihash_opt`] as strings.
-fn format_multihash_opt(
-    mh: Option<&cyphr::multihash::MultihashDigest>,
-) -> Result<Vec<String>, EngineError> {
-    Ok(multihash_opt(mh)?.iter().map(ToString::to_string).collect())
 }
 
 #[cfg(test)]

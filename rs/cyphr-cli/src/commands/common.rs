@@ -570,7 +570,7 @@ pub async fn submit_wire(
     principal_id: &PrincipalGenesis,
     genesis: Option<Genesis>,
     bundle: &WireBundle,
-) -> Result<cyphr_storage::engine::IngestResult, cyphr_storage::engine::EngineError> {
+) -> Result<cyphr_storage::engine::Ingested, cyphr_storage::engine::EngineError> {
     use cyphr::replay::Bundle;
     match bundle.decode()? {
         Bundle::Commit(commit) => engine.submit_commit(principal_id, genesis, &commit).await,

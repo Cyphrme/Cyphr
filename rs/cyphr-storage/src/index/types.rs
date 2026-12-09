@@ -47,6 +47,92 @@ mod alg_name {
     }
 }
 
+/// A list with at least one element: the type of a commit's id and
+/// Principal Root variants, which an index cannot hold a commit without.
+/// Serialises as the plain JSON array it wraps; an empty array does not
+/// deserialise.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "Vec<T>", into = "Vec<T>")]
+#[serde(bound(
+    serialize = "T: Clone + serde::Serialize",
+    deserialize = "T: serde::Deserialize<'de>"
+))]
+pub struct NonEmpty<T>(Vec<T>);
+
+/// A list that must have an element had none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a list that must hold at least one element is empty")]
+pub struct EmptyList;
+
+impl<T> NonEmpty<T> {
+    /// `items` as a non-empty list.
+    ///
+    /// # Errors
+    ///
+    /// [`EmptyList`] for none.
+    pub fn new(items: Vec<T>) -> Result<Self, EmptyList> {
+        if items.is_empty() {
+            return Err(EmptyList);
+        }
+        Ok(Self(items))
+    }
+
+    /// The list of one element.
+    #[must_use]
+    pub fn one(item: T) -> Self {
+        Self(vec![item])
+    }
+
+    /// The first element, the primary variant.
+    #[must_use]
+    pub fn first(&self) -> &T {
+        &self.0[0]
+    }
+
+    /// Every element, in order.
+    #[must_use]
+    pub fn as_slice(&self) -> &[T] {
+        &self.0
+    }
+
+    /// Whether `item` is one of the elements.
+    #[must_use]
+    pub fn contains(&self, item: &T) -> bool
+    where
+        T: PartialEq,
+    {
+        self.0.contains(item)
+    }
+
+    /// Every element, in order.
+    pub fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.0.iter()
+    }
+}
+
+impl<T> TryFrom<Vec<T>> for NonEmpty<T> {
+    type Error = EmptyList;
+
+    fn try_from(items: Vec<T>) -> Result<Self, EmptyList> {
+        Self::new(items)
+    }
+}
+
+impl<T> From<NonEmpty<T>> for Vec<T> {
+    fn from(list: NonEmpty<T>) -> Self {
+        list.0
+    }
+}
+
+impl<'a, T> IntoIterator for &'a NonEmpty<T> {
+    type IntoIter = std::slice::Iter<'a, T>;
+    type Item = &'a T;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 /// Input to [`super::Indexer::index_commit`].
 ///
 /// Constructed by the engine from a validated `cyphr::Commit`.
@@ -61,16 +147,14 @@ mod alg_name {
 pub struct IndexableCommit {
     /// Principal genesis identifier (tagged digest string).
     pub principal_id: PrincipalGenesis,
-    /// Commit ID variants, the first the primary. At least one: a commit
-    /// with none is refused by every indexer.
-    pub commit_ids: Vec<TaggedDigest>,
+    /// Commit ID variants, the first the primary.
+    pub commit_ids: NonEmpty<TaggedDigest>,
     /// Commit sequence number within this principal (0-indexed).
     pub sequence: u64,
     /// The Principal Root the commit extends; `None` for genesis.
     pub pre: Option<TaggedDigest>,
     /// Principal Root variants after this commit, the first the primary.
-    /// At least one.
-    pub prs: Vec<TaggedDigest>,
+    pub prs: NonEmpty<TaggedDigest>,
     /// State Root variants after this commit.
     pub srs: Vec<TaggedDigest>,
     /// Auth Root variants after this commit.
@@ -133,10 +217,10 @@ impl IndexableCommit {
                 labelled_digest("principal").as_bytes().to_vec(),
             )
             .expect("a 32-byte digest is a SHA-256 width"),
-            commit_ids: vec![labelled_digest(id_label)],
+            commit_ids: NonEmpty::one(labelled_digest(id_label)),
             sequence,
             pre: None,
-            prs: vec![labelled_digest(pr_label)],
+            prs: NonEmpty::one(labelled_digest(pr_label)),
             srs: vec![labelled_digest(&format!("sr-{pr_label}"))],
             ars: vec![labelled_digest(&format!("ar-{pr_label}"))],
             crs: vec![labelled_digest(&format!("cr-{pr_label}"))],
@@ -167,24 +251,19 @@ impl IndexableCommit {
     ///
     /// # Errors
     ///
-    /// [`IndexerError::Consistency`] naming the digest the commit lacks: a
-    /// commit with no commit id or PR, or a commit past genesis with no CR,
-    /// is not one an index can hold, and is never stored under an empty
-    /// digest.
+    /// [`IndexerError::Consistency`] for a commit past genesis with no CR:
+    /// not one an index can hold, and never stored under an empty digest.
     pub fn primary(&self) -> Result<Primary<'_>, IndexerError> {
-        let lacks = |what: &str| {
-            IndexerError::Consistency(format!(
-                "commit {} of {} has no {what}",
-                self.sequence, self.principal_id
-            ))
-        };
         let cr = self.crs.first();
         if cr.is_none() && self.sequence > 0 {
-            return Err(lacks("commit root"));
+            return Err(IndexerError::Consistency(format!(
+                "commit {} of {} has no commit root",
+                self.sequence, self.principal_id
+            )));
         }
         Ok(Primary {
-            commit_id: self.commit_ids.first().ok_or_else(|| lacks("commit id"))?,
-            pr: self.prs.first().ok_or_else(|| lacks("principal root"))?,
+            commit_id: self.commit_ids.first(),
+            pr: self.prs.first(),
             cr,
         })
     }
@@ -193,10 +272,11 @@ impl IndexableCommit {
 /// Public key metadata.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct PublicKeyInfo {
-    /// Public key thumbprint.
-    pub thumbprint: String,
-    /// Cryptographic algorithm (e.g., "ED25519").
-    pub algorithm: String,
+    /// The key's thumbprint.
+    pub thumbprint: coz::Thumbprint,
+    /// The key's signing algorithm, by name on the wire (e.g. "ES256").
+    #[serde(with = "alg_name")]
+    pub algorithm: coz::Alg,
     /// Base64url-encoded public key.
     pub public_key: String,
 }
@@ -210,16 +290,16 @@ pub struct TipState {
     /// Principal genesis identifier.
     pub principal_id: PrincipalGenesis,
     /// Current Principal Root.
-    pub pr: String,
+    pub pr: TaggedDigest,
     /// Current State Root; `None` for a Dead principal with no data.
-    pub sr: Option<String>,
+    pub sr: Option<TaggedDigest>,
     /// Current Auth Root; `None` for a Dead principal (no keys).
-    pub ar: Option<String>,
+    pub ar: Option<TaggedDigest>,
     /// Current Commit Root; `None` if no commit has populated the EML log
     /// yet.
-    pub cr: Option<String>,
+    pub cr: Option<TaggedDigest>,
     /// Most recent Commit ID.
-    pub commit_id: String,
+    pub commit_id: TaggedDigest,
     /// Total number of commits for this principal.
     pub commit_count: u64,
     /// Timestamp of the most recent commit.
@@ -234,19 +314,19 @@ pub struct TipState {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct CommitRef {
     /// Commit ID (tagged digest string).
-    pub commit_id: String,
+    pub commit_id: TaggedDigest,
     /// Commit sequence number (0-indexed).
     pub sequence: u64,
     /// Prior PR (chain link, None for genesis).
-    pub pre: Option<String>,
+    pub pre: Option<TaggedDigest>,
     /// Principal Root after this commit.
-    pub pr: String,
+    pub pr: TaggedDigest,
     /// State Root after this commit (`None` if absent).
-    pub sr: Option<String>,
+    pub sr: Option<TaggedDigest>,
     /// Auth Root after this commit (`None` if absent).
-    pub ar: Option<String>,
+    pub ar: Option<TaggedDigest>,
     /// Commit Root after this commit (`None` if none yet).
-    pub cr: Option<String>,
+    pub cr: Option<TaggedDigest>,
     /// BLAKE3 hashes of blobs belonging to this commit.
     pub blob_hashes: Vec<Blake3Hash>,
     /// The manifest blob that records the commit ([`IndexableCommit::manifest`]).
@@ -255,14 +335,65 @@ pub struct CommitRef {
     pub manifest: Option<Blake3Hash>,
 }
 
+/// What the digest index resolves: a protocol digest (a commit id, root or
+/// coz digest) or the BLAKE3 address of a blob. Spelled `ALG:b64` on the
+/// wire and in stored records, the blob address under its `BLAKE3` label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IndexedDigest {
+    /// A digest of the protocol.
+    Digest(TaggedDigest),
+    /// The address of a stored blob.
+    Blob(Blake3Hash),
+}
+
+impl std::fmt::Display for IndexedDigest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Digest(d) => d.fmt(f),
+            Self::Blob(b) => b.fmt(f),
+        }
+    }
+}
+
+/// An indexed digest that is neither a blob address nor a tagged digest.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{0}` is neither a blob address nor a tagged digest")]
+pub struct IndexedDigestParseError(String);
+
+impl std::str::FromStr for IndexedDigest {
+    type Err = IndexedDigestParseError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if let Ok(blob) = text.parse::<Blake3Hash>() {
+            return Ok(Self::Blob(blob));
+        }
+        text.parse::<TaggedDigest>()
+            .map(Self::Digest)
+            .map_err(|_| IndexedDigestParseError(text.to_string()))
+    }
+}
+
+impl serde::Serialize for IndexedDigest {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for IndexedDigest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 /// Reference to an entity resolved by digest.
 ///
 /// Returned by [`super::Indexer::resolve_digest`]. Maps a
 /// protocol-level tagged digest to a storage-level blob hash.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct EntityRef {
-    /// The tagged digest string that was resolved.
-    pub digest: String,
+    /// The digest that was resolved.
+    pub digest: IndexedDigest,
     /// BLAKE3 hash of the blob containing this entity.
     pub blob_hash: Blake3Hash,
     /// What kind of entity this digest refers to.
@@ -310,7 +441,7 @@ pub struct PrincipalSummary {
     /// Principal genesis identifier.
     pub principal_id: PrincipalGenesis,
     /// Current Principal Root.
-    pub pr: String,
+    pub pr: TaggedDigest,
     /// Total number of commits.
     pub commit_count: u64,
     /// Timestamp of the genesis commit.

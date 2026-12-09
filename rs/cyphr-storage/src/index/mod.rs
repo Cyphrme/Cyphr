@@ -149,8 +149,8 @@ pub fn digest_entries(commit: &IndexableCommit) -> Result<Vec<(String, EntityRef
         .first()
         .copied()
         .ok_or_else(|| IndexerError::Consistency("commit has no blob hashes".into()))?;
-    let holder = |digest: &str, blob_hash, entity_type, principal_root| EntityRef {
-        digest: digest.to_string(),
+    let holder = |digest: &TaggedDigest, blob_hash, entity_type, principal_root| EntityRef {
+        digest: IndexedDigest::Digest(digest.clone()),
         blob_hash,
         entity_type,
         sequence: Some(commit.sequence),
@@ -166,19 +166,18 @@ pub fn digest_entries(commit: &IndexableCommit) -> Result<Vec<(String, EntityRef
     for variant in commit
         .commit_ids
         .iter()
-        .chain(&commit.prs)
+        .chain(commit.prs.iter())
         .chain(&commit.srs)
         .chain(&commit.ars)
         .chain(&commit.crs)
     {
-        let text = variant.to_string();
         entries.push((
-            text.clone(),
+            variant.to_string(),
             holder(
-                &text,
+                variant,
                 first_blob,
                 EntityType::Commit,
-                commit.prs.contains(variant),
+                commit.prs.iter().any(|pr| pr == variant),
             ),
         ));
     }
@@ -199,9 +198,12 @@ fn coz_entries(
 ) -> Vec<(String, EntityRef)> {
     let mut entries = Vec::new();
     for coz in cozies {
-        for digest in [coz.blob_hash.to_string(), coz.czd.to_string()] {
+        for digest in [
+            IndexedDigest::Blob(coz.blob_hash),
+            IndexedDigest::Digest(coz.czd.clone()),
+        ] {
             entries.push((
-                digest.clone(),
+                digest.to_string(),
                 EntityRef {
                     digest,
                     blob_hash: coz.blob_hash,

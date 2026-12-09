@@ -102,6 +102,12 @@ impl Key {
         self.alg.name()
     }
 
+    /// The signing algorithm, typed.
+    #[must_use]
+    pub fn signing_alg(&self) -> coz::Alg {
+        self.alg
+    }
+
     /// The hash algorithm of the key's algorithm: the algorithm its
     /// thumbprint and the digests it signs are in.
     pub fn hash_alg(&self) -> crate::state::HashAlg {

@@ -91,7 +91,7 @@ async fn offer_action(
     e: &Engine,
     k: &Kp,
     now: i64,
-) -> Result<cyphr_storage::engine::IngestResult, EngineError> {
+) -> Result<cyphr_storage::engine::Ingested, EngineError> {
     e.push_wire(
         &rig.id,
         Some(rig.genesis.clone()),

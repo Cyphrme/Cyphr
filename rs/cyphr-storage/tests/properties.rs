@@ -280,7 +280,7 @@ async fn run_engine_recovery_test<B, I>(
 
         // Read before the rebuild: an entity read after it would compare the
         // rebuilt index with itself and could never fail.
-        let tagged_pr: cyphr::state::TaggedDigest = original_tip.pr.parse().unwrap();
+        let tagged_pr = original_tip.pr.clone();
         let original_entity = engine
             .indexer()
             .resolve_digest(&tagged_pr)

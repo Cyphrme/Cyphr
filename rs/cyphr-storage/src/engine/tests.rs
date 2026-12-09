@@ -8,7 +8,7 @@ pub(super) async fn submit_wire<B: BlobStore, I: Indexer + IndexerWrite>(
     id: &PrincipalGenesis,
     genesis: Option<crate::Genesis>,
     bundle: &WireBundle,
-) -> Result<IngestResult, EngineError> {
+) -> Result<Ingested, EngineError> {
     if bundle.is_empty() {
         return Err(EngineError::InvalidInput("empty commit bundle".into()));
     }
@@ -70,14 +70,14 @@ fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
         pg: Vec::new(),
         manifest: None,
         principal_id: pid(principal_id),
-        commit_ids: vec![dig_typed(&format!("commit-{principal_id}-{seq}"))],
+        commit_ids: NonEmpty::one(dig_typed(&format!("commit-{principal_id}-{seq}"))),
         sequence: seq,
         pre: if seq == 0 {
             None
         } else {
             Some(dig_typed(&format!("pr-{principal_id}-{}", seq - 1)))
         },
-        prs: vec![dig_typed(&format!("pr-{principal_id}-{seq}"))],
+        prs: NonEmpty::one(dig_typed(&format!("pr-{principal_id}-{seq}"))),
         srs: vec![dig_typed(&format!("sr-{principal_id}-{seq}"))],
         ars: vec![dig_typed(&format!("ar-{principal_id}-{seq}"))],
         crs: vec![dig_typed(&format!("cr-{principal_id}-{seq}"))],
@@ -183,7 +183,7 @@ async fn get_patch_with_range() {
         let bundle = placeholder_commit(1000 + seq as i64);
         let mut meta = make_meta("alice", seq, 1000 + seq as i64);
         if seq == 0 {
-            meta.prs = vec![anchor.clone()];
+            meta.prs = NonEmpty::one(anchor.clone());
         }
         engine.ingest_metadata(&bundle, meta).await.expect("ingest");
     }
@@ -659,8 +659,8 @@ async fn rebuild_keeps_a_rival_manifest_at_one_position_as_a_branch() {
             .unwrap();
     }
     let mut rival = make_meta("alice", 1, 9);
-    rival.commit_ids = vec![dig_typed("commit-alice-rival")];
-    rival.prs = vec![dig_typed("pr-alice-rival")];
+    rival.commit_ids = NonEmpty::one(dig_typed("commit-alice-rival"));
+    rival.prs = NonEmpty::one(dig_typed("pr-alice-rival"));
     engine
         .store_blobs_and_manifest(&placeholder_commit(9), rival, 1, &[])
         .await
@@ -676,16 +676,16 @@ async fn rebuild_keeps_a_rival_manifest_at_one_position_as_a_branch() {
         .get_commit_chain(&pid("alice"), None, None)
         .await
         .unwrap();
-    let ids: Vec<&str> = chain.iter().map(|c| c.commit_id.as_str()).collect();
+    let ids: Vec<String> = chain.iter().map(|c| c.commit_id.to_string()).collect();
     assert_eq!(ids, alice_chain());
-    let rivals: Vec<String> = engine
+    let rivals: Vec<TaggedDigest> = engine
         .retained(&pid("alice"))
         .await
         .unwrap()
         .into_iter()
         .map(|r| r.tip.tip)
         .collect();
-    assert_eq!(rivals, [dig("commit-alice-rival")]);
+    assert_eq!(rivals, [dig_typed("commit-alice-rival")]);
 }
 
 /// A store of alice's commits 0, 1 and 2 plus `rivals` at position 1, its
@@ -715,14 +715,17 @@ async fn rebuild_with_rivals(rivals: Vec<IndexableCommit>) -> (super::RebuildRep
         .get_commit_chain(&pid("alice"), None, None)
         .await
         .unwrap();
-    (report, chain.into_iter().map(|c| c.commit_id).collect())
+    (
+        report,
+        chain.into_iter().map(|c| c.commit_id.to_string()).collect(),
+    )
 }
 
 /// A rival commit manifest at position 1 named `n`, extending commit 0.
 fn rival(n: i64) -> IndexableCommit {
     let mut r = make_meta("alice", 1, 10 + n);
-    r.commit_ids = vec![dig_typed(&format!("commit-alice-rival-{n}"))];
-    r.prs = vec![dig_typed(&format!("pr-alice-rival-{n}"))];
+    r.commit_ids = NonEmpty::one(dig_typed(&format!("commit-alice-rival-{n}")));
+    r.prs = NonEmpty::one(dig_typed(&format!("pr-alice-rival-{n}")));
     r
 }
 

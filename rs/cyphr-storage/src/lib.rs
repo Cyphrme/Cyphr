@@ -38,6 +38,7 @@ pub mod verifier;
 /// Key material for a commit (SPEC 4.6.2 `keys`, 5.2): the public keys
 /// the commit's key-introducing cozies name by thumbprint.
 pub use cyphr::replay::KeyEntry;
+use cyphr::state::TaggedDigest;
 pub use export::{ExportError, export_commits};
 pub use import::{CozPosition, Genesis, LoadError, load_principal_from_commits};
 pub use index::PublicKeyInfo;
@@ -72,14 +73,16 @@ pub struct CommitEntry {
     pub commit_id: String,
     /// Auth Root after this commit; `None` when the commit left the
     /// principal with no key (Dead, SPEC §3.7), written as JSON `null`.
-    pub auth_root: Option<String>,
+    pub auth_root: Option<TaggedDigest>,
     /// State Root: root of the principal's StateTree (SPEC §3.7.2);
     /// promotes from AR when no Data Root is present, otherwise the
     /// tree root over AR and DR. `None` (JSON `null`) when the commit left
     /// no key and the principal holds no data.
-    pub sr: Option<String>,
-    /// Principal Root after this commit.
-    pub pr: String,
+    pub sr: Option<TaggedDigest>,
+    /// Principal Root after this commit; `None` on a line that records
+    /// none (an action line before any commit, or a bundle not yet
+    /// replayed), written as the empty string.
+    pub pr: Option<TaggedDigest>,
 }
 
 pub use cyphr::replay::RawCoz;
@@ -122,10 +125,11 @@ struct Line {
     // No `default`: an absent root is `null`, and a missing field is a
     // malformed line, not an absent root.
     #[serde(rename = "ar", deserialize_with = "required_nullable")]
-    auth_root: Option<String>,
+    auth_root: Option<TaggedDigest>,
     #[serde(deserialize_with = "required_nullable")]
-    sr: Option<String>,
-    pr: String,
+    sr: Option<TaggedDigest>,
+    #[serde(with = "empty_is_none")]
+    pr: Option<TaggedDigest>,
     #[expect(dead_code, reason = "present only so decoding refuses the label")]
     #[serde(
         default,
@@ -145,8 +149,34 @@ struct Line {
 /// Read a field that must be present but may be `null`.
 fn required_nullable<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    <Option<String> as serde::Deserialize>::deserialize(deserializer)
+) -> Result<Option<TaggedDigest>, D::Error> {
+    <Option<TaggedDigest> as serde::Deserialize>::deserialize(deserializer)
+}
+
+/// A root that is the empty string when the line records none.
+mod empty_is_none {
+    use cyphr::state::TaggedDigest;
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        root: &Option<TaggedDigest>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match root {
+            Some(root) => s.collect_str(root),
+            None => s.serialize_str(""),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<TaggedDigest>, D::Error> {
+        let text = String::deserialize(d)?;
+        if text.is_empty() {
+            return Ok(None);
+        }
+        text.parse().map(Some).map_err(serde::de::Error::custom)
+    }
 }
 
 impl serde::Serialize for CommitEntry {

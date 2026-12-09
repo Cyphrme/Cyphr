@@ -84,8 +84,8 @@ async fn observe(n: usize) -> Obs {
     let w = chain.next().await;
     let write = counted!(async { e.push_wire(&id, g.clone(), &w).await.expect("write") });
     let tip = counted!(e.get_tip(&id));
-    let tip_id = e.get_tip(&id).await.expect("tip").expect("some").commit_id;
-    let anchor: TaggedDigest = tip_id.parse().expect("commit id digest");
+    let anchor: TaggedDigest = e.get_tip(&id).await.expect("tip").expect("some").commit_id;
+    let tip_id = anchor.to_string();
     let patch = counted!(e.get_served_patch(&id, Some(&anchor), None));
 
     let error_state = counted!(e.error_state(&id));

@@ -480,11 +480,16 @@ async fn check_chain(chain: &Chain) {
         // form no commit.
         let last = core.commits().last().expect("a commit");
         let last_pr = last.pr().0.tagged_first().expect("pr").to_string();
-        assert_eq!(tip.pr, last_pr, "{}: ingest PR", chain.name);
+        assert_eq!(tip.pr.to_string(), last_pr, "{}: ingest PR", chain.name);
         let core_cr = core
             .cr()
             .map(|cr| cr.as_multihash().tagged_first().expect("cr").to_string());
-        assert_eq!(tip.cr.clone(), core_cr, "{}: ingest CR", chain.name);
+        assert_eq!(
+            tip.cr.as_ref().map(ToString::to_string),
+            core_cr,
+            "{}: ingest CR",
+            chain.name
+        );
         for commit in core.commits() {
             let tr = &commit.tr().0;
             for alg in tr.algorithms() {
@@ -610,7 +615,7 @@ async fn forge_into(forged_store: &impl BlobStore) -> (cyphr::PrincipalGenesis, 
         forged_store.put(&data).await.expect("put");
     }
     assert!(forged, "the commit-1 manifest was found");
-    (id, held[0].pr.clone())
+    (id, held[0].pr.to_string())
 }
 
 /// Claim: the rebuild from scratch trusts no manifest it cannot replay: a
@@ -647,8 +652,8 @@ async fn forged_manifest_is_quarantined_by_the_scratch_rebuild() {
     );
     let tip = recovered.get_tip(&id).await.expect("tip").expect("a tip");
     assert_eq!(
-        (tip.commit_count, tip.pr.as_str()),
-        (1, held_pr.as_str()),
+        (tip.commit_count, tip.pr.to_string()),
+        (1, held_pr.clone()),
         "the chain is indexed up to the last commit that replays"
     );
 }
@@ -686,8 +691,8 @@ async fn scratch_quarantine_survives_a_restart() {
     let restarted = open();
     let tip = restarted.get_tip(&id).await.expect("tip").expect("a tip");
     assert_eq!(
-        (tip.commit_count, tip.pr.as_str()),
-        (1, held_pr.as_str()),
+        (tip.commit_count, tip.pr.to_string()),
+        (1, held_pr.clone()),
         "the restart's heal pass keeps the scratch rebuild's quarantine"
     );
 }
@@ -1063,8 +1068,8 @@ async fn quarantine_is_written_before_the_index_is_cleared() {
         .expect("tip")
         .expect("a tip");
     assert_eq!(
-        (tip.commit_count, tip.pr.as_str()),
-        (1, held_pr.as_str()),
+        (tip.commit_count, tip.pr.to_string()),
+        (1, held_pr.clone()),
         "the restart's heal pass kept the forged manifest out"
     );
 }
@@ -1189,7 +1194,7 @@ async fn action_after_a_transaction_is_judged_after_the_commit() {
     }
     let tip = engine.get_tip(&id).await.expect("tip").expect("a tip");
     assert_eq!(
-        (tip.commit_count, tip.pr),
+        (tip.commit_count, tip.pr.to_string()),
         (3, commit_pr),
         "the indexed tip is the writer's commit"
     );
@@ -1287,7 +1292,7 @@ async fn genesis_order_is_read_alike_by_ingest_and_the_scratch_rebuild() {
         .expect("ingest reads the genesis from its blobs");
     let tip = engine.get_tip(&id).await.expect("tip").expect("a tip");
     assert_eq!(
-        tip.pr,
+        tip.pr.to_string(),
         writer.pr_tagged().expect("pr"),
         "ingest reaches the producer's PR"
     );
@@ -1422,7 +1427,7 @@ async fn actions_pushed_alone_replay_alike_on_every_path() {
     }
     let tip = engine.get_tip(&id).await.expect("tip").expect("a tip");
     assert_eq!(
-        tip.pr,
+        tip.pr.to_string(),
         writer.pr_tagged().expect("pr"),
         "the engine's PR includes the DR over the actions pushed alone"
     );
@@ -1474,7 +1479,7 @@ async fn actions_pushed_alone_replay_alike_on_every_path() {
     push(&restarted, &id, &genesis, &again).await;
     let tip = restarted.get_tip(&id).await.expect("tip").expect("a tip");
     assert_eq!(
-        tip.pr,
+        tip.pr.to_string(),
         writer.pr_tagged().expect("pr"),
         "after a restart, a ds/create over every action is accepted"
     );
@@ -1552,7 +1557,7 @@ async fn forged_actions_are_quarantined_by_the_scratch_rebuild() {
     push(&engine, &id, &genesis, &WireBundle::actions(vec![own])).await;
     push(&engine, &id, &genesis, &included).await;
     let tip = engine.get_tip(&id).await.expect("tip").expect("a tip");
-    assert_eq!(tip.pr, writer.pr_tagged().expect("pr"));
+    assert_eq!(tip.pr.to_string(), writer.pr_tagged().expect("pr"));
 }
 
 /// A copy of `store`'s blobs in a fresh in-memory store.
@@ -1786,7 +1791,7 @@ async fn actions_at_one_position_rebuild_in_now_order() {
     let included = golden.ds_create(&mut writer, t + 30).await;
     push_to(&included).await;
     let tip = engine.get_tip(&id).await.expect("tip").expect("a tip");
-    assert_eq!(tip.pr, writer.pr_tagged().expect("pr"));
+    assert_eq!(tip.pr.to_string(), writer.pr_tagged().expect("pr"));
 }
 
 /// Claim (SPEC 2.3.2: a principal genesis is required for commits; the

@@ -20,7 +20,7 @@ use cyphr::PrincipalGenesis;
 use cyphr::replay::WireBundle;
 use cyphr_storage::Genesis;
 use cyphr_storage::blob::{Blake3Hash, BlobStore, MemoryBlobStore};
-use cyphr_storage::engine::{IngestResult, StorageEngine};
+use cyphr_storage::engine::{Ingested, StorageEngine};
 use cyphr_storage::index::MemoryIndexer;
 use test_fixtures::PushWire as _;
 use test_fixtures::kit::Kp;
@@ -116,7 +116,7 @@ impl Scenario {
         }
     }
 
-    async fn push(&self, e: &Engine, bundle: &WireBundle) -> Result<IngestResult, String> {
+    async fn push(&self, e: &Engine, bundle: &WireBundle) -> Result<Ingested, String> {
         e.push_wire(&self.id, Some(self.genesis.clone()), bundle)
             .await
             .map_err(|e| e.to_string())
@@ -144,17 +144,17 @@ impl Scenario {
         self.push(&other, &self.b).await.expect("B");
         let c = self.push(&other, &self.c).await.expect("C");
         copy(&other, &e, &c).await;
-        (e, c.tip.expect("tip").commit_id)
+        (e, c.tip().expect("tip").commit_id.to_string())
     }
 }
 
 /// Copy one commit's blobs and its manifest from `from` to `to`.
-async fn copy(from: &Engine, to: &Engine, commit: &IngestResult) {
+async fn copy(from: &Engine, to: &Engine, commit: &Ingested) {
     let hashes: Vec<Blake3Hash> = commit
-        .blob_hashes
+        .blob_hashes()
         .iter()
         .copied()
-        .chain(commit.manifest_hash)
+        .chain(commit.manifest_hash().copied())
         .collect();
     for hash in hashes {
         let data = from
@@ -174,7 +174,7 @@ async fn chain(e: &Engine, id: &PrincipalGenesis) -> Vec<String> {
         .expect("patch")
         .entries
         .into_iter()
-        .map(|entry| entry.commit.commit_id)
+        .map(|entry| entry.commit.commit_id.to_string())
         .collect()
 }
 
@@ -186,7 +186,7 @@ async fn retained(e: &Engine, id: &PrincipalGenesis) -> Vec<String> {
         .expect("branches")
         .into_iter()
         .filter(|b| !b.canonical)
-        .map(|b| b.tip)
+        .map(|b| b.tip.to_string())
         .collect();
     held.sort();
     held
@@ -215,9 +215,12 @@ async fn rebuild_serves_the_branch_the_resolving_commit_extends() {
         assert_eq!(chain(e, &s.id).await, vec![g.clone(), b.clone(), c.clone()]);
         assert_eq!(retained(e, &s.id).await, vec![a.clone()], "A is retained");
         let tip = e.get_tip(&s.id).await.expect("tip").expect("stored");
-        assert_eq!((tip.commit_id.as_str(), tip.commit_count), (c.as_str(), 3));
+        assert_eq!(
+            (tip.commit_id.to_string(), tip.commit_count),
+            (c.clone(), 3)
+        );
         let roots = e.rederive_roots(&s.id).await.expect("replay");
-        assert_eq!(roots.pr, s.resolved.pr_tagged().expect("pr"));
+        assert_eq!(roots.pr.to_string(), s.resolved.pr_tagged().expect("pr"));
     }
 }
 
@@ -235,7 +238,7 @@ async fn two_extended_heads_mark_the_principal_error() {
     let a2 = s.push(&e, &s.a2).await;
     // The index of `e` still serves A, so A2 is accepted as its tip.
     let a2 = a2.expect("A2 extends the served A");
-    let a2_id = a2.tip.clone().expect("tip").commit_id;
+    let a2_id = a2.tip().expect("tip").commit_id.to_string();
 
     let fresh = Engine::new(e.blob_store().clone(), MemoryIndexer::new());
     let served = fresh.get_tip(&s.id).await.expect("tip").expect("stored");
@@ -243,13 +246,17 @@ async fn two_extended_heads_mark_the_principal_error() {
 
     // The hash-order head: the commit manifests of A2 and C, compared.
     let c_manifest = manifest_of(&fresh, &c).await;
-    let a2_manifest = a2.manifest_hash.expect("A2 manifest");
+    let a2_manifest = *a2.manifest_hash().expect("A2 manifest");
     let head = if a2_manifest.as_bytes() < c_manifest.as_bytes() {
         &a2_id
     } else {
         &c
     };
-    assert_eq!(&served.commit_id, head, "the hash-order head is served");
+    assert_eq!(
+        &served.commit_id.to_string(),
+        head,
+        "the hash-order head is served"
+    );
 
     let mut every: Vec<String> = chain(&fresh, &s.id).await;
     every.extend(retained(&fresh, &s.id).await);

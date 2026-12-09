@@ -1,7 +1,7 @@
-//! `IndexableCommit` carries typed digests, and a commit with no commit
-//! id, PR or CR is refused by every indexer instead of being stored under
-//! an empty string (REWEIGH 6: the `first().cloned().unwrap_or_default()`
-//! sites).
+//! `IndexableCommit` carries typed digests, a commit has at least one
+//! commit id and PR by type, and a commit past genesis with no CR is
+//! refused by every indexer instead of being stored under an empty string
+//! (REWEIGH 6: the `first().cloned().unwrap_or_default()` sites).
 //!
 //! Frame divergence, flagged: red test 8 requires the CR, but a genesis
 //! commit has none yet (`IndexableCommit::crs` is documented empty
@@ -13,13 +13,13 @@
 //! `index::conformance` suite, which `memory.rs` and `cyphr-index-fjall`
 //! already run; it builds commits from strings and so moves with the
 //! typed fields. This file adds what that suite cannot say: the refusal
-//! of a missing digest, for both indexers.
+//! of a missing CR, for both indexers, and of an empty id list.
 
 use cyphr::state::{HashAlg, TaggedDigest};
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::blob::Blake3Hash;
 use cyphr_storage::index::{
-    DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite, MemoryIndexer,
+    DeriveToken, IndexableCommit, IndexableCoz, Indexer, IndexerWrite, MemoryIndexer, NonEmpty,
 };
 
 fn digest(seed: &str) -> TaggedDigest {
@@ -38,10 +38,10 @@ fn commit(name: &str, sequence: u64) -> IndexableCommit {
     let tag = |what: &str| digest(&format!("{what}-{name}-{sequence}"));
     IndexableCommit {
         principal_id: id,
-        commit_ids: vec![tag("commit")],
+        commit_ids: NonEmpty::one(tag("commit")),
         sequence,
         pre: None,
-        prs: vec![tag("pr")],
+        prs: NonEmpty::one(tag("pr")),
         srs: vec![tag("sr")],
         ars: vec![tag("ar")],
         crs: vec![tag("cr")],
@@ -62,7 +62,7 @@ fn commit(name: &str, sequence: u64) -> IndexableCommit {
     }
 }
 
-async fn holds_typed_digests_and_refuses_missing_ones<I: Indexer + IndexerWrite>(
+async fn holds_typed_digests_and_refuses_a_missing_cr<I: Indexer + IndexerWrite>(
     make: impl Fn() -> I,
 ) {
     let token = DeriveToken::for_conformance_tests();
@@ -78,31 +78,7 @@ async fn holds_typed_digests_and_refuses_missing_ones<I: Indexer + IndexerWrite>
         .await
         .expect("tip")
         .expect("a tip");
-    assert_eq!(tip.pr, ok.prs[0].to_string());
-
-    for (what, edit) in [
-        (
-            "commit id",
-            (|c: &mut IndexableCommit| c.commit_ids.clear()) as fn(&mut _),
-        ),
-        ("PR", |c| c.prs.clear()),
-    ] {
-        let indexer = make();
-        let mut c = commit("b", 0);
-        edit(&mut c);
-        assert!(
-            indexer.index_commit(&c, &token).await.is_err(),
-            "a commit with no {what} was indexed"
-        );
-        assert!(
-            indexer
-                .get_tip(&c.principal_id)
-                .await
-                .expect("tip")
-                .is_none(),
-            "a refused commit left a tip"
-        );
-    }
+    assert_eq!(tip.pr, *ok.prs.first());
 
     let indexer = make();
     indexer
@@ -118,18 +94,26 @@ async fn holds_typed_digests_and_refuses_missing_ones<I: Indexer + IndexerWrite>
 }
 
 #[tokio::test]
-async fn the_memory_indexer_holds_typed_digests_and_refuses_missing_ones() {
-    holds_typed_digests_and_refuses_missing_ones(MemoryIndexer::new).await;
+async fn the_memory_indexer_holds_typed_digests_and_refuses_a_missing_cr() {
+    holds_typed_digests_and_refuses_a_missing_cr(MemoryIndexer::new).await;
 }
 
 #[tokio::test]
-async fn the_fjall_indexer_holds_typed_digests_and_refuses_missing_ones() {
+async fn the_fjall_indexer_holds_typed_digests_and_refuses_a_missing_cr() {
     let dirs = std::sync::Mutex::new(Vec::new());
-    holds_typed_digests_and_refuses_missing_ones(|| {
+    holds_typed_digests_and_refuses_a_missing_cr(|| {
         let dir = tempfile::tempdir().expect("tempdir");
         let indexer = FjallIndexer::open(dir.path()).expect("indexer");
         dirs.lock().expect("lock").push(dir);
         indexer
     })
     .await;
+}
+
+/// A commit's id and PR lists cannot be empty: not to construct, and not
+/// from a stored record, whose JSON array is the list's whole form.
+#[test]
+fn a_commit_id_list_cannot_be_empty() {
+    assert!(NonEmpty::<TaggedDigest>::new(Vec::new()).is_err());
+    assert!(serde_json::from_str::<NonEmpty<TaggedDigest>>("[]").is_err());
 }
