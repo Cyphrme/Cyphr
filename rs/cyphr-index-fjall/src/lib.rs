@@ -1,61 +1,18 @@
 //! fjall-backed [`Indexer`] implementation.
 //!
-//! Per the settled KV-not-SQL design (forge #18/#23; root `AGENTS.md` I3):
-//! the production index is arbitrary KV tables plus a meta-table tracking
-//! them, over the durable fjall store — never a relational database. The
-//! earlier relational-backed indexer this replaced was always
-//! transitional.
+//! The index is arbitrary KV tables plus a `meta` table recording which the
+//! deriver has produced ([`FjallIndexer::registry`]), over the durable fjall
+//! store: one keyspace ("partition") per logical index, never a relational
+//! database. It is a derived cache of the blob store (I1), cleared and
+//! refilled by a rebuild. The tables are `tips`, `principals`, `commits`,
+//! `digests`, `public_keys`, `aliases` and the `index_*` tables of fork,
+//! death, resync, action, pin and position records; their key encodings and
+//! access patterns are in `docs/specs/indexer.md`.
 //!
-//! ## Layout
-//!
-//! One dedicated fjall keyspace ("partition") per logical index, plus a
-//! `meta` partition recording the deriver's own claim of which partitions
-//! it has produced (see [`FjallIndexer::registry`]):
-//!
-//! - `tips` — `principal_id` bytes → [`TipState`] (point lookup only)
-//! - `principals` — `principal_id` bytes → [`PrincipalSummary`] (point lookup, and
-//!   `principals_after` ranges over it)
-//! - `commits` — [`commit_key`] (length-prefixed `principal_id` + big-endian sequence) →
-//!   [`CommitRow`]: the [`CommitRef`] plus what the commit wrote elsewhere, so a chain replacement
-//!   can withdraw it (ordered range scan by sequence)
-//! - `digests` — tagged-digest or blob-hash string → every holder of the digest, a list of
-//!   [`EntityRef`] (point lookup; also backs `is_blob_indexed` — one shared partition covers both
-//!   blob hashes and czds, mirroring [`MemoryIndexer`]'s single `digest_index` map, since no
-//!   `Indexer` method exposes per-coz metadata directly and a separate per-coz table would serve
-//!   nothing)
-//! - `public_keys` — [`key_row`] (length-prefixed thumbprint + the `principal_id` that introduced
-//!   it) → empty (range scan by thumbprint: whether the key is held, and every principal holding
-//!   it)
-//!
-//! `tips` and `principals` key on the raw `principal_id` bytes directly:
-//! safe because they're only ever read by exact-key lookup, and distinct
-//! byte strings can never collide under equality. `commits` additionally
-//! needs range scans (a whole principal's chain, or a sub-range of it),
-//! which raw-byte-prefix scoping would NOT make safe — see [`commit_key`]'s
-//! docs for why a naive prefix scan reintroduces an injectivity
-//! gap, and how the length-prefixed encoding here closes it.
-//!
-//! - `aliases` — Principal Root variant (tagged digest) → the `principal_id` it names (point
-//!   lookup). Derived from the `pg` variants of the PG-establishing commit, so a principal is
-//!   addressable by its PG in every hash variant (SPEC §3.7.1/§12.1), never by a historical PR; an
-//!   alias another principal holds is never re-pointed (the commit is refused), and a stored
-//!   principal id always outranks an alias on read.
-//!
-//! - `index_branches` — [`commit_key`]-style prefix of the principal + sequence + commit id →
-//!   [`BranchRow`]: the rival commits held beside a principal's chain (range scan by principal)
-//! - `index_deaths` — thumbprint (base64url) → the key's earliest cutoff and the record that proves
-//!   it (point lookup; key death is global by thumbprint)
-//! - `index_resyncs` — principal prefix + asserted Principal Root + signer → [`ResyncRow`]
-//! - `index_actions` — principal prefix + action manifest hash → empty (range scan by principal)
-//! - `index_forks` — principal prefix + fork record hash → empty (range scan by principal)
-//! - `index_pins` — a verifier's URL → [`PinRow`] (point lookup)
-//! - `index_positions` — principal prefix → [`PositionRow`] (point lookup)
-//!
-//! The three fork tables, the action table and the two verifier tables are caches of the branch,
-//! revoke, resync, action, pin and position records in the blob store (I1), cleared and refilled by
-//! a rebuild like the rest.
-//!
-//! [`MemoryIndexer`]: cyphr_storage::index::MemoryIndexer
+//! `tips` and `principals` key on the raw PG bytes, safe because they are
+//! only read by exact key. `commits` and the other per-principal tables are
+//! range-scanned, which raw-byte prefix scoping would not make safe; see
+//! [`commit_key`].
 
 use std::collections::BTreeSet;
 
@@ -70,38 +27,11 @@ use cyphr_storage::index::{
 };
 use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 
-/// Current schema version recorded in the `meta` partition. Version 2
-/// added the `index_aliases` partition; version 3 keys digest holders as a
-/// set of one row per holder; version 4 records SR and AR as optional
-/// (`null` for a Dead principal) where older rows held a string; version 5
-/// keys a principal by its genesis PR (no nonce) or the PR after its first
-/// commit (a nonce), never by the first PG-to-be a push named. The index is
-/// a derived cache (I1): a store recorded at an older version, or at none,
-/// is discarded on open and
-/// rebuilt from blobs; a newer one is refused (downgrade guard). Version 6
-/// records what each commit wrote beside its chain entry ([`CommitRow`])
-/// and version 7 drops the `index_errored` partition (Error is computed
-/// from the held commits). Version 8 records the manifest each commit's
-/// entry names ([`CommitRef::manifest`]), so an older index is discarded
-/// and rebuilt, which fills it. Version 9 adds the `index_branches`,
-/// `index_deaths` and `index_resyncs` tables the engine's fork state lives
-/// in: an older index holds none of it and is rebuilt, which fills them.
-/// Version 10 adds the `index_pins` and `index_positions` tables of a
-/// verifier's state, rebuilt from its records the same way. Version 11
-/// adds the `index_actions` table of accepted action bundles. Version 12
-/// keys `index_public_keys` by thumbprint and principal, so a key names the
-/// principals that introduced it. Version 13 stores no value in those rows:
-/// the key's material was never read back, so an older index is rebuilt
-/// without it. Version 14 records an absent commit root as `null` where
-/// older rows held an empty string, so an older index is rebuilt. Version 15
-/// keys `index_digests` by blob hash as `BLAKE3:<b64ut>` where older keys
-/// were bare hex, so an older index is rebuilt. Version 16 adds
-/// `BranchRow.introduced`, `BranchRow.via_embedded` and `ResyncRow.signer`,
-/// which the fork rule reads, so an older index is rebuilt. Version 17 adds
-/// the `index_forks` table of a verifier's kept fork evidence, rebuilt from
-/// its records. Version 18 keys `index_resyncs` by principal, root and
-/// signer where it was keyed by principal and root, so an older index is
-/// rebuilt from the resync records.
+/// Current schema version recorded in the `meta` partition. The index is a
+/// derived cache (I1): a store recorded at an older version, or at none, is
+/// discarded on open and rebuilt from blobs, and a newer one is refused
+/// (downgrade guard). Bump it whenever a table's key encoding or row shape
+/// changes.
 const SCHEMA_VERSION: u32 = 18;
 
 /// Fixed key under which the `meta` partition stores its single tracking
@@ -164,30 +94,15 @@ struct CommitRow {
     pg: Vec<PrincipalGenesis>,
 }
 
-/// Encode a `commits` partition key: `principal_id`'s length (big-endian
-/// `u32`) + its raw bytes + `sequence` (big-endian `u64`).
+/// Encode a `commits` partition key: the PG's length (big-endian `u32`) + its
+/// raw bytes + `sequence` (big-endian `u64`).
 ///
-/// # Why length-prefixed
-///
-/// A point lookup on an exact key never collides for distinct byte
-/// strings — but `get_commit_chain` needs a *range* scan over every
-/// sequence belonging to one `principal_id`, and a naive
-/// `principal_id_bytes ++ sequence_bytes` encoding (with no length
-/// prefix) is NOT range-safe: querying principal `"alice"`'s range
-/// `["alice"+0x00..0x00, "alice"+0xFF..0xFF]` would also contain every key
-/// belonging to principal `"alice2"` (or any principal for which
-/// `"alice"` is a literal byte-prefix), because `"alice2"`'s extra byte
-/// ('2' = 0x32) falls lexicographically between 0x00 and 0xFF at the very
-/// position the range brackets. That is an injectivity gap: two
-/// distinct principals silently sharing an accessible keyspace.
-///
-/// Prefixing with `principal_id`'s length first guarantees any two
-/// distinct principal IDs of *different* lengths get non-overlapping
-/// ranges (the length prefix itself differs and dominates the
-/// comparison), and IDs of the *same* length differ at the first
-/// differing content byte, which likewise can never be masked by any
-/// suffix. See `injectivity` tests below for the adversarial cases this
-/// rules out.
+/// The length prefix keeps the range scan over one principal's sequences
+/// injective. Without it, the range for principal `"alice"` would also hold
+/// every key of `"alice2"`, whose extra byte falls between the range's `0x00`
+/// and `0xFF` bounds. A length first makes the ranges of ids of different
+/// lengths disjoint, and ids of one length differ at their first differing
+/// byte. The `injectivity` tests below cover the adversarial cases.
 fn commit_key(pg: &PrincipalGenesis, sequence: u64) -> Vec<u8> {
     let id = pg.to_string();
     let pid = id.as_bytes();
@@ -198,7 +113,7 @@ fn commit_key(pg: &PrincipalGenesis, sequence: u64) -> Vec<u8> {
     key
 }
 
-/// The prefix every row of `principal_id` shares in a table keyed by
+/// The prefix every row of `pg` shares in a table keyed by
 /// principal first: its length (big-endian `u32`) and its printed bytes,
 /// length-prefixed for the reason [`commit_key`] is.
 fn principal_prefix(pg: &PrincipalGenesis) -> Vec<u8> {
@@ -273,7 +188,7 @@ fn fork_key(pg: &PrincipalGenesis, record: &Blake3Hash) -> Vec<u8> {
     key
 }
 
-/// Inclusive `[from, to]` range of [`commit_key`]s for one `principal_id`.
+/// Inclusive `[from, to]` range of [`commit_key`]s for one `pg`.
 fn commit_key_range(pg: &PrincipalGenesis, from: u64, to: u64) -> (Vec<u8>, Vec<u8>) {
     (commit_key(pg, from), commit_key(pg, to))
 }
@@ -1361,7 +1276,7 @@ fn db_check_commit(ks: &Keyspaces, commit: &IndexableCommit) -> Result<(), Index
 ///
 /// Mirrors `MemoryIndexer`'s reference semantics (the behavioral baseline
 /// the KV-index migration established): idempotent on an already-indexed
-/// `(principal_id, sequence)` (an idempotent re-index by primary key,
+/// `(pg, sequence)` (an idempotent re-index by primary key,
 /// which the shared conformance suite's `index_commit_idempotent` test
 /// holds every backend to); tracks each principal's genesis timestamp as
 /// `created`, and folds every digest variant (commit IDs, PR/SR/AR/CR,
@@ -1459,7 +1374,7 @@ fn db_replace_chain_from(
     staged.write(db, ks, last, sequence + commits.len() as u64, created)
 }
 
-/// The principal summary stored under exactly `principal_id`.
+/// The principal summary stored under exactly `pg`.
 fn summary_of(
     ks: &Keyspaces,
     pg: &PrincipalGenesis,

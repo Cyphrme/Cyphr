@@ -152,7 +152,7 @@ impl EmlLogs {
         })
     }
 
-    /// Whether this process has swept `principal_id`'s older generations.
+    /// Whether this process has swept `pg`'s older generations.
     /// The set only skips work; a poisoned lock holds a usable set.
     fn has_swept(&self, pg: &PrincipalGenesis) -> bool {
         self.swept
@@ -184,7 +184,7 @@ impl EmlLogs {
             .insert(pg);
     }
 
-    /// The key scope of generation `generation` of `principal_id`'s log.
+    /// The key scope of generation `generation` of `pg`'s log.
     /// Fixed-width tail, so injective; `FjallStorage` length-prefixes it.
     fn scope(pg: &PrincipalGenesis, generation: u64) -> Vec<u8> {
         let id = pg.to_string();
@@ -203,7 +203,7 @@ impl EmlLogs {
             .map_err(|e| LogError::Open(e.to_string()))
     }
 
-    /// Delete generation `generation` of `principal_id`'s log, if held.
+    /// Delete generation `generation` of `pg`'s log, if held.
     fn retire(&self, pg: &PrincipalGenesis, generation: u64) -> Result<(), LogError> {
         self.scoped(pg, generation)?
             .drop_scope()
