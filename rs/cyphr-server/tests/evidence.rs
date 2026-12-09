@@ -337,13 +337,13 @@ async fn fork_evidence_is_served_and_verified_offline() {
     }
     assert!(shapes.is_empty(), "not refused as Malformed: {shapes:#?}");
 
-    // A refusal names the member at fault, as serde states it.
+    // A refusal names the member at fault and the type it wanted.
     let mut no_height = item.clone();
     no_height["height"] = "one".into();
     match verify_principal_fork(&no_height, &pr.id, genesis().await, &held).await {
         Err(EvidenceFailure::Malformed(why)) => {
             assert!(
-                why.contains("expected u64"),
+                why.contains("height") && why.contains("expected u64"),
                 "the refusal names the type: {why}"
             );
         },

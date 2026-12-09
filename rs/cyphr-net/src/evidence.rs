@@ -310,9 +310,10 @@ impl EvidenceItem {
     ///
     /// [`EvidenceFailure::Malformed`] for anything that is not an item.
     pub fn parse(item: &Value) -> Result<Self, EvidenceFailure> {
-        // Serde's text names the member and the type it wanted.
-        let wire = EvidenceIn::deserialize(item)
-            .map_err(|e| EvidenceFailure::Malformed(e.to_string().into()))?;
+        // The refusal names the member at fault and the type it wanted.
+        let wire = serde_path_to_error::deserialize::<_, EvidenceIn>(item).map_err(|e| {
+            EvidenceFailure::Malformed(format!("{}: {}", e.path(), e.inner()).into())
+        })?;
         Self::try_from(wire)
     }
 }
