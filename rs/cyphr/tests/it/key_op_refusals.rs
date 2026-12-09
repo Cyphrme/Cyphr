@@ -222,7 +222,10 @@ async fn an_introduced_key_marked_revoked_is_refused_by_create_and_replace() {
         )
     };
 
-    for (name, coz) in [("key/create", create(T + 1)), ("key/replace", replace(T + 1))] {
+    for (name, coz) in [
+        ("key/create", create(T + 1)),
+        ("key/replace", replace(T + 1)),
+    ] {
         let mut p = principal_of(&[&a, &b]).await;
         let before = snapshot(&p);
         let r = commit_one(&mut p, &a, coz, Some(marked.clone()), T + 2).await;
@@ -230,6 +233,10 @@ async fn an_introduced_key_marked_revoked_is_refused_by_create_and_replace() {
             matches!(r, Err(Error::KeyRevoked)),
             "{name} of a revocation-marked key: expected KeyRevoked, got {r:?}"
         );
-        assert_eq!(before, snapshot(&p), "{name}: a refused commit changed state");
+        assert_eq!(
+            before,
+            snapshot(&p),
+            "{name}: a refused commit changed state"
+        );
     }
 }

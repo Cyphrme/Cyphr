@@ -8,7 +8,7 @@ use coz::Thumbprint;
 
 use super::{Arrival, GenesisProgress, Principal, PrincipalCore, PrincipalState, Standing};
 use crate::commit::{Commit, CommitScope, PendingCommit};
-use crate::commit_root::CommitTrees;
+use crate::commit_root::{CommitRoot, CommitTrees};
 use crate::error::{Error, Result};
 use crate::key::Key;
 use crate::merge::MergeClaim;
@@ -19,7 +19,6 @@ use crate::state::{
 };
 use crate::state_trees::{Built, Change, Children, Component, StateTrees};
 use crate::transaction_root::TransactionRoot;
-use crate::commit_root::CommitRoot;
 
 impl<S: eml::Storage> Principal<S> {
     /// Begin a new commit scope.

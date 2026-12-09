@@ -304,7 +304,9 @@ mod reachability {
                 .unwrap();
                 prop_assert_eq!(
                     open.standing,
-                    Standing::Deleted { pending_finalize: true }
+                    Standing::Deleted {
+                        pending_finalize: true
+                    }
                 );
             }
 
@@ -343,7 +345,13 @@ async fn genesis_progresses_one_stage_per_step() {
             crate::principal::Arrival::Submitted,
         )
     };
-    apply(&mut st, CozKind::KeyCreate { id: tmb.clone() }, 1, Some(key)).unwrap();
+    apply(
+        &mut st,
+        CozKind::KeyCreate { id: tmb.clone() },
+        1,
+        Some(key),
+    )
+    .unwrap();
     assert_eq!(st.genesis, GenesisProgress::KeysCreated);
     let id = AuthRoot(st.genesis_pr().unwrap().0);
     apply(&mut st, CozKind::PrincipalCreate { id }, 2, None).unwrap();

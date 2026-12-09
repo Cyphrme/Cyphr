@@ -250,7 +250,11 @@ impl Via {
                 && !cozies[..i].iter().any(|(_, k)| *k == Some(*tmb))
                 && state.embedded_key_ever_held(tmb).is_some()
         });
-        if embedded { Self::Embedded } else { Self::Direct }
+        if embedded {
+            Self::Embedded
+        } else {
+            Self::Direct
+        }
     }
 }
 
