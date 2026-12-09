@@ -118,6 +118,9 @@ pub(super) struct Retained {
     /// The commit's Principal Root: what a commit extending it names as
     /// its `pre`.
     pub(super) pr: String,
+    /// Every hash family's spelling of that Principal Root, the first being
+    /// `pr`: each names the rival (SPEC 3.7.1, 12.1).
+    pub(super) prs: Vec<TaggedDigest>,
     pub(super) blobs: Vec<Blake3Hash>,
     /// The manifest blob that records the commit, where its frame is read.
     pub(super) manifest: Blake3Hash,
@@ -718,6 +721,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(Retained {
             tip: tip_of_row(&row),
             pr: row.pr.to_string(),
+            prs: manifest.commit.prs.clone(),
             held: held_of_row(&row)?,
             blobs: row.blobs,
             manifest: row.manifest,

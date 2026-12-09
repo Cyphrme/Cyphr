@@ -187,8 +187,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(receipt(true, true))
     }
 
-    /// The spelling the chain states for the held PR that `id` names in any
-    /// hash family; `None` when `id` is no PR of a chain commit.
+    /// The spelling the chain, or else a retained rival, states for the held
+    /// PR that `id` names in any hash family; `None` when `id` is no PR of a
+    /// held commit.
     async fn held_spelling(
         &self,
         principal_id: &PrincipalGenesis,
@@ -205,6 +206,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     EngineError::MalformedBlob(format!(
                         "the PR of commit {at} is held as {}: {e}",
                         first.pr
+                    ))
+                });
+            }
+        }
+        for rival in self.retained(principal_id).await? {
+            if rival.prs.contains(id) {
+                return rival.pr.parse().map(Some).map_err(|e| {
+                    EngineError::MalformedBlob(format!(
+                        "the PR of retained commit {} is held as {}: {e}",
+                        rival.tip.tip, rival.pr
                     ))
                 });
             }

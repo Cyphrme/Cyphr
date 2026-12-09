@@ -7,6 +7,7 @@
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::StateDigest as _;
 use cyphr_storage::engine::Consensus;
+use test_fixtures::PushWire as _;
 use test_fixtures::kit::pop_over;
 
 use crate::common::*;
@@ -91,5 +92,44 @@ async fn a_proof_naming_any_hash_variant_of_a_held_pr_is_resolved() {
         );
     }
     assert_eq!(got[0], Ok(true), "premise: the first spelling is accepted");
+    assert_eq!(got[1], got[0], "{got:?}");
+}
+
+/// Claim (SPEC 3.7.1/12.1): a proof asserting a retained rival's root by
+/// its other hash family's spelling is resolved to the rival as the first
+/// spelling is: the same receipt, and the rival becomes the chain.
+///
+/// Turns red if retained rivals are matched by their first spelling alone:
+/// the other spelling names a tip "not held" and nothing is stored.
+#[tokio::test]
+async fn a_proof_naming_any_hash_variant_of_a_retained_rival_is_resolved() {
+    let m = Mixed::new().await;
+    let new = |s: &str| test_fixtures::kit::Kp::pool(s);
+    let mut canonical = m.base.fork().await.expect("fork");
+    create_key(&mut canonical, &m.golden, &new("key_b"), NOW + 1).await;
+    let mut rival = m.base.fork().await.expect("fork");
+    create_key(&mut rival, &m.golden, &new("alice"), NOW + 2).await;
+    let spellings: Vec<String> = rival
+        .pr()
+        .as_multihash()
+        .variants()
+        .iter()
+        .map(|(alg, d)| format!("{alg}:{}", Base64UrlUnpadded::encode_string(d)))
+        .collect();
+    assert_eq!(spellings.len(), 2, "premise: one PR spelling per family");
+
+    let mut got = Vec::new();
+    for spelling in &spellings {
+        let e = m.engine(&[&m.base, &canonical]).await;
+        let _ = e.push_wire(&m.id, None, &last(&rival)).await;
+        let proof = pop_over(&m.golden, spelling, NOW + 900);
+        got.push(
+            e.submit_resync_json(&m.id, &proof, &[])
+                .await
+                .map(|r| (r.stored, r.promoted))
+                .map_err(|err| format!("{spelling}: {err}")),
+        );
+    }
+    assert_eq!(got[0], Ok((true, true)), "premise: the first spelling selects the rival");
     assert_eq!(got[1], got[0], "{got:?}");
 }
