@@ -78,12 +78,6 @@ impl ReceiptSigner for ServerIdentity {
 /// not something a client can act on; the reason goes to the log.
 #[derive(Debug, thiserror::Error)]
 pub enum ReceiptError {
-    /// A field to be attested is not a canonical identifier or digest.
-    #[error("{field}: {source}")]
-    Field {
-        field: &'static str,
-        source: cyphr::error::Error,
-    },
     /// The signer's algorithm or key does not yield a thumbprint.
     #[error("signer key is unusable: {0}")]
     Key(&'static str),
@@ -113,10 +107,10 @@ pub enum ReceiptError {
 /// principal exists, so it stays a mandatory `String`.
 #[derive(Debug, Clone)]
 pub struct Roots {
-    pub pr: String,
-    pub sr: Option<String>,
-    pub ar: Option<String>,
-    pub cr: Option<String>,
+    pub pr: TaggedDigest,
+    pub sr: Option<TaggedDigest>,
+    pub ar: Option<TaggedDigest>,
+    pub cr: Option<TaggedDigest>,
 }
 
 impl Roots {
@@ -147,11 +141,9 @@ pub async fn commit_receipt(
     now: i64,
     pg: &PrincipalGenesis,
     sequence: u64,
-    commit_id: impl Into<String>,
+    commit_id: &TaggedDigest,
     roots: &Roots,
 ) -> Result<coz::CozJson, ReceiptError> {
-    let commit_id = commit_id.into();
-    validate(&commit_id, roots)?;
     sign_statement(
         signer,
         now,
@@ -159,7 +151,7 @@ pub async fn commit_receipt(
         [
             ("pg", Value::String(pg.to_string())),
             ("sequence", Value::from(sequence)),
-            ("commit_id", Value::String(commit_id)),
+            ("commit_id", Value::String(commit_id.to_string())),
             ("roots", roots.to_value()),
         ],
     )
@@ -181,13 +173,11 @@ pub async fn tip_report(
     now: i64,
     pg: &PrincipalGenesis,
     sequence: u64,
-    commit_id: impl Into<String>,
+    commit_id: &TaggedDigest,
     roots: &Roots,
     commit_count: u64,
     last_updated: i64,
 ) -> Result<coz::CozJson, ReceiptError> {
-    let commit_id = commit_id.into();
-    validate(&commit_id, roots)?;
     sign_statement(
         signer,
         now,
@@ -195,7 +185,7 @@ pub async fn tip_report(
         [
             ("pg", Value::String(pg.to_string())),
             ("sequence", Value::from(sequence)),
-            ("commit_id", Value::String(commit_id)),
+            ("commit_id", Value::String(commit_id.to_string())),
             ("roots", roots.to_value()),
             ("commit_count", Value::from(commit_count)),
             ("last_updated", Value::from(last_updated)),
@@ -229,7 +219,7 @@ pub async fn server_report(
 /// One head a held statement names, as the engine reports it.
 #[derive(Debug, Clone)]
 pub struct HeldClaim {
-    pub commit_id: String,
+    pub commit_id: TaggedDigest,
     pub sequence: u64,
     pub held_since: i64,
 }
@@ -250,14 +240,6 @@ pub async fn held_report(
     fork_point: &cyphr::fork::ForkPoint,
     heads: &[HeldClaim],
 ) -> Result<coz::CozJson, ReceiptError> {
-    let digest = |field: &'static str, s: &str| {
-        s.parse::<TaggedDigest>()
-            .map(drop)
-            .map_err(|source| ReceiptError::Field { field, source })
-    };
-    for head in heads {
-        digest("heads.commit_id", &head.commit_id)?;
-    }
     sign_statement(
         signer,
         now,
@@ -286,35 +268,6 @@ pub async fn held_report(
         ],
     )
     .await
-}
-
-/// Refuse to sign a malformed value: every identifier/digest-bearing field
-/// is parsed (and discarded) at construction, not just at the wire
-/// boundary, so a value that is not valid never reaches a signature.
-///
-/// The id is a [`PrincipalGenesis`], so it is already a well-formed
-/// labelled id; only the roots and the commit id are parsed here.
-fn validate(commit_id: &str, roots: &Roots) -> Result<(), ReceiptError> {
-    fn digest(field: &'static str, s: &str) -> Result<(), ReceiptError> {
-        s.parse::<TaggedDigest>()
-            .map(drop)
-            .map_err(|source| ReceiptError::Field { field, source })
-    }
-    digest("commit_id", commit_id)?;
-    digest("roots.pr", &roots.pr)?;
-    // `sr`, `ar` and `cr` may legitimately be absent (a Dead principal has
-    // no AR; a principal that has not finalized a commit has no CR, #147).
-    // A present value still must parse as a `TaggedDigest`.
-    for (field, root) in [
-        ("roots.sr", &roots.sr),
-        ("roots.ar", &roots.ar),
-        ("roots.cr", &roots.cr),
-    ] {
-        if let Some(root) = root {
-            digest(field, root)?;
-        }
-    }
-    Ok(())
 }
 
 /// The one signing path: the kind's claims after `alg`/`now`/`tmb`/`typ`

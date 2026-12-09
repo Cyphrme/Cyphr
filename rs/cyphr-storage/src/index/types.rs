@@ -32,15 +32,27 @@ pub struct IndexableCoz {
     pub payload: Option<String>,
 }
 
-/// An algorithm as its name, the form every stored commit has it in.
-mod alg_name {
+/// An algorithm as its name, the form every stored commit has it in and
+/// every response states it in: for `#[serde(with = "...")]` on a
+/// [`coz::Alg`] field.
+pub mod alg_name {
     use serde::{Deserialize as _, Deserializer, Serializer};
 
-    pub(super) fn serialize<S: Serializer>(alg: &coz::Alg, s: S) -> Result<S::Ok, S::Error> {
+    /// Write `alg` as its name.
+    ///
+    /// # Errors
+    ///
+    /// The serializer's.
+    pub fn serialize<S: Serializer>(alg: &coz::Alg, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(alg.name())
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<coz::Alg, D::Error> {
+    /// Read an algorithm from its name.
+    ///
+    /// # Errors
+    ///
+    /// The deserializer's, or a name no algorithm has.
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<coz::Alg, D::Error> {
         let name = String::deserialize(d)?;
         coz::Alg::from_str(&name)
             .ok_or_else(|| serde::de::Error::custom(format!("unknown algorithm {name}")))

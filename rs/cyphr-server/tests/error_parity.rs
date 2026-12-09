@@ -67,7 +67,7 @@ async fn refusals(
     let entry = CommitEntry {
         txs,
         commit_id: "SHA-256:c".into(),
-        pr: "SHA-256:p".into(),
+        pr: Some(test_fixtures::td("p")),
         ..CommitEntry::default()
     };
     let imported = load_principal_from_commits(Genesis::Implicit(genesis), &[entry]).await;

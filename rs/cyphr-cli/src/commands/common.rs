@@ -452,10 +452,10 @@ pub fn get_commits_from_engine(
             .iter()
             .map(|entry| {
                 Ok(CommitEntry {
-                    commit_id: entry.commit.commit_id.clone(),
+                    commit_id: entry.commit.commit_id.to_string(),
                     auth_root: entry.commit.ar.clone(),
                     sr: entry.commit.sr.clone(),
-                    pr: entry.commit.pr.clone(),
+                    pr: Some(entry.commit.pr.clone()),
                     ..CommitEntry::from_bundle(entry.bundle.wire()).map_err(crate::Error::Json)?
                 })
             })
@@ -487,7 +487,7 @@ pub async fn raw_chain(
         .entries
         .into_iter()
         .map(|entry| RawCommit {
-            commit_id: entry.commit.commit_id,
+            commit_id: entry.commit.commit_id.to_string(),
             bundle: entry.bundle,
         })
         .collect())

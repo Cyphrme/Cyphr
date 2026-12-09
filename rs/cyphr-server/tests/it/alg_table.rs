@@ -109,7 +109,7 @@ async fn pay_of_unsupported_alg_is_unknown_alg_on_push_import_and_replay() {
     let entry = CommitEntry {
         txs: vec![vec![serde_json::value::to_raw_value(&coz).expect("coz")]],
         commit_id: "SHA-256:c".into(),
-        pr: "SHA-256:p".into(),
+        pr: Some(test_fixtures::td("p")),
         ..CommitEntry::default()
     };
     let imported = load_principal_from_commits(Genesis::Implicit(genesis), &[entry]).await;

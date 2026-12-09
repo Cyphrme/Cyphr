@@ -244,7 +244,7 @@ impl KeyMemos {
 }
 
 struct KeyMemo {
-    tip: String,
+    tip: TaggedDigest,
     keys: Vec<TaggedDigest>,
 }
 
@@ -882,7 +882,7 @@ async fn apply_fetched(
         let resulting = state.engine.get_tip(principal_id).await?;
         let attested = resulting.as_ref().is_some_and(|tip| {
             report.sequence.checked_add(1) == Some(tip.commit_count)
-                && tip.commit_id == report.commit_id.to_string()
+                && tip.commit_id == report.commit_id
         });
         if !attested {
             return Err(FetchFault::TipNotAttested);

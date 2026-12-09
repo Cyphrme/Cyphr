@@ -47,7 +47,7 @@ fn held(user: &User, id: &str) -> Held {
                     .await
                     .expect("retained branches")
                     .into_iter()
-                    .map(|b| b.tip),
+                    .map(|b| b.tip.to_string()),
             );
             let actions = engine
                 .get_patch(&identity, None, None)

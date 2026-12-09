@@ -86,7 +86,7 @@ pub fn ensure_server_init(data: &Path, key: &Path) {
 }
 
 /// `(commit_count, pr)` of every principal in the store at `data`.
-pub async fn tips(data: &Path) -> Vec<(cyphr::PrincipalGenesis, u64, String)> {
+pub async fn tips(data: &Path) -> Vec<(cyphr::PrincipalGenesis, u64, cyphr::state::TaggedDigest)> {
     let state = super::app_state(config_at(data)).expect("open store");
     state
         .engine

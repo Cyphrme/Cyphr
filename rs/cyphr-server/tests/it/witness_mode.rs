@@ -29,7 +29,7 @@ use cyphr_server::auth::ServerIdentity;
 use cyphr_server::config::{ServerConfig, ServerMode};
 use cyphr_server::{AppState, build_app_router, receipt};
 use cyphr_storage::blob::{Blake3Hash, BlobStore};
-use cyphr_storage::index::{DeriveToken, IndexableCommit, IndexerWrite};
+use cyphr_storage::index::{DeriveToken, IndexableCommit, IndexerWrite, NonEmpty};
 
 use crate::common::{attestor_server, build_genesis_push_body, get_json, post_json};
 
@@ -265,10 +265,10 @@ async fn rejects_unverifiable_delta() {
         pg: Vec::new(),
         manifest: None,
         principal_id: principal_id.clone(),
-        commit_ids: vec![CORRUPT_COMMIT.parse().expect("digest")],
+        commit_ids: NonEmpty::one(CORRUPT_COMMIT.parse().expect("digest")),
         sequence: 99,
         pre: None,
-        prs: vec![CORRUPT_PR.parse().expect("digest")],
+        prs: NonEmpty::one(CORRUPT_PR.parse().expect("digest")),
         srs: vec![CORRUPT_SR.parse().expect("digest")],
         ars: vec![CORRUPT_AR.parse().expect("digest")],
         crs: vec![CORRUPT_CR.parse().expect("digest")],
@@ -1786,7 +1786,7 @@ async fn sync_resumes_from_digest_anchor() {
         .map(|(_, v)| v.into_owned());
     assert_eq!(
         decoded_from.as_deref(),
-        Some(witness_tip_pr.as_str()),
+        Some(witness_tip_pr.to_string().as_str()),
         "the resync anchor MUST be the witness's own tip PR content digest, not a sequence number \
          -- captured second outbound query: {:?}",
         queries[1]

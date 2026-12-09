@@ -340,7 +340,7 @@ async fn eml_failure_after_manifest_is_repaired_by_the_next_load() {
         s.fail_eml.store(true, Ordering::SeqCst);
         let accepted = s.engine.push_wire(&id, None, &second).await;
         let accepted = accepted.expect("the commit is recorded once its manifest is stored");
-        assert!(accepted.manifest_hash.is_some(), "the manifest is stored");
+        assert!(accepted.manifest_hash().is_some(), "the manifest is stored");
 
         let tip = s
             .engine

@@ -92,7 +92,7 @@ use cyphr::PrincipalGenesis;
 use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_router};
 use cyphr_storage::blob::Blake3Hash;
-use cyphr_storage::index::{DeriveToken, IndexableCommit, Indexer, IndexerWrite};
+use cyphr_storage::index::{DeriveToken, IndexableCommit, Indexer, IndexerWrite, NonEmpty};
 use tempfile::TempDir;
 use test_fixtures::Pool;
 
@@ -1268,18 +1268,18 @@ async fn poison_index_directly(
         manifest: None,
         principal_id: PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![0x99; 32])
             .expect("32-byte digest"),
-        commit_ids: vec![
+        commit_ids: NonEmpty::one(
             "SHA-256:UE9JU09OX0NPTU1JVF9fX19fX19fX19fX19fX19fX18"
                 .parse()
                 .expect("digest"),
-        ],
+        ),
         sequence: 0,
         pre: None,
-        prs: vec![
+        prs: NonEmpty::one(
             "SHA-256:UE9JU09OX1BSX19fX19fX19fX19fX19fX19fX19fX18"
                 .parse()
                 .expect("digest"),
-        ],
+        ),
         srs: vec![
             "SHA-256:UE9JU09OX1NSX19fX19fX19fX19fX19fX19fX19fX18"
                 .parse()
@@ -1299,8 +1299,10 @@ async fn poison_index_directly(
         cozies: vec![],
         timestamp: 1_700_000_000,
         keys: vec![cyphr_storage::index::PublicKeyInfo {
-            thumbprint: victim_tmb_b64.to_string(),
-            algorithm: attacker.alg.clone(),
+            thumbprint: coz::Thumbprint::from_bytes(
+                Base64UrlUnpadded::decode_vec(victim_tmb_b64).expect("a base64url thumbprint"),
+            ),
+            algorithm: coz::Alg::from_str(&attacker.alg).expect("a known algorithm"),
             public_key: b64(&attacker.pubb),
         }],
     };

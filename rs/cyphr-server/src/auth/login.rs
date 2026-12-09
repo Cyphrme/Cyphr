@@ -520,7 +520,7 @@ pub struct SessionResponse {
     pub pg: PrincipalGenesis,
     /// The key that opened the session, which it stands or falls with,
     /// labelled `<ALG>:<b64ut>`.
-    pub tmb: String,
+    pub tmb: TaggedDigest,
     /// `noise-handshake-hash` for a session bound to the Noise channel that
     /// issued it, `key` for a browser edge session bound to its key alone.
     pub binding: &'static str,
@@ -555,7 +555,7 @@ pub async fn session(
     };
     Ok(Json(Envelope::unsigned(SessionResponse {
         pg: claims.pg().clone(),
-        tmb: claims.login_tmb().to_string(),
+        tmb: claims.login_tmb().clone(),
         binding,
         exp: claims.expires(),
     })))

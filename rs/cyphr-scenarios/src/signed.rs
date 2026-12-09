@@ -409,7 +409,8 @@ pub async fn verify_evidence_set(
         });
     }
     let genesis = chain.genesis.as_ref().ok_or("no chain to replay from")?;
-    let chain_ids: Vec<Option<String>> = chain.commit_ids.iter().cloned().map(Some).collect();
+    let chain_ids: Vec<Option<cyphr::state::TaggedDigest>> =
+        chain.commit_ids.iter().map(|id| id.parse().ok()).collect();
     let set = verify_fork_items(&forks, requested, genesis, &chain.entries, &chain_ids).await;
     if let Some(why) = set.rejected.first() {
         return Err(why.to_string());
@@ -419,7 +420,7 @@ pub async fn verify_evidence_set(
             pg: proof.pg.clone(),
         });
     }
-    let extended: std::collections::BTreeSet<&String> =
+    let extended: std::collections::BTreeSet<&cyphr::state::TaggedDigest> =
         set.extensions.iter().map(|e| &e.parent).collect();
     // A rival no verified item extends, which the chain has gone past, is
     // a resolved fork's abandoned branch (SPEC 15.8): evidence, not a live
@@ -431,7 +432,7 @@ pub async fn verify_evidence_set(
         .forks
         .iter()
         .filter_map(|(proof, _)| {
-            let mine = chain.commit_ids.get(usize::try_from(proof.height).ok()?);
+            let mine = chain_ids.get(usize::try_from(proof.height).ok()?)?.as_ref();
             let id = proof.commits.iter().find(|c| Some(*c) != mine).cloned()?;
             Some((id, proof.height))
         })
@@ -446,7 +447,7 @@ pub async fn verify_evidence_set(
                 .map(|e| (e.id.clone(), e.height)),
         )
         .collect::<Vec<_>>();
-    let rival_tips = live.into_iter().map(|(id, _)| id).collect();
+    let rival_tips = live.into_iter().map(|(id, _)| id.to_string()).collect();
     let resolved_at = passed.into_iter().map(|(_, height)| height + 1).collect();
     Ok(VerifiedSet {
         proven,

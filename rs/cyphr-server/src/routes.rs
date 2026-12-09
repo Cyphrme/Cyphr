@@ -82,7 +82,7 @@ pub struct ResyncResponse {
     /// The principal's storage key.
     pub principal_id: PrincipalGenesis,
     /// The asserted tip's PR.
-    pub id: String,
+    pub id: TaggedDigest,
     /// `false` when a proof for this tip was already held.
     pub stored: bool,
     /// The proof made the line it asserts the principal's chain.
@@ -188,16 +188,16 @@ impl<'de> Deserialize<'de> for PushRequest {
 #[derive(Debug, Serialize)]
 pub struct TipResponse {
     pub principal_id: PrincipalGenesis,
-    pub pr: String,
+    pub pr: TaggedDigest,
     /// `null` for a Dead principal that holds no data.
-    pub sr: Option<String>,
+    pub sr: Option<TaggedDigest>,
     /// `null` for a Dead principal.
-    pub ar: Option<String>,
+    pub ar: Option<TaggedDigest>,
     /// Current Commit Root; `null` if no commit has populated the EML log
     /// yet, matching the signed statement's `roots.cr` (#147).
     /// `docs/specs/http-envelope.md` `[envelope-r-cr]`.
-    pub cr: Option<String>,
-    pub commit_id: String,
+    pub cr: Option<TaggedDigest>,
+    pub commit_id: TaggedDigest,
     pub commit_count: u64,
     /// The principal's root at its last commit, `{size, pr}`: what a thin
     /// client pins and `GET /proof` certificates are checked against. The
@@ -240,7 +240,7 @@ pub struct PushResponse {
     pub blob_hashes: Vec<String>,
     /// The accepted commit's id -- a push client previously had no way to
     /// learn this without a follow-up `/tip` read.
-    pub commit_id: String,
+    pub commit_id: TaggedDigest,
     /// The accepted commit's 0-indexed position (the
     /// post-state commit count minus one).
     pub sequence: u64,
@@ -255,11 +255,11 @@ pub struct PushResponse {
 /// [`crate::receipt::Roots`]'s wire shape.
 #[derive(Debug, Serialize)]
 pub struct PushRoots {
-    pub pr: String,
-    pub sr: Option<String>,
-    pub ar: Option<String>,
+    pub pr: TaggedDigest,
+    pub sr: Option<TaggedDigest>,
+    pub ar: Option<TaggedDigest>,
     /// `null` for no commit root yet, as in the receipt's `roots.cr`.
-    pub cr: Option<String>,
+    pub cr: Option<TaggedDigest>,
 }
 
 /// Response for `POST /revoke` -- acknowledgement that a self-signed naked
@@ -270,7 +270,7 @@ pub struct PushRoots {
 #[derive(Debug, Serialize)]
 pub struct RevokeResponse {
     /// The revoked key's thumbprint, base64url -- now dead globally.
-    pub revoked_tmb: String,
+    pub revoked_tmb: coz::Thumbprint,
     /// Always true on a 2xx: the revoked key was durably recorded dead.
     pub recorded: bool,
 }
@@ -285,10 +285,11 @@ pub struct RevokeResponse {
 /// and may differ from the genesis key after a rotation.
 #[derive(Debug, Serialize)]
 pub struct GenesisKeyInfo {
-    pub alg: String,
+    #[serde(serialize_with = "cyphr_storage::index::alg_name::serialize")]
+    pub alg: coz::Alg,
     #[serde(rename = "pub")]
     pub pub_key: String,
-    pub tmb: String,
+    pub tmb: coz::Thumbprint,
     pub first_seen: i64,
 }
 
@@ -327,10 +328,11 @@ pub enum IdentityResponse {
 #[derive(Debug, Serialize)]
 pub struct KeyedIdentity {
     pub pg: PrincipalGenesis,
-    pub alg: String,
+    #[serde(serialize_with = "cyphr_storage::index::alg_name::serialize")]
+    pub alg: coz::Alg,
     #[serde(rename = "pub")]
     pub pub_key: String,
-    pub tmb: String,
+    pub tmb: coz::Thumbprint,
     pub genesis: GenesisKeyInfo,
 }
 
@@ -460,14 +462,12 @@ async fn error_tip(
         heads: error
             .heads
             .into_iter()
-            .map(|h| {
-                Ok(HeldHead {
-                    commit_id: stored_digest(&h.commit_id)?,
-                    sequence: h.sequence,
-                    held_since: Some(h.held_since),
-                })
+            .map(|h| HeldHead {
+                commit_id: h.commit_id,
+                sequence: h.sequence,
+                held_since: Some(h.held_since),
             })
-            .collect::<Result<_, AppError>>()?,
+            .collect(),
         now,
     };
     Ok(match coz {
@@ -476,25 +476,19 @@ async fn error_tip(
     })
 }
 
-/// A digest the engine stored, read back as the typed one the wire names.
-fn stored_digest(text: &str) -> Result<TaggedDigest, AppError> {
-    text.parse()
-        .map_err(|e| AppError::internal(format!("stored digest `{text}` is malformed: {e}")))
-}
-
 /// One served commit from the engine's account of it.
 fn served(
-    commit_id: &str,
+    commit_id: &TaggedDigest,
     sequence: u64,
-    pr: &str,
+    pr: &TaggedDigest,
     bundle: cyphr::replay::CommitWire,
-) -> Result<ServedCommit, AppError> {
-    Ok(ServedCommit {
-        commit_id: stored_digest(commit_id)?,
+) -> ServedCommit {
+    ServedCommit {
+        commit_id: commit_id.clone(),
         sequence,
-        pr: stored_digest(pr)?,
+        pr: pr.clone(),
         bundle,
-    })
+    }
 }
 
 /// The attestor's signed held statement over `error`, `None` without a
@@ -750,10 +744,7 @@ pub async fn evidence(
     let items = forks
         .into_iter()
         .map(|f| {
-            let pre = f.pre.as_deref().map(str::parse).transpose().map_err(|e| {
-                AppError::internal(format!("a stored fork's pre is no digest: {e}"))
-            })?;
-            EvidenceItem::fork(principal.clone(), f.sequence, pre, f.canonical, f.rival)
+            EvidenceItem::fork(principal.clone(), f.sequence, f.pre, f.canonical, f.rival)
                 .map(|mut item| {
                     item.seen = Some([f.canonical_seen, f.rival_seen]);
                     item
@@ -839,7 +830,7 @@ pub async fn resync(
         StatusCode::OK,
         Json(Envelope::unsigned(ResyncResponse {
             principal_id: receipt.principal_id,
-            id: receipt.id.to_string(),
+            id: receipt.id.clone(),
             stored: receipt.stored,
             promoted: receipt.promoted,
         })),
@@ -953,7 +944,7 @@ async fn sign_tip_attestation(
         crate::auth::server_now(),
         &t.principal_id,
         sequence,
-        t.commit_id.clone(),
+        &t.commit_id,
         &roots,
         t.commit_count,
         t.last_updated,
@@ -1002,7 +993,7 @@ async fn sign_patch_envelope(
     t: &TipState,
     pr: &PrincipalGenesis,
     bounded: bool,
-    served_end: Option<&str>,
+    served_end: Option<&TaggedDigest>,
     from: Option<u64>,
 ) -> Option<coz::CozJson> {
     if bounded {
@@ -1014,7 +1005,7 @@ async fn sign_patch_envelope(
         return None;
     }
     let reaches = match served_end {
-        Some(end) => end == t.commit_id,
+        Some(end) => *end == t.commit_id,
         None => from == Some(t.commit_count),
     };
     match sign_tip_attestation(state, t).await {
@@ -1100,25 +1091,23 @@ pub async fn patch(
                 e.bundle,
             )
         })
-        .collect::<Result<_, _>>()?;
+        .collect();
     let in_error = response.fork.is_some();
     let fork = match response.fork {
         Some(fork) => {
             let branches = fork
                 .branches
                 .into_iter()
-                .map(|b| {
-                    Ok(Branch {
-                        head: stored_digest(&b.head)?,
-                        canonical: b.canonical,
-                        entries: b
-                            .entries
-                            .into_iter()
-                            .map(|e| served(&e.commit_id, e.sequence, &e.pr, e.bundle))
-                            .collect::<Result<_, AppError>>()?,
-                    })
+                .map(|b| Branch {
+                    head: b.head,
+                    canonical: b.canonical,
+                    entries: b
+                        .entries
+                        .into_iter()
+                        .map(|e| served(&e.commit_id, e.sequence, &e.pr, e.bundle))
+                        .collect(),
                 })
-                .collect::<Result<_, AppError>>()?;
+                .collect();
             Some(ForkPatch::new(fork.fork_point, branches).map_err(|e| {
                 AppError::internal(format!("the engine's branches are no fork: {e}"))
             })?)
@@ -1169,7 +1158,7 @@ pub async fn patch(
                 &t,
                 &query.pg,
                 query.to.is_some(),
-                served_end.as_deref(),
+                served_end.as_ref(),
                 from,
             )
             .await
@@ -1283,7 +1272,7 @@ pub async fn push(
     }
     .map_err(AppError::engine)?;
 
-    let tip = result.tip.as_ref().ok_or_else(|| {
+    let tip = result.tip().ok_or_else(|| {
         AppError::bad_request("bundle formed no commit and the principal has no committed state")
     })?;
     let signer = state.attestor_signer();
@@ -1291,7 +1280,7 @@ pub async fn push(
         push_response(&result, tip, crate::auth::server_now(), signer.as_deref()).await;
     if let Some(reason) = receipt_unavailable {
         tracing::error!(
-            principal = %result.principal_id,
+            principal = %result.principal_id(),
             %reason,
             "commit is durable but its receipt could not be signed; answering unsigned"
         );
@@ -1304,13 +1293,13 @@ pub async fn push(
 /// or re-derives roots (the ingest replay is the authority; an index that
 /// disagrees is a reindex concern, not a push response).
 async fn push_response(
-    result: &cyphr_storage::engine::IngestResult,
+    result: &cyphr_storage::engine::Ingested,
     tip: &cyphr_storage::engine::CommittedTip,
     now: i64,
     signer: Option<&dyn receipt::ReceiptSigner>,
 ) -> (Envelope<PushResponse>, Option<receipt::ReceiptError>) {
     let payload = PushResponse {
-        blob_hashes: result.blob_hashes.iter().map(|h| h.to_string()).collect(),
+        blob_hashes: result.blob_hashes().iter().map(|h| h.to_string()).collect(),
         commit_id: tip.commit_id.clone(),
         sequence: tip.sequence,
         roots: PushRoots {
@@ -1336,9 +1325,9 @@ async fn push_response(
     match receipt::commit_receipt(
         signer,
         now,
-        &result.principal_id,
+        result.principal_id(),
         tip.sequence,
-        tip.commit_id.clone(),
+        &tip.commit_id,
         &roots,
     )
     .await
@@ -1366,13 +1355,12 @@ pub async fn revoke(
     State(state): State<Arc<AppState>>,
     AppJson(envelope): AppJson<Box<serde_json::value::RawValue>>,
 ) -> Result<impl IntoResponse, AppError> {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
     let verified = crate::revoke::interpret(envelope.get().as_bytes())?;
 
     crate::revoke::record_revoke(&state, verified.tmb(), verified.evidence()).await?;
 
     let payload = RevokeResponse {
-        revoked_tmb: Base64UrlUnpadded::encode_string(verified.tmb().as_bytes()),
+        revoked_tmb: verified.tmb().clone(),
         recorded: true,
     };
     Ok((StatusCode::OK, Json(Envelope::unsigned(payload))))
@@ -1400,13 +1388,13 @@ pub async fn identity(State(state): State<Arc<AppState>>) -> Result<impl IntoRes
             let genesis_key = principal.genesis_key();
             Some(KeyedIdentity {
                 pg: principal.pg().clone(),
-                alg: identity.alg().name().to_string(),
+                alg: identity.alg(),
                 pub_key: Base64UrlUnpadded::encode_string(identity.pub_key()),
-                tmb: Base64UrlUnpadded::encode_string(tmb.as_bytes()),
+                tmb,
                 genesis: GenesisKeyInfo {
-                    alg: genesis_key.alg().to_owned(),
+                    alg: genesis_key.signing_alg(),
                     pub_key: Base64UrlUnpadded::encode_string(genesis_key.pub_key()),
-                    tmb: Base64UrlUnpadded::encode_string(genesis_key.tmb().as_bytes()),
+                    tmb: genesis_key.tmb().clone(),
                     first_seen: genesis_key.first_seen(),
                 },
             })
@@ -1564,7 +1552,7 @@ mod commit_count_underflow_tests {
     async fn push_test_genesis_ingest(
         state: &AppState,
         now: i64,
-    ) -> (cyphr::PrincipalGenesis, cyphr_storage::engine::IngestResult) {
+    ) -> (cyphr::PrincipalGenesis, cyphr_storage::engine::Ingested) {
         let g = push_test_genesis_full(state, now).await;
         (g.principal_id, g.ingest)
     }
@@ -1573,7 +1561,7 @@ mod commit_count_underflow_tests {
     /// its next commit.
     struct PushedGenesis {
         principal_id: cyphr::PrincipalGenesis,
-        ingest: cyphr_storage::engine::IngestResult,
+        ingest: cyphr_storage::engine::Ingested,
         principal: cyphr::Principal,
         golden_kp: coz::KeyPair,
     }
@@ -1754,14 +1742,14 @@ mod commit_count_underflow_tests {
             .await
             .expect("get_tip")
             .expect("tip");
-        assert_ne!(served_end.as_deref(), Some(later.commit_id.as_str()));
+        assert_ne!(served_end.as_ref(), Some(&later.commit_id));
 
         let coz = sign_patch_envelope(
             &state,
             &later,
             &principal_id,
             false,
-            served_end.as_deref(),
+            served_end.as_ref(),
             None,
         )
         .await;
@@ -1775,7 +1763,7 @@ mod commit_count_underflow_tests {
             .expect("get_patch");
         let end = full.entries.last().map(|e| e.commit.commit_id.clone());
         let coz =
-            sign_patch_envelope(&state, &later, &principal_id, false, end.as_deref(), None).await;
+            sign_patch_envelope(&state, &later, &principal_id, false, end.as_ref(), None).await;
         assert!(coz.is_some(), "a range reaching the tip is attested");
     }
 
@@ -1829,7 +1817,7 @@ mod commit_count_underflow_tests {
     async fn push_response_tip_equals_the_indexed_tip() {
         let (state, _dir) = attestor_state().await;
         let (principal_id, ingest) = push_test_genesis_ingest(&state, 1_700_200_200).await;
-        let committed = ingest.tip.expect("a commit forms a tip");
+        let committed = ingest.tip().cloned().expect("a commit forms a tip");
         let indexed = state
             .engine
             .get_tip(&principal_id)
@@ -1911,30 +1899,26 @@ mod commit_count_underflow_tests {
 // A committed push is always reported as committed
 // ========================================================================
 
-/// Claim: once a commit is durable, the push answer is `201` carrying that
-/// commit's tip -- a receipt that cannot be signed degrades to an unsigned
-/// envelope, never to an error. Red if `push_response` fails (the route
-/// would answer 500 for a write that landed).
-///
-/// Pure-function tests, because no fault reachable over HTTP lands after a
-/// durable commit (see `tests/peer_bounds.rs`). The failure is injected
-/// through `receipt::commit_receipt`'s own refusal of a value that is not a
-/// digest. A failing signer is covered end to end in
-/// `tests/receipt_signer.rs`.
+/// Claim: the push answer states an absent commit root as `null` in the
+/// payload and the signed statement alike. A pure-function test, because no
+/// ordinary push reaches a tip with no commit root. A receipt that cannot be
+/// signed degrades to an unsigned envelope, never an error; that is covered
+/// end to end in `tests/receipt_signer.rs`.
 #[cfg(test)]
 mod push_response_tests {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    use cyphr_storage::engine::{CommittedTip, IngestResult};
+    use cyphr_storage::engine::{CommittedTip, Ingested};
 
     use super::*;
-    use crate::envelope::Statement;
 
-    fn digest(fill: u8) -> String {
+    fn digest(fill: u8) -> TaggedDigest {
         format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&[fill; 32]))
+            .parse()
+            .expect("labelled digest")
     }
 
     fn pg(fill: u8) -> cyphr::PrincipalGenesis {
-        digest(fill).parse().expect("labelled id")
+        digest(fill).to_string().parse().expect("labelled id")
     }
 
     fn identity() -> (crate::auth::ServerIdentity, tempfile::TempDir) {
@@ -1958,7 +1942,7 @@ mod push_response_tests {
         )
     }
 
-    fn committed(commit_id: String) -> (IngestResult, CommittedTip) {
+    fn committed(commit_id: TaggedDigest) -> (Ingested, CommittedTip) {
         let tip = CommittedTip {
             sequence: 4,
             commit_id,
@@ -1967,11 +1951,11 @@ mod push_response_tests {
             ar: Some(digest(3)),
             cr: Some(digest(4)),
         };
-        let result = IngestResult {
+        let result = Ingested::Commit {
             principal_id: pg(9),
             blob_hashes: Vec::new(),
-            manifest_hash: None,
-            tip: Some(tip.clone()),
+            manifest_hash: cyphr_storage::blob::Blake3Hash::from_bytes([0; 32]),
+            tip: tip.clone(),
         };
         (result, tip)
     }
@@ -1998,29 +1982,6 @@ mod push_response_tests {
         let signed_cr = &wire["statement"]["coz"]["pay"]["roots"]["cr"];
         assert_eq!(payload_cr, signed_cr, "wire: {wire}");
         assert!(signed_cr.is_null(), "wire: {wire}");
-    }
-
-    /// Backs: a receipt-signing failure never turns a committed push into an error; the commit is
-    /// reported unsigned. Unit: a non-digest `commit_id` is unreachable through real ingest.
-    #[tokio::test]
-    async fn push_response_receipt_failure_is_still_a_committed_answer() {
-        let (identity, _dir) = identity();
-        // Not a digest: `commit_receipt` refuses to sign it.
-        let (result, tip) = committed("not-a-digest".to_string());
-        let (env, unavailable) = push_response(
-            &result,
-            &tip,
-            1_700_000_000,
-            Some(&identity as &dyn receipt::ReceiptSigner),
-        )
-        .await;
-        assert!(matches!(
-            unavailable,
-            Some(receipt::ReceiptError::Field { .. })
-        ));
-        assert!(matches!(env.statement, Statement::Unsigned));
-        assert_eq!(env.payload.sequence, 4, "the commit is still reported");
-        assert_eq!(env.payload.commit_id, "not-a-digest");
     }
 }
 

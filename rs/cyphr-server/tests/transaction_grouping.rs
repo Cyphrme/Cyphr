@@ -307,7 +307,7 @@ async fn grouped_transaction_end_to_end() {
         .expect("the client follows the grouped chain");
     let tip = chain.held_tip().expect("held tip");
     assert_eq!(tip.commits, 3);
-    assert_eq!(tip.pr, p.pr_tagged().unwrap(), "client PR");
+    assert_eq!(tip.pr.to_string(), p.pr_tagged().unwrap(), "client PR");
 
     // The manifest records the grouping: a restarted server reads it back.
     drop(app);

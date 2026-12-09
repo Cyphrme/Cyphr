@@ -385,9 +385,9 @@ struct HeldFork {
     /// The commit position both commits take.
     height: usize,
     /// The Principal Root both extend.
-    pre: Option<String>,
+    pre: Option<cyphr::state::TaggedDigest>,
     /// The two commit ids.
-    commits: [String; 2],
+    commits: [cyphr::state::TaggedDigest; 2],
     /// The commit the record does not follow.
     rival: CommitWire,
     /// When the store first held the rival, if it recorded it.
@@ -483,14 +483,22 @@ async fn held_of(round: &Round<'_>) -> crate::Result<(Vec<HeldFork>, Vec<HeldRev
                 .or_else(|| contest.commits.iter().find(|c| **c != rival).cloned());
             let Some(reference) = reference else { continue };
             let commits = [reference, rival];
+            let resolution = match record.principal() {
+                Some(principal) => resolution_of(&commits, &assessed, principal)?,
+                None => None,
+            };
+            let [Ok(first), Ok(second)] = commits.each_ref().map(|c| c.parse()) else {
+                continue;
+            };
+            let pre = match contest.pre.as_deref().map(str::parse).transpose() {
+                Ok(pre) => pre,
+                Err(_) => continue,
+            };
             forks.push(HeldFork {
                 height: usize::try_from(contest.sequence).unwrap_or(usize::MAX),
-                pre: contest.pre.clone(),
-                resolution: match record.principal() {
-                    Some(principal) => resolution_of(&commits, &assessed, principal)?,
-                    None => None,
-                },
-                commits,
+                pre,
+                resolution,
+                commits: [first, second],
                 rival: found.rival.clone(),
                 first_seen: found.rival_seen,
             });
@@ -868,7 +876,7 @@ fn fork_views(forks: &[HeldFork]) -> Vec<ForkView> {
         .iter()
         .map(|f| ForkView {
             height: u64::try_from(f.height).unwrap_or(u64::MAX),
-            heads: f.commits.clone(),
+            heads: f.commits.each_ref().map(ToString::to_string),
             kept: f.resolution.as_ref().map(|r| r.kept.clone()),
         })
         .collect()

@@ -8,8 +8,6 @@
 //! - `pr_array_wrap_is_loud_not_unwrapped`: the field-disposition rule for every digest-bearing
 //!   field (`pr`, `commit_id`, `roots.{pr,sr,ar,cr}`) -- non-digest encodings (array-wrap, number,
 //!   null) are rejected loudly, never unwrapped.
-//! - `receipt_rejects_malformed_digest`: receipt construction cannot sign a malformed digest into
-//!   `commit_id`/`roots`.
 //! - `genesis_commit_root_is_accepted`: a genesis-stage report (no commit root yet) signs and
 //!   parses cleanly -- the empty `cr` sentinel is absence, not a malformed digest.
 //!
@@ -25,15 +23,9 @@
 //!   fields: `pr: coz::Thumbprint`, `commit_id: TaggedDigest`, `sequence: u64`, `roots:
 //!   TipReportRoots { pr, sr, ar, cr: Option<TaggedDigest> }` -- the minimal shape these tests
 //!   need, nothing added.
-//! - `Roots`'s `pr`/`sr`/`ar` stay `String`-typed and validate at the point `sign_receipt` consumes
-//!   them, rather than becoming `TaggedDigest`-typed themselves: `Roots` is constructed at the
-//!   `/tip` and `/push` handlers directly from storage's `String` fields, so keeping their public
-//!   shape `String` avoids forcing every call site to parse before it can even attempt
-//!   construction, while `tip_report`/`commit_receipt` still refuse (return `None`) on a malformed
-//!   field. `cr` alone is `Option<String>` (#147): storage's former empty-string "no commit root
-//!   yet" sentinel is typed absence here, not a `String` a caller could confuse with a genuine
-//!   empty digest -- `routes.rs`'s handlers perform the empty-string-to-`None` conversion at
-//!   construction.
+//! - `Roots` and the `commit_id` the signers take are `TaggedDigest`s, so a malformed digest cannot
+//!   reach a signature: that is a compile-time fact, not a runtime refusal. `cr` is
+//!   `Option<TaggedDigest>` (#147): "no commit root yet" is typed absence.
 
 mod common;
 
@@ -83,10 +75,9 @@ fn arb_digest_bytes() -> impl Strategy<Value = Vec<u8>> {
 /// `cyphr::state::TaggedDigest` -- never a hand-rolled encoding. For
 /// `commit_id`/`roots.<field>` ONLY -- `pr` is untagged, see
 /// [`principal_digest`].
-fn digest_string(bytes: &[u8]) -> String {
+fn digest_string(bytes: &[u8]) -> TaggedDigest {
     TaggedDigest::new(HashAlg::Sha256, bytes.to_vec())
         .expect("32 bytes matches SHA-256's expected digest length")
-        .to_string()
 }
 
 /// Build a receipt's top-level `pg`: the typed, labelled genesis id of a
@@ -157,19 +148,13 @@ fn arb_malformed_shape() -> impl Strategy<Value = MalformedShape> {
     ]
 }
 
-/// `cr: ""` means "absent" (mirrors every existing call site's usage, and
-/// `receipt::Roots.cr`'s own `Option<String>` shape, #147) -- every other
-/// value passes through as `Some`.
-fn roots_from(pr: &str, sr: &str, ar: &str, cr: &str) -> Roots {
+/// The same root in every slot of a [`Roots`].
+fn roots_from(root: &TaggedDigest) -> Roots {
     Roots {
-        pr: pr.to_string(),
-        sr: Some(sr.to_string()),
-        ar: Some(ar.to_string()),
-        cr: if cr.is_empty() {
-            None
-        } else {
-            Some(cr.to_string())
-        },
+        pr: root.clone(),
+        sr: Some(root.clone()),
+        ar: Some(root.clone()),
+        cr: Some(root.clone()),
     }
 }
 
@@ -229,7 +214,7 @@ fn null_sr_and_ar_are_absent_roots_but_a_missing_field_is_malformed() {
         1_700_000_000,
         &principal_digest(&[9u8; 32]),
         0u64,
-        root,
+        &root,
         &roots,
         1,
         1_700_000_000,
@@ -263,7 +248,7 @@ proptest! {
         let root = digest_string(&[7u8; 32]);
         let roots = Roots { pr: root.clone(), sr: None, ar: None, cr: None };
         let report = block_on(receipt::tip_report(
-            &identity, now, &principal_digest(&[9u8; 32]), 0u64, root, &roots, 1, now,
+            &identity, now, &principal_digest(&[9u8; 32]), 0u64, &root, &roots, 1, now,
         ))
         .expect("signable");
         prop_assert_eq!(TipReport::parse(&report).expect("parses").now, Some(now));
@@ -294,7 +279,7 @@ fn a_statement_of_another_typ_is_not_a_tip_report() {
         1_700_000_000,
         &principal_digest(&[9u8; 32]),
         0u64,
-        root,
+        &root,
         &roots,
         1,
         1_700_000_000,
@@ -328,10 +313,10 @@ proptest! {
         let pr_root = digest_string(&pr_bytes);
         let pr = principal_digest(&pr_bytes);
         let commit_id = digest_string(&commit_bytes);
-        let roots = roots_from(&pr_root, &pr_root, &pr_root, &pr_root);
+        let roots = roots_from(&pr_root);
 
         let mut report = block_on(receipt::tip_report(
-            &identity, 1_700_000_000, &pr, seq, commit_id, &roots, seq + 1, 1_700_000_000,
+            &identity, 1_700_000_000, &pr, seq, &commit_id, &roots, seq + 1, 1_700_000_000,
         ))
         .expect("compose report");
 
@@ -371,10 +356,10 @@ proptest! {
         let pr_root = digest_string(&pr_bytes);
         let pr = principal_digest(&pr_bytes);
         let commit_b = digest_string(&differing_bytes(&commit_bytes));
-        let roots = roots_from(&pr_root, &pr_root, &pr_root, &pr_root);
+        let roots = roots_from(&pr_root);
 
         let b = block_on(receipt::tip_report(
-            &identity, 1_700_000_000, &pr, 5u64, commit_b, &roots, 6, 1_700_000_000,
+            &identity, 1_700_000_000, &pr, 5u64, &commit_b, &roots, 6, 1_700_000_000,
         ))
         .expect("compose report b");
 
@@ -439,10 +424,10 @@ proptest! {
         let pr_root = digest_string(&pr_bytes);
         let pr = principal_digest(&pr_bytes);
         let commit_b = digest_string(&differing_bytes(&commit_bytes));
-        let roots = roots_from(&pr_root, &pr_root, &pr_root, &pr_root);
+        let roots = roots_from(&pr_root);
 
         let b = block_on(receipt::tip_report(
-            &identity, 1_700_000_000, &pr, 5u64, commit_b.clone(), &roots, 6, 1_700_000_000,
+            &identity, 1_700_000_000, &pr, 5u64, &commit_b, &roots, 6, 1_700_000_000,
         ))
         .expect("compose report b");
 
@@ -450,8 +435,8 @@ proptest! {
         // before corruption -- what an array-unwrap bug would recover.
         let own_value = match malformed_field {
             "pg" => pr.to_string(),
-            "commit_id" => commit_b.clone(),
-            "roots.pr" | "roots.sr" | "roots.ar" | "roots.cr" => pr_root.clone(),
+            "commit_id" => commit_b.to_string(),
+            "roots.pr" | "roots.sr" | "roots.ar" | "roots.cr" => pr_root.to_string(),
             _ => unreachable!("prop_oneof exhausts exactly these field names"),
         };
 
@@ -469,71 +454,6 @@ proptest! {
             malformed_field, malformed_value, shape
         );
 
-    }
-
-    /// `receipt_rejects_malformed_digest`
-    ///
-    /// Receipt CONSTRUCTION cannot sign a malformed digest:
-    /// `receipt::tip_report` validates `commit_id` and every `Roots`
-    /// field as `TaggedDigest`, and `pr` as a bare genesis identifier, and
-    /// refuses (returns `None`) rather than silently signing an
-    /// unvalidated value. Which digest-bearing parameter is corrupted is
-    /// drawn independently per case across all six (`pr`, `commit_id`,
-    /// and each of the four `Roots` fields) so the property covers the
-    /// whole parameter surface, not one hardcoded field.
-    #[test]
-    fn receipt_rejects_malformed_digest(
-        pr_bytes in arb_digest_bytes(),
-        commit_bytes in arb_digest_bytes(),
-        malformed_field in prop_oneof![
-            Just("commit_id"),
-            Just("roots.pr"), Just("roots.sr"), Just("roots.ar"), Just("roots.cr"),
-        ],
-        malformed_digest in arb_malformed_digest_string(),
-    ) {
-        let (_dir, identity) = identity_with_seed(0x55);
-        let pr_root = digest_string(&pr_bytes);
-        let pr = principal_digest(&pr_bytes);
-        let commit_id = digest_string(&commit_bytes);
-        let mut roots = roots_from(&pr_root, &pr_root, &pr_root, &pr_root);
-
-        let (arg_pr, arg_commit) = match malformed_field {
-            "commit_id" => (pr.clone(), malformed_digest.clone()),
-            "roots.pr" => {
-                roots.pr = malformed_digest.clone();
-                (pr.clone(), commit_id.clone())
-            },
-            "roots.sr" => {
-                roots.sr = Some(malformed_digest.clone());
-                (pr.clone(), commit_id.clone())
-            },
-            "roots.ar" => {
-                roots.ar = Some(malformed_digest.clone());
-                (pr.clone(), commit_id.clone())
-            },
-            "roots.cr" => {
-                roots.cr = Some(malformed_digest.clone());
-                (pr.clone(), commit_id.clone())
-            },
-            _ => unreachable!("prop_oneof exhausts exactly these field names"),
-        };
-
-        let result = block_on(receipt::tip_report(
-            &identity, 1_700_000_000, &arg_pr, 5u64, arg_commit, &roots, 6, 1_700_000_000,
-        ));
-        prop_assert!(
-            result.is_err(),
-            "tip_report MUST refuse to sign a malformed {}={:?}, not silently build the receipt",
-            malformed_field, malformed_digest
-        );
-        prop_assert!(
-            matches!(
-                &result,
-                Err(receipt::ReceiptError::Field { field, .. }) if *field == malformed_field
-            ),
-            "the refusal MUST name the corrupted field {}: {:?}",
-            malformed_field, result
-        );
     }
 }
 
@@ -567,14 +487,17 @@ async fn genesis_commit_root_is_accepted() {
     let commit_id = digest_string(&[0x88; 32]);
     // `cr` absent -- the typed counterpart of storage's former "no commit
     // root yet" sentinel.
-    let roots = roots_from(&pr_root, &pr_root, &pr_root, "");
+    let roots = Roots {
+        cr: None,
+        ..roots_from(&pr_root)
+    };
 
     let coz = receipt::tip_report(
         &identity,
         1_700_000_000,
         &pr,
         0u64,
-        commit_id,
+        &commit_id,
         &roots,
         1,
         1_700_000_000,

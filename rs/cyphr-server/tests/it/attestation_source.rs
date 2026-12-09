@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use cyphr_server::build_router;
 use cyphr_storage::blob::Blake3Hash;
-use cyphr_storage::index::{DeriveToken, IndexableCommit, Indexer, IndexerWrite};
+use cyphr_storage::index::{DeriveToken, IndexableCommit, Indexer, IndexerWrite, NonEmpty};
 
 use crate::common::{attestor_server, build_genesis_push_body, get_json, post_json};
 
@@ -59,10 +59,10 @@ async fn corrupt_indexer_tip(
         pg: Vec::new(),
         manifest: None,
         principal_id: principal_id.clone(),
-        commit_ids: vec![corrupt_root("COMMIT_ID", bare).parse().expect("digest")],
+        commit_ids: NonEmpty::one(corrupt_root("COMMIT_ID", bare).parse().expect("digest")),
         sequence: 99,
         pre: None,
-        prs: vec![corrupt_pr(bare).parse().expect("digest")],
+        prs: NonEmpty::one(corrupt_pr(bare).parse().expect("digest")),
         srs: vec![corrupt_sr(bare).parse().expect("digest")],
         ars: vec![corrupt_ar(bare).parse().expect("digest")],
         crs: vec![corrupt_cr(bare).parse().expect("digest")],
@@ -110,10 +110,11 @@ async fn roots_derive_from_blobs() {
         .await
         .unwrap()
         .expect("tip exists");
-    assert_eq!(index_tip.pr, corrupt_pr(principal_id));
-    assert_eq!(index_tip.sr, Some(corrupt_sr(principal_id)));
-    assert_eq!(index_tip.ar, Some(corrupt_ar(principal_id)));
-    assert_eq!(index_tip.cr, Some(corrupt_cr(principal_id)));
+    let spelled = |d: Option<cyphr::state::TaggedDigest>| d.map(|d| d.to_string());
+    assert_eq!(index_tip.pr.to_string(), corrupt_pr(principal_id));
+    assert_eq!(spelled(index_tip.sr), Some(corrupt_sr(principal_id)));
+    assert_eq!(spelled(index_tip.ar), Some(corrupt_ar(principal_id)));
+    assert_eq!(spelled(index_tip.cr), Some(corrupt_cr(principal_id)));
 
     // 3. GET /tip MUST NOT return a receipt signed over corrupted index values (all 4 root fields).
     let (tip_status, tip_body) = get_json(app.clone(), &format!("/tip?pg={principal_id}")).await;
