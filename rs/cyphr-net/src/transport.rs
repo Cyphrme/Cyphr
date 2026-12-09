@@ -461,6 +461,8 @@ impl Role {
 #[derive(Debug)]
 pub struct BindStatement {
     coz: coz::CozJson,
+    /// The pay as received: the bytes the signature covers.
+    pay: Box<serde_json::value::RawValue>,
     h: Vec<u8>,
     pg: PrincipalGenesis,
     role: String,
@@ -517,7 +519,16 @@ impl BindStatement {
             });
         }
         let sidecar = members.get("keys").cloned();
+        #[derive(serde::Deserialize)]
+        struct Written {
+            pay: Box<serde_json::value::RawValue>,
+        }
+        let written: Written =
+            serde_json::from_slice(plaintext).map_err(|_| TransportError::BadBinding {
+                what: "the statement is not Coz JSON",
+            })?;
         Ok(Self {
+            pay: written.pay,
             h: crate::login::parse_handshake_hash(str_field(&coz.pay, "h")?).ok_or(
                 TransportError::BadBinding {
                     what: "the statement h is not a labelled handshake hash (`BLAKE2s:<b64ut>`)",
@@ -613,10 +624,7 @@ impl BindStatement {
     /// [`TransportError::BadBinding`] when the pay does not name the key
     /// (algorithm or thumbprint) or the signature does not verify.
     pub fn verify(&self, key: &Key) -> Result<(), TransportError> {
-        let pay = serde_json::to_vec(&self.coz.pay).map_err(|_| TransportError::BadBinding {
-            what: "the statement pay does not serialize",
-        })?;
-        cyphr::parsed_coz::verify_signed(&pay, &self.coz.sig, key)
+        cyphr::parsed_coz::verify_signed(self.pay.get().as_bytes(), &self.coz.sig, key)
             .map(drop)
             .map_err(|_| TransportError::BadBinding {
                 what: "the statement does not name the key or the signature does not verify",
