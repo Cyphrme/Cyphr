@@ -68,13 +68,55 @@ pub struct PatchResponse {
     pub fork: Option<PatchFork>,
 }
 
-/// An Error principal's patch beyond the common chain.
+/// An Error principal's patch beyond the common chain: the branches from
+/// the fork point, exactly one of them the canonical one.
 #[derive(Debug, Clone)]
 pub struct PatchFork {
     /// Where the branches part.
     pub fork_point: ForkPoint,
-    /// Each branch, ordered by head commit id.
-    pub branches: Vec<PatchBranch>,
+    /// The branch the engine's index serves.
+    pub canonical: PatchBranch,
+    /// The other branches, ordered by head commit id.
+    pub others: Vec<PatchBranch>,
+}
+
+impl PatchFork {
+    /// The fork of `branches` parting at `fork_point`.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::Storage`] unless exactly one branch is canonical.
+    pub(super) fn new(
+        fork_point: ForkPoint,
+        mut branches: Vec<PatchBranch>,
+    ) -> Result<Self, EngineError> {
+        let mut marked = branches
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.canonical)
+            .map(|(at, _)| at);
+        let at = marked.next();
+        let only_one = marked.next().is_none();
+        match at {
+            Some(at) if only_one => Ok(Self {
+                fork_point,
+                canonical: branches.remove(at),
+                others: branches,
+            }),
+            _ => Err(EngineError::Storage(
+                "an Error principal's branches do not hold exactly one canonical".into(),
+            )),
+        }
+    }
+
+    /// Every branch, ordered by head commit id.
+    #[must_use]
+    pub fn into_branches(self) -> Vec<PatchBranch> {
+        let mut all = self.others;
+        all.push(self.canonical);
+        all.sort_by(|a, b| a.head.cmp(&b.head));
+        all
+    }
 }
 
 /// One accepted action-only bundle (SPEC 4.8.1): its actions are recorded
@@ -399,10 +441,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         }
 
         let fork = match error {
-            Some((fork_point, heads)) => Some(PatchFork {
-                branches: self.branches_of(pg, &fork_point, &heads).await?,
-                fork_point,
-            }),
+            Some((fork_point, heads)) => Some(PatchFork::new(
+                fork_point.clone(),
+                self.branches_of(pg, &fork_point, &heads).await?,
+            )?),
             None => None,
         };
 

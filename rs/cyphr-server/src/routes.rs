@@ -914,8 +914,9 @@ pub async fn patch(
     let in_error = response.fork.is_some();
     let fork = match response.fork {
         Some(fork) => {
+            let fork_point = fork.fork_point.clone();
             let branches = fork
-                .branches
+                .into_branches()
                 .into_iter()
                 .map(|b| Branch {
                     head: b.head,
@@ -927,7 +928,7 @@ pub async fn patch(
                         .collect(),
                 })
                 .collect();
-            Some(ForkPatch::new(fork.fork_point, branches).map_err(|e| {
+            Some(ForkPatch::new(fork_point, branches).map_err(|e| {
                 AppError::internal(format!("the engine's branches are no fork: {e}"))
             })?)
         },
