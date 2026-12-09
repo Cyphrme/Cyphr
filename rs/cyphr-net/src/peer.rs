@@ -21,7 +21,7 @@ use cyphr::eml::MemoryStorage;
 use cyphr::parsed_coz::CozHeader;
 use cyphr::principal::{Clock, system_clock};
 use cyphr::replay::{
-    ActionBundle, Bundle, BundleId, CommitBundle, CommitWire, WireBundle, WireError, replay_held,
+    ActionBundle, Bundle, BundleId, CommitBundle, CommitWire, Refusal, WireBundle, WireError, replay_held,
 };
 use cyphr::revoke::{
     Cutoff, DeadKeys, ParsedRevoke, RevokeFailure, VerifiedRevoke, parse_naked_revoke,
@@ -709,23 +709,40 @@ pub(crate) enum EntryRefusal {
 /// refusal of its pay header.
 pub(crate) fn decode_entry(bundle: &WireBundle) -> Result<Bundle, EntryRefusal> {
     bundle.decode().map_err(|e| match e.error {
-        WireError::Header(source) | WireError::Protocol(source) => EntryRefusal::Replay(source),
-        WireError::Shape(shape) => EntryRefusal::Replay(shape.into()),
-        WireError::NotJson => EntryRefusal::Malformed("blob is not JSON"),
-        WireError::MissingPay => EntryRefusal::Malformed("no pay"),
-        WireError::BadSig => EntryRefusal::Malformed("sig is not base64url"),
-        WireError::KeyFields | WireError::Key(_) => EntryRefusal::Malformed("a key is malformed"),
-        WireError::Misplaced => EntryRefusal::Malformed("a coz is in the wrong part of the bundle"),
-        WireError::EmptyTransaction => EntryRefusal::Malformed("a transaction holds no coz"),
-        WireError::Rider => EntryRefusal::Malformed("a commit carries data actions"),
-        WireError::EmptyBundle => EntryRefusal::Malformed("the bundle holds no coz"),
-        WireError::StrayKeys => EntryRefusal::Malformed("an action-only bundle carries keys"),
+        // A pay header the core refuses is the core's refusal here, where
+        // the classifier calls it malformed: a peer's entry names it.
+        WireError::Header(source) => EntryRefusal::Replay(source),
+        other => match other.refusal() {
+            Refusal::Protocol(source) => EntryRefusal::Replay(source),
+            Refusal::Malformed(defect) => EntryRefusal::Malformed(malformed_text(&defect)),
+        },
+    })
+}
+
+/// What a peer is told of a wire defect the classifier calls malformed. The
+/// defects `refusal` classes as protocol (and `Header`, taken by its own
+/// arm) never reach it.
+fn malformed_text(defect: &WireError) -> &'static str {
+    match defect {
+        WireError::NotJson => "blob is not JSON",
+        WireError::MissingPay => "no pay",
+        WireError::BadSig => "sig is not base64url",
+        WireError::KeyFields => "a key is malformed",
+        WireError::Misplaced => "a coz is in the wrong part of the bundle",
+        WireError::EmptyTransaction => "a transaction holds no coz",
+        WireError::Rider => "a commit carries data actions",
+        WireError::EmptyBundle => "the bundle holds no coz",
+        WireError::StrayKeys => "an action-only bundle carries keys",
         WireError::MissingKey
         | WireError::CzdMismatch
         | WireError::CadMismatch
         | WireError::StrayKey { .. }
-        | WireError::DuplicateKeyEntry { .. } => EntryRefusal::Malformed("malformed coz"),
-    })
+        | WireError::DuplicateKeyEntry { .. }
+        | WireError::Protocol(_)
+        | WireError::Header(_)
+        | WireError::Key(_)
+        | WireError::Shape(_) => "malformed coz",
+    }
 }
 
 /// The failure a defective commit entry is, at chain position `index`: a
@@ -736,7 +753,12 @@ pub(crate) fn defect_failure(index: usize, defect: EntryDefect) -> PeerFailure {
             commit: index,
             source: shape.into(),
         },
-        _ => PeerFailure::Entry { index, defect },
+        EntryDefect::NoBlobsArray
+        | EntryDefect::BadBlobEncoding
+        | EntryDefect::EmptyBlobs
+        | EntryDefect::Rider
+        | EntryDefect::NoSequence
+        | EntryDefect::SequenceMismatch => PeerFailure::Entry { index, defect },
     }
 }
 
