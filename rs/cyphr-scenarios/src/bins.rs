@@ -3,7 +3,7 @@
 //! `CARGO_BIN_EXE_<name>` is only set for a package's own binaries, and
 //! these binaries belong to other packages. Deriving the path from the
 //! test executable's directory depth breaks as soon as the target dir
-//! moves (forge #189), so the harness asks cargo itself: one
+//! moves, so the harness asks cargo itself: one
 //! `cargo build --message-format=json` reports each artifact's real
 //! path. `CYPHR_SERVER_BIN` / `CYPHR_CLI_BIN` override it, for CI that
 //! prebuilds.
