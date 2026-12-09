@@ -774,10 +774,8 @@ pub(crate) fn pg_names(principal: &Principal<MemoryStorage>, pg: &PrincipalGenes
 fn opens_with(bundle: &CommitWire, genesis_key: &str) -> bool {
     bundle
         .decoded()
-        .cozies()
-        .next()
-        .map(|c| c.header().tmb.to_b64())
-        .is_some_and(|signer| signer == genesis_key)
+        .genesis()
+        .is_some_and(|g| g.opener.to_b64() == genesis_key)
 }
 
 /// The commit id and Principal Root a replayed bundle reached, from the

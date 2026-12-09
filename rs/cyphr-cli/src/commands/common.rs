@@ -153,7 +153,7 @@ pub fn extract_genesis_from_commits(
 
     // No keystore or signer lookup failed: the keys the genesis commit
     // discloses.
-    let mut genesis_keys: Vec<Key> = match decoded.genesis_keys() {
+    let mut genesis_keys: Vec<Key> = match decoded.genesis().map(|g| g.keys) {
         Some(Ok(keys)) => keys.into_iter().cloned().collect(),
         Some(Err(e)) => return Err(Error::InvalidArgument(format!("the first commit: {e}"))),
         None => Vec::new(),

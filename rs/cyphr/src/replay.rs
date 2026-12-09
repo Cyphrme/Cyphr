@@ -1006,9 +1006,10 @@ impl Bundle {
         }
     }
 
-    /// As [`CommitBundle::genesis_keys`]; `None` for data actions.
-    pub fn genesis_keys(&self) -> Option<Result<Vec<&Key>, WireError>> {
-        self.as_commit()?.genesis_keys()
+    /// As [`CommitBundle::genesis`]; `None` for data actions.
+    #[must_use]
+    pub fn genesis(&self) -> Option<GenesisFacts<'_>> {
+        self.as_commit()?.genesis()
     }
 
     /// As [`CommitBundle::introduced_keys`]; none for data actions.
@@ -1411,28 +1412,27 @@ impl CommitBundle {
         keys
     }
 
-    /// The keys a genesis commit discloses, in wire order: each key a
-    /// `key/create` before the first `principal/create` introduces (SPEC
-    /// 5.1 steps 1-2, 5.3). `None` when the bundle has no
-    /// `principal/create`, so it is no genesis commit; an empty list when
-    /// no `key/create` precedes it.
+    /// What a genesis commit discloses (SPEC 5.1): who opens it and the
+    /// keys its `key/create` cozies introduce before the first
+    /// `principal/create`. `None` when the bundle has no `principal/create`,
+    /// so it is no genesis commit.
     ///
-    /// # Errors
-    ///
-    /// [`WireError::MissingKey`] when one of those `key/create` cozies names
-    /// a key the bundle does not carry.
-    pub fn genesis_keys(&self) -> Option<Result<Vec<&Key>, WireError>> {
+    /// Reading it authenticates nothing: the commit id, checked after
+    /// replay, is what binds it to a principal.
+    #[must_use]
+    pub fn genesis(&self) -> Option<GenesisFacts<'_>> {
         let all: Vec<&StoredCoz> = self.cozies().collect();
         let at = all
             .iter()
             .position(|c| typ::has_suffix(&c.header.typ, typ::PRINCIPAL_CREATE))?;
-        Some(
-            all[..at]
+        Some(GenesisFacts {
+            opener: &all.first()?.header.tmb,
+            keys: all[..at]
                 .iter()
                 .filter(|c| typ::has_suffix(&c.header.typ, typ::KEY_CREATE))
                 .map(|c| self.introduced_key(c).ok_or(WireError::MissingKey))
                 .collect(),
-        )
+        })
     }
 
     /// The keys of the bundle a key-introducing coz names: exactly those
@@ -1460,6 +1460,20 @@ impl CommitBundle {
         }
         out
     }
+}
+
+/// What a genesis commit discloses of its principal, read from the commit
+/// alone ([`CommitBundle::genesis`]).
+#[derive(Debug)]
+pub struct GenesisFacts<'a> {
+    /// The signer of the commit's first coz: the genesis key's own
+    /// `key/create` opens a genesis commit (SPEC 5.1 steps 1-2).
+    pub opener: &'a coz::Thumbprint,
+    /// The keys its `key/create` cozies introduce before the first
+    /// `principal/create`, in wire order, the genesis key first. A consumer
+    /// maps the error as its own refusal: [`WireError::MissingKey`] when
+    /// one of those cozies names a key the bundle does not carry.
+    pub keys: Result<Vec<&'a Key>, WireError>,
 }
 
 /// A commit's wire bundle together with its proven decode: held only as a
