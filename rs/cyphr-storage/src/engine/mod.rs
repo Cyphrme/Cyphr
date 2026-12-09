@@ -78,7 +78,7 @@ pub use records::{
     encode_record,
 };
 pub use records::{
-    ActionManifest, CommitManifest, EmbeddedPin, PinRecord, PositionRecord, Record, RecordKind,
+    ActionManifest, CommitManifest, EmbeddedPin, Pin, PinRecord, PositionRecord, Record, RecordKind,
     ResyncRecord, RevokeRecord, Shape, decode_record,
 };
 pub use resync::{ResyncOutcome, ResyncReceipt};

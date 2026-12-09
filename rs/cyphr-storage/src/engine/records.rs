@@ -250,18 +250,77 @@ pub const PIN_RECORD_PREFIX: &[u8] = b"\0cyphr-storage/pin-record/v1\0";
 /// time is: the signed statement names no URL, so the binding cannot
 /// follow from it. A forgetting is a record with no `pg`, since the blob
 /// store has no delete.
+///
+/// Stored as `{url, seq, pg, evidence}`, a forgetting with a `null` `pg`
+/// and an empty `evidence`: the shape [`PinWire`] keeps, so a record keeps
+/// reading as written.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "PinWire", into = "PinWire")]
 pub struct PinRecord {
     /// The URL, as the verifier was configured with it.
     pub url: String,
     /// How many pin records the URL has had, this one included, from 1: a
     /// rebuild takes the greatest.
     pub seq: u64,
-    /// The principal the URL answered as; `None` once forgotten.
-    pub pg: Option<cyphr::PrincipalGenesis>,
-    /// The verified statement the pin rests on, as received, base64url;
-    /// empty for a forgetting.
-    pub evidence: String,
+    /// What the URL was pinned to, or that it was forgotten.
+    pub pin: Pin,
+}
+
+/// What a pin record states of its URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pin {
+    /// The URL answered as `pg`.
+    Pinned {
+        /// The principal the URL answered as.
+        pg: cyphr::PrincipalGenesis,
+        /// The verified statement the pin rests on, as received,
+        /// base64url.
+        evidence: String,
+    },
+    /// The URL was forgotten.
+    Unpinned,
+}
+
+/// The stored bytes of a [`PinRecord`]: a forgetting is no `pg` and no
+/// evidence, which the record type cannot say any other way.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PinWire {
+    url: String,
+    seq: u64,
+    pg: Option<cyphr::PrincipalGenesis>,
+    evidence: String,
+}
+
+impl From<PinRecord> for PinWire {
+    fn from(record: PinRecord) -> Self {
+        let (pg, evidence) = match record.pin {
+            Pin::Pinned { pg, evidence } => (Some(pg), evidence),
+            Pin::Unpinned => (None, String::new()),
+        };
+        Self {
+            url: record.url,
+            seq: record.seq,
+            pg,
+            evidence,
+        }
+    }
+}
+
+impl TryFrom<PinWire> for PinRecord {
+    type Error = &'static str;
+
+    fn try_from(wire: PinWire) -> Result<Self, Self::Error> {
+        let pin = match (wire.pg, wire.evidence) {
+            (Some(pg), evidence) => Pin::Pinned { pg, evidence },
+            (None, evidence) if evidence.is_empty() => Pin::Unpinned,
+            (None, _) => return Err("a forgotten pin carries evidence"),
+        };
+        Ok(Self {
+            url: wire.url,
+            seq: wire.seq,
+            pin,
+        })
+    }
 }
 
 /// Marks a blob as a position record: these bytes followed by the JSON of
