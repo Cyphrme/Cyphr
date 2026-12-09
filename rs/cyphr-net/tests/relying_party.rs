@@ -1082,7 +1082,7 @@ async fn commit_key(
         "typ": format!("cyphr.me/cyphr/key/{typ}"),
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, by.alg.as_str(), by.prv(), &by.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(by.alg.as_str(), by.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, by.alg.as_str()).expect("czd");
     let mut scope = p.begin_commit();
     scope

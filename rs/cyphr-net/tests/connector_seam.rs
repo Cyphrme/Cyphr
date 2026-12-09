@@ -43,8 +43,7 @@ fn authority() -> Authority {
 
 fn sign(auth: &Authority, pay: serde_json::Value) -> serde_json::Value {
     let bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _) =
-        coz::sign_json(&bytes, auth.key.alg.name(), &auth.prv, &auth.key.pub_key).unwrap();
+    let (sig, _) = test_fixtures::sign_unchecked(auth.key.alg.name(), &auth.prv, &bytes).unwrap();
     serde_json::json!({
         "kind": "signed",
         "coz": { "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig) },

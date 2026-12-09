@@ -38,7 +38,7 @@ fn action_blob(by: &Kp, now: i64) -> String {
         "tmb": by.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
     }))
     .expect("pay json");
-    let (sig, _) = coz::sign_json(&pay, by.alg.as_str(), by.prv(), &by.pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(by.alg.as_str(), by.prv(), &pay).expect("sign");
     let coz = serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
