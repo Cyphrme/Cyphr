@@ -84,11 +84,21 @@ async fn tip_locates_a_principal_by_a_root_it_held() {
         StatusCode::NOT_FOUND,
         "an unknown root"
     );
+    // The refusal's text is part of the answer a client reads.
+    let refused = async |query: String| {
+        let (status, body) = ask(query).await;
+        (status, envelope_payload(&body)["error"].clone())
+    };
+    let text = serde_json::json!("exactly one of `pg` and `pr` is required");
     assert_eq!(
-        ask(String::new()).await.0,
-        StatusCode::BAD_REQUEST,
+        refused(String::new()).await,
+        (StatusCode::BAD_REQUEST, text.clone()),
         "neither"
     );
     let both = format!("pg={}&pr={}", enc(&id.to_string()), enc(&first_pr));
-    assert_eq!(ask(both).await.0, StatusCode::BAD_REQUEST, "both");
+    assert_eq!(
+        refused(both).await,
+        (StatusCode::BAD_REQUEST, text),
+        "both"
+    );
 }

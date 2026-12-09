@@ -351,17 +351,36 @@ async fn tip_principal(
     state: &Arc<AppState>,
     query: TipQuery,
 ) -> Result<PrincipalGenesis, AppError> {
-    match (query.genesis, query.pr) {
-        (Some(pg), None) => Ok(pg),
-        (None, Some(pr)) => state
+    match TipSelector::try_from(query)? {
+        TipSelector::Pg(pg) => Ok(pg),
+        TipSelector::Pr(pr) => state
             .engine
             .principal_named(&pr)
             .await
             .map_err(AppError::engine)?
             .ok_or_else(|| AppError::not_found(format!("no principal named {pr}"))),
-        _ => Err(AppError::bad_request(
-            "exactly one of `pg` and `pr` is required",
-        )),
+    }
+}
+
+/// What a `/tip` request names, once the one-of rule holds.
+enum TipSelector {
+    /// The principal by its genesis identifier.
+    Pg(PrincipalGenesis),
+    /// The principal that held this Principal Root, tagged.
+    Pr(String),
+}
+
+impl TryFrom<TipQuery> for TipSelector {
+    type Error = AppError;
+
+    fn try_from(query: TipQuery) -> Result<Self, AppError> {
+        match (query.genesis, query.pr) {
+            (Some(pg), None) => Ok(Self::Pg(pg)),
+            (None, Some(pr)) => Ok(Self::Pr(pr)),
+            _ => Err(AppError::bad_request(
+                "exactly one of `pg` and `pr` is required",
+            )),
+        }
     }
 }
 
