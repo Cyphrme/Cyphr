@@ -35,6 +35,7 @@ pub mod push;
 pub mod sign;
 pub mod spawn;
 
+pub use cyphr_storage::index::labelled_digest as td;
 pub use cyphr_storage::{CommitEntry, KeyEntry};
 pub use error::Error;
 pub use golden::{

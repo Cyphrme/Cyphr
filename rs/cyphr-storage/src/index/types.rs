@@ -104,6 +104,52 @@ pub struct IndexableCommit {
     pub manifest: Option<Blake3Hash>,
 }
 
+/// A valid SHA-256-width tagged digest derived from `label`: the same label
+/// is the same digest, a different label a different one. For fixtures that
+/// need a well-formed digest and no meaning in it.
+#[cfg(any(test, feature = "conformance-tests", feature = "test-utils"))]
+#[must_use]
+pub fn labelled_digest(label: &str) -> TaggedDigest {
+    let mut bytes = vec![0u8; 32];
+    blake3::Hasher::new()
+        .update(label.as_bytes())
+        .finalize_xof()
+        .fill(&mut bytes);
+    TaggedDigest::new(cyphr::state::HashAlg::Sha256, bytes)
+        .expect("a 32-byte digest is a SHA-256 width")
+}
+
+#[cfg(any(test, feature = "conformance-tests", feature = "test-utils"))]
+impl IndexableCommit {
+    /// A well-formed commit of one principal at `sequence`, its commit id
+    /// and Principal Root derived from the two labels and every other root
+    /// from the PR label. Everything else is empty or zero: a test names
+    /// the fields it cares about with struct update.
+    #[must_use]
+    pub fn for_tests(sequence: u64, id_label: &str, pr_label: &str) -> Self {
+        Self {
+            principal_id: PrincipalGenesis::from_digest(
+                cyphr::state::HashAlg::Sha256,
+                labelled_digest("principal").as_bytes().to_vec(),
+            )
+            .expect("a 32-byte digest is a SHA-256 width"),
+            commit_ids: vec![labelled_digest(id_label)],
+            sequence,
+            pre: None,
+            prs: vec![labelled_digest(pr_label)],
+            srs: vec![labelled_digest(&format!("sr-{pr_label}"))],
+            ars: vec![labelled_digest(&format!("ar-{pr_label}"))],
+            crs: vec![labelled_digest(&format!("cr-{pr_label}"))],
+            blob_hashes: Vec::new(),
+            cozies: Vec::new(),
+            timestamp: 0,
+            keys: Vec::new(),
+            pg: Vec::new(),
+            manifest: None,
+        }
+    }
+}
+
 /// The digests every indexed commit must carry, borrowed from it
 /// ([`IndexableCommit::primary`]).
 #[derive(Debug, Clone, Copy)]
