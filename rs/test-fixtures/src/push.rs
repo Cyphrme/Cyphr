@@ -62,9 +62,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> PushWire
         genesis: Option<Genesis>,
         bundle: &WireBundle,
     ) -> Result<Ingested, EngineError> {
-        if bundle.is_empty() {
-            return Err(EngineError::InvalidInput("empty commit bundle".into()));
-        }
         match bundle.decode()? {
             Bundle::Commit(commit) => self.submit_commit(id, genesis, &commit).await,
             Bundle::Actions(actions) => self.submit_actions(id, genesis, &actions).await,
