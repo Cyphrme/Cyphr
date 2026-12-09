@@ -59,8 +59,7 @@ fn golden_signs(pool: &test_fixtures::Pool, mut fields: serde_json::Value) -> Si
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
     let prv = g.prv();
-    let pubb = &g.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&g.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     Signed {
         pay,

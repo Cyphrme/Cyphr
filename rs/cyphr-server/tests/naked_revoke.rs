@@ -160,7 +160,7 @@ fn sign_pay(pool: &Pool, signer_name: &str, pay: &serde_json::Value) -> String {
     let signer = Kp::of(pool, signer_name);
     let prv = signer.prv();
     let pay_vec = serde_json::to_vec(pay).expect("serialize pay");
-    // Below `coz::sign_json`, which refuses an out-of-range `rvk`: tests
+    // Below the range-checked coz signer, which refuses an out-of-range `rvk`: tests
     // here sign malformed pays so the verifier's refusal is what they pin.
     let (sig, _cad) =
         test_fixtures::sign_unchecked(&signer.alg, prv, &pay_vec).expect("signing supported");
@@ -301,7 +301,6 @@ fn now_secs() -> i64 {
 fn login_body(pool: &Pool, signer_name: &str, claimed_pr: &str, now: i64) -> String {
     let signer = Kp::of(pool, signer_name);
     let prv = signer.prv();
-    let pub_key = &signer.pubb;
     let tmb = signer.tmb.clone();
 
     let mut pay = coz::Pay::new();
@@ -315,7 +314,8 @@ fn login_body(pool: &Pool, signer_name: &str, claimed_pr: &str, now: i64) -> Str
     );
 
     let pay_bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
+    let (sig, _cad) =
+        test_fixtures::sign_unchecked(&signer.alg, prv, &pay_bytes).expect("sign login");
     serde_json::to_string(&coz::CozJson {
         pay: serde_json::to_value(&pay).unwrap(),
         sig,

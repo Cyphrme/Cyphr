@@ -193,7 +193,6 @@ fn login_body_with(
     let pool = test_fixtures::Pool::load_default();
     let key = Kp::of(&pool, GOLDEN_KEY);
     let prv = key.prv();
-    let public = &key.pubb;
     let mut pay = coz::Pay::new();
     pay.alg = Some(key.alg.clone());
     pay.now = Some(now());
@@ -214,7 +213,7 @@ fn login_body_with(
         );
     }
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, _) = coz::sign_json(&bytes, &key.alg, prv, public).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&key.alg, prv, &bytes).expect("sign");
     serde_json::to_string(&coz::CozJson {
         pay: serde_json::to_value(&pay).expect("pay value"),
         sig,

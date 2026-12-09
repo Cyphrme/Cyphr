@@ -487,8 +487,7 @@ async fn append_key_create(
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
     let signer_prv = signer.prv();
-    let signer_pub = &signer.pubb;
-    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, signer_prv, signer_pub)
+    let (sig_bytes, cad) = test_fixtures::sign_unchecked(&signer.alg, signer_prv, &pay_vec)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
 
@@ -1047,8 +1046,7 @@ async fn patch_truncated_entries_rejected() {
 /// SEMANTICALLY malformed report (e.g. a non-canonical `pr`) still verifies --
 /// isolating the parse gate from the signature gate.
 fn sign_report(key_dir: &std::path::Path, pay: serde_json::Value) -> coz::CozJson {
-    let pay_bytes = serde_json::to_vec(&pay).expect("serialize report pay");
-    let sig = crate::common::sign_raw(key_dir, &pay_bytes);
+    let sig = crate::common::resigned_by_server(key_dir, &pay);
     coz::CozJson { pay, sig }
 }
 

@@ -35,14 +35,9 @@ fn signed_register_create(pool: &Pool, principal_id: &str, witness_url: &str) ->
         "typ": "cyphr.me/cyphr/witness/register/create",
     });
     let prv = signer.prv();
-    let pub_key = &signer.pubb;
-    let (sig, _cad) = coz::sign_json(
-        &serde_json::to_vec(&pay).unwrap(),
-        &signer.alg,
-        prv,
-        pub_key,
-    )
-    .expect("signing supported");
+    let (sig, _cad) =
+        test_fixtures::sign_unchecked(&signer.alg, prv, &serde_json::to_vec(&pay).unwrap())
+            .expect("signing supported");
     serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),

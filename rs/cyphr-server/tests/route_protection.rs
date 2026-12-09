@@ -90,8 +90,7 @@ async fn sign_key_create_commit<S: eml::Storage>(
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
     let signer_prv = signer.prv();
-    let signer_pub = &signer.pubb;
-    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, signer_prv, signer_pub)
+    let (sig_bytes, cad) = test_fixtures::sign_unchecked(&signer.alg, signer_prv, &pay_vec)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
 
@@ -506,7 +505,6 @@ fn state_with_login() -> Arc<AppState> {
 fn login_body(pool: &test_fixtures::Pool, signer_name: &str, pr: &str) -> String {
     let signer = Kp::of(pool, signer_name);
     let prv = signer.prv();
-    let pub_key = &signer.pubb;
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
@@ -517,7 +515,8 @@ fn login_body(pool: &test_fixtures::Pool, signer_name: &str, pr: &str) -> String
         .insert("pg".to_string(), serde_json::Value::String(pr.into()));
 
     let pay_bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
+    let (sig, _cad) =
+        test_fixtures::sign_unchecked(&signer.alg, prv, &pay_bytes).expect("sign login");
     serde_json::to_string(&coz::CozJson {
         pay: serde_json::to_value(&pay).unwrap(),
         sig,
@@ -607,8 +606,8 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
     .unwrap();
 
     let prv = signer.prv();
-    let pub_key = &signer.pubb;
-    let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, prv, pub_key).expect("sign revoke");
+    let (sig, cad) =
+        test_fixtures::sign_unchecked(&signer.alg, prv, &pay_vec).expect("sign revoke");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
 
     let mut scope = principal.begin_commit();
@@ -830,9 +829,8 @@ async fn naked_revoke(state: &Arc<AppState>, pool: &test_fixtures::Pool, name: &
         "typ": "cyphr.me/cyphr/key/revoke",
     });
     let prv = key.prv();
-    let pub_key = &key.pubb;
     let (sig, _cad) =
-        coz::sign_json(&serde_json::to_vec(&pay).unwrap(), &key.alg, prv, pub_key).unwrap();
+        test_fixtures::sign_unchecked(&key.alg, prv, &serde_json::to_vec(&pay).unwrap()).unwrap();
     let body = serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),

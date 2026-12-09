@@ -33,8 +33,7 @@ fn golden_signs(fields: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     }
     let pay = serde_json::to_vec(&fields).expect("pay");
     let prv = g.prv();
-    let pubb = &g.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&g.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     (pay, sig, czd)
 }
@@ -274,8 +273,7 @@ fn pop_by(name: &str, tip: &cyphr::Principal, now: i64) -> serde_json::Value {
     }))
     .expect("pay");
     let prv = k.prv();
-    let pubb = &k.pubb;
-    let (sig, _) = coz::sign_json(&pay, &k.alg, prv, pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&k.alg, prv, &pay).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),

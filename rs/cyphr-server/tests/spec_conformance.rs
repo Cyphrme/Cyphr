@@ -208,7 +208,7 @@ proptest! {
                 "typ": "cyphr.me/cyphr/key/create",
             });
             let bytes = serde_json::to_vec(&pay).expect("pay");
-            let (sig, cad) = coz::sign_json(&bytes, &g.alg, g.prv(), &g.pubb).expect("sign");
+            let (sig, cad) = test_fixtures::sign_unchecked(&g.alg, g.prv(), &bytes).expect("sign");
             let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
             let mut scope = p.begin_commit();
             scope.verify_and_apply(&bytes, &sig, czd, Some(k.key())).expect("apply");

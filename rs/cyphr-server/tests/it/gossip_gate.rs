@@ -203,8 +203,7 @@ fn revoke_of(name: &str, rvk: i64) -> serde_json::Value {
     }))
     .expect("pay");
     let prv = k.prv();
-    let pubb = &k.pubb;
-    let (sig, _) = coz::sign_json(&pay, &k.alg, prv, pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&k.alg, prv, &pay).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),

@@ -185,7 +185,6 @@ async fn honest_history(pool: &test_fixtures::Pool) -> cyphr::Principal {
         .await
         .expect("genesis commit");
     let g_prv = golden.prv();
-    let g_pub = &golden.pubb;
     let pay = serde_json::json!({
         "alg": golden.alg,
         "id": key_a.tmb.to_b64(),
@@ -194,7 +193,7 @@ async fn honest_history(pool: &test_fixtures::Pool) -> cyphr::Principal {
         "typ": "cyphr.me/cyphr/key/create",
     });
     let pay_vec = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&pay_vec, &golden.alg, g_prv, g_pub).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&golden.alg, g_prv, &pay_vec).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &golden.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope

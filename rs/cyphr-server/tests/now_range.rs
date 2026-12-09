@@ -36,7 +36,7 @@ const OLD: i64 = 1_700_100_000;
 /// 2^53 - 1, the largest `now` in range (SPEC 6.4).
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
 
-/// Signed below `coz::sign_json`, which refuses an out-of-range `now`: the
+/// Signed below the range-checked coz signer, which refuses an out-of-range `now`: the
 /// refusal under test is the verifier's, `coz::verify_json` applies the same
 /// range rule.
 fn sign(k: &Kp, mut pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
@@ -167,7 +167,7 @@ fn retimed(pool: &test_fixtures::Pool, body: &str, now: i64) -> String {
         coz["pay"]["now"] = serde_json::json!(now);
         coz["pay"].as_object_mut().expect("pay object").sort_keys();
         let pay = serde_json::to_vec(&coz["pay"]).expect("serialize pay");
-        // Below `coz::sign_json`, which refuses the out-of-range `now`s this
+        // Below the range-checked coz signer, which refuses the out-of-range `now`s this
         // probes; the verifier's range rule is what refuses them here.
         let (sig, _cad) = test_fixtures::sign_unchecked(&golden.alg, prv, &pay).expect("sign");
         coz["sig"] = serde_json::json!(Base64UrlUnpadded::encode_string(&sig));

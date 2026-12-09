@@ -65,8 +65,7 @@ async fn author(p: &mut Principal, txs: &[Vec<Coz<'_>>], closer: &str) -> Result
             }))
             .expect("pay");
             let prv = signer.prv();
-            let pubk = &signer.pubb;
-            let (sig, cad) = coz::sign_json(&pay, &signer.alg, prv, pubk).expect("sign");
+            let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, prv, &pay).expect("sign");
             let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
             let introduces = cyphr::parsed_coz::typ::is_key_introducing(&typ(coz.kind));
             let new_key = introduces.then(|| target.key().with_first_seen(T));

@@ -302,8 +302,7 @@ pub async fn sign_key_create_commit(
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
     let signer_prv = signer.prv();
-    let signer_pub = &signer.pubb;
-    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, signer_prv, signer_pub)
+    let (sig_bytes, cad) = test_fixtures::sign_unchecked(&signer.alg, signer_prv, &pay_vec)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
 
@@ -540,8 +539,7 @@ pub async fn key_commit_by(
     }
     let pay = serde_json::to_vec(&pay).expect("pay");
     let prv = s.prv();
-    let pubb = &s.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &s.alg, prv, pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&s.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &s.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope
@@ -564,8 +562,7 @@ pub fn eve_revoke(rvk: i64) -> serde_json::Value {
     }))
     .expect("pay");
     let prv = e.prv();
-    let pubb = &e.pubb;
-    let (sig, _) = coz::sign_json(&pay, &e.alg, prv, pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&e.alg, prv, &pay).expect("sign");
     serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -595,22 +592,19 @@ pub fn labelled_pool_key(name: &str) -> String {
         .to_string()
 }
 
-/// The signature over `pay` exactly as written by the server key kept in
-/// `key_dir/signing-key.json` (what `write_signing_key` writes): for tests
-/// that sign a pay no honest signer produces, through the one unchecked
-/// signer.
+/// The algorithm and private key of the server key kept in
+/// `key_dir/signing-key.json` (what `write_signing_key` writes), for tests
+/// that sign a pay no honest signer produces through
+/// `test_fixtures::sign_unchecked`.
 #[allow(dead_code)]
-pub fn sign_raw(key_dir: &Path, pay: &[u8]) -> Vec<u8> {
+pub fn server_key(key_dir: &Path) -> (String, Vec<u8>) {
     let file: serde_json::Value = serde_json::from_slice(
         &std::fs::read(key_dir.join("signing-key.json")).expect("read signing key"),
     )
     .expect("key file json");
     let prv = Base64UrlUnpadded::decode_vec(file["prv_key"].as_str().expect("prv_key"))
         .expect("prv_key base64url");
-    let alg = file["alg"].as_str().expect("alg");
-    test_fixtures::sign_unchecked(alg, &prv, pay)
-        .expect("the server key signs")
-        .0
+    (file["alg"].as_str().expect("alg").to_owned(), prv)
 }
 
 /// `pay` (a server-signed coz pay, as issued, edited by the caller) signed
@@ -618,7 +612,11 @@ pub fn sign_raw(key_dir: &Path, pay: &[u8]) -> Vec<u8> {
 /// itself looks like, whatever its claims.
 #[allow(dead_code)]
 pub fn resigned_by_server(key_dir: &Path, pay: &serde_json::Value) -> Vec<u8> {
-    sign_raw(key_dir, &serde_json::to_vec(pay).expect("pay json"))
+    let (alg, prv) = server_key(key_dir);
+    let pay = serde_json::to_vec(pay).expect("pay json");
+    test_fixtures::sign_unchecked(&alg, &prv, &pay)
+        .expect("the server key signs")
+        .0
 }
 
 /// A key-bound token of `identity` for `pg` and `login_tmb`, as a login

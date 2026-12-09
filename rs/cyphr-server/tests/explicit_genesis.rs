@@ -27,7 +27,7 @@ fn principal_create(kp: &Kp, id: &cyphr::PrincipalGenesis) -> (Vec<u8>, Vec<u8>,
     });
     pay.as_object_mut().unwrap().sort_keys();
     let pay = serde_json::to_vec(&pay).unwrap();
-    let (sig, cad) = coz::sign_json(&pay, &kp.alg, kp.prv(), &kp.pubb).unwrap();
+    let (sig, cad) = test_fixtures::sign_unchecked(&kp.alg, kp.prv(), &pay).unwrap();
     let czd = coz::czd_for_alg(&cad, &sig, &kp.alg).unwrap();
     (pay, sig, czd)
 }
@@ -283,7 +283,7 @@ fn key_create(kp: &Kp, target: &cyphr::Key) -> (Vec<u8>, Vec<u8>, coz::Czd, Vec<
     });
     pay.as_object_mut().unwrap().sort_keys();
     let bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, cad) = coz::sign_json(&bytes, &kp.alg, kp.prv(), &kp.pubb).unwrap();
+    let (sig, cad) = test_fixtures::sign_unchecked(&kp.alg, kp.prv(), &bytes).unwrap();
     let czd = coz::czd_for_alg(&cad, &sig, &kp.alg).unwrap();
     let blob = serde_json::to_vec(&serde_json::json!({
         "pay": pay,

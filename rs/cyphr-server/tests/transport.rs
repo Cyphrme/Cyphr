@@ -171,8 +171,7 @@ async fn self_revoke_commit_blobs(
     }))
     .expect("pay json");
     let prv = key.prv();
-    let pub_key = &key.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &key.alg, prv, pub_key).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&key.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &key.alg).expect("czd");
 
     let mut scope = principal.begin_commit();
@@ -706,7 +705,7 @@ async fn initiate_with(addr: SocketAddr, claim: Claim<'_>) -> Result<(), Transpo
     channel.recv_one().await?;
     let alg = claim.signer.alg.as_str();
     let pay = statement_pay(alg, claim.tmb, claim.pg, Role::Initiator, &h, 1_700_000_000)?;
-    let (sig, _) = coz::sign_json(&pay, alg, claim.signer.prv(), &claim.signer.pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(alg, claim.signer.prv(), &pay).expect("sign");
     channel
         .send_one(&assemble_statement(&pay, &sig, claim.sidecar)?)
         .await?;
@@ -886,7 +885,6 @@ async fn a_naked_revoked_initiator_key_is_refused() {
     let pool = test_fixtures::Pool::load_default();
     let key_a = Kp::of(&pool, "key_a");
     let prv = key_a.prv();
-    let pub_key = &key_a.pubb;
     let pay = serde_json::json!({
         "alg": key_a.alg,
         "now": 1_700_000_000,
@@ -894,13 +892,9 @@ async fn a_naked_revoked_initiator_key_is_refused() {
         "tmb": key_a.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/revoke",
     });
-    let (sig, _) = coz::sign_json(
-        &serde_json::to_vec(&pay).expect("pay"),
-        &key_a.alg,
-        prv,
-        pub_key,
-    )
-    .expect("sign");
+    let (sig, _) =
+        test_fixtures::sign_unchecked(&key_a.alg, prv, &serde_json::to_vec(&pay).expect("pay"))
+            .expect("sign");
     let body = serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -931,11 +925,10 @@ fn naked_revoke_body(kp: &Kp, tmb: &coz::Thumbprint, disclosed: &Kp) -> String {
         "tmb": tmb.to_b64(),
         "typ": "cyphr.me/cyphr/key/revoke",
     });
-    let (sig, _) = coz::sign_json(
-        &serde_json::to_vec(&pay).expect("pay"),
+    let (sig, _) = test_fixtures::sign_unchecked(
         kp.alg.as_str(),
         kp.prv(),
-        &kp.pubb,
+        &serde_json::to_vec(&pay).expect("pay"),
     )
     .expect("sign");
     serde_json::json!({
@@ -1185,7 +1178,7 @@ where
         1_700_000_000,
     )
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, alg, kp.prv(), &kp.pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(alg, kp.prv(), &pay).expect("sign");
     let sidecar = Some((alg, kp.pubb.as_slice(), &tmb));
     channel
         .send_one(&assemble_statement(&pay, &sig, sidecar).expect("statement"))

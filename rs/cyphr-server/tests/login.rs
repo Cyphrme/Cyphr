@@ -167,7 +167,6 @@ fn login_body(
 ) -> String {
     let signer = Kp::of(pool, signer_name);
     let prv = signer.prv();
-    let pub_key = &signer.pubb;
     let tmb = signer.tmb.clone();
 
     let mut pay = coz::Pay::new();
@@ -185,7 +184,8 @@ fn login_body(
     }
 
     let pay_bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
+    let (sig, _cad) =
+        test_fixtures::sign_unchecked(&signer.alg, prv, &pay_bytes).expect("sign login");
     serde_json::to_string(&cyphr_server_login_request(
         coz::CozJson {
             pay: serde_json::to_value(&pay).unwrap(),
@@ -317,8 +317,7 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
     let signer_prv = signer.prv();
-    let signer_pub = &signer.pubb;
-    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, signer_prv, signer_pub)
+    let (sig_bytes, cad) = test_fixtures::sign_unchecked(&signer.alg, signer_prv, &pay_vec)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
 
@@ -991,8 +990,7 @@ async fn create_key_push(
     }))
     .expect("pay");
     let prv = signer.prv();
-    let pub_key = &signer.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, prv, pub_key).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
     let mut scope = principal.begin_commit();
     scope
@@ -1232,7 +1230,6 @@ fn login_body_typ(
 ) -> String {
     let signer = Kp::of(pool, signer_name);
     let prv = signer.prv();
-    let pub_key = &signer.pubb;
 
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
@@ -1246,7 +1243,7 @@ fn login_body_typ(
             .insert("challenge".to_string(), c["pay"]["nonce"].clone());
     }
     let pay_bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign");
+    let (sig, _cad) = test_fixtures::sign_unchecked(&signer.alg, prv, &pay_bytes).expect("sign");
     serde_json::to_string(&cyphr_server_login_request(
         coz::CozJson {
             pay: serde_json::to_value(&pay).unwrap(),

@@ -58,7 +58,6 @@ async fn real_login_token(state: &Arc<AppState>, pg: &str) -> String {
     let pool = test_fixtures::Pool::load_default();
     let signer = Kp::of(&pool, "golden");
     let prv = signer.prv();
-    let pub_key = &signer.pubb;
     let mut pay = coz::Pay::new();
     pay.alg = Some(signer.alg.clone());
     pay.now = Some(wall_clock());
@@ -68,7 +67,8 @@ async fn real_login_token(state: &Arc<AppState>, pg: &str) -> String {
     pay.extra
         .insert("challenge".into(), challenge["pay"]["nonce"].clone());
     let pay_bytes = serde_json::to_vec(&pay).expect("pay serializes");
-    let (sig, _cad) = coz::sign_json(&pay_bytes, &signer.alg, prv, pub_key).expect("sign login");
+    let (sig, _cad) =
+        test_fixtures::sign_unchecked(&signer.alg, prv, &pay_bytes).expect("sign login");
     let body = serde_json::to_string(&cyphr_net::login::LoginRequest {
         coz: coz::CozJson {
             pay: serde_json::to_value(&pay).expect("pay value"),

@@ -21,8 +21,7 @@ fn action_blob(pool: &test_fixtures::Pool) -> Vec<u8> {
     pay.as_object_mut().expect("object").sort_keys();
     let pay = serde_json::to_vec(&pay).expect("pay");
     let prv = g.prv();
-    let pubb = &g.pubb;
-    let (sig, _) = coz::sign_json(&pay, &g.alg, prv, pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&g.alg, prv, &pay).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),

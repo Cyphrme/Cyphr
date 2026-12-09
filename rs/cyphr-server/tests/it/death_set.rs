@@ -67,8 +67,9 @@ async fn server_with_key_a_dead(pool: &Pool) -> (Arc<AppState>, tempfile::TempDi
         "alg": k.alg, "now": *NOW, "rvk": *NOW, "tmb": tmb,
         "typ": "cyphr.me/cyphr/key/revoke",
     });
-    let (sig, _) = coz::sign_json(&serde_json::to_vec(&pay).unwrap(), &k.alg, k.prv(), &k.pubb)
-        .expect("sign revoke");
+    let (sig, _) =
+        test_fixtures::sign_unchecked(&k.alg, k.prv(), &serde_json::to_vec(&pay).unwrap())
+            .expect("sign revoke");
     let revoke = serde_json::json!({
         "pay": pay,
         "sig": Base64UrlUnpadded::encode_string(&sig),
@@ -101,7 +102,7 @@ async fn intro_commit(
         "typ": typ,
     }))
     .unwrap();
-    let (sig, cad) = coz::sign_json(&pay, &signer.alg, signer.prv(), &signer.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&signer.alg, signer.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &signer.alg).expect("czd");
 
     let mut scope = principal.begin_commit();
@@ -195,7 +196,7 @@ async fn genesis_push(
         "typ": typ,
     }))
     .unwrap();
-    let (sig, cad) = coz::sign_json(&pay, &r.alg, r.prv(), &r.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&r.alg, r.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &r.alg).expect("czd");
     scope
         .verify_and_apply(&pay, &sig, czd, Some(t.key().with_first_seen(*NOW)))

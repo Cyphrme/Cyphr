@@ -173,8 +173,7 @@ fn resign_with_field(
         Some((parent, child)) => coz.pay[parent][child] = value,
         None => coz.pay[field] = value,
     }
-    let pay_bytes = serde_json::to_vec(&coz.pay).expect("serialize restamped pay");
-    coz.sig = common::sign_raw(key_dir, &pay_bytes);
+    coz.sig = common::resigned_by_server(key_dir, &coz.pay);
     coz
 }
 
@@ -188,8 +187,7 @@ fn resign_without_root(
         .as_object_mut()
         .expect("roots is an object")
         .remove(field);
-    let pay_bytes = serde_json::to_vec(&coz.pay).expect("serialize restamped pay");
-    coz.sig = common::sign_raw(key_dir, &pay_bytes);
+    coz.sig = common::resigned_by_server(key_dir, &coz.pay);
     coz
 }
 
@@ -239,7 +237,7 @@ proptest! {
     /// typed value a verifier compares must carry it, as signed, for any
     /// instant. A `now` that is not an integer is malformed, never
     /// coerced to an absent one. The instants range over what Coz signs,
-    /// `0..=2^53-1`: `sign_json` refuses a `now` outside it, so no signer
+    /// `0..=2^53-1`: the range-checked coz signer refuses a `now` outside it, so no signer
     /// states one. Turns red if the parse drops `now`, reads
     /// it as another value, or treats a non-integer as absent.
     #[test]
