@@ -96,3 +96,35 @@ proptest! {
         })?;
     }
 }
+
+/// Claim: a replay refusal names the coz by (commit, position), not by one
+/// number. A commit may carry 1024 cozies, so `commit * 1000 + position`
+/// cannot tell commit 0's coz 1000 from commit 1's coz 0. The sig-less coz at
+/// position 1000 of commit 0 must be named by both coordinates.
+///
+/// Pin for the position encoding in `import.rs`: red while the error reports
+/// the fused index ("at index 1000").
+#[tokio::test]
+async fn a_refusal_past_the_thousandth_coz_names_commit_and_position() {
+    let genesis = genesis();
+    let ok = coz_without(&genesis, &[]);
+    let mut bad = ok.clone();
+    bad.as_object_mut().expect("coz").remove("sig");
+    let mut cozies = vec![ok; 1000];
+    cozies.push(bad);
+    let line = CommitEntry {
+        actions: cozies
+            .iter()
+            .map(|c| serde_json::value::to_raw_value(c).expect("coz"))
+            .collect(),
+        ..CommitEntry::default()
+    };
+    let err = load_principal_from_commits(genesis, &[line])
+        .await
+        .expect_err("a sig-less coz is refused");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("commit 0") && msg.contains("coz 1000"),
+        "refusal must name commit and position separately: {msg}"
+    );
+}

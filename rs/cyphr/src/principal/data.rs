@@ -253,8 +253,8 @@ impl PrincipalState {
             // closed account", and a frozen principal changes only by being
             // unfrozen (SPEC 14.9): a new submission is refused by the
             // principal's state now, whatever the action's own `now`.
-            Arrival::Submitted if self.deleted => return Err(Error::AlreadyDeleted),
-            Arrival::Submitted if self.frozen => return Err(Error::Frozen),
+            Arrival::Submitted if self.standing.is_deleted() => return Err(Error::AlreadyDeleted),
+            Arrival::Submitted if self.standing.is_frozen() => return Err(Error::Frozen),
             Arrival::Submitted => self.key_timeline.authorize(tmb, now),
             Arrival::Held => {
                 #[cfg(any(test, feature = "test-utils"))]

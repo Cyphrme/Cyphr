@@ -18,6 +18,8 @@ mod embedded;
 mod genesis;
 mod projection;
 mod proofs;
+mod standing;
+pub(crate) use standing::{GenesisProgress, Standing};
 #[cfg(test)]
 mod tests;
 mod timeline;
@@ -223,34 +225,10 @@ pub struct PrincipalCore {
     /// Base64 thumbprint of the genesis key, the key the principal was
     /// constructed from.
     pub(crate) genesis_key: String,
-    /// Whether the genesis key's own `key/create` has been applied. Every
-    /// key enters through a `key/create`, the genesis key included (SPEC
-    /// 5.1 step 1, 7.7 Example 1); the genesis key sits in the KT from
-    /// construction so a principal that never commits (Levels 1 and 2)
-    /// still has one, and this tells the two apart.
-    pub(crate) genesis_created: bool,
-    /// `principal/delete` has been signed (SPEC.md §11.1 `Deleted`). Set
-    /// when the `principal/delete` cozy is applied; read by the derivation
-    /// in [`crate::lifecycle`].
-    pub(crate) deleted: bool,
-    /// `true` from the moment a `principal/delete` cozy is applied until
-    /// the commit carrying it is successfully finalized (cleared when the
-    /// commit is staged, on the projected state the commit adopts). Scopes
-    /// the `CommitCreate` exemption from [no-transactions-on-deleted] to
-    /// same-commit finalization only: a commit/create finalizing a delete
-    /// applied earlier in this same, still-open commit is exempt; a
-    /// commit/create in a later, separately-finalized commit against an
-    /// already-deleted principal is not.
-    pub(crate) deleted_pending: bool,
-    /// `true` from an applied `principal/create` until the genesis commit
-    /// carrying it is finalized. The PG is the state at the
-    /// `principal/create`, so only the `commit/create` may follow it in
-    /// that commit (SPEC 5.1 steps 3-4).
-    pub(crate) genesis_pending: bool,
-    /// `freeze/create` is active and `freeze/delete` has not yet been signed
-    /// (SPEC.md §11.1 `Frozen`). Set and cleared by the `freeze/create` and
-    /// `freeze/delete` cozies, as `deleted` is by `principal/delete`.
-    pub(crate) frozen: bool,
+    /// How far the genesis commit has come.
+    pub(crate) genesis: GenesisProgress,
+    /// Whether the principal is frozen or deleted (SPEC 11.1).
+    pub(crate) standing: Standing,
     /// The KT digests the verifier revealed as embedded principals, with
     /// the tip each is judged against (SPEC §10.3). Verifier knowledge:
     /// never hashed into a root.
@@ -457,11 +435,8 @@ impl PrincipalCore {
             latest_timestamp: 0,
             clock: system_clock,
             genesis_key,
-            genesis_created: false,
-            deleted: false,
-            deleted_pending: false,
-            genesis_pending: false,
-            frozen: false,
+            genesis: GenesisProgress::KeysPending,
+            standing: Standing::Active,
             embedded: crate::embedded::Members::default(),
         }
     }
@@ -549,7 +524,7 @@ impl PrincipalCore {
     /// `UnknownKey` if the genesis key left the key set within the genesis
     /// commit; a root derivation error otherwise.
     pub(crate) fn arrow_pre(&self) -> Result<PrincipalRoot> {
-        if !self.genesis_pending {
+        if !self.genesis.principal_pending() {
             return Ok(self.pr.clone());
         }
         let genesis = self
