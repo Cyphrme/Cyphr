@@ -420,17 +420,22 @@ pub fn save_principal_to_engine<S: cyphr::eml::Storage>(
             }
             let bundle = commit.bundle();
 
-            // Resolve the genesis from what this caller knows locally (its
-            // genesis key); the engine reads a stored principal's genesis
-            // from its first commit anyway.
-            let genesis = match resolve_local_genesis(principal, keystore) {
-                Ok(genesis) => genesis,
-                Err(_) => {
-                    extract_genesis_from_commits(std::slice::from_ref(commit), Some(keystore))?
-                },
+            // The engine reads a stored principal's genesis from its first
+            // commit and refuses a different one, so only a principal it
+            // does not hold yet is offered the genesis this caller knows
+            // locally (its genesis key).
+            let genesis = if engine.get_tip(&principal_id).await?.is_some() {
+                None
+            } else {
+                Some(match resolve_local_genesis(principal, keystore) {
+                    Ok(genesis) => genesis,
+                    Err(_) => {
+                        extract_genesis_from_commits(std::slice::from_ref(commit), Some(keystore))?
+                    },
+                })
             };
 
-            match submit_wire(engine, &principal_id, Some(genesis), &bundle).await {
+            match submit_wire(engine, &principal_id, genesis, &bundle).await {
                 Ok(_) => {},
                 Err(e) => return Err(e.into()),
             }
