@@ -515,6 +515,14 @@ impl PeerChain {
                         .bundle
                         .as_ref()
                         .map_err(|defect| defect_failure(index, *defect))?;
+                    // The full chain is asked for, so an entry's own
+                    // sequence is its position.
+                    if entry.sequence != index as u64 {
+                        return Err(PeerFailure::Entry {
+                            index,
+                            defect: EntryDefect::SequenceMismatch,
+                        });
+                    }
                     offered_commits.push((index, commit.decoded()));
                 },
                 Step::Actions(a) => {
@@ -720,7 +728,11 @@ pub(crate) fn decode_entry(bundle: &WireBundle) -> Result<Bundle, EntryRefusal> 
         WireError::Rider => EntryRefusal::Malformed("a commit carries data actions"),
         WireError::EmptyBundle => EntryRefusal::Malformed("the bundle holds no coz"),
         WireError::StrayKeys => EntryRefusal::Malformed("an action-only bundle carries keys"),
-        _ => EntryRefusal::Malformed("malformed coz"),
+        WireError::MissingKey
+        | WireError::CzdMismatch
+        | WireError::CadMismatch
+        | WireError::StrayKey { .. }
+        | WireError::DuplicateKeyEntry { .. } => EntryRefusal::Malformed("malformed coz"),
     })
 }
 

@@ -1519,7 +1519,7 @@ impl Staged {
             commit: CommitRef {
                 commit_id: primary.commit_id.to_string(),
                 sequence: commit.sequence,
-                pre: commit.pre.clone(),
+                pre: commit.pre.as_ref().map(ToString::to_string),
                 pr: primary.pr.to_string(),
                 sr: commit.srs.first().map(ToString::to_string),
                 ar: commit.ars.first().map(ToString::to_string),

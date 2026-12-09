@@ -100,7 +100,7 @@ async fn survives_disk_reload() {
 /// An index commit of principal `p<i>` whose coz carries the shared `czd`.
 fn commit_sharing(i: usize, czd: &str) -> cyphr_storage::index::IndexableCommit {
     let mut c = conformance::make_commit(&format!("p{i:04}"), 0, 1000);
-    c.cozies[0].czd = czd.to_string();
+    c.cozies[0].czd = czd.parse().expect("a labelled digest");
     c
 }
 

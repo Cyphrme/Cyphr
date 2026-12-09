@@ -588,7 +588,8 @@ fn first_divergence(a: &[RawCommit], b: &[CommitWire]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use cyphr_net::{ReportedForkPoint, ReportedHead};
+    use cyphr::fork::ForkPoint;
+    use cyphr_net::wire::HeldHead;
 
     use super::*;
 
@@ -631,13 +632,13 @@ mod tests {
 
     fn error(heads: &[u8]) -> TipAnswer {
         TipAnswer::Error {
-            fork_point: ReportedForkPoint {
+            fork_point: ForkPoint {
                 height: 1,
                 pre: None,
             },
             heads: heads
                 .iter()
-                .map(|b| ReportedHead {
+                .map(|b| HeldHead {
                     commit_id: digest(*b),
                     sequence: 2,
                     held_since: None,

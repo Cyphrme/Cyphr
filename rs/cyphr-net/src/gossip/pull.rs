@@ -259,7 +259,7 @@ pub(super) async fn reach<C: Connector, S: VerifierStore, T: TipSource>(
                 if patch
                     .fork
                     .as_ref()
-                    .is_some_and(|f| held_count as u64 > f.fork_point.height)
+                    .is_some_and(|f| held_count as u64 > f.fork_point().height)
                 {
                     return compare_whole_chain(record, connector, session, branches, tips).await;
                 }

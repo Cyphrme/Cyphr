@@ -137,7 +137,7 @@ fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
         pre: if seq == 0 {
             None
         } else {
-            Some(tag(&format!("pr-{name}-{}", seq - 1)).to_string())
+            Some(tag(&format!("pr-{name}-{}", seq - 1)))
         },
         prs: vec![tag(&format!("pr-{name}-{seq}"))],
         srs: vec![tag(&format!("sr-{name}-{seq}"))],
@@ -146,10 +146,10 @@ fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
         blob_hashes: vec![dummy_hash],
         cozies: vec![IndexableCoz {
             blob_hash: dummy_hash,
-            czd: format!("SHA-256:czd-{name}-{seq}"),
+            czd: tag(&format!("czd-{name}-{seq}")),
             typ: "key/create".to_string(),
-            tmb: "dGh1bWJwcmludA".to_string(),
-            alg: "ED25519".to_string(),
+            tmb: coz::Thumbprint::from_bytes(b"thumbprint".to_vec()),
+            alg: coz::Alg::Ed25519,
             now: timestamp,
             payload: None,
         }],

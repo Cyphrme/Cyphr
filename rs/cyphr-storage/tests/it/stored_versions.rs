@@ -231,10 +231,10 @@ async fn a_manifest_posing_as_a_wire_blob_is_quarantined_not_read() {
         blob_hashes: vec![hash],
         cozies: vec![IndexableCoz {
             blob_hash: hash,
-            czd: digest(7).to_string(),
+            czd: digest(7),
             typ: "cyphr.me/cyphr/key/create".into(),
-            tmb: "t".into(),
-            alg: "Ed25519".into(),
+            tmb: coz::Thumbprint::from_bytes(b"thumbprint".to_vec()),
+            alg: coz::Alg::Ed25519,
             now: 1,
             payload: None,
         }],
@@ -314,5 +314,50 @@ async fn unknown_engine_blob_version_is_quarantined() {
         engine.get_tip(&pid).await.unwrap(),
         Some(tip),
         "the honest principal still rebuilds"
+    );
+}
+
+// ---- the manifest's bytes ------------------------------------------------
+
+/// Claim (I1): a commit as the engine embeds it in its durable manifest
+/// encodes to fixed bytes, whatever types its members are held as: the
+/// manifests already stored must keep reading, and a rebuild must write what
+/// the first ingest wrote.
+///
+/// Turns red if a member is renamed, reordered, or serialises in another
+/// form (a digest not as its labelled string, an algorithm not by name, a
+/// thumbprint not as base64url).
+#[tokio::test]
+async fn an_indexable_commit_keeps_its_stored_bytes() {
+    let hash = Blake3Hash::from_bytes([7; 32]);
+    let commit = IndexableCommit {
+        principal_id: cyphr::PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![1; 32])
+            .expect("valid id"),
+        commit_ids: vec![digest(2)],
+        sequence: 1,
+        pre: Some(digest(8)),
+        prs: vec![digest(3)],
+        srs: vec![digest(4)],
+        ars: vec![digest(5)],
+        crs: vec![digest(6)],
+        blob_hashes: vec![hash],
+        cozies: vec![IndexableCoz {
+            blob_hash: hash,
+            czd: digest(7),
+            typ: "cyphr.me/cyphr/key/create".into(),
+            tmb: serde_json::from_str("\"dGh1bWJwcmludGRHaHRZbkJ5YVc1MFpHaHQ\"")
+                .expect("base64url"),
+            alg: coz::Alg::Ed25519,
+            now: 1,
+            payload: None,
+        }],
+        timestamp: 1,
+        keys: Vec::new(),
+        pg: Vec::new(),
+        manifest: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&commit).expect("json"),
+        r#"{"principal_id":"SHA-256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","commit_ids":["SHA-256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA"],"sequence":1,"pre":"SHA-256:IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIA","prs":["SHA-256:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA"],"srs":["SHA-256:EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA"],"ars":["SHA-256:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA"],"crs":["SHA-256:GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGA"],"blob_hashes":[[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7]],"cozies":[{"blob_hash":[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],"czd":"SHA-256:HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHA","typ":"cyphr.me/cyphr/key/create","tmb":"dGh1bWJwcmludGRHaHRZbkJ5YVc1MFpHaHQ","alg":"Ed25519","now":1,"payload":null}],"timestamp":1,"keys":[],"pg":[]}"#
     );
 }

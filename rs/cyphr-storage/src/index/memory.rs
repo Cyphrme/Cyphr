@@ -434,7 +434,7 @@ fn index_one(state: &mut MemoryState, commit: &IndexableCommit) -> Result<(), In
     let commit_ref = CommitRef {
         commit_id: primary_cid.clone(),
         sequence: commit.sequence,
-        pre: commit.pre.clone(),
+        pre: commit.pre.as_ref().map(ToString::to_string),
         pr: primary_pr.clone(),
         sr: primary_sr.clone(),
         ar: primary_ar.clone(),

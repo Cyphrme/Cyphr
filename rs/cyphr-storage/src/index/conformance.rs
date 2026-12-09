@@ -88,10 +88,10 @@ pub fn make_commit(name: &str, seq: u64, timestamp: i64) -> IndexableCommit {
         blob_hashes: vec![blob_hash],
         cozies: vec![IndexableCoz {
             blob_hash,
-            czd: format!("SHA-256:czd-{name}-{seq}"),
+            czd: labelled(&format!("czd-{name}-{seq}")),
             typ: "key/create".to_string(),
-            tmb: "dGh1bWJwcmludA".to_string(),
-            alg: "ED25519".to_string(),
+            tmb: coz::Thumbprint::from_bytes(b"thumbprint".to_vec()),
+            alg: coz::Alg::Ed25519,
             now: timestamp,
             payload: None,
         }],
@@ -872,7 +872,7 @@ fn sharing_commit(id: &str, czd: &str, blob_seed: u8, sr: &str) -> IndexableComm
     let blob = crate::blob::Blake3Hash::from_bytes([blob_seed; 32]);
     c.blob_hashes = vec![blob];
     c.cozies[0].blob_hash = blob;
-    c.cozies[0].czd = czd.to_string();
+    c.cozies[0].czd = typed(czd);
     c.srs = vec![typed(sr)];
     c.ars = vec![typed(sr)];
     c

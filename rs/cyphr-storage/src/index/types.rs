@@ -17,18 +17,34 @@ use crate::blob::Blake3Hash;
 pub struct IndexableCoz {
     /// BLAKE3 hash of the coz blob.
     pub blob_hash: Blake3Hash,
-    /// Tagged protocol digest (primary czd variant).
-    pub czd: String,
+    /// The coz's czd in its own hash family (see `native_czd`).
+    pub czd: TaggedDigest,
     /// Action type (e.g., "cyphr.me/cyphr/key/create").
     pub typ: String,
     /// Signer thumbprint.
-    pub tmb: String,
-    /// Algorithm.
-    pub alg: String,
+    pub tmb: coz::Thumbprint,
+    /// The signing algorithm, by name on the wire.
+    #[serde(with = "alg_name")]
+    pub alg: coz::Alg,
     /// Timestamp (Unix seconds).
     pub now: i64,
     /// Raw JSON pay object (for unstructured data queries).
     pub payload: Option<String>,
+}
+
+/// An algorithm as its name, the form every stored commit has it in.
+mod alg_name {
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(alg: &coz::Alg, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(alg.name())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<coz::Alg, D::Error> {
+        let name = String::deserialize(d)?;
+        coz::Alg::from_str(&name)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown algorithm {name}")))
+    }
 }
 
 /// Input to [`super::Indexer::index_commit`].
@@ -50,8 +66,8 @@ pub struct IndexableCommit {
     pub commit_ids: Vec<TaggedDigest>,
     /// Commit sequence number within this principal (0-indexed).
     pub sequence: u64,
-    /// Prior PR variants (tagged digest strings, None for genesis).
-    pub pre: Option<String>,
+    /// The Principal Root the commit extends; `None` for genesis.
+    pub pre: Option<TaggedDigest>,
     /// Principal Root variants after this commit, the first the primary.
     /// At least one.
     pub prs: Vec<TaggedDigest>,

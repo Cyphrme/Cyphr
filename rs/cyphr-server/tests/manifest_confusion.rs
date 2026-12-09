@@ -91,10 +91,10 @@ impl Forge {
             blob_hashes: vec![self.blob_hash],
             cozies: vec![IndexableCoz {
                 blob_hash: self.blob_hash,
-                czd: tag,
+                czd: tag.parse().expect("digest"),
                 typ: "cyphr.me/cyphr/key/create".to_string(),
-                tmb: "forged".to_string(),
-                alg: "Ed25519".to_string(),
+                tmb: coz::Thumbprint::from_bytes(b"forged".to_vec()),
+                alg: coz::Alg::Ed25519,
                 now: 1,
                 payload: None,
             }],

@@ -92,6 +92,9 @@ pub struct Mirror {
     pub evidence: Vec<Value>,
     /// The resync proofs the peer serves.
     pub resyncs: Vec<Value>,
+    /// Added to every `sequence` the peer declares on a patch entry: a
+    /// peer's own numbering is its claim, never the position of a commit.
+    pub seq_shift: usize,
 }
 
 impl Mirror {
@@ -101,6 +104,7 @@ impl Mirror {
             rival: None,
             evidence: Vec::new(),
             resyncs: Vec::new(),
+            seq_shift: 0,
         }
     }
 }
@@ -148,7 +152,7 @@ impl Connector for Mirror {
                 let entries: Vec<Value> = self.line.entries[from..upto]
                     .iter()
                     .enumerate()
-                    .map(|(i, blobs)| entry_bundle(from + i, blobs))
+                    .map(|(i, blobs)| entry_bundle(from + i + self.seq_shift, blobs))
                     .collect();
                 json!({ "entries": entries })
             },

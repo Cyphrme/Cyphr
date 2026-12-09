@@ -130,3 +130,46 @@ async fn an_action_that_passes_the_ceiling_is_refused() {
     .await
     .expect("with room, the same action is accepted");
 }
+
+/// Claim: a data action is indexed as an action, whatever its `typ`
+/// (`cyphr.me/app/post/create` names no "action"), at ingest and after a
+/// rebuild.
+///
+/// Turns red if: the label is read off the `typ` string, so an action of
+/// an ordinary application type is held as a transaction.
+#[tokio::test]
+async fn a_data_action_is_held_as_an_action_whatever_its_typ() {
+    use cyphr_storage::index::{EntityType, Indexer as _};
+    let rig = Rig::new(1).await;
+    let e = rig.fed(0).await;
+    let blob = action_of_len(&rig.golden, NOW + 10, 0);
+    e.push_wire(
+        &rig.id,
+        Some(rig.genesis.clone()),
+        &WireBundle::actions(vec![blob.clone()]),
+    )
+    .await
+    .expect("the action is accepted");
+
+    let v: serde_json::Value = serde_json::from_slice(&blob).expect("blob");
+    let pay = serde_json::to_vec(&v["pay"]).expect("pay");
+    let sig = Base64UrlUnpadded::decode_vec(v["sig"].as_str().expect("sig")).expect("sig");
+    let alg = rig.golden.alg.clone();
+    let cad = coz::canonical_hash_for_alg(&pay, &alg, None).expect("cad");
+    let czd = coz::czd_for_alg(&cad, &sig, &alg).expect("czd");
+    let czd = cyphr::state::TaggedDigest::new(rig.golden.key().hash_alg(), czd.as_bytes().to_vec())
+        .expect("czd digest");
+
+    let labels = async |e: &Engine| {
+        e.indexer()
+            .resolve_digest_holders(&czd)
+            .await
+            .expect("holders")
+            .iter()
+            .map(|h| h.entity_type)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&e).await, [EntityType::Action], "at ingest");
+    e.rebuild_index_from_scratch().await.expect("rebuild");
+    assert_eq!(labels(&e).await, [EntityType::Action], "after a rebuild");
+}

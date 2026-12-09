@@ -190,7 +190,8 @@ async fn evidence_items(
 /// `GET /evidence`, both branches kept; a client checks the item offline
 /// by replaying each commit from the shared state, with no server
 /// signature involved (a keyless server serves it). An item naming another
-/// principal, a tampered rival, a wrong `pre` and a chain too short to
+/// principal, a tampered rival, a wrong `pre`, a `pre` that disagrees with the
+/// height and a chain too short to
 /// reach the fork are each refused; a principal never forked yields no
 /// items; a malformed id is 400 and an unknown principal 404 (so the
 /// route, not a missing one, answers the harness probe).
@@ -229,6 +230,13 @@ async fn fork_evidence_is_served_and_verified_offline() {
     let items = evidence_items(&app, &pr.id).await;
     assert_eq!(items.len(), 1, "{items:?}");
     let item = &items[0];
+    // The served item is the one typed evidence item: the server states
+    // when it first stored each side, and the item writes back as the same
+    // JSON.
+    let typed: cyphr_net::evidence::EvidenceItem =
+        serde_json::from_value(item.clone()).expect("a served item is an evidence item");
+    assert!(typed.seen.is_some(), "{item}");
+    assert_eq!(&serde_json::to_value(&typed).expect("item"), item);
     let held = fetch_entries(&app, &pr.id).await;
     let genesis = async || pr.genesis().await;
 
@@ -307,6 +315,40 @@ async fn fork_evidence_is_served_and_verified_offline() {
         ),
         "a commit at the bound is still an item (refused later, by replay)"
     );
+
+    // The item's own shape: `pre` is null exactly at height 0.
+    let mut shapes = Vec::new();
+    for (what, edit) in [
+        ("a pre at height 0", {
+            let mut v = item.clone();
+            v["height"] = 0.into();
+            v
+        }),
+        ("no pre above height 0", {
+            let mut v = item.clone();
+            v["pre"] = serde_json::Value::Null;
+            v
+        }),
+    ] {
+        let got = verify_principal_fork(&edit, &pr.id, genesis().await, &held).await;
+        if !matches!(got, Err(EvidenceFailure::Malformed(_))) {
+            shapes.push(format!("{what}: {:?}", got.map(|_| "verified")));
+        }
+    }
+    assert!(shapes.is_empty(), "not refused as Malformed: {shapes:#?}");
+
+    // A refusal names the member at fault and the type it wanted.
+    let mut no_height = item.clone();
+    no_height["height"] = "one".into();
+    match verify_principal_fork(&no_height, &pr.id, genesis().await, &held).await {
+        Err(EvidenceFailure::Malformed(why)) => {
+            assert!(
+                why.contains("height") && why.contains("expected u64"),
+                "the refusal names the type: {why}"
+            );
+        },
+        other => panic!("a non-integer height is Malformed: {other:?}"),
+    }
 
     // The order of a pay's members on the wire is signed: a re-ordered pay
     // is other bytes than the signer made, so the commit is refused.
@@ -621,4 +663,96 @@ async fn a_nonce_siblings_fork_is_not_evidence_against_the_other() {
         verify_principal_fork(&relabel(&items[0]), &honest_pg, genesis().await, &[]).await,
         Err(EvidenceFailure::GenesisMismatch)
     ));
+}
+
+/// A response as pinned: its status and its body's text, with the wall
+/// clock's readings (the only member a fixed scenario does not fix) zeroed.
+/// `preserve_order` is on, so the text keeps member order, `null` against
+/// absent, and integer widths.
+fn pinned(status: StatusCode, body: &serde_json::Value) -> String {
+    fn zero(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(o) => {
+                for (k, v) in o.iter_mut() {
+                    if matches!(k.as_str(), "held_since" | "seen" | "a_seen" | "b_seen") {
+                        *v = if v.is_null() { v.clone() } else { 0.into() };
+                    } else {
+                        zero(v);
+                    }
+                }
+            },
+            serde_json::Value::Array(a) => a.iter_mut().for_each(zero),
+            _ => {},
+        }
+    }
+    let mut body = body.clone();
+    zero(&mut body);
+    // An error answer reads the clock too, as does the Error `/tip`.
+    if body["payload"]["error"].is_string() || body["payload"]["state"] == "error" {
+        body["payload"]["now"] = 0.into();
+    }
+    format!("{} {body}", status.as_u16())
+}
+
+/// Claim (wire stability): the bytes of a server's answers are a contract,
+/// whatever types produce them. Over one fixed forked scenario, `/push`
+/// (created and refused), `/tip`, `/branches`, `/patch` (Active, then
+/// Error) and `/evidence` answer the text in `golden/wire_responses.json`,
+/// and each durable commit manifest is byte-for-byte the recorded one.
+/// Regenerate with `BLESS=1` only for a deliberate wire change.
+///
+/// Turns red if: a member moves, is renamed, turns `null` into absent or
+/// absent into `null`, or changes an integer's width, in any of those
+/// responses or in a manifest.
+#[tokio::test]
+async fn server_responses_and_manifests_keep_their_bytes() {
+    use cyphr_storage::blob::BlobStore as _;
+
+    let pr = principal().await;
+    let (state, _dir) = common::keyless_server();
+    let app = build_router(state.clone());
+    let mut seen = serde_json::Map::new();
+    let mut record = |name: &str, got: (StatusCode, serde_json::Value)| {
+        seen.insert(name.into(), pinned(got.0, &got.1).into());
+    };
+    let query = |route: &str| format!("/{route}?pg={}", pr.id);
+
+    let canonical = pr.extend(&pr.g, "key_b", NOW + 1).await;
+    let rival = pr.extend(&pr.g, "alice", NOW + 2).await;
+    record("push genesis", push(&app, wire(&pr.base, 0, &pr.id)).await);
+    record("patch active", get_json(app.clone(), &query("patch")).await);
+    record(
+        "push canonical",
+        push(&app, wire(&canonical, 1, &pr.id)).await,
+    );
+    record("push rival", push(&app, wire(&rival, 1, &pr.id)).await);
+    for route in ["tip", "branches", "patch", "evidence"] {
+        record(route, get_json(app.clone(), &query(route)).await);
+    }
+
+    let store = state.engine.blob_store();
+    let mut manifests = Vec::new();
+    for hash in store.iter().await.expect("iter") {
+        let bytes = store
+            .get(&hash.expect("hash"))
+            .await
+            .expect("get")
+            .expect("blob");
+        if let Some(json) = bytes.strip_prefix(cyphr_storage::engine::COMMIT_MANIFEST_PREFIX) {
+            let mut m: serde_json::Value = serde_json::from_slice(json).expect("manifest");
+            m["seen"] = 0.into();
+            manifests.push(m.to_string());
+        }
+    }
+    manifests.sort();
+    seen.insert("manifests".into(), manifests.into());
+
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/wire_responses.json");
+    let got = serde_json::to_string_pretty(&seen).expect("json") + "\n";
+    if std::env::var_os("BLESS").is_some() {
+        std::fs::write(&path, &got).expect("write the golden");
+    }
+    let want = std::fs::read_to_string(&path).expect("read the golden");
+    assert_eq!(got, want, "the wire bytes moved");
 }

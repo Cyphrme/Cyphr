@@ -150,7 +150,7 @@ pub(super) fn walk_chains(
             .commit
             .pre
             .as_ref()
-            .is_some_and(|pre| held.commit.prs.iter().any(|pr| pr.to_string() == *pre))
+            .is_some_and(|pre| held.commit.prs.contains(pre))
     };
     for (principal_id, mut positions) in by_principal {
         for held in positions.values_mut() {
@@ -1001,7 +1001,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                                         &principal_id,
                                         &bundle.blobs,
                                         &bundle.bundle,
-                                    ),
+                                    )?,
                                     &token,
                                 )
                                 .await?;
@@ -1015,7 +1015,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         .keep_action(
                             &principal_id,
                             &bundle.manifest,
-                            &action_index_entries(&principal_id, &bundle.blobs, &bundle.bundle),
+                            &action_index_entries(&principal_id, &bundle.blobs, &bundle.bundle)?,
                             &token,
                         )
                         .await?;
@@ -1196,15 +1196,15 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 continue;
             }
             let parent = chain.iter().find(|c| c.sequence + 1 == commit.sequence);
-            let on_branch = |pre: &String| {
+            let on_branch = |pre: &TaggedDigest| {
                 commit.sequence > 0
                     && kept_prs.contains(&(
                         commit.principal_id.clone(),
                         commit.sequence - 1,
-                        pre.clone(),
+                        pre.to_string(),
                     ))
             };
-            if commit.pre.as_ref() != parent.map(|c| &c.pr)
+            if commit.pre.as_ref().map(ToString::to_string).as_ref() != parent.map(|c| &c.pr)
                 && !commit.pre.as_ref().is_some_and(on_branch)
             {
                 reject(unless_fork(

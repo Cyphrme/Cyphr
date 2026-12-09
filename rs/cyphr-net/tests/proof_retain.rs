@@ -11,7 +11,7 @@ mod fork_mirror;
 mod gossip;
 
 use common::*;
-use cyphr_net::Refusal;
+use cyphr_net::{Refusal, VerifierStore as _};
 use fork_mirror::*;
 use gossip::MemPins;
 use serde_json::Value;
@@ -110,6 +110,11 @@ async fn a_rival_only_proof_does_not_mask_the_genesis_proof_on_one_root() {
 /// Turns red if the store keeps one proof per root: it holds the silent
 /// proof and loses the speaking one, so the restarted party reads the fork
 /// as standing (`Forked`).
+///
+/// The store holds the fork items beside the proofs, and an item the party
+/// wrote is the one typed evidence item: it parses and writes back as the
+/// same bytes, naming no first-seen times (a verifier does not know them;
+/// the server's own items do, `/evidence`).
 #[tokio::test]
 async fn both_signers_proofs_on_one_root_survive_a_restart() {
     let (g, device, k2, k3, k4) = (
@@ -128,7 +133,11 @@ async fn both_signers_proofs_on_one_root_survive_a_restart() {
         resync_by(&k3, &f.abandoned.prs[2], T0 + 90),
         resync_by(&g, &f.abandoned.prs[2], T0 + 91),
     ];
-    let silent = forked_peer(&pg, &f.standing, &f.abandoned, 2);
+    let mut silent = forked_peer(&pg, &f.standing, &f.abandoned, 2);
+    // The peers number their entries as they like: the fork evidence the
+    // party keeps is of its own commits, whatever a peer declares.
+    serving.seq_shift = 100;
+    silent.seq_shift = 100;
     let (first, second) = (
         peer("p1", &serving, restart_clock).await,
         peer("p2", &silent, restart_clock).await,
@@ -138,6 +147,26 @@ async fn both_signers_proofs_on_one_root_survive_a_restart() {
     let mut rp = new_party(&pg, &g, store.clone());
     rp.refresh(&[first.as_peer()]).await;
     drop(rp);
+
+    let items: Vec<Vec<u8>> = store
+        .forks(&pg)
+        .await
+        .expect("reads")
+        .into_iter()
+        .filter(|bytes| {
+            serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v["kind"] == "principal-fork")
+        })
+        .collect();
+    assert!(
+        !items.is_empty(),
+        "premise: the party kept the fork it proved"
+    );
+    for bytes in items {
+        let item: cyphr_net::evidence::EvidenceItem =
+            serde_json::from_slice(&bytes).expect("a kept item is an evidence item");
+        assert_eq!(item.seen, None);
+        assert_eq!(serde_json::to_vec(&item).expect("item"), bytes);
+    }
 
     let mut restarted = new_party(&pg, &g, store.restarted());
     restarted.refresh(&[second.as_peer()]).await;

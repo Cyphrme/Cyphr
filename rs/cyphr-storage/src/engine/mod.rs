@@ -111,13 +111,13 @@ fn key_entries(keys: &[crate::PublicKeyInfo]) -> Vec<KeyEntry> {
 /// commit with none is no commit the engine admitted, so it is an error
 /// to be reported, never a signer taken to be nobody.
 fn commit_signer(commit: &IndexableCommit) -> Result<coz::Thumbprint, EngineError> {
-    let tmb = cyphr::replay::commit_signer(
-        commit
-            .cozies
-            .iter()
-            .map(|c| (c.typ.as_str(), c.tmb.as_str())),
-    )
-    .ok_or_else(|| {
+    let signers: Vec<(&str, String)> = commit
+        .cozies
+        .iter()
+        .map(|c| (c.typ.as_str(), c.tmb.to_b64()))
+        .collect();
+    let tmb = cyphr::replay::commit_signer(signers.iter().map(|(typ, tmb)| (*typ, tmb.as_str())))
+        .ok_or_else(|| {
         EngineError::MalformedBlob(format!(
             "commit {} has no closing commit/create coz",
             commit

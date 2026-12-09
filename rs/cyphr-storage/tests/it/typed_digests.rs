@@ -15,7 +15,6 @@
 //! typed fields. This file adds what that suite cannot say: the refusal
 //! of a missing digest, for both indexers.
 
-use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::state::{HashAlg, TaggedDigest};
 use cyphr_index_fjall::FjallIndexer;
 use cyphr_storage::blob::Blake3Hash;
@@ -49,13 +48,10 @@ fn commit(name: &str, sequence: u64) -> IndexableCommit {
         blob_hashes: vec![blob],
         cozies: vec![IndexableCoz {
             blob_hash: blob,
-            czd: format!(
-                "SHA-256:{}",
-                Base64UrlUnpadded::encode_string(tag("czd").as_bytes())
-            ),
+            czd: tag("czd"),
             typ: "cyphr.me/cyphr/key/create".to_string(),
-            tmb: "thumbprint".to_string(),
-            alg: "Ed25519".to_string(),
+            tmb: coz::Thumbprint::from_bytes(b"thumbprint".to_vec()),
+            alg: coz::Alg::Ed25519,
             now: 1_000,
             payload: None,
         }],

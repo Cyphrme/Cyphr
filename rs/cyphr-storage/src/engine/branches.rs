@@ -118,6 +118,9 @@ pub(super) struct Retained {
     /// The commit's Principal Root: what a commit extending it names as
     /// its `pre`.
     pub(super) pr: String,
+    /// Every hash family's spelling of that Principal Root, the first being
+    /// `pr`: each names the rival (SPEC 3.7.1, 12.1).
+    pub(super) prs: Vec<TaggedDigest>,
     pub(super) blobs: Vec<Blake3Hash>,
     /// The manifest blob that records the commit, where its frame is read.
     pub(super) manifest: Blake3Hash,
@@ -209,11 +212,7 @@ pub(super) fn row_of(
     Ok(BranchRow {
         sequence: commit.sequence,
         id: primary.commit_id.clone(),
-        pre: commit
-            .pre
-            .as_deref()
-            .map(|pre| labelled("pre", pre))
-            .transpose()?,
+        pre: commit.pre.clone(),
         pr: primary.pr.clone(),
         signed: signed_thumbprints(&signed_of(commit))?,
         introduced: introduced_thumbprints(commit)?,
@@ -445,6 +444,13 @@ pub struct ErrorState {
 }
 
 /// One commit of a branch, as served.
+///
+/// Not a [`CommitRef`] ([`StoredEntry`](super::StoredEntry)): a retained
+/// rival's branch row holds its id, position, `pre`, PR and blobs but not
+/// its SR, AR or CR, which only its manifest records. The entry is built
+/// from the fork rule's view of the commit, and reading every manifest of a
+/// branch to fill roots a `/patch` branch entry does not serve would cost
+/// a blob read per commit for nothing.
 #[derive(Debug, Clone)]
 pub struct BranchEntry {
     /// The commit id.
@@ -505,11 +511,7 @@ pub(super) fn held_of(
     held_stored(
         commit.sequence,
         primary.commit_id.clone(),
-        commit
-            .pre
-            .as_deref()
-            .map(|pre| labelled("pre", pre))
-            .transpose()?,
+        commit.pre.clone(),
         primary.pr.clone(),
         signed_thumbprints(&signed_of(commit))?,
         introduced_thumbprints(commit)?,
@@ -718,6 +720,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(Retained {
             tip: tip_of_row(&row),
             pr: row.pr.to_string(),
+            prs: manifest.commit.prs.clone(),
             held: held_of_row(&row)?,
             blobs: row.blobs,
             manifest: row.manifest,
@@ -1680,25 +1683,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let Some(coz) = decoded.cozies().last() else {
             return Ok(false);
         };
-        use coz::base64ct::{Base64UrlUnpadded, Encoding};
-        let czd = cyphr::state::TaggedCzd::new(coz.czd(), coz.hash_alg());
+        // The index files a coz under its czd in its own hash family.
         let mut positions = std::collections::BTreeSet::new();
-        // The index files a coz under its digest in the principal's primary
-        // algorithm at the time, which this does not know: each is asked.
-        for alg in cyphr::state::HASH_ALGS {
-            let named = format!(
-                "{alg}:{}",
-                Base64UrlUnpadded::encode_string(&czd.convert_to(alg))
-            );
-            let Ok(digest) = named.parse::<TaggedDigest>() else {
-                continue;
-            };
-            for holder in self.indexer.resolve_digest_holders(&digest).await? {
-                if holder.principal_id.as_ref() == Some(principal_id)
-                    && let Some(at) = holder.sequence
-                {
-                    positions.insert(at);
-                }
+        let Ok(digest) = TaggedDigest::new(coz.hash_alg(), coz.czd().as_bytes().to_vec()) else {
+            return Ok(false);
+        };
+        for holder in self.indexer.resolve_digest_holders(&digest).await? {
+            if holder.principal_id.as_ref() == Some(principal_id)
+                && let Some(at) = holder.sequence
+            {
+                positions.insert(at);
             }
         }
         for at in positions {

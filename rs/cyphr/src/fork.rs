@@ -41,13 +41,13 @@ pub struct Assessment {
 /// Where the branches part: the first position the walk cannot choose a
 /// commit at, and the Principal Root every branch shares there (SPEC
 /// 15.7.1: commits over the same `pre`).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ForkPoint {
     /// The commit position the branches first differ at; the common chain
     /// is the commits below it.
     pub height: u64,
     /// The common chain's Principal Root; `None` at position 0.
-    pub pre: Option<String>,
+    pub pre: Option<TaggedDigest>,
 }
 
 /// Two or more held commits over one `pre`, and how the protocol reads
@@ -625,7 +625,7 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
         .map(|r| children_in(Some(r.slot())))
         .unwrap_or_default();
     let mut walked: HashSet<&TaggedDigest> = HashSet::new();
-    let mut stopped: Option<(u64, Option<String>, Vec<&Held>)> = None;
+    let mut stopped: Option<(u64, Option<TaggedDigest>, Vec<&Held>)> = None;
     while !children.is_empty() {
         let next = match children.as_slice() {
             [only] => Some(*only),
@@ -648,11 +648,7 @@ pub fn assessment(held: &[Held], asserted: &[Asserted]) -> Assessment {
         };
         let Some(next) = next else {
             let first = children[0];
-            stopped = Some((
-                first.position,
-                first.pre().map(ToString::to_string),
-                children,
-            ));
+            stopped = Some((first.position, first.pre().cloned(), children));
             break;
         };
         walked.insert(&next.id);

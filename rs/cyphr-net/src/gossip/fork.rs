@@ -15,7 +15,7 @@ use super::record::*;
 use super::verdict::*;
 use super::{PinnedPeer, VerifierStore};
 use crate::connector::{Connector, Request};
-use crate::evidence::{EvidenceFailure, verify_fork_items};
+use crate::evidence::{EvidenceFailure, EvidenceItem, verify_fork_items};
 use crate::extension::{ExtensionFailure, ExtensionOffer, verify_extension_at};
 use crate::patch::{PatchEntry, percent_encode_query_value};
 
@@ -296,19 +296,19 @@ pub(super) async fn locate_fork<C: Connector>(
     let prefix = &context[..height.min(context.len())];
     let ours = context.get(height).and_then(|e| e.bundle.clone().ok())?;
     let proved = |rival: &CommitWire| {
-        serde_json::json!({
-            "kind": "principal-fork",
-            "pg": record.id,
-            "height": height,
-            "pre": pre,
-            "a": ours,
-            "b": rival,
-        })
+        let pre = pre.as_deref().map(str::parse).transpose().ok()?;
+        EvidenceItem::fork(
+            record.id.clone(),
+            height as u64,
+            pre,
+            ours.clone(),
+            rival.clone(),
+        )
     };
     // The prefix is replayed once, by the first attempt; a second reuses it.
     let mut state = None;
-    let proof = crate::evidence::verify_principal_fork_reusing(
-        &proved(&rival),
+    let proof = crate::evidence::verify_item_reusing(
+        &proved(&rival)?,
         &record.id,
         &base,
         prefix,
@@ -373,14 +373,14 @@ pub(super) async fn evidence<C: Connector>(
     );
     let Ok(payload) = payload_of(connector, &target).await else {
         outcome.rejected_evidence.push(EvidenceFailure::Malformed(
-            "the evidence could not be fetched",
+            "the evidence could not be fetched".into(),
         ));
         return;
     };
     let Some(items) = payload.get("items").and_then(Value::as_array) else {
         outcome
             .rejected_evidence
-            .push(EvidenceFailure::Malformed("items is not an array"));
+            .push(EvidenceFailure::Malformed("items is not an array".into()));
         return;
     };
     // Only the record's commits up to the deepest fork an item names are
@@ -397,7 +397,7 @@ pub(super) async fn evidence<C: Connector>(
         Err(why) => {
             outcome
                 .rejected_evidence
-                .push(EvidenceFailure::Malformed(why));
+                .push(EvidenceFailure::Malformed(why.into()));
             return;
         },
     };
@@ -465,19 +465,20 @@ pub(crate) fn fork_items(
         })
     };
     let item = |height: usize, pre: &Option<String>, a: &CommitWire, b: &CommitWire| {
-        serde_json::to_vec(&serde_json::json!({
-            "kind": "principal-fork", "pg": record.id, "height": height, "pre": pre, "a": a, "b": b,
-        }))
-        .ok()
+        let pre = pre.as_deref().map(str::parse).transpose().ok()?;
+        let item = EvidenceItem::fork(record.id.clone(), height as u64, pre, a.clone(), b.clone())?;
+        serde_json::to_vec(&item).ok()
     };
     let mut items = Vec::new();
     for fork in &report.forks {
+        // Our commit at the height is the record's own, never an entry a
+        // peer numbered so.
         let ours = record
-            .entries()
-            .iter()
-            .find(|e| e.sequence == fork.height as u64)
-            .and_then(|e| e.bundle.as_ref().ok());
-        let (Some(ours), Some(held)) = (ours, held_of(&fork.rival)) else {
+            .held
+            .as_ref()
+            .and_then(|h| h.principal.commit_at(fork.height))
+            .and_then(|c| CommitWire::of_commit(c).ok());
+        let (Some(ours), Some(held)) = (ours.as_ref(), held_of(&fork.rival)) else {
             continue;
         };
         if let Some(bytes) = item(fork.height, &fork.pre, ours, &fork.rival) {

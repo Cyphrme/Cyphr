@@ -84,7 +84,7 @@ fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
         pre: if seq == 0 {
             None
         } else {
-            Some(dig(&format!("pr-{principal_id}-{}", seq - 1)))
+            Some(dig_typed(&format!("pr-{principal_id}-{}", seq - 1)))
         },
         prs: vec![dig_typed(&format!("pr-{principal_id}-{seq}"))],
         srs: vec![dig_typed(&format!("sr-{principal_id}-{seq}"))],
@@ -93,11 +93,11 @@ fn make_meta(principal: &str, seq: u64, timestamp: i64) -> IndexableCommit {
         blob_hashes: vec![dummy_hash],
         cozies: vec![IndexableCoz {
             blob_hash: dummy_hash,
-            czd: dig(&format!("czd-{principal_id}-{seq}")),
+            czd: dig_typed(&format!("czd-{principal_id}-{seq}")),
             typ: "cyphr.me/cyphr/commit/create".to_string(),
             // base64url of "thumbprint"
-            tmb: "dGh1bWJwcmludA".to_string(),
-            alg: "ED25519".to_string(),
+            tmb: coz::Thumbprint::from_bytes(b"thumbprint".to_vec()),
+            alg: coz::Alg::Ed25519,
             now: timestamp,
             payload: None,
         }],
@@ -750,7 +750,7 @@ fn alice_chain() -> Vec<String> {
 async fn rebuild_reports_a_rival_with_no_predecessor_as_orphaned() {
     use super::QuarantineReason;
     let mut orphan = rival(0);
-    orphan.pre = Some(dig("pr-nowhere"));
+    orphan.pre = Some(dig_typed("pr-nowhere"));
     let (report, chain) = rebuild_with_rivals(vec![orphan]).await;
     assert_eq!(chain, alice_chain());
     assert!(

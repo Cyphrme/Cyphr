@@ -211,7 +211,52 @@ impl Rig {
         let a = e.assess(&self.id).await.expect("assess");
         (
             a.consensus == Consensus::Error,
-            a.fork_point.map(|f| (f.height, f.pre)),
+            a.fork_point
+                .map(|f| (f.height, f.pre.map(|p| p.to_string()))),
         )
+    }
+}
+
+/// A principal whose genesis holds two hash families (`golden`, ES256 and
+/// SHA-256, then `eve_ed25519`, SHA-512), after its genesis commit: its
+/// state carries one PR spelling per family, the first its canonical one.
+pub struct Mixed {
+    pub id: cyphr::PrincipalGenesis,
+    pub genesis: Genesis,
+    pub golden: Kp,
+    pub eve: Kp,
+    pub base: cyphr::Principal,
+}
+
+impl Mixed {
+    pub async fn new() -> Mixed {
+        let (golden, eve) = (Kp::pool("golden"), Kp::pool("eve_ed25519"));
+        let genesis = Genesis::Disclosed(vec![golden.key(), eve.key()]);
+        let mut base = cyphr::Principal::implicit(golden.key())
+            .await
+            .expect("genesis");
+        base.commit_genesis(&golden.signer(), &[eve.key()], NOW, "cyphr.me")
+            .await
+            .expect("genesis commit");
+        // Derived from every genesis key, not the first alone.
+        let id = base.pg().expect("PG established").clone();
+        Mixed {
+            id,
+            genesis,
+            golden,
+            eve,
+            base,
+        }
+    }
+
+    /// An engine holding `states` in order.
+    pub async fn engine(&self, states: &[&cyphr::Principal]) -> Engine {
+        let e = StorageEngine::new(MemoryBlobStore::new(), MemoryIndexer::new());
+        for s in states {
+            e.push_wire(&self.id, Some(self.genesis.clone()), &last(s))
+                .await
+                .expect("a commit of the mixed principal");
+        }
+        e
     }
 }

@@ -718,6 +718,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "snow",
  "test-fixtures",
  "thiserror 2.0.17",

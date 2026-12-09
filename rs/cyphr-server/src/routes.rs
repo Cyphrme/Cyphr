@@ -10,6 +10,9 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use cyphr::PrincipalGenesis;
+use cyphr::state::TaggedDigest;
+use cyphr_net::evidence::EvidenceItem;
+use cyphr_net::wire::{Branch, ForkPatch, HeldHead, PatchBody, ServedActions, ServedCommit};
 use cyphr_storage::index::types::TipState;
 use serde::{Deserialize, Serialize};
 
@@ -213,18 +216,9 @@ pub struct ErrorTipResponse {
     /// Always `"error"`.
     pub state: &'static str,
     pub principal_id: PrincipalGenesis,
-    pub fork_point: cyphr_storage::engine::ForkPoint,
-    pub heads: Vec<HeldHeadResponse>,
+    pub fork_point: cyphr::fork::ForkPoint,
+    pub heads: Vec<HeldHead>,
     pub now: i64,
-}
-
-/// One head of [`ErrorTipResponse`].
-#[derive(Debug, Serialize)]
-pub struct HeldHeadResponse {
-    pub commit_id: String,
-    pub sequence: u64,
-    /// When this server first stored the commit (Unix seconds).
-    pub held_since: i64,
 }
 
 /// Response for `GET /branches`.
@@ -236,60 +230,7 @@ pub struct BranchesResponse {
 /// Response for `GET /evidence`.
 #[derive(Debug, Serialize)]
 pub struct EvidenceResponse {
-    pub items: Vec<serde_json::Value>,
-}
-
-/// A single commit entry in a patch response: its metadata and its bundle
-/// in the push wire form (`txs`, `keys`).
-#[derive(Debug, Serialize)]
-pub struct PatchEntryResponse {
-    pub commit_id: String,
-    pub sequence: u64,
-    pub pr: String,
-    /// The commit's bundle, grouped by transaction as accepted.
-    #[serde(flatten)]
-    pub bundle: cyphr::replay::CommitWire,
-}
-
-/// Response for `GET /patch`.
-#[derive(Debug, Serialize)]
-pub struct PatchResponseBody {
-    pub principal_id: PrincipalGenesis,
-    pub entries: Vec<PatchEntryResponse>,
-    /// Every action-only bundle held (SPEC 4.8.1): actions hold no chain
-    /// position, so they are served whatever range the commits cover.
-    pub actions: Vec<PatchActionsResponse>,
-    /// While the principal is in Error: where the branches part. `entries`
-    /// then end below it. Absent while Active.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fork_point: Option<cyphr_storage::engine::ForkPoint>,
-    /// While in Error: each branch from the fork point to its head.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branches: Option<Vec<PatchBranchResponse>>,
-}
-
-/// One branch in a patch response.
-#[derive(Debug, Serialize)]
-pub struct PatchBranchResponse {
-    pub head: String,
-    /// Whether this is the head of the chain the server's index serves, as
-    /// `/branches` marks it: the chain `/evidence` items are stated against.
-    pub canonical: bool,
-    pub entries: Vec<PatchEntryResponse>,
-}
-
-/// One action-only bundle in a patch response.
-#[derive(Debug, Serialize)]
-pub struct PatchActionsResponse {
-    /// The coz objects (SPEC 4.6.2), as received.
-    #[serde(serialize_with = "cyphr::replay::coz_list::serialize")]
-    pub blobs: Vec<Vec<u8>>,
-}
-
-impl PatchActionsResponse {
-    fn of(a: cyphr_storage::engine::PatchActions) -> Self {
-        Self { blobs: a.blobs }
-    }
+    pub items: Vec<cyphr_net::evidence::EvidenceItem>,
 }
 
 /// Response for `POST /push`.
@@ -410,17 +351,36 @@ async fn tip_principal(
     state: &Arc<AppState>,
     query: TipQuery,
 ) -> Result<PrincipalGenesis, AppError> {
-    match (query.genesis, query.pr) {
-        (Some(pg), None) => Ok(pg),
-        (None, Some(pr)) => state
+    match TipSelector::try_from(query)? {
+        TipSelector::Pg(pg) => Ok(pg),
+        TipSelector::Pr(pr) => state
             .engine
             .principal_named(&pr)
             .await
             .map_err(AppError::engine)?
             .ok_or_else(|| AppError::not_found(format!("no principal named {pr}"))),
-        _ => Err(AppError::bad_request(
-            "exactly one of `pg` and `pr` is required",
-        )),
+    }
+}
+
+/// What a `/tip` request names, once the one-of rule holds.
+enum TipSelector {
+    /// The principal by its genesis identifier.
+    Pg(PrincipalGenesis),
+    /// The principal that held this Principal Root, tagged.
+    Pr(String),
+}
+
+impl TryFrom<TipQuery> for TipSelector {
+    type Error = AppError;
+
+    fn try_from(query: TipQuery) -> Result<Self, AppError> {
+        match (query.genesis, query.pr) {
+            (Some(pg), None) => Ok(Self::Pg(pg)),
+            (None, Some(pr)) => Ok(Self::Pr(pr)),
+            _ => Err(AppError::bad_request(
+                "exactly one of `pg` and `pr` is required",
+            )),
+        }
     }
 }
 
@@ -453,7 +413,7 @@ pub async fn tip(
         .map_err(|e| AppError::internal(format!("fork state unreadable from the index: {e}")))?
     {
         return Ok(error_tip(&state, &t.principal_id, error)
-            .await
+            .await?
             .into_response());
     }
 
@@ -489,7 +449,7 @@ async fn error_tip(
     state: &Arc<AppState>,
     principal_id: &PrincipalGenesis,
     error: cyphr_storage::engine::ErrorState,
-) -> Json<Envelope<ErrorTipResponse>> {
+) -> Result<Json<Envelope<ErrorTipResponse>>, AppError> {
     let now = crate::auth::server_now();
     let pg = principal_id.clone();
     let coz = held_statement(state, principal_id, &error).await;
@@ -500,18 +460,41 @@ async fn error_tip(
         heads: error
             .heads
             .into_iter()
-            .map(|h| HeldHeadResponse {
-                commit_id: h.commit_id,
-                sequence: h.sequence,
-                held_since: h.held_since,
+            .map(|h| {
+                Ok(HeldHead {
+                    commit_id: stored_digest(&h.commit_id)?,
+                    sequence: h.sequence,
+                    held_since: Some(h.held_since),
+                })
             })
-            .collect(),
+            .collect::<Result<_, AppError>>()?,
         now,
     };
-    match coz {
+    Ok(match coz {
         Some(coz) => Json(Envelope::signed(payload, coz)),
         None => Json(Envelope::unsigned(payload)),
-    }
+    })
+}
+
+/// A digest the engine stored, read back as the typed one the wire names.
+fn stored_digest(text: &str) -> Result<TaggedDigest, AppError> {
+    text.parse()
+        .map_err(|e| AppError::internal(format!("stored digest `{text}` is malformed: {e}")))
+}
+
+/// One served commit from the engine's account of it.
+fn served(
+    commit_id: &str,
+    sequence: u64,
+    pr: &str,
+    bundle: cyphr::replay::CommitWire,
+) -> Result<ServedCommit, AppError> {
+    Ok(ServedCommit {
+        commit_id: stored_digest(commit_id)?,
+        sequence,
+        pr: stored_digest(pr)?,
+        bundle,
+    })
 }
 
 /// The attestor's signed held statement over `error`, `None` without a
@@ -764,22 +747,20 @@ pub async fn evidence(
         .fork_evidence(&query.pg)
         .await
         .map_err(AppError::engine)?;
-    let pg = principal;
     let items = forks
-        .iter()
+        .into_iter()
         .map(|f| {
-            serde_json::json!({
-                "kind": "principal-fork",
-                "pg": pg,
-                "height": f.sequence,
-                "pre": f.pre,
-                "a": f.canonical,
-                "b": f.rival,
-                "a_seen": f.canonical_seen,
-                "b_seen": f.rival_seen,
-            })
+            let pre = f.pre.as_deref().map(str::parse).transpose().map_err(|e| {
+                AppError::internal(format!("a stored fork's pre is no digest: {e}"))
+            })?;
+            EvidenceItem::fork(principal.clone(), f.sequence, pre, f.canonical, f.rival)
+                .map(|mut item| {
+                    item.seen = Some([f.canonical_seen, f.rival_seen]);
+                    item
+                })
+                .ok_or_else(|| AppError::internal("a stored fork's pre disagrees with its height"))
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(Envelope::unsigned(EvidenceResponse { items })))
 }
 
@@ -1111,52 +1092,51 @@ pub async fn patch(
     let entries = response
         .entries
         .into_iter()
-        .map(|entry| PatchEntryResponse {
-            commit_id: entry.commit.commit_id,
-            sequence: entry.commit.sequence,
-            pr: entry.commit.pr,
-            bundle: entry.bundle,
+        .map(|e| {
+            served(
+                &e.commit.commit_id,
+                e.commit.sequence,
+                &e.commit.pr,
+                e.bundle,
+            )
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let in_error = response.fork.is_some();
-    let (fork_point, branches) = match response.fork {
-        Some(fork) => (
-            Some(fork.fork_point),
-            Some(
-                fork.branches
-                    .into_iter()
-                    .map(|b| PatchBranchResponse {
-                        head: b.head,
+    let fork = match response.fork {
+        Some(fork) => {
+            let branches = fork
+                .branches
+                .into_iter()
+                .map(|b| {
+                    Ok(Branch {
+                        head: stored_digest(&b.head)?,
                         canonical: b.canonical,
                         entries: b
                             .entries
                             .into_iter()
-                            .map(|e| PatchEntryResponse {
-                                commit_id: e.commit_id,
-                                sequence: e.sequence,
-                                pr: e.pr,
-                                bundle: e.bundle,
-                            })
-                            .collect(),
+                            .map(|e| served(&e.commit_id, e.sequence, &e.pr, e.bundle))
+                            .collect::<Result<_, AppError>>()?,
                     })
-                    .collect(),
-            ),
-        ),
-        None => (None, None),
+                })
+                .collect::<Result<_, AppError>>()?;
+            Some(ForkPatch::new(fork.fork_point, branches).map_err(|e| {
+                AppError::internal(format!("the engine's branches are no fork: {e}"))
+            })?)
+        },
+        None => None,
     };
 
     let actions = response
         .actions
         .into_iter()
-        .map(PatchActionsResponse::of)
+        .map(|a| ServedActions { blobs: a.blobs })
         .collect();
 
-    let payload = PatchResponseBody {
-        principal_id: response.principal_id.clone(),
+    let payload = PatchBody {
+        principal_id: Some(response.principal_id.clone()),
         entries,
         actions,
-        fork_point,
-        branches,
+        fork,
     };
 
     // Signed via the same tip-attestation path `/tip` uses (K10): the

@@ -25,9 +25,11 @@
 //! function.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 
 use cyphr::eml::MemoryStorage;
 use cyphr::replay::{BundleId, CommitWire, WireBundle};
+use cyphr::state::TaggedDigest;
 use cyphr::{Principal, PrincipalGenesis, StateDigest as _};
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -44,7 +46,7 @@ const MAX_COMMIT_BLOBS: usize = 1024;
 pub enum EvidenceFailure {
     /// The item is not the shape evidence has.
     #[error("malformed evidence item: {0}")]
-    Malformed(&'static str),
+    Malformed(std::borrow::Cow<'static, str>),
     /// The item is about another principal.
     #[error("the item is about another principal")]
     OtherPrincipal,
@@ -93,17 +95,46 @@ pub enum EvidenceFailure {
     NotConflicting(&'static str),
 }
 
-/// A parsed evidence item, not yet verified.
+/// The kind tag of the one item shape evidence has.
+const FORK_KIND: &str = "principal-fork";
+
+/// An evidence item, as it travels (`principal-fork`) and as it is read,
+/// not yet verified: two distinct commits both claimed to extend one state
+/// of the principal.
+///
+/// One type for both directions: servers and verifiers that write an item
+/// serialize this, and every reader decodes it with [`Self::parse`] or
+/// `Deserialize`, so the writers cannot drift from the reader. Unknown
+/// members are ignored, as everywhere on the wire.
 #[derive(Debug, Clone)]
-pub enum EvidenceItem {
-    /// Two commits at one position of one principal.
-    PrincipalFork {
-        /// The principal's id.
-        pg: PrincipalGenesis,
+pub struct EvidenceItem {
+    /// The principal's id.
+    pub pg: PrincipalGenesis,
+    /// The two commits and the position they contest.
+    pub rivalry: Rivalry,
+    /// When the serving peer first stored each side (`a`, `b`), in Unix
+    /// seconds; absent from a writer that does not know them. Not a claim
+    /// the verification rests on.
+    pub seen: Option<[i64; 2]>,
+}
+
+/// Two commits that both extend the principal's state at one position.
+#[derive(Debug, Clone)]
+pub enum Rivalry {
+    /// Two genesis commits: nothing precedes them.
+    AtGenesis {
+        /// The first commit's bundle.
+        a: CommitWire,
+        /// The second commit's bundle.
+        b: CommitWire,
+    },
+    /// Two commits at `height` over the Principal Root `pre`.
+    After {
         /// The position both commits take.
-        height: u64,
-        /// The Principal Root both extend; `None` at height 0.
-        pre: Option<String>,
+        height: NonZeroU64,
+        /// The Principal Root both extend: the root after commit
+        /// `height - 1`.
+        pre: TaggedDigest,
         /// The first commit's bundle.
         a: CommitWire,
         /// The second commit's bundle.
@@ -111,7 +142,167 @@ pub enum EvidenceItem {
     },
 }
 
+impl Rivalry {
+    /// The rivalry at `height` over `pre`: `pre` is absent exactly at
+    /// height 0.
+    ///
+    /// # Errors
+    ///
+    /// [`EvidenceFailure::Malformed`] when `pre` disagrees with `height`.
+    pub fn at(
+        height: u64,
+        pre: Option<TaggedDigest>,
+        a: CommitWire,
+        b: CommitWire,
+    ) -> Result<Self, EvidenceFailure> {
+        match (NonZeroU64::new(height), pre) {
+            (None, None) => Ok(Self::AtGenesis { a, b }),
+            (Some(height), Some(pre)) => Ok(Self::After { height, pre, a, b }),
+            _ => Err(EvidenceFailure::Malformed(
+                "pre is null exactly at height 0".into(),
+            )),
+        }
+    }
+
+    /// The position both commits take.
+    #[must_use]
+    pub fn height(&self) -> u64 {
+        match self {
+            Self::AtGenesis { .. } => 0,
+            Self::After { height, .. } => height.get(),
+        }
+    }
+
+    /// The Principal Root both extend; `None` at height 0.
+    #[must_use]
+    pub fn pre(&self) -> Option<&TaggedDigest> {
+        match self {
+            Self::AtGenesis { .. } => None,
+            Self::After { pre, .. } => Some(pre),
+        }
+    }
+
+    /// The two commits, in the order the item names them.
+    #[must_use]
+    pub fn sides(&self) -> [&CommitWire; 2] {
+        match self {
+            Self::AtGenesis { a, b } | Self::After { a, b, .. } => [a, b],
+        }
+    }
+}
+
+/// An item as it is written.
+#[derive(serde::Serialize)]
+struct EvidenceOut<'a> {
+    kind: &'static str,
+    pg: &'a PrincipalGenesis,
+    height: u64,
+    pre: Option<&'a TaggedDigest>,
+    a: &'a CommitWire,
+    b: &'a CommitWire,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    a_seen: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    b_seen: Option<i64>,
+}
+
+/// An item as it is first read: the members, each side still raw so a side
+/// that is no commit is refused with the core error its replay names.
+#[derive(serde::Deserialize)]
+struct EvidenceIn {
+    kind: String,
+    pg: PrincipalGenesis,
+    height: u64,
+    #[serde(default)]
+    pre: Option<TaggedDigest>,
+    #[serde(default)]
+    a: Value,
+    #[serde(default)]
+    b: Value,
+    #[serde(default)]
+    a_seen: Option<i64>,
+    #[serde(default)]
+    b_seen: Option<i64>,
+}
+
+impl serde::Serialize for EvidenceItem {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let [a, b] = self.rivalry.sides();
+        EvidenceOut {
+            kind: FORK_KIND,
+            pg: &self.pg,
+            height: self.rivalry.height(),
+            pre: self.rivalry.pre(),
+            a,
+            b,
+            a_seen: self.seen.map(|[a, _]| a),
+            b_seen: self.seen.map(|[_, b]| b),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for EvidenceItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        Self::try_from(EvidenceIn::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+}
+
+impl TryFrom<EvidenceIn> for EvidenceItem {
+    type Error = EvidenceFailure;
+
+    fn try_from(wire: EvidenceIn) -> Result<Self, EvidenceFailure> {
+        if wire.kind != FORK_KIND {
+            return Err(EvidenceFailure::Malformed("unknown kind".into()));
+        }
+        let seen = match (wire.a_seen, wire.b_seen) {
+            (Some(a), Some(b)) => Some([a, b]),
+            (None, None) => None,
+            _ => {
+                return Err(EvidenceFailure::Malformed(
+                    "a_seen and b_seen are stated together".into(),
+                ));
+            },
+        };
+        // The pairing of `pre` with `height` is checked before the sides are
+        // decoded: an item that cannot be one is not worth decoding.
+        if (wire.height == 0) != wire.pre.is_none() {
+            return Err(EvidenceFailure::Malformed(
+                "pre is null exactly at height 0".into(),
+            ));
+        }
+        Ok(Self {
+            pg: wire.pg,
+            rivalry: Rivalry::at(
+                wire.height,
+                wire.pre,
+                commit_blobs(&wire.a, "a")?,
+                commit_blobs(&wire.b, "b")?,
+            )?,
+            seen,
+        })
+    }
+}
+
 impl EvidenceItem {
+    /// A `principal-fork` item with no first-seen times, as a verifier
+    /// states what it proved; `None` when `pre` disagrees with `height`.
+    #[must_use]
+    pub fn fork(
+        pg: PrincipalGenesis,
+        height: u64,
+        pre: Option<TaggedDigest>,
+        a: CommitWire,
+        b: CommitWire,
+    ) -> Option<Self> {
+        Some(Self {
+            pg,
+            rivalry: Rivalry::at(height, pre, a, b).ok()?,
+            seen: None,
+        })
+    }
+
     /// Parse a served item. Never panics on any input (fuzzed:
     /// `fuzz_evidence`).
     ///
@@ -119,61 +310,32 @@ impl EvidenceItem {
     ///
     /// [`EvidenceFailure::Malformed`] for anything that is not an item.
     pub fn parse(item: &Value) -> Result<Self, EvidenceFailure> {
-        let text = |field: &str, what: &'static str| {
-            item.get(field)
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .ok_or(EvidenceFailure::Malformed(what))
-        };
-        let pg = text("pg", "no pg")?
-            .parse()
-            .map_err(|_| EvidenceFailure::Malformed("pg is not a labelled principal id"))?;
-        match item.get("kind").and_then(Value::as_str) {
-            Some("principal-fork") => {
-                let height = item
-                    .get("height")
-                    .and_then(Value::as_u64)
-                    .ok_or(EvidenceFailure::Malformed("height is not an integer"))?;
-                let pre = match item.get("pre") {
-                    Some(Value::Null) => None,
-                    Some(Value::String(s)) => Some(s.clone()),
-                    _ => return Err(EvidenceFailure::Malformed("pre is neither string nor null")),
-                };
-                if pre.is_none() != (height == 0) {
-                    return Err(EvidenceFailure::Malformed(
-                        "pre is null exactly at height 0",
-                    ));
-                }
-                Ok(Self::PrincipalFork {
-                    pg,
-                    height,
-                    pre,
-                    a: commit_blobs(item.get("a"), "a")?,
-                    b: commit_blobs(item.get("b"), "b")?,
-                })
-            },
-            _ => Err(EvidenceFailure::Malformed("unknown kind")),
-        }
+        // The refusal names the member at fault and the type it wanted.
+        let wire = serde_path_to_error::deserialize::<_, EvidenceIn>(item).map_err(|e| {
+            EvidenceFailure::Malformed(format!("{}: {}", e.path(), e.inner()).into())
+        })?;
+        Self::try_from(wire)
     }
 }
 
 /// One side of an item, as a commit: a side that is no commit is refused
 /// with the core error its replay named (`which` is `a` or `b`).
-fn commit_blobs(
-    commit: Option<&Value>,
-    which: &'static str,
-) -> Result<CommitWire, EvidenceFailure> {
-    let commit = commit
-        .filter(|c| c.get("txs").is_some_and(Value::is_array))
-        .ok_or(EvidenceFailure::Malformed("commit has no txs array"))?;
+fn commit_blobs(commit: &Value, which: &'static str) -> Result<CommitWire, EvidenceFailure> {
+    if !commit.get("txs").is_some_and(Value::is_array) {
+        return Err(EvidenceFailure::Malformed("commit has no txs array".into()));
+    }
     let bundle = WireBundle::deserialize(commit)
-        .map_err(|_| EvidenceFailure::Malformed("commit is not a bundle of coz objects"))?;
+        .map_err(|_| EvidenceFailure::Malformed("commit is not a bundle of coz objects".into()))?;
     if !bundle.actions.is_empty() {
-        return Err(EvidenceFailure::Malformed("commit carries data actions"));
+        return Err(EvidenceFailure::Malformed(
+            "commit carries data actions".into(),
+        ));
     }
     let count = bundle.cozies().count();
     if count == 0 || count > MAX_COMMIT_BLOBS {
-        return Err(EvidenceFailure::Malformed("commit blob count out of range"));
+        return Err(EvidenceFailure::Malformed(
+            "commit blob count out of range".into(),
+        ));
     }
     CommitWire::try_from(bundle).map_err(|e| {
         use cyphr::replay::WireError;
@@ -185,8 +347,23 @@ fn commit_blobs(
             WireError::Protocol(source) | WireError::Header(source) => {
                 EvidenceFailure::CommitRefused { which, source }
             },
-            WireError::Rider => EvidenceFailure::Malformed("commit carries data actions"),
-            _ => EvidenceFailure::Malformed("commit is not a bundle of coz objects"),
+            WireError::Rider => EvidenceFailure::Malformed("commit carries data actions".into()),
+            WireError::NotJson
+            | WireError::MissingPay
+            | WireError::BadSig
+            | WireError::KeyFields
+            | WireError::Key(_)
+            | WireError::Misplaced
+            | WireError::EmptyTransaction
+            | WireError::EmptyBundle
+            | WireError::StrayKeys
+            | WireError::MissingKey
+            | WireError::CzdMismatch
+            | WireError::CadMismatch
+            | WireError::StrayKey { .. }
+            | WireError::DuplicateKeyEntry { .. } => {
+                EvidenceFailure::Malformed("commit is not a bundle of coz objects".into())
+            },
         }
     })
 }
@@ -256,7 +433,7 @@ pub async fn verify_principal_fork(
     base: Principal<MemoryStorage>,
     entries: &[PatchEntry],
 ) -> Result<ForkProof, EvidenceFailure> {
-    verify_principal_fork_reusing(item, pg, &base, entries, &mut None).await
+    verify_item_reusing(&EvidenceItem::parse(item)?, pg, &base, entries, &mut None).await
 }
 
 /// [`verify_principal_fork`] over a prefix state the caller keeps: `state`
@@ -265,20 +442,17 @@ pub async fn verify_principal_fork(
 /// costs no second replay. Leave it `None` on the first call; it is filled
 /// when the replay succeeds. A state of another height is rebuilt, never
 /// trusted; the caller still keeps one `(base, entries)` per state.
-pub(crate) async fn verify_principal_fork_reusing(
-    item: &Value,
+pub(crate) async fn verify_item_reusing(
+    item: &EvidenceItem,
     pg: &PrincipalGenesis,
     base: &Principal<MemoryStorage>,
     entries: &[PatchEntry],
     state: &mut Option<(u64, Principal<MemoryStorage>)>,
 ) -> Result<ForkProof, EvidenceFailure> {
-    let EvidenceItem::PrincipalFork {
-        pg: item_pg,
-        height,
-        pre,
-        a,
-        b,
-    } = EvidenceItem::parse(item)?;
+    let item_pg = item.pg.clone();
+    let height = item.rivalry.height();
+    let pre = item.rivalry.pre().map(ToString::to_string);
+    let [a, b] = item.rivalry.sides();
     if item_pg != *pg {
         return Err(EvidenceFailure::OtherPrincipal);
     }
@@ -311,7 +485,7 @@ pub(crate) async fn verify_principal_fork_reusing(
     if !named_by_key {
         let opened = match genesis_commit {
             Some(blobs) => opens_with(blobs, base.genesis_key()),
-            None => opens_with(&a, base.genesis_key()) && opens_with(&b, base.genesis_key()),
+            None => opens_with(a, base.genesis_key()) && opens_with(b, base.genesis_key()),
         };
         if !opened {
             return Err(EvidenceFailure::GenesisMismatch);
@@ -356,7 +530,7 @@ pub(crate) async fn verify_principal_fork_reusing(
             };
             Ok((copy, formed(&replayed, at)?))
         };
-    let (ca, cb) = (branch("a", &a).await?, branch("b", &b).await?);
+    let (ca, cb) = (branch("a", a).await?, branch("b", b).await?);
     if prefix.is_empty() && !(pg_names(&ca.0, pg) && pg_names(&cb.0, pg)) {
         return Err(EvidenceFailure::GenesisMismatch);
     }
@@ -432,21 +606,26 @@ pub async fn verify_fork_items(
             .map_err(|source| EvidenceFailure::Replay { commit: at, source })
     };
     // Every item is checked by the one verifier fork location uses
-    // ([`verify_principal_fork_reusing`]), over one prefix state, so items
+    // ([`verify_item_reusing`]), over one prefix state, so items
     // at one position replay the prefix once.
     let mut prefix_state = None;
     let mut off_chain = Vec::new();
     for item in items {
+        let item = match EvidenceItem::parse(item) {
+            Ok(item) => item,
+            Err(failure) => {
+                set.rejected.push(failure);
+                continue;
+            },
+        };
         let verified = async {
-            let proof =
-                verify_principal_fork_reusing(item, pg, base, entries, &mut prefix_state).await?;
-            let EvidenceItem::PrincipalFork { a, b, .. } = EvidenceItem::parse(item)?;
+            let proof = verify_item_reusing(&item, pg, base, entries, &mut prefix_state).await?;
             // The rival is the commit `rival_id` names; its bundle is the
             // item side at that position, so bundle, id and PR agree.
             let at = rival_id(&proof, chain_ids)
                 .and_then(|id| proof.commits.iter().position(|c| *c == id))
                 .ok_or(EvidenceFailure::NotConflicting("no rival commit"))?;
-            let rival = if at == 0 { a } else { b };
+            let rival = item.rivalry.sides()[at].clone();
             Ok::<_, EvidenceFailure>((proof, rival))
         }
         .await;
@@ -456,7 +635,7 @@ pub async fn verify_fork_items(
                     set.forks.push(fork);
                 }
             },
-            Err(EvidenceFailure::PreMismatch) => off_chain.push(*item),
+            Err(EvidenceFailure::PreMismatch) => off_chain.push(item),
             Err(failure) => set.rejected.push(failure),
         }
     }
@@ -486,27 +665,24 @@ pub async fn verify_fork_items(
         tips.insert((height.saturating_add(1), pr), (state, id));
     }
 
-    let mut pending: Vec<(usize, Option<String>, &Value)> = Vec::new();
+    let mut pending: Vec<(usize, String, EvidenceItem)> = Vec::new();
     for item in off_chain {
-        match EvidenceItem::parse(item) {
-            Ok(EvidenceItem::PrincipalFork { pg: named, .. }) if named != *pg => {
-                set.rejected.push(EvidenceFailure::OtherPrincipal);
-            },
-            Ok(EvidenceItem::PrincipalFork { height, pre, .. }) => {
-                pending.push((usize::try_from(height).unwrap_or(usize::MAX), pre, item));
-            },
-            Err(failure) => set.rejected.push(failure),
+        let height = usize::try_from(item.rivalry.height()).unwrap_or(usize::MAX);
+        // Off the chain at height 0 is impossible: a genesis item names no
+        // `pre` to be off.
+        match item.rivalry.pre().map(ToString::to_string) {
+            Some(pre) => pending.push((height, pre, item)),
+            None => set.rejected.push(EvidenceFailure::PreMismatch),
         }
     }
     pending.sort_by_key(|(height, ..)| *height);
     for (height, pre, item) in pending {
-        let parent = pre.clone().and_then(|pre| tips.get(&(height, pre)));
-        let (Some((state, parent)), Some(pre)) = (parent, pre) else {
+        let Some((state, parent)) = tips.get(&(height, pre.clone())) else {
             set.rejected.push(EvidenceFailure::PreMismatch);
             continue;
         };
         let parent = parent.clone();
-        match extend(item, state, height).await {
+        match extend(&item, state, height).await {
             Ok(applied) => {
                 for (bundle, id, next) in applied {
                     let Ok(pr) = next.pr_tagged() else {
@@ -556,11 +732,11 @@ fn rival_id(proof: &ForkProof, chain_ids: &[Option<String>]) -> Option<String> {
 /// below it), with its id and the state after it: both, when the serving
 /// peer retained two extensions of one rival commit.
 async fn extend(
-    item: &Value,
+    item: &EvidenceItem,
     state: &Principal<MemoryStorage>,
     height: usize,
 ) -> Result<Vec<(CommitWire, String, Principal<MemoryStorage>)>, EvidenceFailure> {
-    let EvidenceItem::PrincipalFork { a, b, .. } = EvidenceItem::parse(item)?;
+    let [a, b] = item.rivalry.sides();
     let mut applied = Vec::new();
     for blobs in [b, a] {
         let mut copy = state
@@ -570,11 +746,11 @@ async fn extend(
                 commit: height,
                 source,
             })?;
-        let Ok(replayed) = replay_commit(&mut copy, height, &blobs).await else {
+        let Ok(replayed) = replay_commit(&mut copy, height, blobs).await else {
             continue;
         };
         let (id, _) = formed(&replayed, height)?;
-        applied.push((blobs, id, copy));
+        applied.push((blobs.clone(), id, copy));
     }
     if applied.is_empty() {
         return Err(EvidenceFailure::BadCommit {
