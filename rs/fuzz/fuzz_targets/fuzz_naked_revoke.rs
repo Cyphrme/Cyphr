@@ -89,7 +89,7 @@ fuzz_target!(|data: &[u8]| {
         let Ok(pay_bytes) = serde_json::to_vec(&pay) else {
             return;
         };
-        let Some((sig, _cad)) = coz::sign_json(&pay_bytes, "ES256", prv, pubk) else {
+        let Some((sig, _cad)) = test_fixtures::sign_unchecked("ES256", prv, &pay_bytes) else {
             return;
         };
         json!({

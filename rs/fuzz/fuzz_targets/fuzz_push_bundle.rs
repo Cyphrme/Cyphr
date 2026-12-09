@@ -109,7 +109,7 @@ fn genesis_tx(u: &mut Unstructured<'_>) -> Option<(Vec<u8>, KeyEntry)> {
         "now": int_field(u),
         "pad": String::arbitrary(u).ok()?,
     });
-    let (sig, _cad) = coz::sign_json(&serde_json::to_vec(&pay).ok()?, "ES256", prv, pubk)?;
+    let (sig, _cad) = test_fixtures::sign_unchecked("ES256", prv, &serde_json::to_vec(&pay).ok()?)?;
     let b64 =
         |b: &[u8]| <coz::base64ct::Base64UrlUnpadded as coz::base64ct::Encoding>::encode_string(b);
     let blob = serde_json::to_vec(&json!({ "pay": pay, "sig": b64(&sig) })).ok()?;
