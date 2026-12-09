@@ -33,7 +33,7 @@ use cyphr_storage::index::{DeriveToken, IndexableCommit, IndexerWrite, NonEmpty}
 
 use crate::common::{attestor_server, build_genesis_push_body, get_json, post_json};
 
-/// The id a `/tip` response reports for `principal_id`: its labelled form.
+/// The id a `/tip` response reports for `pg`: its labelled form.
 fn reported_id(pg: &cyphr::PrincipalGenesis) -> String {
     pg.to_string()
 }
@@ -677,7 +677,7 @@ async fn spawn_split_front(
     (format!("http://{addr}"), handle)
 }
 
-/// A running attestor authority bound on TCP, holding `principal_id`.
+/// A running attestor authority bound on TCP, holding `pg`.
 /// Hold the whole struct: dropping it aborts the TCP task and removes the
 /// backing store.
 struct RunningAuthority {
@@ -699,7 +699,7 @@ impl RunningAuthority {
 }
 
 /// Stand up a real attestor authority on TCP and push a genuine genesis for
-/// `principal_id` over HTTP.
+/// `pg` over HTTP.
 async fn authority_with_genesis(pg: &cyphr::PrincipalGenesis, now: i64) -> RunningAuthority {
     let (state, identity, dir) = attestor_server().await;
     let app = build_app_router(state.clone()).expect("authority router");

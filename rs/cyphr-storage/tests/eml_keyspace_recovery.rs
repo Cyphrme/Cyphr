@@ -117,7 +117,7 @@ async fn snapshot(
     }
 }
 
-/// Destroy `principal_id`'s durable EML log -- a real, observable deletion
+/// Destroy `pg`'s durable EML log -- a real, observable deletion
 /// of every key of its scope, not a fresh store that never had the data.
 fn delete_principal_eml_log(db: &fjall::Database, pg: &PrincipalGenesis) {
     let logs = cyphr_blob_fjall::EmlLogs::new(db.clone()).expect("logs");

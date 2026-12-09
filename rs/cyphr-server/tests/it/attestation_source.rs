@@ -44,7 +44,7 @@ fn corrupt_cr(p: &cyphr::PrincipalGenesis) -> String {
     corrupt_root("CR", p)
 }
 
-/// Helper: Corrupt the indexer's tip state for `principal_id` by injecting a
+/// Helper: Corrupt the indexer's tip state for `pg` by injecting a
 /// fake IndexableCommit with sequence 99 and corrupted root strings.
 async fn corrupt_indexer_tip(state: &Arc<cyphr_server::AppState>, pg: &cyphr::PrincipalGenesis) {
     // The index is keyed on the canonical (algorithm-labelled) spelling of a
@@ -96,7 +96,7 @@ async fn roots_derive_from_blobs() {
         "genesis push failed: {push_res:?}"
     );
 
-    // 2. Corrupt indexer's tip record for principal_id.
+    // 2. Corrupt indexer's tip record for pg.
     corrupt_indexer_tip(&state, pg).await;
 
     // Verify indexer get_tip indeed returns corrupted tip state.

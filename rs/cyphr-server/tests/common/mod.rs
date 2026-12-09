@@ -230,7 +230,7 @@ pub fn push_body(pg: &PrincipalGenesis, bundle: &WireBundle) -> String {
     body.to_string()
 }
 
-/// The id the fixture's genesis derives, i.e. the only `principal_id`
+/// The id the fixture's genesis derives, i.e. the only `pg`
 /// `bootstrap_principal` may use for it: the PG its genesis commit names
 /// (SPEC 5.1), or for a fixture with none its genesis key's PR (SPEC 3.1).
 pub fn fixture_pg(fixture: &serde_json::Value) -> PrincipalGenesis {
@@ -405,7 +405,7 @@ pub async fn genesis_pushed_principal(
 /// `new_key_name`, then signs the `principal/create` and `commit/create`.
 /// Every `key/create` discloses its key, so the principal reads from the
 /// blobs alone. Its id is [`genesis_push_id`]; pass that as
-/// `principal_id` unless the test deliberately pushes under another one.
+/// `pg` unless the test deliberately pushes under another one.
 pub async fn build_genesis_push_body_with(
     pool: &test_fixtures::Pool,
     genesis_name: &str,

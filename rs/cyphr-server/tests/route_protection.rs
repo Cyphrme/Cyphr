@@ -144,7 +144,7 @@ async fn sign_key_create_commit<S: eml::Storage>(
     (blobs, new_commit.clone())
 }
 
-/// The id the fixture's genesis derives (SPEC 3.1), the only `principal_id`
+/// The id the fixture's genesis derives (SPEC 3.1), the only `pg`
 /// the engine accepts for it.
 fn fixture_pg(fixture: &serde_json::Value) -> cyphr::PrincipalGenesis {
     let genesis_keys = fixture["genesis_keys"].as_array().unwrap();

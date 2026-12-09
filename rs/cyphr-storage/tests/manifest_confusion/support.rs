@@ -118,7 +118,7 @@ pub(crate) fn fake_tagged(tag: u8) -> cyphr::state::TaggedDigest {
     fake_digest(tag).parse().expect("a labelled digest")
 }
 
-/// A forged commit naming `principal_id`, at `sequence`.
+/// A forged commit naming `pg`, at `sequence`.
 pub(crate) fn forged(pg: &cyphr::PrincipalGenesis, sequence: u64, tag: u8) -> IndexableCommit {
     let hash = Blake3Hash::from_bytes([tag; 32]);
     IndexableCommit {
