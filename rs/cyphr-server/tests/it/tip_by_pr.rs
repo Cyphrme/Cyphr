@@ -98,3 +98,42 @@ async fn tip_locates_a_principal_by_a_root_it_held() {
     let both = format!("pg={}&pr={}", enc(&id.to_string()), enc(&first_pr));
     assert_eq!(refused(both).await, (StatusCode::BAD_REQUEST, text), "both");
 }
+
+/// The answer's error text and status for `GET /tip?{query}`.
+async fn tip_refusal(app: &axum::Router, query: &str) -> (StatusCode, String) {
+    let (status, body) = get_json(app.clone(), &format!("/tip?{query}")).await;
+    let error = envelope_payload(&body)["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    (status, error)
+}
+
+/// Backs SPEC 13 (`/tip` names a principal by a labelled PR) and the
+/// labelled-form rule every id edge keeps (a bare or garbled digest is a
+/// malformed request that shows the labelled `ALG:digest`, not a lookup that
+/// found nothing): `pr` of a bare digest, of text that is no digest, and of
+/// a label no hash algorithm owns is 400 naming the labelled form. The
+/// control is a well-formed root no principal held, which is 404. Turns red
+/// while `pr` is a raw string whose parse failure is read as "no principal".
+#[tokio::test]
+async fn tip_refuses_a_malformed_pr_with_the_labelled_form() {
+    let (state, _dir) = keyless_server();
+    let app = build_router(state);
+    let bare = "A".repeat(43);
+    let control = tip_refusal(&app, &format!("pr={}", enc(&format!("SHA-256:{bare}")))).await;
+    assert_eq!(control.0, StatusCode::NOT_FOUND, "control: {control:?}");
+
+    for (what, pr) in [
+        ("a bare digest", bare.clone()),
+        ("text that is no digest", "not-a-digest".to_owned()),
+        ("an unknown label", format!("NOPE-1:{bare}")),
+    ] {
+        let (status, error) = tip_refusal(&app, &format!("pr={}", enc(&pr))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {error}");
+        assert!(
+            error.contains("ALG:digest"),
+            "{what}: the refusal must show the labelled form: {error}"
+        );
+    }
+}
