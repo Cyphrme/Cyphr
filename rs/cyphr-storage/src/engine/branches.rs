@@ -448,6 +448,13 @@ pub struct ErrorState {
 }
 
 /// One commit of a branch, as served.
+///
+/// Not a [`CommitRef`] ([`StoredEntry`](super::StoredEntry)): a retained
+/// rival's branch row holds its id, position, `pre`, PR and blobs but not
+/// its SR, AR or CR, which only its manifest records. The entry is built
+/// from the fork rule's view of the commit, and reading every manifest of a
+/// branch to fill roots a `/patch` branch entry does not serve would cost
+/// a blob read per commit for nothing.
 #[derive(Debug, Clone)]
 pub struct BranchEntry {
     /// The commit id.
