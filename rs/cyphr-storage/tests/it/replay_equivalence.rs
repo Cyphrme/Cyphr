@@ -246,9 +246,13 @@ async fn ingest(engine: &Engine, chain: &Chain) -> cyphr::PrincipalGenesis {
     let id = principal_id(chain).await;
     let mut bundles: Vec<&WireBundle> = chain.bundles.iter().collect();
     bundles.sort_by_key(|b| {
-        b.decode()
-            .ok()
-            .and_then(|d| cyphr::replay::Decoded::kind(&d).cozies().into_iter().map(|c| c.header().now).min())
+        b.decode().ok().and_then(|d| {
+            cyphr::replay::Decoded::kind(&d)
+                .cozies()
+                .into_iter()
+                .map(|c| c.header().now)
+                .min()
+        })
     });
     for (i, bundle) in bundles.into_iter().enumerate() {
         engine
@@ -356,9 +360,13 @@ async fn check_kept_chain(chain: &Chain) -> usize {
     for (genesis, id, bundles) in pushes {
         let mut ordered: Vec<&WireBundle> = bundles.iter().collect();
         ordered.sort_by_key(|b| {
-            b.decode()
-                .ok()
-                .and_then(|d| cyphr::replay::Decoded::kind(&d).cozies().into_iter().map(|c| c.header().now).min())
+            b.decode().ok().and_then(|d| {
+                cyphr::replay::Decoded::kind(&d)
+                    .cozies()
+                    .into_iter()
+                    .map(|c| c.header().now)
+                    .min()
+            })
         });
         for (i, bundle) in ordered.into_iter().enumerate() {
             // A chain that starts with data actions alone is refused
