@@ -336,7 +336,7 @@ async fn detach_reads(n: usize) -> u64 {
                              "typ": format!("cyphr.me/cyphr/key/{typ}")});
         pay.as_object_mut().expect("object").sort_keys();
         let v = serde_json::to_vec(&pay).expect("pay");
-        let (sig, cad) = coz::sign_json(&v, &owner.alg, owner.prv(), &owner.pubb).expect("sign");
+        let (sig, cad) = test_fixtures::sign_unchecked(&owner.alg, owner.prv(), &v).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &owner.alg).expect("czd");
         let mut scope = p.begin_commit();
         scope

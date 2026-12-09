@@ -144,7 +144,7 @@ async fn revoke_in_chain(p: &mut cyphr::Principal, k: &Kp, finalizer: &Kp, now: 
         "typ": "cyphr.me/cyphr/key/revoke"
     }))
     .expect("pay");
-    let (sig, cad) = coz::sign_json(&pay, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope

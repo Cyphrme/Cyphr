@@ -26,7 +26,7 @@ const ADDABLE: &[&str] = &["key_a", "alice", "diana_es384", "eve_ed25519"];
 
 fn sign(k: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&bytes, &k.alg, k.prv(), &k.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&k.alg, k.prv(), &bytes).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &k.alg).expect("czd");
     (bytes, sig, czd)
 }

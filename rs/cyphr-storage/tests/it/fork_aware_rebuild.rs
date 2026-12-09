@@ -45,8 +45,7 @@ async fn create_key(p: &mut cyphr::Principal, signer: &str, new: &str, now: i64)
     }))
     .expect("pay");
     let prv = s.prv();
-    let pubb = &s.pubb;
-    let (sig, cad) = coz::sign_json(&pay, &s.alg, prv, pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&s.alg, prv, &pay).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &s.alg).expect("czd");
     let mut scope = p.begin_commit();
     scope

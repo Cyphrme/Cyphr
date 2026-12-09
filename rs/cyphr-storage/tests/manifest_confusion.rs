@@ -1388,8 +1388,7 @@ mod replay {
         pay.as_object_mut().unwrap().sort_keys();
         let pb = serde_json::to_vec(&pay).unwrap();
         let prv = pk.prv();
-        let pubk = &pk.pubb;
-        let (sig, cad) = coz::sign_json(&pb, &pk.alg, prv, pubk).unwrap();
+        let (sig, cad) = test_fixtures::sign_unchecked(&pk.alg, prv, &pb).unwrap();
         let czd = coz::czd_for_alg(&cad, &sig, &pk.alg).unwrap();
         (pb, sig, czd)
     }

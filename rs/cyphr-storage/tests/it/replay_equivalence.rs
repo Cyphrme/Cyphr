@@ -1090,7 +1090,7 @@ impl Signer {
     fn sign(&self, pay: &serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
         let bytes = serde_json::to_vec(pay).expect("pay json");
         let (sig, cad) =
-            coz::sign_json(&bytes, &self.kp.alg, self.kp.prv(), &self.kp.pubb).expect("sign");
+            test_fixtures::sign_unchecked(&self.kp.alg, self.kp.prv(), &bytes).expect("sign");
         let czd = coz::czd_for_alg(&cad, &sig, &self.kp.alg).expect("czd");
         (bytes, sig, czd)
     }

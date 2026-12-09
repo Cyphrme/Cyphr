@@ -31,9 +31,8 @@ fn sign_pay(pk: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>) {
     let pay_vec = serde_json::to_vec(&pay).expect("serialize pay");
 
     let prv_bytes = pk.prv();
-    let pub_bytes = &pk.pubb;
 
-    let (sig, _cad) = coz::sign_json(&pay_vec, &pk.alg, prv_bytes, pub_bytes).expect("sign_json");
+    let (sig, _cad) = test_fixtures::sign_unchecked(&pk.alg, prv_bytes, &pay_vec).expect("sign");
     (pay_vec, sig)
 }
 

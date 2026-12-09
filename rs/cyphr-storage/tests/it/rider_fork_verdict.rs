@@ -16,7 +16,7 @@ fn action_coz(by: &Kp, now: i64) -> Vec<u8> {
         "alg": by.alg, "now": now, "tmb": by.tmb.to_b64(), "typ": "cyphr.me/app/post/create",
     }))
     .expect("pay");
-    let (sig, _) = coz::sign_json(&pay, &by.alg, by.prv(), &by.pubb).expect("sign");
+    let (sig, _) = test_fixtures::sign_unchecked(&by.alg, by.prv(), &pay).expect("sign");
     serde_json::to_vec(&serde_json::json!({
         "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
         "sig": Base64UrlUnpadded::encode_string(&sig),

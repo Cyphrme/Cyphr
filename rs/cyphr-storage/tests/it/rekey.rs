@@ -25,7 +25,7 @@ fn commit_wire(p: &cyphr::Principal, i: usize) -> WireBundle {
 
 fn signed(g: &Kp, pay: serde_json::Value) -> (Vec<u8>, Vec<u8>, coz::Czd) {
     let bytes = serde_json::to_vec(&pay).expect("pay");
-    let (sig, cad) = coz::sign_json(&bytes, &g.alg, g.prv(), &g.pubb).expect("sign");
+    let (sig, cad) = test_fixtures::sign_unchecked(&g.alg, g.prv(), &bytes).expect("sign");
     let czd = coz::czd_for_alg(&cad, &sig, &g.alg).expect("czd");
     (bytes, sig, czd)
 }
