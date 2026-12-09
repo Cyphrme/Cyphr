@@ -134,6 +134,16 @@ pub async fn check_session_key(
     principal
         .require_active()
         .map_err(|_| SessionError::PrincipalNotActive)?;
+    // An unresolved fork leaves the lifecycle base state Active, yet SPEC
+    // 15.5 Error processes no new actions and SPEC 17.2 refuses login to
+    // it, so the session ends with it.
+    if engine
+        .is_errored(claims.pg())
+        .await
+        .map_err(SessionError::Storage)?
+    {
+        return Err(SessionError::PrincipalNotActive);
+    }
     Ok(())
 }
 
