@@ -68,9 +68,9 @@ pub enum Ingested {
         pg: PrincipalGenesis,
         /// BLAKE3 hashes of the stored blobs.
         blob_hashes: Vec<Blake3Hash>,
-        /// The principal's unchanged tip, or `None` if it has no committed
-        /// state.
-        tip: Option<CommittedTip>,
+        /// The principal's unchanged tip: actions are admitted only to a
+        /// principal with a committed chain.
+        tip: CommittedTip,
     },
 }
 
@@ -91,12 +91,11 @@ impl Ingested {
         }
     }
 
-    /// The principal's tip after the write, if it has committed state.
+    /// The principal's tip after the write.
     #[must_use]
-    pub fn tip(&self) -> Option<&CommittedTip> {
+    pub fn tip(&self) -> &CommittedTip {
         match self {
-            Self::Commit { tip, .. } => Some(tip),
-            Self::Actions { tip, .. } => tip.as_ref(),
+            Self::Commit { tip, .. } | Self::Actions { tip, .. } => tip,
         }
     }
 
@@ -885,7 +884,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 // state the replay does not build ([`Kept::embeds`]).
                 if remember
                     && !embeds
-                    && let Some(tip) = result.tip()
+                    && let tip = result.tip()
                     && let Some(count) = tip.sequence.checked_add(1)
                 {
                     let embeds = principal.has_kt_digests();
@@ -1133,9 +1132,21 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         // and a principal's commits start at its genesis commit
         // (be0663f 2.3.2): actions pushed ahead of it would be
         // recorded under a key no chain includes.
-        if tip_before.is_none() {
+        // A tip names at least one commit, so the tip is built, and the
+        // refusal made, before anything is stored.
+        let Some(tip) = tip_before.clone().and_then(|t| {
+            let last = t.commit_count.checked_sub(1)?;
+            Some(CommittedTip {
+                sequence: last,
+                commit_id: t.commit_id,
+                pr: t.pr,
+                sr: t.sr,
+                ar: t.ar,
+                cr: t.cr,
+            })
+        }) else {
             return Err(EngineError::Protocol(cyphr::Error::GenesisIncomplete));
-        }
+        };
         // No commit is formed and nothing is indexed, but its actions are
         // in DT from now on, so every later replay records them.
         let blob_hashes = if repeats {
@@ -1157,23 +1168,6 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 .map_err(|e| EngineError::Protocol(e.source))?;
             hashes
         };
-        // Built from the tip read before any write: once the blobs are
-        // durable this response cannot fail (an error would report a
-        // stored bundle as not stored).
-        let tip = tip_before.clone().and_then(|t| {
-            let last = match t.commit_count {
-                0 => return None,
-                count => count - 1,
-            };
-            Some(CommittedTip {
-                sequence: last,
-                commit_id: t.commit_id,
-                pr: t.pr,
-                sr: t.sr,
-                ar: t.ar,
-                cr: t.cr,
-            })
-        });
         // The actions are held on the state already: it is the
         // kept state of the next write.
         Ok((

@@ -1411,7 +1411,7 @@ async fn a_v1_revoke_record_is_quarantined_and_reported() {
 async fn pushed_tip(e: &Engine, f: &Fork, bundle: &WireBundle) -> Result<String, String> {
     e.push_wire(&f.id, Some(f.genesis.clone()), bundle)
         .await
-        .map(|r| r.tip().expect("tip").commit_id.to_string())
+        .map(|r| r.tip().commit_id.to_string())
         .map_err(|e| format!("{e:?}"))
 }
 

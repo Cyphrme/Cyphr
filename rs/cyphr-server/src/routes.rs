@@ -1075,9 +1075,7 @@ pub async fn push(
     }
     .map_err(AppError::engine)?;
 
-    let tip = result.tip().ok_or_else(|| {
-        AppError::bad_request("bundle formed no commit and the principal has no committed state")
-    })?;
+    let tip = result.tip();
     let signer = state.attestor_signer();
     let (envelope, receipt_unavailable) =
         push_response(&result, tip, crate::auth::server_now(), signer.as_deref()).await;
