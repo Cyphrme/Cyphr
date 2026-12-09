@@ -1,43 +1,21 @@
 //! # Index
 //!
-//! Backend-agnostic trait for indexing Cyphr commits.
-//!
-//! The index is a secondary projection of the BlobStore — always
-//! rebuildable by scanning blobs and re-parsing. It accelerates
-//! queries that the content-addressed blob layer cannot serve
-//! efficiently: tip lookups, commit chain traversal, digest resolution.
-//!
-//! ## Implementations
-//!
-//! - [`MemoryIndexer`] — `HashMap`-backed (testing)
-//! - `FjallIndexer` (in `cyphr-index-fjall`) — fjall KV-backed (production)
+//! Backend-agnostic trait for indexing Cyphr commits: a secondary projection
+//! of the BlobStore, always rebuildable from blobs, that serves the tip
+//! lookups, chain traversal and digest resolution the content-addressed
+//! layer cannot. [`MemoryIndexer`] is the `HashMap` test backend and
+//! `FjallIndexer` (in `cyphr-index-fjall`) the production one.
 //!
 //! ## Write invariant
 //!
-//! The index is a strictly DERIVED projection: every write must
-//! originate from the engine's own derivation path (blob-store record →
-//! index entry), never from an out-of-crate caller reaching a write
-//! method directly. That path is `StorageEngine::ingest_commit`,
-//! `StorageEngine::rebuild_index_from_manifests`, and `StorageEngine::rebuild_index_from_scratch`
-//! — all inside `cyphr-storage`'s `engine` module — and nowhere else.
-//!
-//! The write surface ([`IndexerWrite::index_commit`], [`IndexerWrite::clear`])
-//! is split onto its own trait, and every method on it takes a
-//! [`DeriveToken`]. `DeriveToken` is a public type (an out-of-crate
-//! backend like `cyphr-index-fjall`'s `FjallIndexer` must still be able
-//! to *implement* `IndexerWrite`) whose single field is private, so only
-//! code inside this crate can *construct* one. Sealing the trait's
-//! implementation (a `Sealed`-supertrait) would stop a foreign crate from
-//! writing a new `IndexerWrite` impl, but not from *calling* a method on
-//! an already-legitimate impl like `FjallIndexer`'s — only an
-//! unconstructable argument closes calls, which is why the token exists
-//! instead.
-//!
-//! This is proved, not merely asserted: the call below is exactly what
-//! an out-of-crate feature reaching for a write would write, and it MUST
-//! NOT compile. The proof is that `DeriveToken::new` cannot even be
-//! named from outside `cyphr-storage`, so the token the write methods
-//! require can never be constructed there.
+//! Every write must originate from the engine's derivation path
+//! (`StorageEngine::ingest_commit`, `rebuild_index_from_manifests`,
+//! `rebuild_index_from_scratch`), never from an out-of-crate caller. Sealing
+//! [`IndexerWrite`] would stop a foreign impl but not calls on a legitimate
+//! one, so every write method takes a [`DeriveToken`]: a public type (a
+//! foreign backend must implement the trait) whose private field only this
+//! crate can construct. The doctest below is the proof: the call an
+//! out-of-crate caller would write must not compile.
 //!
 //! ```compile_fail
 //! use cyphr_storage::index::{DeriveToken, IndexerWrite, MemoryIndexer};
@@ -184,7 +162,7 @@ pub fn digest_entries(commit: &IndexableCommit) -> Result<Vec<(String, EntityRef
     Ok(entries)
 }
 
-/// The digests a list of cozies resolves under, each held by `principal_id`
+/// The digests a list of cozies resolves under, each held by `pg`
 /// at `sequence`: a coz's blob hash and its czd. The one rule for a commit's
 /// cozies and for the actions of an action bundle (which hold no chain
 /// position, so `sequence` is `None`). The label is the position a coz is
@@ -219,14 +197,14 @@ fn coz_entries(
 }
 
 /// The digests the actions of an action bundle resolve under, held by
-/// `principal_id`; what [`IndexerWrite::keep_action`] indexes.
+/// `pg`; what [`IndexerWrite::keep_action`] indexes.
 #[must_use]
 pub fn action_entries(pg: &PrincipalGenesis, cozies: &[IndexableCoz]) -> Vec<(String, EntityRef)> {
     coz_entries(cozies, EntityType::Action, None, pg)
 }
 
 /// Refuse a [`IndexerWrite::replace_chain_from`] call that would not leave
-/// a gapless chain of `principal_id`, whose indexed chain holds `held`
+/// a gapless chain of `pg`, whose indexed chain holds `held`
 /// commits. Shared so every backend refuses the same calls.
 ///
 /// # Errors
@@ -301,7 +279,7 @@ pub trait Indexer: Send + Sync {
     ///
     /// Returns `None` if the principal is unknown (never indexed).
     ///
-    /// `principal_id` may also be any hash variant of the principal's PG
+    /// `pg` may also be any hash variant of the principal's PG
     /// (SPEC §3.7.1/§12.1): such an alias resolves to the one stored
     /// principal. A historical PR is not an alias. The alias table is
     /// derived from the `pg` of the PG-establishing commit and rebuilt with
@@ -313,7 +291,7 @@ pub trait Indexer: Send + Sync {
         pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Option<TipState>, IndexerError>> + Send;
 
-    /// Whether the principal stored under exactly `principal_id` has
+    /// Whether the principal stored under exactly `pg` has
     /// established its PG (an indexed commit carried `pg`). A cheap marker
     /// so a caller can refuse a PG-to-be claim without replaying history.
     /// Derived state, rebuilt with the index (I1).
@@ -393,7 +371,7 @@ pub trait Indexer: Send + Sync {
         limit: usize,
     ) -> impl std::future::Future<Output = Result<Vec<PrincipalSummary>, IndexerError>> + Send;
 
-    /// The rival commits held beside `principal_id`'s chain, by position
+    /// The rival commits held beside `pg`'s chain, by position
     /// and then commit id. A cache of the branch manifests (I1).
     fn branches(
         &self,
@@ -417,14 +395,14 @@ pub trait Indexer: Send + Sync {
     /// How many keys have a cutoff.
     fn death_count(&self) -> impl std::future::Future<Output = Result<u64, IndexerError>> + Send;
 
-    /// The resync proofs held for `principal_id`, by asserted Principal
+    /// The resync proofs held for `pg`, by asserted Principal
     /// Root.
     fn resyncs(
         &self,
         pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<ResyncRow>, IndexerError>> + Send;
 
-    /// The action manifests held for `principal_id`, by hash, in no
+    /// The action manifests held for `pg`, by hash, in no
     /// promised order: each names the blobs of one accepted action-only
     /// bundle. A cache of the action manifests in the blob store (I1).
     fn actions(
@@ -432,7 +410,7 @@ pub trait Indexer: Send + Sync {
         pg: &PrincipalGenesis,
     ) -> impl std::future::Future<Output = Result<Vec<Blake3Hash>, IndexerError>> + Send;
 
-    /// The fork records held for `principal_id`, by hash, in no promised
+    /// The fork records held for `pg`, by hash, in no promised
     /// order: each names a blob of what a verifier kept of the principal's
     /// fork. A cache of the fork records in the blob store (I1).
     fn fork_records(
@@ -457,7 +435,7 @@ pub trait Indexer: Send + Sync {
         url: &str,
     ) -> impl std::future::Future<Output = Result<Option<PinRow>, IndexerError>> + Send;
 
-    /// How far the verifier verified `principal_id`'s chain. A cache of the
+    /// How far the verifier verified `pg`'s chain. A cache of the
     /// position records in the blob store (I1).
     fn position_of(
         &self,
@@ -495,7 +473,7 @@ pub trait IndexerWrite: Send + Sync {
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 
-    /// Replace `principal_id`'s indexed chain from `sequence` on with
+    /// Replace `pg`'s indexed chain from `sequence` on with
     /// `commits`, which hold positions `sequence`, `sequence + 1`, ... in
     /// order: the one operation that re-points a canonical chain (a fork
     /// resolved, SPEC 15.8). Everything the replaced commits contributed
@@ -544,7 +522,7 @@ pub trait IndexerWrite: Send + Sync {
         &self,
     ) -> impl std::future::Future<Output = Result<Vec<(Blake3Hash, String)>, IndexerError>> + Send;
 
-    /// Hold `row` as a rival of `principal_id`. Idempotent by commit id: a
+    /// Hold `row` as a rival of `pg`. Idempotent by commit id: a
     /// commit already held is replaced by the same row.
     fn keep_branch(
         &self,
@@ -553,7 +531,7 @@ pub trait IndexerWrite: Send + Sync {
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 
-    /// Stop holding the rival `commit_id` of `principal_id`: it became
+    /// Stop holding the rival `commit_id` of `pg`: it became
     /// canonical, or was never a rival. Nothing is held under it
     /// afterwards, and a commit not held is not an error.
     fn drop_branch(
@@ -575,7 +553,7 @@ pub trait IndexerWrite: Send + Sync {
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 
-    /// Hold `row` as a resync proof of `principal_id`. Idempotent by
+    /// Hold `row` as a resync proof of `pg`. Idempotent by
     /// asserted root and signer: another signer's proof on the same root is
     /// another row.
     fn keep_resync(
@@ -585,7 +563,7 @@ pub trait IndexerWrite: Send + Sync {
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 
-    /// Hold the action manifest `manifest` as one of `principal_id`'s.
+    /// Hold the action manifest `manifest` as one of `pg`'s.
     /// Idempotent by manifest hash.
     ///
     /// `entries` are the digests the manifest's actions resolve under
@@ -599,7 +577,7 @@ pub trait IndexerWrite: Send + Sync {
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 
-    /// Stop holding the action manifest `manifest` of `principal_id`: the
+    /// Stop holding the action manifest `manifest` of `pg`: the
     /// chain it was admitted under was displaced and its signer is no key
     /// of the chain that replaced it. `entries` are the digests
     /// [`Self::keep_action`] indexed for it, minus any another held action
@@ -612,7 +590,7 @@ pub trait IndexerWrite: Send + Sync {
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 
-    /// Hold the fork record `record` as one of `principal_id`'s.
+    /// Hold the fork record `record` as one of `pg`'s.
     /// Idempotent by record hash.
     fn keep_fork_record(
         &self,
@@ -630,7 +608,7 @@ pub trait IndexerWrite: Send + Sync {
         token: &DeriveToken,
     ) -> impl std::future::Future<Output = Result<(), IndexerError>> + Send;
 
-    /// Hold `row` as the position of `principal_id`, replacing any row
+    /// Hold `row` as the position of `pg`, replacing any row
     /// held, as [`Self::keep_pin`] does.
     fn keep_position(
         &self,

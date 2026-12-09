@@ -152,7 +152,7 @@ impl From<LogError> for EngineError {
 /// restart opens it. The record names a cache, never chain state: losing
 /// it costs one more regeneration.
 pub trait LogFactory<S>: Send + Sync {
-    /// The current generation of `principal_id`'s log: the last one
+    /// The current generation of `pg`'s log: the last one
     /// [`Self::retire_below`] made current, else 0.
     ///
     /// # Errors
@@ -160,7 +160,7 @@ pub trait LogFactory<S>: Send + Sync {
     /// [`LogError::Record`]: why the record cannot be read.
     fn generation(&self, pg: &PrincipalGenesis) -> Result<u64, LogError>;
 
-    /// Open generation `generation` of `principal_id`'s log, independent
+    /// Open generation `generation` of `pg`'s log, independent
     /// of every other principal's and generation's. A generation above the
     /// current one opens empty.
     ///
@@ -169,7 +169,7 @@ pub trait LogFactory<S>: Send + Sync {
     /// [`LogError::Open`]: why the log cannot be opened.
     fn open(&self, pg: &PrincipalGenesis, generation: u64) -> Result<S, LogError>;
 
-    /// Make `generation` the current generation of `principal_id`'s log,
+    /// Make `generation` the current generation of `pg`'s log,
     /// retiring the older ones.
     ///
     /// # Errors
@@ -250,7 +250,7 @@ pub struct StorageEngine<B, I, S: cyphr::eml::Storage = cyphr::eml::MemoryStorag
     /// never validly share one. Fallible because opening a real
     /// disk-backed backend can fail.
     ///
-    /// Keyed by the principal's `principal_id` and the log's generation, so
+    /// Keyed by the principal's `pg` and the log's generation, so
     /// a factory backed by a durable, physically-shared database can give
     /// each principal (and each regeneration of its log) an isolated
     /// keyspace instead of colliding on positional Commit Tree keys.
@@ -599,7 +599,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.counters.get(Counter::ChainRowsRead)
     }
 
-    /// The index's commit records of `principal_id` from `from` to `to`
+    /// The index's commit records of `pg` from `from` to `to`
     /// ([`Indexer::get_commit_chain`]), counted: every chain read the
     /// engine makes goes through here.
     async fn chain(
@@ -613,7 +613,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(rows)
     }
 
-    /// The state the next write of `principal_id` would start from if it
+    /// The state the next write of `pg` would start from if it
     /// is kept and current (the tip it stands at is the principal's tip
     /// now). A cache of the replay of the stored chain, exposed so a test
     /// can hold it to that.
@@ -628,7 +628,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         (kept.tip == tip.commit_id).then_some(kept.state)
     }
 
-    /// The stored principal `principal_id`, verified, at its tip: the one
+    /// The stored principal `pg`, verified, at its tip: the one
     /// way a reader gets a principal's verified state (a token check, a
     /// login, a proof, a gossip round, a root derivation). `None` for a
     /// principal that is not stored.
@@ -714,7 +714,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(self.indexer.principals_after(after, limit).await?)
     }
 
-    /// How many action-only bundles `principal_id` holds, counted without
+    /// How many action-only bundles `pg` holds, counted without
     /// loading them.
     ///
     /// # Errors

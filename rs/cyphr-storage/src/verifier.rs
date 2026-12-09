@@ -302,7 +302,7 @@ fn answers_of(answers: &PulledAnswers) -> impl Iterator<Item = &EngineError> {
         .chain(answers.resyncs.iter().filter_map(|r| r.as_ref().err()))
 }
 
-/// Hand `pulled` to `engine` as the answer of one pull for `principal_id`:
+/// Hand `pulled` to `engine` as the answer of one pull for `pg`:
 /// the revokes, then the located principals, then the principal's own
 /// commits, branches, data actions and proofs, each as the engine verifies
 /// and admits it.

@@ -71,32 +71,28 @@ struct ResyncVerdict {
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
-    /// Accept a resync proof of possession (SPEC 13, 15.8 item 2) for the
-    /// tip it asserts, and keep the record: one blob per asserted PR. The
-    /// proof names a tip's Principal Root as its `id` and is signed, `now`
-    /// required and no window tested, by a key active in the state at that
-    /// tip. The tip is held, or `line` carries the commits from a held
-    /// commit up to it; a line is verified as any commit is, and its
-    /// commits not yet held are kept within the caps, or past them when
-    /// the proof would change the standing or the fork point (rule X).
-    /// Where the fork rule over everything held, the proof included, is
-    /// Active on a line that is not the chain, that line becomes the chain
-    /// outside the caps and the displaced chain is retained.
-    ///
-    /// The signer's key must not be dead at `now` (the revoke gate that
-    /// applies to any arrival, SPEC 6.4). A PoP by a signer who already
-    /// has one for the tip stores nothing; another signer's is a new proof.
+    /// Accept a resync proof of possession (SPEC 13, 15.8 item 2) for the tip
+    /// it asserts, keeping one blob per asserted PR. The proof names a tip's
+    /// Principal Root as its `id` and is signed by a key active at that tip,
+    /// `now` required and no window tested. The tip is held, or `line` carries
+    /// the commits from a held commit up to it; a line is verified as any
+    /// commit is, and its unheld commits are kept within the caps, or past
+    /// them when the proof would change the standing or the fork point (rule
+    /// X). Where the fork rule over everything held is Active on a line that
+    /// is not the chain, that line becomes the chain outside the caps and the
+    /// displaced chain is retained. The signer's key must not be dead at `now`
+    /// (SPEC 6.4); a PoP by a signer who already has one for the tip stores
+    /// nothing.
     ///
     /// # Errors
     ///
     /// [`EngineError::InvalidInput`] for a malformed proof,
-    /// [`EngineError::NotFound`] for a principal not stored or a tip not
-    /// held and not carried, a [`EngineError::Protocol`] error when the
-    /// signer is no active key at the tip or its signature does not
-    /// verify, [`EngineError::DeadKey`] for a revoked signer, and
-    /// [`EngineError::BranchLimit`] for a line whose commits the caps
-    /// refuse and that changes nothing. A refusal stores nothing of the
-    /// proof.
+    /// [`EngineError::NotFound`] for a principal not stored or a tip neither
+    /// held nor carried, [`EngineError::Protocol`] when the signer is no active
+    /// key at the tip or its signature does not verify,
+    /// [`EngineError::DeadKey`] for a revoked signer, and
+    /// [`EngineError::BranchLimit`] for a line the caps refuse that changes
+    /// nothing. A refusal stores nothing of the proof.
     pub async fn submit_resync(
         &self,
         pg: &PrincipalGenesis,
@@ -484,7 +480,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(())
     }
 
-    /// The resync proofs held for `principal_id`: each asserted Principal
+    /// The resync proofs held for `pg`: each asserted Principal
     /// Root and the thumbprint that signed it.
     pub(super) async fn asserted(
         &self,
@@ -517,7 +513,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .any(|held| held.pr == *pr && held.signer == *signer))
     }
 
-    /// The resync PoPs held for `principal_id`, one per asserted tip and signer, as
+    /// The resync PoPs held for `pg`, one per asserted tip and signer, as
     /// the `{pay, sig}` coz each arrived in: what a peer fetches to reach
     /// the same verdict ([`Self::submit_resync`]).
     pub async fn resyncs(&self, pg: &PrincipalGenesis) -> Result<Vec<VerifiedResync>, EngineError> {

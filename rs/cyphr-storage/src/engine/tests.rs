@@ -177,7 +177,7 @@ async fn ingest_two_then_get_patch_full() {
 }
 
 /// REWRITE (not a mechanical signature patch): the range is now
-/// digest-bounded (spec author's #140), so this anchors on position 0's PR digest and
+/// digest-bounded (SPEC 13), so this anchors on position 0's PR digest and
 /// expects the same tail `Some(1)` used to select directly -- resuming
 /// AFTER position 0, through `to = Some(3)`. `make_meta`'s default `prs`
 /// value is a placeholder string, not a parseable `TaggedDigest`, so only
@@ -402,13 +402,13 @@ fn pool_key_to_domain(pk: &test_fixtures::PoolKey) -> cyphr::Key {
     cyphr::Key::new(pk.alg.clone(), tmb, pub_bytes).expect("key binds its tmb")
 }
 
-/// Backs the claim: `submit_commit` refuses any `principal_id` that
+/// Backs the claim: `submit_commit` refuses any `pg` that
 /// is not the id the genesis derives (SPEC §3.1), before touching storage.
 /// Fails if `ensure_genesis_derived_id` is removed: the valid genesis commit
 /// would then be accepted under the unrelated id and leave a tip behind.
 ///
 /// Regression: submit_commit stored a genesis under any caller-chosen id, so a push could squat a
-/// name (forge #154, fixed in 22016508).
+/// name, fixed by refusing an id not derived from the genesis.
 #[tokio::test]
 async fn submit_commit_refuses_id_not_derived_from_genesis() {
     let fixture = load_golden("mutations", "key_add_changes_state");

@@ -281,7 +281,7 @@ pub async fn resolve_digest_returns_none_for_unknown<I: Indexer + IndexerWrite>(
 /// A commit-level digest variant (PR here, but any of commit_id/pr/sr/ar/cr
 /// share the same code path -- see `index_commit`) must resolve to the
 /// chain position it was produced at, not merely to a blob -- this is the
-/// lookup the content-addressed resync anchor (spec author's #140) is built on.
+/// lookup the content-addressed resync anchor (SPEC 13) is built on.
 /// `make_commit`'s default `prs` value is a placeholder string, not a
 /// parseable `TaggedDigest`, so this overrides just that field with a real
 /// digest the test can independently resolve by.
@@ -935,7 +935,7 @@ pub async fn digest_holders_do_not_depend_on_arrival_order<I: Indexer + IndexerW
 }
 
 /// Backs "an indexer's idempotency key is the commit's chain position"
-/// (`(principal_id, sequence)`, I2: one writer, one linear chain), for every
+/// (`(pg, sequence)`, I2: one writer, one linear chain), for every
 /// backend. Replaying the SAME commit is a no-op; a DIFFERENT commit at an
 /// already-indexed position is fork evidence and is refused with
 /// [`IndexerError::Consistency`], leaving the chain and tip as they were.

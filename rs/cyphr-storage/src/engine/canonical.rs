@@ -108,7 +108,7 @@ pub(super) fn native_czd(coz: &cyphr::replay::StoredCoz) -> Result<TaggedDigest,
 }
 
 /// The digests an action bundle's actions resolve under, held by
-/// `principal_id`: the index entries of [`Indexer`]'s `keep_action`, listed
+/// `pg`: the index entries of [`Indexer`]'s `keep_action`, listed
 /// by the same holder rule as a commit's cozies (`blobs` are the actions'
 /// blob hashes, in bundle order).
 pub(super) fn action_index_entries(

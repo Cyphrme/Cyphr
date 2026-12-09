@@ -76,28 +76,20 @@ impl<K: Clone + Eq + std::hash::Hash, V: Clone> BoundedCache<K, V> {
 }
 
 /// A principal's verified state kept between its uses, so a write checks
-/// only what arrives and a read checks nothing, not the history before it.
-/// A cache of what a replay of the blob store derives (I1), never
-/// authoritative and never persisted: losing it costs one replay.
+/// only what arrives and a read checks nothing. A cache of what a replay of
+/// the blob store derives (I1), never authoritative or persisted: losing it
+/// costs one replay.
 ///
-/// It is the state at the commit `tip`, and is used only while the index
-/// names that commit as the principal's tip, read fresh under the
-/// principal's write lock. Nothing else is part of what it was folded
-/// from. Every held action is stored by a write that holds the state under
-/// the same lock, so a state kept after it holds it too. A naked revoke
-/// gates what arrives after it and judges nothing held (SPEC 6.4, 14.12),
-/// so it is checked against each arriving bundle ([`StorageEngine::refuse_dead`]) and
-/// never folded into a state: one revoke, of any key, leaves every kept
-/// state as good as it was.
-///
-/// A principal whose history carries an embedded principal's pin or Key
-/// Tree digest (`embeds`) is kept as its replay built it and no further: a
-/// write follows each embedded principal to the tip held now, where a
-/// replay pins it at the tip each commit was admitted against, so the
-/// state a write leaves is not the replay's. The replay itself reads only
-/// the principal's own stored record (a pin names the embedded state by
-/// its root, read from that commit's ancestry whatever the embedded
-/// principal did since), so it stays good until the next write.
+/// It is the state at the commit `tip`, used only while the index names that
+/// commit as the principal's tip, read fresh under the principal's write
+/// lock; every held action is stored by a write that holds the state under
+/// that lock. A naked revoke judges nothing held (SPEC 6.4, 14.12), so it is
+/// checked against each arriving bundle ([`StorageEngine::refuse_dead`]) and
+/// never folded into a state. A principal whose history embeds another is
+/// kept as its replay built it and no further: a write follows each embedded
+/// principal to the tip held now, where a replay pins it at the tip each
+/// commit was admitted against. The replay reads only the principal's own
+/// record, so it stays good until the next write.
 #[derive(Debug, Clone)]
 pub(super) struct Kept {
     pub(super) state: cyphr::PrincipalState,

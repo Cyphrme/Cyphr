@@ -550,43 +550,23 @@ struct Pass<'a> {
 }
 
 impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEngine<B, I, S> {
-    /// Ensure this engine's index has no pending crash-window recovery
-    /// before any of its own methods read or write against it.
-    ///
-    /// Implements [recovery-reindex] (docs/specs/storage-engine.md:236-241)
-    /// for the "no explicit call" case: a crash between
+    /// Ensure this engine's index has no pending crash-window recovery before
+    /// any of its own methods read or write it ([recovery-reindex],
+    /// docs/specs/storage-engine.md): a crash between
     /// [`Self::store_blobs_and_manifest`]'s manifest write and
-    /// [`Self::ingest_commit`]'s subsequent index write (see the
-    /// crash-window doc on [`Self::rebuild_index_from_manifests`] below)
-    /// must heal automatically the next time the engine is opened,
-    /// without any caller remembering to invoke
-    /// [`Self::rebuild_index_from_manifests`] itself. "Opened" here means
-    /// construct-plus-first-use (engine constructors are synchronous, so
-    /// there is no async open step to hook): this lazy once-per-instance
-    /// guard runs the full manifest scan on this engine's first call into
-    /// any of the methods below, and never again for the lifetime of this
-    /// instance.
+    /// [`Self::ingest_commit`]'s index write heals the next time the engine
+    /// is used, with no caller invoking
+    /// [`Self::rebuild_index_from_manifests`].
     ///
-    /// Cost strategy: always a full [`Self::rebuild_index_from_manifests`]
-    /// scan rather than a cheaper orphan-detection pre-check. Against this
-    /// crate's backends the scan is already the mechanism full recovery
-    /// relies on, `index_commit` is idempotent so
-    /// a healthy store's scan is a pure read with no re-indexing writes,
-    /// and it runs at most once per instance -- an orphan pre-check would
-    /// only save a single redundant scan's read cost per process lifetime,
-    /// not a recurring cost, so the simpler always-scan is what ships.
-    ///
-    /// Scoped to this engine's own methods: [`Self::indexer`] and
-    /// [`Self::blob_store`] are raw accessors that bypass this gate by
-    /// design (see their docs) -- a caller reaching the backends directly
-    /// is outside the invariant this method closes.
-    ///
-    /// A heal failure surfaces as an `EngineError` from the caller's first
-    /// call, same as any other engine error -- not a swallowed or
-    /// reordered error, and not a public-error-contract change. The guard
-    /// is left uninitialized on error (`get_or_try_init` does not cache
-    /// failures), so the next call retries rather than wedging this
-    /// instance in a permanently-failed state.
+    /// Constructors are synchronous, so "opened" means first use: a lazy
+    /// once-per-instance guard runs the full manifest scan on the first call.
+    /// It is always a full scan rather than an orphan pre-check: the scan is
+    /// the recovery mechanism already, `index_commit` is idempotent so a
+    /// healthy store's scan is a pure read, and it runs once per instance.
+    /// [`Self::indexer`] and [`Self::blob_store`] bypass the gate by design. A
+    /// heal failure surfaces as that first call's `EngineError`, and the guard
+    /// stays uninitialized (`get_or_try_init` caches no failure), so the next
+    /// call retries.
     pub(super) async fn ensure_healed(&self) -> Result<(), EngineError> {
         // Type-erased: every read and write passes through here, and the
         // rebuild below reaches back to them, so the compiler's auto-trait
@@ -618,31 +598,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// Scan the blob store for [`CommitManifest`] blobs and (re-)index each
     /// one, idempotently, quarantining any it cannot index.
     ///
-    /// Closes the ingest crash window: a crash between
-    /// [`Self::store_blobs_and_manifest`]'s manifest write and
-    /// [`Self::ingest_commit`]'s subsequent `indexer.index_commit` call
-    /// leaves a manifest durably stored with no index entry yet; this
-    /// completes the index write from the manifest's already-resolved
-    /// `IndexableCommit`. It also serves full reconstruction: clearing the
-    /// index and calling this rebuilds every manifest-backed commit from
-    /// the blob store alone (root `AGENTS.md` invariant I1).
-    ///
-    /// **The index is a function of the blob set.** Manifests are indexed
-    /// in canonical order (sequence, then principal id, then manifest
-    /// hash), never the blob store's listing order, and every index write
-    /// is order-independent (digests name sets of holders). The one
-    /// exclusive claim is a principal's PG alias: if two manifests contest
-    /// one, the earlier in canonical order wins.
-    ///
-    /// **A manifest the index cannot take never fails the rebuild.** It is
-    /// quarantined with a typed [`QuarantineReason`] (malformed, naming
-    /// blobs the store lacks, not bound to its principal, contesting a
-    /// PG alias, or rivalling a commit already at its chain position), and so are that principal's
-    /// later commits, so no chain is indexed with a gap. A manifest-shaped wire blob is
-    /// quarantined too; only a backend failure fails the rebuild.
-    ///
-    /// This does not replay: it trusts the engine-written manifests plus
-    /// the blob-presence and binding checks. The replaying rebuild is
+    /// Closes the ingest crash window (a manifest durably stored with no index
+    /// entry yet) from the manifest's already-resolved `IndexableCommit`, and
+    /// serves full reconstruction from the blob store alone (I1). The index is
+    /// a function of the blob set: manifests index in canonical order
+    /// (sequence, principal id, manifest hash), never listing order, and the
+    /// one exclusive claim, a PG alias, goes to the earlier. A manifest the
+    /// index cannot take never fails the rebuild: it is quarantined with a
+    /// [`QuarantineReason`], and so are that principal's later commits, so no
+    /// chain is indexed with a gap; only a backend failure fails it. It trusts
+    /// the engine-written manifests and does not replay; the replaying form is
     /// [`Self::rebuild_index_from_scratch_with_report`].
     #[tracing::instrument(skip(self))]
     pub async fn rebuild_index_with_report(&self) -> Result<RebuildReport, EngineError> {
@@ -1413,29 +1378,20 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .commit(blobs, key_entries(&manifest.commit.keys)))
     }
 
-    /// Discard the index and rebuild it from every durable manifest.
+    /// Discard the index and rebuild it from every durable manifest: the
+    /// full-recovery form of [`Self::rebuild_index_from_manifests`]
+    /// ([recovery-reindex], [recovery-convergence]). The index is a rebuildable
+    /// cache (I1), so clearing it first drops entries no manifest backs;
+    /// `clear` needs a [`DeriveToken`] only this crate can mint.
     ///
-    /// The full-recovery form of [`Self::rebuild_index_from_manifests`]
-    /// ([recovery-reindex], [recovery-convergence]): the index is a
-    /// rebuildable cache of the blob store (root `AGENTS.md` I1), so
-    /// clearing it first also drops any entry no manifest backs. `clear`
-    /// requires a [`DeriveToken`] that only this crate can mint, which is
-    /// why the clear lives here rather than at the call site.
-    ///
-    /// Unlike the heal pass, this rebuild trusts no manifest it can check:
-    /// each principal is replayed from genesis through the admission path
-    /// ([`Self::build_commit`]), manifest by manifest in sequence order, and
-    /// a manifest recording a commit its blobs do not yield is quarantined
-    /// ([`QuarantineReason::Unreplayable`]) with the rest of its chain, as
-    /// is a principal whose sequence-0 blobs disclose no genesis (every
-    /// chain begins with a genesis commit, SPEC 5.1).
-    ///
-    /// Known cost: the rebuild replays the whole store twice, the first
-    /// time into a throwaway in-memory index (the quarantine set is
-    /// written before the index is cleared, so a crash between the clear
-    /// and the re-index cannot re-admit a quarantined manifest), and holds
-    /// that index until the first pass ends. It is an operator-run
-    /// recovery, not a request path, so the cost is accepted.
+    /// It trusts no manifest it can check: each principal replays from genesis
+    /// through [`Self::build_commit`], and a manifest whose blobs do not yield
+    /// its commit is quarantined ([`QuarantineReason::Unreplayable`]) with the
+    /// rest of its chain, as is a principal whose sequence-0 blobs disclose no
+    /// genesis (SPEC 5.1). The store replays twice, the first into a throwaway
+    /// in-memory index; the quarantine set is written before the clear so a
+    /// crash cannot re-admit a quarantined manifest. An operator-run
+    /// recovery, so the cost is accepted.
     #[tracing::instrument(skip(self))]
     pub async fn rebuild_index_from_scratch(&self) -> Result<usize, EngineError> {
         Ok(self.rebuild_index_from_scratch_with_report().await?.indexed)

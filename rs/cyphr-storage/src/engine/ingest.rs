@@ -283,7 +283,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         .await
     }
 
-    /// Apply what a pull handed over for `principal_id`: the verified
+    /// Apply what a pull handed over for `pg`: the verified
     /// commits, then each branch commit, then the resync proofs. This is
     /// the one place a pulled bundle meets the engine, whoever pulled it.
     ///
@@ -358,7 +358,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         answers
     }
 
-    /// Fetch (or create) this `principal_id`'s serialization point.
+    /// Fetch (or create) this `pg`'s serialization point.
     ///
     /// Never blocks on a write: only ever holds the map's own lock for the
     /// duration of a `HashMap` lookup/insert, not across any `.await`.
@@ -378,7 +378,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.principal_locks.len()
     }
 
-    /// Take `principal_id`'s write lock, `lock` being its own entry of
+    /// Take `pg`'s write lock, `lock` being its own entry of
     /// [`Self::principal_lock`].
     pub(super) async fn lock_writes<'a>(lock: &'a Lock, pg: &PrincipalGenesis) -> WriteLock<'a> {
         WriteLock {
@@ -471,33 +471,16 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok((commit, manifest_hash))
     }
 
-    /// Ingest a pre-validated commit: store blobs and index metadata.
-    ///
-    /// Each coz of `bundle` is a raw coz byte slice. The engine:
-    /// 1. Puts each blob into the blob store (content-addressed)
-    /// 2. Builds an `IndexableCommit` from the metadata + blob hashes
-    /// 3. Stores a durable [`CommitManifest`] recording that `IndexableCommit` and how its cozies
-    ///    group into transactions (see [`Self::store_blobs_and_manifest`]) -- the crash-safe commit
-    ///    point
-    /// 4. Calls the indexer to record the commit's index entries
-    ///
+    /// Ingest a pre-validated commit: store its blobs, write the durable
+    /// [`CommitManifest`] (the crash-safe commit point, see
+    /// [`Self::store_blobs_and_manifest`]), then record the index entries.
     /// Returns the BLAKE3 hashes of the stored blobs.
     ///
-    /// **Note:** This method does NOT validate protocol-level
-    /// signatures or state transitions. That responsibility belongs
-    /// to the protocol validation layer (Phase 3b).
-    ///
-    /// # Locking
-    ///
-    /// This method holds no lock of its own: the read-then-write sequence
-    /// it performs (resolving `commit.sequence` against the indexer's
-    /// current tip, then writing) is only safe against concurrent writers
-    /// for the same `principal_id` because [`Self::submit_commit`] -- its
-    /// sole caller -- already holds that principal's serialization lock
-    /// across its whole critical section, including this call.
-    /// `pub(crate)` rather than `pub` so a caller outside this module
-    /// cannot reach it without also reaching (and being reminded of) that
-    /// invariant; call [`Self::submit_commit`] instead.
+    /// It validates no signature or state transition; that is
+    /// [`Self::submit_commit`]'s protocol layer. It takes no lock of its own:
+    /// the read-then-write against the indexer's tip is safe only because its
+    /// sole caller holds the principal's serialization lock, hence
+    /// `pub(crate)`:
     ///
     /// ```compile_fail
     /// # async fn f(
@@ -538,44 +521,26 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             .await
     }
 
-    /// Make the record durable: one sync of the blob store's journal,
-    /// which holds the blobs and the commit logs alike.
+    /// Make the record durable: one sync of the blob store's journal, which
+    /// holds the blobs and the commit logs alike.
     ///
-    /// The one durability point of every write that lands a commit, for
-    /// every role (server, gossip, sync, CLI), because every such write
-    /// goes through [`Self::submit_commit`]. It sits after the record
-    /// (blobs, manifest, log) is written and before the first index write,
-    /// with its error propagated: the commit is then refused rather than
-    /// reported accepted without being durable. It is always on:
+    /// The one durability point of every write that lands a commit, because
+    /// every such write goes through [`Self::submit_commit`]. It sits after
+    /// the record (blobs, manifest, log) is written and before the first index
+    /// write, with its error propagated, so a commit is refused rather than
+    /// reported accepted without being durable. Always on: SPEC 19.5 forbids
+    /// partial state, and a power cut must not leave an index row whose blobs
+    /// are gone; an attestor's receipts must survive one or its restart could
+    /// sign a rival at the same sequence (`receipts.md`'s equivocation
+    /// predicate); a client must not release a commit it could lose and
+    /// re-sign on the same `pre` (SPEC 2.3.2).
     ///
-    /// - SPEC 19.5 (atomic commits): a power cut must not leave an index row whose blobs are gone,
-    ///   which is what an unordered index sync could produce.
-    /// - An attestor signs receipts and tip reports over the commit; if a power cut could erase it,
-    ///   the restarted server would accept a rival at the same sequence and its two signatures
-    ///   would meet `receipts.md`'s equivocation predicate against an honest server.
-    /// - A client must not release a commit it could lose and then re-sign on the same `pre` (SPEC
-    ///   2.3.2: implicit forks are prohibited).
-    /// - A held statement (a principal in Error) is signed over its retained rivals, so a rival is
-    ///   made durable before it is listed ([`Self::keep_branch`]), as is a revoke record, and an
-    ///   action-only push is answered 201 only once its actions are durable.
-    ///
-    /// Only a keyless server needs none of this, and a sync costs it about
-    /// 8 ms on a write of about 40, so there is no option to turn it off.
-    ///
-    /// A failed sync fails the engine closed. fjall poisons its database on
-    /// a failed write, but not on a failed `persist`, and a sync that fails
-    /// can drop the dirty pages it covered, so a later sync may succeed
-    /// over them (fsyncgate). From the first failure every write is
-    /// refused ([`Self::writable`]) until the process restarts and replays
-    /// what actually reached the disk.
-    ///
-    /// Every sync runs under one async lock. Two writes to different
-    /// principals can both pass [`Self::writable`]; if the first's sync
-    /// fails, the kernel drops the dirty pages of both, and the second's
-    /// sync, queued behind it, would report success over pages that are
-    /// gone. Under the lock the second finds the flag the first set. The
-    /// lock costs no throughput: the database's journal lock already
-    /// serialises syncs.
+    /// A failed sync fails the engine closed: fjall does not poison on a failed
+    /// `persist`, and a failed sync can drop the dirty pages it covered, so a
+    /// later sync may succeed over them (fsyncgate). Every write is refused
+    /// ([`Self::writable`]) until restart replays what reached the disk. Syncs
+    /// share one async lock, so a second write queued behind a failed sync
+    /// finds the flag instead of reporting success over lost pages.
     pub(super) async fn persist_record(&self) -> Result<(), EngineError> {
         let _one_sync = self.durability.one_sync().await;
         self.writable()?;
@@ -702,43 +667,31 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         })
     }
 
-    /// Submit a commit for protocol validation and persistence.
-    ///
-    /// This is the **validated write path** — the engine's primary API for
-    /// authority-mode operation. Each incoming raw coz blob is
-    /// cryptographically verified via [`CommitScope`] before any
+    /// Submit a commit for protocol validation and persistence: the validated
+    /// write path, the engine's primary API in authority mode. Each incoming
+    /// raw coz blob is verified through [`CommitScope`] before any
     /// persistence occurs.
     ///
-    /// # Flow
+    /// The flow: resolve genesis (from the argument, storage or the submitted
+    /// blobs); take the verified principal at its tip ([`Self::verified`]) or
+    /// build one from genesis; record the bundle's actions; verify each
+    /// transaction's cozies (a coz's introduced key comes from the bundle's
+    /// `keys`) and apply them as one transaction (`scope.apply_tx()`);
+    /// finalize the scope; store blobs and index through `ingest_commit`.
     ///
-    /// 1. Resolve genesis (from argument, storage, or submitted blobs)
-    /// 2. Take the verified principal at its tip, from the kept state or a replay
-    ///    ([`Self::verified`]), or construct a new one from genesis
-    /// 3. Open a `CommitScope`
-    /// 4. Record the bundle's actions; for each transaction, verify its cozies (`{pay, sig}`, the
-    ///    key a coz introduces taken from the bundle's `keys`) and apply them as one transaction
-    ///    (`scope.apply_tx()`)
-    /// 5. Finalize the scope → immutable `Commit`
-    /// 6. Extract state digests from the finalized `Commit`
-    /// 7. Store blobs + index via `ingest_commit`
-    ///
-    /// # Arguments
-    ///
-    /// * `principal_id` — The principal's id: its PG (SPEC 5.1 step 3; for a principal that never
-    ///   committed, its genesis PR, the `tmb` by singleton promotion, SPEC 3.1), labelled
-    ///   (`ALG:digest`, the stored spelling) or bare; a stored principal is also addressed by any
-    ///   variant of its PG. Any other id is refused with [`EngineError::InvalidInput`]. The storage
-    ///   key, and the id reported back, is the PG in the labelled spelling ([`record_key`]).
-    /// * `genesis` — How this principal was originally created, or `None` to auto-detect from
-    ///   storage (existing principal) or from the submitted blobs (new principal).
-    /// * `bundle` — The pushed bundle (SPEC 4.6.2): `txs`, each transaction's raw coz JSON
-    ///   envelopes (`{pay, sig}`), the commit transaction last; `keys`; and `actions`, data actions
-    ///   recorded before the transactions.
+    /// * `pg` is the principal's PG (SPEC 5.1 step 3; for one that never committed, its genesis PR,
+    ///   the `tmb` by singleton promotion, SPEC 3.1), labelled (`ALG:digest`) or bare, or any
+    ///   variant of a stored principal's PG; any other id is [`EngineError::InvalidInput`]. The
+    ///   storage key and the id reported back is the labelled PG ([`record_key`]).
+    /// * `genesis` is how the principal was created, or `None` to detect it from storage or the
+    ///   submitted blobs.
+    /// * `bundle` is the pushed bundle (SPEC 4.6.2); `actions` are recorded before the
+    ///   transactions.
     ///
     /// # Errors
     ///
     /// Any protocol violation (bad signature, broken chain, unknown signer,
-    /// etc.) causes the entire submit to fail with no side effects — blobs
+    /// etc.) fails the whole submit before anything is persisted.
     #[tracing::instrument(
         skip(self, genesis, commit),
         fields(blob_count = commit.cozies().count())
@@ -759,7 +712,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// Submit data actions (SPEC 4.8.1), a bundle of their own: held in DT
-    /// for `principal_id`, chained to nothing. As [`Self::submit_commit`]
+    /// for `pg`, chained to nothing. As [`Self::submit_commit`]
     /// otherwise: the principal must hold a commit, the actions' signers
     /// must be live, and the whole submit fails with no side effects.
     ///
@@ -887,10 +840,10 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let pg = &canonical;
 
         // Serialize the whole sequence-resolution-through-ingest critical
-        // section per principal_id: two concurrent callers for the SAME
+        // section per pg: two concurrent callers for the SAME
         // principal must never both resolve `next_seq` before either has
         // ingested. Held for the remainder of this function; a concurrent
-        // caller for a DIFFERENT principal_id never contends on this lock.
+        // caller for a DIFFERENT pg never contends on this lock.
         // The invite's lock is taken first and held to the end, so two writes
         // of one token cannot both find it unspent.
         let invite_lock = invite.map(|hash| self.named_lock(LockKey::Invite(*hash)));
@@ -1352,7 +1305,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Err(refused)
     }
 
-    /// The stored principal `principal_id` at `tip`, verified: the one way
+    /// The stored principal `pg` at `tip`, verified: the one way
     /// the engine gets a principal's verified state at its tip, for a write
     /// ([`Self::submit_commit`]) and for every reader ([`Self::at_tip`]).
     /// Read from the kept state when that stands at `tip`, else replayed
@@ -1481,7 +1434,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         cyphr::Principal::resume(state, storage).await.ok()
     }
 
-    /// Whether any commit or held action bundle of `principal_id` was
+    /// Whether any commit or held action bundle of `pg` was
     /// admitted through an embedded principal ([`EmbeddedPin`]).
     pub(super) async fn history_has_pins(
         &self,

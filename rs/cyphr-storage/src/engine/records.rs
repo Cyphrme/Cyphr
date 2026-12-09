@@ -182,8 +182,7 @@ pub(super) const REVOKE_RECORD_V1_PREFIX: &[u8] = b"\0cyphr-storage/revoke-recor
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RevokeRecord {
     /// This node's Witness Receipt Timestamp of the revoke, Unix seconds:
-    /// the key's cutoff (the spec author on #203: "honor it from the
-    /// witness's own receipt time"). The node's own statement in its own
+    /// the key's cutoff (SPEC 14.12). The node's own statement in its own
     /// store, not something the revoke's signature proves.
     pub wrt: i64,
     /// The verified revoke's canonical `{pay, sig, keys}` envelope

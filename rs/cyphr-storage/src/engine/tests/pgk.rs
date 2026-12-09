@@ -44,8 +44,8 @@ fn meta_with_pr(id: &str, seq: u64, pr: &str) -> IndexableCommit {
 /// this one; the position of a foreign commit never bounds this chain
 /// (the `or_else(first holder)` fallback in `resolve_anchor_position`).
 /// Turns red on that fallback. Control: the same anchor on its own
-/// principal resolves, so a blanket refusal fails. Scope note: forge #154
-/// tracks this gap; whether PGK closes it is the dispatcher's call.
+/// principal resolves, so a blanket refusal fails. Scope note: whether PGK
+/// closes this gap is open.
 ///
 /// Invariant guarded: a position names a commit only on the chain that
 /// holds it. Anchors are data; no type binds one to a chain.

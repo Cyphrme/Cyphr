@@ -2,7 +2,7 @@
 //!
 //! These types live at the storage boundary — they carry serialized
 //! representations of protocol state (strings, blob hashes), not live
-//! protocol objects. The engine (Phase 3) bridges protocol types to
+//! protocol objects. The engine bridges protocol types to
 //! these index-level representations.
 
 use cyphr::PrincipalGenesis;
@@ -416,8 +416,8 @@ pub struct EntityRef {
     pub entity_type: EntityType,
     /// The commit sequence position this digest was produced at, when known.
     ///
-    /// Lets a content digest (e.g. a PR, per the spec author's #140 content-addressed
-    /// resync anchor) resolve to a chain position without a second lookup
+    /// Lets a content digest (e.g. a PR, the resync anchor of SPEC 13)
+    /// resolve to a chain position without a second lookup
     /// table -- `None` only for an `EntityRef` written by a backend before
     /// this field existed (`#[serde(default)]` so an already-durable
     /// `digests` record deserializes instead of failing to open).

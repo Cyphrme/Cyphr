@@ -47,7 +47,7 @@ impl ForkCaches {
         self.order.push_back(pg.clone());
     }
 
-    /// The entry of `principal_id`, marked as just used.
+    /// The entry of `pg`, marked as just used.
     fn get(&mut self, pg: &PrincipalGenesis) -> Option<&ForkCache> {
         if self.entries.contains_key(pg) {
             self.touch(pg);
@@ -127,7 +127,7 @@ impl BranchStore {
         self.forks.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
-    /// The fork read kept for `principal_id`, if it starts at or below
+    /// The fork read kept for `pg`, if it starts at or below
     /// `from` and holds at most `count` commits; marked as just used.
     pub(super) fn cached_fork(
         &self,
@@ -148,7 +148,7 @@ impl BranchStore {
             })
     }
 
-    /// Keep `canonical`, the fork read of `principal_id` from position
+    /// Keep `canonical`, the fork read of `pg` from position
     /// `from` to its tip `tip_id` of `count` commits.
     pub(super) fn cache_fork(
         &self,

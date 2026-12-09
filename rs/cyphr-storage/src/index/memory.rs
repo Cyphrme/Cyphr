@@ -17,11 +17,11 @@ use crate::blob::Blake3Hash;
 /// Internal state for the memory indexer.
 #[derive(Debug, Default)]
 struct MemoryState {
-    /// Principal summaries keyed by principal_id.
+    /// Principal summaries keyed by pg.
     principals: HashMap<PrincipalGenesis, PrincipalSummary>,
-    /// Commit chains keyed by principal_id, ordered by sequence.
+    /// Commit chains keyed by pg, ordered by sequence.
     commits: HashMap<PrincipalGenesis, Vec<CommitRef>>,
-    /// Tip state keyed by principal_id.
+    /// Tip state keyed by pg.
     tips: HashMap<PrincipalGenesis, TipState>,
     /// Digest → entity reference lookup.
     digest_index: HashMap<String, Vec<EntityRef>>,
@@ -34,7 +34,7 @@ struct MemoryState {
     established: std::collections::HashSet<PrincipalGenesis>,
     /// See [`IndexerWrite::set_quarantined`]; survives [`IndexerWrite::clear`].
     quarantined: Vec<(crate::blob::Blake3Hash, String)>,
-    /// What each indexed commit wrote, by `(principal_id, sequence)`, so
+    /// What each indexed commit wrote, by `(pg, sequence)`, so
     /// [`IndexerWrite::replace_chain_from`] can withdraw it.
     written: HashMap<(PrincipalGenesis, u64), Written>,
     /// Rival commits held beside each principal's chain.
@@ -368,7 +368,7 @@ impl Indexer for MemoryIndexer {
 }
 
 /// Whether this commit is already indexed at its chain position
-/// `(principal_id, sequence)`. A different commit at an indexed position is
+/// `(pg, sequence)`. A different commit at an indexed position is
 /// fork evidence (I2: one writer, one linear chain), never a no-op.
 fn is_indexed(state: &MemoryState, commit: &IndexableCommit) -> Result<bool, IndexerError> {
     let Some(held) = state

@@ -111,27 +111,13 @@ pub enum LoadError {
 
 /// Load a principal by replaying bundle lines from genesis, as
 /// [`export_commits`](crate::export_commits) writes them: commit lines and
-/// action-only lines, in recorded order.
-///
-/// # Arguments
-///
-/// * `genesis` - How the principal was created (implicit or explicit)
-/// * `commits` - Commit bundles to replay
+/// action-only lines, in recorded order. `genesis` says how the principal was
+/// created and `commits` are the bundles to replay.
 ///
 /// # Errors
 ///
-/// Returns `LoadError` if:
-/// - Signature verification fails
-/// - Unknown signer key
-///
-/// # Example
-///
-/// ```ignore
-/// // Ignored: requires file_store context not available in doc-test
-/// let genesis = Genesis::Implicit(my_key);
-/// let commits = file_store.get_commits(&pr)?;
-/// let principal = load_principal_from_commits(genesis, &commits).await?;
-/// ```
+/// Returns `LoadError` if signature verification fails or a signer key is
+/// unknown.
 pub async fn load_principal_from_commits(
     genesis: Genesis,
     commits: &[CommitEntry],

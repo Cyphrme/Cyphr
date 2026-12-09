@@ -289,7 +289,7 @@ pub struct Review {
 /// applies: what the engine admits is the protocol alone,
 /// and a strategy never overrides the [`Consensus`] it is shown.
 pub trait Recovery: Send + Sync {
-    /// The head this strategy trusts for `principal_id`, given the
+    /// The head this strategy trusts for `pg`, given the
     /// protocol's verdict and every fork the viewer holds, resolved or not.
     fn review(&self, pg: &PrincipalGenesis, protocol: Consensus, forks: &[ForkView]) -> Review;
 }
@@ -458,7 +458,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         self.branches.depth()
     }
 
-    /// The rivals held beside `principal_id`'s chain, as rows.
+    /// The rivals held beside `pg`'s chain, as rows.
     pub(super) async fn retained_rows(
         &self,
         pg: &PrincipalGenesis,
@@ -466,7 +466,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(self.indexer.branches(pg).await?)
     }
 
-    /// The rivals held beside `principal_id`'s chain, each with the
+    /// The rivals held beside `pg`'s chain, each with the
     /// manifest its row names read: the grouping, keys and embedded pins
     /// the row does not carry.
     pub(super) async fn retained(
@@ -502,7 +502,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// Whether a rival with these blobs and grouping is retained for
-    /// `principal_id`. The rows are compared by blobs; the grouping is
+    /// `pg`. The rows are compared by blobs; the grouping is
     /// read only for those whose blobs are the bundle's.
     pub(super) async fn is_retained(
         &self,
@@ -518,7 +518,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(false)
     }
 
-    /// The rivals of `principal_id` as the fork rule reads them.
+    /// The rivals of `pg` as the fork rule reads them.
     pub(super) async fn held_rivals(
         &self,
         pg: &PrincipalGenesis,
@@ -555,31 +555,23 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         }
     }
 
-    /// Retain a refused bundle as a non-canonical branch if it is a fork:
-    /// a bundle that verifies against the principal's state at an earlier
-    /// position, where the chain already holds a different commit. The
-    /// bundle is still refused as the tip by the caller (I2: a fork is
-    /// detected, never merged); this only keeps the evidence.
+    /// Retain a refused bundle as a non-canonical branch if it is a fork: it
+    /// verifies against the principal's state at an earlier position, where
+    /// the chain already holds a different commit. The caller still refuses
+    /// it as the tip (I2: a fork is detected, never merged); this keeps the
+    /// evidence.
     ///
-    /// The search is one forward pass: the stored chain is replayed once
-    /// onto a private in-memory Commit Tree, and at each position a clone
-    /// of that prefix state tries the bundle through [`Self::build_commit`],
-    /// the admission path's own verification, so a rival is verified the
-    /// way a canonical commit is, against the state at its fork point.
-    /// There is no cheaper pre-check of its own: a bundle nothing of the
-    /// principal signed costs the replay, which the engine's rate limits
-    /// and retention caps bound. At most one replay per stored commit.
+    /// One forward pass: the stored chain replays once onto a private
+    /// in-memory Commit Tree (replaying over the durable log would hit
+    /// `DurableLeafMismatch`), and at each position a clone tries the bundle
+    /// through [`Self::build_commit`], so a rival is verified as a canonical
+    /// commit is, against the state at its fork point. A bundle that verifies
+    /// nowhere is not retained. There is no cheaper pre-check, so a bundle
+    /// nothing of the principal signed costs the replay, bounded by the rate
+    /// limits and retention caps.
     ///
-    /// A bundle that verifies at no position (a key not active at its
-    /// `pre`, an arrow that fits no state) is not retained. The private
-    /// tree matters: replaying a rival over the principal's durable log
-    /// would hit `DurableLeafMismatch`.
-    ///
-    /// Returns whether the bundle verified at a position and is now held
-    /// as a rival (a no-op for one already held counts), so the caller
-    /// answers the retained-rival refusal; `false` keeps nothing.
-    ///
-    /// Caller holds the principal's write lock.
+    /// Returns whether the bundle is now held as a rival (one already held
+    /// counts). Caller holds the principal's write lock.
     pub(super) async fn retain_rival(
         &self,
         pg: &PrincipalGenesis,
@@ -1039,32 +1031,24 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         }))
     }
 
-    /// Test a refused `bundle` as the extension of a retained rival, the
-    /// one record a fork resolution leaves (SPEC 15.8: a new commit whose
-    /// `pre` is the chosen branch's tip; the engine keeps no other).
+    /// Test a refused `bundle` as the extension of a retained rival, the one
+    /// record a fork resolution leaves (SPEC 15.8: a new commit whose `pre` is
+    /// the chosen branch's tip; the engine keeps no other).
     ///
-    /// The extension is verified by replaying the canonical prefix below
-    /// the rival, then the rival, then `bundle` through the admission
-    /// path's own [`Self::build_commit`], on a private in-memory Commit
-    /// Tree. Then:
+    /// Verified by replaying the canonical prefix below the rival, the rival,
+    /// then `bundle` through [`Self::build_commit`] on a private in-memory
+    /// Commit Tree. A rival at the head position makes `bundle` the tip and
+    /// the rival's branch the canonical chain
+    /// ([`IndexerWrite::replace_chain_from`]), retaining the displaced head;
+    /// the durable log, a cache, regenerates on the next load
+    /// ([`Self::replay_stored`]). A rival below the head makes `bundle` one
+    /// more fork and the principal stays in Error: the engine never picks
+    /// between two resolutions. `Ok(None)` is a bundle extending no retained
+    /// rival.
     ///
-    /// * the rival is at the head position: `bundle` becomes the tip, the rival's branch becomes
-    ///   the canonical chain ([`IndexerWrite::replace_chain_from`]) and the displaced head is
-    ///   retained in its place. The durable commit log is a cache of the displaced chain and is
-    ///   regenerated on the next load ([`Self::replay_stored`]).
-    /// * the rival is below the head: `bundle` is one more fork, retained beside the commit it
-    ///   competes with, and the principal is in Error. The engine never picks between two
-    ///   resolutions.
-    ///
-    /// `Ok(None)` is a bundle extending no retained rival. Authenticated
-    /// first, like [`Self::retain_rival`], against the key history of
-    /// Caller holds the principal's write lock.
-    ///
-    /// Known cost: the canonical prefix is replayed once per retained
-    /// rival, because a retained commit's `pre` is bound only inside its
-    /// arrow, `MR(pre, fwd, TMR)`, and the engine stores no verifiable
-    /// `pre` per retained commit to resume from. The pass is reached only
-    /// by an authenticated bundle, so an unauthenticated one never pays it.
+    /// The prefix replays once per retained rival, because a retained
+    /// commit's `pre` is bound only inside its arrow; only an authenticated
+    /// bundle reaches the pass. Caller holds the principal's write lock.
     pub(super) async fn resolve_fork(
         &self,
         pg: &PrincipalGenesis,
@@ -1522,7 +1506,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// Whether the held commit `child_id` extends the held commit
-    /// `parent_id` of `principal_id` (its `pre` is the parent's Principal
+    /// `parent_id` of `pg` (its `pre` is the parent's Principal
     /// Root, one position up), read over the commits the fork rule reads.
     /// `None` when either is not among them, canonical or retained.
     pub async fn extends(
@@ -1541,7 +1525,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(Some(child.extends(parent)))
     }
 
-    /// Whether the engine holds the commit `commit_id` of `principal_id`,
+    /// Whether the engine holds the commit `commit_id` of `pg`,
     /// on its canonical chain or as a retained branch. `false` for a
     /// principal that is not stored.
     pub async fn holds_commit(
@@ -1577,24 +1561,19 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(false)
     }
 
-    /// Whether a peer's attested `head` is bound to the branch `line` of
-    /// the patch it served, judged against what this engine holds. `line`
-    /// is the commit ids of the branch's entries, oldest first, and
-    /// `refused_by_cap` says, for each, whether offering it was answered by
-    /// the retention caps ([`EngineError::BranchLimit`] or
-    /// [`EngineError::Errored`]). All of:
-    ///
-    /// 1. `head` is the last entry of `line`;
-    /// 2. the entries of `line` this engine holds chain, each extending the held entry before it
-    ///    ([`Held::extends`]);
-    /// 3. if this engine does not hold `head`, it holds the line to the cap (its first entry off
-    ///    its own chain, and the entry after it if there is one), and every entry past the cap is
-    ///    one it does not hold and the cap refused.
-    ///
-    /// What this does not check is that entries this engine does not hold
-    /// chain to each other: a commit's `pre` is bound only inside its
-    /// arrow. The harm is bounded: this engine's own standing and fork
-    /// point do not depend on it.
+    /// Whether a peer's attested `head` is bound to the branch `line` of the
+    /// patch it served, judged against what this engine holds. `line` is the
+    /// commit ids of the branch's entries, oldest first, and `refused_by_cap`
+    /// says, for each, whether offering it was answered by the retention caps
+    /// ([`EngineError::BranchLimit`] or [`EngineError::Errored`]). Bound
+    /// means `head` is the last entry of `line`; the held entries chain, each
+    /// extending the held entry before it ([`Held::extends`]); and, if
+    /// `head` is not held, the line is held up to the cap (its first entry
+    /// off its own chain and the one after) with every entry past it unheld
+    /// and cap-refused. Unheld entries are not checked to chain to each other
+    /// (a commit's `pre` is bound only inside its arrow); the harm is
+    /// bounded, since this engine's standing and fork point do not depend on
+    /// it.
     ///
     /// # Errors
     ///
@@ -1753,7 +1732,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// [`assessment`] of `held` with the PoPs this engine holds for
-    /// `principal_id`: the one rule every fork read here applies.
+    /// `pg`: the one rule every fork read here applies.
     pub(super) async fn assessed(
         &self,
         pg: &PrincipalGenesis,
@@ -1762,7 +1741,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(assessment(held, &self.asserted(pg).await?))
     }
 
-    /// The commits the engine holds for `principal_id` that its forks are
+    /// The commits the engine holds for `pg` that its forks are
     /// read from ([`assessment`]): every retained branch, and the canonical
     /// chain from one position below the lowest of them, or its tip alone
     /// when none is retained.
@@ -1824,7 +1803,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(held)
     }
 
-    /// The canonical commits of `principal_id` from position `from` to its
+    /// The canonical commits of `pg` from position `from` to its
     /// tip (`count` commits, the last `tip_id`), from the [`ForkCache`] where
     /// it still holds them (only for a principal with a retained rival, `keep`): the tip itself, or
     /// a prefix the new commits link to, which then reads only those. Anything else is read whole.
@@ -1906,7 +1885,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(held)
     }
 
-    /// Every retained branch of `principal_id`, and its canonical chain
+    /// Every retained branch of `pg`, and its canonical chain
     /// from position `from` up.
     pub(super) async fn held_from(
         &self,

@@ -310,15 +310,11 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// the blob store. This is the engine's primary coordination value —
     /// neither trait can serve this alone.
     ///
-    /// `from` is a content-digest resync anchor (spec author's #140: "Content
-    /// addressed digest for everything… Sequence is metadata"; the anchor root is
-    /// PR). It is resolved to the
-    /// chain position it was produced at and the response starts
-    /// immediately AFTER that position — sequence itself is never accepted
-    /// as an anchor (see [`Self::resolve_anchor_position`]). `to` remains a
-    /// bare sequence bound: only the resync ANCHOR needed content-addressing
-    /// per #140, and widening `to` identically is out of this change's
-    /// surface.
+    /// `from` is a content-digest resync anchor (SPEC 13: a PR), resolved to
+    /// the chain position it was produced at; the response starts immediately
+    /// AFTER that position. Sequence is never accepted as an anchor (see
+    /// [`Self::resolve_anchor_position`]). `to` remains a bare sequence bound:
+    /// only the anchor is content-addressed.
     #[tracing::instrument(skip(self))]
     pub async fn get_patch(
         &self,
@@ -425,7 +421,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     /// to "no anchor" (a full resync) or to sequence zero (which would
     /// silently wrap an unrecognized anchor onto genesis).
     ///
-    /// Principal-scoped (forge #154): [`Indexer::resolve_digest_holders`]
+    /// Principal-scoped: [`Indexer::resolve_digest_holders`]
     /// names every holder of the digest, and only a holder that is this
     /// principal's own commit bounds this chain. An anchor held solely by
     /// other principals is [`EngineError::NotFound`] here, never a position
@@ -438,7 +434,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     ) -> Result<u64, EngineError> {
         // A digest names a set of holders; only a holder that is this
         // principal's own commit bounds this chain. A digest held solely by
-        // other principals names no position here (forge #154), and
+        // other principals names no position here, and
         // holders at differing positions of this chain are ambiguous.
         let holders = self.indexer.resolve_digest_holders(anchor).await?;
         let mut own = holders.iter().filter(|h| h.pg.as_ref() == Some(pg));
@@ -459,7 +455,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         })
     }
 
-    /// The bundle of a stored chain commit of `principal_id`: its blobs,
+    /// The bundle of a stored chain commit of `pg`: its blobs,
     /// grouped as the commit was accepted, with the keys it introduced.
     pub(super) async fn commit_bundle(
         &self,
@@ -654,30 +650,22 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
 
     /// Reconstruct a principal by replaying stored commits, as a read-only
     /// [`AtTip`]: it holds the engine's durable log but hands out only a
-    /// shared reference, so the caller cannot append to it. Writes go
-    /// through [`Self::submit_commit`].
+    /// shared reference, so the caller cannot append to it. Writes go through
+    /// [`Self::submit_commit`].
     ///
-    /// Fetches the full commit chain from the indexer, retrieves each
-    /// blob from the blob store, and delegates to the existing
-    /// [`import::replay_commits`] infrastructure, then holds the stored
-    /// action-only bundles ([`Self::replay_onto`]).
-    ///
-    /// Always a replay, whatever state the engine keeps: for a caller that
-    /// wants the replay itself (a store check, a one-shot tool). A reader
-    /// that wants the principal's state takes [`Self::at_tip`].
-    ///
-    /// # Arguments
-    ///
-    /// * `principal_id` — The tagged-digest identifier for the principal.
-    /// * `genesis` — How this principal was originally created.
+    /// Always a replay, whatever state the engine keeps: the commit chain
+    /// from the indexer, each blob from the blob store, through
+    /// [`import::replay_commits`], then the stored action-only bundles
+    /// ([`Self::replay_onto`]). A reader that wants the state takes
+    /// [`Self::at_tip`]. `pg` is the principal's tagged-digest identifier and
+    /// `genesis` how it was created.
     ///
     /// # Errors
     ///
-    /// - `EngineError::Indexer` — commit chain lookup failed.
-    /// - `EngineError::BlobStore` — blob retrieval failed.
-    /// - `EngineError::NotFound` — blob referenced by index is missing.
-    /// - `EngineError::MalformedBlob` — stored blob is not valid JSON.
-    /// - `EngineError::Load` — replay/validation failed.
+    /// `EngineError::Indexer` or `BlobStore` when a lookup fails, `NotFound`
+    /// for a blob the index references and the store lacks, `MalformedBlob`
+    /// for a stored blob that is not valid JSON, `Load` when replay or
+    /// validation fails.
     #[tracing::instrument(skip(self, genesis))]
     pub async fn load_principal(
         &self,
@@ -748,7 +736,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(principal)
     }
 
-    /// Replay `principal_id`'s canonical chain onto generation
+    /// Replay `pg`'s canonical chain onto generation
     /// `generation` of its log.
     pub(super) async fn replay_generation(
         &self,
@@ -761,7 +749,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// Replay the first `through` stored commits (all of them for `None`)
-    /// of `principal_id` onto a principal built from `genesis` over
+    /// of `pg` onto a principal built from `genesis` over
     /// `storage`.
     ///
     /// The storage is the caller's so a retention check can replay over a
@@ -800,7 +788,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(principal)
     }
 
-    /// Hold `principal_id`'s stored action-only bundles on `principal`, and
+    /// Hold `pg`'s stored action-only bundles on `principal`, and
     /// return the ones that do not replay onto it (logged; their blobs stay
     /// stored, I1).
     ///
@@ -842,7 +830,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// Stop holding the action bundles that do not replay onto the chain
-    /// the index now holds for `principal_id`: a data action from a branch
+    /// the index now holds for `pg`: a data action from a branch
     /// that lost is not kept, so it is not served and a rebuild agrees
     /// (SPEC 15.8). Their blobs stay stored (I1).
     pub(super) async fn drop_unreplayable_actions(
@@ -892,7 +880,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(())
     }
 
-    /// The action manifests the index holds for `principal_id`, read back
+    /// The action manifests the index holds for `pg`, read back
     /// from the blob store. A manifest the index names that the store does
     /// not hold or cannot read is damage, never an absent bundle.
     pub(super) async fn action_manifests_of(
@@ -913,7 +901,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(held)
     }
 
-    /// The action-only bundles accepted for `principal_id`, read back from
+    /// The action-only bundles accepted for `pg`, read back from
     /// storage, in replay order.
     pub(super) async fn action_history(
         &self,
@@ -965,7 +953,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// The first `through` stored commits (all for `None`) of
-    /// `principal_id` as replayable entries: each commit's bundle read and
+    /// `pg` as replayable entries: each commit's bundle read and
     /// parsed. No protocol check.
     pub(super) async fn stored_entries(
         &self,
@@ -1451,7 +1439,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Self::genesis_from_bundle(bundle.decoded())
     }
 
-    /// The id under which `principal_id` is stored, if a principal is.
+    /// The id under which `pg` is stored, if a principal is.
     ///
     /// The id's own spelling names a stored chain; so does a Principal
     /// Root alias (the PG, or any other PR the principal has had), which
@@ -1470,7 +1458,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
     }
 
     /// The id a principal is stored and reported under (its key), or
-    /// `principal_id` unchanged if no such principal is stored. Read paths
+    /// `pg` unchanged if no such principal is stored. Read paths
     /// resolve on the key, so every address (key, PG or PG variant) reaches
     /// one chain.
     pub async fn canonical_pg(
@@ -1481,7 +1469,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Ok(self.resolve_key(pg).await?.unwrap_or_else(|| pg.clone()))
     }
 
-    /// The storage key `principal_id` addresses, if any.
+    /// The storage key `pg` addresses, if any.
     pub(super) async fn resolve_key(
         &self,
         pg: &PrincipalGenesis,
