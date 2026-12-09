@@ -35,9 +35,7 @@ mod server_common;
 
 use common::{Chain, Kp};
 use gossip::Signed;
-use server_common::{
-    build_genesis_push_body, build_second_commit_push_body, golden_principal_id, post_json,
-};
+use server_common::{build_genesis_push_body, build_second_commit_push_body, golden_pg, post_json};
 
 const T0: i64 = 1_700_000_000;
 
@@ -231,7 +229,7 @@ struct Rig {
 
 async fn rig() -> Rig {
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     Rig {
         genesis_only: build_genesis_push_body(&pool, &id, T0).await,
         both: build_second_commit_push_body(&pool, &id, T0, T0 + 10).await,

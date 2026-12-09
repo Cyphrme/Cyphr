@@ -51,7 +51,7 @@ fn sha256_and_sha384_ids(p: &cyphr::Principal) -> (String, String) {
 /// The two spellings of the id of a principal whose genesis creates only
 /// `golden` (no nonce): its bare tmb `X` and `SHA-256:X` (SPEC 5.1).
 fn implicit_spellings(pool: &test_fixtures::Pool) -> (String, String) {
-    let id = crate::common::implicit_principal_id(pool, "golden");
+    let id = crate::common::implicit_pg(pool, "golden");
     let labelled = id.to_string();
     let bare = labelled.split_once(':').expect("labelled id").1.to_string();
     (bare, labelled)

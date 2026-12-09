@@ -52,7 +52,7 @@ async fn server_with_key_a_dead(pool: &Pool) -> (Arc<AppState>, tempfile::TempDi
         &key,
     ));
 
-    let pid = crate::common::golden_principal_id(pool).await;
+    let pid = crate::common::golden_pg(pool).await;
     let body = crate::common::build_genesis_push_body(pool, &pid, *NOW).await;
     let (status, json) = crate::common::post_json(build_router(state.clone()), "/push", body).await;
     assert_eq!(

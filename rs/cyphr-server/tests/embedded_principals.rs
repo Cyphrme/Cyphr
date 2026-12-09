@@ -13,8 +13,8 @@ use test_fixtures::kit::Kp;
 mod common;
 
 use common::{
-    build_bundle, envelope_payload, fixture_principal_id, get_json, keyless_server, load_golden,
-    post_json, push_body,
+    build_bundle, envelope_payload, fixture_pg, get_json, keyless_server, load_golden, post_json,
+    push_body,
 };
 
 /// The tip payload minus the response's own clock.
@@ -49,7 +49,7 @@ fn peer_of(fixture: &serde_json::Value) -> (cyphr::PrincipalGenesis, Vec<serde_j
 #[tokio::test]
 async fn embedded_signed_commit_is_accepted_when_b_is_held() {
     let fixture = load_golden("embedding", "embedded_member_signs_for_principal");
-    let id = fixture_principal_id(&fixture);
+    let id = fixture_pg(&fixture);
     let (peer_id, peer_lines) = peer_of(&fixture);
     let commits = fixture["commits"].as_array().expect("commits");
     let (state, _dir) = keyless_server();
@@ -82,7 +82,7 @@ async fn embedded_signed_commit_is_accepted_when_b_is_held() {
 #[tokio::test]
 async fn embedded_signed_commit_is_unknown_key_when_b_is_not_held() {
     let fixture = load_golden("embedding", "embedded_member_signs_for_principal");
-    let id = fixture_principal_id(&fixture);
+    let id = fixture_pg(&fixture);
     let commits = fixture["commits"].as_array().expect("commits");
     let (state, _dir) = keyless_server();
     let app = build_router(state);
@@ -124,7 +124,7 @@ async fn unknown_key_delete_by_a_known_signer_stays_unknown_key() {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
     let fixture = load_golden("embedding", "embedded_member_signs_for_principal");
-    let id = fixture_principal_id(&fixture);
+    let id = fixture_pg(&fixture);
     let commits = fixture["commits"].as_array().expect("commits");
     let (state, _dir) = keyless_server();
     let app = build_router(state);
@@ -180,7 +180,7 @@ fn depth_two() -> (
     Vec<(cyphr::PrincipalGenesis, Vec<serde_json::Value>)>,
 ) {
     let fixture = load_golden("embedding", "embedded_depth_two_grant");
-    let id = fixture_principal_id(&fixture);
+    let id = fixture_pg(&fixture);
     let (b_id, b_lines) = peer_of(&fixture);
     let (c_id, c_lines) = peer_of(&fixture["peer"]);
     (fixture, id, vec![(c_id, c_lines), (b_id, b_lines)])

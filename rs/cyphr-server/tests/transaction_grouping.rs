@@ -115,9 +115,9 @@ fn flattened(bundle: &Value) -> Value {
     json!({"txs": txs, "keys": bundle["keys"]})
 }
 
-fn push_body(principal_id: &cyphr::PrincipalGenesis, bundle: &Value) -> String {
+fn push_body(pg: &cyphr::PrincipalGenesis, bundle: &Value) -> String {
     let mut body = bundle.clone();
-    body["principal_id"] = principal_id.to_string().into();
+    body["principal_id"] = pg.to_string().into();
     body.to_string()
 }
 

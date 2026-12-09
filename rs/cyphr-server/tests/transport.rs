@@ -46,8 +46,7 @@ use tower::ServiceExt;
 mod common;
 
 use common::{
-    attestor_server, build_genesis_push_body, get_json, golden_principal_id, keyless_server,
-    post_json,
+    attestor_server, build_genesis_push_body, get_json, golden_pg, keyless_server, post_json,
 };
 
 /// The carrier over the in-process router, used only to follow the server
@@ -131,7 +130,7 @@ async fn pinned_and_followed(app: &Router) -> (PeerChain, cyphr::PrincipalGenesi
 /// Push the `golden` principal (the client's own principal) to the server.
 async fn push_client_principal(app: &Router) -> cyphr::PrincipalGenesis {
     let pool = test_fixtures::Pool::load_default();
-    let pr = golden_principal_id(&pool).await;
+    let pr = golden_pg(&pool).await;
     let body = build_genesis_push_body(&pool, &pr, 1_700_000_000).await;
     let (status, resp) = post_json(app.clone(), "/push", body).await;
     assert_eq!(status, StatusCode::CREATED, "{resp:?}");
@@ -499,7 +498,7 @@ async fn version_unknown_envelope_over_the_transport_fails_closed() {
     let refused = fetch_patch(
         &conn,
         &PatchRequest {
-            principal_id: &pg,
+            pg: &pg,
             anchor: None,
         },
         BindingPolicy::Required(BindingKind::NoiseHandshakeHash),
@@ -651,7 +650,7 @@ async fn serve_starts_the_transport_only_for_a_keyed_server() {
     )
     .await;
     let pool = test_fixtures::Pool::load_default();
-    let pr = golden_principal_id(&pool).await;
+    let pr = golden_pg(&pool).await;
     let pushed = http
         .post(format!("http://{}/push", keyed.http))
         .header("content-type", "application/json")

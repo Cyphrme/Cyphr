@@ -82,8 +82,8 @@ async fn genesis_bundle(kps: &[Kp]) -> (cyphr::PrincipalGenesis, Vec<Vec<u8>>) {
     (pg, blobs)
 }
 
-fn push_body(principal_id: &cyphr::PrincipalGenesis, blobs: &[Vec<u8>]) -> String {
-    common::push_blobs(principal_id, blobs)
+fn push_body(pg: &cyphr::PrincipalGenesis, blobs: &[Vec<u8>]) -> String {
+    common::push_blobs(pg, blobs)
 }
 
 fn typ_suffix(blob: &[u8]) -> String {
@@ -369,7 +369,7 @@ async fn a_first_commit_without_principal_create_is_refused() {
     let mut p = cyphr::Principal::implicit(key.clone())
         .await
         .expect("implicit");
-    let id = p.pr_id().expect("pr");
+    let id = p.implicit_pg().expect("pr");
     let (pay, sig, czd, create) = key_create(&kp, &key);
     let mut scope = p.begin_commit();
     scope

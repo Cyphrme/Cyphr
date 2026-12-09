@@ -169,8 +169,8 @@ async fn finalize(scope: cyphr::CommitScope<'_>, signer: &SoftwareSigner, now: i
         .expect("commit finalizes");
 }
 
-fn body(principal_id: &PrincipalGenesis, bundle: &WireBundle) -> String {
-    common::push_body(principal_id, bundle)
+fn body(pg: &PrincipalGenesis, bundle: &WireBundle) -> String {
+    common::push_body(pg, bundle)
 }
 
 /// Backs SPEC 4.8.2: "Like all nodes, DT/DR is first set to empty, causing
@@ -199,7 +199,7 @@ async fn data_root_enters_pr_only_by_a_signed_ds_create() {
     let mut p = Principal::implicit(g.key())
         .await
         .expect("implicit genesis");
-    let id = p.pr_id().expect("PG");
+    let id = p.implicit_pg().expect("PG");
     let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");
@@ -307,7 +307,7 @@ async fn a_push_with_a_rider_is_answered_400() {
     let mut p = Principal::implicit(g.key())
         .await
         .expect("implicit genesis");
-    let id = p.pr_id().expect("PG");
+    let id = p.implicit_pg().expect("PG");
     let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");

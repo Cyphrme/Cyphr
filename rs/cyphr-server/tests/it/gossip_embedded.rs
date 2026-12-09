@@ -12,8 +12,8 @@ use cyphr_server::gossip::{Gossip, Peer};
 use cyphr_server::{AppState, build_router};
 
 use crate::common::{
-    attestor_server, build_bundle, envelope_payload, fixture_principal_id, get_json,
-    keyless_server, load_golden, post_json, push_body,
+    attestor_server, build_bundle, envelope_payload, fixture_pg, get_json, keyless_server,
+    load_golden, post_json, push_body,
 };
 
 /// Serve `state` on an ephemeral local port; its base URL.
@@ -62,7 +62,7 @@ async fn tip_of(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_round_stores_an_embedded_signed_commit_and_the_embedded_chain() {
     let fixture = load_golden("embedding", "embedded_member_signs_for_principal");
-    let id = fixture_principal_id(&fixture);
+    let id = fixture_pg(&fixture);
     let peer_lines = fixture["peer"]["commits"].as_array().expect("peer").clone();
     let peer_id =
         test_fixtures::bundle::genesis_id(&build_bundle(&peer_lines[0])).expect("peer pg");
@@ -122,7 +122,7 @@ async fn a_round_stores_an_embedded_signed_commit_and_the_embedded_chain() {
 #[tokio::test(flavor = "multi_thread")]
 async fn max_embed_located_bounds_what_a_round_locates() {
     let fixture = load_golden("embedding", "embedded_depth_two_grant");
-    let id = fixture_principal_id(&fixture);
+    let id = fixture_pg(&fixture);
     let commits = fixture["commits"].as_array().expect("commits");
     let members: Vec<Vec<serde_json::Value>> = [&fixture["peer"], &fixture["peer"]["peer"]]
         .iter()

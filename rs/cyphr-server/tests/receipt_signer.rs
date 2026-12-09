@@ -20,8 +20,7 @@ use cyphr_server::receipt::{ReceiptError, ReceiptSigner, Roots, commit_receipt};
 mod common;
 
 use common::{
-    build_genesis_push_body, get_json, golden_principal_id, keyed_appstate, post_json,
-    write_signing_key,
+    build_genesis_push_body, get_json, golden_pg, keyed_appstate, post_json, write_signing_key,
 };
 
 /// A signing backend that is down (device unavailable, user denied): it
@@ -89,7 +88,7 @@ async fn attestor_with(
 async fn failing_signer_leaves_a_committed_push_answered_201_unsigned() {
     let (app, _state, _dir) = attestor_with(true).await;
     let pool = test_fixtures::Pool::load_default();
-    let pr = golden_principal_id(&pool).await;
+    let pr = golden_pg(&pool).await;
 
     let (status, push) = post_json(
         app.clone(),
@@ -123,7 +122,7 @@ async fn failing_signer_leaves_a_committed_push_answered_201_unsigned() {
 async fn failing_signer_leaves_a_tip_answered_200_unsigned() {
     let (app, _state, _dir) = attestor_with(true).await;
     let pool = test_fixtures::Pool::load_default();
-    let pr = golden_principal_id(&pool).await;
+    let pr = golden_pg(&pool).await;
     let (status, push) = post_json(
         app.clone(),
         "/push",
@@ -155,7 +154,7 @@ async fn failing_signer_leaves_a_tip_answered_200_unsigned() {
 async fn working_injected_signer_still_signs_the_push() {
     let (app, _state, _dir) = attestor_with(false).await;
     let pool = test_fixtures::Pool::load_default();
-    let pr = golden_principal_id(&pool).await;
+    let pr = golden_pg(&pool).await;
     let (status, push) = post_json(
         app,
         "/push",

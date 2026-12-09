@@ -29,8 +29,8 @@ use test_fixtures::kit::Kp;
 mod common;
 
 use common::{
-    attestor_server, build_genesis_push_body, genesis_pushed_principal, get_json,
-    golden_principal_id, post_json,
+    attestor_server, build_genesis_push_body, genesis_pushed_principal, get_json, golden_pg,
+    post_json,
 };
 
 const NOW: i64 = 1_700_100_000;
@@ -49,7 +49,7 @@ async fn fixture() -> Fixture {
     let (state, identity, _dir) = attestor_server().await;
     let app = build_router(state);
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
 
     let (status, body) = post_json(
         app.clone(),

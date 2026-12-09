@@ -146,23 +146,23 @@ async fn sign_key_create_commit<S: eml::Storage>(
 
 /// The id the fixture's genesis derives (SPEC 3.1), the only `principal_id`
 /// the engine accepts for it.
-fn fixture_principal_id(fixture: &serde_json::Value) -> cyphr::PrincipalGenesis {
+fn fixture_pg(fixture: &serde_json::Value) -> cyphr::PrincipalGenesis {
     let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
-    cyphr_storage::engine::genesis_principal_id(&make_genesis(genesis_keys))
+    cyphr_storage::engine::genesis_pg(&make_genesis(genesis_keys))
         .expect("fixture genesis derives an id")
 }
 
 /// The id (the PG, SPEC 3.1) of the standard principal whose genesis
 /// commit `build_genesis_push_body` pushes.
-async fn golden_principal_id(pool: &test_fixtures::Pool) -> cyphr::PrincipalGenesis {
-    common::golden_principal_id(pool).await
+async fn golden_pg(pool: &test_fixtures::Pool) -> cyphr::PrincipalGenesis {
+    common::golden_pg(pool).await
 }
 
 /// Bootstrap a principal into the engine via the validated write path
 /// (explicit genesis), submitting every commit in the fixture in order.
 async fn bootstrap_principal(
     state: &AppState,
-    principal_id: &cyphr::PrincipalGenesis,
+    pg: &cyphr::PrincipalGenesis,
     fixture: &serde_json::Value,
 ) {
     let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
@@ -174,7 +174,7 @@ async fn bootstrap_principal(
 
         state
             .engine
-            .push_wire(principal_id, Some(genesis), &bundle)
+            .push_wire(pg, Some(genesis), &bundle)
             .await
             .expect("bootstrap submit_commit failed");
     }
@@ -237,10 +237,10 @@ async fn send(req: Request<Body>, app: axum::Router) -> (StatusCode, serde_json:
 /// below, which only differ in what (if any) bearer token they attach.
 async fn build_genesis_push_body(
     pool: &test_fixtures::Pool,
-    principal_id: &cyphr::PrincipalGenesis,
+    pg: &cyphr::PrincipalGenesis,
     now: i64,
 ) -> String {
-    common::build_genesis_push_body(pool, principal_id, now).await
+    common::build_genesis_push_body(pool, pg, now).await
 }
 
 fn push_request(body: String, bearer: Option<&str>) -> Request<Body> {
@@ -277,9 +277,9 @@ fn real_now() -> i64 {
 #[tokio::test]
 async fn push_with_mismatched_token_pr_rejected() {
     let pool = test_fixtures::Pool::load_default();
-    let principal_id = golden_principal_id(&pool).await;
-    let principal_id = &principal_id;
-    let body = build_genesis_push_body(&pool, principal_id, 1_700_000_000).await;
+    let pg = golden_pg(&pool).await;
+    let pg = &pg;
+    let body = build_genesis_push_body(&pool, pg, 1_700_000_000).await;
 
     let state = state_with_identity();
     let token = common::issue_token(
@@ -313,14 +313,14 @@ async fn push_with_mismatched_token_pr_rejected() {
 #[tokio::test]
 async fn push_with_matching_token_pr_succeeds() {
     let pool = test_fixtures::Pool::load_default();
-    let principal_id = golden_principal_id(&pool).await;
-    let principal_id = &principal_id;
-    let body = build_genesis_push_body(&pool, principal_id, 1_700_000_000).await;
+    let pg = golden_pg(&pool).await;
+    let pg = &pg;
+    let body = build_genesis_push_body(&pool, pg, 1_700_000_000).await;
 
     let state = state_with_identity();
     let token = common::issue_token(
         state.identity().unwrap(),
-        principal_id,
+        pg,
         AUDIENCE,
         &pool
             .get("golden")
@@ -355,10 +355,10 @@ async fn push_with_matching_token_pr_succeeds() {
 #[tokio::test]
 async fn push_for_existing_principal_with_no_token_succeeds() {
     let pool = test_fixtures::Pool::load_default();
-    let principal_id = golden_principal_id(&pool).await;
-    let principal_id = &principal_id;
+    let pg = golden_pg(&pool).await;
+    let pg = &pg;
 
-    let genesis_body = build_genesis_push_body(&pool, principal_id, 1_700_000_000).await;
+    let genesis_body = build_genesis_push_body(&pool, pg, 1_700_000_000).await;
 
     let state = test_state();
     let app = build_router(state);
@@ -374,8 +374,7 @@ async fn push_for_existing_principal_with_no_token_succeeds() {
     // "golden adds key_b" commit chained onto the pushed genesis, with no
     // bearer token.
     let followup_body =
-        common::build_second_commit_push_body(&pool, principal_id, 1_700_000_000, 1_700_000_100)
-            .await;
+        common::build_second_commit_push_body(&pool, pg, 1_700_000_000, 1_700_000_100).await;
 
     let (status, json) = send(push_request(followup_body, None), app).await;
     assert_eq!(
@@ -394,14 +393,14 @@ async fn push_for_existing_principal_with_no_token_succeeds() {
 #[tokio::test]
 async fn tip_succeeds_with_no_bearer_token() {
     let fixture = load_golden("mutations", "key_add_changes_state");
-    let principal_id = fixture_principal_id(&fixture);
+    let pg = fixture_pg(&fixture);
 
     let state = test_state();
-    bootstrap_principal(&state, &principal_id, &fixture).await;
+    bootstrap_principal(&state, &pg, &fixture).await;
     let app = build_router(state);
 
     let req = Request::builder()
-        .uri(format!("/tip?pg={principal_id}"))
+        .uri(format!("/tip?pg={pg}"))
         .body(Body::empty())
         .unwrap();
     assert!(
@@ -419,14 +418,14 @@ async fn tip_succeeds_with_no_bearer_token() {
 #[tokio::test]
 async fn patch_succeeds_with_no_bearer_token() {
     let fixture = load_golden("mutations", "key_add_changes_state");
-    let principal_id = fixture_principal_id(&fixture);
+    let pg = fixture_pg(&fixture);
 
     let state = test_state();
-    bootstrap_principal(&state, &principal_id, &fixture).await;
+    bootstrap_principal(&state, &pg, &fixture).await;
     let app = build_router(state);
 
     let req = Request::builder()
-        .uri(format!("/patch?pg={principal_id}"))
+        .uri(format!("/patch?pg={pg}"))
         .body(Body::empty())
         .unwrap();
     assert!(
@@ -640,7 +639,7 @@ async fn sign_key_revoke_commit<S: eml::Storage>(
 async fn revoked_key_session() -> (Arc<AppState>, String, String, String) {
     let state = state_with_login();
     let pool = test_fixtures::Pool::load_default();
-    let pid = golden_principal_id(&pool).await;
+    let pid = golden_pg(&pool).await;
     let pid = &pid;
 
     let genesis = build_genesis_push_body(&pool, pid, 1_700_000_000).await;
@@ -721,7 +720,7 @@ async fn token_key_revoked_session_refused_at_push() {
 #[tokio::test]
 async fn bearer_refuses_server_signed_non_token() {
     let pool = test_fixtures::Pool::load_default();
-    let pid = golden_principal_id(&pool).await;
+    let pid = golden_pg(&pool).await;
     let state = state_with_login();
     let identity = state.identity().unwrap();
 
@@ -760,7 +759,7 @@ async fn token_key_absent_or_missing_is_refused_at_push() {
     let (state, followup, _revoked, _survivor) = revoked_key_session().await;
     let pool = test_fixtures::Pool::load_default();
     // A token's subject is the canonical labelled id.
-    let pid = golden_principal_id(&pool).await;
+    let pid = golden_pg(&pool).await;
     let identity = state.identity().unwrap();
     let stranger = coz::Alg::Ed25519
         .compute_thumbprint(&coz::Alg::Ed25519.generate_keypair().pub_bytes)
@@ -860,7 +859,7 @@ async fn naked_revoke(state: &Arc<AppState>, pool: &test_fixtures::Pool, name: &
 async fn token_key_naked_revoked_session_refused() {
     let state = state_with_login();
     let pool = test_fixtures::Pool::load_default();
-    let pid = golden_principal_id(&pool).await;
+    let pid = golden_pg(&pool).await;
     let pid = &pid;
 
     let genesis = build_genesis_push_body(&pool, pid, 1_700_000_000).await;

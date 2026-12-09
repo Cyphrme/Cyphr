@@ -18,19 +18,19 @@ use tokio::net::TcpListener;
 
 mod common;
 
-use common::{build_genesis_push_body, golden_principal_id, post_json, write_signing_key};
+use common::{build_genesis_push_body, golden_pg, post_json, write_signing_key};
 
 const NOW: i64 = 1_700_000_000;
 
 /// A correctly signed registration envelope, so the only reason the route
 /// can refuse it is that the route is gone.
-fn signed_register_create(pool: &Pool, principal_id: &str, witness_url: &str) -> String {
+fn signed_register_create(pool: &Pool, pg: &str, witness_url: &str) -> String {
     let signer = Kp::of(pool, "golden");
     let pay = serde_json::json!({
         "alg": signer.alg,
         "id": witness_url,
         "now": NOW,
-        "principal_id": principal_id,
+        "principal_id": pg,
         "tmb": signer.tmb.to_b64(),
         "typ": "cyphr.me/cyphr/witness/register/create",
     });
@@ -72,7 +72,7 @@ async fn register_route_is_gone_and_push_never_dials_out() {
     let app = build_app_router(Arc::new(state)).expect("router");
 
     let pool = test_fixtures::Pool::load_default();
-    let pid = golden_principal_id(&pool).await;
+    let pid = golden_pg(&pool).await;
 
     let (reg_status, _) = post_json(
         app.clone(),

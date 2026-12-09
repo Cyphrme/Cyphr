@@ -417,7 +417,7 @@ pub async fn login(
     }
     let canonical_id = state
         .engine
-        .canonical_principal_id(parsed.pg())
+        .canonical_pg(parsed.pg())
         .await
         .map_err(map_load_error)?;
 

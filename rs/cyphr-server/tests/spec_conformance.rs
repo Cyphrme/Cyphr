@@ -18,8 +18,8 @@ use test_fixtures::kit::{Kp, block_on};
 mod common;
 
 use common::{
-    envelope_payload, genesis_pushed_principal, get_json, golden_principal_id, keyless_server,
-    post_json, sign_key_create_commit,
+    envelope_payload, genesis_pushed_principal, get_json, golden_pg, keyless_server, post_json,
+    sign_key_create_commit,
 };
 
 const NOW: i64 = 1_700_100_000;
@@ -29,12 +29,12 @@ const NOW: i64 = 1_700_100_000;
 /// `golden`.
 async fn second_commit_push_adding(
     pool: &test_fixtures::Pool,
-    principal_id: &cyphr::PrincipalGenesis,
+    pg: &cyphr::PrincipalGenesis,
     new_key: &str,
 ) -> String {
     let principal = genesis_pushed_principal(pool, "golden", "key_a", NOW).await;
     let blobs = sign_key_create_commit(principal, pool, "golden", new_key, NOW + 1).await;
-    common::push_body(principal_id, &blobs)
+    common::push_body(pg, &blobs)
 }
 
 async fn commit_count(app: &axum::Router, id: &cyphr::PrincipalGenesis) -> u64 {
@@ -63,7 +63,7 @@ async fn commit_count(app: &axum::Router, id: &cyphr::PrincipalGenesis) -> u64 {
 #[tokio::test]
 async fn s2_3_2_push_on_a_stale_pre_is_refused_and_the_chain_stays_put() {
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     let genesis = common::build_genesis_push_body(&pool, &id, NOW).await;
     let first = second_commit_push_adding(&pool, &id, "key_b").await;
     let competing = second_commit_push_adding(&pool, &id, "carol").await;
@@ -135,7 +135,7 @@ async fn s6_no_http_response_carries_private_key_material() {
     }
 
     let app = build_router(state);
-    let id = common::golden_principal_id(&pool).await;
+    let id = common::golden_pg(&pool).await;
     let (status, push) = post_json(
         app.clone(),
         "/push",

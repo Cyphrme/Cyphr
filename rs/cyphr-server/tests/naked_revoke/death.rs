@@ -169,7 +169,7 @@ async fn a_half_stated_challenge_is_refused_after_the_revoke_gate() {
 async fn revoked_key_refused_at_push() {
     let (state, _dir) = fresh_keyed_state();
     let pool = test_fixtures::Pool::load_default();
-    let pid = common::golden_principal_id(&pool).await;
+    let pid = common::golden_pg(&pool).await;
     let pid = &pid;
     bootstrap_via_push(&state, &pool, pid, "golden", "key_a", RVK).await;
 
@@ -225,7 +225,7 @@ async fn revoked_key_refused_at_push() {
 async fn sibling_key_still_pushes_after_revoke() {
     let (state, _dir) = fresh_keyed_state();
     let pool = test_fixtures::Pool::load_default();
-    let pid = common::golden_principal_id(&pool).await;
+    let pid = common::golden_pg(&pool).await;
     let pid = &pid;
     bootstrap_via_push(&state, &pool, pid, "golden", "key_a", RVK).await;
 

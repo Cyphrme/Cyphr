@@ -84,7 +84,7 @@ async fn fresh_client_replays_a_chain_holding_a_ds_create() {
     let mut p = Principal::implicit(g.key())
         .await
         .expect("implicit genesis");
-    let id = p.pr_id().expect("PG");
+    let id = p.implicit_pg().expect("PG");
     let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");
@@ -180,7 +180,7 @@ async fn principal_on_server(
     let mut p = Principal::implicit(g.key())
         .await
         .expect("implicit genesis");
-    let id = p.pr_id().expect("PG");
+    let id = p.implicit_pg().expect("PG");
     let genesis = test_fixtures::bundle::genesis_bundle(&mut p, &g, &[], T)
         .await
         .expect("genesis");

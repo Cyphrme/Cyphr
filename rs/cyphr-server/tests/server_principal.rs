@@ -86,8 +86,8 @@ async fn single_key_explicit_genesis_establishes_pg() {
         .await
         .expect("genesis");
     let pg_tagged = client
-        .pr_id()
-        .expect("pr_id for a fresh single-key genesis");
+        .implicit_pg()
+        .expect("implicit_pg for a fresh single-key genesis");
 
     let now = 1_700_000_000i64;
     let pc_pay = serde_json::json!({
@@ -173,7 +173,7 @@ async fn single_key_explicit_genesis_establishes_pg() {
         .await
         .expect("get_tip ok")
         .expect("server principal tip present after genesis");
-    assert_eq!(tip.principal_id, pg_tagged, "tip is the server's PG");
+    assert_eq!(tip.pg, pg_tagged, "tip is the server's PG");
     assert_eq!(tip.commit_count, 1, "exactly one genesis commit");
 }
 
@@ -201,7 +201,7 @@ async fn first_keyed_boot_creates_and_serves_the_principal() {
         .await
         .expect("get_tip ok")
         .expect("the server principal's chain is served under its PG");
-    assert_eq!(&tip.principal_id, sp.pg(), "chain served under the PG");
+    assert_eq!(&tip.pg, sp.pg(), "chain served under the PG");
     assert_eq!(tip.commit_count, 1, "exactly one genesis commit exists");
 }
 

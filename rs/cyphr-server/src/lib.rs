@@ -448,7 +448,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Result<axum::Router, Box<dyn st
         Box::pin(async move {
             // Actions are kept under the canonical id, so every spelling of
             // the principal must read the one count.
-            let id = state.engine.canonical_principal_id(&id).await?;
+            let id = state.engine.canonical_pg(&id).await?;
             let commits = state
                 .engine
                 .get_tip(&id)

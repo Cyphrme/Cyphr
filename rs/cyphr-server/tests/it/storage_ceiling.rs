@@ -9,7 +9,7 @@ use cyphr_server::config::ServerConfig;
 use cyphr_server::{AppState, build_app_router};
 use cyphr_storage::engine::{EngineError, FreeSpace, FreeSpaceSource};
 
-use crate::common::{build_genesis_push_body, golden_principal_id, post_json};
+use crate::common::{build_genesis_push_body, golden_pg, post_json};
 
 const NOW: i64 = 1_700_000_000;
 
@@ -31,7 +31,7 @@ fn state_over(dir: &std::path::Path, ceiling: Option<u64>) -> Arc<AppState> {
 #[tokio::test]
 async fn a_write_over_the_ceiling_is_refused_and_the_count_matches_the_disk() {
     let pool = test_fixtures::Pool::load_default();
-    let pid = golden_principal_id(&pool).await;
+    let pid = golden_pg(&pool).await;
     let body = build_genesis_push_body(&pool, &pid, NOW).await;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -94,7 +94,7 @@ fn state_on_disk(dir: &std::path::Path, ceiling: Option<u64>, free: u64) -> Arc<
 #[tokio::test]
 async fn a_default_server_refuses_a_push_into_less_than_ten_percent_free() {
     let pool = test_fixtures::Pool::load_default();
-    let pid = golden_principal_id(&pool).await;
+    let pid = golden_pg(&pool).await;
     let body = build_genesis_push_body(&pool, &pid, NOW).await;
     let dir = tempfile::tempdir().expect("tempdir");
 
@@ -117,7 +117,7 @@ async fn a_default_server_refuses_a_push_into_less_than_ten_percent_free() {
 #[tokio::test]
 async fn an_explicit_max_stored_bytes_overrides_the_free_space_floor() {
     let pool = test_fixtures::Pool::load_default();
-    let pid = golden_principal_id(&pool).await;
+    let pid = golden_pg(&pool).await;
     let body = build_genesis_push_body(&pool, &pid, NOW).await;
     let dir = tempfile::tempdir().expect("tempdir");
 

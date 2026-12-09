@@ -123,7 +123,7 @@ async fn unforked_principal_lists_only_its_chain_and_unknown_is_404() {
     let g = Kp::of(&pool, "golden");
     // The genesis commit (`golden` with `key_a`), then one more commit.
     let (mut p, id) = genesis(&[&g, &Kp::of(&pool, "key_a")], NOW).await;
-    assert_eq!(id, common::golden_principal_id(&pool).await);
+    assert_eq!(id, common::golden_pg(&pool).await);
     create_key(&mut p, &g, &Kp::of(&pool, "key_b"), NOW + 1).await;
 
     let (state, _dir) = keyless_server();
@@ -153,7 +153,7 @@ async fn unforked_principal_lists_only_its_chain_and_unknown_is_404() {
     assert_eq!(list[0]["sequence"], 1, "the head is the second commit");
     assert!(list[0]["pre"].is_string(), "pre past sequence 0 is a PR");
 
-    let unknown = common::implicit_principal_id(&pool, "key_a");
+    let unknown = common::implicit_pg(&pool, "key_a");
     let (status, body) = branches(app, &unknown).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body:?}");
 }

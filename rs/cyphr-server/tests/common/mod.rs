@@ -219,21 +219,21 @@ pub fn wire_cozies(bundle: &serde_json::Value) -> Vec<serde_json::Value> {
 }
 
 /// [`push_body`] of [`bundle_of`]`(blobs)`.
-pub fn push_blobs(principal_id: &PrincipalGenesis, blobs: &[Vec<u8>]) -> String {
-    push_body(principal_id, &bundle_of(blobs))
+pub fn push_blobs(pg: &PrincipalGenesis, blobs: &[Vec<u8>]) -> String {
+    push_body(pg, &bundle_of(blobs))
 }
 
 /// A push body: `principal_id` and `bundle` in the wire form.
-pub fn push_body(principal_id: &PrincipalGenesis, bundle: &WireBundle) -> String {
+pub fn push_body(pg: &PrincipalGenesis, bundle: &WireBundle) -> String {
     let mut body = serde_json::to_value(bundle).expect("bundle serializes");
-    body["principal_id"] = principal_id.to_string().into();
+    body["principal_id"] = pg.to_string().into();
     body.to_string()
 }
 
 /// The id the fixture's genesis derives, i.e. the only `principal_id`
 /// `bootstrap_principal` may use for it: the PG its genesis commit names
 /// (SPEC 5.1), or for a fixture with none its genesis key's PR (SPEC 3.1).
-pub fn fixture_principal_id(fixture: &serde_json::Value) -> PrincipalGenesis {
+pub fn fixture_pg(fixture: &serde_json::Value) -> PrincipalGenesis {
     let named = fixture["commits"]
         .as_array()
         .and_then(|commits| commits.first())
@@ -241,7 +241,7 @@ pub fn fixture_principal_id(fixture: &serde_json::Value) -> PrincipalGenesis {
         .and_then(|bundle| test_fixtures::bundle::genesis_id(&bundle));
     named.unwrap_or_else(|| {
         let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
-        cyphr_storage::engine::genesis_principal_id(&make_genesis(genesis_keys))
+        cyphr_storage::engine::genesis_pg(&make_genesis(genesis_keys))
             .expect("fixture genesis derives an id")
     })
 }
@@ -250,7 +250,7 @@ pub fn fixture_principal_id(fixture: &serde_json::Value) -> PrincipalGenesis {
 /// the fixture's explicit genesis.
 pub async fn bootstrap_principal(
     state: &AppState,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     fixture: &serde_json::Value,
 ) {
     let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
@@ -262,7 +262,7 @@ pub async fn bootstrap_principal(
 
         state
             .engine
-            .push_wire(principal_id, Some(genesis), &bundle)
+            .push_wire(pg, Some(genesis), &bundle)
             .await
             .expect("bootstrap submit_commit failed");
     }
@@ -332,13 +332,13 @@ pub async fn sign_key_create_commit(
 /// The id a principal with an implicit genesis on pool key `name` derives
 /// (SPEC 3.1): that key's thumbprint under its algorithm's hash. A
 /// principal that commits is keyed by its PG instead ([`genesis_push_id`]).
-pub fn implicit_principal_id(pool: &test_fixtures::Pool, name: &str) -> PrincipalGenesis {
+pub fn implicit_pg(pool: &test_fixtures::Pool, name: &str) -> PrincipalGenesis {
     let key = pool
         .get(name)
         .expect("key in pool")
         .key()
         .expect("pool key");
-    cyphr_storage::engine::genesis_principal_id(&cyphr_storage::Genesis::Implicit(key))
+    cyphr_storage::engine::genesis_pg(&cyphr_storage::Genesis::Implicit(key))
         .expect("pool key derives an id")
 }
 
@@ -385,7 +385,7 @@ pub async fn genesis_push_id(
 
 /// The id of the standard test principal, the one `build_genesis_push_body`
 /// builds: `golden` with `key_a`.
-pub async fn golden_principal_id(pool: &test_fixtures::Pool) -> PrincipalGenesis {
+pub async fn golden_pg(pool: &test_fixtures::Pool) -> PrincipalGenesis {
     genesis_push_id(pool, "golden", "key_a").await
 }
 
@@ -410,20 +410,20 @@ pub async fn build_genesis_push_body_with(
     pool: &test_fixtures::Pool,
     genesis_name: &str,
     new_key_name: &str,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     now: i64,
 ) -> String {
     let (_, bundle) = genesis_push(pool, genesis_name, new_key_name, now).await;
-    push_body(principal_id, &bundle)
+    push_body(pg, &bundle)
 }
 
 /// The standard genesis push: `golden` with `key_a`.
 pub async fn build_genesis_push_body(
     pool: &test_fixtures::Pool,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     now: i64,
 ) -> String {
-    build_genesis_push_body_with(pool, "golden", "key_a", principal_id, now).await
+    build_genesis_push_body_with(pool, "golden", "key_a", pg, now).await
 }
 
 /// Build a second commit push HTTP body for the standard principal
@@ -431,13 +431,13 @@ pub async fn build_genesis_push_body(
 /// `key_b`, signed by `golden`.
 pub async fn build_second_commit_push_body(
     pool: &test_fixtures::Pool,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     genesis_now: i64,
     now: i64,
 ) -> String {
     let principal = genesis_pushed_principal(pool, "golden", "key_a", genesis_now).await;
     let bundle = sign_key_create_commit(principal, pool, "golden", "key_b", now).await;
-    push_body(principal_id, &bundle)
+    push_body(pg, &bundle)
 }
 
 // ========================================================================

@@ -63,7 +63,7 @@ async fn server(limits: &str) -> (crate::common::multi::Instance, cyphr::Princip
     assert!(loaded.is_ok(), "the config loads: {:?}", loaded.err());
     let server = crate::common::multi::Instance::from_config(loaded.expect("loaded"), tmp).await;
     let pool = test_fixtures::Pool::load_default();
-    let id = crate::common::golden_principal_id(&pool).await;
+    let id = crate::common::golden_pg(&pool).await;
     let (status, reply) = server
         .post(
             "/push",

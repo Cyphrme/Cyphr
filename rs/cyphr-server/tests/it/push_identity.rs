@@ -17,8 +17,7 @@ use cyphr_storage::{Genesis, load_principal_from_commits};
 use test_fixtures::kit::{Kp, b64};
 
 use crate::common::{
-    attestor_server, build_genesis_push_body, get_json, golden_principal_id, keyless_server,
-    post_json,
+    attestor_server, build_genesis_push_body, get_json, golden_pg, keyless_server, post_json,
 };
 
 const NOW: i64 = 1_700_100_000;
@@ -27,7 +26,7 @@ const NOW: i64 = 1_700_100_000;
 /// (a genesis commit on the pool's `golden` key that also creates `key_a`):
 /// its PG.
 async fn derived_id(pool: &test_fixtures::Pool) -> PrincipalGenesis {
-    golden_principal_id(pool).await
+    golden_pg(pool).await
 }
 
 async fn tip_status(app: axum::Router, id: &PrincipalGenesis) -> StatusCode {

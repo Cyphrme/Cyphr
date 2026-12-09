@@ -136,7 +136,7 @@ async fn two_principals_one_key_each_addressed_by_its_own_pg() {
     assert_ne!(pg_a, pg_b, "different nonces must give different PGs");
     let (id_a, id_b) = (pg_a.clone(), pg_b.clone());
     // The PG of `golden`'s genesis without a nonce: its bare thumbprint.
-    let genesis_id = common::implicit_principal_id(&pool, "golden");
+    let genesis_id = common::implicit_pg(&pool, "golden");
     for pg in [&pg_a, &pg_b] {
         assert_ne!(pg, &format!("SHA-256:{genesis_id}"), "a PG is the bare key");
     }

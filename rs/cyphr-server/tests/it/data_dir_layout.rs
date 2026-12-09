@@ -206,8 +206,8 @@ async fn eml_commit_tree_lives_under_record_blobs_not_index() {
 
     let state = boot(config, false).await;
     let fixture = crate::common::load_golden("mutations", "key_add_changes_state");
-    let principal_id = crate::common::fixture_principal_id(&fixture);
-    crate::common::bootstrap_principal(&state, &principal_id, &fixture).await;
+    let pg = crate::common::fixture_pg(&fixture);
+    crate::common::bootstrap_principal(&state, &pg, &fixture).await;
 
     // Drop every handle onto the physical databases (the engine, the blob
     // store, the indexer, all reachable only through `state`) before
@@ -226,10 +226,10 @@ async fn eml_commit_tree_lives_under_record_blobs_not_index() {
     for name in eml_keyspaces {
         assert!(
             record_blobs_db.keyspace_exists(name),
-            "principal {principal_id}'s EML keyspace {name} must live inside record/blobs -- \
-             ADR-0002 Decision 6: the commit tree is record data (its root is signed into every \
-             commit's Arrow, SPEC 3.7.6 and 4.2), not a derived projection, so it belongs in the \
-             record/ tree the same as any other told store. Found no such keyspace there."
+            "principal {pg}'s EML keyspace {name} must live inside record/blobs -- ADR-0002 \
+             Decision 6: the commit tree is record data (its root is signed into every commit's \
+             Arrow, SPEC 3.7.6 and 4.2), not a derived projection, so it belongs in the record/ \
+             tree the same as any other told store. Found no such keyspace there."
         );
     }
 
@@ -238,7 +238,7 @@ async fn eml_commit_tree_lives_under_record_blobs_not_index() {
         .expect("open eml_leaves");
     assert!(
         !leaves.is_empty().expect("scan eml_leaves"),
-        "principal {principal_id}'s commit leaves must be held in record/blobs's eml_leaves"
+        "principal {pg}'s commit leaves must be held in record/blobs's eml_leaves"
     );
 
     let index_db = fjall::Database::builder(data_dir.join("index"))
@@ -247,10 +247,10 @@ async fn eml_commit_tree_lives_under_record_blobs_not_index() {
     for name in eml_keyspaces {
         assert!(
             !index_db.keyspace_exists(name),
-            "principal {principal_id}'s EML keyspace {name} must NOT live inside index/ -- \
-             finding it there means record data (attested by every commit's Arrow) has been filed \
-             under the one directory the layout tells an operator is safe to `rm -rf`: data loss \
-             waiting for someone to act on the layout's own promise."
+            "principal {pg}'s EML keyspace {name} must NOT live inside index/ -- finding it there \
+             means record data (attested by every commit's Arrow) has been filed under the one \
+             directory the layout tells an operator is safe to `rm -rf`: data loss waiting for \
+             someone to act on the layout's own promise."
         );
     }
 }
@@ -300,9 +300,9 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
     let app = build_app_router(state.clone()).expect("failed to build app router");
 
     let pool = test_fixtures::Pool::load_default();
-    let principal_id = crate::common::golden_principal_id(&pool).await;
+    let pg = crate::common::golden_pg(&pool).await;
     let push_now = 1_700_000_000;
-    let push_body = crate::common::build_genesis_push_body(&pool, &principal_id, push_now).await;
+    let push_body = crate::common::build_genesis_push_body(&pool, &pg, push_now).await;
     let (push_status, push_json) = crate::common::post_json(app.clone(), "/push", push_body).await;
     assert_eq!(
         push_status,
@@ -313,7 +313,7 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
     // -- before: snapshot /tip, /e/{commit_id}, and a login attempt --
 
     let (tip_status_before, tip_before) =
-        crate::common::get_json(app.clone(), &format!("/tip?pg={principal_id}")).await;
+        crate::common::get_json(app.clone(), &format!("/tip?pg={pg}")).await;
     assert_eq!(tip_status_before, StatusCode::OK, "{tip_before:?}");
     let tip_payload_before = crate::common::envelope_payload(&tip_before).clone();
     let commit_id = tip_payload_before["commit_id"]
@@ -334,14 +334,7 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
     );
 
     let login_now = now_secs();
-    let login_request_body = login_body(
-        &pool,
-        "golden",
-        AUDIENCE,
-        Some(&principal_id),
-        None,
-        login_now,
-    );
+    let login_request_body = login_body(&pool, "golden", AUDIENCE, Some(&pg), None, login_now);
     let (login_status_before, login_before) =
         crate::common::post_json(app.clone(), "/auth/login", login_request_body.clone()).await;
     assert_eq!(login_status_before, StatusCode::OK, "{login_before:?}");
@@ -357,7 +350,7 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
         .verify_token(&token_before, AUDIENCE, now_secs())
         .expect("token issued before deletion must verify");
     // The token's subject is the principal's labelled canonical id.
-    assert_eq!(*claims_before.pg(), principal_id);
+    assert_eq!(*claims_before.pg(), pg);
 
     // Drop every handle onto the physical databases before touching
     // index/ on disk.
@@ -384,7 +377,7 @@ async fn index_deletion_and_rebuild_restores_identical_answers() {
     // -- after: re-issue the same three requests and compare --
 
     let (tip_status_after, tip_after) =
-        crate::common::get_json(app.clone(), &format!("/tip?pg={principal_id}")).await;
+        crate::common::get_json(app.clone(), &format!("/tip?pg={pg}")).await;
     assert_eq!(tip_status_after, StatusCode::OK, "{tip_after:?}");
     let mut tip_payload_after = crate::common::envelope_payload(&tip_after).clone();
     let mut tip_payload_before_cmp = tip_payload_before.clone();

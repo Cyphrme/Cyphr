@@ -19,9 +19,7 @@ use test_fixtures::kit::Kp;
 
 mod common;
 
-use common::{
-    envelope_payload, get_json, golden_principal_id, keyed_appstate, post_json, write_signing_key,
-};
+use common::{envelope_payload, get_json, golden_pg, keyed_appstate, post_json, write_signing_key};
 
 const NOW: i64 = 1_700_100_000;
 
@@ -137,7 +135,7 @@ async fn principal() -> Pr {
     let pool = test_fixtures::Pool::load_default();
     let (g, a) = (Kp::of(&pool, "golden"), Kp::of(&pool, "key_a"));
     let base = genesis_commit(&[&g, &a], NOW).await;
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     Pr { id, g, a, base }
 }
 
@@ -252,7 +250,7 @@ async fn fork_evidence_is_served_and_verified_offline() {
             .await
             .expect_err("must be refused")
     };
-    let other = common::implicit_principal_id(&pool, "key_a");
+    let other = common::implicit_pg(&pool, "key_a");
     assert!(matches!(
         refused(item, &other, &held).await,
         EvidenceFailure::OtherPrincipal
@@ -386,7 +384,7 @@ async fn fork_evidence_is_served_and_verified_offline() {
 
     let (status, _) = get_json(app.clone(), "/evidence?pg=probe").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "a malformed id");
-    let unknown = common::implicit_principal_id(&pool, "bob");
+    let unknown = common::implicit_pg(&pool, "bob");
     let (status, _) = get_json(app, &format!("/evidence?pg={unknown}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "an unknown principal");
 }

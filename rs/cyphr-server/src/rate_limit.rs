@@ -340,12 +340,12 @@ where
             Ok(bytes) => bytes,
             Err(_) => return too_large(fences.max_body_bytes),
         };
-        let principal_id = peek_principal_id(&bytes);
+        let pg = peek_pg(&bytes);
         let req = Request::from_parts(parts, Body::from(bytes));
 
         // Absent/unparseable `principal_id`: nothing to key or count. The
         // handler's own parse rejects it and no state is created.
-        let Some(id) = principal_id else {
+        let Some(id) = pg else {
             return call_inner(inner, req).await;
         };
 
@@ -442,13 +442,14 @@ fn quota_unreadable() -> Response {
 /// cross-fence coupling.
 #[derive(Deserialize)]
 struct PrincipalIdPeek {
-    principal_id: PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pg: PrincipalGenesis,
 }
 
-fn peek_principal_id(bytes: &[u8]) -> Option<PrincipalGenesis> {
+fn peek_pg(bytes: &[u8]) -> Option<PrincipalGenesis> {
     serde_json::from_slice::<PrincipalIdPeek>(bytes)
         .ok()
-        .map(|peek| peek.principal_id)
+        .map(|peek| peek.pg)
 }
 
 // ========================================================================

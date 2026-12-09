@@ -30,9 +30,7 @@ mod gossip;
 mod server_common;
 
 use gossip::Signed;
-use server_common::{
-    build_genesis_push_body, build_second_commit_push_body, golden_principal_id, post_json,
-};
+use server_common::{build_genesis_push_body, build_second_commit_push_body, golden_pg, post_json};
 
 const T0: i64 = 1_700_000_000;
 
@@ -169,7 +167,7 @@ async fn tip(state: &AppState, id: &PrincipalGenesis) -> Option<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unpin_lets_a_peer_that_changed_principal_be_pinned_anew() {
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     let genesis_only = build_genesis_push_body(&pool, &id, T0).await;
     let both = build_second_commit_push_body(&pool, &id, T0, T0 + 10).await;
     let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().expect("dir")).collect();

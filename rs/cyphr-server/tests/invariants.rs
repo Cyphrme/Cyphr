@@ -57,10 +57,10 @@ async fn two_instances_are_independent() {
 
     // 2. Data & Storage engine isolation: push principal to inst0
     let pool = test_fixtures::Pool::load_default();
-    let principal_id_derived = common::golden_principal_id(&pool).await;
-    let principal_id = &principal_id_derived;
+    let pg_derived = common::golden_pg(&pool).await;
+    let pg = &pg_derived;
     let now = current_unix_timestamp();
-    let push_body = build_genesis_push_body(&pool, principal_id, now).await;
+    let push_body = build_genesis_push_body(&pool, pg, now).await;
 
     let (push_status, push_resp) = inst0.post("/push", push_body.clone()).await;
     assert_eq!(
@@ -70,7 +70,7 @@ async fn two_instances_are_independent() {
     );
 
     // inst0 now has the principal
-    let (tip_status0, tip_resp0) = inst0.get(&format!("/tip?pg={principal_id}")).await;
+    let (tip_status0, tip_resp0) = inst0.get(&format!("/tip?pg={pg}")).await;
     assert_eq!(
         tip_status0,
         StatusCode::OK,
@@ -78,7 +78,7 @@ async fn two_instances_are_independent() {
     );
 
     // inst1 must NOT have the principal
-    let (tip_status1, tip_resp1) = inst1.get(&format!("/tip?pg={principal_id}")).await;
+    let (tip_status1, tip_resp1) = inst1.get(&format!("/tip?pg={pg}")).await;
     assert_eq!(
         tip_status1,
         StatusCode::NOT_FOUND,
@@ -213,10 +213,10 @@ async fn signed_statements_carry_freshness() {
     let identity = inst.identity.as_ref().unwrap();
 
     let pool = test_fixtures::Pool::load_default();
-    let principal_id_derived = common::golden_principal_id(&pool).await;
-    let principal_id = &principal_id_derived;
+    let pg_derived = common::golden_pg(&pool).await;
+    let pg = &pg_derived;
     let start_time = current_unix_timestamp();
-    let push_body = build_genesis_push_body(&pool, principal_id, start_time).await;
+    let push_body = build_genesis_push_body(&pool, pg, start_time).await;
 
     let (push_status, push_resp) = inst.post("/push", push_body).await;
     assert_eq!(push_status, StatusCode::CREATED);
@@ -255,7 +255,7 @@ async fn signed_statements_carry_freshness() {
     // cached (at boot, or at the first request) still passes the drift
     // bound above for a minute, and fails here.
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
-    let (tip_status, tip_resp) = inst.get(&format!("/tip?pg={principal_id}")).await;
+    let (tip_status, tip_resp) = inst.get(&format!("/tip?pg={pg}")).await;
     assert_eq!(tip_status, StatusCode::OK, "{tip_resp:?}");
     let later = tip_resp["statement"]["coz"]["pay"]["now"]
         .as_i64()

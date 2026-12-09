@@ -129,7 +129,7 @@ async fn revoke_without_now_is_dead_everywhere() {
     let data_dir = dir.path().join("data");
     let pool = test_fixtures::Pool::load_default();
     let state = keyed_state_at(&data_dir, &key_path);
-    let pid = common::golden_principal_id(&pool).await;
+    let pid = common::golden_pg(&pool).await;
     let pid = &pid;
     bootstrap_via_push(&state, &pool, pid, "golden", "key_a", RVK).await;
 
@@ -212,13 +212,7 @@ async fn oversize_revoke_is_recorded_nowhere() {
         serde_json::json!([])
     );
     assert_eq!(
-        login_status(
-            &state,
-            &pool,
-            "key_a",
-            &common::golden_principal_id(&pool).await
-        )
-        .await,
+        login_status(&state, &pool, "key_a", &common::golden_pg(&pool).await).await,
         StatusCode::OK,
         "a refused revoke kills nothing"
     );

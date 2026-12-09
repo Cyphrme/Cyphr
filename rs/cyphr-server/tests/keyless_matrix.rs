@@ -110,10 +110,10 @@ async fn post_json(app: axum::Router, uri: &str, body: String) -> (StatusCode, s
 async fn keyless_push_tip_patch_entity_round_trip_is_honestly_unsigned() {
     let pool = test_fixtures::Pool::load_default();
     // The id the genesis commit derives: its PG (SPEC 5.1).
-    let principal_id_derived = common::golden_principal_id(&pool).await;
-    let principal_id = &principal_id_derived;
+    let pg_derived = common::golden_pg(&pool).await;
+    let pg = &pg_derived;
     let now = 1_700_000_000;
-    let push_body = common::build_genesis_push_body(&pool, principal_id, now).await;
+    let push_body = common::build_genesis_push_body(&pool, pg, now).await;
     let pushed_blobs =
         common::wire_cozies(&serde_json::from_str(&push_body).expect("push body")).len();
 
@@ -135,8 +135,7 @@ async fn keyless_push_tip_patch_entity_round_trip_is_honestly_unsigned() {
     );
 
     // --- tip ---
-    let (tip_status, tip_envelope) =
-        get_json(app.clone(), &format!("/tip?pg={principal_id}")).await;
+    let (tip_status, tip_envelope) = get_json(app.clone(), &format!("/tip?pg={pg}")).await;
     assert_eq!(
         tip_status,
         StatusCode::OK,
@@ -144,7 +143,7 @@ async fn keyless_push_tip_patch_entity_round_trip_is_honestly_unsigned() {
     );
     let tip_payload = assert_unsigned_envelope(&tip_envelope);
     // `/tip` names the principal by its labelled canonical id.
-    assert_eq!(tip_payload["principal_id"], principal_id.to_string());
+    assert_eq!(tip_payload["principal_id"], pg.to_string());
     assert_eq!(tip_payload["commit_count"].as_u64().unwrap(), 1);
     let pr_digest = tip_payload["pr"]
         .as_str()
@@ -159,8 +158,7 @@ async fn keyless_push_tip_patch_entity_round_trip_is_honestly_unsigned() {
     );
 
     // --- patch ---
-    let (patch_status, patch_envelope) =
-        get_json(app.clone(), &format!("/patch?pg={principal_id}")).await;
+    let (patch_status, patch_envelope) = get_json(app.clone(), &format!("/patch?pg={pg}")).await;
     assert_eq!(
         patch_status,
         StatusCode::OK,

@@ -111,7 +111,7 @@ impl Scenario {
         let data = dir.path().join("data");
         let key = crate::common::write_signing_key(dir.path());
         let pool = test_fixtures::Pool::load_default();
-        let pr = crate::common::golden_principal_id(&pool).await;
+        let pr = crate::common::golden_pg(&pool).await;
         let first = crate::common::build_genesis_push_body(&pool, &pr, 1_700_000_000).await;
         push_all(&data, vec![first]).await;
         let tmb = pool

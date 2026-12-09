@@ -70,13 +70,13 @@ async fn attestor_state() -> (Arc<AppState>, TempDir) {
 /// Returns the principal id the genesis derives (its PG, SPEC 5.1), the
 /// only id the engine accepts for this commit.
 async fn push_test_genesis(state: &AppState, now: i64) -> cyphr::PrincipalGenesis {
-    push_test_genesis_full(state, now).await.principal_id
+    push_test_genesis_full(state, now).await.pg
 }
 
 /// A pushed genesis, with the live principal and the key that can sign
 /// its next commit.
 struct PushedGenesis {
-    principal_id: cyphr::PrincipalGenesis,
+    pg: cyphr::PrincipalGenesis,
     principal: cyphr::Principal,
     golden_kp: coz::KeyPair,
 }
@@ -113,19 +113,15 @@ async fn push_test_genesis_full(state: &AppState, now: i64) -> PushedGenesis {
         .await
         .expect("genesis commits");
     let bundle = test_fixtures::bundle::last_commit_bundle(&principal).expect("bundle");
-    let principal_id = test_fixtures::bundle::genesis_id(&bundle).expect("genesis PG");
+    let pg = test_fixtures::bundle::genesis_id(&bundle).expect("genesis PG");
 
     state
         .engine
-        .submit_commit(
-            &principal_id,
-            None,
-            &bundle.decode_commit().expect("a commit"),
-        )
+        .submit_commit(&pg, None, &bundle.decode_commit().expect("a commit"))
         .await
         .expect("genesis push succeeds");
     PushedGenesis {
-        principal_id,
+        pg,
         principal,
         golden_kp,
     }
@@ -135,7 +131,7 @@ async fn push_test_genesis_full(state: &AppState, now: i64) -> PushedGenesis {
 /// genesis key) onto a [`PushedGenesis`], moving the index tip.
 async fn push_second_commit(state: &AppState, g: PushedGenesis, now: i64) {
     let PushedGenesis {
-        principal_id,
+        pg,
         mut principal,
         golden_kp,
         ..
@@ -185,11 +181,7 @@ async fn push_second_commit(state: &AppState, g: PushedGenesis, now: i64) {
     let bundle = test_fixtures::bundle::last_commit_bundle(&principal).expect("bundle");
     state
         .engine
-        .submit_commit(
-            &principal_id,
-            None,
-            &bundle.decode_commit().expect("a commit"),
-        )
+        .submit_commit(&pg, None, &bundle.decode_commit().expect("a commit"))
         .await
         .expect("second push succeeds");
 }
@@ -208,17 +200,17 @@ async fn push_second_commit(state: &AppState, g: PushedGenesis, now: i64) {
 async fn a_stale_tip_attests_the_commit_it_names() {
     let (state, _dir) = attestor_state().await;
     let g = push_test_genesis_full(&state, 1_700_300_000).await;
-    let principal_id = g.principal_id.clone();
+    let pg = g.pg.clone();
     let t1 = state
         .engine
-        .get_tip(&principal_id)
+        .get_tip(&pg)
         .await
         .expect("get_tip")
         .expect("tip");
     push_second_commit(&state, g, 1_700_300_100).await;
     let t2 = state
         .engine
-        .get_tip(&principal_id)
+        .get_tip(&pg)
         .await
         .expect("get_tip")
         .expect("tip");
@@ -248,41 +240,33 @@ async fn a_stale_tip_attests_the_commit_it_names() {
 async fn patch_envelope_unsigned_when_a_commit_lands_after_the_entries() {
     let (state, _dir) = attestor_state().await;
     let g = push_test_genesis_full(&state, 1_700_400_000).await;
-    let principal_id = g.principal_id.clone();
+    let pg = g.pg.clone();
     let served = state
         .engine
-        .get_patch(&principal_id, None, None)
+        .get_patch(&pg, None, None)
         .await
         .expect("get_patch");
     let served_end = served.entries.last().map(|e| e.commit.commit_id.clone());
     push_second_commit(&state, g, 1_700_400_100).await;
     let later = state
         .engine
-        .get_tip(&principal_id)
+        .get_tip(&pg)
         .await
         .expect("get_tip")
         .expect("tip");
     assert_ne!(served_end.as_ref(), Some(&later.commit_id));
 
-    let coz = sign_patch_envelope(
-        &state,
-        &later,
-        &principal_id,
-        false,
-        served_end.as_ref(),
-        None,
-    )
-    .await;
+    let coz = sign_patch_envelope(&state, &later, &pg, false, served_end.as_ref(), None).await;
     assert!(coz.is_none(), "entries end before the attested tip");
 
     // Control: a range that does reach the tip is signed.
     let full = state
         .engine
-        .get_patch(&principal_id, None, None)
+        .get_patch(&pg, None, None)
         .await
         .expect("get_patch");
     let end = full.entries.last().map(|e| e.commit.commit_id.clone());
-    let coz = sign_patch_envelope(&state, &later, &principal_id, false, end.as_ref(), None).await;
+    let coz = sign_patch_envelope(&state, &later, &pg, false, end.as_ref(), None).await;
     assert!(coz.is_some(), "a range reaching the tip is attested");
 }
 
@@ -294,10 +278,10 @@ async fn patch_envelope_unsigned_when_a_commit_lands_after_the_entries() {
 async fn patch_envelope_empty_range_signs_only_at_the_anchor() {
     let (state, _dir) = attestor_state().await;
     let g = push_test_genesis_full(&state, 1_700_500_000).await;
-    let principal_id = g.principal_id.clone();
+    let pg = g.pg.clone();
     let t1 = state
         .engine
-        .get_tip(&principal_id)
+        .get_tip(&pg)
         .await
         .expect("get_tip")
         .expect("tip");
@@ -305,26 +289,18 @@ async fn patch_envelope_empty_range_signs_only_at_the_anchor() {
     push_second_commit(&state, g, 1_700_500_100).await;
     let t2 = state
         .engine
-        .get_tip(&principal_id)
+        .get_tip(&pg)
         .await
         .expect("get_tip")
         .expect("tip");
 
     // Nothing served after t1, but the tip is t2: the empty range does
     // not reach it.
-    let stale = sign_patch_envelope(&state, &t2, &principal_id, false, None, Some(after_t1)).await;
+    let stale = sign_patch_envelope(&state, &t2, &pg, false, None, Some(after_t1)).await;
     assert!(stale.is_none(), "anchor t1 is not the attested tip t2");
 
     // Caught up: the anchor is the attested tip.
-    let fresh = sign_patch_envelope(
-        &state,
-        &t2,
-        &principal_id,
-        false,
-        None,
-        Some(t2.commit_count),
-    )
-    .await;
+    let fresh = sign_patch_envelope(&state, &t2, &pg, false, None, Some(t2.commit_count)).await;
     assert!(fresh.is_some(), "anchor at the tip is attested");
 }
 
@@ -350,11 +326,11 @@ async fn patch_envelope_empty_range_signs_only_at_the_anchor() {
 #[tokio::test]
 async fn sign_tip_attestation_zero_commit_count_never_wraps_or_panics() {
     let (state, _dir) = attestor_state().await;
-    let principal_id = push_test_genesis(&state, 1_700_200_100).await;
+    let pg = push_test_genesis(&state, 1_700_200_100).await;
 
     let real_tip = state
         .engine
-        .get_tip(&principal_id)
+        .get_tip(&pg)
         .await
         .expect("get_tip")
         .expect("a real tip exists after the genesis push");

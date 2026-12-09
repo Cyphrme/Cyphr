@@ -13,8 +13,8 @@ use cyphr_server::build_router;
 use test_fixtures::kit::Kp;
 
 use crate::common::{
-    build_genesis_push_body, genesis_pushed_principal, golden_principal_id, keyed_appstate,
-    post_json, push_body, write_signing_key,
+    build_genesis_push_body, genesis_pushed_principal, golden_pg, keyed_appstate, post_json,
+    push_body, write_signing_key,
 };
 
 const T: i64 = 1_700_000_000;
@@ -58,7 +58,7 @@ async fn push_foreign(
     server: &ServerIdentity,
 ) -> PrincipalGenesis {
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     let app = build_router(state.clone());
     let (status, reply) = post_json(
         app.clone(),

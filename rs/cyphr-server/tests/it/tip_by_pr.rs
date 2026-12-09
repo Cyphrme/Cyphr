@@ -8,8 +8,8 @@ use axum::http::StatusCode;
 use cyphr_server::build_router;
 
 use crate::common::{
-    build_genesis_push_body, build_second_commit_push_body, envelope_payload, get_json,
-    golden_principal_id, keyless_server, post_json,
+    build_genesis_push_body, build_second_commit_push_body, envelope_payload, get_json, golden_pg,
+    keyless_server, post_json,
 };
 
 const GENESIS_NOW: i64 = 1_700_000_000;
@@ -34,7 +34,7 @@ async fn tip_locates_a_principal_by_a_root_it_held() {
     let (state, _dir) = keyless_server();
     let app = build_router(state);
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
 
     let push = |body: String| {
         let app = app.clone();

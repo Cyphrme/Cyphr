@@ -68,7 +68,8 @@ pub struct RevokedResponse {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ResyncRequest {
     /// Principal genesis identifier.
-    pub principal_id: PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
     /// The `resync/create` coz, `{pay, sig}`: `pay.id` is the asserted
     /// tip's Principal Root, signed by a key active at that tip.
     pub coz: Box<serde_json::value::RawValue>,
@@ -83,7 +84,8 @@ pub struct ResyncRequest {
 #[derive(Debug, Serialize)]
 pub struct ResyncResponse {
     /// The principal's storage key.
-    pub principal_id: PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
     /// The asserted tip's PR.
     pub id: TaggedDigest,
     /// `false` when a proof for this tip was already held.
@@ -137,7 +139,8 @@ pub struct PatchQuery {
 #[derive(Debug, Serialize)]
 pub struct PushRequest {
     /// Principal genesis identifier.
-    pub principal_id: PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
     /// The session's bearer token, for a request that cannot carry an
     /// `Authorization` header (the Noise transport has none). A header, if
     /// both are present, wins.
@@ -159,7 +162,8 @@ pub struct PushRequest {
 /// are not the bundle.
 #[derive(Deserialize)]
 struct PushHead {
-    principal_id: PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pg: PrincipalGenesis,
     #[serde(default)]
     token: Option<String>,
     #[serde(default)]
@@ -175,7 +179,7 @@ impl<'de> Deserialize<'de> for PushRequest {
         let head: PushHead = serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
         let bundle = serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
         Ok(Self {
-            principal_id: head.principal_id,
+            pg: head.pg,
             token: head.token,
             parent: head.parent,
             bundle,
@@ -190,7 +194,8 @@ impl<'de> Deserialize<'de> for PushRequest {
 /// Response for `GET /tip`.
 #[derive(Debug, Serialize)]
 pub struct TipResponse {
-    pub principal_id: PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
     pub pr: TaggedDigest,
     /// `null` for a Dead principal that holds no data.
     pub sr: Option<TaggedDigest>,
@@ -218,7 +223,8 @@ pub struct TipResponse {
 pub struct ErrorTipResponse {
     /// Always `"error"`.
     pub state: &'static str,
-    pub principal_id: PrincipalGenesis,
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
     pub fork_point: cyphr::fork::ForkPoint,
     pub heads: Vec<HeldHead>,
     pub now: i64,
@@ -345,8 +351,8 @@ pub struct KeyedIdentity {
 
 /// A read of `principal_id`: fetch it from the configured peers first when
 /// the node is set to (`[gossip] fetch_on_read`, on for a witness).
-async fn fetch_on_read(state: &Arc<AppState>, principal_id: &PrincipalGenesis) {
-    crate::gossip::fetch_on_read(state, principal_id).await;
+async fn fetch_on_read(state: &Arc<AppState>, pg: &PrincipalGenesis) {
+    crate::gossip::fetch_on_read(state, pg).await;
 }
 
 /// The principal a `/tip` request names: its `pg`, or the principal a `pr`
@@ -417,9 +423,7 @@ pub async fn tip(
         .await
         .map_err(|e| AppError::internal(format!("fork state unreadable from the index: {e}")))?
     {
-        return Ok(error_tip(&state, &t.principal_id, error)
-            .await?
-            .into_response());
+        return Ok(error_tip(&state, &t.pg, error).await?.into_response());
     }
 
     // The tip reported is the tip attested: the roots signed are those of
@@ -428,7 +432,7 @@ pub async fn tip(
     let root = proving_log(&state, &t).await?.root_at(t.commit_count);
 
     let payload = TipResponse {
-        principal_id: t.principal_id.clone(),
+        pg: t.pg.clone(),
         pr: t.pr.clone(),
         sr: t.sr.clone(),
         ar: t.ar.clone(),
@@ -452,15 +456,14 @@ pub async fn tip(
 /// does.
 async fn error_tip(
     state: &Arc<AppState>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     error: cyphr_storage::engine::ErrorState,
 ) -> Result<Json<Envelope<ErrorTipResponse>>, AppError> {
     let now = crate::auth::server_now();
-    let pg = principal_id.clone();
-    let coz = held_statement(state, principal_id, &error).await;
+    let coz = held_statement(state, pg, &error).await;
     let payload = ErrorTipResponse {
         state: "error",
-        principal_id: pg,
+        pg: pg.clone(),
         fork_point: error.fork_point,
         heads: error
             .heads
@@ -565,10 +568,10 @@ async fn proving_log(
 ) -> Result<cyphr_storage::engine::AtTip<LogStorage>, AppError> {
     state
         .engine
-        .at_tip(&t.principal_id)
+        .at_tip(&t.pg)
         .await
         .map_err(AppError::engine)?
-        .ok_or_else(|| AppError::not_found(format!("principal {} not found", t.principal_id)))
+        .ok_or_else(|| AppError::not_found(format!("principal {} not found", t.pg)))
 }
 
 /// A bound on a count in a proof request, parsed from `raw`.
@@ -772,7 +775,7 @@ pub async fn revoked(
 /// line, that line becomes the chain.
 ///
 /// [`StorageEngine::submit_resync`]: cyphr_storage::engine::StorageEngine::submit_resync
-#[tracing::instrument(skip(state, request), fields(principal_id = %request.principal_id))]
+#[tracing::instrument(skip(state, request), fields(principal_id = %request.pg))]
 pub async fn resync(
     State(state): State<Arc<AppState>>,
     AppJson(request): AppJson<ResyncRequest>,
@@ -787,13 +790,13 @@ pub async fn resync(
         .collect::<Result<Vec<_>, _>>()?;
     let receipt = state
         .engine
-        .submit_resync(&request.principal_id, &proof, &line)
+        .submit_resync(&request.pg, &proof, &line)
         .await
         .map_err(AppError::engine)?;
     Ok((
         StatusCode::OK,
         Json(Envelope::unsigned(ResyncResponse {
-            principal_id: receipt.principal_id,
+            pg: receipt.pg,
             id: receipt.id.clone(),
             stored: receipt.stored,
             promoted: receipt.promoted,
@@ -919,7 +922,7 @@ pub async fn patch(
         .collect();
 
     let payload = PatchBody {
-        principal_id: Some(response.principal_id.clone()),
+        pg: Some(response.pg.clone()),
         entries,
         actions,
         fork,
@@ -979,7 +982,7 @@ pub async fn patch(
 #[tracing::instrument(
     skip(state, headers, peer, request),
     fields(
-        principal_id = %request.principal_id,
+        principal_id = %request.pg,
         blob_count = request.bundle.cozies().count()
     )
 )]
@@ -1000,7 +1003,7 @@ pub async fn push(
         // headers).
         crate::auth::middleware::bearer_token(&headers).or(request.token.as_deref()),
         &state.engine,
-        &request.principal_id,
+        &request.pg,
         crate::auth::server_now(),
         peer.as_ref().map(|p| p.0.handshake_hash.as_slice()),
     )
@@ -1034,7 +1037,7 @@ pub async fn push(
         (cyphr::replay::Bundle::Actions(actions), None) => {
             state
                 .engine
-                .submit_actions(&request.principal_id, None, actions)
+                .submit_actions(&request.pg, None, actions)
                 .await
         },
         // A genesis has no parent; the pair path would admit a principal
@@ -1047,7 +1050,7 @@ pub async fn push(
         (cyphr::replay::Bundle::Commit(commit), Some(parent)) => {
             state
                 .engine
-                .submit_pair(&request.principal_id, None, parent, commit)
+                .submit_pair(&request.pg, None, parent, commit)
                 .await
         },
         // An invite admission accepted travels with the write that creates
@@ -1056,15 +1059,10 @@ pub async fn push(
             Some(axum::Extension(crate::admission::InviteToken(hash))) => {
                 state
                     .engine
-                    .submit_invited_commit(&request.principal_id, None, commit, &hash)
+                    .submit_invited_commit(&request.pg, None, commit, &hash)
                     .await
             },
-            None => {
-                state
-                    .engine
-                    .submit_commit(&request.principal_id, None, commit)
-                    .await
-            },
+            None => state.engine.submit_commit(&request.pg, None, commit).await,
         },
     }
     .map_err(AppError::engine)?;
@@ -1077,7 +1075,7 @@ pub async fn push(
         push_response(&result, tip, crate::auth::server_now(), signer.as_deref()).await;
     if let Some(reason) = receipt_unavailable {
         tracing::error!(
-            principal = %result.principal_id(),
+            principal = %result.pg(),
             %reason,
             "commit is durable but its receipt could not be signed; answering unsigned"
         );
@@ -1122,7 +1120,7 @@ async fn push_response(
     match receipt::commit_receipt(
         signer,
         now,
-        result.principal_id(),
+        result.pg(),
         tip.sequence,
         &tip.commit_id,
         &roots,
@@ -1358,7 +1356,7 @@ mod push_response_tests {
             cr: Some(digest(4)),
         };
         let result = Ingested::Commit {
-            principal_id: pg(9),
+            pg: pg(9),
             blob_hashes: Vec::new(),
             manifest_hash: cyphr_storage::blob::Blake3Hash::from_bytes([0; 32]),
             tip: tip.clone(),

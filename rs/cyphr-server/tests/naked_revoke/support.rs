@@ -65,7 +65,7 @@ pub(crate) fn fresh_keyed_state() -> (Arc<AppState>, TempDir) {
 /// and `key_a` are genuinely active keys of this exact principal AND indexed
 /// globally. Returns the principal's genesis-derived id (SPEC 3.1).
 pub(crate) async fn bootstrap_golden_key_a(state: &Arc<AppState>, pool: &Pool) -> PrincipalGenesis {
-    let pid = common::golden_principal_id(pool).await;
+    let pid = common::golden_pg(pool).await;
     let body = common::build_genesis_push_body(pool, &pid, RVK).await;
     let (status, json) = common::post_json(build_router(state.clone()), "/push", body).await;
     assert_eq!(

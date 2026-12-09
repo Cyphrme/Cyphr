@@ -27,7 +27,7 @@ use tower::ServiceExt;
 
 mod common;
 
-use common::{build_genesis_push_body, golden_principal_id, keyless_server};
+use common::{build_genesis_push_body, golden_pg, keyless_server};
 
 const REQUESTS: &str = "cyphr_requests_total";
 const PUSHES: &str = "cyphr_pushes_accepted_total";
@@ -119,7 +119,7 @@ async fn metrics_counters_move_exactly_with_traffic() {
     let (state, _dir) = keyless_server();
     let app = build_app_router(state).expect("router");
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
 
     let (before, _) = scrape(&app).await;
 
@@ -189,7 +189,7 @@ async fn metrics_carry_no_identifier_and_bounded_labels() {
     let (state, _dir) = keyless_server();
     let app = build_app_router(state).expect("router");
     let pool = test_fixtures::Pool::load_default();
-    let id = golden_principal_id(&pool).await;
+    let id = golden_pg(&pool).await;
     let golden = Kp::of(&pool, "golden");
     let marker = "LEAKMARKER-8f3a1c";
 

@@ -110,9 +110,9 @@ async fn poison_index_directly(
 ) {
     let attacker = Kp::of(pool, attacker_key_name);
     let poison = IndexableCommit {
-        pg: Vec::new(),
+        pg_variants: Vec::new(),
         manifest: None,
-        principal_id: PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![0x99; 32])
+        pg: PrincipalGenesis::from_digest(cyphr::HashAlg::Sha256, vec![0x99; 32])
             .expect("32-byte digest"),
         commit_ids: NonEmpty::one(
             "SHA-256:UE9JU09OX0NPTU1JVF9fX19fX19fX19fX19fX19fX18"

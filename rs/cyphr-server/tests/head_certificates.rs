@@ -26,7 +26,7 @@ async fn tip_root_and_proof_answers_have_the_shapes_and_verify() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state);
     let pool = test_fixtures::Pool::load_default();
-    let id = common::golden_principal_id(&pool).await;
+    let id = common::golden_pg(&pool).await;
     let (status, body) = post_json(
         app.clone(),
         "/push",

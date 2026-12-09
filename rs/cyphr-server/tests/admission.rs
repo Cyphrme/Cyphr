@@ -122,8 +122,8 @@ struct HttpResponse {
 /// new-principal residency facts; `now` does not distinguish principals.
 async fn genesis_body(genesis_name: &str, now: i64) -> String {
     let pool = test_fixtures::Pool::load_default();
-    let principal_id = common::genesis_push_id(&pool, genesis_name, "key_a").await;
-    common::build_genesis_push_body_with(&pool, genesis_name, "key_a", &principal_id, now).await
+    let pg = common::genesis_push_id(&pool, genesis_name, "key_a").await;
+    common::build_genesis_push_body_with(&pool, genesis_name, "key_a", &pg, now).await
 }
 
 /// Assert an admission denial: HTTP 403 (never 401) whose JSON body names the
@@ -345,7 +345,7 @@ async fn non_push_requests_are_never_gated() {
 /// no parseable `principal_id` fails open -- admission cannot fire (nothing to
 /// gate), and the handler's own parse rejects it. Never a 403.
 #[tokio::test]
-async fn push_without_principal_id_passes_through_to_handler() {
+async fn push_without_pg_passes_through_to_handler() {
     let server = TestServer::start_invite().await;
     let r = server.post("/push", "{\"txs\":[[\"QUFBQQ\"]]}", &[]).await;
     assert_ne!(

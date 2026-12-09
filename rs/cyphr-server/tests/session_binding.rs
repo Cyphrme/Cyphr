@@ -26,8 +26,8 @@ use tower::ServiceExt;
 mod common;
 
 use common::{
-    build_genesis_push_body, build_second_commit_push_body, get_json, golden_principal_id,
-    post_json, write_signing_key,
+    build_genesis_push_body, build_second_commit_push_body, get_json, golden_pg, post_json,
+    write_signing_key,
 };
 
 const AUDIENCE: &str = "cyphr.me";
@@ -102,7 +102,7 @@ async fn server_with(
 
     let app = build_router(state.clone());
     let pool = test_fixtures::Pool::load_default();
-    let pr = golden_principal_id(&pool).await;
+    let pr = golden_pg(&pool).await;
     let body = build_genesis_push_body(&pool, &pr, 1_700_000_000).await;
     let (status, resp) = post_json(app, "/push", body).await;
     assert_eq!(status, StatusCode::CREATED, "{resp:?}");
@@ -135,7 +135,7 @@ fn fresh_level_one() -> (cyphr::PrincipalGenesis, SoftwareSigner) {
     let signer = kp.signer();
     let key = cyphr::Key::new(kp.alg.as_str().to_string(), tmb, kp.pubb.clone())
         .expect("key binds its tmb");
-    let id = cyphr_storage::engine::genesis_principal_id(&cyphr_storage::Genesis::Implicit(key))
+    let id = cyphr_storage::engine::genesis_pg(&cyphr_storage::Genesis::Implicit(key))
         .expect("a Level 1 key derives an id");
     (id, signer)
 }

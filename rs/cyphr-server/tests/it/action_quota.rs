@@ -46,7 +46,7 @@ async fn a_principal_at_its_quota_by_actions_is_refused_the_next_write() {
     .expect("config");
     let server = crate::common::multi::Instance::from_config_file(&config, tmp).await;
     let pool = test_fixtures::Pool::load_default();
-    let id = crate::common::golden_principal_id(&pool).await;
+    let id = crate::common::golden_pg(&pool).await;
 
     let (status, reply) = server
         .post(

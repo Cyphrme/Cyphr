@@ -219,9 +219,9 @@ fn id_of(tag: &str) -> PrincipalGenesis {
 
 /// A brand-new principal's genesis push body (its genesis commit: golden
 /// creates itself and `key_a`).
-async fn genesis_body(principal_id: &PrincipalGenesis, now: i64) -> String {
+async fn genesis_body(pg: &PrincipalGenesis, now: i64) -> String {
     let pool = test_fixtures::Pool::load_default();
-    crate::common::build_genesis_push_body(&pool, principal_id, now).await
+    crate::common::build_genesis_push_body(&pool, pg, now).await
 }
 
 /// A push body's blob list, base64url-encoded, wrapped with `principal_id`.
@@ -436,7 +436,7 @@ async fn anti_griefing_attacker_naming_victim_cannot_throttle_victim() {
 
     // The victim establishes residency with an active key via its genesis push
     // (from its own IP). Under generous per-op/per-IP limits this succeeds.
-    let victim_id = crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await;
+    let victim_id = crate::common::golden_pg(&test_fixtures::Pool::load_default()).await;
     let (genesis, followon) = genesis_and_followon(&victim_id, NOW_BASE + 700).await;
     let g = server
         .request("POST", "/push", Some(&genesis), "127.0.0.1")
@@ -568,7 +568,7 @@ async fn per_principal_count_quota_refuses_over_cap() {
     let server = TestServer::with_limits(&limits).await;
 
     let (genesis, followon) = genesis_and_followon(
-        &crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await,
+        &crate::common::golden_pg(&test_fixtures::Pool::load_default()).await,
         NOW_BASE + 100,
     )
     .await;
@@ -677,7 +677,7 @@ async fn bare_server_boots_and_self_bootstraps() {
             .post(
                 "/push",
                 &genesis_body(
-                    &crate::common::golden_principal_id(&test_fixtures::Pool::load_default()).await,
+                    &crate::common::golden_pg(&test_fixtures::Pool::load_default()).await,
                     NOW_BASE + 400,
                 )
                 .await,

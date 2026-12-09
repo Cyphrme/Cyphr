@@ -11,14 +11,12 @@ use axum::http::StatusCode;
 use cyphr::{HashAlg, PrincipalGenesis};
 use cyphr_server::build_router;
 
-use crate::common::{
-    attestor_server, build_genesis_push_body, get_json, golden_principal_id, post_json,
-};
+use crate::common::{attestor_server, build_genesis_push_body, get_json, golden_pg, post_json};
 
 /// A client-supplied, well-formed labelled id that is not the one the
 /// genesis commit derives: the shape of #168's repro now that a malformed
 /// string (its original `bob`) is refused at the edge, before the engine.
-fn non_canonical_principal_id() -> PrincipalGenesis {
+fn non_canonical_pg() -> PrincipalGenesis {
     PrincipalGenesis::from_digest(HashAlg::Sha256, vec![0x61; 32]).expect("32-byte digest")
 }
 
@@ -56,7 +54,7 @@ async fn push_never_reports_failure_for_a_write_that_landed() {
 
     let pool = test_fixtures::Pool::load_default();
     let now = 1_700_100_000;
-    let push_body = build_genesis_push_body(&pool, &non_canonical_principal_id(), now).await;
+    let push_body = build_genesis_push_body(&pool, &non_canonical_pg(), now).await;
 
     let (status1, body1) = post_json(app.clone(), "/push", push_body.clone()).await;
     assert_ne!(
@@ -85,11 +83,8 @@ async fn push_never_reports_failure_for_a_write_that_landed() {
          duplicate-key error, proving the first \"refusal\" actually committed: {body2:?}"
     );
 
-    let (tip_status, tip_body) = get_json(
-        app.clone(),
-        &format!("/tip?pg={}", non_canonical_principal_id()),
-    )
-    .await;
+    let (tip_status, tip_body) =
+        get_json(app.clone(), &format!("/tip?pg={}", non_canonical_pg())).await;
     assert_eq!(
         tip_status,
         StatusCode::NOT_FOUND,
@@ -105,15 +100,15 @@ async fn push_never_reports_failure_for_a_write_that_landed() {
 /// because `attestor_server`/`build_genesis_push_body` themselves are
 /// broken).
 #[tokio::test]
-async fn push_with_canonical_principal_id_is_accepted_and_receipted() {
+async fn push_with_canonical_pg_is_accepted_and_receipted() {
     let (state, _identity, _dir) = attestor_server().await;
     let app = build_router(state);
 
     let pool = test_fixtures::Pool::load_default();
     // SPEC 3.1, 5.1: the id is the genesis commit's PG, not a free choice.
-    let principal_id = golden_principal_id(&pool).await;
+    let pg = golden_pg(&pool).await;
     let now = 1_700_100_100;
-    let push_body = build_genesis_push_body(&pool, &principal_id, now).await;
+    let push_body = build_genesis_push_body(&pool, &pg, now).await;
 
     let (status, body) = post_json(app, "/push", push_body).await;
     assert_eq!(status, StatusCode::CREATED, "{body:?}");

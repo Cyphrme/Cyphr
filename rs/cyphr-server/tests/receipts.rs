@@ -28,7 +28,7 @@ mod common;
 
 use common::{
     attestor_server, build_genesis_push_body, build_genesis_push_body_with, envelope_payload,
-    genesis_push_id, get_json, golden_principal_id, keyed_appstate, post_json, write_signing_key,
+    genesis_push_id, get_json, golden_pg, keyed_appstate, post_json, write_signing_key,
 };
 
 /// Assert `body` carries a signed statement stamped `expected_typ`, whose
@@ -88,10 +88,10 @@ async fn attestor_push_response_carries_signed_commit_receipt() {
     let app = build_router(state);
 
     let pool = test_fixtures::Pool::load_default();
-    let principal_id_owned = golden_principal_id(&pool).await;
-    let principal_id = &principal_id_owned;
+    let pg_owned = golden_pg(&pool).await;
+    let pg = &pg_owned;
     let now = 1_700_000_000;
-    let push_body = build_genesis_push_body(&pool, principal_id, now).await;
+    let push_body = build_genesis_push_body(&pool, pg, now).await;
 
     let (push_status, push_envelope) = post_json(app, "/push", push_body).await;
     assert_eq!(push_status, StatusCode::CREATED, "{push_envelope:?}");
@@ -103,7 +103,7 @@ async fn attestor_push_response_carries_signed_commit_receipt() {
     // claim-by-claim -- the payload now carries the accepted commit's
     // facts directly, so no follow-up read is needed to verify them.
     // The receipt names the principal by its labelled id.
-    assert_eq!(claims["pg"], serde_json::json!(principal_id.to_string()));
+    assert_eq!(claims["pg"], serde_json::json!(pg.to_string()));
     assert_eq!(claims["sequence"], payload["sequence"]);
     assert_eq!(claims["commit_id"], payload["commit_id"]);
     assert_eq!(claims["roots"]["pr"], payload["roots"]["pr"]);
@@ -120,22 +120,21 @@ async fn attestor_tip_response_carries_signed_tip_report() {
     let app = build_router(state);
 
     let pool = test_fixtures::Pool::load_default();
-    let principal_id_owned = golden_principal_id(&pool).await;
-    let principal_id = &principal_id_owned;
+    let pg_owned = golden_pg(&pool).await;
+    let pg = &pg_owned;
     let now = 1_700_000_100;
-    let push_body = build_genesis_push_body(&pool, principal_id, now).await;
+    let push_body = build_genesis_push_body(&pool, pg, now).await;
     let (push_status, _) = post_json(app.clone(), "/push", push_body).await;
     assert_eq!(push_status, StatusCode::CREATED);
 
-    let (tip_status, tip_envelope) =
-        get_json(app.clone(), &format!("/tip?pg={principal_id}")).await;
+    let (tip_status, tip_envelope) = get_json(app.clone(), &format!("/tip?pg={pg}")).await;
     assert_eq!(tip_status, StatusCode::OK, "{tip_envelope:?}");
 
     let (payload, claims) =
         assert_signed_envelope_claims(&tip_envelope, "cyphr-server/receipt/tip", &identity);
 
     // The receipt names the principal by its labelled id.
-    assert_eq!(claims["pg"], serde_json::json!(principal_id.to_string()));
+    assert_eq!(claims["pg"], serde_json::json!(pg.to_string()));
     assert_eq!(
         claims["sequence"],
         serde_json::json!(payload["commit_count"].as_u64().unwrap() - 1)
@@ -250,17 +249,17 @@ async fn keyed_but_unbootstrapped_push_and_tip_responses_stay_unsigned() {
     );
 
     let pool = test_fixtures::Pool::load_default();
-    let principal_id_owned = golden_principal_id(&pool).await;
-    let principal_id = &principal_id_owned;
+    let pg_owned = golden_pg(&pool).await;
+    let pg = &pg_owned;
     let now = 1_700_000_300;
-    let push_body = build_genesis_push_body(&pool, principal_id, now).await;
+    let push_body = build_genesis_push_body(&pool, pg, now).await;
 
     let app = build_router(Arc::new(state));
     let (push_status, push_envelope) = post_json(app.clone(), "/push", push_body).await;
     assert_eq!(push_status, StatusCode::CREATED, "{push_envelope:?}");
     envelope_payload(&push_envelope);
 
-    let (tip_status, tip_envelope) = get_json(app, &format!("/tip?pg={principal_id}")).await;
+    let (tip_status, tip_envelope) = get_json(app, &format!("/tip?pg={pg}")).await;
     assert_eq!(tip_status, StatusCode::OK, "{tip_envelope:?}");
     envelope_payload(&tip_envelope);
 }
@@ -319,10 +318,10 @@ async fn offline_verification_replays_chain_and_verifies_commit_receipt() {
     let app = build_router(state);
 
     let pool = test_fixtures::Pool::load_default();
-    let principal_id_owned = golden_principal_id(&pool).await;
-    let principal_id = &principal_id_owned;
+    let pg_owned = golden_pg(&pool).await;
+    let pg = &pg_owned;
     let now = 1_700_000_400;
-    let push_body = build_genesis_push_body(&pool, principal_id, now).await;
+    let push_body = build_genesis_push_body(&pool, pg, now).await;
     let (push_status, push_envelope) = post_json(app.clone(), "/push", push_body).await;
     assert_eq!(push_status, StatusCode::CREATED, "{push_envelope:?}");
     assert_eq!(
@@ -358,7 +357,9 @@ async fn offline_verification_replays_chain_and_verifies_commit_receipt() {
     let client = cyphr::Principal::implicit(genesis_key.clone())
         .await
         .expect("the published genesis key reconstructs the genesis");
-    let derived_pg = client.pr_id().expect("pr_id for the reconstructed genesis");
+    let derived_pg = client
+        .implicit_pg()
+        .expect("implicit_pg for the reconstructed genesis");
     assert_eq!(
         derived_pg, pinned_pg,
         "the genesis key must derive the pinned PG"

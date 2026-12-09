@@ -318,11 +318,10 @@ async fn sign_statement<const N: usize>(
 /// signer or when it cannot be signed (logged).
 pub(crate) async fn held_statement(
     state: &Arc<AppState>,
-    principal_id: &PrincipalGenesis,
+    pg: &PrincipalGenesis,
     error: &cyphr_storage::engine::ErrorState,
 ) -> Option<coz::CozJson> {
     let signer = state.attestor_signer()?;
-    let pg = principal_id;
     let claims: Vec<HeldClaim> = error
         .heads
         .iter()
@@ -344,7 +343,7 @@ pub(crate) async fn held_statement(
         Ok(coz) => Some(coz),
         Err(reason) => {
             tracing::warn!(
-                principal = %principal_id,
+                principal = %pg,
                 %reason,
                 "held statement could not be signed; answering unsigned"
             );
@@ -391,7 +390,7 @@ async fn attested_roots(state: &Arc<AppState>, t: &TipState) -> Result<Roots, Ap
         .ok_or_else(|| {
             AppError::conflict(format!(
                 "the chain of {} no longer holds commit {} at position {}: read the tip again",
-                t.principal_id,
+                t.pg,
                 t.commit_id,
                 t.commit_count.saturating_sub(1)
             ))
@@ -400,7 +399,7 @@ async fn attested_roots(state: &Arc<AppState>, t: &TipState) -> Result<Roots, Ap
     if derived.pr != t.pr || derived.sr != t.sr || derived.ar != t.ar || derived.cr != t.cr {
         return Err(AppError::internal(format!(
             "attestation roots disagree with the index for commit {} of {}",
-            t.commit_id, t.principal_id
+            t.commit_id, t.pg
         )));
     }
     Ok(Roots {
@@ -433,7 +432,7 @@ pub(crate) async fn sign_tip_attestation(
     match tip_report(
         signer.as_ref(),
         crate::auth::server_now(),
-        &t.principal_id,
+        &t.pg,
         sequence,
         &t.commit_id,
         &roots,
@@ -445,7 +444,7 @@ pub(crate) async fn sign_tip_attestation(
         Ok(coz) => Ok(Some(coz)),
         Err(reason) => {
             tracing::warn!(
-                principal = %t.principal_id,
+                principal = %t.pg,
                 %reason,
                 "tip attestation could not be signed; answering unsigned"
             );
@@ -465,8 +464,8 @@ pub(crate) async fn held_patch_statement(
         return None;
     }
     let error = state.engine.error_state(pr).await.ok().flatten()?;
-    let principal_id = state.engine.get_tip(pr).await.ok().flatten()?.principal_id;
-    held_statement(state, &principal_id, &error).await
+    let pg = state.engine.get_tip(pr).await.ok().flatten()?.pg;
+    held_statement(state, &pg, &error).await
 }
 
 /// The attestation `/patch` attaches to a served range, or `None` to serve

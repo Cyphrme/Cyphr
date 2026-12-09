@@ -147,7 +147,8 @@ mod tests {
     /// without coupling these tests to any route's response struct.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     struct DemoPayload {
-        principal_id: String,
+        #[serde(rename = "principal_id")]
+        pg: String,
         commit_count: u64,
     }
 
@@ -176,13 +177,13 @@ mod tests {
     prop_compose! {
         fn arb_envelope()(
             v in Just(ENVELOPE_VERSION),
-            principal_id in ".*",
+            pg in ".*",
             commit_count in any::<u64>(),
             statement in arb_statement(),
         ) -> Envelope<DemoPayload> {
             Envelope {
                 v,
-                payload: DemoPayload { principal_id, commit_count },
+                payload: DemoPayload { pg, commit_count },
                 statement,
             }
         }

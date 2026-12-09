@@ -240,7 +240,7 @@ pub async fn check_push_admission(
     // The token subject is the canonical id; compare like with like,
     // whichever address the push named the principal by.
     let canonical = engine
-        .canonical_principal_id(target_principal)
+        .canonical_pg(target_principal)
         .await
         .map_err(AppError::engine)?;
     if *claims.pg() != canonical {

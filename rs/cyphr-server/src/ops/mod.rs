@@ -137,7 +137,7 @@ impl<'a> PrincipalWalk<'a> {
     pub(crate) async fn next(&mut self) -> Result<Option<(PrincipalGenesis, u64)>, OpsError> {
         loop {
             if let Some(p) = self.page.next() {
-                return Ok(Some((p.principal_id, p.commit_count)));
+                return Ok(Some((p.pg, p.commit_count)));
             }
             if self.done {
                 return Ok(None);
@@ -149,7 +149,7 @@ impl<'a> PrincipalWalk<'a> {
                 .await
                 .map_err(OpsError::store("listing principals"))?;
             match page.last() {
-                Some(last) => self.after = Some(last.principal_id.clone()),
+                Some(last) => self.after = Some(last.pg.clone()),
                 None => self.done = true,
             }
             self.page = page.into_iter();

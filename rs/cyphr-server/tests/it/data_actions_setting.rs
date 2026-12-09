@@ -44,7 +44,7 @@ async fn server_with(on: bool) -> (crate::common::multi::Instance, String) {
     .expect("config");
     let server = crate::common::multi::Instance::from_config_file(&config, tmp).await;
     let pool = test_fixtures::Pool::load_default();
-    let id = crate::common::golden_principal_id(&pool).await;
+    let id = crate::common::golden_pg(&pool).await;
     let genesis = crate::common::build_genesis_push_body(&pool, &id, T).await;
     let (status, reply) = server.post("/push", genesis).await;
     assert_eq!(status, 201, "the chain is taken either way: {reply:?}");
