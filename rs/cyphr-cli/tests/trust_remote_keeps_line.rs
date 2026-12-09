@@ -145,13 +145,13 @@ fn trust_remote_keeps_every_commit_and_leaves_no_debris() {
     );
 
     let r = a.run(&["fetch", &ident, &peer, "--trust-remote"]);
-    // P3: the command succeeds and the peer's whole chain is held.
+    // The command succeeds and the peer's whole chain is held.
     assert!(r.ok, "trusting the remote must succeed: {}", r.stderr);
     let after = held(&a, &id);
     for id in &peer_chain {
         assert!(after.commits.contains(id), "peer commit {id} not held");
     }
-    // P1: nothing A held is gone.
+    // Nothing A held is gone.
     for id in &before.commits {
         assert!(
             after.commits.contains(id),
@@ -159,13 +159,13 @@ fn trust_remote_keeps_every_commit_and_leaves_no_debris() {
             after.commits
         );
     }
-    // P2: no swap backup, scratch or marker appears beside the store.
+    // No swap backup, scratch or marker appears beside the store.
     assert_eq!(
         listing(a.dir.path()),
         listing_before,
         "the directory that holds the store changed"
     );
-    // P5: the recorded action and the revoke record are still held.
+    // The recorded action and the revoke record are still held.
     for blob in &before.actions {
         assert!(after.actions.contains(blob), "A's recorded action is gone");
     }
@@ -182,7 +182,7 @@ fn trust_remote_keeps_every_commit_and_leaves_no_debris() {
     assert_eq!(verdict["verdict"], "Active", "{verdict}");
     assert_eq!(verdict["tip"], peer_tip, "{verdict}");
 
-    // P4: the same fetch again is idempotent and loses nothing.
+    // The same fetch again is idempotent and loses nothing.
     let again = a.run(&["fetch", &ident, &peer, "--trust-remote"]);
     assert!(
         again.ok,

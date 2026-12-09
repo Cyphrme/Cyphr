@@ -39,7 +39,7 @@
 # path unregistered instead would make it unscanned rather than
 # enforced — verified against the pinned binary: an unregistered tree
 # produces zero findings for any content it holds, while a `kinds = []`
-# tree turns a stray claim block into a `Fail`-severity `C3` genre
+# tree turns a stray claim block into a `Fail`-severity genre
 # violation. Unscanned catches nothing later; `kinds = []` does.
 #
 # Consequence, also verified against the pinned binary: docket treats a
