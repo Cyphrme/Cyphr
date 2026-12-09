@@ -81,7 +81,7 @@ pub use records::{
     ActionManifest, CommitManifest, EmbeddedPin, PinRecord, PositionRecord, Record, RecordKind,
     ResyncRecord, RevokeRecord, Shape, decode_record,
 };
-pub use resync::ResyncReceipt;
+pub use resync::{ResyncOutcome, ResyncReceipt};
 pub use verifier::{Advance, HeldPosition};
 
 use crate::KeyEntry;

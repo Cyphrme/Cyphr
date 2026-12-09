@@ -529,11 +529,11 @@ fn trust_peer_line(
         submit_history(store, pg, Some(genesis), &[], &actions, 0).await?;
         Ok::<_, Error>(receipt)
     })??;
-    if !receipt.promoted {
+    if !receipt.promoted() {
         return Err(Error::InvalidArgument(format!(
             "the peer's line was kept but did not become the chain of {pg} (stored: {}); the \
              principal is still in Error",
-            receipt.stored
+            receipt.stored()
         )));
     }
     Ok(fetched)

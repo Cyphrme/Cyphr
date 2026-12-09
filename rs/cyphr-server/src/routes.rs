@@ -811,13 +811,14 @@ pub async fn resync(
         .submit_resync(&request.pg, &proof, &line)
         .await
         .map_err(AppError::engine)?;
+    let (stored, promoted) = (receipt.stored(), receipt.promoted());
     Ok((
         StatusCode::OK,
         Json(Envelope::unsigned(ResyncResponse {
             pg: receipt.pg,
-            id: receipt.id.clone(),
-            stored: receipt.stored,
-            promoted: receipt.promoted,
+            id: receipt.id,
+            stored,
+            promoted,
         })),
     ))
 }
