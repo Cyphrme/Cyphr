@@ -881,7 +881,8 @@ impl PrincipalCore {
     ///
     /// # Errors
     ///
-    /// `EmptyCommit` for no cozies; `CommitMismatch` for a wrong arrow.
+    /// `EmptyCommit` for no cozies; `MissingCommit` when the last coz has no
+    /// arrow; `CommitMismatch` for a wrong arrow.
     fn check_arrow(
         &self,
         pending: &PendingCommit,
@@ -890,8 +891,11 @@ impl PrincipalCore {
     ) -> Result<()> {
         let cozies = pending.all_cozies();
         let last = cozies.last().ok_or(Error::EmptyCommit)?;
+        // `check_commit_shape` has already required the commit coz last, so
+        // an arrowless last coz is unreachable; it fails closed rather
+        // than passing a commit nothing finalizes.
         let Some(claimed) = last.arrow() else {
-            return Ok(());
+            return Err(Error::MissingCommit);
         };
         let (tmr, _tcr, _tr) = pending.compute_roots(tx_algs);
         let tmr = tmr.ok_or(Error::EmptyCommit)?;
