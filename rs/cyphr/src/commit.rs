@@ -966,7 +966,7 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
             .auth
             .keys
             .get(self.projected.genesis_key())
-            .filter(|_| !self.projected.genesis_created)
+            .filter(|_| !self.projected.genesis.keys_created())
             .cloned()
             .ok_or(crate::error::Error::UnknownKey)?;
         let mut cozies = Vec::with_capacity(others.len() + 1);

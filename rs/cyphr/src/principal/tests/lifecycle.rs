@@ -217,3 +217,138 @@ async fn later_commit_bare_finalizer_on_already_deleted_is_rejected() {
          commit must be rejected, got {result:?}"
     );
 }
+
+/// One lifecycle transaction of the reachability walk.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Freeze,
+    Thaw,
+    Delete,
+}
+
+/// The lifecycle automaton of SPEC 11.1, 11.2, 11.4, 14.9, written apart
+/// from the code: `Ok` is the standing after the step, `Err` the refusal
+/// that leaves it as it was.
+fn model(standing: Standing, step: Step) -> std::result::Result<Standing, &'static str> {
+    use Standing::{Active, Deleted, Frozen};
+    match (standing, step) {
+        (Active, Step::Freeze) => Ok(Frozen),
+        (Frozen, Step::Freeze) => Err("AlreadyFrozen"),
+        (Deleted { .. }, Step::Freeze) => Err("AlreadyDeleted"),
+        (Frozen, Step::Thaw) => Ok(Active),
+        (Active | Deleted { .. }, Step::Thaw) => Err("NotFrozen"),
+        (Active | Frozen, Step::Delete) => Ok(Deleted {
+            pending_finalize: false,
+        }),
+        (Deleted { .. }, Step::Delete) => Err("AlreadyDeleted"),
+    }
+}
+
+/// Every standing reachable by any sequence of lifecycle transactions is
+/// the one the automaton gives, and none is a pending delete once its
+/// commit is staged; while the delete's commit is open, the finalizer
+/// passes the gate and a later commit's does not.
+///
+/// What this closes: the (frozen, deleted, deleted-pending) combinations
+/// the old flags could take are not reachable, and the ones the types
+/// cannot spell (frozen and deleted at once, a pending delete on a
+/// principal not deleted) are excluded by `Standing` itself, so for those
+/// the type is the proof and this walk checks the transitions do not
+/// need a state outside it.
+mod reachability {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![Just(Step::Freeze), Just(Step::Thaw), Just(Step::Delete)]
+    }
+
+    proptest! {
+        #[test]
+        fn standing_follows_the_automaton(steps in prop::collection::vec(step(), 0..8)) {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("tokio runtime")
+                .block_on(walk(steps))?;
+        }
+    }
+
+    async fn walk(steps: Vec<Step>) -> std::result::Result<(), TestCaseError> {
+        use crate::parsed_coz::CozKind;
+
+        let key = make_test_key(0xE9);
+        let tmb = key.tmb().clone();
+        let mut p = Principal::implicit(key).await.unwrap();
+        p.genesis_test(Vec::new()).await.unwrap();
+        prop_assert_eq!(p.state_mut().standing, Standing::Active);
+        prop_assert_eq!(p.state_mut().genesis, GenesisProgress::Done);
+
+        for (i, step) in steps.into_iter().enumerate() {
+            let id = p.pr().clone();
+            let kind = match step {
+                Step::Freeze => CozKind::FreezeCreate { id },
+                Step::Thaw => CozKind::FreezeDelete { id },
+                Step::Delete => CozKind::PrincipalDelete { id },
+            };
+            let cz = make_lifecycle_cz(kind, &tmb, 2000 + i as i64);
+            let before = p.state_mut().standing;
+            let expected = model(before, step);
+
+            if let (Step::Delete, Ok(_)) = (step, &expected) {
+                let mut open = p.state_mut().clone();
+                open.apply_verified_internal(
+                    VerifiedCoz::from_transaction_unsafe(cz.clone(), None),
+                    crate::principal::Arrival::Submitted,
+                )
+                .unwrap();
+                prop_assert_eq!(
+                    open.standing,
+                    Standing::Deleted { pending_finalize: true }
+                );
+            }
+
+            let got = p.apply_transaction_test(cz, None).await.map(|_| ());
+            match (expected, got) {
+                (Ok(after), Ok(())) => prop_assert_eq!(p.state_mut().standing, after),
+                (Err(name), Err(e)) => {
+                    prop_assert_eq!(e.name(), name);
+                    prop_assert_eq!(p.state_mut().standing, before);
+                },
+                (expected, got) => prop_assert!(false, "{expected:?} vs {got:?}"),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The genesis commit moves forward through `KeysPending`, `KeysCreated`,
+/// `PrincipalPending` and `Done`, one stage per coz and its staging.
+#[tokio::test]
+async fn genesis_progresses_one_stage_per_step() {
+    use crate::parsed_coz::CozKind;
+    use crate::state::AuthRoot;
+
+    let key = make_test_key(0xE9);
+    let tmb = key.tmb().clone();
+    let mut p = Principal::implicit(key.clone()).await.unwrap();
+    assert_eq!(p.state_mut().genesis, GenesisProgress::KeysPending);
+
+    let mut st = p.state_mut().clone();
+    let apply = |st: &mut PrincipalState, kind, byte: u8, key| {
+        let mut cz = make_lifecycle_cz(kind, &tmb, 1);
+        cz.czd = coz::Czd::from_bytes(vec![byte; 32]);
+        st.apply_verified_internal(
+            VerifiedCoz::from_transaction_unsafe(cz, key),
+            crate::principal::Arrival::Submitted,
+        )
+    };
+    apply(&mut st, CozKind::KeyCreate { id: tmb.clone() }, 1, Some(key)).unwrap();
+    assert_eq!(st.genesis, GenesisProgress::KeysCreated);
+    let id = AuthRoot(st.genesis_pr().unwrap().0);
+    apply(&mut st, CozKind::PrincipalCreate { id }, 2, None).unwrap();
+    assert_eq!(st.genesis, GenesisProgress::PrincipalPending);
+
+    p.genesis_test(Vec::new()).await.unwrap();
+    assert_eq!(p.state_mut().genesis, GenesisProgress::Done);
+}

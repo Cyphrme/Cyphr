@@ -277,13 +277,13 @@ impl PrincipalState {
 
     /// Whether `principal/delete` has been signed (SPEC.md §11.1 `Deleted`).
     pub fn is_deleted(&self) -> bool {
-        self.deleted
+        self.standing.is_deleted()
     }
 
     /// Whether `freeze/create` is active and not yet undone by
     /// `freeze/delete` (SPEC.md §11.1 `Frozen`).
     pub fn is_frozen(&self) -> bool {
-        self.frozen
+        self.standing.is_frozen()
     }
 
     /// Whether the Key Tree holds a digest that is not a key: a nonce, or
@@ -317,8 +317,8 @@ impl PrincipalState {
         let has_active_keys = self.active_key_count() > 0;
         let can_data_action = self.level() >= Level::L4 && has_active_keys;
         crate::lifecycle::derive_lifecycle_state(
-            self.deleted,
-            self.frozen,
+            self.standing.is_deleted(),
+            self.standing.is_frozen(),
             has_active_keys,
             can_data_action,
         )

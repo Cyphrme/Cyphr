@@ -246,6 +246,64 @@ pub enum CozKind {
     },
 }
 
+/// How a kind meets a Deleted principal (SPEC 11.4: "no transactions or
+/// actions are possible on a closed account").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeletedRule {
+    /// Passes the gate and answers from its own arm: `principal/delete` is
+    /// `AlreadyDeleted`, `freeze/delete` is `NotFrozen` (Deleted clears
+    /// Frozen).
+    Exempt,
+    /// The mandatory finalizer of every commit: passes only in the commit
+    /// that applied the delete, so that commit can close, and not in a
+    /// later one.
+    ExemptIfPending,
+    /// Refused with `AlreadyDeleted`.
+    Gated,
+}
+
+/// What the lifecycle gate lets a kind through (SPEC 2.3.2, 11.2, 11.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Gate {
+    /// How the kind meets a Deleted principal. Judged before `frozen_exempt`.
+    pub(crate) deleted: DeletedRule,
+    /// Whether a Frozen principal takes the kind: the lifecycle kinds
+    /// manage freezing themselves, and `commit/create` finalizes the commit
+    /// that froze or thawed.
+    pub(crate) frozen_exempt: bool,
+}
+
+impl CozKind {
+    /// The kind's lifecycle gate.
+    ///
+    /// One exhaustive match, so a new kind must be classified here (a
+    /// compile error otherwise) rather than inherit "gated" from a
+    /// wildcard on this security-critical check.
+    pub(crate) fn gate(&self) -> Gate {
+        let gate = |deleted, frozen_exempt| Gate {
+            deleted,
+            frozen_exempt,
+        };
+        match self {
+            CozKind::PrincipalDelete { .. } | CozKind::FreezeDelete { .. } => {
+                gate(DeletedRule::Exempt, true)
+            },
+            CozKind::FreezeCreate { .. } => gate(DeletedRule::Gated, true),
+            CozKind::CommitCreate { .. } => gate(DeletedRule::ExemptIfPending, true),
+            CozKind::KeyCreate { .. }
+            | CozKind::KeyDelete { .. }
+            | CozKind::KeyReplace { .. }
+            | CozKind::SelfRevoke { .. }
+            | CozKind::NonceCreate { .. }
+            | CozKind::NonceDelete { .. }
+            | CozKind::Merge(_)
+            | CozKind::MergeAck(_)
+            | CozKind::PrincipalCreate { .. }
+            | CozKind::DataRootCreate { .. } => gate(DeletedRule::Gated, false),
+        }
+    }
+}
+
 impl std::fmt::Display for CozKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
