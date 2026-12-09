@@ -13,21 +13,32 @@ use cyphr::{CozDraft, PayEncoding};
 use proptest::prelude::*;
 use serde_json::{Map, Value};
 
-fn fields() -> impl Strategy<Value = Vec<(String, String)>> {
-    proptest::collection::btree_map("[a-z]{2,6}", "[a-zA-Z0-9]{0,6}", 2..6)
-        .prop_map(|m| m.into_iter().collect())
+/// Whether the draft takes `members`: it refuses the names it owns (`alg`,
+/// `now`, `tmb`, `typ`), so asking it keeps this test from holding a copy of
+/// that list.
+fn prepares(members: &[(String, String)]) -> bool {
+    try_pay_bytes(members, PayEncoding::Canonical).is_some()
 }
 
-fn pay_bytes(members: &[(String, String)], encoding: PayEncoding) -> Vec<u8> {
+fn fields() -> impl Strategy<Value = Vec<(String, String)>> {
+    proptest::collection::btree_map("[a-z]{2,6}", "[a-zA-Z0-9]{0,6}", 2..6)
+        .prop_map(|m| m.into_iter().collect::<Vec<_>>())
+        .prop_filter("a member name the draft owns", |m| prepares(m))
+}
+
+fn try_pay_bytes(members: &[(String, String)], encoding: PayEncoding) -> Option<Vec<u8>> {
     let fields: Map<String, Value> = members
         .iter()
         .map(|(k, v)| (k.clone(), Value::from(v.as_str())))
         .collect();
     CozDraft::new("cyphr.me/t", 1, fields, encoding)
         .prepare("Ed25519", &Thumbprint::from_bytes(vec![7; 32]))
-        .expect("a draft of free members prepares")
-        .pay_json()
-        .to_vec()
+        .ok()
+        .map(|prepared| prepared.pay_json().to_vec())
+}
+
+fn pay_bytes(members: &[(String, String)], encoding: PayEncoding) -> Vec<u8> {
+    try_pay_bytes(members, encoding).expect("a draft of free members prepares")
 }
 
 proptest! {
