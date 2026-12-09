@@ -149,7 +149,7 @@ _claim_signon_honest_refusal=(
   "cargo test --manifest-path rs/Cargo.toml -p cyphr-server --test keyless_matrix keyless_login_and_challenge_share_the_same_rejection -- --exact"
 )
 _claim_signon_disowned_key=(
-  "cargo test --manifest-path rs/Cargo.toml -p cyphr-server --test naked_revoke revoked_key_refused_at_login_sibling_survives -- --exact"
+  "cargo test --manifest-path rs/Cargo.toml -p cyphr-server --test naked_revoke death::revoked_key_refused_at_login_sibling_survives -- --exact"
 )
 _claim_signon_token_kind_binding=(
   "cargo test --manifest-path rs/Cargo.toml -p cyphr-server --test route_protection bearer_refuses_server_signed_non_token -- --exact"
