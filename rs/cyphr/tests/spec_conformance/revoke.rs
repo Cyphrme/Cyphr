@@ -128,12 +128,15 @@ async fn s6_4_one_key_cannot_revoke_another() {
     let mut names_a = revoke_pay(&b, T, json!(T));
     names_a["id"] = json!(a.tmb.to_b64());
     let r1 = commit_one(&mut p, &b, sign(&b, names_a), None, T + 1).await;
-    assert!(r1.is_err(), "b revoked a through `id`: {r1:?}");
+    assert!(
+        matches!(r1, Err(cyphr::Error::MalformedPayload)),
+        "b revoked a through `id`: {r1:?}"
+    );
 
     let claims_a = revoke_pay(&a, T, json!(T));
     let r2 = commit_one(&mut p, &b, sign(&b, claims_a), None, T + 1).await;
     assert!(
-        r2.is_err(),
+        matches!(r2, Err(cyphr::Error::InvalidSignature)),
         "b's signature was accepted as a's revoke: {r2:?}"
     );
 
@@ -160,11 +163,10 @@ async fn s6_4_revoke_now_upper_bound_is_inclusive() {
     revoke_outcome_at(Some(runaway), |b| revoke_pay(b, MAX_SAFE, json!(1)))
         .await
         .expect("a revoke at now = 2^53 - 1 is in range");
+    let over = revoke_outcome_at(Some(runaway), |b| revoke_pay(b, MAX_SAFE + 1, json!(1))).await;
     assert!(
-        revoke_outcome_at(Some(runaway), |b| revoke_pay(b, MAX_SAFE + 1, json!(1)))
-            .await
-            .is_err(),
-        "a revoke at now = 2^53 was accepted"
+        matches!(over, Err(cyphr::Error::MalformedPayload)),
+        "a revoke at now = 2^53 was accepted: {over:?}"
     );
 }
 

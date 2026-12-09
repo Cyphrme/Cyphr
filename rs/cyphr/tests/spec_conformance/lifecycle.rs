@@ -113,7 +113,10 @@ async fn s7_7_fork_create_does_not_create_a_principal() {
     let pay = json!({"alg": a.alg, "fork_pr": p.pr_tagged().expect("pr"), "now": T,
                      "tmb": a.tmb.to_b64(), "typ": "cyphr.me/cyphr/principal/fork/create"});
     let r = commit_one(&mut p, &a, sign(&a, pay), None, T).await;
-    assert!(r.is_err(), "principal/fork/create was applied: {r:?}");
+    assert!(
+        matches!(r, Err(cyphr::Error::MalformedPayload)),
+        "principal/fork/create was applied: {r:?}"
+    );
     assert_eq!(before, snapshot(&p));
 }
 
@@ -147,13 +150,19 @@ async fn s11_2_dead_principal_accepts_no_transaction_or_action() {
         T + 2,
     )
     .await;
-    assert!(r.is_err(), "a dead principal took a key/create: {r:?}");
+    assert!(
+        matches!(r, Err(cyphr::Error::KeyRevoked)),
+        "a dead principal took a key/create: {r:?}"
+    );
     let (pay, sig, czd) = sign(
         &g,
         json!({"alg": g.alg, "now": T + 1, "tmb": g.tmb.to_b64(), "typ": "cyphr.me/data/x"}),
     );
     let r = p.verify_and_record_action(&pay, &sig, czd).await;
-    assert!(r.is_err(), "a dead principal took a data action: {r:?}");
+    assert!(
+        matches!(r, Err(cyphr::Error::KeyRevoked)),
+        "a dead principal took a data action: {r:?}"
+    );
     assert_eq!(before, snapshot(&p));
 }
 
@@ -180,9 +189,10 @@ async fn s19_5_failed_commit_leaves_no_partial_state() {
             .verify_and_apply(&pay, &sig, czd, Some(k3.key()))
             .expect("first tx applies");
         let (pay, sig, czd) = sign(&a, key_delete_pay(&a, &ghost.tmb, T));
+        let r = scope.verify_and_apply(&pay, &sig, czd, None);
         assert!(
-            scope.verify_and_apply(&pay, &sig, czd, None).is_err(),
-            "premise: deleting an unknown key fails"
+            matches!(r, Err(cyphr::Error::UnknownKey)),
+            "premise: deleting an unknown key fails: {r:?}"
         );
     }
     assert_eq!(before, snapshot(&p), "a failed commit leaked state");

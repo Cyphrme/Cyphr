@@ -260,8 +260,8 @@ async fn an_ack_naming_another_target_is_refused() {
     let wrong = bob.ack_pay(&from, &json!(other.pr()), NOW + 20);
     let r = bob.commit(&[wrong], NOW + 20).await;
     assert!(
-        r.is_err(),
-        "SPEC 11.5.1: an ack whose merge_to_pr is not the acking principal must be refused"
+        matches!(r, Err(cyphr::Error::StateMismatch)),
+        "SPEC 11.5.1: an ack whose merge_to_pr is not the acking principal must be refused: {r:?}"
     );
     assert_eq!(bob.pr(), before);
     assert_eq!(
@@ -320,7 +320,10 @@ async fn malformed_merge_fields_are_refused() {
             let mut p = Peer::new(if typ == MERGE_TYP { "alice" } else { "bob" }).await;
             let pay = p.merge_shaped(typ, &from, &to, NOW + 10);
             let r = p.commit(&[pay], NOW + 10).await;
-            assert!(r.is_err(), "{typ}: must refuse: {why}");
+            assert!(
+                matches!(r, Err(cyphr::Error::MalformedPayload)),
+                "{typ}: must refuse: {why}: {r:?}"
+            );
         }
     }
 
@@ -333,7 +336,10 @@ async fn malformed_merge_fields_are_refused() {
             let mut pay = p.merge_shaped(typ, &json!([spr]), &json!(tpr), NOW + 10);
             pay.as_object_mut().expect("object").remove(drop);
             let r = p.commit(&[pay], NOW + 10).await;
-            assert!(r.is_err(), "{typ}: must refuse a pay missing {drop}");
+            assert!(
+                matches!(r, Err(cyphr::Error::MalformedPayload)),
+                "{typ}: must refuse a pay missing {drop}: {r:?}"
+            );
         }
     }
 }
@@ -388,8 +394,8 @@ async fn an_ack_may_name_an_earlier_pr_of_the_target() {
     let ack = bob.ack_pay(&from, &json!(stranger.pr()), NOW + 20);
     let r = bob.commit(&[ack], NOW + 20).await;
     assert!(
-        r.is_err(),
-        "SPEC 11.5.1: an ack naming a PR the target never held must be refused"
+        matches!(r, Err(cyphr::Error::StateMismatch)),
+        "SPEC 11.5.1: an ack naming a PR the target never held must be refused: {r:?}"
     );
 }
 
@@ -558,9 +564,10 @@ async fn an_empty_merge_from_is_refused() {
         let mut p = Peer::new(who).await;
         let own = if typ == ACK_TYP { p.pr() } else { tpr.clone() };
         let pay = p.merge_shaped(typ, &json!([]), &json!(own), NOW + 10);
+        let r = p.commit(&[pay], NOW + 10).await;
         assert!(
-            p.commit(&[pay], NOW + 10).await.is_err(),
-            "{typ}: empty merge_from"
+            matches!(r, Err(cyphr::Error::MalformedPayload)),
+            "{typ}: empty merge_from: {r:?}"
         );
     }
 }

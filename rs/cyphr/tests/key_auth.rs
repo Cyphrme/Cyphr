@@ -206,18 +206,17 @@ async fn key_create_rejects_victim_tmb_with_attacker_pub() {
     )
     .await;
     assert!(
-        r.is_err(),
-        "key/create id=victim tmb with pub=attacker was accepted and finalized"
+        matches!(r, Err(cyphr::Error::MalformedPayload)),
+        "key/create id=victim tmb with pub=attacker was accepted and finalized: {r:?}"
     );
     assert_eq!(before, snapshot(&p), "a rejected key/create changed state");
     assert!(!p.is_key_active(&victim.tmb), "victim tmb became active");
     // End to end: the attacker cannot sign as the victim's tmb.
     let (apay, asig, aczd) = action(&attacker, &victim.tmb, T + 2, "Ed25519");
+    let r = p.verify_and_record_action(&apay, &asig, aczd).await;
     assert!(
-        p.verify_and_record_action(&apay, &asig, aczd)
-            .await
-            .is_err(),
-        "attacker signed an accepted action as the victim tmb"
+        matches!(r, Err(cyphr::Error::UnknownKey)),
+        "attacker signed an accepted action as the victim tmb: {r:?}"
     );
 }
 
@@ -247,8 +246,8 @@ async fn key_replace_rejects_victim_tmb_with_attacker_pub() {
     )
     .await;
     assert!(
-        r.is_err(),
-        "key/replace id=victim tmb with pub=attacker was accepted and finalized"
+        matches!(r, Err(cyphr::Error::MalformedPayload)),
+        "key/replace id=victim tmb with pub=attacker was accepted and finalized: {r:?}"
     );
     assert_eq!(before, snapshot(&p), "a rejected key/replace changed state");
 }
@@ -443,8 +442,8 @@ async fn action_pay_alg_must_equal_key_alg() {
     let before = snapshot(&p);
     let r = p.verify_and_record_action(&pay, &sig, czd).await;
     assert!(
-        r.is_err(),
-        "action with pay.alg=ES256 on an Ed25519 key accepted"
+        matches!(r, Err(cyphr::Error::AlgMismatch)),
+        "action with pay.alg=ES256 on an Ed25519 key accepted: {r:?}"
     );
     assert_eq!(before, snapshot(&p), "a rejected action changed state");
     assert_eq!(p.action_count(), 0, "mismatched-alg action was recorded");
@@ -470,8 +469,8 @@ async fn commit_coz_pay_alg_must_equal_key_alg() {
 
     let r = commit_one(&mut p, &g, parts, Some(honest(&k2)), T + 1).await;
     assert!(
-        r.is_err(),
-        "key/create with pay.alg=ES256 signed by an Ed25519 key accepted"
+        matches!(r, Err(cyphr::Error::AlgMismatch)),
+        "key/create with pay.alg=ES256 signed by an Ed25519 key accepted: {r:?}"
     );
 }
 
@@ -578,8 +577,8 @@ async fn es256_action_pay_alg_must_equal_key_alg() {
 
     let r = p.verify_and_record_action(&pay, &sig, czd).await;
     assert!(
-        r.is_err(),
-        "action with pay.alg=Ed25519 on an ES256 key accepted"
+        matches!(r, Err(cyphr::Error::AlgMismatch)),
+        "action with pay.alg=Ed25519 on an ES256 key accepted: {r:?}"
     );
     assert_eq!(before, snapshot(&p), "a rejected action changed state");
 }
@@ -604,8 +603,8 @@ async fn es256_commit_coz_pay_alg_must_equal_key_alg() {
 
     let r = commit_one(&mut p, &g, parts, Some(honest(&k2)), T + 1).await;
     assert!(
-        r.is_err(),
-        "key/create with pay.alg=Ed25519 signed by an ES256 key accepted"
+        matches!(r, Err(cyphr::Error::AlgMismatch)),
+        "key/create with pay.alg=Ed25519 signed by an ES256 key accepted: {r:?}"
     );
     assert_eq!(before, snapshot(&p), "a rejected key/create changed state");
 }
