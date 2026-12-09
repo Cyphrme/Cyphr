@@ -27,7 +27,7 @@ use crate::connector::{
     BindingError, BindingPolicy, ChannelBinding, ConnectError, Connector, Request,
 };
 use crate::report::{HeldReport, TipReport};
-use crate::wire::{Branch, ForkPatch};
+use crate::wire::{ForkPatch, PatchBody};
 
 /// The response envelope wire version this client reads
 /// (`docs/specs/http-envelope.md`).
@@ -384,36 +384,10 @@ pub fn verify_patch_body(
     };
 
     // The envelope is settled; the payload is read by value, once.
-    let payload = PatchIn::deserialize(body["payload"].take())
+    let payload = PatchBody::<Value, Value>::deserialize(body["payload"].take())
         .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))?;
+    let fork = payload.fork.map(|fork| fork.map(|e| decode_entry(&e)));
     let mut entries: Vec<PatchEntry> = payload.entries.iter().map(decode_entry).collect();
-    let fork = match (payload.fork_point, payload.branches) {
-        (None, None) => None,
-        (Some(point), Some(branches)) => {
-            let branches = branches
-                .into_iter()
-                .map(|b| Branch {
-                    head: b.head,
-                    canonical: b.canonical,
-                    entries: b.entries.iter().map(decode_entry).collect(),
-                })
-                .collect();
-            Some(
-                ForkPatch::new(point, branches)
-                    .map_err(|e| PatchFailure::MalformedResponse(e.to_string()))?,
-            )
-        },
-        (Some(_), None) => {
-            return Err(PatchFailure::MalformedResponse(
-                "fork_point without branches".into(),
-            ));
-        },
-        (None, Some(_)) => {
-            return Err(PatchFailure::MalformedResponse(
-                "fork_point: missing".into(),
-            ));
-        },
-    };
     if let Some(fork) = &fork {
         entries.extend(fork.canonical().entries.iter().cloned());
     }
@@ -432,20 +406,6 @@ pub fn verify_patch_body(
         held,
         binding: None,
     })
-}
-
-/// The members of a patch payload a client reads. Entries and actions are
-/// kept as received: each is decoded on its own, so a defective one is
-/// reported by position and does not hide the rest.
-#[derive(Deserialize)]
-struct PatchIn {
-    entries: Vec<Value>,
-    #[serde(default)]
-    actions: Vec<Value>,
-    #[serde(default)]
-    fork_point: Option<cyphr::fork::ForkPoint>,
-    #[serde(default)]
-    branches: Option<Vec<Branch<Value>>>,
 }
 
 /// One entry: its `sequence` (required; its position is judged where the

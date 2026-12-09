@@ -1114,7 +1114,7 @@ pub async fn patch(
         .collect();
 
     let payload = PatchBody {
-        principal_id: response.principal_id.clone(),
+        principal_id: Some(response.principal_id.clone()),
         entries,
         actions,
         fork,
