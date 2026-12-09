@@ -284,28 +284,16 @@ pub fn open_store(path: &std::path::Path, total_check: bool) -> crate::Result<Cl
     Ok(engine)
 }
 
-/// Get the principal ID from a Principal.
+/// Get the principal's PG from a Principal: the engine's lookup key for its
+/// tip, so it must stay the same for the principal's whole life.
 ///
-/// This must be *stable*: it is used as the storage engine's lookup key for
-/// this principal's tip across its entire lifetime, so calling it again
-/// after further commits have been applied must still yield the same
-/// string it returned right after genesis.
-///
-/// Established (Level 3+) principals key off `pg()`, which is frozen for
-/// life the moment `principal/create` sets it. A principal that has not
-/// committed yet (the CLI commits its genesis before its first key change)
-/// has no stable field to key off other than `genesis_key()`, which is
-/// fixed at construction and never mutated afterward. `pr()` is NOT stable here: it
-/// is the live, continuously-recomputed Principal State, which moves with
-/// every subsequent commit -- using it produced a different "stable" ID on
-/// every save once any operation happened after genesis, silently losing
-/// the principal's own tip.
-///
-/// So a nascent principal's ID is the genesis-time PR, recomputed by
-/// rebuilding a throwaway `Principal` from the genesis key (looked up in
-/// `keystore` by its still-immutable thumbprint) -- byte-identical to what
-/// `init` computed and showed the user, regardless of how many mutations
-/// this principal has since accumulated.
+/// An established (Level 3+) principal keys off `pg()`, frozen once
+/// `principal/create` sets it. One that has not committed yet has no such
+/// field, and `pr()` is not stable (it moves with every commit, and keying on
+/// it silently lost the principal's own tip), so its id is the genesis-time
+/// PR, recomputed from a throwaway `Principal` rebuilt from the genesis key
+/// (found in `keystore` by its thumbprint): identical to what `init` showed
+/// the user, however many mutations have followed.
 pub fn get_pg_from_principal<S: cyphr::eml::Storage>(
     principal: &cyphr::Principal<S>,
     keystore: &impl KeyBackend,
@@ -478,7 +466,7 @@ pub struct RawCommit {
 }
 
 /// A principal's stored history as raw wire bundles, oldest first. Empty
-/// when the store holds nothing for `principal_id`.
+/// when the store holds nothing for `pg`.
 pub async fn raw_chain(
     engine: &CliStorageEngine,
     pg: &PrincipalGenesis,
@@ -547,7 +535,7 @@ pub fn labelled_czd(alg: cyphr::HashAlg, czd: &coz::Czd) -> crate::Result<String
     Ok(cyphr::state::TaggedDigest::new(alg, czd.as_bytes().to_vec())?.to_string())
 }
 
-/// Whether the action `blob` is signed by a key `principal_id` ever held:
+/// Whether the action `blob` is signed by a key `pg` ever held:
 /// a refusal for an inactive signer is then a verdict its history flipped,
 /// ignored (SPEC 6.2); a stranger key's is not.
 async fn signed_by_held_key(

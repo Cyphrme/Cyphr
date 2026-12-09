@@ -4,8 +4,8 @@
 //! SPEC 4.8.1: a data action is recorded in the Data Tree (DT) and forms no
 //! commit. SPEC 4.8.2: DR enters PR only by a signed `ds/create`, as its
 //! `id`; the signer computes that `id` over the DT it holds, and no
-//! verifier checks it against DT. How actions travel on the wire is open
-//! with the spec author; actions travel as action-only bundles.
+//! verifier checks it against DT. How actions travel on the wire is open in
+//! SPEC; here they travel as action-only bundles.
 
 use cyphr::replay::StoredCoz;
 use cyphr::{CozDraft, PayEncoding, PrincipalGenesis};
