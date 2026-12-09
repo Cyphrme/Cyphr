@@ -3,7 +3,7 @@
 //! Everything here is pure computation over bytes the [`Connector`]
 //! returned: the same body verifies identically whatever carried it.
 //!
-//! When an [`PeerKey`] is supplied, the response's signed statement
+//! When a peer's [`cyphr::Key`] is supplied, the response's signed statement
 //! must verify against it, canonicalize via [`TipReport::parse`], and
 //! attest to the principal actually requested -- see
 //! [`verify_authenticated_envelope`]. A genuine, validly-signed report for
@@ -32,15 +32,6 @@ use crate::wire::{ForkPatch, PatchBody};
 /// The response envelope wire version this client reads
 /// (`docs/specs/http-envelope.md`).
 pub(crate) const ENVELOPE_VERSION: u64 = 1;
-
-/// The key of a peer's server principal a signed statement must verify against.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeerKey {
-    /// The key's signature algorithm.
-    pub alg: coz::Alg,
-    /// The key's public key bytes.
-    pub pub_key: Vec<u8>,
-}
 
 /// One `/patch` request.
 #[derive(Debug, Clone, Copy)]
@@ -274,7 +265,7 @@ pub async fn fetch_patch<C: Connector>(
     connector: &C,
     request: &PatchRequest<'_>,
     policy: BindingPolicy,
-    expected: Option<&PeerKey>,
+    expected: Option<&cyphr::Key>,
 ) -> Result<VerifiedPatch, PatchFailure> {
     check_binding(connector, policy)?;
     let body = connector.exchange(&Request::get(request.target())).await?;
@@ -296,7 +287,7 @@ pub async fn fetch_patch_keyed<C: Connector>(
     connector: &C,
     request: &PatchRequest<'_>,
     policy: BindingPolicy,
-    keys: impl Fn(&coz::Thumbprint) -> Option<PeerKey>,
+    keys: impl Fn(&coz::Thumbprint) -> Option<cyphr::Key>,
 ) -> Result<VerifiedPatch, PatchFailure> {
     check_binding(connector, policy)?;
     let body = connector.exchange(&Request::get(request.target())).await?;
@@ -372,7 +363,7 @@ fn check_binding<C: Connector>(connector: &C, policy: BindingPolicy) -> Result<(
 pub fn verify_patch_body(
     body: &[u8],
     pg: &PrincipalGenesis,
-    expected: Option<&PeerKey>,
+    expected: Option<&cyphr::Key>,
 ) -> Result<VerifiedPatch, PatchFailure> {
     let pay = received_statement_pay(body);
     let pay = pay.as_deref();
@@ -511,7 +502,7 @@ pub enum Statement {
 /// [`PatchFailure::MalformedReport`] or [`PatchFailure::PrincipalMismatch`].
 pub fn verify_authenticated_envelope(
     body: &Value,
-    expected: &PeerKey,
+    expected: &cyphr::Key,
     pg: &PrincipalGenesis,
 ) -> Result<TipReport, PatchFailure> {
     authenticated_over(body, None, expected, pg)
@@ -524,7 +515,7 @@ pub fn verify_authenticated_envelope(
 fn authenticated_over(
     body: &Value,
     pay: Option<&[u8]>,
-    expected: &PeerKey,
+    expected: &cyphr::Key,
     pg: &PrincipalGenesis,
 ) -> Result<TipReport, PatchFailure> {
     let coz = signed_by(body, pay, expected)?;
@@ -550,7 +541,7 @@ fn authenticated_over(
 /// also for a statement that is not a held report.
 pub fn verify_held_envelope(
     body: &Value,
-    expected: &PeerKey,
+    expected: &cyphr::Key,
     pg: &PrincipalGenesis,
 ) -> Result<HeldReport, PatchFailure> {
     held_over(body, None, expected, pg)
@@ -561,7 +552,7 @@ pub fn verify_held_envelope(
 fn held_over(
     body: &Value,
     pay: Option<&[u8]>,
-    expected: &PeerKey,
+    expected: &cyphr::Key,
     pg: &PrincipalGenesis,
 ) -> Result<HeldReport, PatchFailure> {
     let coz = signed_by(body, pay, expected)?;
@@ -602,7 +593,7 @@ pub(crate) fn received_statement_pay(body: &[u8]) -> Option<Vec<u8>> {
 fn signed_by(
     body: &Value,
     pay: Option<&[u8]>,
-    expected: &PeerKey,
+    expected: &cyphr::Key,
 ) -> Result<coz::CozJson, PatchFailure> {
     let statement: Option<Statement> = body
         .get("statement")
@@ -610,13 +601,11 @@ fn signed_by(
     let Some(Statement::Signed(coz)) = statement else {
         return Err(PatchFailure::EnvelopeUnsignedOrMisSigned);
     };
-    let verified = cyphr::Key::from_pub_key(expected.alg.name(), expected.pub_key.clone())
-        .ok()
-        .zip(match pay {
-            Some(received) => Some(received.to_vec()),
-            None => serde_json::to_vec(&coz.pay).ok(),
-        })
-        .is_some_and(|(key, pay)| cyphr::parsed_coz::verify_signed(&pay, &coz.sig, &key).is_ok());
+    let verified = match pay {
+        Some(received) => Some(received.to_vec()),
+        None => serde_json::to_vec(&coz.pay).ok(),
+    }
+    .is_some_and(|pay| cyphr::parsed_coz::verify_signed(&pay, &coz.sig, expected).is_ok());
     if !verified {
         return Err(PatchFailure::EnvelopeUnsignedOrMisSigned);
     }

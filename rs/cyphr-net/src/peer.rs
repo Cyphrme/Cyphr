@@ -34,7 +34,7 @@ use serde_json::Value;
 use crate::connector::{BindingPolicy, Connector};
 use crate::evidence::tagged_pr;
 use crate::patch::{
-    EntryDefect, PatchFailure, PatchRequest, PeerKey, Statement, Step, fetch_patch, replay_order,
+    EntryDefect, PatchFailure, PatchRequest, Statement, Step, fetch_patch, replay_order,
     verify_authenticated_envelope,
 };
 use crate::report::TipReport;
@@ -636,11 +636,7 @@ impl PeerChain {
             .map_err(|_| PeerFailure::Tip(PatchFailure::EnvelopeUnsignedOrMisSigned))?;
         let tmb = header.tmb;
         let key = self.signing_key(&tmb)?;
-        let authority = PeerKey {
-            alg: key.signing_alg(),
-            pub_key: key.pub_key().to_vec(),
-        };
-        verify_authenticated_envelope(body, &authority, pg).map_err(PeerFailure::Tip)
+        verify_authenticated_envelope(body, key, pg).map_err(PeerFailure::Tip)
     }
 
     /// [`verify_tip`](Self::verify_tip), following the peer first when the

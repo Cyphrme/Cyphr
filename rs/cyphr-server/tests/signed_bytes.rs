@@ -374,10 +374,8 @@ async fn a_patch_statement_is_verified_over_the_received_bytes() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{resp:?}");
-    let key = cyphr_net::PeerKey {
-        alg: identity.alg(),
-        pub_key: identity.pub_key().to_vec(),
-    };
+    let key = cyphr::Key::from_pub_key(identity.alg().name(), identity.pub_key().to_vec())
+        .expect("the server key");
     let (alg, prv) = common::server_key(dir.path());
     let (_, served) =
         common::get_json(build_router(state.clone()), &format!("/patch?pg={pg}")).await;

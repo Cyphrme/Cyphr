@@ -11,14 +11,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_net::{
     BindingError, BindingKind, BindingPolicy, ChannelBinding, ConnectError, Connector,
-    HttpConnector, PatchFailure, PatchRequest, PeerKey, Request, fetch_patch,
+    HttpConnector, PatchFailure, PatchRequest, Request, fetch_patch,
     verify_authenticated_envelope,
 };
 use test_fixtures::kit::b64;
 
 /// base64url of 32 bytes `b`, the bare genesis-id / digest body form.
 struct Authority {
-    key: PeerKey,
+    key: cyphr::Key,
     prv: Vec<u8>,
     /// The thumbprint every statement it signs names: a statement names the
     /// key that signed it.
@@ -28,10 +28,7 @@ struct Authority {
 fn authority() -> Authority {
     let kp = coz::Alg::Ed25519.generate_keypair();
     Authority {
-        key: PeerKey {
-            alg: kp.alg,
-            pub_key: kp.pub_bytes.clone(),
-        },
+        key: cyphr::Key::from_pub_key(kp.alg.name(), kp.pub_bytes.clone()).expect("a key"),
         prv: kp.prv_bytes.clone(),
         tmb: kp
             .alg
@@ -43,7 +40,7 @@ fn authority() -> Authority {
 
 fn sign(auth: &Authority, pay: serde_json::Value) -> serde_json::Value {
     let bytes = serde_json::to_vec(&pay).unwrap();
-    let (sig, _) = test_fixtures::sign_unchecked(auth.key.alg.name(), &auth.prv, &bytes).unwrap();
+    let (sig, _) = test_fixtures::sign_unchecked(auth.key.signing_alg().name(), &auth.prv, &bytes).unwrap();
     serde_json::json!({
         "kind": "signed",
         "coz": { "pay": pay, "sig": Base64UrlUnpadded::encode_string(&sig) },
@@ -55,7 +52,7 @@ fn sign(auth: &Authority, pay: serde_json::Value) -> serde_json::Value {
 fn patch_body(auth: &Authority, pr: &str) -> Vec<u8> {
     let digest = |b: u8| format!("SHA-256:{}", b64(&[b; 32]));
     let pay = serde_json::json!({
-        "alg": auth.key.alg.name(),
+        "alg": auth.key.signing_alg().name(),
         "tmb": auth.tmb,
         "typ": "cyphr-server/receipt/tip",
         "pg": format!("SHA-256:{pr}"),

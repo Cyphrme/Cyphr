@@ -11,7 +11,7 @@ use super::record::*;
 use super::{Attested, PinnedPeer};
 use crate::connector::{Connector, Request};
 use crate::patch::{
-    ENVELOPE_VERSION, PatchEntry, PatchFailure, PatchRequest, PeerKey, Statement, VerifiedPatch,
+    ENVELOPE_VERSION, PatchEntry, PatchFailure, PatchRequest, Statement, VerifiedPatch,
     percent_encode_query_value, verify_patch_body,
 };
 use crate::peer::{PeerChain, PeerFailure};
@@ -369,11 +369,7 @@ pub(super) async fn signed_patch<C: Connector, S: VerifierStore>(
     };
     let (by, _) = accept_statement(session, &coz, received.as_deref()).await?;
     let key = session.chain.active_key(&by)?;
-    let key = PeerKey {
-        alg: key.signing_alg(),
-        pub_key: key.pub_key().to_vec(),
-    };
-    let mut verified = verify_patch_body(&body, pg, Some(&key))?;
+    let mut verified = verify_patch_body(&body, pg, Some(key))?;
     verified.binding = connector.channel_binding().cloned();
     Ok(verified)
 }
