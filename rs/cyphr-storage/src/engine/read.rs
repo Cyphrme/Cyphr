@@ -1074,7 +1074,7 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         for pin in pins {
             let tip = self.pinned_tip(source, pin).await?;
             principal
-                .reveal_embedded(&pin.member, cyphr::Tracking::Pin(Box::new(tip)))
+                .reveal_embedded(&pin.member.to_string(), cyphr::Tracking::Pin(Box::new(tip)))
                 .map_err(EngineError::Protocol)?;
         }
         Ok(())
@@ -1091,12 +1091,13 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         Box<dyn std::future::Future<Output = Result<cyphr::Tip, EngineError>> + Send + 'a>,
     > {
         Box::pin(async move {
-            let b = self.state_at(source, &pin.member, &pin.b).await?;
+            let (member, at) = (pin.member.to_string(), pin.b.to_string());
+            let b = self.state_at(source, &member, &at).await?;
             let mut tip = cyphr::Tip::new(&b, 0);
             for below in &pin.via {
                 let inner = self.pinned_tip(source, below).await?;
                 tip = tip
-                    .with_pinned_member(&below.member, inner)
+                    .with_pinned_member(&below.member.to_string(), inner)
                     .map_err(EngineError::Protocol)?;
             }
             Ok(tip)

@@ -1543,7 +1543,14 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                         "embedded principal {member} authorized a signer but its tip is not held"
                     )));
                 };
-                hops.push((member, b.clone()));
+                let labelled = |text: &str| {
+                    text.parse::<TaggedDigest>().map_err(|e| {
+                        EngineError::Storage(format!(
+                            "embedded principal {member} is pinned at `{text}`, not a digest: {e}"
+                        ))
+                    })
+                };
+                hops.push((labelled(&member)?, labelled(b)?));
             }
             add_path(&mut pins, &hops);
         }
@@ -1841,7 +1848,7 @@ fn same_genesis(
 /// Record the authorizing path `hops` (each a member and the PR it stood
 /// at, from A's Key Tree down) in `pins`, joining a pin of the same member
 /// at the same PR that another signer of the commit already made.
-fn add_path(pins: &mut Vec<EmbeddedPin>, hops: &[(String, String)]) {
+fn add_path(pins: &mut Vec<EmbeddedPin>, hops: &[(TaggedDigest, TaggedDigest)]) {
     let Some(((member, b), below)) = hops.split_first() else {
         return;
     };

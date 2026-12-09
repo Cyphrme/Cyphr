@@ -81,8 +81,8 @@ pub struct CommitManifest {
 /// not by whatever B pinned of C once.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EmbeddedPin {
-    pub member: String,
-    pub b: String,
+    pub member: TaggedDigest,
+    pub b: TaggedDigest,
     pub via: Vec<EmbeddedPin>,
 }
 
