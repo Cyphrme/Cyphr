@@ -18,7 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// The current envelope wire version.
 ///
 /// Clients gate on this integer and treat an unrecognized value as the
-/// migration signal (`docs/specs/http-envelope.md`, ruling
+/// migration signal (`docs/specs/http-envelope.md`,
 /// `[envelope-r-migration]`); every future envelope change bumps it.
 pub const ENVELOPE_VERSION: u32 = 1;
 

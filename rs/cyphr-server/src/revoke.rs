@@ -1,27 +1,21 @@
-//! Witness ingest of an uncommitted `key/revoke` coz -- a "naked revoke"
-//! (SPEC.md §6.4, confirmed model) under the **disclosed-key** model.
+//! Witness ingest of an uncommitted `key/revoke` coz, a "naked revoke"
+//! (SPEC.md §6.4), under the **disclosed-key** model.
 //!
-//! A naked revoke is a `key/revoke` coz signed *outside* any commit. Under
-//! the confirmed model a witness accepts one iff it is **self-signed**: the
-//! key named by the coz's `tmb` signs its own revoke. The request DISCLOSES
-//! that public key; verification recomputes `tmb = H(disclosed pub)` and checks
-//! the signature against the SAME disclosed key. A revoke signed by any key
-//! OTHER than the one it names fails the signature check, and a disclosed key
-//! that does not hash to the named `tmb` fails the bind -- together they are the
-//! self-signed-only rule, so there is no third-party path.
+//! A witness accepts a naked revoke iff it is self-signed: the request
+//! DISCLOSES the public key, verification recomputes `tmb = H(disclosed pub)`
+//! and checks the signature against that same key. A revoke signed by another
+//! key fails the signature check, and a disclosed key that does not hash to
+//! `tmb` fails the bind, so there is no third-party path. Verification reads
+//! no server state, so a poisoned index entry (an attacker's pub under a
+//! victim's `tmb`) cannot block the victim's own emergency revoke (§6.4), and
+//! the server need not have seen the key: a Level 1 principal has no commit
+//! (SPEC 3.1, 5.1) yet must be able to self-revoke.
 //!
-//! Verification reads no server state: it depends only on the material the
-//! client discloses, so a poisoned index entry (an attacker's pub stored under
-//! a victim's `tmb`) cannot block the victim's own emergency revoke -- the
-//! §6.4 availability property. Nor does it require the server to have seen
-//! the key: a Level 1 principal signs nothing a peer could have seen (SPEC
-//! 3.1, 5.1: no commit), yet its self-revoke must be recordable. The death
-//! set is bounded instead by the operator's quota (`[limits] max_dead_keys`)
-//! and the `/revoke` rate buckets. Past the quota, the revoke of a key some
-//! stored principal holds is still recorded (the route checks presence only
-//! then). Residual risk: while the set is full, the revoke of a Level 1 key
-//! this server never saw is refused (`507`), so a flood of junk revokes can
-//! deny that one case until the operator raises the quota.
+//! The death set is bounded instead by the operator's quota
+//! (`[limits] max_dead_keys`) and the `/revoke` rate buckets. Past the quota
+//! the revoke of a key some stored principal holds is still recorded; the
+//! revoke of a Level 1 key the server never saw is refused (`507`), so a flood
+//! of junk revokes can deny that one case until the operator raises the quota.
 
 use coz::Thumbprint;
 use cyphr::revoke::{Cutoff, ParsedRevoke, RevokeFailure, VerifiedRevoke, parse_naked_revoke};
@@ -55,7 +49,7 @@ pub fn interpret(envelope: &[u8]) -> Result<VerifiedRevoke, AppError> {
 /// Record a verified naked revoke in the engine, the one store of deaths
 /// every capability consults. `/revoke` and the gossip and witness-sync
 /// recorders come through here; the cutoff is this node's own receipt
-/// time (#203).
+/// time.
 ///
 /// The engine's blob-store record is the truth (I1; it judges admission
 /// and forks, and a rebuild re-verifies it). The engine also holds the

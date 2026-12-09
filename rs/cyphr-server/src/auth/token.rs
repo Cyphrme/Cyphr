@@ -1,52 +1,30 @@
 //! Bearer-token issuance and verification (SPEC.md 17.4).
 //!
-//! A bearer token is a signed Coz message *from the service*: the server
-//! signs the claims with its own [`ServerIdentity`], and a holder presents
-//! the resulting opaque string on subsequent requests instead of re-signing
-//! each one. `issue_login_token` is called from the login flow (`auth::login`);
-//! `verify_token` is called from `auth::middleware`'s bearer-verification
-//! helpers, wired into `/push`'s optional admission knob.
+//! A bearer token is a signed Coz message from the service: the server signs
+//! the claims with its own [`ServerIdentity`] and a holder presents the opaque
+//! string instead of re-signing each request. `issue_login_token` is called by
+//! `auth::login`, `verify_token` by `auth::middleware`, wired into `/push`'s
+//! optional admission knob.
 //!
-//! There is no revocation list (ruling R8), but a session is bound to the
-//! key that opened it: a login token carries that key's thumbprint in
-//! [`LOGIN_KEY_FIELD`], and route protection refuses the token once the key
-//! is no longer active in the server's current view of the principal
-//! (`auth::middleware`). `exp` still caps a session on top of that.
+//! There is no revocation list, but a session is bound to the key that opened
+//! it: the token carries that key's thumbprint in [`LOGIN_KEY_FIELD`] and route
+//! protection refuses it once the key leaves the principal's current chain;
+//! `exp` still caps a session. A login over the Noise transport also commits
+//! to its channel: the client signs the session's handshake hash `h` into the
+//! login and the server signs it into the token ([`CHANNEL_FIELD`]), so the
+//! token is good only on that channel. A plain-HTTP login carries no `h` and
+//! gets a key-bound token with no channel claim; neither login can be
+//! presented as the other, and admission reads the channel only from the
+//! server-signed token. The token names the app it was minted for
+//! ([`AUDIENCE_FIELD`], SPEC 17.4), which the server already verified is its
+//! own, and the server accepts only tokens that name it.
 //!
-//! A login over the principal-authenticated Noise transport commits to its
-//! channel: the client signs the session's handshake hash `h` into the
-//! login, the server accepts it only from the session's own principal and
-//! key and only when `h` equals that session's hash, and then signs the
-//! hash into the token ([`CHANNEL_FIELD`]) so the token is good only on
-//! that channel (Noise section 11.2: the handshake hash is the channel
-//! binding). A login over plain HTTP, a browser edge, carries no `h` and
-//! gets a token with no channel claim: that session is bound to its key
-//! alone. Neither login can be presented as the other. Admission reads the
-//! channel only from this server-signed token, never from the request.
-//!
-//! # Bearer residual
-//!
-//! A token is still a bearer credential. A channel-bound token is useless
-//! off its channel, but whoever controls that channel (the client's own
-//! endpoint, or a process that reads its memory) can use it until `exp`; a
-//! key-bound (browser) token has no channel at all and works for anyone who
-//! holds it until `exp` or until its key leaves the chain. Binding narrows
-//! theft, it does not make a token proof of possession. The lifetime is
-//! therefore short and configured (`session_ttl_secs`, at most an hour),
-//! and a session is never extended: only a new login, which proves
-//! possession of the key again, mints a new token. A timestamp-flow login
-//! can be replayed inside its window; the challenge flow is single-use.
-//! That residual is why Authenticated Atomic Actions (AAA), each signed
-//! individually by the key, are preferred over a bearer token for
-//! sensitive operations.
-//! The binding is a signed claim rather than a server-side session table,
-//! so it survives a restart and adds no state.
-//!
-//! A token names the app it was minted for ([`AUDIENCE_FIELD`], SPEC 17.4):
-//! the audience the login signed, which the server has already verified is
-//! its own. The server holds one audience, so it accepts only tokens that
-//! name it; an app reading a token checks the same claim against its own
-//! name.
+//! A token stays a bearer credential: binding narrows theft but is not proof
+//! of possession, so the lifetime is short and configured
+//! (`session_ttl_secs`, at most an hour) and never extended; a new login mints
+//! a new token. A timestamp-flow login can be replayed inside its window; the
+//! challenge flow is single-use. That residual is why Authenticated Atomic
+//! Actions, signed individually, are preferred for sensitive operations.
 
 use std::collections::BTreeSet;
 
@@ -76,7 +54,7 @@ pub const BEARER_TOKEN_TYP: &str = cyphr_net::login::BEARER_TYP;
 /// The signed claim naming the thumbprint (`<ALG>:<b64ut>`, in the key's
 /// own hash family) of the principal key that logged in. The server signs it, so a holder cannot
 /// rebind a session to a different key; route protection re-checks that key
-/// against the principal chain on every request (#162). A token without it
+/// against the principal chain on every request. A token without it
 /// was not minted by a login and is refused ([`TokenError::Unbound`]).
 pub const LOGIN_KEY_FIELD: &str = "ltmb";
 
@@ -227,8 +205,7 @@ impl SessionClaims {
         self.expires
     }
 
-    /// The thumbprint of the server key that signed the token (SPEC.md
-    /// 17.4 / ruling R8).
+    /// The thumbprint of the server key that signed the token (SPEC.md 17.4).
     #[must_use]
     pub fn issuer(&self) -> &coz::Thumbprint {
         &self.issuer
@@ -305,7 +282,7 @@ impl ServerIdentity {
     /// audience, authorizing `perms`, expiring `ttl` after the login's own
     /// `now`, plus the thumbprint of the key that logged in. That
     /// thumbprint is signed into the token so route protection can end the
-    /// session when the key leaves the chain or dies (#162).
+    /// session when the key leaves the chain or dies.
     ///
     /// The token is always stamped with [`BEARER_TOKEN_TYP`]; the caller
     /// cannot mint a token under any other `typ`, which is the issuance

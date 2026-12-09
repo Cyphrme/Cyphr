@@ -306,7 +306,7 @@ async fn patch_envelope_empty_range_signs_only_at_the_anchor() {
 
 /// RED: a [`TipState`] reporting `commit_count == 0` -- unreachable
 /// via the real commit-ingestion path today, but nothing in the TYPE
-/// enforces that, which is exactly #98/#156's complaint -- must never
+/// enforces that -- must never
 /// let `sign_tip_attestation` sign a receipt at all, and must never
 /// panic doing so.
 ///

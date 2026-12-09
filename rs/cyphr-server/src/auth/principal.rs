@@ -139,7 +139,7 @@ pub enum KeyReconciliation {
 
 /// The server acting as its own Cyphr principal.
 ///
-/// Holds the stable PG (the engine `principal_id` under which the chain is
+/// Holds the stable PG (the engine `pg` under which the chain is
 /// served) and the material needed to reload and extend that chain. The
 /// current signing key is not held in memory: the signing-key file at
 /// `signing_key_path` is the single source of truth, so a rotation that
@@ -309,27 +309,22 @@ impl ServerPrincipal {
     /// Rotate the server's signing key on its own chain: activate
     /// `new_keypair`, retire the current key, leave the PG unchanged.
     ///
-    /// Both halves of the swap are persisted, in an order that makes every
-    /// crash point recoverable at the next boot (see
-    /// [`reconcile_key_file`](Self::reconcile_key_file)):
-    ///
-    /// 1. `new_keypair` is written to `<signing_key_path>.next` and fsynced, before the chain knows
-    ///    about it, so the private half of any key the chain activates already exists on disk.
-    /// 2. The chain is extended with a `key/replace` (the public truth).
-    /// 3. `.next` is renamed over the key file and the directory fsynced.
-    ///
-    /// A crash after 1 leaves a `.next` the chain does not know (discarded
-    /// at boot); after 2, a `.next` the chain has active (adopted at boot);
-    /// after 3, nothing to reconcile. The rename is atomic, so the key file
-    /// is always whole: the retired key or the rotated-in one, never a
-    /// torn write. The PG is frozen at genesis and is unaffected.
+    /// Persisted in an order that makes every crash point recoverable at the
+    /// next boot (see [`reconcile_key_file`](Self::reconcile_key_file)):
+    /// `new_keypair` is written to `<signing_key_path>.next` and fsynced before
+    /// the chain knows it, so the private half of any activated key already
+    /// exists on disk; the chain is extended with a `key/replace`; then `.next`
+    /// is renamed over the key file (atomic) and the directory fsynced. A crash
+    /// after the first step leaves a `.next` the chain does not know
+    /// (discarded at boot), after the second one it has active (adopted), after
+    /// the third nothing to reconcile.
     ///
     /// This persists the chain and key file only. It does NOT refresh the
-    /// running process's live signing identity — the in-memory
-    /// `AppState.identity` that login and token issuance read — which stays
-    /// on the retired key until the process reloads it from the file (on a
-    /// fresh boot, or via [`AppState::rotate_signing_key`](crate::AppState::rotate_signing_key)
-    /// on an owned `AppState`).
+    /// running process's live signing identity (`AppState.identity`, read by
+    /// login and token issuance), which stays on the retired key until the
+    /// process reloads it from the file, on a fresh boot or via
+    /// [`AppState::rotate_signing_key`](crate::AppState::rotate_signing_key)
+    /// on an owned `AppState`.
     pub async fn rotate(
         &self,
         engine: &ServerEngine,

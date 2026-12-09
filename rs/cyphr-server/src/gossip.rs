@@ -1,48 +1,29 @@
 //! Peer-side anti-entropy: a configured timer that runs the verifier's pull
-//! step against the peers the operator chose.
+//! step against the peers the operator chose, dialled at the configured
+//! address so a deployment (or the scenario proxy) can carry and cut the link.
 //!
-//! The timer is not a second protocol. Each round, for every principal the
-//! server holds, it opens a [`cyphr_net::Record`] over the engine's
-//! kept state of the principal and calls the same [`cyphr_net::pull`] a
-//! verifying client calls, then stores what verified:
+//! The timer is not a second protocol: each round, for every principal the
+//! server holds, it opens a [`cyphr_net::Record`] over the engine's kept state
+//! and calls the same [`cyphr_net::pull`] a verifying client calls, then stores
+//! what verified. The record starts from the engine's verified state, so a
+//! round verifies the commits past it; a principal with no current kept state
+//! is replayed once from its stored genesis commit. Commits past the tip go
+//! through the engine, which verifies them again; a proved rival branch is
+//! kept for `/branches` and `/evidence`; a verified naked revoke enters the
+//! death set; a resync proof a peer holds (SPEC 15.8 item 2) is offered with
+//! the peer's chain from the first commit this server lacks. A proof moves no
+//! head, so a principal in Error here, or read in Error by a peer, is never
+//! idle and takes the full round; a proof selecting a branch this server
+//! already holds, with no more heads, is not seen by the gate and arrives from
+//! its sender or a later full round.
 //!
-//! - the record starts from the verified state the engine already keeps, so a round verifies the
-//!   commits past that state (a peer's new head), not the chain. A principal the engine keeps no
-//!   current state for (evicted, not written since a restart, or one whose history embeds another
-//!   principal's pin or Key Tree digest, which are always replayed) is replayed once from its
-//!   stored genesis commit. A fork a peer proves needs the commits below it, which the record reads
-//!   from the store then;
-//! - commits past the stored tip go through the engine, which verifies them again before
-//!   persisting;
-//! - a rival branch the pull proved is handed to the engine, which keeps it so `/branches` and
-//!   `/evidence` serve it on;
-//! - a naked revoke that verified is recorded in the death set, so it travels on to the peers that
-//!   ask this server;
-//! - a resync proof a peer holds (SPEC 15.8 item 2) is offered to the engine with the peer's chain
-//!   from the first commit this server lacks, so a fork the principal resolved by proof resolves
-//!   here too. A proof moves no head, so a principal in Error here, or that a peer reads in Error
-//!   (it lists more heads than this server), is never idle: it takes the full round, which asks for
-//!   proofs. A peer that holds a proof selecting a branch this server holds, with no more heads, is
-//!   not seen by the gate; the proof reaches this server from its sender or a later full round.
-//!
-//! Peers are dialled at the address configured, so a deployment (or the
-//! scenario proxy) can carry and cut the link.
-//!
-//! A principal whose every peer is idle is not pulled: when each peer lists
-//! only heads this server holds (or does not hold the principal at all),
-//! there is nothing to fetch and the stored chain is not replayed. The
-//! idle test is [`cyphr_net::PeerHeads::idle`], the one the pull step
-//! itself uses. The revoke probe is never skipped: a naked revoke moves no
-//! head, so each round still asks every peer about the principal's active
-//! keys, remembered from the last round (see [`Gossip`]).
-//!
-//! Limits, stated rather than hidden: only principals the server already
-//! holds are pulled (a peer learns a new principal from its owner's `/push`;
-//! discovery is not part of this), and a peer serves every action bundle it
-//! holds with each patch, so a pull reads them all (an action already held
-//! is not verified again). The gate reads heads only, so it is as
-//! blind to data actions that move no head as the pull step is; that is
-//! the open action question (GitHub #211), not something the gate adds.
+//! A principal whose every peer is idle ([`cyphr_net::PeerHeads::idle`], the
+//! test the pull step itself uses) is not pulled. The revoke probe is never
+//! skipped, since a naked revoke moves no head (see [`Gossip`]). Limits: only
+//! held principals are pulled (discovery is out of scope), a peer serves every
+//! action bundle with each patch, and the gate reads heads only, so it is as
+//! blind to data actions that move no head as the pull step is, which is an
+//! open question the gate does not add to.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::future::Future;
@@ -284,7 +265,7 @@ impl Gossip {
         state.metrics.gossip_round();
     }
 
-    /// The remembered revoke-probe keys of `principal_id` when the gate
+    /// The remembered revoke-probe keys of `pg` when the gate
     /// says idle: the engine's tip is the one the keys were read at, and
     /// every peer lists only heads the engine holds (a 404 lists none).
     /// `None` when any of that cannot be shown, which runs the full pull,
@@ -410,7 +391,7 @@ impl ChainSource for StoredChain {
     }
 }
 
-/// A record of `principal_id` at the engine's tip, opened over the
+/// A record of `pg` at the engine's tip, opened over the
 /// engine's verified state of it (`StorageEngine::at_tip`): no commit is
 /// replayed here, whether or not a peer answers.
 async fn open_record(state: &Arc<AppState>, pg: &PrincipalGenesis) -> Result<Record, RoundError> {
@@ -463,7 +444,7 @@ fn log_located(
 
 /// How the server applies what a pull verified: the engine reads the
 /// genesis itself, since the server admitted the principal, revokes are
-/// recorded at this node's own receipt time, never the relayer's (#203),
+/// recorded at this node's own receipt time, never the relayer's,
 /// and an embedded principal that cannot be opened is left out.
 fn round_policy() -> PullPolicy<'static> {
     PullPolicy {
@@ -597,7 +578,7 @@ async fn round_principal(
     Ok(memo)
 }
 
-/// The resync proofs `connector`'s peer holds for `principal_id` that this
+/// The resync proofs `connector`'s peer holds for `pg` that this
 /// server does not (by root and signer), each as the `{pay, sig}` coz it was served in.
 pub(crate) async fn fresh_resyncs<C: Connector>(
     state: &AppState,
@@ -635,7 +616,7 @@ pub(crate) async fn fresh_resyncs<C: Connector>(
         .collect()
 }
 
-/// Fetch the pinned `peer`'s resync proofs for `principal_id` and, when it
+/// Fetch the pinned `peer`'s resync proofs for `pg` and, when it
 /// holds any this server lacks, its chain as its principal signed it: what
 /// the engine is offered
 /// ([`StorageEngine::ingest_pulled`](cyphr_storage::engine::StorageEngine::ingest_pulled)).
@@ -679,7 +660,7 @@ fn refused(pg: &PrincipalGenesis, err: &cyphr_storage::engine::EngineError, what
 }
 
 /// Record each verified naked revoke in the engine (SPEC 6.4), at this
-/// node's own receipt time, never the relayer's (#203). A revoke the engine
+/// node's own receipt time, never the relayer's. A revoke the engine
 /// refuses is logged and skipped. Gossip and a witness's sync both record
 /// through this.
 pub(crate) async fn record_revokes(state: &AppState, revoked: &[cyphr_net::RevokedKey]) {
@@ -695,7 +676,7 @@ pub(crate) async fn record_revokes(state: &AppState, revoked: &[cyphr_net::Revok
 // The ingest core's other half: fetch a principal from a peer, check it
 // ========================================================================
 
-/// Fetch `principal_id` from the pinned `peer` and apply it: the whole
+/// Fetch `pg` from the pinned `peer` and apply it: the whole
 /// chain from genesis, for a principal this node holds nothing of, so there
 /// is no record to resume. The patch's statement must be one the peer's
 /// principal signed, checked strictly before any entry is decoded. The
@@ -713,7 +694,7 @@ async fn fetch_unheld(
     apply_fetched(state, peer, pg, patch).await
 }
 
-/// Apply a verified patch of `principal_id` fetched from `peer`, and check
+/// Apply a verified patch of `pg` fetched from `peer`, and check
 /// the tip it attests against the one this node then holds.
 async fn apply_fetched(
     state: &Arc<AppState>,
@@ -878,7 +859,7 @@ async fn apply_fetched(
     Ok(applied)
 }
 
-/// A read asked for `principal_id`: fetch it from the configured peers when
+/// A read asked for `pg`: fetch it from the configured peers when
 /// the setting says so (`[gossip] fetch_on_read`, on for a witness) and this
 /// node does not hold it. A principal it holds is kept current by the gossip
 /// timer, so a read of one makes no request to a peer; one it does not hold
@@ -899,7 +880,7 @@ pub(crate) async fn fetch_on_read(state: &Arc<AppState>, pg: &PrincipalGenesis) 
 }
 
 /// The fetch a read triggers, whatever `fetch_on_read` says: bring
-/// `principal_id` in step with the configured peers, as one gossip round
+/// `pg` in step with the configured peers, as one gossip round
 /// does for a held principal and a fetch from genesis does for one that is
 /// not held.
 pub async fn fetch_from_peers(state: &Arc<AppState>, pg: &PrincipalGenesis) {

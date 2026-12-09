@@ -1,31 +1,25 @@
 //! `backup` and `restore`: a copy of the `record/` tree and its return.
 //!
-//! **Consistency.** `record/` holds every fjall database the server was
-//! told (blobs with the EML keyspaces). Each is opened by
-//! this command first, which takes fjall's exclusive lock (no server is
-//! running) and replays its journal; the commit counts are taken, and the
-//! stores are closed before the copy. The lock cannot be held across the
-//! copy, so a server started mid-copy could tear it. The copy is therefore
-//! checked: it must open and replay cleanly, and hold exactly the commit
-//! counts and the key death records taken before the copy, or the backup
-//! is refused and deleted. A naked revoke writes only a blob record (the
-//! key death set) and adds no commit, so the death records are compared
-//! apart from the counts. The check detects a torn copy, it does not
-//! prevent one. The copy is fsynced (files, then directories) before it is
-//! published, and the directory holding it after, so a report of a backup
-//! is never over bytes a power cut can empty. `index/` is derived
-//! (ADR-0002) and is neither copied nor trusted back: a restore drops it
-//! and rebuilds from the restored blobs (I1).
+//! **Consistency.** `record/` holds every fjall database the server was told.
+//! The command opens each first, taking fjall's exclusive lock (no server is
+//! running) and replaying its journal, takes the commit counts, and closes
+//! the stores before the copy. The lock cannot be held across the copy, so a
+//! server started mid-copy could tear it; the copy is therefore checked, and a
+//! backup that cannot open, replay cleanly and hold exactly the commit counts
+//! and key death records taken before is refused and deleted (a naked revoke
+//! adds no commit, so deaths compare apart from counts). The check detects a
+//! torn copy and does not prevent one. Files, then directories, are fsynced
+//! before the backup is published, so a reported backup is never over bytes a
+//! power cut can empty. `index/` is derived (ADR-0002) and is neither copied
+//! nor trusted back: a restore drops it and rebuilds from the restored blobs
+//! (I1).
 //!
-//! **Deaths.** A restore returns the store to an older state, but a key
-//! this store recorded as revoked stays revoked (the guide: there is no
-//! un-revoke). The death records of the displaced store are therefore
-//! carried into the restored one, earliest cutoff of a key standing, and
-//! the report names each key it carried.
-//!
-//! **Keys.** The copy is of `record/` only. The server's signing key
-//! lives at `signing_key_path`; a backup refuses to run if that file sits
-//! inside `record/`, so a backup never copies private key material.
+//! **Deaths.** A restore returns the store to an older state, but a revoked
+//! key stays revoked (there is no un-revoke): the displaced store's death
+//! records carry into the restored one, earliest cutoff standing, and the
+//! report names each. **Keys.** Only `record/` is copied, and a backup refuses
+//! to run if `signing_key_path` sits inside it, so it never copies private key
+//! material.
 
 use std::fmt;
 use std::path::{Path, PathBuf};

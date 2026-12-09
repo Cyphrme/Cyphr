@@ -554,7 +554,7 @@ pub enum AdmissionConfig {
     ///
     /// Single-use only by design; multi-use and expiring tokens are a
     /// deferred extension that fits this file+hash shape without a wire
-    /// change -- see issue #117.
+    /// change.
     Invite {
         /// Path to the deployment's `sha256(token)` hex-line file.
         tokens_path: PathBuf,

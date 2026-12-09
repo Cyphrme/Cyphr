@@ -117,8 +117,8 @@ const MAX_REVOKED_ASKS: usize = 128;
 pub struct PatchQuery {
     /// Principal genesis identifier.
     pub pg: PrincipalGenesis,
-    /// Resync anchor: a tagged content digest (spec author's #140; the anchor root
-    /// is PR). Raw string here -- the `patch` handler parses it into a
+    /// Resync anchor: a tagged content digest (a PR, SPEC 13).
+    /// Raw string here -- the `patch` handler parses it into a
     /// [`cyphr::state::TaggedDigest`] and refuses a malformed value with the
     /// app's JSON error envelope, matching the `GET /e/{digest}` handler's
     /// precedent. Omit to resync from genesis. Sequence is never accepted
@@ -202,7 +202,7 @@ pub struct TipResponse {
     /// `null` for a Dead principal.
     pub ar: Option<TaggedDigest>,
     /// Current Commit Root; `null` if no commit has populated the EML log
-    /// yet, matching the signed statement's `roots.cr` (#147).
+    /// yet, matching the signed statement's `roots.cr`.
     /// `docs/specs/http-envelope.md` `[envelope-r-cr]`.
     pub cr: Option<TaggedDigest>,
     pub commit_id: TaggedDigest,
@@ -349,7 +349,7 @@ pub struct KeyedIdentity {
 // Handlers
 // ========================================================================
 
-/// A read of `principal_id`: fetch it from the configured peers first when
+/// A read of `pg`: fetch it from the configured peers first when
 /// the node is set to (`[gossip] fetch_on_read`, on for a witness).
 async fn fetch_on_read(state: &Arc<AppState>, pg: &PrincipalGenesis) {
     crate::gossip::fetch_on_read(state, pg).await;
@@ -603,29 +603,21 @@ fn parse_claim(raw: &str) -> Result<ProofClaim, AppError> {
     }
 }
 
-/// `GET /proof?pg=<PG>&size=<n>&claim=<claim>` -- the certificate that a
-/// claim holds of the log of the principal's first `n` commits (SPEC 4.4),
-/// whatever algorithm the commits involved were made under:
+/// `GET /proof?pg=<PG>&size=<n>&claim=<claim>` -- the certificate that a claim
+/// holds of the log of the principal's first `n` commits (SPEC 4.4), whatever
+/// algorithm the commits involved were made under. `member:<i>` says the
+/// commit at position `i` is in it (the answer also carries that commit's
+/// `bundle`, which the asker needs to compute the transaction root);
+/// `extends:<from>` says it extends the log of the first `from` commits, to
+/// the head `GET /tip`'s `root` reports.
 ///
-/// - `member:<i>`: the commit at position `i` is in it; the answer also carries that commit's
-///   `bundle`, which the asker needs to compute the transaction root the certificate is checked
-///   against;
-/// - `extends:<from>`: it extends the log of the first `from` commits, to the head `GET /tip`'s
-///   `root` reports;
-///
-/// The payload is `{certificate}` (and `bundle` for `member:`) and nothing
-/// else; the size is asked for. The asker checks the certificate against an
-/// anchor it built itself (`cyphr::proof::verify`). What a thin client can
-/// establish is only that the log it pinned contains or precedes what it
-/// asked about; that its pinned root is the principal's current one needs a
-/// witness, which this route is not.
-///
-/// An unknown or unparsable claim is a 400. A claim the log does not answer
-/// is a 422: an index or size past it, or a log whose last commit left the
-/// principal with no keys and no data (so its root has no state root to
-/// open). A
-/// store that cannot be read is the server's, a 5xx. A principal in Error
-/// has no single log (SPEC 15.5) and is a 409.
+/// The payload is `{certificate}` (and `bundle` for `member:`); the asker
+/// checks it against an anchor it built itself (`cyphr::proof::verify`), and
+/// whether a pinned root is current needs a witness, which this route is not.
+/// An unknown or unparsable claim is a 400; a claim the log does not answer
+/// (an index or size past it, or a log whose last commit left no keys and no
+/// data, so its root has no state root to open) is a 422; an unreadable store
+/// is a 5xx; a principal in Error has no single log (SPEC 15.5) and is a 409.
 #[tracing::instrument(skip(state))]
 pub async fn proof(
     State(state): State<Arc<AppState>>,
@@ -837,8 +829,8 @@ pub async fn patch(
 ) -> Result<impl IntoResponse, AppError> {
     fetch_on_read(&state, &query.pg).await;
 
-    // Retyped from a bare sequence to a content digest (spec author's #140: the
-    // anchor root is PR). Parsed here, once, at the same boundary the
+    // Retyped from a bare sequence to a content digest (SPEC 13: the anchor is
+    // a PR). Parsed here, once, at the same boundary the
     // existing `GET /e/{digest}` handler (`entity`, below) parses a digest
     // path parameter -- a malformed anchor is refused with the app's JSON
     // error envelope, not axum's generic query-rejection, matching that
@@ -928,28 +920,18 @@ pub async fn patch(
         fork,
     };
 
-    // Signed via the same tip-attestation path `/tip` uses (K10): the
-    // envelope attests the AUTHORITY's current tip, accurate ONLY when a
-    // request is served through to that tip. A bounded `to` can stop short
-    // of the tip -- signing the current-tip attestation over a response
-    // that does not actually reach it would misdescribe what was served
-    // (the bounded-`to` attestation edge). Resolved here by refusing to
-    // sign a bounded response rather than attesting a state later than what
-    // was actually served -- the simpler of the two resolutions, since
-    // re-deriving roots AT an arbitrary bounded position is a materially
-    // larger change. `to=None` (every existing caller and test) is
-    // unaffected.
-    //
-    // Unlike `/tip`, a failure to sign is NOT otherwise propagated as a
-    // hard error: `/patch`'s entries are independently re-verified by every
+    // Signed via the same tip-attestation path `/tip` uses: the envelope
+    // attests the AUTHORITY's current tip, accurate only when the request is
+    // served through to it. A bounded `to` can stop short, so a bounded
+    // response is served unsigned rather than attesting a state later than what
+    // was served; re-deriving roots at an arbitrary bounded position is a
+    // materially larger change. Unlike `/tip`, a failure to sign is not
+    // otherwise a hard error: `/patch`'s entries are re-verified by every
     // witness that applies them (`submit_commit`), so an authority whose
-    // own re-derived roots momentarily disagree with its index (the same
-    // desync guard `/tip` enforces strictly) is safer serving them
-    // unsigned than refusing to serve at all.
-    //
-    // In Error no tip exists to attest (SPEC 15.5): the statement is the
-    // held one `/tip` signs, naming the heads, and a bounded `to`
-    // (which could stop short of them) is served unsigned as above.
+    // re-derived roots momentarily disagree with its index is safer serving
+    // them unsigned than refusing to serve. In Error no tip exists to attest
+    // (SPEC 15.5): the statement is the held one `/tip` signs, naming the
+    // heads, and a bounded `to` is served unsigned as above.
     let coz = match tip {
         Some(_) if in_error => held_patch_statement(&state, &query.pg, query.to.is_some()).await,
         Some(t) => {
@@ -974,7 +956,7 @@ pub async fn patch(
 
 /// `POST /push` — accept and validate a signed commit bundle.
 ///
-/// Authorization is the payload's own signatures (ARCHITECT RULING R7):
+/// Authorization is the payload's own signatures:
 /// no bearer token is required, including for a brand-new principal's
 /// genesis (which cannot have logged in yet). A bearer token is an
 /// OPTIONAL admission/anti-abuse knob -- if one IS presented, it must
@@ -1365,8 +1347,8 @@ mod push_response_tests {
     }
 
     /// The payload and the signed statement of one response
-    /// state "no commit root yet" the same way: JSON `null` (#147 retired
-    /// the `""` sentinel on the wire). Unit: no ordinary push reaches a tip
+    /// state "no commit root yet" the same way: JSON `null` (the `""`
+    /// sentinel is retired on the wire). Unit: no ordinary push reaches a tip
     /// with no commit root.
     #[tokio::test]
     async fn absent_cr_is_null_in_payload_and_statement() {

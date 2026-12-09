@@ -104,7 +104,7 @@ pub enum ReceiptError {
 ///
 /// `sr`, `ar` and `cr` are `Option<String>`. A principal that is
 /// key-established but has not yet finalized a data commit has no commit
-/// root (#147); a Dead principal (SPEC 11) has no AR, and no SR unless it
+/// root; a Dead principal (SPEC 11) has no AR, and no SR unless it
 /// holds data (SPEC 3.7). The absence is typed here rather than signaled by
 /// an empty-string sentinel: `None` serializes to JSON `null` on the wire
 /// ([`Roots::to_value`]), never `""`. `pr` is always present once a
@@ -353,7 +353,7 @@ pub(crate) async fn held_statement(
 }
 
 /// The accepted commit's 0-indexed sequence position: `commit_count`'s
-/// checked predecessor (#98/#156). `commit_count == 0` can only mean a
+/// checked predecessor. `commit_count == 0` can only mean a
 /// desynchronized or corrupted tip -- `MemoryIndexer::index_commit`
 /// computes `commit_count` as the chain's own length, so `get_tip` never
 /// returns `0` for an existing principal today -- but nothing in the TYPE

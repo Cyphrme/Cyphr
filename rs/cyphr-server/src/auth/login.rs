@@ -1,33 +1,25 @@
 //! Login flows (SPEC.md §17.2) and their one shared, centralized payload
 //! schema.
 //!
-//! Two flows issue a bearer token on success: challenge-response (Option
-//! A) and timestamp-based (Option B). Both sign the same login payload
-//! shape and differ only in their replay defense -- a single-use signed
-//! challenge versus a bounded timestamp window.
+//! Two flows issue a bearer token: challenge-response (Option A) and
+//! timestamp-based (Option B). Both sign the same login payload and differ
+//! only in replay defense: a single-use signed challenge versus a bounded
+//! timestamp window.
 //!
-//! # Both ends are named in the signature (ruling R6)
+//! Both ends are named in the signature, because SPEC 17.2's examples name
+//! neither and both omissions are exploitable. Without the audience (the
+//! authority segment of the login `typ`, SPEC 7.3), a malicious service could
+//! relay a login signed for it to a victim service and collect a token there,
+//! the relay WebAuthn closes by binding the origin; the client asserts it and
+//! the server verifies it against its own configured identity, never an
+//! unsigned transport detail. Without the claimed principal a `tmb`-only
+//! lookup is ambiguous, since SPEC permits one key across many principals
+//! (Appendix "Sharing Keys"): the signer names the principal and the server
+//! verifies the `tmb` is an active key of that principal.
 //!
-//! SPEC 17.2's examples name neither the *audience* (which service the
-//! signer believes they are authenticating to) nor the *claimed
-//! principal*. Both omissions are exploitable:
-//!
-//! - **Audience.** Without it, a malicious service M can relay a login a user signed for M to a
-//!   victim service S and collect a token for the user at S -- the adversary-in-the-middle relay
-//!   WebAuthn closes by binding the origin inside the signed `clientData`. Here the audience is the
-//!   authority segment of the login `typ` (SPEC 7.3), asserted by the client based on where it
-//!   believes it is connecting and verified by the server against its own configured identity. It
-//!   is never taken from an unsigned transport detail the counterparty controls.
-//! - **Principal.** SPEC permits one key across many principals (Appendix "Sharing Keys"), so a
-//!   `tmb`-only lookup is ambiguous by construction. The signer names the principal it claims; the
-//!   server verifies the `tmb` is an active key of *that* principal, never inferring the principal
-//!   from the `tmb`.
-//!
-//! The wire contract (typs, claim names, build, parse, challenge) lives in
-//! `cyphr_net::login`, shared with the user's device and a relying
-//! party. This module adds what only the server decides: the audience it
-//! accepts, the principal's key and lifecycle checks, and the token it
-//! issues.
+//! The wire contract lives in `cyphr_net::login`; this module adds what only
+//! the server decides: the audience it accepts, the principal's key and
+//! lifecycle checks, and the token it issues.
 
 use std::sync::Arc;
 
@@ -385,7 +377,7 @@ pub async fn login(
         ))
     })?;
 
-    // One schema parse + audience binding for both flows (ruling R6a).
+    // One schema parse + audience binding for both flows.
     let parsed = parse_login(&request, audience)?;
 
     // Read the *claimed* principal and gate on it: key active in it, and
