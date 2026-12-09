@@ -86,8 +86,8 @@ pub enum EntryDefect {
     Shape(cyphr::replay::ShapeError),
     /// The entry states no `sequence`.
     NoSequence,
-    /// The entry's `sequence` is not its position: one past the entry
-    /// before it, or the fork point's height plus its place in a branch.
+    /// The entry's `sequence` is not its position in the chain it was
+    /// asked for.
     SequenceMismatch,
 }
 
@@ -386,9 +386,7 @@ pub fn verify_patch_body(
     // The envelope is settled; the payload is read by value, once.
     let payload = PatchIn::deserialize(body["payload"].take())
         .map_err(|err| PatchFailure::MalformedResponse(err.to_string()))?;
-    // The common chain starts wherever the request's anchor put it; each
-    // branch starts at the fork point.
-    let mut entries = decode_entries(payload.entries, None);
+    let mut entries: Vec<PatchEntry> = payload.entries.iter().map(decode_entry).collect();
     let fork = match (payload.fork_point, payload.branches) {
         (None, None) => None,
         (Some(point), Some(branches)) => {
@@ -397,7 +395,7 @@ pub fn verify_patch_body(
                 .map(|b| Branch {
                     head: b.head,
                     canonical: b.canonical,
-                    entries: decode_entries(b.entries, Some(point.height)),
+                    entries: b.entries.iter().map(decode_entry).collect(),
                 })
                 .collect();
             Some(
@@ -450,36 +448,18 @@ struct PatchIn {
     branches: Option<Vec<Branch<Value>>>,
 }
 
-/// Each of `entries`, decoded, as a run of commits that follows one by one
-/// from `base`, or from its own first entry's stated sequence when the
-/// anchor of the request decides where it starts.
-fn decode_entries(entries: Vec<Value>, base: Option<u64>) -> Vec<PatchEntry> {
-    let base = base.unwrap_or_else(|| {
-        entries
-            .first()
-            .and_then(|e| e.get("sequence"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-    });
-    entries
-        .iter()
-        .zip(base..)
-        .map(|(entry, position)| decode_entry(entry, position))
-        .collect()
-}
-
-/// One entry: its `sequence` (required, and its `position`), then its
-/// bundle.
-fn decode_entry(entry: &Value, position: u64) -> PatchEntry {
-    let stated = entry.get("sequence").and_then(Value::as_u64);
-    let bundle = match stated {
-        None => Err(EntryDefect::NoSequence),
-        Some(sequence) if sequence != position => Err(EntryDefect::SequenceMismatch),
-        Some(_) => decode_bundle(entry),
-    };
-    PatchEntry {
-        sequence: stated.unwrap_or(position),
-        bundle,
+/// One entry: its `sequence` (required; its position is judged where the
+/// position is known, against the chain held), then its bundle.
+fn decode_entry(entry: &Value) -> PatchEntry {
+    match entry.get("sequence").and_then(Value::as_u64) {
+        None => PatchEntry {
+            sequence: 0,
+            bundle: Err(EntryDefect::NoSequence),
+        },
+        Some(sequence) => PatchEntry {
+            sequence,
+            bundle: decode_bundle(entry),
+        },
     }
 }
 

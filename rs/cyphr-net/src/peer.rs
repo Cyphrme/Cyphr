@@ -515,6 +515,14 @@ impl PeerChain {
                         .bundle
                         .as_ref()
                         .map_err(|defect| defect_failure(index, *defect))?;
+                    // The full chain is asked for, so an entry's own
+                    // sequence is its position.
+                    if entry.sequence != index as u64 {
+                        return Err(PeerFailure::Entry {
+                            index,
+                            defect: EntryDefect::SequenceMismatch,
+                        });
+                    }
                     offered_commits.push((index, commit.decoded()));
                 },
                 Step::Actions(a) => {
