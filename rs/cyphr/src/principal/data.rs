@@ -208,28 +208,26 @@ impl PrincipalState {
     }
 
     /// Whether the action of `tmb` dated `now` counts: the key that
-    /// authorizes it, or why none does. This is the one judgment of a data
-    /// action, for admission and for every read of DT: the signer's key active
-    /// at `now` in the key history (SPEC 6.2, 6.5), the principal not frozen
-    /// (SPEC 14.9) or deleted (SPEC 11.4) at `now`, and the key not cut off by
-    /// a naked revoke (SPEC 6.4). A commit dated before `now` can change the
-    /// answer either way, so it is never stored. A new submission is refused
-    /// while the principal is frozen or deleted now; held history is judged at
-    /// its own `now`.
-    ///
-    /// A naked revoke gates admission only and re-judges nothing held (SPEC
-    /// 14.12, no retrospection), so what DT shows ([`Arrival::Held`]) is a
-    /// function of the commits and the held actions alone. The same-second tie
-    /// is unsettled: an action dated exactly at a removal is judged after it.
-    /// A key of an embedded principal is judged by that principal's key
-    /// history at `now` (SPEC 10.3).
+    /// authorizes it, or why none does. The one judgment of a data action, for
+    /// admission and every read of DT: the signer's key active at `now` in the
+    /// key history (SPEC 6.2, 6.5), the principal not frozen (SPEC 14.9) or
+    /// deleted (SPEC 11.4) at `now`, and the key not cut off by a naked revoke
+    /// (SPEC 6.4). A commit dated before `now` can change the answer either
+    /// way, so it is never stored. A new submission is refused while the
+    /// principal is frozen or deleted now; held history is judged at its own
+    /// `now`. A naked revoke gates admission only and re-judges nothing held
+    /// (SPEC 14.12), so what DT shows ([`Arrival::Held`]) is a function of the
+    /// commits and the held actions alone. The same-second tie is unsettled:
+    /// an action dated exactly at a removal is judged after it. A key of an
+    /// embedded principal is judged by that principal's key history at `now`
+    /// (SPEC 10.3).
     ///
     /// # Errors
     ///
     /// `GenesisIncomplete` before the genesis commit; `AlreadyDeleted` or
     /// `Frozen` when the principal was not taking actions at `now`;
     /// `KeyRevoked` for a key revoked at or before `now`; `EmbeddedErrored`
-    /// for a key of an embedded principal in Error; `UnknownKey` otherwise.
+    /// for an embedded principal's key in Error; `UnknownKey` otherwise.
     pub(super) fn judge(
         &self,
         tmb: &coz::Thumbprint,
