@@ -1267,6 +1267,41 @@ pub async fn entity(
 }
 
 // ========================================================================
+// Operability
+// ========================================================================
+
+/// `GET /healthz` -- can this peer serve? Unauthenticated; the body names
+/// no principal, path, or error text (causes go to the log, not the wire).
+pub async fn healthz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    // A failed sync of the record leaves it refusing every write until
+    // restart, and the sentinel probe may still succeed (it is not that
+    // sync).
+    if !state.engine.durability_lost() && state.health.storage_writable().await {
+        (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "status": "unavailable",
+                "error": "storage unavailable",
+            })),
+        )
+    }
+}
+
+/// `GET /metrics` -- Prometheus text exposition of the request, refusal,
+/// accepted-push and commit-log-behind counters.
+pub async fn metrics(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        state.metrics.render(state.engine.log_append_failures()),
+    )
+}
+
+// ========================================================================
 // A committed push is always reported as committed
 // ========================================================================
 
@@ -1354,39 +1389,4 @@ mod push_response_tests {
         assert_eq!(payload_cr, signed_cr, "wire: {wire}");
         assert!(signed_cr.is_null(), "wire: {wire}");
     }
-}
-
-// ========================================================================
-// Operability
-// ========================================================================
-
-/// `GET /healthz` -- can this peer serve? Unauthenticated; the body names
-/// no principal, path, or error text (causes go to the log, not the wire).
-pub async fn healthz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    // A failed sync of the record leaves it refusing every write until
-    // restart, and the sentinel probe may still succeed (it is not that
-    // sync).
-    if !state.engine.durability_lost() && state.health.storage_writable().await {
-        (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
-    } else {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "status": "unavailable",
-                "error": "storage unavailable",
-            })),
-        )
-    }
-}
-
-/// `GET /metrics` -- Prometheus text exposition of the request, refusal,
-/// accepted-push and commit-log-behind counters.
-pub async fn metrics(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    (
-        [(
-            axum::http::header::CONTENT_TYPE,
-            "text/plain; version=0.0.4; charset=utf-8",
-        )],
-        state.metrics.render(state.engine.log_append_failures()),
-    )
 }
