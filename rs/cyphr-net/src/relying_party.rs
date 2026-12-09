@@ -1,25 +1,22 @@
 //! A separated relying party (SPEC 17.2, 17.5): a service that signs a
 //! principal in only on what it replayed itself.
 //!
-//! The relying party holds a [`Record`] of one principal, anchored at the
-//! genesis key or the genesis commit id ([`Anchor`]): never the PG alone,
-//! because one key set under different openers derives one PG, so a PG
-//! cannot tell the principal the relying party was pinned to from another
-//! opener's chain. It keeps the record current with [`RelyingParty::refresh`]
-//! (the pull step over peers it chose) and decides a login only from the
-//! key set that replay produced. A peer's statement is read only if the
-//! principal it was pinned as signed it, and only to decide what to fetch.
+//! It holds a [`Record`] of one principal anchored at the genesis key or
+//! genesis commit id ([`Anchor`]), never the PG alone, since one key set
+//! under different openers derives one PG. [`RelyingParty::refresh`] keeps
+//! the record current (the pull step over peers it chose) and a login is
+//! decided only from the key set that replay produced; a peer's statement is
+//! read only if the principal it was pinned as signed it, and only to decide
+//! what to fetch.
 //!
-//! Currency is the relying party's own: the **pull age**, how long ago its
-//! newest successful pull of the principal's chain finished, on its own
-//! clock. Beyond [`RpConfig::pull_age_bound`] it refuses to sign anyone in
-//! and ends the sessions it holds, naming the unmet currency
-//! ([`Refusal::Stale`]). The principal's newest signed `now` is reported
-//! beside it ([`Trust::principal_now_age`]) but never decides.
-//!
-//! A removed key leaves the key set once a pull replays the removal, so a
-//! session ends within the pull age bound plus one refresh interval of the
-//! removal reaching a peer the relying party pulls from.
+//! Currency is the relying party's own: the pull age, how long ago its
+//! newest successful pull finished, on its own clock. Beyond
+//! [`RpConfig::pull_age_bound`] it refuses to sign anyone in and ends held
+//! sessions ([`Refusal::Stale`]); the principal's newest signed `now` is
+//! reported ([`Trust::principal_now_age`]) but never decides. A removed key
+//! leaves the key set once a pull replays the removal, so a session ends
+//! within the pull age bound plus one refresh interval of the removal
+//! reaching a peer it pulls from.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -309,7 +306,7 @@ pub struct RelyingParty<S: VerifierStore + ChallengeStore> {
 }
 
 impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
-    /// A relying party for the principal `principal_id` (its PG) pinned at
+    /// A relying party for the principal `pg` (its PG) pinned at
     /// `anchor`, keeping its state in `pins`. It holds no view until
     /// [`refresh`](Self::refresh) succeeds.
     #[must_use]

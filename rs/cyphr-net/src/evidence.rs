@@ -17,12 +17,11 @@
 //! server signature takes part, so it convicts no server
 //! (`arch-principal-fork-evidence`).
 //!
-//! # Replay copy
+//! # Replay
 //!
-//! [`replay_chain`] replays commits onto a principal the way `peer.rs`
-//! and `cyphr-storage` do; the core has no public replay entry point, so
-//! this is a third copy of that rule. HA1 replaces all three with one core
-//! function.
+//! [`replay_chain`] replays commits onto a principal through the core's one
+//! replay entry point ([`cyphr::replay::replay_held`], by way of
+//! `peer::replay_entry`), as [`PeerChain`](crate::PeerChain) does.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;

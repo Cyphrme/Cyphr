@@ -2,28 +2,21 @@
 //! a login or checks one: the user's device, a Cyphr server, and a
 //! separated relying party.
 //!
-//! It follows the spec author's login design (`login/README.md` and
-//! `login/login.go` on the `zami` branch): the user signs a login request,
-//! the service verifies it and signs a bearer token. The challenge is
-//! optional there; when one is used it is a Coz the service signed, and the
-//! request carries it back beside its own signature so the service need
-//! only recognise its own signature. Four `typ` names are recommended:
-//! `.../challenge/create`, `.../request/create`, `.../bearer/create` (the
-//! token) and `.../bearer/delete` (sign-out, which is the client dropping
-//! its token; nothing issues it, so no constant is kept for it).
+//! The user signs a login request, the service verifies it and signs a
+//! bearer token (design reference: `login/README.md`). A challenge is
+//! optional; when used it is a Coz the service signed, carried back beside
+//! the request's own signature so the service need only recognise its own.
+//! Four `typ` names are recommended: `.../challenge/create`,
+//! `.../request/create`, `.../bearer/create` and `.../bearer/delete`
+//! (sign-out is the client dropping its token, so no constant is kept).
 //!
-//! # What is bound
-//!
-//! - **Audience.** The authority segment of the request and challenge `typ` is the service the
-//!   signer believes it is signing in to. A service accepts only its own name there, so a login
-//!   signed for one service cannot be relayed to another.
-//! - **Principal.** SPEC permits one key across many principals, so a `tmb` alone is ambiguous. The
-//!   request names the principal as `pg`, and the service looks the key up in that principal only.
-//! - **Single use.** A challenge is redeemed once: [`SpentChallenges`] remembers a used nonce until
-//!   the challenge could no longer verify.
-//!
-//! Correlation is not hidden: a principal's `pg` and `tmb` are the same at
-//! every service it signs in to.
+//! What is bound: the audience (the authority segment of `typ`, the service
+//! the signer believes it signs in to; a service accepts only its own name,
+//! so a login cannot be relayed), the principal (`pg`, since SPEC permits one
+//! key across many principals and a `tmb` alone is ambiguous) and single use
+//! ([`SpentChallenges`] remembers a used nonce until the challenge could no
+//! longer verify). Correlation is not hidden: a principal's `pg` and `tmb`
+//! are the same at every service it signs in to.
 
 use std::collections::BTreeMap;
 

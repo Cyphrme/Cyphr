@@ -1,54 +1,29 @@
 //! Signed gossip: the pull step over pinned peers, and the record it fills.
 //!
-//! Pinning ([`pin`]) and the pull step ([`pull`]) are one module because
-//! they are one rule: a peer's own statements count only as the principal it
-//! was pinned as signed them.
+//! Pinning ([`pin`]) and the pull step ([`pull`]) are one rule: a peer's own
+//! statements count only as the principal it was pinned as signed them. A
+//! peer is a pinned mirror of principal-signed objects, never a source of
+//! truth. [`pull`] reads, over each chosen peer's
+//! [`Connector`](crate::Connector), the heads it states (`/tip`), the patch
+//! from the verifier's own tip (`/patch`) and the naked revokes of keys the
+//! record holds (`/revoked`). An answer that does not verify refuses that
+//! peer for the round; everything else is replayed by the core from the
+//! verifier's own [`Record`], so a peer changes the verdict only through
+//! commits and revokes whose signatures verify. The record becomes the
+//! longest verified chain; two commits over one `pre` are a [`ForkFinding`]
+//! kept as evidence, never merged (SPEC 15.8, I2); a verified naked revoke
+//! deactivates the key (SPEC 6.4); a lower tip is a peer behind, and the
+//! record never regresses.
 //!
-//! # The pull step
-//!
-//! A peer here is a mirror of principal-signed objects, never a source of
-//! truth, and a pinned one ([`crate::gossip`]). [`pull`] reads three things
-//! from each chosen peer over its [`Connector`](crate::Connector): the heads it states
-//! (`/tip`), the patch from the verifier's own tip (`/patch`), and the naked
-//! revokes of the keys the verifier's record holds (`/revoked`). The
-//! peer's own statements (its heads, and the tip a patch attests) count
-//! only when the principal it was pinned as signed them; an answer that
-//! does not verify refuses that peer for the round. Everything else is
-//! replayed by the core from the verifier's own [`Record`], so what a peer
-//! says changes the verdict only through commits and revokes whose
-//! signatures verify:
-//!
-//! - **prefix-consistent**: the record becomes the longest verified chain;
-//! - **two commits over one `pre`**: a [`ForkFinding`] naming both (SPEC 15.8). The record keeps
-//!   the chain it held; a fork is evidence, never a merge (I2);
-//! - **a verified naked revoke**: the key is inactive in the record from then on (SPEC 6.4);
-//! - **a lower tip**: the peer is behind. The record never regresses.
-//!
-//! The anchor is the verifier's own and out of band: the genesis key, or
-//! the genesis commit id ([`Anchor`]). A PG alone is not an anchor, because
-//! one key set under different openers derives one PG from different
-//! genesis commits, so the PG cannot tell the anchored chain from another
-//! opener's.
-//!
-//! Peer heads are signed hints that decide what to fetch, never what to
-//! believe: a head is compared with the commit ids the verifier already
-//! replayed, and anything it names that the verifier does not hold is
-//! fetched and replayed or ignored. A signed tip that names a commit the
-//! peer's own served chain does not hold is refused.
-//!
-//! # Pinning
-//!
-//! A peer is named by its URL ([`PeerAddr`]) and pinned on first use
-//! ([`pin`]): the node asks the peer's `/server` for the principal it is,
-//! checks the answer is a statement signed by a key of that principal's own
-//! chain, and records the principal's genesis. From then on the same URL
-//! must answer as the same principal; another one is a loud error
-//! ([`PinError::IdentityChanged`]) and is never re-pinned. The pin is the
-//! genesis, not a key, so a rotation of the signing key changes nothing.
-//!
-//! A [`Peer`] exists only as the result of [`pin`], and an [`Attested`]
-//! claim only as the result of a statement the pinned principal signed, so
-//! no verdict can rest on a peer's unsigned word.
+//! The anchor is the verifier's own and out of band ([`Anchor`]): the genesis
+//! key or genesis commit id, never a PG alone, because one key set under
+//! different openers derives one PG from different genesis commits. Heads
+//! are signed hints about what to fetch, never what to believe. A [`Peer`]
+//! exists only as the result of [`pin`], which asks `/server` for the
+//! principal, checks a statement signed by a key of that principal's own
+//! chain and records its genesis; the URL must then answer as the same
+//! principal ([`PinError::IdentityChanged`] is loud and never re-pinned). The
+//! pin is the genesis, not a key, so a signing-key rotation changes nothing.
 
 mod bundle;
 mod fork;

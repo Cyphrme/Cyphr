@@ -1,34 +1,25 @@
 //! A peer as a principal: pinned by its PG and genesis key, followed over
 //! `/patch`, and the authority for the statements the peer signs.
 //!
-//! A client that pins a bare signing key cannot follow a rotation; a client
-//! that pins the peer's *chain* can. [`PeerChain`] holds the peer's own
-//! principal, replayed locally by the core from the pinned genesis, and
-//! judges every signed tip against the keys ACTIVE in
-//! that chain: a statement is never accepted by key bytes alone, and a key
-//! the held chain has retired is refused. The pattern is the pinned-origin,
-//! verified-log shape of C2SP `tlog-checkpoint`: trust is rooted in what
-//! the client pinned, and everything else is verified up from it.
+//! A client that pins a bare signing key cannot follow a rotation; one that
+//! pins the peer's chain can. [`PeerChain`] holds the peer's own principal,
+//! replayed by the core from the pinned genesis, and judges every signed tip
+//! against the keys ACTIVE in that chain: never key bytes alone, and a
+//! retired key is refused (the pinned-origin, verified-log shape of C2SP
+//! `tlog-checkpoint`). Nothing the peer says about its chain is trusted
+//! beyond the signed commits the core verifies on replay: a followed patch
+//! is compared with the held chain and only the commits past it replay, onto
+//! a copy of the held tip, so a failed or hostile follow leaves the held
+//! chain as it was (I2).
 //!
-//! # Snapshot trust
-//!
-//! Keys are judged against the held chain SNAPSHOT, as with
-//! [`verify_tip`](PeerChain::verify_tip): a key the peer retires after the
-//! last [`follow`](PeerChain::follow) stays accepted until the caller
-//! follows again. The caller owns the re-follow policy (how often, and
-//! after which signal); [`PeerChain::verify_tip_following`] re-follows
-//! only to admit a key the snapshot lacks, never to retire one.
-//!
-//! Nothing the peer says about its own chain is trusted beyond the signed
-//! commits the core verifies on replay. A followed patch is compared with
-//! the held chain, and only the commits past it are replayed, onto a copy
-//! of the held tip, so a failed or hostile follow leaves the held chain
-//! exactly as it was (I2: a fork is detected, never merged).
-//!
-//! No I/O lives here except the one `/patch` fetch in [`PeerChain::follow`]
-//! through a [`Connector`]; [`PeerChain::verify_tip`] is pure, so a carrier that already holds a
-//! statement (a Noise responder, gossip) can verify it against the chain
-//! without HTTP.
+//! Keys are judged against the held SNAPSHOT: a key the peer retires after
+//! the last [`follow`](PeerChain::follow) stays accepted until the caller
+//! follows again, and the caller owns that policy.
+//! [`PeerChain::verify_tip_following`] re-follows only to admit a key the
+//! snapshot lacks, never to retire one. The one I/O is the `/patch` fetch in
+//! [`PeerChain::follow`] through a [`Connector`]; [`PeerChain::verify_tip`] is
+//! pure, so a carrier that already holds a statement can verify it without
+//! HTTP.
 
 use cyphr::eml::MemoryStorage;
 use cyphr::parsed_coz::CozHeader;
@@ -330,8 +321,8 @@ impl PeerChain {
     /// it names signed it. Every Coz-valid revoke is accepted, whatever its
     /// `now` or `rvk`: the key's cutoff is this verifier's own clock at the
     /// first revoke of it accepted (SPEC 14.12: a statement is judged by
-    /// the current `now`, not `rvk`; the spec author on #203: the key
-    /// stops at the witness's receipt time), and a later revoke of the key
+    /// the current `now`, not `rvk`; the key stops at the witness's receipt
+    /// time), and a later revoke of the key
     /// changes nothing. From then on a statement by that key dated at or
     /// after the cutoff is refused ([`PeerFailure::KeyRevoked`]), as is the
     /// key for [`active_key`](Self::active_key), which carries no statement
@@ -604,7 +595,7 @@ impl PeerChain {
     }
 
     /// Verify a signed `/tip` envelope against the keys active in the held
-    /// chain snapshot. `principal_id` is the principal the tip is about (not
+    /// chain snapshot. `pg` is the principal the tip is about (not
     /// the peer's own).
     ///
     /// A key the peer retired after the last [`follow`](Self::follow) is

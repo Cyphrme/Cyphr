@@ -88,7 +88,7 @@ pub(super) struct Head {
 /// The view a peer states of one principal: the commit ids it lists as
 /// heads. A plain value, so the idle predicate does not care where it
 /// came from; the source is the tip or held statement the peer's pinned
-/// principal signed (GitHub #211).
+/// principal signed.
 #[derive(Debug, Clone)]
 pub struct PeerHeads(pub(super) Vec<Head>);
 
@@ -101,8 +101,8 @@ impl PeerHeads {
     ///
     /// It reads heads only, so it is exactly as blind as the heads: a
     /// peer's data actions that moved no head are invisible to it, as they
-    /// are to the pull's own skip (GitHub #211, the spec author's ruling
-    /// on data actions is pending).
+    /// are to the pull's own skip (what a pull does about a peer's data
+    /// actions is an open question).
     #[must_use]
     pub fn idle(&self, holds: impl Fn(&str) -> bool) -> bool {
         Self::idle_of(&self.0, holds)
@@ -118,7 +118,7 @@ impl PeerHeads {
     }
 }
 
-/// The heads `peer` states for `principal_id`, as the principal it was
+/// The heads `peer` states for `pg`, as the principal it was
 /// pinned as signed them. `None` when the peer does not hold the principal
 /// (404): it has nothing to pull from, which is idle.
 ///
@@ -141,7 +141,7 @@ pub async fn peer_heads<C: Connector, S: VerifierStore>(
     }
 }
 
-/// The patch of `principal_id` that `peer` serves, taken only as the
+/// The patch of `pg` that `peer` serves, taken only as the
 /// principal it was pinned as signed it: the statement is by a key its
 /// chain lets sign, fresh, and not older than the last accepted, before an
 /// entry is decoded. For a holder that stores what it fetches, as the heads
@@ -229,7 +229,7 @@ pub(super) async fn raw_payload_of<C: Connector>(
     fetch_answer(connector, target).await.map(|a| a.payload)
 }
 
-/// The peer's `/tip` for `principal_id`, taken only as a statement its
+/// The peer's `/tip` for `pg`, taken only as a statement its
 /// pinned principal signed: the heads it states, who signed and when. The
 /// answer's own payload is returned beside them for the log root it
 /// carries, which the caller checks by proof and never pins.
@@ -324,7 +324,7 @@ pub(crate) async fn peer_locates<C: Connector, S: VerifierStore>(
     }
 }
 
-/// A patch of `principal_id` whose statement the peer's pinned principal
+/// A patch of `pg` whose statement the peer's pinned principal
 /// signed: the statement is taken through [`accept_statement`], so it is by
 /// a key the peer's chain lets sign, fresh, and not older than the last,
 /// before an entry is decoded.

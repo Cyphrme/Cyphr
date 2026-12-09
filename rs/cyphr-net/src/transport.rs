@@ -1,74 +1,19 @@
 //! The principal-authenticated transport: Noise NN, then Cyphr-signed
 //! handshake-hash statements.
 //!
-//! # Design
-//!
-//! A session has two layers. The Noise layer, `Noise_NN_25519_ChaChaPoly_
-//! BLAKE2s`, gives a confidential, integrity-protected stream between two
-//! unauthenticated parties, keyed by ephemeral Diffie-Hellman keys that
-//! live only in memory for one handshake. The Cyphr layer then
-//! authenticates the parties: each signs the Noise handshake hash `h` with
-//! a key of its own principal, and the other verifies the signature
-//! against that principal's chain. `h` is unique to the session and
-//! identical on both sides (Noise section 11.2), so a statement is good
-//! for one session and, through its `role`, one direction.
-//!
-//! The order is SIGMA-I (Krawczyk, "SIGMA", 2003): the responder proves
-//! itself first, and the initiator sends its identity only after the
-//! responder's statement verified, so an unverified peer never learns who
-//! is calling. The statement is a Coz message over the pay
-//! `{alg, h, now, pr, role, tmb, typ}` with `typ`
-//! [`BIND_TYP`]; the pattern is TLS 1.3 `CertificateVerify` and the SSH
-//! exchange-hash signature (RFC 4253 section 8), with a Cyphr key in place
-//! of a certificate. The responder is judged by the keys ACTIVE in the
-//! [`PeerChain`] the caller pinned ([`PeerChain::active_key`]); the
-//! initiator by the chain the server stores for the principal it names (or,
-//! for an unstored Level 1 principal, by its self-certifying key sidecar).
-//!
-//! No long-lived key exists outside Cyphr: both Noise keys are
-//! per-handshake ephemerals, and the signing keys are the principals' own,
-//! supplied through the [`Signer`] seam. Nothing here stores a private key.
-//!
-//! ## Why NN
-//!
-//! Noise's static-key patterns (XX, IK, XK, KK) need each authenticating
-//! side to hold a long-lived static DH key, a key that is not a Cyphr key
-//! and would need its own distribution, rotation and revocation. N, K and X
-//! are one-way patterns (the responder cannot answer on the same stream).
-//! NN has no static key at all; identity is carried entirely by the
-//! signatures over the handshake hash, which is what Noise section 11.2
-//! prescribes for a channel binding.
-//!
-//! ## Noise implementation record
-//!
-//! - Crate: `snow`, pinned `=0.10.2`.
-//! - Audit: CI's `rust-audit` job (`rustsec/audit-check`) audits this crate at `=0.10.2`; it is the
-//!   check of record. RUSTSEC-2024-0011 (unauthenticated nonce increment in the stateful
-//!   `TransportState`) is patched from 0.9.5, so 0.10.2 is not affected by it.
-//!
-//! # Wire format
-//!
-//! Every handshake message and transport message is one frame: a
-//! big-endian `u16` length, then the Noise message. After the handshake:
-//!
-//! 1. the responder sends its statement as the first transport message;
-//! 2. the initiator, once it verified that, replies with its own, plus a `keys` sidecar (an array
-//!    of exactly one `{alg, pub, tmb}`, SPEC 4.6.1) beside `{pay, sig}`; the singular `key` is
-//!    refused;
-//! 3. the responder answers with one ack message, accept or a typed refusal ([`encode_ack`]), and
-//!    `connect` returns only after an accept;
-//! 4. the initiator then sends requests and the responder answers, each a *logical message*: a
-//!    `u32` big-endian length and the body, chunked over as many Noise messages as Noise's 65535
-//!    byte limit needs. A request body is `method (1 byte), target length (u16), target, payload`;
-//!    a response body is `status (u16), payload`.
-//!
-//! A statement's plaintext is the Coz JSON; an empty plaintext is "no
-//! statement". The sidecar is not signed and carries no authority of its
-//! own: a responder holding a stored chain for the named principal ignores
-//! it and verifies against that chain. Only for a principal it has no chain
-//! for (a Level 1 principal, whose id is its key's thumbprint) does it use
-//! the sidecar, and then the key must hash to the thumbprint the statement
-//! names and the thumbprint must be the claimed principal.
+//! The Noise layer (`Noise_NN_25519_ChaChaPoly_BLAKE2s`) gives a
+//! confidential stream between unauthenticated parties; the Cyphr layer then
+//! has each side sign the handshake hash `h` with a key of its own principal,
+//! and the other verify it against that principal's chain. The order is
+//! SIGMA-I: the responder proves itself first and the initiator sends its
+//! identity only after that verified. The responder is judged by the keys
+//! ACTIVE in the pinned [`PeerChain`] ([`PeerChain::active_key`]), the
+//! initiator by the chain the server stores for its principal (or, for an
+//! unstored Level 1 principal, by its self-certifying key sidecar). NN has no
+//! static key, so no long-lived key exists outside Cyphr; signing keys come
+//! through the [`Signer`] seam and nothing here stores a private key. The
+//! frame layout, the choice of NN and the `snow` audit record are in
+//! `docs/reference/http-api.md`.
 
 use std::net::SocketAddr;
 use std::time::Duration;

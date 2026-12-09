@@ -17,7 +17,7 @@ use crate::wire::HeldHead;
 /// `String`.
 ///
 /// `sr`, `ar` and `cr` are `Option`. A principal that is key-established
-/// but has not yet finalized a data commit has no commit root (#147); a
+/// but has not yet finalized a data commit has no commit root; a
 /// Dead principal (SPEC 11) has no AR, and no SR unless it holds data
 /// (SPEC 3.7). A signed receipt carries each absence as wire `null`, typed
 /// here as `None` rather than rejected as malformed; a field missing from
@@ -173,13 +173,11 @@ fn parse_digest_field(value: &Value) -> Result<TaggedDigest, cyphr::error::Error
 
 /// Parse a `roots.cr`-shaped JSON value: unlike every other digest field,
 /// JSON `null` is not rejected here -- it is the wire encoding for "no
-/// commit root yet" (#147: a principal that is key-established but has
+/// commit root yet" (a principal that is key-established but has
 /// not finalized a data commit) -- and parses to `None`. Any other value
 /// must still be a JSON string that parses as a [`TaggedDigest`], exactly
-/// as [`parse_digest_field`]; the empty string this function used to
-/// special-case is no longer accepted -- #147 retires that sentinel in
-/// favor of the type, so `""` is now malformed like any other non-digest
-/// string.
+/// as [`parse_digest_field`]; the empty string is malformed like any other
+/// non-digest string.
 /// A root that may be `null` but must be present: a field missing from the
 /// `roots` claim is malformed, not an absent root (`Value` indexing would
 /// otherwise read a missing key as `null`).

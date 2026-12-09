@@ -85,40 +85,19 @@ impl Pinned {
 
 /// The state a verdict depends on, kept in the node's own store and read
 /// from, and written to, it before it is used: pinned positions, key
-/// cutoffs and accepted resync proofs. Memory is fine for a read cache; it
-/// is not production storage, so a restart changes no verdict.
+/// cutoffs, accepted resync proofs and fork evidence. Memory is fine for a
+/// read cache; it is not production storage, so a restart changes no verdict.
 ///
 /// Durable, asynchronous and fallible, because on a server the store is the
-/// engine. A fault is an error, never "no pin", "no position", "no cutoff"
-/// or "no proof".
-///
-/// The contract every store meets:
-///
-/// - `position(pg)` is the last position advanced to for `pg` through any URL;
-/// - `pinned(url)` is the principal bound to that URL, with that same position;
-/// - `advance(url, from, to, evidence)` is a compare-and-set on the whole position: it succeeds
-///   exactly when the position held for `to.pg` equals `from` in every field (`None`: none held),
-///   then holds `to` and binds `url` to `to.pg` as one atomic, durable step; any other state is
-///   [`PinError::Moved`] and changes nothing. `from == to` confirms the position and binds the URL.
-///   Of any set of concurrent calls with one `from`, at most one succeeds. The store holds no chain
-///   and does not compare heights or tips; the library proves a position extends the one it read.
-///   `evidence` is the verified signed statement the move rests on, as received, kept with what the
-///   move writes; it is empty when no statement stands behind the move, the peer's replayed chain
-///   alone doing;
-/// - `forget(url)` removes the URL's pin and leaves the position;
-/// - `cutoff(tmb)` is the earliest cutoff noted for the key; `note_death` is handed the verified
-///   naked revoke as received, to keep it;
-/// - `accepted(pg)` is the `(root, signer)` of each resync proof accepted for the principal;
-///   `accept` is handed the verified proof, to keep its evidence and the key that signed it;
-/// - `forks(pg)` is the fork evidence items kept for the principal, in byte order, each exactly as
-///   `note_fork` was handed it; noting the same bytes again keeps one. The store does not read an
-///   item: the caller checks each against the chain it replays, so a store holds evidence and never
-///   a verdict;
-/// - `fork_overflowed(pg)` is whether `note_fork_overflow` was ever called for the principal: the
-///   caller could not keep every commit it was shown, so a fork may stand that it cannot see.
-///
-/// Every one of these is a fault ([`PinError::Store`]) when the store cannot be read or written,
-/// never an empty answer.
+/// engine: a fault is [`PinError::Store`], never "no pin", "no position", "no
+/// cutoff" or "no proof". `advance` is a compare-and-set on the whole
+/// position: it succeeds only when the position held for `to.pg` equals
+/// `from` in every field, then holds `to` and binds the URL as one atomic,
+/// durable step; any other state is [`PinError::Moved`], and of concurrent
+/// calls with one `from` at most one succeeds. The store holds no chain and
+/// compares no heights, so the library proves a position extends the one it
+/// read. A store holds fork evidence and never a verdict: the caller checks
+/// each item against the chain it replays.
 pub trait VerifierStore {
     /// The pin at `url`, with its principal's position, if any.
     fn pinned(&self, url: &str) -> impl Future<Output = Result<Option<Pinned>, PinError>> + Send;

@@ -119,7 +119,7 @@ pub struct RecordTip {
 }
 
 impl Record {
-    /// An empty record of the principal `principal_id` (its PG), anchored
+    /// An empty record of the principal `pg` (its PG), anchored
     /// at `anchor`. The first pull fills it.
     #[must_use]
     pub fn new(pg: &PrincipalGenesis, anchor: Anchor) -> Self {
@@ -186,7 +186,7 @@ impl Record {
         Ok(record)
     }
 
-    /// A record of `principal_id` that starts from `principal`, a state
+    /// A record of `pg` that starts from `principal`, a state
     /// already verified (the engine's kept state, or a client's own), so
     /// a pull verifies only what is past its tip: O(new), where
     /// [`from_entries`](Self::from_entries) replays the chain. The anchor
@@ -200,7 +200,7 @@ impl Record {
     /// # Errors
     ///
     /// [`PeerFailure::PrincipalMismatch`] if `principal` is not the
-    /// principal `principal_id` names, or holds no commit.
+    /// principal `pg` names, or holds no commit.
     pub fn resume(
         pg: &PrincipalGenesis,
         mut principal: Principal<MemoryStorage>,
@@ -414,29 +414,26 @@ impl Record {
     }
 
     /// Judge the resync proofs in `pops` (SPEC 15.8 item 2) against the
-    /// record's chain and the commits `known`: the chain's window and the
-    /// kept branches, as [`cyphr::fork::assessment`] reads them.
-    ///
-    /// Each proof is judged once by [`cyphr::fork::judge_pop`], and the
-    /// record supplies only the key its signer held at the root: read off
-    /// the chain's key history, or replayed on one of `lines` (a rival
-    /// branch and its extensions, each verified on the chain below
-    /// `height`). A proof that speaks is returned by `(root, signer)`; one
-    /// that cannot speak, or is refuted, or names nothing held, is dropped.
-    /// A proof naming a commit of `known` this record cannot read keys
-    /// from (its line is not at hand) is *unplaced*: it may be the proof
-    /// that makes the fork Error for good, which the servers read, so the
-    /// caller fails closed on it. A record resumed from verified state
+    /// record's chain and the commits `known` (the chain's window and the
+    /// kept branches, as [`cyphr::fork::assessment`] reads them). Each proof is
+    /// judged once by [`cyphr::fork::judge_pop`] with the key its signer held
+    /// at the root, read off the chain's key history or replayed on one of
+    /// `lines` (a rival branch and its extensions, each verified on the chain
+    /// below `height`). A proof that speaks is returned by `(root, signer)`;
+    /// one that cannot speak, is refuted, or names nothing held is dropped.
+    /// A proof naming a commit of `known` whose line is not at hand is
+    /// *unplaced*: it may be the proof that makes the fork Error for good, so
+    /// the caller fails closed on it. A record resumed from verified state
     /// holds no entries to replay and judges nothing.
     ///
-    /// A proof first received after a revoke of its signer is noted (in the
-    /// record, or in `store`) is refused whatever its date; one accepted
-    /// before stands. Acceptance is kept in `store`.
+    /// A proof first received after a revoke of its signer is noted is refused
+    /// whatever its date; one accepted before stands, and acceptance is kept
+    /// in `store`.
     ///
     /// # Errors
     ///
-    /// [`PinError`] when the store cannot be read or written: a fault is
-    /// not an empty answer.
+    /// [`PinError`] when the store cannot be read or written: a fault is not
+    /// an empty answer.
     pub async fn asserted(
         &self,
         pops: &[Box<serde_json::value::RawValue>],

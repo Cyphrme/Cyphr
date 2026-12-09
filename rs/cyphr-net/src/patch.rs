@@ -308,7 +308,7 @@ pub async fn fetch_patch_keyed<C: Connector>(
     Ok(verified)
 }
 
-/// A peer's `GET /tip` answer for `principal_id`, as its raw body bytes: the
+/// A peer's `GET /tip` answer for `pg`, as its raw body bytes: the
 /// signed tip report a verifier checks with [`verify_authenticated_envelope`]
 /// once it holds the signer's key ([`statement_signer`] names it).
 ///
@@ -493,12 +493,12 @@ pub enum Statement {
 
 /// Verify the signed statement of one patch response: it must be a
 /// signature by `expected`, it must canonicalize via [`TipReport::parse`],
-/// and it must attest to `principal_id` -- the principal actually being
+/// and it must attest to `pg` -- the principal actually being
 /// synced, not merely SOME principal the authority happens to hold.
 ///
 /// The principal check is load-bearing, not defense in depth: a storage
 /// engine derives a new principal's genesis from whatever blobs are
-/// submitted under `principal_id` and never compares it against the
+/// submitted under `pg` and never compares it against the
 /// identifier itself, so an on-path party who rewrites only the outbound
 /// query's `pr` gets back a fully genuine, genuinely-signed response for a
 /// *different* principal. This is the only place that can stop it.

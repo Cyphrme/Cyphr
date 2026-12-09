@@ -57,7 +57,7 @@ async fn served_array<C: Connector>(
         .map_err(|_| PatchFailure::MalformedResponse(format!("{name} is not an array")))
 }
 
-/// The resync proofs `connector` serves for the principal `principal_id`
+/// The resync proofs `connector` serves for the principal `pg`
 /// (SPEC 15.8 item 2): each `{pay, sig}` as the peer holds it, unverified,
 /// all of them: a proof that decides is never cut by one that does not. A
 /// reader judges each against the branch it holds ([`Record::asserted`], or
