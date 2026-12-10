@@ -86,6 +86,30 @@ impl Fixture {
         item(&self.pg, height, pre, &self.canonical, &self.rival)
     }
 
+    /// The item a peer on the canonical branch serves a holder of the
+    /// rival, as `fork_items` in `gossip/fork.rs` emits it: the fork at 1
+    /// (the holder's commit, then the peer's), and above it each of the
+    /// peer's own commits as both sides, its `pre` the peer's branch PR
+    /// below, which is off the holder's chain.
+    fn honest(&self, height: usize) -> Value {
+        if height == 1 {
+            return item(
+                &self.pg,
+                1,
+                &self.canonical.prs[0],
+                &self.rival,
+                &self.canonical,
+            );
+        }
+        item(
+            &self.pg,
+            height,
+            &self.canonical.prs[height - 1],
+            &self.canonical,
+            &self.canonical,
+        )
+    }
+
     /// A forged item of kind `which`.
     fn forged(&self, which: u8) -> Value {
         match which {
@@ -285,12 +309,15 @@ proptest! {
 /// honest, so none may be filed as rejected (a rejection means "this item
 /// is not evidence", which would taint an honest peer).
 ///
-/// Turns red if an item whose `pre` falls on the holder's chain is always
-/// read as a fork claim, so honest extension items are rejected.
+/// The items mirror `fork_items`' emitter (`gossip/fork.rs`): an extension
+/// names the peer's own commit as both sides and the peer's branch PR as
+/// `pre`, off the holder's chain.
+///
+/// Turns red if an honest extension item is read as a fork claim, so it is
+/// rejected.
 /// End-to-end: no; the item set is the unit the pull step and the
 /// scenario oracle share, and this builds it from real chains.
 #[test]
-#[ignore = "QUARANTINE(#209): needs a second item kind, deferred to wire-contract work"]
 fn honest_items_are_not_rejected_for_a_holder_on_the_other_branch() {
     let f = fixture();
     runtime().block_on(async {
@@ -314,7 +341,7 @@ fn honest_items_are_not_rejected_for_a_holder_on_the_other_branch() {
             .iter()
             .map(|id| Some(id.parse().expect("a commit id")))
             .collect();
-        let items: Vec<Value> = (1..=DEPTH).map(|h| f.valid(h)).collect();
+        let items: Vec<Value> = (1..=DEPTH).map(|h| f.honest(h)).collect();
         let refs: Vec<&Value> = items.iter().collect();
         let set = verify_fork_items(&refs, &f.id, &base, &entries, &ids).await;
         assert_eq!(set.forks.len(), 1, "the fork at 1 is proved");
