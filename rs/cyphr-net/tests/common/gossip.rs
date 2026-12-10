@@ -42,6 +42,7 @@ pub struct MemPins {
     fail_record: Arc<AtomicBool>,
     fail_read: Arc<AtomicBool>,
     fail_fork: Arc<AtomicBool>,
+    fork_allowance: Arc<Mutex<Option<usize>>>,
 }
 
 impl MemPins {
@@ -73,6 +74,12 @@ impl MemPins {
         self.fail_fork.store(fail, Ordering::SeqCst);
     }
 
+    /// Let `writes` more fork-evidence writes through, then fail every
+    /// one after: a crash partway through a batch of writes.
+    pub fn fail_fork_writes_after(&self, writes: usize) {
+        *self.fork_allowance.lock().expect("allowance") = Some(writes);
+    }
+
     /// Make every read fail (or work again).
     pub fn fail_read(&self, fail: bool) {
         self.fail_read.store(fail, Ordering::SeqCst);
@@ -95,6 +102,7 @@ impl MemPins {
             fail_record: self.fail_record.clone(),
             fail_read: self.fail_read.clone(),
             fail_fork: self.fail_fork.clone(),
+            fork_allowance: self.fork_allowance.clone(),
         }
     }
 
@@ -108,6 +116,11 @@ impl MemPins {
     fn fork_writable(&self) -> Result<(), PinError> {
         if self.fail_fork.load(Ordering::SeqCst) {
             return Err(PinError::Store("fork evidence disk gone".to_owned()));
+        }
+        if let Some(left) = self.fork_allowance.lock().expect("allowance").as_mut() {
+            *left = left
+                .checked_sub(1)
+                .ok_or_else(|| PinError::Store("fork evidence disk gone".to_owned()))?;
         }
         Ok(())
     }

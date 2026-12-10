@@ -646,8 +646,16 @@ impl<S: VerifierStore + ChallengeStore> RelyingParty<S> {
         // or the cache let go, has nothing left to write.
         self.pending
             .retain(|id, _| self.branches.contains_key(id) && !reloaded.contains(id));
-        let ids: Vec<String> = self.branches.keys().cloned().collect();
-        for id in ids {
+        // Parent first: a write that stops partway then leaves a prefix of
+        // each line, never an extension whose parent the store lacks (which
+        // a reload refuses).
+        let mut ids: Vec<(u64, String)> = self
+            .branches
+            .iter()
+            .map(|(id, held)| (held.position(), id.clone()))
+            .collect();
+        ids.sort();
+        for (_, id) in ids {
             if reloaded.contains(&id) {
                 continue;
             }

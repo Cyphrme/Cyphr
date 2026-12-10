@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use common::*;
+use cyphr_net::gossip::VerifierStore as _;
 use cyphr_net::login::{self, LoginRequest};
 use cyphr_net::{
     Anchor, ChannelBinding, ConnectError, Connector, Refusal, RelyingParty, Request, RpConfig,
@@ -457,6 +458,49 @@ async fn a_lost_branch_survives_a_restart() {
         Err(Refusal::LostBranch),
         "the abandoned branch's key is refused after the restart"
     );
+}
+
+/// Claim: a write that fails partway through a fork's evidence leaves the
+/// store with a prefix of the fork's lines, never a commit whose parent is
+/// missing: the fork's own item first, then the commits that extend it. An
+/// extension item stored alone is refused on reload, which would refuse
+/// sign-in as `Forked` for good once no peer serves the fork.
+///
+/// Turns red if the items are written in any order but parent first (the
+/// cache keys them by commit id, which is not the order of the chain).
+/// Repeated over fresh keys, since the ids' order is random.
+#[tokio::test]
+async fn a_failed_write_leaves_no_orphan_evidence() {
+    for _ in 0..8 {
+        let (g, device, k2, thief, k4) = (
+            Kp::generate(),
+            Kp::generate(),
+            Kp::generate(),
+            Kp::generate(),
+            Kp::generate(),
+        );
+        let pg = g.pg();
+        let c1 = (&device, T0 + 50);
+        let abandoned = Mirror::of(grown(&g, &[c1, (&thief, T0 + 61)]).await);
+        let kept = Mirror::of(grown(&g, &[c1, (&k2, T0 + 60), (&k4, T0 + 70)]).await);
+        RESTART_CLOCK.store(T0 + 100, Ordering::SeqCst);
+
+        let store = MemPins::default();
+        let first = peer("first", &abandoned, restart_clock).await;
+        let second = peer("second", &kept, restart_clock).await;
+        let mut rp = new_party(&pg, &g, store.clone());
+        rp.refresh(&[first.as_peer()]).await;
+        store.fail_fork_writes_after(1);
+        rp.refresh(&[second.as_peer()]).await;
+
+        let stored = store.forks(&pg).await.expect("forks");
+        assert_eq!(stored.len(), 1, "the write failed after the first item");
+        let item: Value = serde_json::from_slice(&stored[0]).expect("item");
+        assert!(
+            item["a"] != item["b"],
+            "the item stored first is the fork, not an extension of it"
+        );
+    }
 }
 
 /// Rival commits past the relying party's kept-branch budget (the
