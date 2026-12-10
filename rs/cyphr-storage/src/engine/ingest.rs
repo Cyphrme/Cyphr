@@ -281,6 +281,21 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         .await
     }
 
+    /// Whether `bundle` is held now, canonical or retained. A read that
+    /// fails counts as not held: the cap's own answer then stands, which
+    /// is the one that was true before the pair was tried.
+    async fn root_held(&self, pg: &PrincipalGenesis, bundle: &CommitBundle) -> bool {
+        let Ok(Some(tip)) = self.get_tip(pg).await else {
+            return false;
+        };
+        let Some(id) = bundle.commit_id(tip.commit_id.alg()) else {
+            return false;
+        };
+        self.holds_commit(pg, &id.to_string())
+            .await
+            .unwrap_or(false)
+    }
+
     /// Apply what a pull handed over for `pg`: the verified
     /// commits, then each branch commit, then the resync proofs. This is
     /// the one place a pulled bundle meets the engine, whoever pulled it.
@@ -317,11 +332,24 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             let alone = self.submit_commit(pg, genesis(), bundle).await;
             let answer = match (alone, offer.branches.get(i + 1)) {
                 (
-                    Err(EngineError::BranchLimit { .. } | EngineError::Errored { .. }),
+                    Err(refusal @ (EngineError::BranchLimit { .. } | EngineError::Errored { .. })),
                     Some(next),
-                ) => BundleAnswer {
-                    paired: true,
-                    result: self.submit_pair(pg, genesis(), bundle, next).await,
+                ) => match self.submit_pair(pg, genesis(), bundle, next).await {
+                    // A pair kept as a retained line answers
+                    // `Protocol(CommitMismatch)` too. A pair that fails as a
+                    // protocol refusal with its root still unheld was no
+                    // pair (the flattened list's next entry may open another
+                    // branch), so the cap's answer to this commit stands.
+                    Err(EngineError::Protocol(_)) if !self.root_held(pg, bundle).await => {
+                        BundleAnswer {
+                            paired: false,
+                            result: Err(refusal),
+                        }
+                    },
+                    result => BundleAnswer {
+                        paired: true,
+                        result,
+                    },
                 },
                 (result, _) => BundleAnswer {
                     paired: false,

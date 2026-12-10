@@ -15,7 +15,6 @@ use crate::common::*;
 /// of two. Offered as `[r0, r1, r2]` the cap answers `r2`; offered as
 /// `[r0, r1, r2, s0, s1]` `r2` is paired with `s0`, which is not its child.
 #[tokio::test]
-#[ignore = "RED: pulled pairing crosses a branch boundary"]
 async fn a_cap_refusal_is_not_answered_by_the_next_branchs_root() {
     let rig = Rig::new(3).await;
     let l = rig.line(2, 2, NOW + 100).await;
