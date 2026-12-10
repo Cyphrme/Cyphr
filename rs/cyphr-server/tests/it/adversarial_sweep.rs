@@ -75,7 +75,7 @@ async fn push(
 ///
 /// Here the authority signed the replayed report an hour before the sync.
 /// Regression for #152. Turns red while the witness accepts it as current
-/// (anything but `Failed`).
+/// or refuses it for another reason than `Pin(Skewed)`.
 /// End to end: yes (an attestor over TCP, the witness's real sync, a relay
 /// replaying the authority's genuine signed body).
 #[tokio::test]
@@ -131,13 +131,14 @@ async fn witness_refuses_an_hour_old_tip_report() {
         .await
         .expect("tip")
         .expect("held");
-    println!(
-        "replayed: {replayed:?}; witness holds {} commits",
-        held.commit_count
-    );
     assert!(
-        replayed.is_err(),
-        "an hour-old report was taken as current: {replayed:?}, witness at {} of 3 commits",
+        matches!(
+            replayed,
+            Err(cyphr_server::gossip::FetchFault::Peer(
+                cyphr_net::PeerFailure::Pin(cyphr_net::gossip::PinError::Skewed { .. })
+            ))
+        ),
+        "an hour-old report was not refused as skewed: {replayed:?}, witness at {} of 3 commits",
         held.commit_count
     );
 }
