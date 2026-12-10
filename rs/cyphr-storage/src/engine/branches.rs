@@ -1678,11 +1678,20 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let chain = self.chain(pg, Some(fork_point.height), None).await?;
         let retained = self.retained(pg).await?;
         let indexed_head = self.indexer.get_tip(pg).await?.map(|tip| tip.commit_id);
-        let mut branches = Vec::with_capacity(heads.len());
-        for head in heads {
+        // The canonical branch ends at the indexed tip, so a reader that
+        // appends it to the common chain holds exactly the indexed chain.
+        // A refused extension is held past that tip: it is a head of its
+        // own branch, evidence and not part of the chain. When the tip is
+        // itself a head, that branch is the canonical one.
+        let mut ends: Vec<&TaggedDigest> = heads.iter().map(|h| &h.commit_id).collect();
+        if let Some(tip) = indexed_head.as_ref().filter(|tip| !ends.contains(tip)) {
+            ends.push(tip);
+        }
+        let mut branches = Vec::with_capacity(ends.len());
+        for end in ends {
             // The line from the head down to the fork point, then flipped.
             let mut line: Vec<&Held> = Vec::new();
-            let mut at = held.iter().find(|h| *h.id() == head.commit_id);
+            let mut at = held.iter().find(|h| *h.id() == *end);
             while let Some(h) = at.filter(|h| h.position() >= fork_point.height) {
                 line.push(h);
                 at = parent_of(&held, h);
@@ -1712,17 +1721,9 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                     bundle,
                 });
             }
-            // A refused extension is held beyond the indexed tip, so the
-            // branch the index serves is the one the tip lies on, whatever
-            // its head. Siblings of one commit share the tip's segment;
-            // the first of them in head order is the one marked.
-            let canonical = !branches.iter().any(|b: &PatchBranch| b.canonical)
-                && indexed_head
-                    .as_ref()
-                    .is_some_and(|tip| entries.iter().any(|e| e.commit_id == *tip));
             branches.push(PatchBranch {
-                head: head.commit_id.clone(),
-                canonical,
+                head: end.clone(),
+                canonical: indexed_head.as_ref() == Some(end),
                 entries,
             });
         }
