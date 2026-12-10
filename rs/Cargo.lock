@@ -1946,9 +1946,9 @@ dependencies = [
 
 [[package]]
 name = "polydigest"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a9e103244fa01ab9d70e0ba0161e620aef5efb67020e55772c81effafd7a9a4"
+checksum = "6edf7a686e702be805b46de92f3bf9689a76e5034fd369392871564445c89408"
 dependencies = [
  "canonical-kt",
  "canonical-ml",
