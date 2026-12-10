@@ -10,6 +10,7 @@ mod state_trees_support;
 
 mod arrival_order;
 mod arrow_order;
+mod binding_root;
 mod bounds_pins;
 mod bundle_commit_id;
 mod bundle_coz_objects;
