@@ -995,7 +995,7 @@ async fn confirm_durable_leaf<S: eml::Storage>(
     if stored != serialized {
         return Err(Error::DurableLeafMismatch(leaf_index));
     }
-    crate::commit_root::commit_root_as_committed_at(log, algs, leaf_index + 1).await
+    crate::commit_root::commit_root_from_trees_at(log, algs, leaf_index + 1).await
 }
 
 /// Stage every algorithm activation and the leaf in one batch, so they
