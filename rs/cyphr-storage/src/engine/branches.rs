@@ -332,9 +332,9 @@ pub struct BranchEntry {
 pub struct PatchBranch {
     /// The branch's head commit id.
     pub head: TaggedDigest,
-    /// Whether this is the head of the chain the engine's index serves
-    /// (what `/branches` marks canonical): the chain `/evidence` items are
-    /// stated against. Exactly one branch is.
+    /// Whether the chain the engine's index serves runs through this
+    /// branch (the head `/branches` marks canonical is on it): the chain
+    /// `/evidence` items are stated against. Exactly one branch is.
     pub canonical: bool,
     /// The branch's commits, lowest first.
     pub entries: Vec<BranchEntry>,
@@ -1678,11 +1678,20 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
         let chain = self.chain(pg, Some(fork_point.height), None).await?;
         let retained = self.retained(pg).await?;
         let indexed_head = self.indexer.get_tip(pg).await?.map(|tip| tip.commit_id);
-        let mut branches = Vec::with_capacity(heads.len());
-        for head in heads {
+        // The canonical branch ends at the indexed tip, so a reader that
+        // appends it to the common chain holds exactly the indexed chain.
+        // A refused extension is held past that tip: it is a head of its
+        // own branch, evidence and not part of the chain. When the tip is
+        // itself a head, that branch is the canonical one.
+        let mut ends: Vec<&TaggedDigest> = heads.iter().map(|h| &h.commit_id).collect();
+        if let Some(tip) = indexed_head.as_ref().filter(|tip| !ends.contains(tip)) {
+            ends.push(tip);
+        }
+        let mut branches = Vec::with_capacity(ends.len());
+        for end in ends {
             // The line from the head down to the fork point, then flipped.
             let mut line: Vec<&Held> = Vec::new();
-            let mut at = held.iter().find(|h| *h.id() == head.commit_id);
+            let mut at = held.iter().find(|h| *h.id() == *end);
             while let Some(h) = at.filter(|h| h.position() >= fork_point.height) {
                 line.push(h);
                 at = parent_of(&held, h);
@@ -1713,8 +1722,8 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
                 });
             }
             branches.push(PatchBranch {
-                head: head.commit_id.clone(),
-                canonical: indexed_head.as_ref() == Some(&head.commit_id),
+                head: end.clone(),
+                canonical: indexed_head.as_ref() == Some(end),
                 entries,
             });
         }

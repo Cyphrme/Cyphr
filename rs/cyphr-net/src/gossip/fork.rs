@@ -573,11 +573,11 @@ pub(crate) async fn reload(record: &Record, stored: &[Vec<u8>]) -> Kept {
             kept.refused += 1;
             continue;
         };
-        kept.branches.push(commit);
         let Some(at) = ids.iter().position(|l| l.contains(&e.parent)) else {
             kept.refused += 1;
             continue;
         };
+        kept.branches.push(commit);
         // `ids` and `kept.lines` get one entry together wherever either is
         // pushed, so `at`, a position in `ids`, indexes both; `upto` is a
         // position in `ids[at]`, which mirrors `kept.lines[at].bundles` one for

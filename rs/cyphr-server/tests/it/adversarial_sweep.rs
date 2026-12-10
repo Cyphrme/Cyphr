@@ -3,31 +3,47 @@
 
 use std::sync::{Arc, Mutex};
 
+use axum::response::IntoResponse as _;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr::replay::WireBundle;
 use cyphr_server::config::{ServerConfig, ServerMode};
-use test_fixtures::PushWire as _;
 use test_fixtures::kit::wall_clock;
+use tower::ServiceExt as _;
 
-/// `statement` (`{pay, sig}`) re-signed by the authority's own key with its
+/// `statement` (`{kind, coz: {pay, sig}}`) re-signed by the authority's own key with its
 /// `now` moved to `now`: the statement the authority signed at `now`.
 fn signed_at(statement: &mut serde_json::Value, key_file: &std::path::Path, now: i64) {
     let key: serde_json::Value =
         serde_json::from_slice(&std::fs::read(key_file).expect("key file")).expect("key json");
     let alg = key["alg"].as_str().expect("alg").to_owned();
     let prv = Base64UrlUnpadded::decode_vec(key["prv_key"].as_str().expect("prv")).expect("prv");
-    statement["pay"]["now"] = now.into();
-    let pay = serde_json::to_vec(&statement["pay"]).expect("pay");
+    let coz = &mut statement["coz"];
+    coz["pay"]["now"] = now.into();
+    let pay = serde_json::to_vec(&coz["pay"]).expect("pay");
     let (sig, _) = test_fixtures::sign_unchecked(&alg, &prv, &pay).expect("sign");
-    statement["sig"] = Base64UrlUnpadded::encode_string(&sig).into();
+    coz["sig"] = Base64UrlUnpadded::encode_string(&sig).into();
 }
 
 /// A stand-in for the network between a witness and its authority: it
-/// answers every request with the body it is told to replay.
-async fn replayer(body: Arc<Mutex<serde_json::Value>>) -> (String, tokio::task::JoinHandle<()>) {
-    let app = axum::Router::new().fallback(move || {
+/// answers the `/patch` of principal `id` with the body it is told to
+/// replay, once there is one, and every other request (the witness pins the
+/// authority through `/server` and its chain) with the authority itself.
+async fn replayer(
+    body: Arc<Mutex<Option<serde_json::Value>>>,
+    authority: axum::Router,
+    id: String,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
         let body = body.lock().expect("body").clone();
-        async move { axum::Json(body) }
+        let authority = authority.clone();
+        let for_id =
+            req.uri().path() == "/patch" && req.uri().query().is_some_and(|q| q.contains(&id));
+        async move {
+            match body {
+                Some(body) if for_id => axum::Json(body).into_response(),
+                _ => authority.oneshot(req).await.into_response(),
+            }
+        }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -58,13 +74,11 @@ async fn push(
 /// `UpToDate` while the authority holds a commit it lacks.
 ///
 /// Here the authority signed the replayed report an hour before the sync.
-/// Reproduces #152, gated on the attestation-currency spec question.
-/// Turns red while the witness accepts it as current (anything but
-/// `Failed`).
+/// Regression for #152. Turns red while the witness accepts it as current
+/// or refuses it for another reason than `Pin(Skewed)`.
 /// End to end: yes (an attestor over TCP, the witness's real sync, a relay
 /// replaying the authority's genuine signed body).
 #[tokio::test]
-#[ignore = "RED(#152): a witness takes a stale signed tip report as current"]
 async fn witness_refuses_an_hour_old_tip_report() {
     let (astate, _identity, adir) = crate::common::attestor_server().await;
     let app = cyphr_server::build_app_router(astate.clone()).expect("authority router");
@@ -78,8 +92,13 @@ async fn witness_refuses_an_hour_old_tip_report() {
         assert!(push(&app, &id, b).await.is_success(), "authority takes it");
     }
     let (_, fresh) = crate::common::get_json(app.clone(), &format!("/patch?pg={id}")).await;
-    let body = Arc::new(Mutex::new(fresh.clone()));
-    let (url, relay) = replayer(body.clone()).await;
+    let body = Arc::new(Mutex::new(None));
+    let (url, relay) = replayer(
+        body.clone(),
+        app.clone(),
+        id.to_string().replace(':', "%3A"),
+    )
+    .await;
 
     let wdir = tempfile::tempdir().expect("witness dir");
     let witness = Arc::new(
@@ -91,22 +110,6 @@ async fn witness_refuses_an_hour_old_tip_report() {
         })
         .expect("witness"),
     );
-    // The relay carries only the one body, so the witness already holds the
-    // authority's server principal.
-    let pg = astate.principal().as_ref().expect("principal").pg().clone();
-    for entry in &astate
-        .engine
-        .get_patch(&pg, None, None)
-        .await
-        .expect("server")
-        .entries
-    {
-        witness
-            .engine
-            .push_wire(&pg, None, entry.bundle.wire())
-            .await
-            .expect("server principal chain");
-    }
     let synced = cyphr_server::gossip::try_fetch_from_peers(&witness, &id).await;
     assert!(synced.is_ok(), "the relayed genuine body syncs: {synced:?}");
 
@@ -119,7 +122,7 @@ async fn witness_refuses_an_hour_old_tip_report() {
         &adir.path().join("signing-key.json"),
         now - 3600,
     );
-    *body.lock().expect("body") = stale;
+    *body.lock().expect("body") = Some(stale);
     let replayed = cyphr_server::gossip::try_fetch_from_peers(&witness, &id).await;
     relay.abort();
     let held = witness
@@ -128,13 +131,14 @@ async fn witness_refuses_an_hour_old_tip_report() {
         .await
         .expect("tip")
         .expect("held");
-    println!(
-        "replayed: {replayed:?}; witness holds {} commits",
-        held.commit_count
-    );
     assert!(
-        replayed.is_err(),
-        "an hour-old report was taken as current: {replayed:?}, witness at {} of 3 commits",
+        matches!(
+            replayed,
+            Err(cyphr_server::gossip::FetchFault::Peer(
+                cyphr_net::PeerFailure::Pin(cyphr_net::gossip::PinError::Skewed { .. })
+            ))
+        ),
+        "an hour-old report was not refused as skewed: {replayed:?}, witness at {} of 3 commits",
         held.commit_count
     );
 }

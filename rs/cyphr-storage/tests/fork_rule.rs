@@ -270,6 +270,113 @@ async fn a_taller_extension_of_a_both_extended_fork_is_refused() {
     }
 }
 
+/// A both-extended fork that took a refused taller extension is still
+/// served as a patch, one branch marked canonical (SPEC 15.7.1). The
+/// extension is held as evidence but never indexed, so the indexed tip is
+/// on a branch whose head is the extension, not the tip itself.
+/// Turns red when the canonical branch is taken to run to a head past the
+/// indexed tip, so a reader that appends it adopts the refused commit.
+#[tokio::test]
+async fn a_refused_extension_leaves_the_fork_servable() {
+    // 1, 2 over genesis; 3 over 1; 4 over 2; 5 over 3 (the taller branch).
+    let w = world(&[0, 0, 1, 2, 3], &[0, 1, 0, 1, 0]).await;
+    for order in [[1, 3, 2, 4], [2, 4, 1, 3]] {
+        let e = engine();
+        w.push(&e, 0).await.expect("genesis commit");
+        for n in order {
+            let _ = w.push(&e, n).await;
+        }
+        let _ = w.push(&e, 5).await;
+        let served = e
+            .get_served_patch(&w.id, None, None)
+            .await
+            .unwrap_or_else(|why| panic!("order {order:?}: {why:?}"));
+        // A reader holds the common chain and the canonical branch's
+        // entries: that is the indexed chain, nothing past it.
+        let indexed: Vec<_> = e
+            .get_patch(&w.id, None, None)
+            .await
+            .expect("patch")
+            .entries
+            .into_iter()
+            .map(|c| c.commit.commit_id)
+            .collect();
+        let fork = served.fork.expect("an Error principal serves its fork");
+        let read: Vec<_> = served
+            .entries
+            .iter()
+            .map(|c| c.commit.commit_id.clone())
+            .chain(fork.canonical.entries.iter().map(|c| c.commit_id.clone()))
+            .collect();
+        assert_eq!(
+            read, indexed,
+            "order {order:?}: a reader holds the indexed chain"
+        );
+        let tip = e
+            .get_tip(&w.id)
+            .await
+            .expect("tip")
+            .expect("held")
+            .commit_id;
+        let canonical = &fork.canonical;
+        assert_eq!(
+            canonical.entries.last().map(|c| &c.commit_id),
+            Some(&tip),
+            "order {order:?}: the canonical branch ends at the indexed tip"
+        );
+        assert!(
+            canonical
+                .entries
+                .iter()
+                .all(|c| c.commit_id.to_string() != w.ids[5]),
+            "order {order:?}: the refused commit is not on the canonical branch"
+        );
+        let branches = fork.into_branches();
+        assert_eq!(
+            branches.iter().filter(|b| b.canonical).count(),
+            1,
+            "order {order:?}"
+        );
+    }
+}
+
+/// Two refused extensions of one commit of a both-extended fork leave the
+/// indexed tip on the segment they share, so two branches run through it.
+/// The served fork still names exactly one canonical branch.
+/// Turns red when a branch holding a refused commit is marked canonical.
+#[tokio::test]
+async fn nested_refused_extensions_leave_one_canonical_branch() {
+    // 1, 2 over genesis; 3 over 1; 4 over 2; 5 and 6 over 3.
+    let w = world(&[0, 0, 1, 2, 3, 3], &[0, 1, 0, 1, 0, 1]).await;
+    let e = engine();
+    w.push(&e, 0).await.expect("genesis commit");
+    for n in [1, 3, 2, 4, 5, 6] {
+        let _ = w.push(&e, n).await;
+    }
+    let served = e
+        .get_served_patch(&w.id, None, None)
+        .await
+        .unwrap_or_else(|why| panic!("{why:?}"));
+    let fork = served.fork.expect("an Error principal serves its fork");
+    let tip = e
+        .get_tip(&w.id)
+        .await
+        .expect("tip")
+        .expect("held")
+        .commit_id;
+    assert_eq!(
+        fork.canonical.entries.last().map(|c| &c.commit_id),
+        Some(&tip),
+        "the canonical branch ends at the indexed tip"
+    );
+    assert!(
+        fork.canonical.entries.iter().all(|c| [&w.ids[5], &w.ids[6]]
+            .iter()
+            .all(|id| c.commit_id.to_string() != **id)),
+        "no refused commit is on the canonical branch"
+    );
+}
+
 /// With neither branch extended a single commit on either resolves, and
 /// the other branch stays held as evidence; one extension of the abandoned
 /// branch afterwards re-opens the fork, though the chosen branch is taller.
