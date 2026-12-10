@@ -296,6 +296,27 @@ async fn a_refused_extension_leaves_the_fork_servable() {
     }
 }
 
+/// Two refused extensions of one commit of a both-extended fork leave the
+/// indexed tip on the segment they share, so two branches run through it.
+/// The served fork still names exactly one canonical branch.
+/// Turns red when every branch holding the indexed tip is marked.
+#[tokio::test]
+async fn nested_refused_extensions_leave_one_canonical_branch() {
+    // 1, 2 over genesis; 3 over 1; 4 over 2; 5 and 6 over 3.
+    let w = world(&[0, 0, 1, 2, 3, 3], &[0, 1, 0, 1, 0, 1]).await;
+    let e = engine();
+    w.push(&e, 0).await.expect("genesis commit");
+    for n in [1, 3, 2, 4, 5, 6] {
+        let _ = w.push(&e, n).await;
+    }
+    let served = e
+        .get_served_patch(&w.id, None, None)
+        .await
+        .unwrap_or_else(|why| panic!("{why:?}"));
+    let fork = served.fork.expect("an Error principal serves its fork");
+    assert_eq!(fork.into_branches().len(), 3);
+}
+
 /// With neither branch extended a single commit on either resolves, and
 /// the other branch stays held as evidence; one extension of the abandoned
 /// branch afterwards re-opens the fork, though the chosen branch is taller.

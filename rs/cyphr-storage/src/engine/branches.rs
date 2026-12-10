@@ -1714,10 +1714,12 @@ impl<B: BlobStore, I: Indexer + IndexerWrite, S: cyphr::eml::Storage> StorageEng
             }
             // A refused extension is held beyond the indexed tip, so the
             // branch the index serves is the one the tip lies on, whatever
-            // its head.
-            let canonical = indexed_head
-                .as_ref()
-                .is_some_and(|tip| entries.iter().any(|e| e.commit_id == *tip));
+            // its head. Siblings of one commit share the tip's segment;
+            // the first of them in head order is the one marked.
+            let canonical = !branches.iter().any(|b: &PatchBranch| b.canonical)
+                && indexed_head
+                    .as_ref()
+                    .is_some_and(|tip| entries.iter().any(|e| e.commit_id == *tip));
             branches.push(PatchBranch {
                 head: head.commit_id.clone(),
                 canonical,
